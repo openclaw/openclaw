@@ -45,6 +45,30 @@ pub struct QuickChatAgent {
     is_default: bool,
 }
 
+#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickChatRecipient {
+    agent_id: String,
+    gateway: GatewayIdentity,
+}
+
+#[derive(Serialize)]
+pub struct QuickChatIdentity {
+    #[serde(flatten)]
+    agent: QuickChatAgent,
+    recipient: QuickChatRecipient,
+}
+
+impl QuickChatIdentity {
+    fn new(agent: QuickChatAgent, gateway: GatewayIdentity) -> Self {
+        let recipient = QuickChatRecipient {
+            agent_id: agent.id.clone(),
+            gateway,
+        };
+        Self { agent, recipient }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuickChatShortcutStatus {
@@ -58,11 +82,6 @@ struct ActiveShortcut {
     accelerator: String,
     shortcut: Shortcut,
     registered: bool,
-}
-
-struct AgentSelection {
-    gateway: GatewayIdentity,
-    agent_id: String,
 }
 
 #[derive(Clone)]
@@ -104,7 +123,7 @@ pub(crate) struct QuickChatShortcutPreference {
 
 #[derive(Clone)]
 pub struct QuickChatState {
-    selected_agent: Arc<Mutex<Option<AgentSelection>>>,
+    selected_agent: Arc<Mutex<Option<QuickChatRecipient>>>,
     active_shortcut: Arc<Mutex<ActiveShortcut>>,
     shortcuts_supported: bool,
     hide_requested: Arc<AtomicBool>,
@@ -208,12 +227,12 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         message: String,
-        displayed_agent_id: Option<&str>,
+        displayed_recipient: Option<&QuickChatRecipient>,
         expected_reply: Option<ExpectedReply>,
-    ) -> Result<QuickChatReply, String> {
+    ) -> Result<QuickChatReply, Value> {
         let message = message.trim().to_string();
         if message.is_empty() {
-            return Err("Message cannot be empty.".to_string());
+            return Err("Message cannot be empty.".into());
         }
         let generation = gateway.generation();
         let gateway_config = gateway.configuration(generation)?;
@@ -244,14 +263,8 @@ impl QuickChatState {
             let (agent, catalog) = self
                 .selected_agent(gateway, MissingSelection::Fail, expected_reply.is_some())
                 .await?;
-            let agent = agent.ok_or("Choose an agent before sending.")?;
-            if displayed_agent_id != Some(agent.id.as_str()) {
-                return Err(format!(
-                    "Draft not sent. The selected agent is now {}. Check the recipient and send again.",
-                    agent.name
-                ));
-            }
-            let target = routing_target(&catalog.scope, &agent.id, &catalog.main_key);
+            let identity = agent.ok_or("Choose an agent before sending.")?;
+            let target = routing_target(&catalog.scope, &identity.agent.id, &catalog.main_key);
             if expected_reply.as_ref().is_some_and(|reply| {
                 reply.gateway_generation != generation || reply.target != target
             }) {
@@ -259,6 +272,10 @@ impl QuickChatState {
                     "Stop not sent. The conversation changed. Open the original chat in OpenClaw to stop the reply.".into(),
                 );
             }
+            if displayed_recipient != Some(&identity.recipient) {
+                return Err(serde_json::json!(identity));
+            }
+            let agent = identity.agent;
             let (mut identity, replay) = gateway.with_generation(generation, || {
                 self.begin_send(
                     &message,
@@ -298,7 +315,8 @@ impl QuickChatState {
                 if error.failed_chat_input {
                     self.clear_send_retry(&identity);
                 }
-            })?;
+            })
+            .map_err(String::from)?;
             gateway.with_generation(generation, || {
                 if result.completed_run() {
                     self.update_retry(&identity, |current| {
@@ -323,21 +341,23 @@ impl QuickChatState {
         } else {
             None
         };
-        gateway.with_generation(generation, || {
-            self.update_retry(&identity, |_| Ok(()))?;
-            if result.run_id().is_some() {
-                *self
-                    .acknowledged_reply
-                    .lock()
-                    .map_err(|_| "Quick Chat reply is unavailable.")? = Some(result.clone());
-            }
-            self.clear_send_retry(&identity);
-            Ok(QuickChatReply {
-                send: result,
-                agent_name: identity.agent.name,
-                recovered_messages,
+        gateway
+            .with_generation(generation, || {
+                self.update_retry(&identity, |_| Ok(()))?;
+                if result.run_id().is_some() {
+                    *self
+                        .acknowledged_reply
+                        .lock()
+                        .map_err(|_| "Quick Chat reply is unavailable.")? = Some(result.clone());
+                }
+                self.clear_send_retry(&identity);
+                Ok(QuickChatReply {
+                    send: result,
+                    agent_name: identity.agent.name,
+                    recovered_messages,
+                })
             })
-        })
+            .map_err(Value::String)
     }
 
     async fn recover_reply(
@@ -565,7 +585,9 @@ impl QuickChatState {
         Ok((catalog, agents))
     }
 
-    fn agent_selection(&self) -> Result<std::sync::MutexGuard<'_, Option<AgentSelection>>, String> {
+    fn agent_selection(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<QuickChatRecipient>>, String> {
         self.selected_agent
             .lock()
             .map_err(|_| "Quick Chat agent selection is unavailable.".to_string())
@@ -576,7 +598,7 @@ impl QuickChatState {
         gateway: &GatewayClient,
         on_missing: MissingSelection,
         refresh: bool,
-    ) -> Result<(Option<QuickChatAgent>, AgentsListResult), String> {
+    ) -> Result<(Option<QuickChatIdentity>, AgentsListResult), String> {
         // Snapshot the pin before refreshing the catalog: a refresh clears a
         // stale pin, and the send path must see that the pin existed so it can fail
         // instead of silently rerouting the message to the default agent.
@@ -589,8 +611,12 @@ impl QuickChatState {
             .map(|selected| selected.agent_id.clone());
         let (catalog, agents) = self.agent_catalog(gateway, refresh).await?;
         gateway.with_generation(generation, || {
-            resolve_selected_agent(pinned.as_deref(), &agents, on_missing)
-                .map(|agent| (agent, catalog))
+            resolve_selected_agent(pinned.as_deref(), &agents, on_missing).map(|agent| {
+                (
+                    agent.map(|agent| QuickChatIdentity::new(agent, identity)),
+                    catalog,
+                )
+            })
         })
     }
 
@@ -598,7 +624,7 @@ impl QuickChatState {
         &self,
         gateway: &GatewayClient,
         agent_id: &str,
-    ) -> Result<QuickChatAgent, String> {
+    ) -> Result<QuickChatIdentity, String> {
         let agent_id = agent_id.trim();
         let generation = gateway.generation();
         let identity = gateway.configuration(generation)?.identity();
@@ -622,13 +648,13 @@ impl QuickChatState {
             {
                 *retry = None;
             }
-            *selection = (!selected.is_default).then(|| AgentSelection {
-                gateway: identity,
+            *selection = (!selected.is_default).then(|| QuickChatRecipient {
+                gateway: identity.clone(),
                 agent_id: selected.id.clone(),
             });
             Ok(())
         })?;
-        Ok(selected)
+        Ok(QuickChatIdentity::new(selected, identity))
     }
 
     fn shortcut_status(&self) -> Result<QuickChatShortcutStatus, String> {
@@ -1534,7 +1560,7 @@ pub async fn quickchat_identity(
     webview: Webview,
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
-) -> Result<Option<QuickChatAgent>, String> {
+) -> Result<Option<QuickChatIdentity>, String> {
     require_quickchat_webview(&webview)?;
     state
         .selected_agent(gateway.inner(), MissingSelection::FallBackToDefault, false)
@@ -1548,7 +1574,7 @@ pub async fn quickchat_select_agent(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     agent_id: String,
-) -> Result<QuickChatAgent, String> {
+) -> Result<QuickChatIdentity, String> {
     require_quickchat_webview(&webview)?;
     state.select_agent(gateway.inner(), &agent_id).await
 }
@@ -1559,15 +1585,15 @@ pub async fn quickchat_send(
     gateway: State<'_, GatewayClient>,
     state: State<'_, QuickChatState>,
     message: String,
-    displayed_agent_id: Option<String>,
+    displayed_recipient: Option<QuickChatRecipient>,
     expected_reply: Option<ExpectedReply>,
-) -> Result<QuickChatReply, String> {
+) -> Result<QuickChatReply, Value> {
     require_quickchat_webview(&webview)?;
     state
         .send(
             gateway.inner(),
             message,
-            displayed_agent_id.as_deref(),
+            displayed_recipient.as_ref(),
             expected_reply,
         )
         .await
@@ -1801,7 +1827,7 @@ mod tests {
         state: &QuickChatState,
         fixture: &RpcFixture,
         message: &str,
-    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, Value>> {
         start_send_to(state, fixture, message, "work")
     }
 
@@ -1810,15 +1836,30 @@ mod tests {
         fixture: &RpcFixture,
         message: &str,
         displayed_agent_id: &'static str,
-    ) -> tokio::task::JoinHandle<Result<QuickChatReply, String>> {
+    ) -> tokio::task::JoinHandle<Result<QuickChatReply, Value>> {
         let state = state.clone();
         let gateway = fixture.client.clone();
         let message = message.to_string();
         tokio::spawn(async move {
             state
-                .send(&gateway, message, Some(displayed_agent_id), None)
+                .send(
+                    &gateway,
+                    message,
+                    Some(&recipient(&gateway, displayed_agent_id)),
+                    None,
+                )
                 .await
         })
+    }
+
+    fn recipient(gateway: &GatewayClient, agent_id: &str) -> QuickChatRecipient {
+        QuickChatRecipient {
+            agent_id: agent_id.into(),
+            gateway: gateway
+                .configuration(gateway.generation())
+                .unwrap()
+                .identity(),
+        }
     }
 
     async fn answer_catalog(fixture: &mut RpcFixture) {
@@ -1848,7 +1889,10 @@ mod tests {
             })))
             .unwrap();
         tokio::select! {
-            result = sending => assert!(result.unwrap().is_err()),
+            result = sending => {
+                let identity = result.unwrap().unwrap_err();
+                assert_eq!(identity["recipient"]["agentId"], "personal");
+            },
             (request, _) = fixture.request("chat.send") => {
                 panic!("redirected draft to {}", request["params"]["sessionKey"]);
             }
@@ -1858,7 +1902,11 @@ mod tests {
 
     #[tokio::test]
     async fn refreshed_catalog_cannot_redirect_a_stop_from_the_streaming_reply() {
-        for (displayed, scope) in [("writer", "global"), ("work", "per-sender")] {
+        for (displayed, scope, changed_gateway) in [
+            ("writer", "global", false),
+            ("work", "per-sender", false),
+            ("work", "global", true),
+        ] {
             let mut fixture = RpcFixture::new().await;
             let state = QuickChatState::new(true);
             let gateway = fixture.client.clone();
@@ -1872,9 +1920,18 @@ mod tests {
                 gateway_generation: gateway.generation(),
                 retry_run_id: Some("original-run".into()),
             };
+            let displayed_recipient = recipient(&gateway, displayed);
+            if changed_gateway {
+                fixture.reconfigure("/other", None).await;
+            }
             let sending = tokio::spawn(async move {
                 state
-                    .send(&gateway, "/stop".into(), Some(displayed), Some(expected))
+                    .send(
+                        &gateway,
+                        "/stop".into(),
+                        Some(&displayed_recipient),
+                        Some(expected),
+                    )
                     .await
             });
             fixture
@@ -1887,7 +1944,10 @@ mod tests {
                 })))
                 .unwrap();
             tokio::select! {
-                result = sending => assert!(result.unwrap().unwrap_err().contains("Stop not sent")),
+                result = sending => {
+                    let error = result.unwrap().unwrap_err();
+                    assert!(error.as_str().unwrap().contains("Open the original chat"), "{error}");
+                },
                 _ = fixture.request("chat.send") => panic!("redirected /stop"),
             }
         }
@@ -2448,7 +2508,7 @@ mod tests {
             )))
             .unwrap();
         tokio::select! {
-            result = send => assert!(result.unwrap().unwrap_err().contains("without sending again")),
+            result = send => assert!(result.unwrap().unwrap_err().as_str().unwrap().contains("without sending again")),
             _ = fixture.request("agent.wait") => panic!("a handoff write key is not a source run identity"),
         }
         assert_eq!(fixture.chat_frames().len(), 1);
@@ -2485,7 +2545,12 @@ mod tests {
         };
         let sending = tokio::spawn(async move {
             QuickChatState::new(true)
-                .send(&gateway, "/stop".into(), Some("work"), Some(expected))
+                .send(
+                    &gateway,
+                    "/stop".into(),
+                    Some(&recipient(&gateway, "work")),
+                    Some(expected),
+                )
                 .await
         });
         answer_catalog(&mut fixture).await;
@@ -2532,6 +2597,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("newer Quick Chat request"));
         let (request, reply) = fixture.request("chat.send").await;
         let newer_key = request["params"]["idempotencyKey"].clone();
@@ -2632,7 +2699,13 @@ mod tests {
                 None,
             )))
             .unwrap();
-        assert!(retry.await.unwrap().unwrap_err().contains("truncated"));
+        assert!(retry
+            .await
+            .unwrap()
+            .unwrap_err()
+            .as_str()
+            .unwrap()
+            .contains("truncated"));
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -2651,6 +2724,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("physical session changed"));
 
         let retry = start_send(&state, &fixture, "hello");
@@ -2662,6 +2737,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap_err()
+            .as_str()
+            .unwrap()
             .contains("without sending again"));
         // A method-level recovery failure must not mark the connection broken.
         assert!(fixture.client.agents_list(false).await.is_ok());
@@ -2739,7 +2816,7 @@ mod tests {
         };
         let (_, reply) = fixture.request("agents.list").await;
         reply.send(Ok(catalog.clone())).unwrap();
-        assert_eq!(selecting.await.unwrap().unwrap().id, "research");
+        assert_eq!(selecting.await.unwrap().unwrap().agent.id, "research");
 
         fixture.restart().await;
         let sending = start_send_to(&state, &fixture, "same Gateway", "research");
@@ -2773,7 +2850,7 @@ mod tests {
                 state
                     .selected_agent(&gateway, MissingSelection::FallBackToDefault, false)
                     .await
-                    .map(|(agent, _)| agent.map(|agent| agent.id))
+                    .map(|(agent, _)| agent.map(|agent| agent.agent.id))
             })
         };
         let (_, reply) = fixture.request("agents.list").await;
@@ -2781,7 +2858,12 @@ mod tests {
         assert_eq!(identity.await.unwrap().unwrap(), None);
         let sending = start_send_to(&state, &fixture, "draft from the old Gateway", "research");
         assert_eq!(
-            sending.await.unwrap().err().as_deref(),
+            sending
+                .await
+                .unwrap()
+                .err()
+                .as_ref()
+                .and_then(Value::as_str),
             Some("Choose an agent before sending.")
         );
         fixture.no_request().await;
@@ -2824,7 +2906,7 @@ mod tests {
                     "agents": [{"id": "work", "name": "Research"}, {"id": "personal"}],
                 })))
                 .unwrap();
-            assert_eq!(selecting.await.unwrap().unwrap().id, "work");
+            assert_eq!(selecting.await.unwrap().unwrap().agent.id, "work");
 
             let mut first = Some(start_send(&state, &fixture, "hello"));
             let (request, reply) = fixture.request("chat.send").await;
@@ -2859,6 +2941,8 @@ mod tests {
                         .await
                         .unwrap()
                         .unwrap_err()
+                        .as_str()
+                        .unwrap()
                         .contains("truncated"));
                     None
                 }
@@ -2871,6 +2955,7 @@ mod tests {
                             .select_agent(&fixture.client, "work")
                             .await
                             .unwrap()
+                            .agent
                             .id,
                         "work"
                     );
@@ -2905,7 +2990,7 @@ mod tests {
                     assert!(refreshing.await.unwrap().is_ok());
                     if matches!(selection, Selection::SameAgentBecomesDefault) {
                         let selected = state.select_agent(&fixture.client, "work").await.unwrap();
-                        assert!(selected.is_default);
+                        assert!(selected.agent.is_default);
                     }
                 }
                 _ => {
@@ -2914,6 +2999,7 @@ mod tests {
                             .select_agent(&fixture.client, "personal")
                             .await
                             .unwrap()
+                            .agent
                             .id,
                         "personal"
                     );
@@ -2933,7 +3019,11 @@ mod tests {
                         panic!("an invalidated A ACK must not request history");
                     }
                 };
-                assert!(result.unwrap_err().contains("newer Quick Chat request"));
+                assert!(result
+                    .unwrap_err()
+                    .as_str()
+                    .unwrap()
+                    .contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
             let switched = matches!(
@@ -2958,6 +3048,8 @@ mod tests {
                     .await
                     .unwrap()
                     .unwrap_err()
+                    .as_str()
+                    .unwrap()
                     .contains("newer Quick Chat request"));
             }
             if switched {
@@ -3519,7 +3611,11 @@ mod tests {
             );
         } else {
             assert!(
-                result.unwrap_err().contains("without sending again"),
+                result
+                    .unwrap_err()
+                    .as_str()
+                    .unwrap()
+                    .contains("without sending again"),
                 "{case}"
             );
             // Even a rejected window remains terminal: retry must only load history.
@@ -3604,7 +3700,13 @@ mod tests {
         reply
             .send(Ok(json!({"runId": "different-run", "status": "ok"})))
             .unwrap();
-        assert!(first.await.unwrap().unwrap_err().contains("different"));
+        assert!(first
+            .await
+            .unwrap()
+            .unwrap_err()
+            .as_str()
+            .unwrap()
+            .contains("different"));
         let retry = start_send(&state, &fixture, "hello");
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"]["idempotencyKey"], key);
@@ -3666,6 +3768,8 @@ mod tests {
                 send.await
                     .unwrap()
                     .unwrap_err()
+                    .as_str()
+                    .unwrap()
                     .contains("without sending again"),
                 "{case}"
             );

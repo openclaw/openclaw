@@ -248,7 +248,7 @@ const elements = {
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 let agents = [];
 let activeIdentity;
-let draftAgentId;
+let draftRecipient;
 let selectingAgent = false;
 let identityRequestSequence = 0;
 let sending = false;
@@ -992,7 +992,6 @@ function handleChatEvent(payload) {
 function renderIdentity(identity) {
   const name = identity?.name?.trim() || "Agent";
   activeIdentity = identity;
-  if (elements.input.value.trim()) draftAgentId ??= identity?.id;
   renderAvatar(elements.agentAvatar, identity === null ? { name: "?" } : identity);
   elements.agentChip.title = identity === null ? "Choose agent" : name;
   elements.input.placeholder = identity === null ? "Choose an agent to send" : `Message ${name}`;
@@ -1069,8 +1068,10 @@ async function selectAgent(agentId) {
     if (gatewayGeneration !== owner) return;
     identityRequestSequence += 1;
     if (activeIdentity?.id !== identity.id) clearReply();
-    draftAgentId = undefined;
+    draftRecipient = elements.input.value.trim() ? identity.recipient : undefined;
     renderIdentity(identity);
+    sendError = "";
+    renderStatus();
     closePopover();
   } catch (error) {
     if (gatewayGeneration !== owner) return;
@@ -1335,12 +1336,14 @@ async function send(openDashboard) {
       // The first typed stop is session-wide; replay may only stop the original run.
       draftStopTarget = { ...expectedReply, retryRunId: activeReply.runId };
     }
-    // A passive chip refresh does not confirm a new recipient for an existing draft.
-    const displayedAgentId = activeIdentity?.id;
-    const recipientChanged = draftAgentId !== undefined && draftAgentId !== displayedAgentId;
+    const displayedRecipient = activeIdentity?.recipient;
+    const recipientChanged =
+      draftRecipient?.agentId !== displayedRecipient?.agentId ||
+      draftRecipient?.gateway?.endpoint !== displayedRecipient?.gateway?.endpoint ||
+      draftRecipient?.gateway?.ownership !== displayedRecipient?.gateway?.ownership;
     const result = await invoke("quickchat_send", {
       message,
-      displayedAgentId: recipientChanged ? undefined : displayedAgentId,
+      displayedRecipient: recipientChanged ? undefined : displayedRecipient,
       expectedReply,
     });
     if (!result || typeof result.sessionKey !== "string") {
@@ -1359,7 +1362,7 @@ async function send(openDashboard) {
     sending = false;
     sendError = "";
     elements.input.value = "";
-    draftAgentId = undefined;
+    draftRecipient = undefined;
     draftStopTarget = null;
     if (visibilitySequence !== sendVisibilitySequence || hiding) {
       clearPendingChat();
@@ -1399,12 +1402,17 @@ async function send(openDashboard) {
       updateSendButton();
       return;
     }
-    sendError = friendlyError(error);
+    if (error?.recipient) {
+      draftRecipient = error.recipient;
+      renderIdentity(error);
+      sendError = `Draft kept. Check the connection, then send again to ${elements.agentChip.title}.`;
+    } else {
+      sendError = friendlyError(error);
+    }
     renderStatus();
     updateSendButton();
     elements.input.focus();
     // A strict send failure can mean the pinned agent vanished; re-sync the chip.
-    draftAgentId = undefined;
     void refreshAgents();
   }
 }
@@ -1420,7 +1428,8 @@ async function showDashboard(runId = null) {
 
 window.addEventListener("resize", scheduleWidgetSync);
 elements.input.addEventListener("input", () => {
-  draftAgentId = elements.input.value.trim() ? draftAgentId ?? activeIdentity?.id : undefined;
+  if (!elements.input.value.trim()) draftRecipient = undefined;
+  else if (draftRecipient === undefined) draftRecipient = activeIdentity?.recipient ?? null;
   draftStopTarget = null;
   sendError = "";
   renderStatus();

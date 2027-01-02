@@ -207,6 +207,11 @@ Open Quick Chat with `Ctrl+Shift+Space` or the **Quick Chat** tray item. On X11,
 use the gear to change the shortcut and the **Quick Chat shortcut** tray toggle
 to turn it off.
 
+Dismiss Quick Chat to keep an unsent draft. If you change connections while a
+draft is waiting, the first Send keeps it and asks you to check the recipient.
+Check the connection and agent, then send again to confirm, or choose an agent
+explicitly.
+
 | Input                 | Action                                              |
 | --------------------- | --------------------------------------------------- |
 | Return / Shift-Return | Send / add a newline                                |
