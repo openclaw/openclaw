@@ -322,7 +322,13 @@ class ChatController internal constructor(
     loadGatewayInboundImage = { gatewayId, sessionKey, agentId, source ->
       session.loadInboundImage(gatewayId, inboundMediaBasePath(), sessionKey, agentId, source)
     },
-    loadGatewayMediaArtifact = session::loadMediaArtifact,
+    loadGatewayMediaArtifact = { gatewayId, sessionKey, agentId, artifactId, kind, playbackRendition, download ->
+      if (kind == GatewayMediaKind.File && isInboundMediaSource(artifactId)) {
+        session.openInboundFile(gatewayId, inboundMediaBasePath(), sessionKey, agentId, artifactId)
+      } else {
+        session.loadMediaArtifact(gatewayId, sessionKey, agentId, artifactId, kind, playbackRendition, download)
+      }
+    },
     commandOutbox = commandOutbox,
     recordModelRecent = recordModelRecent,
     onSessionDeleted = onSessionDeleted,
@@ -11313,7 +11319,7 @@ internal fun parseChatMessageContents(obj: JsonObject): List<ChatMessageContent>
       ?: obj["content"].asStringOrNull()?.let { listOf(ChatMessageContent(type = "text", text = it)) }
       ?: obj["text"].asStringOrNull()?.let { listOf(ChatMessageContent(type = "text", text = it)) }
       ?: emptyList()
-  val content = parsed + parseHistoryMediaImages(obj, parsed)
+  val content = parsed + parseHistoryMediaAttachments(obj, parsed)
   val transcriptAudio = parseTranscriptAudioContents(obj)
   if (transcriptAudio.isEmpty()) return content
   val matched = BooleanArray(transcriptAudio.size)
@@ -11386,29 +11392,43 @@ internal fun parseChatMessageCost(obj: JsonObject): ChatMessageCost? {
   return parse(direct) ?: parse(nested)
 }
 
+private fun historyMediaMimeType(fact: JsonObject): String? = fact["contentType"].asStringOrNull() ?: fact["mimeType"].asStringOrNull()
+
+private fun historyMediaType(fact: JsonObject): String {
+  val mimeType = historyMediaMimeType(fact)
+  val mimeKind = mimeType?.substringBefore('/')
+  val isSvg = mimeType?.substringBefore(';')?.trim().equals("image/svg+xml", ignoreCase = true)
+  return when (val kind = fact["kind"].asStringOrNull() ?: mimeKind) {
+    "audio" -> if (mimeKind == null || mimeKind == kind) kind else "file"
+    "image" -> if (isSvg || mimeKind == "audio" || mimeKind == "video") "file" else kind
+    "video" -> if (mimeKind == "audio" || mimeKind == "image") "file" else kind
+    else -> "file"
+  }
+}
+
 /**
- * When the Gateway rewrites a user turn (e.g. with a voice transcription) the photo can survive
- * only in `__openclaw.media`. Restore managed and canonical inbound images; inbound
+ * When the Gateway rewrites a user turn (e.g. with a voice transcription) the attachment can survive
+ * only in `__openclaw.media`. Restore managed and canonical inbound media except audio; inbound
  * references are loaded through the Gateway's authenticated assistant-media route.
  */
-private fun parseHistoryMediaImages(
+private fun parseHistoryMediaAttachments(
   obj: JsonObject,
   existing: List<ChatMessageContent>,
 ): List<ChatMessageContent> {
   val facts = obj["__openclaw"].asObjectOrNull()?.get("media").asArrayOrNull() ?: return emptyList()
   return facts.mapNotNull { element ->
     val fact = element.asObjectOrNull() ?: return@mapNotNull null
-    val mimeType = fact["contentType"].asStringOrNull()
-    val kind = fact["kind"].asStringOrNull() ?: mimeType?.substringBefore('/')
-    if (kind != "image" || mimeType.equals("image/svg+xml", ignoreCase = true)) return@mapNotNull null
+    val mimeType = historyMediaMimeType(fact)
+    val type = historyMediaType(fact)
+    if (type == "audio") return@mapNotNull null
     val url = (fact["url"] ?: fact["path"]).asStringOrNull()?.trim()
-    val artifactId = managedImageArtifactId(url)
+    val artifactId = if (type == "image") managedImageArtifactId(url) else managedMediaArtifactId(url)
     if (artifactId == null && !isInboundMediaSource(url)) return@mapNotNull null
-    if (existing.any { it.type == "image" && ((artifactId != null && it.artifactId == artifactId) || (url != null && it.url == url)) }) {
+    if (existing.any { (artifactId != null && it.artifactId == artifactId) || (url != null && it.url == url) }) {
       return@mapNotNull null
     }
     ChatMessageContent(
-      type = "image",
+      type = type,
       mimeType = mimeType,
       fileName = fact["fileName"].asStringOrNull(),
       artifactId = artifactId,
@@ -11481,13 +11501,10 @@ private fun parseHistoryMediaAudio(obj: JsonObject): List<ChatMessageContent> {
   val facts = obj["__openclaw"].asObjectOrNull()?.get("media").asArrayOrNull() ?: return emptyList()
   return facts.mapNotNull { element ->
     val fact = element.asObjectOrNull() ?: return@mapNotNull null
-    val mimeType = fact["contentType"].asStringOrNull() ?: fact["mimeType"].asStringOrNull()
-    val kind = fact["kind"].asStringOrNull() ?: mimeType?.substringBefore('/')
-    // An explicit `kind: "audio"` is enough; a MIME type, when present, must still be audio.
-    if (kind != "audio" || (mimeType != null && !mimeType.startsWith("audio/"))) return@mapNotNull null
+    if (historyMediaType(fact) != "audio") return@mapNotNull null
     ChatMessageContent(
       type = "audio",
-      mimeType = mimeType,
+      mimeType = historyMediaMimeType(fact),
       fileName =
         fact.nonBlankString("fileName")
           ?: fact["url"].asStringOrNull()?.substringAfterLast('/')?.takeIf(String::isNotBlank),

@@ -52,10 +52,10 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
   val key: String
   val stem: String
   when {
-    type == "image" && !base64.isNullOrBlank() -> {
+    (type == "image" || type == "file") && !base64.isNullOrBlank() -> {
       source = ChatExportSource.Inline(base64)
       key = "inline:${base64.length}:${base64.hashCode()}"
-      stem = "image"
+      stem = if (type == "image") "image" else "attachment"
     }
 
     type == "image" -> {
@@ -66,7 +66,8 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
     }
 
     isAudioAttachment() || isVideoAttachment() || type == "file" -> {
-      val artifact = artifactId?.trim()?.takeIf(String::isNotEmpty) ?: return null
+      val loadKey = if (type == "file") imageLoadKey() else artifactId
+      val artifact = loadKey?.trim()?.takeIf(String::isNotEmpty) ?: return null
       val kind =
         when {
           isAudioAttachment() -> GatewayMediaKind.Audio

@@ -69,13 +69,30 @@ private suspend fun GatewayLoadedMedia.Streaming.streamTo(
   openSink: GatewayMediaSink,
   maximumBytes: Long,
   onProgress: (written: Long, total: Long?) -> Unit,
+): GatewayMediaDownload {
+  val attempts = listOf(headers) + fallbackHeaders
+  attempts.dropLast(1).forEach { attempt ->
+    try {
+      return streamOnce(attempt, openSink, maximumBytes, onProgress)
+    } catch (refused: GatewayMediaHttpFailure) {
+      if (refused.statusCode != 401 && refused.statusCode != 403) throw refused
+    }
+  }
+  return streamOnce(attempts.last(), openSink, maximumBytes, onProgress)
+}
+
+private suspend fun GatewayLoadedMedia.Streaming.streamOnce(
+  requestHeaders: Map<String, String>,
+  openSink: GatewayMediaSink,
+  maximumBytes: Long,
+  onProgress: (written: Long, total: Long?) -> Unit,
 ): GatewayMediaDownload =
   withContext(Dispatchers.IO) {
     val request =
       Request
         .Builder()
         .url(url)
-        .apply { headers.forEach { (name, value) -> header(name, value) } }
+        .apply { requestHeaders.forEach { (name, value) -> header(name, value) } }
         .build()
     val call = client.newCall(request)
     suspendCancellableCoroutine { continuation ->

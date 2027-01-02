@@ -7,6 +7,8 @@ import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
+import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.OutgoingAttachment
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
@@ -56,6 +58,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.WebSocket
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -82,10 +88,20 @@ import java.util.concurrent.atomic.AtomicReference
 private const val FILE_CHAT = "agent:main:file-proof"
 private const val PDF_NAME = "release-report.pdf"
 private const val CSV_NAME = "release-metrics.csv"
+private const val SENT_NAME = "my-plan.csv"
+private const val RECORDING_NAME = "interview.m4a"
 private const val FILE_READY_TIMEOUT_MS = 15_000L
 private const val DOWNLOAD_FAILURE = "Download failed. Check your connection and try again."
 private const val VIEWER_FAILURE = "No app can open this file. Use Share to send it to another app."
 private const val CLIP_NAME = "release-clip.mp4"
+private const val FILE_UNAVAILABLE = "File unavailable. Ask for it to be sent again."
+private const val SENT_HISTORY_MESSAGE =
+  """,{"role":"user","content":"Here is my plan.","idempotencyKey":"sent-file:user","__openclaw":{"id":"sent-file","media":[
+    {"url":"media://inbound/my-plan.csv","kind":"document","contentType":"text/csv","fileName":"$SENT_NAME"},
+    {"url":"media://inbound/interview.m4a","kind":"document","mimeType":"audio/mp4","fileName":"$RECORDING_NAME"}
+  ]}}"""
+private val SENT_BYTES = "day,stop\nmonday,harbour\n".toByteArray()
+private val RECORDING_BYTES = "synthetic recording".toByteArray()
 private val CSV_BYTES = "check,status\nbuild,passed\ntests,passed\n".toByteArray()
 private val CLIP_BYTES = ByteArray(4096) { (it % 241).toByte() }
 
@@ -277,6 +293,72 @@ class ChatFileAttachmentLayoutTest {
     assertEquals(listOf(PDF_NAME, CSV_NAME), streams.map { it.lastPathSegment })
   }
 
+  @Test
+  fun sentDocumentStaysUsableBeforeAndAfterHistoryReplacesIt() {
+    sendPlan()
+    readAndShareSentPlan()
+    assertTrue("The sender's own copy needs no download", gateway.inboundRequests.isEmpty())
+
+    gateway.sentFileInHistory.set(true)
+    composeRule.runOnIdle { model.refreshChat() }
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      model.chatMessages.value.any { it.entryId == "sent-file" }
+    }
+    composeRule.waitForIdle()
+    readAndShareSentPlan()
+
+    composeRule.onNodeWithText(RECORDING_NAME, useUnmergedTree = true).performClick()
+    composeRule.onNodeWithText("Open").performClick()
+    val recording = awaitLaunch()
+    checkExport(recording, checkNotNull(recording.data), "audio/mp4", RECORDING_BYTES)
+    assertEquals(
+      listOf("media://inbound/my-plan.csv", "media://inbound/interview.m4a"),
+      gateway.inboundRequests.map { it.requestUrl?.queryParameter("source") },
+    )
+  }
+
+  @Test
+  fun sentDocumentIsReadAndSharedWithoutTheGateway() {
+    sendPlan()
+    gateway.dropConnection()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      !model.chatHealthOk.value
+    }
+    composeRule.waitForIdle()
+    readAndShareSentPlan()
+    assertTrue(gateway.inboundRequests.isEmpty() && gateway.fileDownloadIds().isEmpty())
+  }
+
+  private fun sendPlan() {
+    val sent =
+      runBlocking {
+        runtime.sendChatForOwnerAwaitAcceptance(
+          owner = ChatComposerOwner(gateway.endpoint.stableId, "main", FILE_CHAT),
+          message = "Here is my plan.",
+          thinking = "off",
+          attachments = listOf(OutgoingAttachment("file", "text/csv", SENT_NAME, Base64.getEncoder().encodeToString(SENT_BYTES))),
+          idempotencyKey = "sent-file",
+        )
+      }
+    assertTrue(sent)
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
+      shadowOf(Looper.getMainLooper()).idle()
+      composeRule.onAllNodesWithText(SENT_NAME, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
+  }
+
+  private fun readAndShareSentPlan() {
+    composeRule.onNodeWithText(FILE_UNAVAILABLE, useUnmergedTree = true).assertDoesNotExist()
+    composeRule.onNodeWithText(SENT_NAME, useUnmergedTree = true).performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("monday,harbour", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithContentDescription("Share $SENT_NAME").performClick()
+    val shared = shareIntent(awaitLaunch())
+    checkExport(shared, stream(shared), "text/csv", SENT_BYTES)
+    composeRule.onNodeWithContentDescription("Close").performClick()
+  }
+
   /** The video-only message is the topmost assistant bubble; long-press its padding, not the player. */
   private fun openVideoMessageMenu() {
     val bubbles = composeRule.onAllNodesWithContentDescription("OpenClaw")
@@ -381,8 +463,31 @@ private class FileAttachmentGateway : AutoCloseable {
   val failNext = AtomicBoolean(false)
   val downloads = CopyOnWriteArrayList<JsonObject>()
   val pdfBytes = syntheticPdf()
-  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  private val operatorSocket = AtomicReference<WebSocket?>(null)
+  private val offline = AtomicBoolean(false)
+  val sentFileInHistory = AtomicBoolean(false)
+  val inboundRequests = CopyOnWriteArrayList<RecordedRequest>()
+  private val server =
+    GatewayWireTestServer(
+      httpResponse = { request ->
+        if (request.requestUrl?.encodedPath?.endsWith("/__openclaw__/assistant-media") == true) {
+          inboundRequests += request
+          val recording = request.requestUrl?.queryParameter("source")?.endsWith(".m4a") == true
+          MockResponse()
+            .setHeader("Content-Type", if (recording) "audio/mp4" else "text/csv")
+            .setBody(Buffer().write(if (recording) RECORDING_BYTES else SENT_BYTES))
+        } else {
+          MockResponse().setResponseCode(404)
+        }
+      },
+      prepareResponse = ::response,
+    )
   val endpoint get() = server.endpoint
+
+  fun dropConnection() {
+    offline.set(true)
+    check(checkNotNull(operatorSocket.get()).close(1001, "offline"))
+  }
 
   fun hasHeldDownload(): Boolean = heldDownload.get() != null
 
@@ -457,10 +562,12 @@ private class FileAttachmentGateway : AutoCloseable {
       }
       return {}
     }
+    if (method == "connect" && offline.get()) return {}
     respond(
       when (method) {
         "connect" -> {
           val role = params.getValue("role").jsonPrimitive.content
+          if (role == "operator") operatorSocket.set(request.socket)
           Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"file-proof","version":"proof"},"features":{"methods":["agents.list","artifacts.download","chat.history","chat.metadata","models.list","health","sessions.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
         }
 
@@ -485,7 +592,7 @@ private class FileAttachmentGateway : AutoCloseable {
           {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
           {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
           {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results. See [Launch notes.md](notes/launch.md)."}
-        ],"__openclaw":{"id":"file-answer"}}
+        ],"__openclaw":{"id":"file-answer"}}${if (sentFileInHistory.get()) SENT_HISTORY_MESSAGE else ""}
       ]""",
               ) as JsonArray,
             )
@@ -496,6 +603,13 @@ private class FileAttachmentGateway : AutoCloseable {
           Json
             .parseToJsonElement("""{"sessionKey":"$FILE_CHAT","file":{"path":"notes/launch.md","name":"launch.md","kind":"read","missing":false,"content":"Doors open at noon.","contentEncoding":"utf8","mimeType":"text/markdown"}}""")
             .takeIf { params["sessionKey"]?.jsonPrimitive?.content == FILE_CHAT && params["path"]?.jsonPrimitive?.content == "notes/launch.md" }
+        }
+
+        "chat.send" -> {
+          buildJsonObject {
+            put("runId", params.getValue("idempotencyKey"))
+            put("status", JsonPrimitive("started"))
+          }
         }
 
         "chat.metadata" -> {

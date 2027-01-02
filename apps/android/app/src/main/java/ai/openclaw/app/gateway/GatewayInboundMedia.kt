@@ -5,7 +5,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,6 +45,41 @@ internal fun resolveGatewayMediaBasePath(
   return location.build().encodedPath.trimEnd('/')
 }
 
+internal fun inboundMediaRequests(
+  gatewayUrl: String,
+  basePath: String,
+  source: String,
+  sessionKey: String,
+  agentId: String?,
+  acceptHeader: String,
+  headers: Map<String, String>,
+  credentials: List<String>,
+  dedicatedHeaderAvailable: Boolean,
+  preserveProxyAuthorization: Boolean,
+): List<Request> {
+  if (!isInboundMediaSource(source)) return emptyList()
+  val url =
+    gatewayUrl
+      .toHttpUrlOrNull()
+      ?.newBuilder()
+      ?.encodedPath("${basePath.trimEnd('/')}/__openclaw__/assistant-media")
+      ?.query(null)
+      ?.fragment(null)
+      ?.addQueryParameter("source", source.trim())
+      ?.addQueryParameter("sessionKey", sessionKey)
+      ?.apply { agentId?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("agentId", it) } }
+      ?.build() ?: return emptyList()
+  val baseRequest =
+    Request
+      .Builder()
+      .url(url)
+      .header("Accept", acceptHeader)
+      .apply {
+        headers.forEach { (name, value) -> header(name, value) }
+      }.build()
+  return GatewayHttpAuthorization.readRequests(baseRequest, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization)
+}
+
 /** Reads Gateway-owned image routes with the current connection's HTTP policy and credentials. */
 internal class GatewayImageLoader(
   client: OkHttpClient,
@@ -58,55 +92,12 @@ internal class GatewayImageLoader(
       .build()
 
   suspend fun loadInboundImage(
-    gatewayUrl: String,
-    basePath: String,
-    source: String,
-    sessionKey: String,
-    agentId: String?,
-    headers: Map<String, String>,
-    credentials: List<String>,
-    dedicatedHeaderAvailable: Boolean = false,
-    preserveProxyAuthorization: Boolean = false,
+    requests: List<Request>,
     withEnqueue: (() -> Unit) -> Unit,
   ): GatewayLoadedImage? {
-    if (!isInboundMediaSource(source)) return null
-    val url =
-      gatewayUrl
-        .toHttpUrlOrNull()
-        ?.newBuilder()
-        ?.encodedPath("${basePath.trimEnd('/')}/__openclaw__/assistant-media")
-        ?.query(null)
-        ?.fragment(null)
-        ?.addQueryParameter("source", source.trim())
-        ?.addQueryParameter("sessionKey", sessionKey)
-        ?.apply { agentId?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("agentId", it) } }
-        ?.build() ?: return null
-    return load(url, headers, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization, GatewayMediaKind.Image.maximumBufferedBytes, 20, withEnqueue) { mime ->
-      mime.startsWith("image/") && mime != "image/svg+xml"
-    }
-  }
-
-  private suspend fun load(
-    url: HttpUrl,
-    headers: Map<String, String>,
-    credentials: List<String>,
-    dedicatedHeaderAvailable: Boolean,
-    preserveProxyAuthorization: Boolean,
-    maximumBytes: Long,
-    timeoutSeconds: Long,
-    withEnqueue: (() -> Unit) -> Unit,
-    acceptsMimeType: (String) -> Boolean,
-  ): GatewayLoadedImage? {
-    val baseRequest =
-      Request
-        .Builder()
-        .url(url)
-        .header("Accept", "image/*")
-        .apply {
-          headers.forEach { (name, value) -> header(name, value) }
-        }.build()
-    for (request in GatewayHttpAuthorization.readRequests(baseRequest, credentials, dedicatedHeaderAvailable, preserveProxyAuthorization)) {
-      val (code, image) = fetch(request, maximumBytes, timeoutSeconds, acceptsMimeType, withEnqueue)
+    for (request in requests) {
+      val (code, image) =
+        fetch(request, GatewayMediaKind.Image.maximumBufferedBytes, 20, { mime -> mime.startsWith("image/") && mime != "image/svg+xml" }, withEnqueue)
       if (code != 401 && code != 403) return image
     }
     return null
