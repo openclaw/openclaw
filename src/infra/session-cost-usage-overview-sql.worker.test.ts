@@ -30,9 +30,11 @@ function overviewReader(
     sessionFileOf = (sessionId) => sessionId,
     readCache,
     viewer,
+    creatorKeys,
+    incremental,
   }: Pick<WorkerInput, "readCache"> &
     Partial<Pick<WorkerInput, "listFiles" | "sessionFileOf">> &
-    Partial<Pick<UsageOverviewSqlOperation, "page" | "viewer">>) =>
+    Partial<Pick<UsageOverviewSqlOperation, "page" | "viewer" | "creatorKeys" | "incremental">>) =>
     readUsageOverviewSqlInWorker({
       operation: {
         kind: "overview-sql",
@@ -42,6 +44,8 @@ function overviewReader(
         grouping,
         page,
         ...(viewer ? { viewer } : {}),
+        ...(creatorKeys ? { creatorKeys } : {}),
+        ...(incremental ? { incremental } : {}),
       },
       agentId: "main",
       listFiles,
@@ -361,6 +365,132 @@ it("parses entries only for the requested page of a deep single-agent read", asy
       expect(Object.keys(result.report.entries).toSorted()).toEqual(expected.toSorted());
     } finally {
       parse.mockRestore();
+    }
+  });
+});
+
+it("matches full overview totals in creatorsOnly mode and reuses unchanged sessions incrementally", async () => {
+  await withOpenClawTestState({ label: "usage-overview-creators-incremental" }, async (state) => {
+    const now = Date.now();
+    const storePath = path.join(state.sessionsDir("main"), "sessions.json");
+    const alice = { type: "human" as const, source: "profile" as const, id: "profile-alice" };
+    const bob = { type: "human" as const, source: "profile" as const, id: "profile-bob" };
+    for (let index = 0; index < 4; index += 1) {
+      const scope = {
+        agentId: "main",
+        sessionKey: `agent:main:dashboard:inc-${index}`,
+        sessionId: `inc-${index}`,
+        storePath,
+      };
+      await upsertSessionEntryCore(scope, {
+        sessionId: scope.sessionId,
+        updatedAt: now - 120_000 + index * 1_000,
+        createdActor: index < 2 ? alice : bob,
+        ...(index === 3 ? { visibility: "draft" } : {}),
+      });
+      await writeUsage(scope, state.workspaceDir, 100 * (index + 1), now - 120_000 + index * 1_000);
+    }
+    await cacheMainSessionUsage();
+
+    const readOverview = overviewReader(now, 7, "instance");
+    const { db } = openOpenClawAgentDatabase({ agentId: "main" });
+    const full = await readOverview({
+      readCache: async (read) => read(db),
+    });
+    const cold = await readOverview({
+      page: { creatorsOnly: true, size: 0, sort: "recent", ascending: false, selected: [] },
+      creatorKeys: [JSON.stringify(["profile", "profile-alice"])],
+      incremental: { epoch: "e1", toRevision: 1 },
+      readCache: async (read) => read(db),
+    });
+    if (!("report" in full) || !("report" in cold)) {
+      throw new Error("expected reports");
+    }
+    const normalizeActivity = (rows: typeof full.report.creatorActivity) =>
+      rows.map((row) => ({
+        ...row,
+        days: row.days ? row.days.split(",").map(Number) : [],
+      }));
+    expect(cold.report.creators).toEqual(full.report.creators);
+    expect(cold.report.creatorDays).toEqual(full.report.creatorDays);
+    expect(normalizeActivity(cold.report.creatorActivity)).toEqual(
+      normalizeActivity(full.report.creatorActivity),
+    );
+
+    const updatedScope = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:inc-0",
+      sessionId: "inc-0",
+      storePath,
+    };
+    await writeUsage(updatedScope, state.workspaceDir, 250, now - 10_000);
+    await cacheMainSessionUsage();
+
+    const queries: string[] = [];
+    const original = db.prepare.bind(db);
+    const prepare = vi.spyOn(db, "prepare").mockImplementation((text: string) => {
+      queries.push(text);
+      return original(text);
+    });
+    try {
+      const warm = await readOverview({
+        page: { creatorsOnly: true, size: 0, sort: "recent", ascending: false, selected: [] },
+        creatorKeys: [JSON.stringify(["profile", "profile-alice"])],
+        incremental: {
+          epoch: "e1",
+          fromRevision: 1,
+          toRevision: 2,
+          dirtySessionIds: ["inc-0"],
+          dirtySessionKeys: ["agent:main:dashboard:inc-0"],
+        },
+        readCache: async (read) => read(db),
+      });
+      const switched = await readOverview({
+        page: { creatorsOnly: true, size: 0, sort: "recent", ascending: false, selected: [] },
+        creatorKeys: [JSON.stringify(["profile", "profile-bob"])],
+        incremental: {
+          epoch: "e1",
+          fromRevision: 2,
+          toRevision: 2,
+          dirtySessionIds: [],
+          dirtySessionKeys: [],
+        },
+        readCache: async (read) => read(db),
+      });
+      if (!("report" in warm) || !("report" in switched)) {
+        throw new Error("expected incremental reports");
+      }
+      expect(
+        queries.some(
+          (text) => text.includes("FROM session_usage_quarters") && !text.includes("source_id IN"),
+        ),
+      ).toBe(false);
+      const freshAfter = await readOverview({
+        readCache: async (read) => read(db),
+      });
+      if (!("report" in freshAfter)) {
+        throw new Error("expected fresh report");
+      }
+      expect(warm.report.creators).toEqual(freshAfter.report.creators);
+      expect(warm.report.creatorDays).toEqual(freshAfter.report.creatorDays);
+      expect(switched.report.creators).toEqual(freshAfter.report.creators);
+
+      const restricted = await readOverview({
+        page: { creatorsOnly: true, size: 0, sort: "recent", ascending: false, selected: [] },
+        viewer: { creatorIds: ["profile-alice"], sessionCap: "view" },
+        creatorKeys: [JSON.stringify(["profile", "profile-bob"])],
+        incremental: { epoch: "e1", toRevision: 2 },
+        readCache: async (read) => read(db),
+      });
+      if (!("report" in restricted)) {
+        throw new Error("expected restricted report");
+      }
+      expect(
+        restricted.report.creators.find((row) => row.actor?.includes("profile-bob"))?.totals
+          ?.total_tokens,
+      ).toBe(300);
+    } finally {
+      prepare.mockRestore();
     }
   });
 });

@@ -1,5 +1,6 @@
 import type { AssistantMessage, Model } from "@openclaw/llm-core";
 import { coerceErrorMessage, extractErrorCode } from "@openclaw/normalization-core/error-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { temporaryAuthorizationFailureKind } from "./errors.js";
 import type { AgentEvent, AgentMessage } from "./types.js";
 
@@ -51,7 +52,16 @@ export function isTurnHandoffAbort(signal: AbortSignal | undefined): boolean {
 export async function appendInterruptedTurnMessage(
   messages: AgentMessage[],
   emit: (event: AgentEvent) => Promise<void> | void,
+  signal?: AbortSignal,
 ): Promise<void> {
+  const last = messages.at(-1);
+  if (
+    asOptionalRecord(signal?.reason)?.modelSilent === true &&
+    last?.role === "assistant" &&
+    last.content.every((part) => part.type === "text" && !part.text.trim())
+  ) {
+    return;
+  }
   const interruption: AgentMessage = {
     role: "custom",
     customType: "openclaw:turn-aborted",
