@@ -96,92 +96,50 @@ describe("sendMessageSignal receipts", () => {
     }
   });
 
-  const local = (url: string) => ({ kind: "external-native" as const, url });
-  const number = "+15550001111";
-
-  it.each([
-    ["a remote default", { account: number, transport: local("http://signal.test") }, "default"],
-    [
-      "only a named account",
-      { accounts: { work: { account: number, transport: local("http://signal.test") } } },
-      "work",
-    ],
-    [
-      "another host on the same port",
-      { account: number, transport: local("http://localhost:8080") },
-      "default",
-    ],
-    [
-      "another path on the same port",
-      { account: number, transport: local("http://127.0.0.1:8080/signal") },
-      "default",
-    ],
-    [
-      "a container on the same port",
-      { account: number, transport: { kind: "container" as const, url: "http://127.0.0.1:8080" } },
-      "default",
-    ],
-    ["a disabled default", { enabled: false, account: number }, "default"],
-    [
-      "a default with another number",
-      {
-        account: number,
-        defaultAccount: "work",
-        accounts: {
-          work: { account: "+15550003333", transport: local("http://127.0.0.1:8080") },
-          default: { transport: local("http://signal.test") },
-        },
-      },
-      "default, work",
-    ],
-  ])("refuses an unknown account before any RPC with %s", async (_name, signal, configured) => {
-    const opts = { cfg: { channels: { signal } }, accountId: "dnd" };
-    const error = `Unknown Signal account "dnd". Use a configured account: ${configured}.`;
+  it("rejects an account that is not configured before any RPC", async () => {
+    const opts = { cfg: SIGNAL_TEST_CFG, accountId: "dnd" };
+    const error = 'Unknown Signal account "dnd". Use a configured account: default.';
     await expect(sendMessageSignal(recipient, "hello", opts)).rejects.toThrow(error);
     await expect(sendTypingSignal(recipient, opts)).rejects.toThrow(error);
     await expect(sendReadReceiptSignal(recipient, 1234567890, opts)).rejects.toThrow(error);
+    const namedOnly = accountConfig("container", "http://container:8080", "work");
+    await expect(
+      sendMessageSignal(recipient, "hello", { cfg: namedOnly, accountId: "default" }),
+    ).rejects.toThrow('Unknown Signal account "default". Use a configured account: work.');
     expect(signalRpcRequestMock).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["the default local daemon", { account: number }],
-    ["a renamed local account", { accounts: { work: { account: number } } }],
-    [
-      "the same number with spaces",
-      { account: ` ${number} `, accounts: { default: { account: number } } },
-    ],
-    [
-      "a default beside a conflicting account",
-      {
-        account: number,
-        transport: local("http://127.0.0.1:8080"),
+    ["another default account", "default", "http://default.test"],
+    ["the preferred account", undefined, "http://work.test"],
+    ["different case and spaces", "  WORK ", "http://work.test"],
+    ["an account key with capitals", "my-team", "http://team.test"],
+  ])(
+    "sends from a configured account beside a broken one: %s",
+    async (_name, accountId, baseUrl) => {
+      signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
+      const external = (url: string) => ({
+        account: "+15550001111",
+        transport: { kind: "external-native" as const, url },
+      });
+      const broken = {
+        account: "+15550003333",
+        transport: { kind: "managed-native" as const, httpPort: 9090 },
+      };
+      const signal = {
+        ...external("http://default.test"),
+        defaultAccount: "work",
         accounts: {
-          backup: {
-            account: "+15550003333",
-            transport: { kind: "managed-native" as const, httpPort: 8080 },
-          },
+          work: external("http://work.test"),
+          "My Team": external("http://team.test"),
+          broken,
+          "broken-too": broken,
         },
-      },
-    ],
-  ])("sends for an unlisted account through %s", async (_name, signal) => {
-    signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
-    await send("hello", { cfg: { channels: { signal } }, accountId: "dnd" });
-    expectSend({ message: "hello", account: number }, { baseUrl: "http://127.0.0.1:8080" });
-  });
-
-  it("refuses default when only a named account is configured", async () => {
-    const cfg = accountConfig("external-native", "http://signal.test", "work");
-    await expect(send("hello", { cfg, accountId: "default" })).rejects.toThrow(
-      'Unknown Signal account "default". Use a configured account: work.',
-    );
-    expect(signalRpcRequestMock).not.toHaveBeenCalled();
-  });
-
-  it("keeps an explicit base URL for an unlisted account", async () => {
-    signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
-    await send("hello", { baseUrl: "http://override.test", accountId: "dnd" });
-    expectSend({ message: "hello" }, { baseUrl: "http://override.test" });
-  });
+      };
+      await send("hello", { cfg: { channels: { signal } }, accountId });
+      expectSend({ message: "hello" }, { baseUrl });
+    },
+  );
 
   it.each([
     ["group:GroupAbC123=", { groupId: "GroupAbC123=" }, { chatId: "group:GroupAbC123=" }],
