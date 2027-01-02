@@ -358,6 +358,7 @@ function createGatewayPluginRuntimeBindings(
           signal.throwIfAborted();
           const { dispatchLowLevelChannelReplyFromConfig } =
             await import("../auto-reply/reply/dispatch-from-config.js");
+          signal.throwIfAborted();
           const sessionWorkerPlacementContext = getInProcessGatewayRequestContext(
             resolveBoundGatewayContext,
           );
@@ -380,6 +381,23 @@ function createGatewayPluginRuntimeBindings(
         signal.throwIfAborted();
         const admission = tryBeginGatewayIndependentRootWorkAdmission("channel:plugin-reply");
         if (!admission) {
+          const abortedSignal = params.replyOptions?.abortSignal?.aborted
+            ? params.replyOptions.abortSignal
+            : params.replyOptions?.turnAdoptionLifecycle?.abortSignal?.aborted
+              ? params.replyOptions.turnAdoptionLifecycle.abortSignal
+              : undefined;
+          if (abortedSignal) {
+            const abortModule: {
+              DispatchReplyOperationAbortedError: unknown;
+              throwIfDispatchInterrupted?: (reason: unknown) => void;
+            } = await import("../auto-reply/reply/dispatch-from-config.abort.js");
+            signal.throwIfAborted();
+            abortModule.throwIfDispatchInterrupted?.(abortedSignal.reason);
+            return {
+              queuedFinal: false,
+              counts: params.dispatcher?.getQueuedCounts() ?? { tool: 0, block: 0, final: 0 },
+            };
+          }
           throw new GatewayDrainingError();
         }
         try {

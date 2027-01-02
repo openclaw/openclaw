@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createTestLog } from "../../test/helpers/mock-logger.js";
+import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { createTerminalTool } from "../agents/tools/terminal-tool.js";
 import { withReplyDispatcher } from "../auto-reply/dispatch-dispatcher.js";
@@ -41,6 +42,8 @@ import {
   GatewayDrainingError,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -695,6 +698,255 @@ describe("loadGatewayPlugins", () => {
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
+  test("preserves handled cancellation when Gateway admission is closed during suspension", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const boundDispatch = getLastBoundReplyDispatch();
+    const prepared = prepareGatewaySuspend({
+      requestId: "plugin-reply-suspend-preaborted",
+      pauseScheduling: () => {},
+      resumeScheduling: () => {},
+    });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") {
+      throw new Error(`Expected ready suspension, got ${prepared.status}`);
+    }
+    try {
+      const directAbort = new AbortController();
+      directAbort.abort();
+      const directDispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      const getDirectQueuedCounts = vi
+        .spyOn(directDispatcher, "getQueuedCounts")
+        .mockReturnValue({ tool: 1, block: 2, final: 0 });
+      await expect(
+        withReplyDispatcher({
+          dispatcher: directDispatcher,
+          run: () =>
+            boundDispatch({
+              ctx: buildTestCtx(),
+              cfg: {},
+              dispatcher: directDispatcher,
+              replyOptions: { abortSignal: directAbort.signal },
+            }),
+        }),
+      ).resolves.toEqual({
+        queuedFinal: false,
+        counts: { tool: 1, block: 2, final: 0 },
+      });
+      expect(getDirectQueuedCounts).toHaveBeenCalled();
+
+      const lifecycleAbort = new AbortController();
+      lifecycleAbort.abort();
+      const onAdopted = vi.fn();
+      const lifecycleDispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      await expect(
+        withReplyDispatcher({
+          dispatcher: lifecycleDispatcher,
+          run: () =>
+            boundDispatch({
+              ctx: buildTestCtx(),
+              cfg: {},
+              dispatcher: lifecycleDispatcher,
+              replyOptions: {
+                turnAdoptionLifecycle: {
+                  onAdopted,
+                  abortSignal: lifecycleAbort.signal,
+                },
+              },
+            }),
+        }),
+      ).resolves.toEqual({
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      });
+      expect(onAdopted).not.toHaveBeenCalled();
+
+      expect(getGatewaySuspendStatus(prepared.suspensionId)).toMatchObject({
+        status: "ready",
+      });
+      expect(
+        prepareGatewaySuspend({
+          requestId: "plugin-reply-suspend-preaborted",
+          pauseScheduling: () => {},
+          resumeScheduling: () => {},
+        }),
+      ).toMatchObject({
+        status: "ready",
+        suspensionId: prepared.suspensionId,
+        activeCount: 0,
+        blockers: [],
+      });
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      resumeGatewaySuspend(prepared.suspensionId);
+    }
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("preserves handled cancellation and matches dispatch interruption handling when Gateway is draining", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const boundDispatch = getLastBoundReplyDispatch();
+    const abortModule: { throwIfDispatchInterrupted?: (reason: unknown) => void } =
+      await import("../auto-reply/reply/dispatch-from-config.abort.js");
+    markGatewayRestartDraining("restart");
+    try {
+      const normalAbort = new AbortController();
+      normalAbort.abort();
+      const restartAbort = new AbortController();
+      const restartError = createAgentRunRestartAbortError();
+      restartAbort.abort(restartError);
+
+      const normalDispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      await expect(
+        withReplyDispatcher({
+          dispatcher: normalDispatcher,
+          run: () =>
+            boundDispatch({
+              ctx: buildTestCtx(),
+              cfg: {},
+              dispatcher: normalDispatcher,
+              replyOptions: {
+                abortSignal: normalAbort.signal,
+                turnAdoptionLifecycle: {
+                  onAdopted: () => {},
+                  abortSignal: restartAbort.signal,
+                },
+              },
+            }),
+        }),
+      ).resolves.toEqual({
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      });
+
+      const restartDispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      const restartDirect = withReplyDispatcher({
+        dispatcher: restartDispatcher,
+        run: () =>
+          boundDispatch({
+            ctx: buildTestCtx(),
+            cfg: {},
+            dispatcher: restartDispatcher,
+            replyOptions: {
+              abortSignal: restartAbort.signal,
+            },
+          }),
+      });
+      if (abortModule.throwIfDispatchInterrupted) {
+        await expect(restartDirect).rejects.toBe(restartError);
+      } else {
+        await expect(restartDirect).resolves.toEqual({
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+        });
+      }
+
+      const lifecycleRestartDispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      const restartLifecycle = withReplyDispatcher({
+        dispatcher: lifecycleRestartDispatcher,
+        run: () =>
+          boundDispatch({
+            ctx: buildTestCtx(),
+            cfg: {},
+            dispatcher: lifecycleRestartDispatcher,
+            replyOptions: {
+              turnAdoptionLifecycle: {
+                onAdopted: () => {},
+                abortSignal: restartAbort.signal,
+              },
+            },
+          }),
+      });
+      if (abortModule.throwIfDispatchInterrupted) {
+        await expect(restartLifecycle).rejects.toBe(restartError);
+      } else {
+        await expect(restartLifecycle).resolves.toEqual({
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+        });
+      }
+    } finally {
+      resetGatewayWorkAdmission();
+    }
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("rejects plugin reply dispatch retired while dynamic import resolves under open admission", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    const loaded = await serverPluginsModule.loadGatewayPlugins({
+      loadIntent: "startup",
+      cfg: {},
+      autoEnabledReasons: {},
+      workspaceDir: "/tmp",
+      coreGatewayHandlers: {},
+      baseMethods: [],
+      resolveGatewayContext: () => resolveTestGatewayContext(),
+    });
+    const boundDispatch = getLastBoundReplyDispatch();
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+    const pending = withReplyDispatcher({
+      dispatcher,
+      run: () =>
+        boundDispatch({
+          ctx: buildTestCtx(),
+          cfg: {},
+          dispatcher,
+        }),
+    });
+    loaded.retireGatewayRuntimeBindings();
+    await expect(pending).rejects.toThrow("Plugin Gateway runtime retired");
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
+  test("rejects retired plugin runtime even when suspended and caller signal is already aborted", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    const loaded = await serverPluginsModule.loadGatewayPlugins({
+      loadIntent: "startup",
+      cfg: {},
+      autoEnabledReasons: {},
+      workspaceDir: "/tmp",
+      coreGatewayHandlers: {},
+      baseMethods: [],
+      resolveGatewayContext: () => resolveTestGatewayContext(),
+    });
+    const boundDispatch = getLastBoundReplyDispatch();
+    const prepared = prepareGatewaySuspend({
+      requestId: "plugin-reply-suspend-retired",
+      pauseScheduling: () => {},
+      resumeScheduling: () => {},
+    });
+    expect(prepared.status).toBe("ready");
+    if (prepared.status !== "ready") {
+      throw new Error(`Expected ready suspension, got ${prepared.status}`);
+    }
+    try {
+      loaded.retireGatewayRuntimeBindings();
+      const abort = new AbortController();
+      abort.abort();
+      const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
+      await expect(
+        withReplyDispatcher({
+          dispatcher,
+          run: () =>
+            boundDispatch({
+              ctx: buildTestCtx(),
+              cfg: {},
+              dispatcher,
+              replyOptions: { abortSignal: abort.signal },
+            }),
+        }),
+      ).rejects.toThrow("Plugin Gateway runtime retired");
+    } finally {
+      resumeGatewaySuspend(prepared.suspensionId);
+    }
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
   test("preserves handled cancellation when Gateway admission is open and replyOptions.abortSignal is already aborted", async () => {
     loadOpenClawPlugins.mockReturnValue(createRegistry([]));
     await loadGatewayPluginsForTest();
@@ -710,13 +962,18 @@ describe("loadGatewayPlugins", () => {
       observedHolders = getActiveGatewayRootWorkHolders();
       return expectedResult;
     });
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
 
     await expect(
-      boundDispatch({
-        ctx: buildTestCtx(),
-        cfg: {},
-        dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
-        replyOptions: { abortSignal: controller.signal },
+      withReplyDispatcher({
+        dispatcher,
+        run: () =>
+          boundDispatch({
+            ctx: buildTestCtx(),
+            cfg: {},
+            dispatcher,
+            replyOptions: { abortSignal: controller.signal },
+          }),
       }),
     ).resolves.toEqual(expectedResult);
 
@@ -749,13 +1006,18 @@ describe("loadGatewayPlugins", () => {
       observedHolders = getActiveGatewayRootWorkHolders();
       return expectedResult;
     });
+    const dispatcher = createReplyDispatcher({ deliver: async () => undefined });
 
     await expect(
-      boundDispatch({
-        ctx: buildTestCtx(),
-        cfg: {},
-        dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
-        replyOptions: { turnAdoptionLifecycle },
+      withReplyDispatcher({
+        dispatcher,
+        run: () =>
+          boundDispatch({
+            ctx: buildTestCtx(),
+            cfg: {},
+            dispatcher,
+            replyOptions: { turnAdoptionLifecycle },
+          }),
       }),
     ).resolves.toEqual(expectedResult);
 
