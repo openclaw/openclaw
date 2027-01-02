@@ -3,6 +3,7 @@ import { normalizeOptionalString as readString } from "@openclaw/normalization-c
 import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { APPROVAL_READ_FAILED_PREFIX } from "../node-host/invoke-system-run-denied.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
 import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
@@ -213,6 +214,7 @@ export async function invokeNodeSystemRun(params: {
 }): Promise<
   { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
 > {
+  using _ = enterToolExecutionPhaseTimeout(params.invokeWaitMs);
   try {
     if (typeof params.invoke === "function") {
       const payload = await params.invoke();

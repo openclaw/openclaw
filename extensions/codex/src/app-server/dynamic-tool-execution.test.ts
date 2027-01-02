@@ -467,6 +467,54 @@ describe("dynamic tool execution helpers", () => {
     }
   });
 
+  it("keeps each entered preparation, review, approval and command wait separate", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("gateway_exec", { command: "echo done" });
+    const completed = textResponse("done");
+    const onTimeoutChanged = vi.fn();
+    const toolBridge = {
+      availableTools: [createTool("gateway_exec")],
+      handleToolCall: async (
+        _call: CodexDynamicToolCallParams,
+        options?: Parameters<ExecutionOptions["toolBridge"]["handleToolCall"]>[1],
+      ) => {
+        for (const [budget, elapsed] of [
+          [120_000, 110_000],
+          [120_000, 100_000],
+          [120_000, 100_000],
+          [1_800_000, 1_780_000],
+          [50_000, 49_000],
+        ]) {
+          options?.onExecutionPhaseTimeoutMs?.(budget);
+          await new Promise<void>((resolve) => {
+            setTimeout(resolve, elapsed);
+          });
+          options?.onExecutionPhaseTimeoutMs?.(undefined);
+        }
+        return completed;
+      },
+    };
+    const timeoutMs = resolveDynamicToolCallTimeoutMs({ call, config: undefined, toolBridge });
+    expect(timeoutMs).toBe(90_000);
+    const response = executeTool({ call, toolBridge, timeoutMs, onTimeoutChanged });
+    await vi.advanceTimersByTimeAsync(2_139_000);
+    await expect(response).resolves.toEqual(completed);
+    expect(onTimeoutChanged.mock.calls.flat()).toEqual([
+      150_000, 90_000, 150_000, 90_000, 150_000, 90_000, 1_830_000, 90_000, 90_000, 90_000,
+    ]);
+  });
+
+  it("still times out a stalled ordinary exec before entering a longer phase", async () => {
+    vi.useFakeTimers();
+    const call = toolCall("gateway_exec", { command: "echo done" });
+    const toolBridge = { handleToolCall: pendingTool };
+    const onTimeout = vi.fn();
+    const response = executeTool({ call, toolBridge, timeoutMs: 90_000, onTimeout });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect((await response).success).toBe(false);
+    expect(onTimeout).toHaveBeenCalledExactlyOnceWith(90_000);
+  });
+
   it("preserves foreground node execution with timeoutSeconds=900", async () => {
     const completionMs = 690_000;
     vi.useFakeTimers();

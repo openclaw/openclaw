@@ -38,6 +38,7 @@ import {
   createCodexRuntimePlanFixture,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
+  multiplexCodexTestClientHandlers,
   createResumeHarness,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
@@ -45,6 +46,7 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import { CodexServerRequests } from "./server-requests.js";
 import {
   attachSqliteSessionTarget,
   readTranscriptMessagesByIdentity,
@@ -404,11 +406,125 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     await completeRun(harness, run);
   });
 
+  it("delivers one long-running command result to the original request and its replay", async () => {
+    const pending = pendingTool("sandbox_exec", "command finished");
+    let timeoutMs = 1_800_000;
+    const tool = {
+      ...pending.tool,
+      getExecutionTimeoutMs: () => timeoutMs,
+      parameters: {
+        type: "object",
+        properties: { command: { type: "string" }, awaitResults: { type: "boolean" } },
+      },
+    };
+    const harness = createStartedThreadHarness();
+    const respond = vi.fn();
+    const requests = new CodexServerRequests(respond);
+    multiplexCodexTestClientHandlers(harness.client);
+    harness.client.addRequestHandler = (handler) => {
+      requests.handlers.add(handler);
+      return () => requests.handlers.delete(handler);
+    };
+    const { run } = await startTool(tool, { harness, clock: true, timeoutMs: 900_000 });
+    try {
+      await run.waitForTurnAccepted();
+      const params = createDynamicToolCall("sandbox_exec", {
+        command: "build",
+        awaitResults: true,
+      });
+      const request = (id: string) => requests.handle({ id, method: "item/tool/call", params });
+      const original = request("original");
+      await pending.started;
+      await vi.advanceTimersByTimeAsync(10_000);
+      timeoutMs = 5_000;
+      const replay = request("replay");
+      await vi.advanceTimersByTimeAsync(690_000);
+      pending.finish();
+      await Promise.all([original, replay]);
+      await completeRun(harness, run);
+      for (const id of ["original", "replay"]) {
+        expect(respond).toHaveBeenCalledWith({ id, result: toolResponse("command finished") });
+      }
+      expect(tool.execute).toHaveBeenCalledOnce();
+    } finally {
+      pending.finish();
+      harness.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("extends both original and replay deadlines for a hook-rewritten foreground exec", async () => {
+    const command = createRequiredExecRuntimeContract();
+    const hookEntered = createDeferred<void>();
+    const finishHook = createDeferred<void>();
+    const rewriteHook = vi.fn(async () => {
+      hookEntered.resolve();
+      await finishHook.promise;
+      return { params: { awaitResults: true } };
+    });
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_tool_call", timeoutMs: 120_000, handler: rewriteHook },
+      ]),
+    );
+    const harness = createStartedThreadHarness();
+    const respond = vi.fn();
+    const requests = new CodexServerRequests(respond);
+    multiplexCodexTestClientHandlers(harness.client);
+    harness.client.addRequestHandler = (handler) => {
+      requests.handlers.add(handler);
+      return () => requests.handlers.delete(handler);
+    };
+    const { run } = await startTool(
+      { ...command.tool, name: "sandbox_exec" },
+      { harness, clock: true, timeoutMs: 400_000 },
+    );
+    try {
+      await run.waitForTurnAccepted();
+      const params = createDynamicToolCall("sandbox_exec", {
+        command: "verify-hook-required",
+        yieldMs: 10,
+      });
+      const request = (id: string) => requests.handle({ id, method: "item/tool/call", params });
+      const original = request("original");
+      await hookEntered.promise;
+      await vi.advanceTimersByTimeAsync(50_000);
+      const replay = request("replay");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(command.spawn).not.toHaveBeenCalled();
+      finishHook.resolve();
+      await command.started;
+      await vi.advanceTimersByTimeAsync(110_000);
+      expect(respond).not.toHaveBeenCalled();
+      command.finish();
+      await Promise.all([original, replay]);
+      await completeRun(harness, run);
+      expect(rewriteHook).toHaveBeenCalledTimes(1);
+      expect(command.spawn).toHaveBeenCalledTimes(1);
+      for (const id of ["original", "replay"]) {
+        expect(respond).toHaveBeenCalledWith({
+          id,
+          result: {
+            success: true,
+            contentItems: [
+              { type: "inputText", text: expect.stringContaining("REQUIRED_NATIVE_RESULT") },
+            ],
+          },
+        });
+      }
+    } finally {
+      finishHook.resolve();
+      command.close();
+      harness.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("retains a required command as one native pending call until terminal collection", async () => {
     const command = createRequiredExecRuntimeContract();
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
-      { clock: true },
+      { clock: true, timeoutMs: 120_000 },
     );
     let response: ReturnType<typeof callTool> | undefined;
     try {
@@ -423,7 +539,7 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
         return value;
       });
       await command.started;
-      await vi.advanceTimersByTimeAsync(20);
+      await vi.advanceTimersByTimeAsync(91_000);
       expect(collected).toBe(false);
       expect(command.spawn).toHaveBeenCalledOnce();
       expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(1);

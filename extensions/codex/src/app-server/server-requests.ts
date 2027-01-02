@@ -4,7 +4,10 @@ import { AsyncWorkScope } from "openclaw/plugin-sdk/concurrency-runtime";
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { addSafeTimeoutDelayGraceMs } from "openclaw/plugin-sdk/number-runtime";
-import { resolveDynamicToolServerRequestTimeoutMs } from "./dynamic-tool-execution.js";
+import {
+  isDynamicExecTool,
+  resolveDynamicToolServerRequestTimeoutMs,
+} from "./dynamic-tool-execution.js";
 import { createCodexElicitationResponse } from "./elicitation-response.js";
 import { readCodexDynamicToolCallParams } from "./protocol-validators.js";
 import { isJsonObject, type JsonValue, type RpcRequest, type RpcResponse } from "./protocol.js";
@@ -114,7 +117,7 @@ export class CodexServerRequests {
       if (
         settled ||
         controller.signal.aborted ||
-        executionTimeoutResolved ||
+        (executionTimeoutResolved && !(call && isDynamicExecTool(call.tool))) ||
         (executionTimeoutMs !== null &&
           (!Number.isFinite(executionTimeoutMs) || executionTimeoutMs <= 0))
       ) {

@@ -3,8 +3,45 @@ import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { EXEC_HOST_INVOKE_GRACE_MS, NODE_INVOKE_GRACE_MS } from "../infra/exec-host-timeout.js";
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { addSafeTimeoutDelayGraceMs } from "../utils/timer-delay.js";
-import { resolveRequestedExecTarget } from "./bash-tools.exec-target.js";
+import { coerceToolExecutionArguments } from "./agent-tools.execution-validation.js";
+import { MAX_EXEC_YIELD_MS } from "./bash-tools.exec-output.js";
+import { resolveExecHost } from "./bash-tools.exec-target.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import { execSchema } from "./bash-tools.schemas.js";
+import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
+
+const DEFAULT_EXEC_YIELD_MS = 10_000;
+
+export function resolveExecDefaultBackgroundMs(backgroundMs?: number) {
+  return clampWithDefault(
+    backgroundMs ?? readEnvInt("OPENCLAW_BASH_YIELD_MS", "PI_BASH_YIELD_MS"),
+    DEFAULT_EXEC_YIELD_MS,
+    10,
+    MAX_EXEC_YIELD_MS,
+  );
+}
+
+export function resolveExecWait(
+  params: Record<string, unknown>,
+  host: ExecToolDefaults["host"],
+  defaults: Pick<ExecToolDefaults, "allowBackground" | "processToolAvailabilityRef"> | undefined,
+  defaultBackgroundMs: number,
+) {
+  const processAvailable = defaults?.processToolAvailabilityRef?.value !== false;
+  const backgroundAvailable = defaults?.allowBackground !== false && processAvailable;
+  const startsService = params.background === true && host !== "node" && processAvailable;
+  const required = params.awaitResults === true;
+  const requestedYieldMs =
+    !required && typeof params.yieldMs === "number" ? params.yieldMs : undefined;
+  const yieldWindow = startsService
+    ? 0
+    : !backgroundAvailable
+      ? null
+      : required
+        ? MAX_EXEC_YIELD_MS
+        : clampWithDefault(requestedYieldMs, defaultBackgroundMs, 10, MAX_EXEC_YIELD_MS);
+  return { backgroundAvailable, startsService, required, requestedYieldMs, yieldWindow };
+}
 
 function resolveExecDefaultTimeoutSec(timeoutSec?: number): number {
   return timeoutSec && timeoutSec > 0 ? timeoutSec : 1800;
@@ -94,16 +131,37 @@ export function resolveNodeExecTimeouts(
 }
 
 export function createExecToolExecutionTimeoutResolver(
-  defaults?: Pick<ExecToolDefaults, "host" | "timeoutSec">,
+  defaults?: ExecToolDefaults,
 ): (args: unknown) => number | undefined {
   const defaultTimeoutSec = resolveExecDefaultTimeoutSec(defaults?.timeoutSec);
-  const defaultHost = defaults?.host;
+  const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   return (args) => {
-    const params = asNonArrayRecord(args);
-    const requestedHost = resolveRequestedExecTarget(params);
-    const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
-    if (host !== "node") {
+    const params = asNonArrayRecord(
+      coerceToolExecutionArguments({ name: "exec" }, execSchema, args),
+    );
+    let host;
+    try {
+      host = resolveExecHost(params, defaults);
+    } catch {
       return undefined;
+    }
+    if (host !== "node") {
+      if (params.timeoutSeconds != null || params.timeoutMs != null) {
+        return undefined;
+      }
+      const { required, yieldWindow } = resolveExecWait(
+        params,
+        host,
+        defaults,
+        defaultBackgroundMs,
+      );
+      const timeoutMs = defaultTimeoutSec * 1_000;
+      if (!required && yieldWindow !== null && yieldWindow <= DEFAULT_EXEC_YIELD_MS) {
+        return undefined;
+      }
+      const waitMs =
+        required || yieldWindow === null ? timeoutMs : Math.min(timeoutMs, yieldWindow);
+      return waitMs;
     }
     const prepareTimeoutMs = resolveNodePrepareTimeoutMs();
     const { invokeWaitMs } = resolveNodeExecTimeouts(

@@ -29,6 +29,7 @@ import { readSessionWatchdogFailure } from "../sessions/session-controller.watch
 import { isOneShotRunSessionKey } from "../sessions/session-key-utils.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { reserveServiceSlot } from "./bash-process-adopted.js";
@@ -39,11 +40,7 @@ import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { executeNodeHostCommand, reviewPlacedNodeCommand } from "./bash-tools.exec-host-node.js";
 import { execDeniedError } from "./bash-tools.exec-host-shared.js";
 import { ExecProcessPreflightError } from "./bash-tools.exec-launch.js";
-import {
-  buildExecRuntimeErrorOutcome,
-  hasExitWake,
-  MAX_EXEC_YIELD_MS,
-} from "./bash-tools.exec-output.js";
+import { buildExecRuntimeErrorOutcome, hasExitWake } from "./bash-tools.exec-output.js";
 import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import {
   assertSupportedExecParams,
@@ -66,7 +63,6 @@ import {
   attachExecApprovalReview,
   buildExecForegroundResult,
   buildExecRunningResult,
-  resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
   canInterruptExec,
@@ -76,12 +72,14 @@ import {
 import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import { formatUnavailableWorkdirFailure, resolveExecWorkdir } from "./bash-tools.exec-workdir.js";
 import { createExecSchema, execSchema } from "./bash-tools.schemas.js";
-import { clampWithDefault, readEnvInt } from "./bash-tools.shared.js";
 import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessions-yield.js";
+import { resolveExecReviewerDefaults } from "./exec-reviewer-config.js";
 import {
   createExecToolExecutionTimeoutResolver,
+  resolveExecDefaultBackgroundMs,
   resolveExecLifetime,
   resolveExecTimeoutDefaults,
+  resolveExecWait,
 } from "./exec-tool-timeout.js";
 import { isAgentRunRestartAbortReason } from "./run-termination.js";
 import { bindShellProcess, markShellCallResult } from "./shell-call-receipt.js";
@@ -141,14 +139,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     }
     return storeEnvPromise;
   };
-  const defaultBackgroundMs = clampWithDefault(
-    defaults?.backgroundMs ?? readEnvInt("OPENCLAW_BASH_YIELD_MS", "PI_BASH_YIELD_MS"),
-    10_000,
-    10,
-    MAX_EXEC_YIELD_MS,
-  );
-  const processToolAvailable = defaults?.processToolAvailabilityRef?.value ?? true;
-  const backgroundAvailable = defaults?.allowBackground !== false && processToolAvailable;
+  const defaultBackgroundMs = resolveExecDefaultBackgroundMs(defaults?.backgroundMs);
   const [defaultTimeoutSec, serviceTimeoutSec] = resolveExecTimeoutDefaults(defaults);
   const defaultPathPrepend = normalizePathPrepend(defaults?.pathPrepend);
   let safeBinPolicy: ReturnType<typeof resolveExecSafeBinRuntimePolicy> | undefined;
@@ -232,11 +223,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const sshNodes = defaults?.participationRoot
         ? undefined
         : resolveAgentSshNodes(defaults?.config, agentId);
-      const required = params.awaitResults === true;
-      const requestedYieldMs = required ? undefined : params.yieldMs;
-      const explicitDetachedBackground =
-        params.background === true && host !== "node" && processToolAvailable;
-      const launchesBackground = backgroundAvailable || explicitDetachedBackground;
+      const { backgroundAvailable, startsService, required, requestedYieldMs, yieldWindow } =
+        resolveExecWait(params, host, defaults, defaultBackgroundMs);
       const resolveExecEnvPrepared = requestPreparation.isResolveExecEnvPrepared(
         args as ExecToolArgs,
       );
@@ -253,13 +241,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       let execCommandOverride: string | undefined;
       let gatewayApproval: GatewayApprovalResult | undefined;
       let approvalReview: ExecToolApprovalReview | undefined;
-      const yieldWindow = launchesBackground
-        ? params.background === true
-          ? 0
-          : required
-            ? MAX_EXEC_YIELD_MS
-            : clampWithDefault(requestedYieldMs, defaultBackgroundMs, 10, MAX_EXEC_YIELD_MS)
-        : null;
       const elevatedDefaults = defaults?.elevated;
       const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
       const elevatedRequested = elevatedMode !== "off";
@@ -292,10 +273,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             .join("\n"),
         );
       }
-      const startsService = launchesBackground && params.background === true && host !== "node";
       using _ = reserveServiceSlot(defaults?.scopeKey, startsService);
       const foregroundFallbackWarning =
-        (host === "node" || (!backgroundAvailable && !explicitDetachedBackground)) &&
+        (host === "node" || yieldWindow === null) &&
         (params.background === true || typeof params.yieldMs === "number")
           ? host === "node"
             ? "Warning: continuation options are unavailable for host=node; running synchronously via remote system.run without a process session."
@@ -438,6 +418,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       let run: ExecProcessHandle;
       let subagentSession: boolean | undefined;
       let returnAfterMs: number | undefined;
+      let commandWaitMs = defaultTimeoutSec * 1_000;
       try {
         if (elevatedRequested) {
           logInfo("exec: elevated command");
@@ -587,6 +568,9 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           backgroundAvailable && !required && params.background !== true,
         );
         const timeoutSec = lifetime.killAfterSec;
+        if (timeoutSec !== null && timeoutSec > 0) {
+          commandWaitMs = timeoutSec * 1_000;
+        }
         returnAfterMs = lifetime.returnAfterMs;
         const deadlineSource =
           params.timeoutSeconds === undefined || returnAfterMs !== undefined
@@ -826,6 +810,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       }
       releaseUserInterruption();
 
+      let waitPhase: Disposable | undefined;
       try {
         if (required && subagentSession) {
           run.session.requiredSubagentHandoff = true;
@@ -834,6 +819,12 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         const canHandOff =
           !required ||
           (subagentSession !== undefined && (!needsExitWake || hasExitWake(run.session)));
+        waitPhase = enterToolExecutionPhaseTimeout(
+          canHandOff && yieldWindow !== null
+            ? Math.min(commandWaitMs, yieldWindow, returnAfterMs ?? yieldWindow)
+            : commandWaitMs,
+          toolCallId,
+        );
         if (!toolAborted && yieldWindow !== null && canHandOff) {
           if (yieldWindow === 0) {
             onYieldNow();
@@ -880,6 +871,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         }
         throw error;
       } finally {
+        waitPhase?.[Symbol.dispose]();
         cleanupToolRunListeners();
       }
     },

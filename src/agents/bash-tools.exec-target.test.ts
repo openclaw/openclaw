@@ -190,6 +190,45 @@ describe("named node host policy", () => {
   });
 });
 
+it("uses the exec default for foreground calls that cannot return a process handle", () => {
+  const processToolAvailabilityRef = { value: true };
+  const tool = createLazyExecTool({ host: "sandbox", timeoutSec: 300, processToolAvailabilityRef });
+  const args = { command: "echo ready" };
+  expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(120_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: "true" })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: "120000" })).toBe(120_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, background: true })).toBeUndefined();
+  processToolAvailabilityRef.value = false;
+  expect(tool.getExecutionTimeoutMs?.(args)).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, background: true })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, timeoutSeconds: 25 })).toBeUndefined();
+});
+
+it.each([
+  { host: "gateway" as const, mode: "full" as const },
+  { host: "gateway" as const, mode: "ask" as const },
+  { host: "gateway" as const, mode: "auto" as const, reviewer: { timeoutMs: 60_000 } },
+  {
+    host: "sandbox" as const,
+    mode: "ask" as const,
+    sandbox: {
+      containerName: "paired",
+      workspaceDir: "/w",
+      containerWorkdir: "/w",
+      placement: true as const,
+      placementNodeId: "device-a",
+    },
+  },
+])("does not reserve unentered review or approval time (%j)", (defaults) => {
+  const tool = createLazyExecTool({ ...defaults, timeoutSec: 300 });
+  const args = { command: "echo ready" };
+  expect(tool.getExecutionTimeoutMs?.(args)).toBeUndefined();
+  expect(tool.getExecutionTimeoutMs?.({ ...args, awaitResults: true })).toBe(300_000);
+  expect(tool.getExecutionTimeoutMs?.({ ...args, yieldMs: 120_000 })).toBe(120_000);
+});
+
 describe("foreground node exec wait budgets", () => {
   it("reserves preparation and the final companion check before the command runs", () => {
     const tool = pinExecToolTarget(createLazyExecTool({ timeoutSec: 60 }), { host: "node" });

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { runWithToolExecutionPhaseTimeouts } from "../shared/tool-execution-phase-timeout.js";
 import {
   isExecApprovalRunAbortedError as isAborted,
   registerExecApprovalRequestForHostOrThrow as registerRequest,
@@ -48,6 +49,26 @@ it("distinguishes run cancellation from timeout fallback", async () => {
   const request = { approvalId: "approval-id", preResolvedDecision: undefined };
   await expect(resolveDecision(request)).resolves.toBeNull();
   await expect(resolveDecision(request)).rejects.toSatisfy(isAborted);
+});
+
+it("observes the registered approval expiry only while waiting for a decision", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(callGatewayTool).mockResolvedValue({ decision: "allow-once" });
+    const updates = vi.fn();
+    await expect(
+      runWithToolExecutionPhaseTimeouts("approval", updates, () =>
+        resolveDecision({
+          approvalId: "approval-id",
+          expiresAtMs: Date.now() + 60_000,
+          preResolvedDecision: undefined,
+        }),
+      ),
+    ).resolves.toBe("allow-once");
+    expect(updates.mock.calls.flat()).toEqual([60_000, undefined]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([

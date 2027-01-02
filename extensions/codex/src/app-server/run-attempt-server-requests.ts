@@ -6,6 +6,7 @@ import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtim
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { isCodexAppServerApprovalRequest } from "./client.js";
 import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
+import { createDynamicToolDeadline } from "./dynamic-tool-deadline.js";
 import { createCodexDynamicToolDiagnostics } from "./dynamic-tool-diagnostics.js";
 import {
   handleDynamicToolCallWithTimeout,
@@ -13,6 +14,7 @@ import {
   toCodexDynamicToolProgressResponse,
   toCodexDynamicToolProtocolResponse,
 } from "./dynamic-tool-execution.js";
+import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import { recordCodexDynamicToolResult } from "./dynamic-tool-result-projection.js";
 import { routeCodexAppServerElicitationRequest } from "./elicitation-bridge.js";
 import { shouldEmitTranscriptToolProgress } from "./event-projector-tool-progress.js";
@@ -72,6 +74,10 @@ export function createCodexAttemptServerRequestController(
     scheduleTerminalDynamicToolReleaseCheck,
     settlePluginRuntimeRefresh,
   } = lifecycle;
+  const executionDeadlines = new WeakMap<
+    Promise<CodexDynamicToolRuntimeResponse>,
+    ReturnType<typeof createDynamicToolDeadline>
+  >();
   const unawaitedCallIds = new Set<string>();
   const handleServerRequest = async (
     request: CodexAppServerServerRequest,
@@ -155,19 +161,17 @@ export function createCodexAttemptServerRequestController(
       }
       const replayedExecution = openClawDynamicToolExecutions.get(call);
       if (replayedExecution) {
-        if (call.tool === "autoreview") {
-          setExecutionTimeoutMs?.(
-            resolveDynamicToolCallTimeoutMs({
-              call,
-              config: params.config,
-              parentTimeoutMs: params.timeoutMs,
-            }),
-          );
-        }
+        const releaseDeadline = executionDeadlines
+          .get(replayedExecution)
+          ?.follow(setExecutionTimeoutMs);
         markCurrentTurnRequestProgress();
-        const response = await replayedExecution;
-        await settlePluginRuntimeRefresh(turnId);
-        return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        try {
+          const response = await replayedExecution;
+          await settlePluginRuntimeRefresh(turnId);
+          return toCodexDynamicToolProtocolResponse(response) as JsonValue;
+        } finally {
+          releaseDeadline?.();
+        }
       }
       const toolCallOrdinal = allocateCodexToolOutcomeOrdinal?.(call.callId);
       markCurrentTurnRequestProgress();
@@ -227,8 +231,9 @@ export function createCodexAttemptServerRequestController(
         toolBridge,
         parentTimeoutMs: params.timeoutMs,
       });
+      const executionTimeout = createDynamicToolDeadline(pauses ? null : dynamicToolTimeoutMs);
       if (!pauses) {
-        setExecutionTimeoutMs?.(dynamicToolTimeoutMs);
+        executionTimeout.follow(setExecutionTimeoutMs);
       }
       const toolStartedAt = Date.now();
       const diagnostics = createCodexDynamicToolDiagnostics({
@@ -272,13 +277,14 @@ export function createCodexAttemptServerRequestController(
                 suppressedDynamicToolOutcomeOrdinals.add(toolCallOrdinal);
               }
             },
-            onTimeout: () => {
+            onTimeoutChanged: executionTimeout.update,
+            onTimeout: (timeoutMs) => {
               trajectoryRecorder?.recordEvent("tool.timeout", {
                 threadId: call.threadId,
                 turnId: call.turnId,
                 toolCallId: call.callId,
                 name: call.tool,
-                timeoutMs: dynamicToolTimeoutMs,
+                timeoutMs,
               });
             },
           });
@@ -316,6 +322,7 @@ export function createCodexAttemptServerRequestController(
           await projector?.transcriptCheckpoint.flush();
           return response;
         });
+        executionDeadlines.set(execution, executionTimeout);
         const response = await execution;
         const protocolResponse = toCodexDynamicToolProtocolResponse(response);
         if (!protocolResponse.success && toolCallOrdinal !== undefined) {
@@ -395,6 +402,7 @@ export function createCodexAttemptServerRequestController(
         await settlePluginRuntimeRefresh(turnId);
         throw error;
       } finally {
+        executionTimeout.close();
         toolOutcomeOrdinals.delete(call.callId);
         unsubscribeToolDiagnosticObserver();
       }

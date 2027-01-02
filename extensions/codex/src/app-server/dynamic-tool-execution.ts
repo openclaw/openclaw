@@ -144,7 +144,8 @@ type DynamicToolCallExecutionParams = {
   toolCallOrdinal?: number;
   onAgentToolResult?: EmbeddedRunAttemptParams["onAgentToolResult"];
   onFallbackSelected?: () => void;
-  onTimeout?: () => void;
+  onTimeout?: (timeoutMs: number) => void;
+  onTimeoutChanged?: (timeoutMs: number) => void;
   observeToolTerminal?: EmbeddedRunAttemptParams["observeToolTerminal"];
 };
 
@@ -282,14 +283,14 @@ export async function handleDynamicToolCallWithTimeout(
       }
     };
     onAcquired({ release: releaseOperation, releaseBeforeResultWhenIdle: true });
-    const { timeoutMs } = params;
-    if (timeoutMs !== null) {
+    const armTimeout = (timeoutMs: number) => {
+      clearTimeout(timeout);
       timeout = setTimeout(() => {
         timedOut = true;
         const timeoutDetails = formatDynamicToolTimeoutDetails({ call: params.call, timeoutMs });
         params.onFallbackSelected?.();
         controller.abort(new Error(timeoutDetails.responseMessage));
-        params.onTimeout?.();
+        params.onTimeout?.(timeoutMs);
         embeddedAgentLog.warn("codex dynamic tool call timed out", {
           ...timeoutDetails.meta,
           consoleMessage: timeoutDetails.consoleMessage,
@@ -300,7 +301,32 @@ export async function handleDynamicToolCallWithTimeout(
         );
       }, timeoutMs);
       timeout.unref?.();
+    };
+    if (params.timeoutMs !== null) {
+      armTimeout(params.timeoutMs);
     }
+    const args = isJsonObject(params.call.arguments) ? params.call.arguments : undefined;
+    const observeExecPhases =
+      params.timeoutMs !== null &&
+      isDynamicExecTool(params.call.tool) &&
+      args?.timeoutSeconds == null &&
+      args?.timeoutMs == null;
+    const onExecutionPhaseTimeoutMs = observeExecPhases
+      ? (phaseMs: number | undefined) => {
+          if (toolCallSettled || controller.signal.aborted || params.signal.aborted) {
+            return;
+          }
+          const nextTimeoutMs =
+            phaseMs === undefined
+              ? CODEX_DYNAMIC_TOOL_TIMEOUT_MS
+              : Math.max(
+                  CODEX_DYNAMIC_TOOL_TIMEOUT_MS,
+                  addSafeTimeoutDelayGraceMs(phaseMs, CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS),
+                );
+          armTimeout(nextTimeoutMs);
+          params.onTimeoutChanged?.(nextTimeoutMs);
+        }
+      : undefined;
 
     try {
       params.signal.addEventListener("abort", abortFromRun, { once: true });
@@ -313,6 +339,7 @@ export async function handleDynamicToolCallWithTimeout(
           onAgentToolResult: notifyAgentToolResult,
           toolCallOrdinal: params.toolCallOrdinal,
           retainExecutionSnapshot: true,
+          ...(onExecutionPhaseTimeoutMs ? { onExecutionPhaseTimeoutMs } : {}),
         }),
         cancellation.promise,
       ]);
@@ -389,6 +416,10 @@ export function toCodexDynamicToolProgressResponse(
   };
 }
 
+export function isDynamicExecTool(tool: string): boolean {
+  return tool === "exec" || tool === "gateway_exec" || tool === "sandbox_exec";
+}
+
 export function resolveDynamicToolCallTimeoutMs(params: {
   call: CodexDynamicToolCallParams;
   config: EmbeddedRunAttemptParams["config"];
@@ -408,10 +439,13 @@ export function resolveDynamicToolCallTimeoutMs(params: {
     .find((tool) => tool.name === params.call.tool)
     ?.getExecutionTimeoutMs?.(params.call.arguments);
   if (executionTimeoutMs !== undefined) {
-    return addSafeTimeoutDelayGraceMs(
+    const timeoutMs = addSafeTimeoutDelayGraceMs(
       executionTimeoutMs,
       CODEX_DYNAMIC_TOOL_TIMEOUT_SECONDS_GRACE_MS,
     );
+    return isDynamicExecTool(params.call.tool)
+      ? Math.max(CODEX_DYNAMIC_TOOL_TIMEOUT_MS, timeoutMs)
+      : timeoutMs;
   }
   if (
     params.call.tool === "openclaw" ||

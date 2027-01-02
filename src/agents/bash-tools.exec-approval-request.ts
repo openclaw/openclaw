@@ -15,6 +15,7 @@ import type {
   SystemRunApprovalPlan,
 } from "../infra/exec-approvals.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import { markToolDecisionRecorded } from "./agent-tools.before-tool-call.decision.js";
 import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
@@ -126,6 +127,11 @@ export async function resolveRegisteredExecApprovalDecision(params: {
   if (params.preResolvedDecision !== undefined) {
     return params.preResolvedDecision ?? null;
   }
+  using _ = enterToolExecutionPhaseTimeout(
+    params.expiresAtMs === undefined
+      ? APPROVAL_REQUEST_TIMEOUT_MS
+      : Math.max(0, params.expiresAtMs - Date.now()),
+  );
   const wait =
     params.expiresAtMs === undefined
       ? undefined

@@ -139,6 +139,7 @@ export type CodexDynamicToolBridge = {
       onAgentToolResult?: EmbeddedRunAttemptParams["onAgentToolResult"];
       toolCallOrdinal?: number;
       retainExecutionSnapshot?: boolean;
+      onExecutionPhaseTimeoutMs?: (timeoutMs: number | undefined) => void;
     },
   ) => Promise<CodexDynamicToolRuntimeResponse>;
   consumeToolExecutionSnapshot?: (
@@ -395,6 +396,7 @@ export function createCodexDynamicToolBridge(params: {
         boundaries: executionBoundaries,
         resultBound,
         retainExecutionSnapshot: options?.retainExecutionSnapshot,
+        onExecutionPhaseTimeoutMs: options?.onExecutionPhaseTimeoutMs,
         initialArguments: args,
         prepareArguments: (toolArgs, nativeArgumentsPrepared) => {
           const toolArgsRecord = nativeArgumentsPrepared ? toolArgs : args;

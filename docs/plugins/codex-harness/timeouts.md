@@ -40,8 +40,11 @@ The maximum is 600 seconds (`600000` ms). These tools have their own limits:
 | Delegated `openclaw`                          | 930 seconds (`930000` ms), which includes 10 minutes for approval. The model can't change it                                                                       |
 | `github_publish`                              | 210 seconds for `upload_evidence`, 630 seconds for other actions                                                                                                   |
 | Crabbox                                       | 20 minutes to create, 10 minutes to shut down, and the command's own limit for remote commands, plus preparation and 30 seconds                                    |
+| `exec` without a per-call timeout             | Gateway and sandbox calls get at least 90 seconds. Allow the command timeout (default 1800 seconds) or time to yield a handle, plus 30 seconds.                    |
 | `node_exec`                                   | `timeoutSeconds`, otherwise the exec tool's default (1800 seconds). `0` turns off the command timer. Approval in the [Mac app](/platforms/mac/xpc) gets extra time |
 | `autoreview`                                  | The time left in the parent turn. In `/btw`, the ten-minute limit                                                                                                  |
+
+Gateway and paired-device commands with no per-call timeout get time for each bounded preparation, automatic review, approval, and execution phase as it starts. Ordinary preparation still has the 90-second stall cutoff. Repeated requests for the same running call share its active deadline.
 
 When a tool times out, Codex gets an error and the turn continues. Stop and the turn limit still end any tool.
 

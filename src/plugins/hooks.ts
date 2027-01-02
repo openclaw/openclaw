@@ -15,6 +15,7 @@ import { finalizeGroupThreadToolReply } from "../auto-reply/group-thread-context
 import { formatHookErrorForLog } from "../hooks/fire-and-forget.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
+import { enterToolExecutionPhaseTimeout } from "../shared/tool-execution-phase-timeout.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
 import { projectAgentEndEvent, withAgentRunId } from "./hook-agent-observations.js";
 import { mergeBeforeAgentFinalize } from "./hook-before-agent-finalize.js";
@@ -346,7 +347,15 @@ export function createHookRunner(
   ): Promise<T> => {
     const timeoutMs =
       clampPositiveTimerTimeoutMs(hook.timeoutMs) ?? clampPositiveTimerTimeoutMs(defaultTimeoutMs);
-    return timeoutMs ? withHookTimeout(promise, timeoutMs, timeoutOptions) : promise;
+    if (!timeoutMs) {
+      return promise;
+    }
+    const wait = withHookTimeout(promise, timeoutMs, timeoutOptions);
+    if (hook.hookName !== "before_tool_call" && hook.hookName !== "resolve_exec_env") {
+      return wait;
+    }
+    const phase = enterToolExecutionPhaseTimeout(timeoutMs);
+    return wait.finally(() => phase[Symbol.dispose]());
   };
 
   const runSyncMessageHookStep = <K extends SyncHookName>(

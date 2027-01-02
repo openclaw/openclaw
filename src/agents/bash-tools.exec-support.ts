@@ -1,6 +1,4 @@
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
-import { normalizeAgentId } from "../routing/session-key.js";
-import { resolveAgentConfig } from "./agent-scope-config.js";
 import { listActiveProcessSessionReferences } from "./bash-process-references.js";
 import { renderExecOutputTrim } from "./bash-tools.exec-output-trim.js";
 import {
@@ -13,7 +11,6 @@ import {
 } from "./bash-tools.exec-output.js";
 import type { ExecToolApprovalReview, ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { ExecProcessHandle } from "./bash-tools.exec-runtime.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import { textResult } from "./tools/tool-results.js";
@@ -136,17 +133,4 @@ export function buildExecForegroundResult(params: {
       : renderExecOutputText(params.outcome.aggregated);
   const outputText = `${retentionCapNote}${warningText}${renderedOutput}${renderExecDurationNote(outcome)}`;
   return textResult(outputText, details);
-}
-
-export function resolveExecReviewerDefaults(params: {
-  defaults?: ExecToolDefaults;
-  agentId?: string;
-}) {
-  if (params.defaults?.reviewer) {
-    return params.defaults.reviewer;
-  }
-  const cfg = params.defaults?.config;
-  const agentId = params.agentId ? normalizeAgentId(params.agentId) : undefined;
-  const agentExec = agentId && cfg ? resolveAgentConfig(cfg, agentId)?.tools?.exec : undefined;
-  return agentExec?.reviewer ?? cfg?.tools?.exec?.reviewer;
 }

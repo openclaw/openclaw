@@ -40,6 +40,7 @@ import {
 } from "../../infra/device-identity-async.js";
 import type { DeviceIdentity } from "../../infra/device-identity.js";
 import { captureNodeInvokeTraceparent } from "../../infra/diagnostic-trace-propagation.js";
+import { enterToolExecutionPhaseTimeout } from "../../shared/tool-execution-phase-timeout.js";
 import { prepareQuestionGatewayDispatch } from "../harness/host-private-capabilities.js";
 import { readPositiveIntegerParam } from "./common.js";
 import { hasInProcessGatewayToolCaller } from "./gateway-caller-availability.js";
@@ -478,6 +479,9 @@ export async function callGatewayTool<T = Record<string, unknown>>(
   const resolveGatewayContext = getGatewayToolCallerIdentity()?.gatewayContextResolver;
   const callParams = attachNodeInvokeTurnSource(method, params);
   const nodeInvoke = method === "node.invoke" ? asNullableRecord(callParams) : null;
+  const observesPhase = method === "node.list" || nodeInvoke?.command === "system.run.prepare";
+  const enterPhase = () =>
+    observesPhase ? enterToolExecutionPhaseTimeout(gateway.timeoutMs) : undefined;
   const scopes = Array.isArray(extra?.scopes)
     ? extra.scopes
     : resolveLeastPrivilegeOperatorScopesForMethod(method, callParams);
@@ -495,6 +499,7 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     }
     const { callAgentToolGatewayRequest, withAgentToolGatewayRuntimeIdentity } =
       await import("./in-process-gateway.js");
+    using _ = enterPhase();
     return await callAgentToolGatewayRequest<T>(
       withAgentToolGatewayRuntimeIdentity(
         {
@@ -561,11 +566,12 @@ export async function callGatewayTool<T = Record<string, unknown>>(
     ...(deviceIdentity ? { deviceIdentity } : {}),
     scopes,
   };
-  const dispatch = (options: typeof callOptions) => {
+  const dispatch = async (options: typeof callOptions) => {
     if (resolveGatewayContext && !resolveGatewayContext()) {
       throw new Error("The admitting Gateway is no longer available. Retry from a new agent run.");
     }
-    return callGateway<T>(options);
+    using _ = enterPhase();
+    return await callGateway<T>(options);
   };
   try {
     return await dispatch(callOptions);
