@@ -484,7 +484,12 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
-  setChatQueuePaused(host, true, scope);
+  const pauseSaved = setChatQueuePaused(host, true, scope);
+  const reportUnsavedPause = () => {
+    if (!pauseSaved) {
+      setChatError(host, t("chat.queue.storageFailed"));
+    }
+  };
   const disconnectedIntent =
     !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;
   const pendingAbort =
@@ -501,11 +506,13 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   }
   if (pendingAbort) {
     host.pendingAbort = opts?.scope ? { ...pendingAbort, sessionStop: true } : pendingAbort;
+    reportUnsavedPause();
     return;
   }
   await abortChatRun(host, undefined, opts?.scope, (runId) =>
     host.beginTalkStop?.(host.sessionKey, runId),
   );
+  reportUnsavedPause();
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

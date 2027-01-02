@@ -27,7 +27,7 @@ function paneScope(host: Host): StoredChatOutboxScope {
   return resolveStoredUiConversationIdentity(host, host.sessionKey);
 }
 
-export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): void {
+export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScope(host)): boolean {
   const key = pauseKey(host, scope);
   const retained = new Set([
     ...chatOutboxOwner(host).retainedQueueIds(host, scope),
@@ -54,20 +54,23 @@ export function setChatQueuePaused(host: Host, paused: boolean, scope = paneScop
   } else {
     parkedRows.delete(key);
   }
+  let allSaved = true;
   for (const id of changed) {
     const outbox = chatOutboxOwner(host).durable(host, id);
     const stored = outbox?.queue.find((item) => item.id === id);
     const next = rows.has(id) ? true : undefined;
     if (outbox && stored && stored.paused !== next) {
-      updateStoredChatComposerQueueItems(
+      const outcome = updateStoredChatComposerQueueItems(
         host,
         outbox.sessionKey,
         [{ expected: stored, next: { ...stored, paused: next } }],
         outbox.agentId,
       );
+      allSaved &&= outcome === "committed";
     }
   }
   chatOutboxOwner(host).publish();
+  return allSaved;
 }
 
 export function isChatQueueItemPaused(

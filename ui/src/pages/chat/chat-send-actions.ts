@@ -168,7 +168,9 @@ async function patchGatewayQueue(
 }
 
 export async function resumeChatQueue(host: ChatHost): Promise<void> {
-  setChatQueuePaused(host, false);
+  if (!setChatQueuePaused(host, false)) {
+    setChatError(host, chatOfflineQueueStorageError());
+  }
   void flushChatQueueForEvent(host);
   const view = getChatPendingInputs(host);
   const current = captureChatConnectionOwner(host, false);
@@ -245,7 +247,7 @@ export function clearChatQueue(host: ChatHost): void {
   const parked = parkedChatQueueRows(host);
   for (const item of host.chatQueue) {
     if (
-      parked?.has(item.id) &&
+      (item.paused || parked?.has(item.id)) &&
       !isQueuedSendInlineState(item) &&
       !isQueuedMessageBeingEdited(host, item.id) &&
       removeQueuedMessage(host, item.id, { discard: true }) === "rejected"
