@@ -31,7 +31,7 @@ export function isStoredMcpOAuthAccessTokenUsable(
 }
 
 export type McpOAuthPrincipalStatus =
-  | { state: "authorized"; expiresAt?: number; recheckAt?: number }
+  | { state: "authorized"; expiresAt?: number; recheckAt?: number; missingAllowedScopes?: true }
   | { state: "requires-authorization" }
   | { state: "pending-authorization" }
   | { state: "unauthenticated" };

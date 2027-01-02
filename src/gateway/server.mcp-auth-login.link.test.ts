@@ -294,6 +294,60 @@ describe("registered mcp.authLogin shared links", () => {
     }
   });
 
+  it("reports a saved grant that lacks an allowed scope until Settings sign-in adds it", async () => {
+    await suite.configure({
+      ...suite.config,
+      oauth: { scope: "docs.read docs.search", strictScope: true },
+    });
+    let grantedScope = "docs.read";
+    suite.effects.endpoint = (request, response) => {
+      if (request.url !== "/token") {
+        return false;
+      }
+      response.end(
+        JSON.stringify({
+          access_token: `access for ${grantedScope}`,
+          token_type: "Bearer",
+          scope: grantedScope,
+        }),
+      );
+      return true;
+    };
+    seedMcpOAuthStoreForTest(identity().storeKey, {
+      tokens: {
+        access_token: "saved-access",
+        token_type: "Bearer",
+        issuer: "https://auth.example.test",
+        scope: "docs.read",
+      },
+    });
+    const servers = async () =>
+      (await rpcReq<McpAuthStatusResult>(readOnly, "mcp.authStatus", {})).payload?.servers;
+    const partial = [{ serverName: "docs", state: "authorized", missingAllowedScopes: true }];
+    const signIn = async () => {
+      const prior = (await store()).tokens;
+      const settings = await begin();
+      expect(settings.opened.searchParams.get("scope")).toBe("docs.read docs.search");
+      expect((await store()).tokens).toEqual(prior);
+      expect(await servers()).toEqual(partial);
+      expect((await callback(settings.state)).status).toBe(200);
+      expect(await terminal(settings.sessionId)).toMatchObject({ status: "done" });
+      expect((await store()).tokens?.access_token).toBe(`access for ${grantedScope}`);
+    };
+    try {
+      expect(await servers()).toEqual(partial);
+      await signIn();
+      expect(await servers()).toEqual(partial);
+      grantedScope = "docs.read docs.search";
+      await signIn();
+      expect(await servers()).toEqual([{ serverName: "docs", state: "authorized" }]);
+    } finally {
+      suite.effects.endpoint = undefined;
+      await suite.configure();
+      await clearMcpOAuthCredentials(identity());
+    }
+  });
+
   it("rejects a browser-bound Settings state at the shared callback", async () => {
     await clearMcpOAuthCredentials(identity());
     const started = await begin();

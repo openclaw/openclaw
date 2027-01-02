@@ -18,7 +18,11 @@ import {
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
-import { applyMcpOAuthScopeLimit, isWithinMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import {
+  applyMcpOAuthScopeLimit,
+  coversMcpOAuthScopeLimit,
+  isWithinMcpOAuthScopeLimit,
+} from "./mcp-oauth-scope-limit.js";
 import {
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
@@ -265,15 +269,17 @@ export function readMcpOAuthStatusesInDatabase(
       .where("store_key", "in", sqliteStringSet(storeKeys)),
   ).rows;
   const rowsByKey = new Map(rows.map((row) => [row.store_key, row]));
-  return queries.map(({ storeKey, scopeLimit }) =>
-    projectMcpOAuthCredentialsStatus(
-      applyMcpOAuthScopeLimit(
-        storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey))),
-        scopeLimit,
-      ),
-      { includeRecheck: true },
-    ),
-  );
+  return queries.map(({ storeKey, scopeLimit }): McpOAuthPrincipalStatus => {
+    const store = storeFromRow(storeKey, rowsByKey.get(toUSVString(storeKey)));
+    const status = projectMcpOAuthCredentialsStatus(applyMcpOAuthScopeLimit(store, scopeLimit), {
+      includeRecheck: true,
+    });
+    return status.state === "authorized" &&
+      scopeLimit &&
+      !coversMcpOAuthScopeLimit(scopeLimit, store.tokens?.scope)
+      ? { ...status, missingAllowedScopes: true }
+      : status;
+  });
 }
 
 export function listMcpOAuthStoreKeysInDatabase(

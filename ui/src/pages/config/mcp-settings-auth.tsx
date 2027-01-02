@@ -30,9 +30,9 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
       !auth.configProjection.read().state.configNeedsApply &&
       current?.isCurrent()
       ? new Map(
-          current.status.servers.map(({ serverName, state }) => [
+          current.status.servers.map(({ serverName, state, missingAllowedScopes }) => [
             serverName,
-            state === "authorized",
+            { signedIn: state === "authorized", missingAllowedScopes },
           ]),
         )
       : undefined;
@@ -44,7 +44,7 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
         auth.refresh();
       }
     },
-    { enabled: () => Array.from(grants()?.values() ?? []).includes(true) },
+    { enabled: () => Array.from(grants()?.values() ?? []).some((grant) => grant.signedIn) },
   );
   function ReadError() {
     return (
@@ -70,5 +70,10 @@ export function createMcpSettingsAuth(context: ApplicationContext) {
       </Errored>
     );
   }
-  return { ...auth, signedIn: (name: string) => grants()?.get(name), ReadError };
+  return {
+    ...auth,
+    signedIn: (name: string) => grants()?.get(name)?.signedIn,
+    missingAllowedScopes: (name: string) => grants()?.get(name)?.missingAllowedScopes === true,
+    ReadError,
+  };
 }

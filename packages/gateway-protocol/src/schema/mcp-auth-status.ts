@@ -16,6 +16,7 @@ export const McpAuthStatusResultSchema = closedObject({
         "pending-authorization",
         "unauthenticated",
       ]),
+      missingAllowedScopes: Type.Optional(Type.Boolean()),
     }),
   ),
   recheckAfterMs: Type.Optional(Type.Integer({ minimum: 1 })),

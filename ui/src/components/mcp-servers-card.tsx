@@ -181,6 +181,7 @@ function McpServerNote(props: {
   server: McpServerSummary;
   runtime: McpServerRuntime;
   canSignIn: boolean;
+  missingAllowedScopes: boolean;
   disabled: boolean;
   onSignIn: () => void;
 }) {
@@ -193,6 +194,9 @@ function McpServerNote(props: {
     }
     if (!props.server.enabled) {
       return null;
+    }
+    if (props.canSignIn && props.missingAllowedScopes && props.runtime.kind !== "failing") {
+      return t("mcpServers.missingScopesSignInHint");
     }
     switch (props.runtime.kind) {
       case "failing":
@@ -256,6 +260,8 @@ function McpServerRow(props: {
   saving: boolean;
   blockedReason: string | null;
   canSignIn: boolean;
+  missingAllowedScopes: boolean;
+  checkingSignIn: boolean;
   editor?: JSX.Element;
   onToggleOpen: () => void;
   onToggleEnabled: (enabled: boolean, present: () => void) => void;
@@ -324,7 +330,8 @@ function McpServerRow(props: {
             server={props.server}
             runtime={props.runtime}
             canSignIn={props.canSignIn}
-            disabled={props.disabled}
+            missingAllowedScopes={props.missingAllowedScopes}
+            disabled={props.disabled || props.checkingSignIn}
             onSignIn={props.onSignIn}
           />
           <McpServerTools runtime={props.runtime} />
@@ -451,11 +458,11 @@ export function McpServersCard(props: McpServersCardProps) {
   const canSignIn = (server: McpServerSummary) =>
     server.enabled &&
     server.signIn === "operator" &&
-    !auth.pending() &&
-    auth.signedIn(server.name) === false &&
+    (auth.missingAllowedScopes(server.name) ||
+      (!auth.pending() && auth.signedIn(server.name) === false)) &&
     canCallGatewayMethod(gateway.read().snapshot, "mcp.authLogin", "operator.admin");
   const signIn = (server: McpServerSummary) => {
-    if (mutationPending || !canMutate() || !canSignIn(server)) {
+    if (mutationPending || auth.pending() || !canMutate() || !canSignIn(server)) {
       return;
     }
     setCompletion(undefined);
@@ -651,6 +658,8 @@ export function McpServersCard(props: McpServersCardProps) {
                       saving={busy()}
                       blockedReason={mutationBlockedReason()}
                       canSignIn={canSignIn(server())}
+                      missingAllowedScopes={auth.missingAllowedScopes(server().name)}
+                      checkingSignIn={auth.pending()}
                       editor={props.renderEditor?.(server, selectServer)}
                       onToggleOpen={() =>
                         expanded() === server().name

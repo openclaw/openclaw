@@ -797,6 +797,74 @@ it.each([
   expect((await readStore()).tokens).toEqual(saved.tokens);
 });
 
+const expiredWithoutRenewal = () => ({
+  tokens: {
+    access_token: "fixture-saved",
+    token_type: "Bearer",
+    issuer: fixture.origin,
+    scope: "docs.read",
+  },
+  tokenExpiresAt: Date.now() - 1,
+});
+it.each([
+  {
+    name: "a grant without one allowed scope",
+    seed: () => seedGrant("docs.read"),
+    status: { state: "authorized", missingAllowedScopes: true },
+  },
+  {
+    name: "a renewable expired grant without one allowed scope",
+    seed: () => seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }),
+    status: { state: "authorized", missingAllowedScopes: true },
+  },
+  {
+    name: "an unreported offline_access",
+    oauth: { scope: "docs.read offline_access", strictScope: true },
+    seed: () => seedGrant("docs.read"),
+    status: { state: "authorized", missingAllowedScopes: true },
+  },
+  {
+    name: "a grant with every allowed scope in another order",
+    seed: () => seedGrant("docs.write docs.read"),
+    status: { state: "authorized" },
+  },
+  {
+    name: "a narrower grant without strictScope",
+    oauth: { scope: "docs.read docs.write" },
+    seed: () => seedGrant("docs.read"),
+    status: { state: "authorized" },
+  },
+  { name: "no grant", seed: () => {}, status: { state: "unauthenticated" } },
+  {
+    name: "an expired grant that cannot be renewed",
+    seed: () => seedGrant("docs.read", expiredWithoutRenewal()),
+    status: { state: "requires-authorization" },
+  },
+  {
+    name: "a grant without recorded scopes",
+    seed: () => seedGrant(undefined),
+    status: { state: "requires-authorization" },
+  },
+  {
+    name: "a grant with a scope that is not allowed",
+    seed: () => seedGrant("docs.read docs.admin"),
+    status: { state: "requires-authorization" },
+  },
+  {
+    name: "a grant that the server already refused",
+    seed: () =>
+      seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } }),
+    status: { state: "requires-authorization" },
+  },
+])("reports whether allowed scopes are missing for $name", async ({ oauth, seed, status }) => {
+  seed();
+  const [current] = await readMcpOAuthCredentialsStatuses([
+    { ...operator(), oauth: oauth ?? READ_WRITE },
+  ]);
+  const { expiresAt: _expiresAt, ...reported } = { expiresAt: undefined, ...current };
+  expect(reported).toEqual(status);
+});
+
 it("keeps a refusal that was stored before strictScope was enabled", async () => {
   const refusal = { scope: "docs.read docs.write", requiresAuthorization: true as const };
   seedGrant("docs.read", { pendingAuthorizationChallenge: refusal });

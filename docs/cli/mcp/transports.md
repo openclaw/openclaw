@@ -209,10 +209,12 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
   from your provider.
 - When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
   reported for it.
-- If a saved sign-in covers only part of the list, use **Settings → MCP** or
-  `openclaw mcp login <name>` to ask for the full list. The existing grant stays saved
-  until OpenClaw can confirm and save the new grant. The provider can still grant a
-  narrower set, in which case another explicit sign-in may ask for consent again.
+- If a saved sign-in covers only part of the list, for example after you add a scope,
+  ask for the full list: open the server in **Settings → MCP** and select **Sign in**, or
+  run `openclaw mcp login <name>`. The server stays signed in, and the existing grant
+  stays saved until OpenClaw can confirm and save the new grant. The provider can still
+  grant a narrower set. **Sign in** then stays available, and another explicit sign-in may
+  ask for consent again.
 - For a browser sign-in, including a code pasted into the CLI or Settings, the token
   response must report a nonempty scope. A narrower grant is fine. RFC 6749 allows the
   provider to omit an unchanged scope, but OpenClaw's sign-in link only records what
@@ -245,6 +247,15 @@ fail until someone signs in again.
 that you already granted at the provider; do that in the provider's account settings.
 You cannot combine it with `oauth.authProfileId` or use it for node host servers. It
 also has no effect when a plugin supplies the server's credentials.
+
+Before you go back to an OpenClaw version without this setting, remove `strictScope` from
+every server. Older versions reject a config that contains it, even when it is `false`:
+
+```bash
+openclaw config unset mcp.servers.docs.oauth.strictScope
+```
+
+Without it, `oauth.scope` is no longer a maximum.
 
 ### Use an existing auth profile
 

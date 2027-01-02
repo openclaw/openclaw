@@ -36,7 +36,9 @@ export const mcpAuthStatusHandlers: GatewayRequestHandlers = {
         if (status.state === "authorized" && status.recheckAt !== undefined) {
           recheckAt = Math.min(recheckAt, status.recheckAt);
         }
-        return { serverName, state: status.state };
+        return status.state === "authorized" && status.missingAllowedScopes
+          ? { serverName, state: status.state, missingAllowedScopes: true }
+          : { serverName, state: status.state };
       });
       respond(true, {
         servers,
