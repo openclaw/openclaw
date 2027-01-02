@@ -264,7 +264,7 @@ describe("applyInlineDirectiveOverrides", () => {
         await expect(pending).rejects.toMatchObject({
           name: "AgentSelectionRequiredError",
           code: "AGENT_SELECTION_REQUIRED",
-          message: expect.stringContaining("session agent resolution"),
+          message: 'The agent-scoped session key belongs to "main", not "target".',
           hint: 'The agent-scoped session key belongs to "main", not "target".',
         });
       } else {
