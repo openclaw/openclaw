@@ -15,6 +15,7 @@ import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.
 import type { ServerMcpCatalogs } from "./agent-bundle-mcp-runtime-shared.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
+import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./cli-runner/bundle-mcp-codex.js";
 import { resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { McpConnectionAuthorityError } from "./mcp-connection-authority-error.js";
 import { buildMcpHttpFetch } from "./mcp-http-fetch.js";
@@ -27,6 +28,7 @@ import {
 } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { confirmMcpOAuthGrantedScope, McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
+import * as oauthStore from "./mcp-oauth-store.js";
 import { readMcpOAuthStoreReadOnly, type McpOAuthStore } from "./mcp-oauth-store.js";
 import {
   scopedMcpServerConfig,
@@ -461,10 +463,10 @@ it("does not replace or use a grant when a code exchange returns a wider scope",
   expect(fixture.bearers).toEqual([]);
 });
 
-it("refuses a blank scope returned by a refresh", async () => {
+it.each(["", " "])("refuses a blank scope %j returned by a refresh", async (refreshScope) => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
   const saved = (await readStore()).tokens;
-  fixture.control.refreshScope = " ";
+  fixture.control.refreshScope = refreshScope;
   await expect(accessToken(READ_ONLY)).rejects.toThrow(UNCONFIRMED_SCOPE);
   expect((await readStore()).tokens).toEqual(saved);
 });
@@ -524,6 +526,7 @@ it("does not infer the scope of a refresh that was sent without one", async () =
       refreshBoundary: {
         claim: "fixture-claim",
         requestedScope: undefined,
+        reportedScope: undefined,
         assertTokens() {},
         assertCanInvalidate() {},
         wrap: (fetchFn) => fetchFn,
@@ -535,6 +538,73 @@ it("does not infer the scope of a refresh that was sent without one", async () =
   await expect(save).rejects.toThrow("could not be confirmed");
   expect(await readStore()).toEqual(saved);
 });
+
+it.each([
+  { config: READ_ONLY, recorded: "docs.read docs.write", requested: "docs.read" },
+  { config: READ_WRITE, recorded: "docs.read", requested: "docs.read" },
+  { config: { scope: "docs.read" }, recorded: "docs.read docs.write", requested: undefined },
+])(
+  "gives the SDK $requested to renew $recorded under $config",
+  async ({ config, recorded, requested }) => {
+    const scope = await withMcpOAuthProviderForTest(
+      { identity: operator(), config },
+      async (provider) =>
+        provider.scopeForRefresh?.({
+          access_token: "fixture-saved",
+          token_type: "Bearer",
+          scope: recorded,
+        }),
+    );
+    expect(scope).toBe(requested);
+  },
+);
+
+it.each([
+  {
+    change: "leaves no allowed scope before the SDK reads the grant",
+    config: READ_ONLY,
+    changesDuring: "bindTokensIssuer",
+    before: "docs.read",
+    after: "docs.write",
+    usableAfter: false,
+  },
+  {
+    change: "narrows the grant before the refresh is claimed",
+    config: READ_WRITE,
+    changesDuring: "beginRefresh",
+    before: "docs.read docs.write",
+    after: "docs.read",
+    usableAfter: true,
+  },
+])(
+  "does not send a refresh when another writer $change",
+  async ({ config, changesDuring, before, after, usableAfter }) => {
+    const expired = { tokenExpiresAt: Date.now() - 1 };
+    seedGrant(before, expired);
+    const mutate = oauthStore.mutateMcpOAuthStore;
+    using spy = vi.spyOn(oauthStore, "mutateMcpOAuthStore").mockImplementation(async (...args) => {
+      if (args[1].kind === changesDuring) {
+        spy.mockRestore();
+        seedGrant(after, expired);
+      }
+      return mutate(...args);
+    });
+    await expect(accessToken(config)).rejects.toMatchObject({
+      oauthRefreshOutcome: { phase: "before-dispatch", outcome: "not-attempted" },
+    });
+    expect(fixture.refreshRequests).toEqual([]);
+    const current = await readStore();
+    expect(current.refreshClaim).toBeUndefined();
+    expect(current.tokens).toMatchObject({ access_token: "fixture-saved", scope: after });
+    if (usableAfter) {
+      expect(await accessToken(config)).toBe("fixture-access-1");
+      expect(refreshScopesRequested()).toEqual([after]);
+    } else {
+      await expect(accessToken(config)).rejects.toThrow("requires a new sign-in");
+      expect(fixture.refreshRequests).toEqual([]);
+    }
+  },
+);
 
 it("leaves the refresh request unchanged without strictScope", async () => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, operator(), "docs.read docs.write");
@@ -854,6 +924,64 @@ it("projects a bearer to external runners only for a grant inside the limit", as
   expect((await projectBearer(READ_ONLY)).config.mcpServers.docs?.headers).toEqual({
     Authorization: "Bearer fixture-saved",
   });
+});
+
+const RETIRED_SIGN_IN = "MCP authorization was disconnected or replaced";
+const WITHHELD_SIGN_IN =
+  'MCP server "docs" requires a new sign-in by an operator because its saved sign-in is not confirmed to be within `oauth.scope`, which `oauth.strictScope` requires. Sign in from Settings → MCP';
+
+it.each([
+  { grant: "a wider scope", scope: "docs.read docs.write", reason: WITHHELD_SIGN_IN },
+  { grant: "no recorded scope", scope: undefined, reason: WITHHELD_SIGN_IN },
+  {
+    grant: "no sign-in",
+    scope: undefined,
+    extra: {
+      tokens: undefined,
+      tokenExpiresAt: undefined,
+      tokensAuthorizationServerUrl: undefined,
+    },
+    reason: RETIRED_SIGN_IN,
+  },
+  {
+    grant: "an expired sign-in",
+    scope: "docs.read docs.write",
+    extra: {
+      tokens: {
+        access_token: "fixture-saved",
+        token_type: "Bearer",
+        scope: "docs.read docs.write",
+      },
+      tokenExpiresAt: 1,
+    },
+    reason: RETIRED_SIGN_IN,
+  },
+  {
+    grant: "a rejected sign-in",
+    scope: "docs.read docs.write",
+    extra: { pendingAuthorizationChallenge: { requiresAuthorization: true as const } },
+    reason: RETIRED_SIGN_IN,
+  },
+])("tells native Codex why a server with $grant is unavailable", async (entry) => {
+  using resources = new DisposableStack();
+  const client = resources.adopt(new AbortController(), (controller) => controller.abort());
+  seedGrant(entry.scope, entry.extra);
+  const saved = await readStore();
+  const unavailable = vi.fn<(serverName: string, error: unknown) => void>();
+  const patch = await buildCodexUserMcpServersThreadConfigPatchForRuntime(
+    { mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, READ_ONLY).server } } },
+    {
+      localCodex: { signal: client.signal, bindingKey: "fixture-thread" },
+      onServerUnavailable: unavailable,
+    },
+  );
+  expect(patch).toBeUndefined();
+  expect(unavailable.mock.calls.map(([serverName]) => serverName)).toEqual(["docs"]);
+  const report = formatErrorMessage(unavailable.mock.calls[0]?.[1]);
+  expect(report).toContain(entry.reason);
+  expect(report).not.toContain("docs.write");
+  expect(fixture.bearers).toEqual([]);
+  expect(await readStore()).toEqual(saved);
 });
 
 const linkParams = (oauth: ScopedMcpOAuthConfig) => ({

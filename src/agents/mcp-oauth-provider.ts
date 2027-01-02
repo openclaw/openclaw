@@ -19,6 +19,7 @@ import {
   applyMcpOAuthScopeLimit,
   confirmMcpOAuthGrantedScope,
   createMcpOAuthState,
+  resolveMcpOAuthRefreshScope,
   resolveMcpOAuthScopeLimit,
 } from "./mcp-oauth-scope-limit.js";
 import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
@@ -173,7 +174,7 @@ export async function createMcpOAuthClientProvider(params: {
       params.identity,
       limit,
       requested,
-      tokens.scope ?? refresh?.requestedScope,
+      refresh ? (refresh.reportedScope ?? refresh.requestedScope) : tokens.scope,
       refresh ? "refresh" : "browser",
     );
   };
@@ -185,6 +186,12 @@ export async function createMcpOAuthClientProvider(params: {
     clientMetadataUrl,
     ...(scopeLimit && !scopeLimit.includes("offline_access")
       ? { skipOfflineAccessConsentPrompt: true }
+      : {}),
+    ...(scopeLimit
+      ? {
+          scopeForRefresh: (tokens: OAuthTokens) =>
+            resolveMcpOAuthRefreshScope(scopeLimit, tokens.scope),
+        }
       : {}),
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());

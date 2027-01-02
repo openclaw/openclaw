@@ -661,6 +661,7 @@ export async function bindCodexMcpOAuth(
     identity,
     config: config.oauth,
     preparationSignal: signal ? AbortSignal.any([signal, client]) : client,
+    explainScopeLimit: true,
     assertCurrent: () => client.throwIfAborted(),
   });
   let retained = false;

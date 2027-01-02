@@ -10,7 +10,10 @@ import {
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
 import { isWithinMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
-import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
+import {
+  mcpOAuthAuthorizationRequiredError,
+  retainMcpOAuthAuthorizationState,
+} from "./mcp-oauth-store.authorization.js";
 import {
   mutateMcpOAuthStore,
   readMcpOAuthStoreReadOnly,
@@ -22,6 +25,7 @@ export async function captureMcpOAuthAuthorization(params: {
   config?: McpOAuthConfig;
   assertCurrent: () => void;
   preparationSignal?: AbortSignal;
+  explainScopeLimit?: boolean;
   onMigrationIdentity?: (identity: { authorizationId: string; headerDigest: string }) => void;
 }): Promise<
   McpConnectionAuthority & { retirementSignal: AbortSignal; revalidateStream: () => Promise<void> }
@@ -68,13 +72,17 @@ export async function captureMcpOAuthAuthorization(params: {
     }
     let store = await readCanonical();
     if (
-      !withinScopeLimit ||
       !hasMcpOAuthAuthorization(store) ||
       (!store.tokens?.refresh_token &&
         store.tokenExpiresAt !== undefined &&
         store.tokenExpiresAt <= Date.now())
     ) {
       throw new McpConnectionAuthorityError("retired");
+    }
+    if (!withinScopeLimit) {
+      throw params.explainScopeLimit
+        ? mcpOAuthAuthorizationRequiredError(params.identity, context.admission, "scopeLimit")
+        : new McpConnectionAuthorityError("retired");
     }
     if (!store.authorizationId) {
       await withOpenClawStateLeaseAsync(

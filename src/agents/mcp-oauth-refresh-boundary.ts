@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FetchLike, OAuthTokens } from "@modelcontextprotocol/client";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isProvenDeliveryNotSentError } from "../infra/delivery-recovery.shared.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import {
@@ -10,8 +11,8 @@ import {
 import { trackMcpHttpRequest } from "./mcp-http-request-progress.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import {
-  limitMcpOAuthRefreshRequest,
   mcpOAuthRefreshScopeRejectedError,
+  resolveMcpOAuthRefreshScope,
 } from "./mcp-oauth-scope-limit.js";
 import { retireUnresolvedMcpOAuthRefresh } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -27,6 +28,7 @@ export function createMcpOAuthRefreshBoundary(
   let claimed = false;
   let dispatched = false;
   let requestedScope: string | undefined;
+  let reportedScope: string | undefined;
   let pendingAuthorizationId: string | undefined;
   let failure: Error | undefined;
   const unknown = (cause?: unknown) =>
@@ -46,6 +48,9 @@ export function createMcpOAuthRefreshBoundary(
     },
     get requestedScope() {
       return requestedScope;
+    },
+    get reportedScope() {
+      return reportedScope;
     },
     tokensSaved() {
       pendingAuthorizationId = undefined;
@@ -80,7 +85,6 @@ export function createMcpOAuthRefreshBoundary(
           return await fetchFn(url, init);
         }
         let responseFailure: Error | undefined;
-        let limitedInit = init;
         try {
           if (claimed) {
             throw unknown();
@@ -98,9 +102,11 @@ export function createMcpOAuthRefreshBoundary(
             }
             pendingAuthorizationId = result.store.authorizationId;
             if (scopeLimit) {
-              const body = limitMcpOAuthRefreshRequest(form, scopeLimit, result.store);
-              requestedScope = body.get("scope") ?? undefined;
-              limitedInit = { ...init, body };
+              const expected = resolveMcpOAuthRefreshScope(scopeLimit, result.store.tokens?.scope);
+              if (!expected || form.get("scope") !== expected) {
+                throw new Error("MCP OAuth refresh scope does not match the saved sign-in.");
+              }
+              requestedScope = expected;
             }
           } catch (error) {
             await check();
@@ -116,7 +122,7 @@ export function createMcpOAuthRefreshBoundary(
             ...(init?.signal ? [init.signal] : []),
           ]);
           signal.throwIfAborted();
-          const request = trackMcpHttpRequest({ ...limitedInit, signal });
+          const request = trackMcpHttpRequest({ ...init, signal });
           let response: Response;
           try {
             response = await fetchFn(url, request.init);
@@ -143,6 +149,8 @@ export function createMcpOAuthRefreshBoundary(
                 : rejected;
             throw responseFailure;
           }
+          reportedScope =
+            isRecord(payload) && typeof payload.scope === "string" ? payload.scope : undefined;
           return new Response(text, {
             status: response.status,
             statusText: response.statusText,

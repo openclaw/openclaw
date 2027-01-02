@@ -176,15 +176,12 @@ export function confirmMcpOAuthGrantedScope(
   throw new McpOAuthScopeLimitError(summary, refused.length > 0 ? refused : unasked);
 }
 
-export function limitMcpOAuthRefreshRequest(
-  form: URLSearchParams,
+export function resolveMcpOAuthRefreshScope(
   limit: McpOAuthScopeLimit,
-  store: McpOAuthStore,
-): URLSearchParams {
-  const recorded = scopeNames(store.tokens?.scope);
-  const limited = new URLSearchParams(form);
-  limited.set("scope", limit.filter((name) => recorded.includes(name)).join(" "));
-  return limited;
+  recorded: string | undefined,
+): string {
+  const granted = scopeNames(recorded);
+  return limit.filter((name) => granted.includes(name)).join(" ");
 }
 
 export function mcpOAuthRefreshScopeRejectedError(
