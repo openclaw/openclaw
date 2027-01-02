@@ -404,6 +404,39 @@ describe("model catalog display cache", () => {
     },
   );
 
+  it("retries failed account renewals on ordinary reads but retains a confirmed removal", async () => {
+    vi.useFakeTimers();
+    try {
+      const live = { models: [prepared, { ...published, listingValidForMs: 60_000 }] };
+      const request = createGatewayRequestMock()
+        .mockResolvedValueOnce(live)
+        .mockResolvedValueOnce({
+          models: [prepared],
+          refreshFailed: true,
+          refreshFailures: [{ acquisition: "provider", provider: published.provider }],
+        })
+        .mockResolvedValueOnce(live)
+        .mockResolvedValueOnce({ models: [prepared] });
+      const client = createTestGatewayClient(request);
+      const read = async () => (await loadModelCatalog(client, {})).models.map(({ id }) => id);
+      expect(await read()).toEqual([prepared.id, published.id]);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(await read()).toEqual([prepared.id]);
+      expect(peekModelCatalog(client, {})).toBeUndefined();
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(await read()).toEqual([prepared.id, published.id]);
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(await read()).toEqual([prepared.id]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(await read()).toEqual([prepared.id]);
+      expect(request).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retries partial refreshes and transport failures, but retains successful empty catalogs", async () => {
     const request = createGatewayRequestMock()
       .mockResolvedValueOnce({ models: [prepared], refreshFailed: true })

@@ -29,6 +29,7 @@ import { createPluginRuntimeMock } from "../../plugin-sdk/plugin-test-runtime.js
 import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import { resolveProviderCatalogFailure } from "../../plugins/provider-catalog-outcome.js";
 import {
   clearUserProfileAuthLink,
   connectUserModelAccount,
@@ -629,7 +630,14 @@ it("renews only an expired selected account once across concurrent picker reads"
   onTestFinished(() => {
     now.mockRestore();
   });
+  let failure: 503 | 403 | undefined;
   const discover = vi.fn(async () => {
+    if (failure) {
+      return {
+        providers: {},
+        outcomes: [resolveProviderCatalogFailure({ provider, profileId }, failure)],
+      };
+    }
     const ids = entitled ? [stable, beta] : [stable];
     return {
       provider: { ...route, models: ids.map((id) => configuredModel(id)) },
@@ -680,6 +688,15 @@ it("renews only an expired selected account once across concurrent picker reads"
       agentId: "main",
     });
     expect(result.models.some((model) => model.id === stable)).toBe(true);
+    if (result.providerOutcomes?.some((outcome) => outcome.status === "unavailable")) {
+      expect(result.refreshFailed).toBe(true);
+      expect(result.refreshFailures).toEqual([{ acquisition: "provider", provider }]);
+      const prepared = await projector.prepareSelectedAccountCatalog(() => {}, {});
+      expect(Number.isFinite(prepared.listingRenewalAt)).toBe(true);
+      expect(JSON.stringify(result)).not.toContain("listingRetryAt");
+    } else {
+      expect(result.refreshFailed).toBeUndefined();
+    }
     return result.models.some((model) => model.id === beta);
   };
   expect(await read()).toBe(false);
@@ -696,6 +713,36 @@ it("renews only an expired selected account once across concurrent picker reads"
   expect(await read()).toBe(false);
   expect(await read()).toBe(false);
   expect(discover).toHaveBeenCalledTimes(3);
+  now.mockReturnValue(Date.now() + 120_000);
+  entitled = true;
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(3);
+  expect(await read(true)).toBe(true);
+  failure = 503;
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await Promise.all([read(), read()])).toEqual([false, false]);
+  expect(discover).toHaveBeenCalledTimes(5);
+  now.mockReturnValue(Date.now() + 29_999);
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(5);
+  now.mockReturnValue(Date.now() + 1);
+  expect(await read(false, true)).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(5);
+  expect(await Promise.all([read(), read()])).toEqual([false, false]);
+  expect(discover).toHaveBeenCalledTimes(6);
+  failure = undefined;
+  expect(await read()).toBe(false);
+  now.mockReturnValue(Date.now() + 30_000);
+  expect(await Promise.all([read(), read()])).toEqual([true, true]);
+  expect(discover).toHaveBeenCalledTimes(7);
+  failure = 503;
+  expect(await read(true)).toBe(false);
+  failure = 403;
+  expect(await read(true)).toBe(false);
+  now.mockReturnValue(Date.now() + 120_000);
+  failure = undefined;
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(9);
 });
 
 it("projects selected-account definitions on switch, capability change and revocation", async () => {

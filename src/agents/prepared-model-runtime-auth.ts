@@ -127,6 +127,7 @@ export type ModelServiceTierObservation = {
 
 export type SelectedAccountCatalogOutcome = ProviderCatalogOutcome & {
   listedEntries?: readonly ModelCatalogEntry[];
+  listingRetryAt?: number;
 };
 
 export type PreparedAccountCatalogAccess = {
@@ -139,7 +140,7 @@ export type PreparedAccountCatalogAccess = {
   readPublishedOutcomes: (
     profileId: string,
     credential: AuthProfileCredential,
-  ) => readonly ProviderCatalogOutcome[] | undefined;
+  ) => readonly SelectedAccountCatalogOutcome[] | undefined;
   readServiceTierObservations: (params: {
     identityKey: string;
     modelId: string;

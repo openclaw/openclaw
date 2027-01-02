@@ -52,7 +52,7 @@ import {
 } from "./model-catalog-view.js";
 import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
-import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
@@ -60,7 +60,10 @@ import {
   createModelCatalogIdentityKeyResolver,
   openAIModelCatalogRoutePolicy,
 } from "./openai-model-routes.js";
-import { getPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
+import {
+  getPreparedModelFullCatalogAuth,
+  type SelectedAccountCatalogOutcome,
+} from "./prepared-model-runtime-auth.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { isPreparedModelCatalogFull } from "./prepared-model-runtime.full-catalog.js";
 import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
@@ -69,22 +72,24 @@ export type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types
 export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 
 const LISTING_RENEWAL_LEAD_MS = 5_000;
+const LISTING_RETRY_MS = 30_000;
 
 function selectedListingRenewalAt(
   profileId: string,
-  outcomes: ModelCatalogSnapshot["providerOutcomes"],
+  outcomes: readonly SelectedAccountCatalogOutcome[],
 ) {
   let deadline = Infinity;
-  for (const outcome of outcomes ?? []) {
-    if (
-      outcome.profileId === profileId &&
-      outcome.status === "ready" &&
-      outcome.listingValidUntil
-    ) {
-      deadline = Math.min(deadline, outcome.listingValidUntil);
+  for (const outcome of outcomes) {
+    if (outcome.profileId !== profileId) {
+      continue;
+    }
+    if (outcome.status === "ready" && outcome.listingValidUntil) {
+      deadline = Math.min(deadline, outcome.listingValidUntil - LISTING_RENEWAL_LEAD_MS);
+    } else if (outcome.status === "unavailable" && outcome.listingRetryAt) {
+      deadline = Math.min(deadline, outcome.listingRetryAt);
     }
   }
-  return deadline - LISTING_RENEWAL_LEAD_MS;
+  return deadline;
 }
 
 export async function prepareModelCatalogDecisions(
@@ -516,13 +521,14 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       withCurrent?: CurrentReadAuthority["withCurrent"];
       beforeRequest?: () => void;
     },
-  ): Promise<number> => {
+  ) => {
     const accountCatalog = params.accountCatalog;
+    const failedListingProviders = new Set<string>();
+    let listingRenewalAt = Infinity;
     if (!accountCatalog) {
-      return Infinity;
+      return { listingRenewalAt, failedListingProviders };
     }
     const authority = { assertCurrent, withCurrent: options.withCurrent };
-    let listingRenewalAt = Infinity;
     const selections = new Map(
       [...preferredProfilesByProvider].map(([provider, profile]) => [profile, provider]),
     );
@@ -544,57 +550,68 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       if (!credential) {
         continue;
       }
-      const request: Parameters<typeof accountCatalog.acquire>[0] = {
-        profileId,
-        credential,
-        ...options,
-        allowDiscovery: options.refresh === true,
-        load: async () => {
-          assertCurrent();
-          const provider = params.pluginRegistry?.providers.find(
-            ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
-          )?.provider;
-          if (!provider?.catalog) {
-            return [];
-          }
-          const { loadSelectedProviderAccountCatalog } =
-            await import("./models-config.providers.catalog-context.js");
-          assertCurrent();
-          const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
-            provider,
-            providerId,
-            profileId,
-            authStore,
-            refresh: request.refresh,
-            config: params.cfg,
-            agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
-            workspaceDir,
-            isCurrent,
-            assertCurrent,
-            withCurrent: options.withCurrent,
-            beforeRequest: options.beforeRequest,
-          };
-          return withCurrentReadAuthority(authority, () =>
-            loadSelectedProviderAccountCatalog(selectedRequest),
-          );
-        },
-      };
       const acquired = await withCurrentReadAuthority(authority, () => {
-        if (
-          options.renewListings &&
-          !options.refresh &&
-          selectedListingRenewalAt(
-            profileId,
-            accountCatalog.readPublishedOutcomes(profileId, credential) ?? providerOutcomes,
-          ) <= Date.now()
-        ) {
-          request.refresh = true;
-          request.allowDiscovery = true;
-        }
-        return accountCatalog.acquire(request);
+        const renewalAt = selectedListingRenewalAt(
+          profileId,
+          accountCatalog.readPublishedOutcomes(profileId, credential) ?? providerOutcomes,
+        );
+        const refresh =
+          options.refresh === true || (options.renewListings === true && renewalAt <= Date.now());
+        return accountCatalog.acquire({
+          profileId,
+          credential,
+          refresh,
+          allowDiscovery: refresh,
+          load: async () => {
+            assertCurrent();
+            const provider = params.pluginRegistry?.providers.find(
+              ({ provider: candidate }) => normalizeProviderId(candidate.id) === providerId,
+            )?.provider;
+            if (!provider?.catalog) {
+              return [];
+            }
+            const { loadSelectedProviderAccountCatalog } =
+              await import("./models-config.providers.catalog-context.js");
+            assertCurrent();
+            const selectedRequest: Parameters<typeof loadSelectedProviderAccountCatalog>[0] = {
+              provider,
+              providerId,
+              profileId,
+              authStore,
+              refresh,
+              config: params.cfg,
+              agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
+              workspaceDir,
+              isCurrent,
+              assertCurrent,
+              withCurrent: options.withCurrent,
+              beforeRequest: options.beforeRequest,
+            };
+            const outcomes = await withCurrentReadAuthority(authority, () =>
+              loadSelectedProviderAccountCatalog(selectedRequest),
+            );
+            if (
+              Number.isFinite(renewalAt) &&
+              outcomes.every((outcome) => outcome.status === "unavailable")
+            ) {
+              return [
+                {
+                  provider: providerId,
+                  profileId,
+                  status: "unavailable",
+                  listingRetryAt: Date.now() + LISTING_RETRY_MS,
+                },
+              ];
+            }
+            return outcomes;
+          },
+        });
       });
       await withCurrentReadAuthority(authority, () => {
         accountObservations.push(acquired.isCurrent);
+        if (acquired.outcomes.some((outcome) => outcome.listingRetryAt !== undefined)) {
+          failedListingProviders.add(providerId);
+        }
         listingRenewalAt = Math.min(
           listingRenewalAt,
           selectedListingRenewalAt(
@@ -636,7 +653,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         projectedCatalog = undefined;
       });
     }
-    return listingRenewalAt;
+    return { listingRenewalAt, failedListingProviders };
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {
