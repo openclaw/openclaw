@@ -611,10 +611,11 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
     return false;
   };
-  const emitNetworkWaitStatus = async () => {
+  const emitWaitStatus = async (reason: "offline" | "silent", tellPerson?: boolean) => {
+    const message = reason === "offline" ? "Waiting for network" : "Waiting for the AI service";
     const event = {
       stream: "run_status",
-      data: { phase: "retrying", message: "Waiting for network", reason: "offline" },
+      data: { phase: "retrying", message, reason, ...(tellPerson ? { tellPerson } : {}) },
     };
     emitAgentEvent({ runId: params.runId, sessionKey: params.sessionKey, ...event });
     await params.onAgentEvent?.(event);
@@ -769,7 +770,8 @@ export async function recoverEmbeddedRunAttempt(input: {
       idleTimedOut,
       providerAnswered,
       failoverEligible:
-        currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools),
+        !(modelWentSilent && commandStillRunning) &&
+        (currentAttemptReplaySafe || (interruptedStepHandoff && canContinueSettledTools)),
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
@@ -777,7 +779,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         !providerAnswered &&
         isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
-      onNetworkWait: emitNetworkWaitStatus,
+      onWait: emitWaitStatus,
     }))
   ) {
     runInput.laneController.throwIfAborted();
