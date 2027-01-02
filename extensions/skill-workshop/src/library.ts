@@ -92,7 +92,8 @@ export function normalizeWorkshopFilePath(filePath: string | undefined): string 
 const DEFAULT_MAX_SKILL_MARKDOWN_BYTES = 48_000;
 
 function isMarkdownSkillFile(filePath: string): boolean {
-  return filePath === SKILL_FILE || filePath.toLowerCase().endsWith(".md");
+  const lower = filePath.toLowerCase();
+  return filePath === SKILL_FILE || lower.endsWith(".md") || lower.endsWith(".markdown");
 }
 
 function workshopSkillMarkdownByteLimit(config: OpenClawConfig): number {

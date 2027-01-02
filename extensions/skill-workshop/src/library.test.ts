@@ -562,6 +562,14 @@ it("refuses internal harness wrapper IDs and oversized total markdown across a s
     write("references/part-b.md", `${"b".repeat(25_000)}\n`),
     "markdown files would total",
   );
+  await refuses(
+    write("references/part-c.markdown", `${"c".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/wrapper.markdown", "Call functions.exec here.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
   await create("1. Check nm.", "nm-budget");
   await refuses(
     lib.writeWorkshopSkillFile(ctx, {
