@@ -6,6 +6,7 @@ import {
 } from "./cron-automation-result.js";
 import {
   CronDateTimestampMsSchema,
+  CronMessageEditTargetsSchema,
   MAX_DATE_TIMESTAMP_MS,
   cronAgentTurnPayloadSchema,
   cronCommandPayloadSchema,
@@ -517,6 +518,7 @@ const CronJobResultSchema = closedObject({
   pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
+  messageEditTargets: Type.Optional(CronMessageEditTargetsSchema),
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
   ),
@@ -635,6 +637,7 @@ export const CronScratchSetResultSchema = Type.Union([
 
 export const CronAddParamsSchema = closedObject({
   name: NonEmptyString,
+  messageEditTargets: Type.Optional(CronMessageEditTargetsSchema),
   activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
@@ -679,6 +682,7 @@ export const CronAddResultSchema = Type.Union([
 
 const CronJobPatchSchema = closedObject({
   ownerProfileId: Type.Optional(NonEmptyString),
+  messageEditTargets: Type.Optional(Type.Union([CronMessageEditTargetsSchema, Type.Null()])),
   name: Type.Optional(NonEmptyString),
   displayName: Type.Optional(Type.Union([CronDisplayNameSchema, Type.Null()])),
   ...CronCommonOptionalFields,

@@ -1,5 +1,6 @@
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
+import { authorizeScheduledMessageEdit } from "../../cron/message-edit-targets.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { assertOutboundHandoffCurrent } from "../../infra/outbound/deliver-handoff.js";
@@ -523,9 +524,26 @@ async function prepareScheduledMessageWriteContext(
       );
     }
   }
+  const messageEdits =
+    action === "edit" ? ctx.messageActionAuthorization.scheduled.messageEdits : undefined;
+  const assertCurrent = () => {
+    access.assertCurrent();
+    messageEdits?.assertOwnerCurrent();
+  };
   return prepareMessageActionWriteAuthority({
     context: {
       ...prepared.actionContext,
+      assertScheduledMessageEdit: messageEdits
+        ? (target) =>
+            authorizeScheduledMessageEdit({
+              ...target,
+              targets: messageEdits.targets,
+              channel: ctx.channel,
+              accountId,
+              assertCurrent: access.assertCurrent,
+              assertOwnerCurrent: messageEdits.assertOwnerCurrent,
+            })
+        : undefined,
       accountId,
       ...(channelRequester
         ? {
@@ -545,7 +563,7 @@ async function prepareScheduledMessageWriteContext(
     },
     plugin: prepared.plugin,
     hasRegistrationAuthority: prepared.hasRegistrationAuthority,
-    assertCurrent: access.assertCurrent,
+    assertCurrent,
   });
 }
 
@@ -690,6 +708,7 @@ export async function dispatchChannelMessageAction(
     return await run(prepared.actionContext);
   }
   const context = scheduledWrite;
+  const assertScheduledMessageEdit = context.assertScheduledMessageEdit;
   let open = true;
   const assertCurrent = () => {
     if (!open) {
@@ -701,7 +720,16 @@ export async function dispatchChannelMessageAction(
   };
   try {
     assertCurrent();
-    return await run({ ...context, assertDirectAdapterHandoff: assertCurrent });
+    return await run({
+      ...context,
+      assertDirectAdapterHandoff: assertCurrent,
+      assertScheduledMessageEdit: assertScheduledMessageEdit
+        ? (target) => {
+            assertCurrent();
+            assertScheduledMessageEdit(target);
+          }
+        : undefined,
+    });
   } finally {
     open = false;
   }

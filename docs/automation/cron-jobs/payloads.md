@@ -69,7 +69,7 @@ For Codex Gateway shell access, use `--tools exec,process`; Codex shows these as
 
 #### Channel reads and Discord writes
 
-With `message` in the tool list, scheduled turns can read supported channels. Operator jobs use the operator's read policy; channel-created jobs keep their creator's account. Delivery settings grant no read access.
+Scheduled `message` reads follow the operator's read policy or the channel creator's account. Delivery settings grant no read access. Owners can authorize [edits to exact existing Telegram messages](/automation/cron-jobs/message-edits).
 
 Scheduled turns can also `edit`, `delete`, `pin`, and `unpin` Discord messages. This needs `message` in the tool policy, an enabled account and action, the bot's Discord permissions, and a Discord plugin with [scheduled write support](/plugins/sdk-channel-plugins#scheduled-channel-administration). Operator-created jobs can also use `channel-edit`.
 

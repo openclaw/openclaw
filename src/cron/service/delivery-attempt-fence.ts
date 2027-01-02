@@ -72,6 +72,12 @@ export function createCronCompletionDeliveryFence(params: {
         if (activeJobMarker?.jobRemoved) {
           throw new CronRunReceiptRevisionError(handle.receiptId, "cron execution source removed");
         }
+        if (activeJobMarker?.messageSourceAuthorityRevoked) {
+          throw new CronRunReceiptRevisionError(
+            handle.receiptId,
+            "cron message source authority revoked",
+          );
+        }
       },
     },
     assertCurrent,

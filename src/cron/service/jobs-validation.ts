@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Value } from "typebox/value";
+import { CronMessageEditTargetsSchema } from "../../../packages/gateway-protocol/src/schema/cron-shared.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { parseCodeModeScriptSyntax } from "../../agents/code-mode-script-syntax.js";
 import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
@@ -26,8 +27,21 @@ import { computeJobNextRunAtMs } from "./jobs-scheduling.js";
 import type { CronServiceState } from "./state.js";
 
 export function assertExecutionPolicy(
-  job: Pick<CronJob, "activeHours" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload">,
+  job: Pick<
+    CronJob,
+    "activeHours" | "idleOnly" | "delivery" | "cyberAccessProgram" | "payload" | "messageEditTargets"
+  >,
 ) {
+  if (job.messageEditTargets !== undefined) {
+    if (!Value.Check(CronMessageEditTargetsSchema, job.messageEditTargets)) {
+      throw new Error(
+        "cron messageEditTargets requires exact channel, accountId, target, and messageId strings",
+      );
+    }
+    if (job.payload.kind !== "agentTurn") {
+      throw new Error("cron messageEditTargets requires an agentTurn payload");
+    }
+  }
   if (job.cyberAccessProgram !== undefined) {
     if (!Value.Check(CyberAccessProgramSchema, job.cyberAccessProgram)) {
       throw new Error("cron cyberAccessProgram must be standard, daybreak_blue, or daybreak_red");

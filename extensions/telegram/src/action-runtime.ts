@@ -128,6 +128,7 @@ export async function handleTelegramAction(
     deliveryRetryOwner?: ChannelMessageActionContext["deliveryRetryOwner"];
     onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
     assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
+    assertScheduledMessageEdit?: ChannelMessageActionContext["assertScheduledMessageEdit"];
     signal?: AbortSignal;
     skipQueue?: boolean;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
@@ -577,6 +578,7 @@ export async function handleTelegramAction(
     const authorizedChatId = await resolveTelegramMessageMutationChatId({
       chatId: chatId ?? "",
       messageId,
+      action: action === "editMessage" ? "edit" : undefined,
       cfg,
       accountId,
       context: options,

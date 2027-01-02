@@ -427,6 +427,156 @@ describe("Telegram registered action authority and input contracts", () => {
     );
   });
 
+  it("edits two owner-scoped General-topic messages without an inbound conversation or replacement sends", async () => {
+    const edits = [
+      { chatId: "-1001:topic:1", messageId: 42 },
+      { chatId: "-1002:topic:1", messageId: 73 },
+    ];
+    const sharedText = "One prepared monthly update";
+    const authorized: Array<{ target: string; messageId: string }> = [];
+    const context: Partial<ChannelMessageActionContext> = {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: (target) => {
+        authorized.push(target);
+        expect([
+          { target: "-1001:topic:1", messageId: "42" },
+          { target: "-1002:topic:1", messageId: "73" },
+        ]).toContainEqual(target);
+      },
+    };
+    for (const edit of edits) {
+      const chatId = edit.chatId.split(":")[0]!;
+      const observed = await recordOutboundMessageForPromptContext({
+        cfg,
+        account: { accountId: "default" },
+        chatId,
+        messageId: edit.messageId,
+        successfulSendThread: { scope: "forum", id: 1 },
+        message: {
+          message_id: edit.messageId,
+          chat: { id: chatId, type: "supergroup" },
+          from: { id: 123456, is_bot: true, first_name: "Test Bot" },
+          message_thread_id: 1,
+          text: "Previous monthly update",
+        },
+      });
+      expect(observed).toBe(true);
+      await invoke("edit", { ...edit, message: sharedText }, context);
+    }
+    expect(requests.map(({ method, fields }) => [
+      method, fields.chat_id, fields.message_id, fields.text,
+    ])).toEqual([
+      ["editMessageText", "-1001", 42, sharedText],
+      ["editMessageText", "-1002", 73, sharedText],
+    ]);
+    expect(authorized).toEqual([
+      { target: "-1001:topic:1", messageId: "42" },
+      { target: "-1001:topic:1", messageId: "42" },
+      { target: "-1002:topic:1", messageId: "73" },
+      { target: "-1002:topic:1", messageId: "73" },
+    ]);
+  });
+
+  it.each(["missing observation", "different topic", "different account", "unverified topic hint"] as const)(
+    "does not let an owner-declared topic substitute for provider proof: %s",
+    async (scenario) => {
+      if (scenario !== "missing observation") {
+        const cache = createTelegramMessageCache({
+          scope: resolveTelegramMessageCacheScope(
+            resolveStorePath(cfg.session?.store, { agentId: "main" }),
+          ),
+        });
+        await cache.record({
+          accountId: scenario === "different account" ? "other" : "default",
+          chatId: "-1001",
+          msg: {
+            message_id: 42,
+            message_thread_id: scenario === "different topic" ? 2 : 1,
+            chat: { id: -1001, type: "supergroup", title: "Fixture", is_forum: true },
+            date: 1_736_380_700,
+            from: { id: 123456, is_bot: true, first_name: "Test Bot" },
+            text: "Previous update",
+          },
+          threadId: scenario === "different topic" ? 2 : 1,
+          ...(scenario === "unverified topic hint" ? {} : {
+            providerObservedThread: { scope: "forum" as const, id: scenario === "different topic" ? 2 : 1 },
+          }),
+        });
+      }
+      await expect(invoke("edit", {
+        chatId: "-1001:topic:1",
+        messageId: 42,
+        message: "updated",
+      }, {
+        conversationReadOrigin: "delegated",
+        requesterAccountId: "default",
+        assertScheduledMessageEdit: () => {},
+      })).rejects.toThrow("provider-observed binding");
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it.each([
+    { id: 321, is_bot: false, first_name: "Human" },
+    { id: 654321, is_bot: true, first_name: "Other bot" },
+  ])("does not edit another author's observed message under an owner scope: %j", async (from) => {
+    const cache = createTelegramMessageCache({
+      scope: resolveTelegramMessageCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId: "main" }),
+      ),
+    });
+    await cache.record({
+      accountId: "default",
+      chatId: "-1001",
+      msg: {
+        message_id: 42,
+        message_thread_id: 1,
+        chat: { id: -1001, type: "supergroup", title: "Fixture", is_forum: true },
+        date: 1_736_380_700,
+        from,
+        text: "Not this bot's message",
+      },
+      providerObservedThread: { scope: "forum", id: 1 },
+      threadId: 1,
+    });
+    await expect(invoke("edit", {
+      chatId: "-1001:topic:1",
+      messageId: 42,
+      message: "updated",
+    }, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: () => {},
+    })).rejects.toThrow("authored by the current bot");
+    expect(requests).toEqual([]);
+  });
+
+  it("does not promote model-supplied edit scope or reuse it for delete", async () => {
+    const params = {
+      chatId: "-1001:topic:1",
+      messageId: 42,
+      message: "updated",
+      assertScheduledMessageEdit: () => {},
+      messageEditTargets: [{ channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" }],
+    };
+    await expect(invoke("edit", params, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+    })).rejects.toThrow("provider-observed binding");
+    await expect(invoke("delete", params, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: () => {},
+    })).rejects.toThrow("provider-observed binding");
+    await expect(invoke("edit", params, {
+      conversationReadOrigin: "delegated",
+      requesterAccountId: "default",
+      assertScheduledMessageEdit: () => { throw new Error("job revoked"); },
+    })).rejects.toThrow("job revoked");
+    expect(requests).toEqual([]);
+  });
+
   it.each(["77"])(
     "binds a topicless reaction to trusted topic %s without borrowing another chat",
     async (thread) => {

@@ -1,4 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  mintMessageActionTurnCapability,
+  resolveMessageActionTurnAuthorization,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { getPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { projectPluginContributions } from "../../plugins/registry-contributions.js";
@@ -412,6 +417,144 @@ function registerWriter(
   };
   return { ...fixture, source, context };
 }
+
+function registerScopedEditor() {
+  const fixture = registerOfficial({
+    actions: {
+      describeMessageTool: () => ({ actions: ["edit", "delete"] }),
+      writeAuthorityActions: ["edit", "delete"],
+      providerOwnedReadGates: ["edit", "delete"],
+    },
+  });
+  const targets = [
+    { channel: fixture.plugin.id, accountId: "default", target: "room-a:topic:1", messageId: "42" },
+    { channel: fixture.plugin.id, accountId: "default", target: "room-b:topic:1", messageId: "73" },
+  ];
+  const source = new AbortController();
+  const owner = new AbortController();
+  const identity = { agentId: "main", runId: "scheduled-edit-run", sessionKey: "agent:main:cron:edit" };
+  const token = mintMessageActionTurnCapability({
+    ...identity,
+    requesterAccountId: "default",
+    scheduled: {
+      policy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: "agent:main:owner",
+        ownerAccountId: "default",
+        ownerOrigin: { kind: "external", channel: fixture.plugin.id },
+      },
+      assertCurrent: () => source.signal.throwIfAborted(),
+      messageEdits: { targets, assertOwnerCurrent: () => owner.signal.throwIfAborted() },
+    },
+  });
+  onTestFinished(() => revokeMessageActionTurnCapability(token));
+  const authorization = resolveMessageActionTurnAuthorization({ ...identity, token });
+  const context: Context = {
+    cfg: {},
+    channel: fixture.plugin.id,
+    action: "edit",
+    params: { to: "room-a:topic:1", messageId: "42", message: "Shared prepared text" },
+    accountId: "default",
+    requesterAccountId: "default",
+    senderIsOwner: false,
+    messageActionAuthorization: authorization,
+  };
+  fixture.handleAction.mockImplementation(async (ctx) => {
+    if (typeof ctx.params.to !== "string" || typeof ctx.params.messageId !== "string") {
+      throw new Error("Missing provider target");
+    }
+    if (!ctx.assertScheduledMessageEdit) {
+      throw new Error("No explicit scheduled edit scope");
+    }
+    ctx.assertScheduledMessageEdit({ target: ctx.params.to, messageId: ctx.params.messageId });
+    ctx.assertDirectAdapterHandoff?.();
+    return receipt;
+  });
+  return { ...fixture, targets, source, owner, token, context };
+}
+
+describe("scheduled exact edit scope", () => {
+  it("keeps two exact targets delegated without inventing a current conversation and closes the capability", async () => {
+    const fixture = registerScopedEditor();
+    let retained: ChannelMessageActionContext["assertScheduledMessageEdit"];
+    const provider = fixture.handleAction.getMockImplementation()!;
+    fixture.handleAction.mockImplementation(async (ctx) => {
+      retained = ctx.assertScheduledMessageEdit;
+      expect(ctx.conversationReadOrigin).toBe("delegated");
+      expect(ctx.senderIsOwner).toBe(false);
+      expect(ctx.toolContext).toBeUndefined();
+      expect(ctx).not.toHaveProperty("messageActionAuthorization");
+      return provider(ctx);
+    });
+    for (const target of fixture.targets) {
+      await expectDelivery(dispatchChannelMessageAction({
+        ...fixture.context,
+        params: { ...fixture.context.params, to: target.target, messageId: target.messageId },
+      }));
+    }
+    expect(fixture.handleAction).toHaveBeenCalledTimes(2);
+    expect(() => retained?.({ target: "room-b:topic:1", messageId: "73" })).toThrow("invocation ended");
+  });
+
+  it.each([
+    { accountId: "other" },
+    { params: { to: "room-c:topic:1", messageId: "42" } },
+    { params: { to: "room-a:topic:2", messageId: "42" } },
+    { params: { to: "room-a:topic:1", messageId: "99" } },
+    { params: { to: "room-b:topic:1", messageId: "42" } },
+  ])("rejects requests outside the account and exact message scope: %j", async (mismatch) => {
+    const fixture = registerScopedEditor();
+    await expect(dispatchChannelMessageAction({ ...fixture.context, ...mismatch })).rejects.toThrow(
+      "accountId" in mismatch ? "another creator account" : "outside this job's explicit messageEditTargets",
+    );
+  });
+
+  it("does not accept target additions from model params or a retained mutable target list", async () => {
+    const fixture = registerScopedEditor();
+    const extra = { channel: fixture.plugin.id, accountId: "default", target: "extra", messageId: "99" };
+    fixture.targets.push(extra);
+    await expect(dispatchChannelMessageAction({
+      ...fixture.context,
+      params: { to: "extra", messageId: "99", messageEditTargets: fixture.targets },
+    })).rejects.toThrow("outside this job's explicit messageEditTargets");
+    await expect(dispatchChannelMessageAction({ ...fixture.context, action: "delete" }))
+      .rejects.toThrow("No explicit scheduled edit scope");
+  });
+
+  it.each(["job revoked", "run cancelled", "owner revoked", "capability revoked"] as const)(
+    "stops a queued provider request after %s",
+    async (reason) => {
+      const fixture = registerScopedEditor();
+      const entered = createDeferred();
+      const resume = createDeferred();
+      const submit = vi.fn();
+      fixture.handleAction.mockImplementation(async (ctx) => {
+        ctx.assertScheduledMessageEdit?.({ target: "room-a:topic:1", messageId: "42" });
+        entered.resolve();
+        await resume.promise;
+        ctx.assertDirectAdapterHandoff?.();
+        submit();
+        return receipt;
+      });
+      const pending = dispatchChannelMessageAction(fixture.context);
+      const denied = expect(pending).rejects.toThrow(
+        reason === "capability revoked" ? "turn capability is no longer active" : reason,
+      );
+      await entered.promise;
+      if (reason === "owner revoked") {
+        fixture.owner.abort(new Error(reason));
+      } else if (reason === "capability revoked") {
+        revokeMessageActionTurnCapability(fixture.token);
+      } else {
+        fixture.source.abort(new Error(reason));
+      }
+      resume.resolve();
+      await denied;
+      expect(submit).not.toHaveBeenCalled();
+    },
+  );
+});
 
 describe("scheduled message write declaration", () => {
   it.each([

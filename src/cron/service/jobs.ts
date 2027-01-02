@@ -321,6 +321,9 @@ export function createJob(
     createdAtMs: opts?.createdAtMs ?? now,
     updatedAtMs: now,
     schedule,
+    ...(input.messageEditTargets !== undefined
+      ? { messageEditTargets: structuredClone(input.messageEditTargets) }
+      : {}),
     ...(input.pacing !== undefined ? { pacing: structuredClone(input.pacing) } : {}),
     ...(input.activeHours !== undefined ? { activeHours: structuredClone(input.activeHours) } : {}),
     ...(input.idleOnly !== undefined ? { idleOnly: input.idleOnly } : {}),
@@ -405,6 +408,13 @@ export function prepareCronUpdateDraft(
 }
 
 export function applyJobPatch(job: CronStoredJob, patch: CronJobPatch, opts?: JobPatchOptions) {
+  if (patch.messageEditTargets !== undefined) {
+    if (patch.messageEditTargets === null) {
+      delete job.messageEditTargets;
+    } else {
+      job.messageEditTargets = structuredClone(patch.messageEditTargets);
+    }
+  }
   const wasEnabled = job.enabled;
   applyLifetime(job, patch, opts?.scheduleValidationNowMs);
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
@@ -651,6 +661,11 @@ export function applyDeclarativeJobSpec(
     assertCanonicalCronDeliveryMode(input.delivery ?? job.delivery);
   }
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
+  if (input.messageEditTargets !== undefined) {
+    job.messageEditTargets = structuredClone(input.messageEditTargets);
+  } else {
+    delete job.messageEditTargets;
+  }
   applyLifetime(
     job,
     {

@@ -439,6 +439,7 @@ export function resolveCronJobToolPolicyContext(
       owner: job.owner,
     }),
     callerOrigin: job.toolsAllowProvenance?.callerOrigin,
+    messageEditTargets: job.messageEditTargets,
     execTarget: job.toolsAllowExecTarget,
     ownerSender,
   });

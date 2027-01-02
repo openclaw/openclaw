@@ -704,7 +704,7 @@ The check cannot undo a request already sent.
 
 ## Scheduled channel administration
 
-Scheduled jobs can change messages and channels only through write actions the adapter declares in `writeAuthorityActions?: readonly ChannelMessageActionName[]` on `ChannelMessageActionAdapter` (`openclaw/plugin-sdk/channel-contract`). The plugin must be an active bundled or verified official registration, and the host must also allow the action. Listing an action in `describeMessageTool` or declaring read support is not enough. Without the declaration, scheduled writes are denied.
+Scheduled writes require `ChannelMessageActionAdapter.writeAuthorityActions` (`openclaw/plugin-sdk/channel-contract`), an active bundled or verified official plugin, and host authorization. Discovery/read declarations alone do not authorize writes.
 
 Discord declares `writeAuthorityActions: ["channel-edit", "delete", "edit", "pin", "unpin"]`.
 
@@ -713,7 +713,7 @@ Discord declares `writeAuthorityActions: ["channel-edit", "delete", "edit", "pin
 | `channel-edit`, including thread edits | Trusted operator jobs, or account jobs with an authenticated native requester                                                                                                                                       |
 | `edit`, `delete`, `pin`, `unpin`       | Trusted operator jobs, or account jobs using their recorded creator account and a known creator origin; external origins also bind the job to its provider. The adapter must also declare `providerOwnedReadGates`. |
 
-For account edits, the host supplies `requesterAccountId` and `requesterSenderId` with `senderIsOwner: false` and no `toolContext`. Use them for your normal permission checks. Model arguments cannot supply a requester.
+Account edits use host requester identity without inbound `toolContext`. Model arguments cannot supply it. For [exact owner-scoped edits](/automation/cron-jobs/message-edits), call host `assertScheduledMessageEdit({target, messageId})` with the canonical provider conversation and message IDs. Retain provider-observed topic checks; a grant is not observation.
 
 The job's execution policy, `toolsAllow`, account restrictions, enabled actions, and provider permissions still apply. Revoking or narrowing the job, or canceling its run, blocks later requests. Upgrading a plugin does not give an existing job more authority.
 

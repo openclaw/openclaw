@@ -51,6 +51,7 @@ function resolveCronJobMessageActionAuthorityInputs(job: CronStoredJob) {
   );
   return {
     policy,
+    messageEditTargets: job.messageEditTargets,
     ...(policy.mode === "account"
       ? {
           callerOrigin,

@@ -285,6 +285,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       requesterAccountId: _modelRequesterAccountId,
       requesterSenderId: _modelRequesterSenderId,
       assertDirectAdapterHandoff: _modelAssertDirectAdapterHandoff,
+      assertScheduledMessageEdit: _modelAssertScheduledMessageEdit,
       sessionKey: _modelSessionKey,
       reply: _modelReply,
       toolContext: _modelToolContext,
@@ -314,6 +315,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         deliveryRetryOwner: ctx.deliveryRetryOwner,
         onPlatformSendDispatch: ctx.onPlatformSendDispatch,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+        assertScheduledMessageEdit: ctx.assertScheduledMessageEdit,
         signal: ctx.abortSignal,
         skipQueue: ctx.skipQueue,
         ...(ctx.conversationReadOrigin
