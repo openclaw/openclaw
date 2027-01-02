@@ -1,5 +1,5 @@
-import { beforeEach, expect, it, vi } from "vitest";
-import { startChatMcpSignIn, wakeChatsAfterMcpSignIn } from "./mcp-sign-in-wake.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { startChatMcpSignIn, wakeChatAfterMcpSignIn } from "./mcp-sign-in-wake.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const mocks = vi.hoisted(() => ({
@@ -27,62 +27,75 @@ vi.mock("../auto-reply/reply/session-event-handoff.js", () => ({
   enqueueSessionEventForHost: mocks.enqueue,
 }));
 
-const signIn = (sessionKey: string, state: string, wake?: { turnToolNames?: string[] }) => {
+const server = { url: "https://mcp.example/rpc", auth: "oauth" as const };
+const cfg = { mcp: { servers: { "my-docs": server, "my:docs": server } } };
+const CONTINUES = "continues by itself";
+const NEXT_MESSAGE = "works on their next message";
+
+async function signIn(sessionKey: string, state: string, toolNames: string[] | undefined) {
   mocks.startLink.mockResolvedValueOnce({
     status: "redirect",
-    serverName: "docs",
+    serverName: "my:docs",
     authorizationUrl: `https://accounts.example/authorize?state=${state}`,
     redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
     usesPublicOrigin: true,
   });
-  return withGatewayToolCallerIdentity({ agentId: "main", sessionKey }, () =>
-    startChatMcpSignIn({ cfg: {}, serverName: "docs" }, wake),
+  const result = await withGatewayToolCallerIdentity({ agentId: "main", sessionKey }, () =>
+    startChatMcpSignIn(
+      { cfg, serverName: "my:docs" },
+      toolNames && { workspaceDir: "/workspace", toolNames },
+    ),
   );
-};
-const text = (result: Awaited<ReturnType<typeof signIn>>) => JSON.stringify(result.content);
+  return JSON.stringify(result.content);
+}
 
 beforeEach(() => {
   mocks.startLink.mockReset();
   mocks.release.mockReset();
   mocks.enqueue.mockReset().mockResolvedValue({ settled: Promise.resolve({ status: "ok" }) });
 });
+afterEach(() => vi.useRealTimers());
 
-it("continues only the chat whose sign-in finished, once, with its own tools plus the server's", async () => {
-  const asked = await signIn("agent:main:asked", "state-asked", { turnToolNames: ["read"] });
-  await signIn("agent:main:other", "state-other", { turnToolNames: ["exec"] });
-  expect(text(asked)).toContain("continues by itself");
+it("continues only the chat that started a shared link, once, with that server's tools", async () => {
+  expect(await signIn("agent:main:first", "shared", ["read"])).toContain(CONTINUES);
+  expect(await signIn("agent:main:second", "shared", ["exec"])).toContain(NEXT_MESSAGE);
+  expect(mocks.release.mock.calls).toEqual([["agent:main:second"]]);
 
-  wakeChatsAfterMcpSignIn("state-unknown");
-  wakeChatsAfterMcpSignIn("state-asked");
-  wakeChatsAfterMcpSignIn("state-asked");
+  await wakeChatAfterMcpSignIn("unknown");
+  await wakeChatAfterMcpSignIn("shared");
+  await wakeChatAfterMcpSignIn("shared");
 
-  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:asked"));
   expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining('"docs" is connected'),
+    expect.stringContaining('"my:docs" is connected'),
     expect.objectContaining({
-      sessionKey: "agent:main:asked",
-      expectedTarget: expect.objectContaining({ toolsAllow: ["read", "docs__*"] }),
+      sessionKey: "agent:main:first",
+      expectedTarget: expect.objectContaining({ toolsAllow: ["read", "my-docs-2__*"] }),
     }),
   );
+  expect(mocks.release.mock.calls).toEqual([["agent:main:second"], ["agent:main:first"]]);
 });
 
 it.each([
-  { chat: "a turn with a narrowed tool list", sessionKey: "agent:main:narrowed", wake: undefined },
-  {
-    chat: "an automation run",
-    sessionKey: "agent:main:cron:nightly:run:r1",
-    wake: { turnToolNames: ["read"] },
-  },
-])("does not continue $chat", async ({ sessionKey, wake }) => {
-  const result = await signIn(sessionKey, "state-refused", wake);
-  expect(text(result)).toContain("works on their next message");
-  wakeChatsAfterMcpSignIn("state-refused");
+  { chat: "a turn with a narrowed tool list", sessionKey: "agent:main:narrowed", tools: undefined },
+  { chat: "an automation run", sessionKey: "agent:main:cron:nightly:run:r1", tools: ["read"] },
+])("does not continue $chat", async ({ sessionKey, tools }) => {
+  expect(await signIn(sessionKey, "refused", tools)).toContain(NEXT_MESSAGE);
+  await wakeChatAfterMcpSignIn("refused");
   expect(mocks.enqueue).not.toHaveBeenCalled();
 });
 
-it("lets go of the request when the chat can no longer be continued", async () => {
+it("stops waiting when the sign-in link expires", async () => {
+  vi.useFakeTimers();
+  await signIn("agent:main:expired", "expired", ["read"]);
+  vi.advanceTimersByTime(10 * 60 * 1000);
+  expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:expired");
+  await wakeChatAfterMcpSignIn("expired");
+  expect(mocks.enqueue).not.toHaveBeenCalled();
+});
+
+it("settles when the chat can no longer be continued", async () => {
   mocks.enqueue.mockRejectedValueOnce(new Error("chat was reset"));
-  await signIn("agent:main:reset", "state-reset", { turnToolNames: ["read"] });
-  expect(() => wakeChatsAfterMcpSignIn("state-reset")).not.toThrow();
-  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:reset"));
+  await signIn("agent:main:reset", "reset", ["read"]);
+  await expect(wakeChatAfterMcpSignIn("reset")).resolves.toBeUndefined();
+  expect(mocks.release).toHaveBeenCalledExactlyOnceWith("agent:main:reset");
 });

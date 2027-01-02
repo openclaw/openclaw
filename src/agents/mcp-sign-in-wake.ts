@@ -10,59 +10,73 @@ import { runOutsidePluginRuntimeRegistryScope } from "../plugins/runtime/gateway
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { isExactToolGrant } from "../shared/tool-grant.js";
-import { sanitizeServerName, TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
+import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { formatOperatorMcpOAuthLinkResult } from "./agent-bundle-mcp-requester-connect.js";
-import { startOperatorMcpOAuthLink, type McpOAuthLinkStart } from "./mcp-oauth-link.js";
+import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
+import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { MCP_OAUTH_PENDING_STATE_TTL_MS } from "./mcp-oauth-store.types.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
+type SignIn = Parameters<typeof startOperatorMcpOAuthLink>[0];
+type Turn = { workspaceDir: string; toolNames?: readonly string[] };
+
+/** Keyed by OAuth state. Chats asking for the same server share one link; the first one continues. */
 const waitingChats = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpSignInWaitingChats"),
-  () => new Map<string, { state: string; wake: () => Promise<void>; release: () => void }>(),
+  () =>
+    new Map<
+      string,
+      { chat: string; expiry: NodeJS.Timeout; wake: () => Promise<void>; release: () => void }
+    >(),
 );
 
-/** Callers omit `wake` for a turn whose own tool list was narrowed: waking adds the server's tools. */
-export async function startChatMcpSignIn(
-  params: Parameters<typeof startOperatorMcpOAuthLink>[0],
-  wake?: { turnToolNames?: readonly string[] },
-) {
+/** Callers omit `turn` when its own tool list was narrowed: continuing adds the server's tools. */
+export async function startChatMcpSignIn(params: SignIn, turn?: Turn) {
   const started = await startOperatorMcpOAuthLink(params);
-  const continues = wake !== undefined && (await armWake(started, wake.turnToolNames));
+  const state =
+    started.status === "redirect" && URL.parse(started.authorizationUrl)?.searchParams.get("state");
+  const continues = Boolean(turn && state && (await armWake(state, params, turn)));
   return formatOperatorMcpOAuthLinkResult(started, continues);
 }
 
-async function armWake(
-  { serverName, ...start }: McpOAuthLinkStart,
-  turnToolNames?: readonly string[],
-) {
+async function armWake(state: string, { cfg, metadata, serverName }: SignIn, turn: Turn) {
   const caller = getGatewayToolCallerIdentity();
-  const state =
-    start.status === "redirect" && URL.parse(start.authorizationUrl)?.searchParams.get("state");
-  if (!caller || !state || isCronRunSessionKey(caller.sessionKey)) {
+  if (!caller || isCronRunSessionKey(caller.sessionKey)) {
     return false;
   }
   const { agentId, sessionKey } = caller;
-  const requester = await captureOperatorToolGatewayContinuationContext(
-    { agentId, sessionKey },
-    { retainRequester: true },
-  );
-  if (!requester) {
-    return false;
-  }
+  const target = { agentId, sessionKey };
+  const requester = await captureOperatorToolGatewayContinuationContext(target, {
+    retainRequester: true,
+  });
   try {
     const expectedTarget = await captureSessionEventTargetForHost(agentId, sessionKey, {
-      operatorAuthority: requester.operatorAuthority,
+      operatorAuthority: requester?.operatorAuthority,
     });
-    const turnTools = turnToolNames ?? expectedTarget.toolsAllow;
-    if (isExactToolGrant(turnTools)) {
-      throw new Error("the turn has an exact tool grant");
+    const turnTools = turn.toolNames ?? expectedTarget.toolsAllow;
+    const safeName = loadSessionMcpConfig({
+      cfg,
+      workspaceDir: turn.workspaceDir,
+      manifestRegistry: metadata?.pluginIds === undefined ? metadata?.manifestRegistry : undefined,
+      logDiagnostics: false,
+    }).safeServerNamesByServer.get(serverName);
+    const chat = JSON.stringify(target);
+    const waiting = waitingChats.get(state);
+    if (
+      !requester ||
+      !safeName ||
+      isExactToolGrant(turnTools) ||
+      (waiting?.chat ?? chat) !== chat
+    ) {
+      requester?.release();
+      return false;
     }
-    const serverTools = `${sanitizeServerName(serverName, new Set())}${TOOL_NAME_SEPARATOR}*`;
-    expectedTarget.toolsAllow = turnTools && [...turnTools, serverTools];
+    expectedTarget.toolsAllow = turnTools && [...turnTools, `${safeName}${TOOL_NAME_SEPARATOR}*`];
     const wake = async () => {
       const text = `MCP server "${serverName}" is connected and its tools are available now. Continue the user's request.`;
       const contextKey = `mcp-sign-in:${randomUUID()}`;
       const { assertCurrent } = requester;
-      const options = { agentId, sessionKey, contextKey, expectedTarget, assertCurrent };
+      const options = { ...target, contextKey, expectedTarget, assertCurrent };
       const event = await requester.runWithRequester(async () =>
         runOutsidePluginRuntimeRegistryScope(() =>
           enqueueSessionEventForHost(text, { ...options, source: "tool_handoff" }),
@@ -73,27 +87,30 @@ async function armWake(
         throw new Error(outcome.error);
       }
     };
-    const key = JSON.stringify([agentId, sessionKey, serverName]);
-    waitingChats.get(key)?.release();
-    waitingChats.set(key, { state, wake, release: requester.release });
+    clearTimeout(waiting?.expiry);
+    waiting?.release();
+    const expiry = setTimeout(() => {
+      waitingChats.delete(state);
+      requester.release();
+    }, MCP_OAUTH_PENDING_STATE_TTL_MS).unref();
+    waitingChats.set(state, { chat, expiry, wake, release: requester.release });
     return true;
   } catch (error) {
-    requester.release();
+    requester?.release();
     logWarn(`mcp: chat will not continue after sign-in (${formatErrorMessage(error)}).`);
     return false;
   }
 }
 
-export function wakeChatsAfterMcpSignIn(state: string): void {
-  for (const [key, chat] of waitingChats) {
-    if (chat.state === state) {
-      waitingChats.delete(key);
-      void chat
-        .wake()
-        .catch((error: unknown) =>
-          logWarn(`mcp: chat did not continue after sign-in (${formatErrorMessage(error)}).`),
-        )
-        .finally(chat.release);
-    }
+export async function wakeChatAfterMcpSignIn(state: string): Promise<void> {
+  const waiting = waitingChats.get(state);
+  waitingChats.delete(state);
+  clearTimeout(waiting?.expiry);
+  try {
+    await waiting?.wake();
+  } catch (error) {
+    logWarn(`mcp: chat did not continue after sign-in (${formatErrorMessage(error)}).`);
+  } finally {
+    waiting?.release();
   }
 }

@@ -79,6 +79,7 @@ type DelegateToolOptions = Pick<
   | "senderIsOwner"
   | "currentChatType"
   | "runtimeToolAllowlist"
+  | "workspaceDir"
   | "preparedModelRuntime"
 > & { sessionAgentId: string };
 
@@ -336,7 +337,9 @@ export function createOpenClawDelegateToolsForRun(
                   options.assertInvocationCurrent?.();
                 },
               },
-              options.runtimeToolAllowlist ? undefined : {},
+              options.runtimeToolAllowlist || !options.workspaceDir
+                ? undefined
+                : { workspaceDir: options.workspaceDir },
             );
             connectReply = connected.content
               .flatMap((block) => (block.type === "text" ? [block.text] : []))

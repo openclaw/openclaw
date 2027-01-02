@@ -150,6 +150,8 @@ Browser sign-in works only when you open Settings at one of these addresses:
 
 If the provider's client metadata document does not list the Gateway's address, use the [Control UI callback relay](/cli/mcp/transports#control-ui-callback-relay).
 
+**From a direct chat:** ask the agent to connect the server, then select **Sign in**. After you approve access, the chat continues by itself with the new tools. If the Gateway restarts first, or another chat is already waiting for the same sign-in, send a message to continue.
+
 **From a terminal** on the Gateway host (you do not need to stop the Gateway):
 
 ```bash

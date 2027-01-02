@@ -109,7 +109,10 @@ async function createOperatorMcpConnect(
             }
             return await startChatMcpSignIn(
               { cfg: context.cfg, metadata: context.metadata, serverName },
-              context.readTurnToolNames && { turnToolNames: context.readTurnToolNames() },
+              context.readTurnToolNames && {
+                workspaceDir: runtime.workspaceDir,
+                toolNames: context.readTurnToolNames(),
+              },
             );
           }
         : undefined,
