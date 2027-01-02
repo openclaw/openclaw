@@ -132,7 +132,11 @@ type ChatHistoryPaneRequests = {
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: CommittedChatHistory | undefined;
   sendTarget?: CommittedChatHistory;
-  branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
+  branchChanges?: Set<{
+    isCurrent: () => boolean;
+    ready: Promise<boolean>;
+    rewindEntryId?: string;
+  }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
 };
 
@@ -394,11 +398,14 @@ function displayedSendLeaf(state: ChatState) {
     : null;
 }
 
-export function pendingChatBranchChange(state: ChatState) {
+export function pendingChatBranchChange(state: ChatState, rewindEntryId?: string) {
   const changes = chatHistoryRequests(state).branchChanges;
   if (changes) {
     for (const change of changes) {
-      if (change.isCurrent()) {
+      if (
+        (rewindEntryId === undefined || rewindEntryId === change.rewindEntryId) &&
+        change.isCurrent()
+      ) {
         return change.ready;
       }
     }

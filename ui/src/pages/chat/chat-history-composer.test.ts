@@ -300,6 +300,17 @@ describe("rewind composer ownership", () => {
     },
   );
 
+  it("rewinds once when the same message is confirmed twice before it returns", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "selected");
+    const second = rewind(state, "selected");
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all([first, second]);
+    expect(state.sessions.rewind).toHaveBeenCalledOnce();
+    expect(state.chatMessage).toBe("edit me");
+  });
+
   it("lets only the latest rewind replace the composer", async () => {
     const older = createDeferred<{ editorText: string }>();
     const newer = createDeferred<{ editorText: string }>();
