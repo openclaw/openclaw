@@ -2,8 +2,9 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account-snapshot-fields.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
+import { formatRecoveryCommand } from "../../cli/command-format.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
-import { formatConfigRecoveryCommand } from "../../cli/config-recovery-hints.js";
+import { getSelectedCliProfile } from "../../cli/profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -12,7 +13,10 @@ import { requireValidConfig } from "../config-validation.js";
 export type ChatChannel = ChannelId;
 
 export function formatNoConfiguredChatChannelsLine(): string {
-  const command = formatConfigRecoveryCommand("openclaw channels list --all");
+  const command = formatRecoveryCommand("openclaw channels list --all", {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+    OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+  });
   return `- no configured chat channels (run \`${command}\` to see installable channels)`;
 }
 
