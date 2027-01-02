@@ -458,16 +458,16 @@ describe("plugin installs in a copied state directory", () => {
 
   it.each([
     {
-      plugin: "linked from another state",
+      plugin: "installed from a local folder",
       install: {
         ...marketplaceInstall,
         record: (installPath: string) =>
-          ({ source: "path", sourcePath: installPath, installPath }) as const,
+          ({ source: "path", sourcePath: `${installPath}-source`, installPath }) as const,
       },
       listed: itsFolder,
     },
     { plugin: "from another state that no config entry lists", install: npmInstall },
-  ])("still updates a plugin $plugin", async ({ install, listed }) => {
+  ])("does not hold back a plugin $plugin", async ({ install, listed }) => {
     const { recorded, ownPath, copyParams } = await createStates(install, undefined, { listed });
     fs.rmSync(ownPath, { recursive: true });
     const installRecords = await loadInstalledPluginIndexInstallRecords(copyParams);
@@ -480,23 +480,26 @@ describe("plugin installs in a copied state directory", () => {
     ).toMatchObject({ ok: true, value: { kind: "package" } });
   });
 
-  it("still updates a plugin when the config lists a file that loads as another plugin", async () => {
-    const entry = "dist/index.js";
-    const { ownPath, copyParams } = await createStates(npmInstall, undefined, {
-      entry,
-      listed: (installPath) => path.join(installPath, entry),
-    });
-    fs.rmSync(ownPath, { recursive: true });
-    const installRecords = await loadInstalledPluginIndexInstallRecords(copyParams);
-    const index = loadInstalledPluginIndex({ ...copyParams, installRecords });
-    const ownership = createInstalledPluginOwnershipResolver(index, copyParams.env);
-    for (const pluginId of ["demo", "index"]) {
-      expect(ownership.resolveUpdate(pluginId)).toMatchObject({
-        ok: true,
-        value: { kind: "package", installOwner: "demo", pluginIds: ["index"] },
+  it.each(["index", "demo-tools"])(
+    "still updates a plugin when the config lists its file dist/%s.js, which loads as another plugin",
+    async (fileId) => {
+      const entry = `dist/${fileId}.js`;
+      const { ownPath, copyParams } = await createStates(npmInstall, undefined, {
+        entry,
+        listed: (installPath) => path.join(installPath, entry),
       });
-    }
-  });
+      fs.rmSync(ownPath, { recursive: true });
+      const installRecords = await loadInstalledPluginIndexInstallRecords(copyParams);
+      const index = loadInstalledPluginIndex({ ...copyParams, installRecords });
+      const ownership = createInstalledPluginOwnershipResolver(index, copyParams.env);
+      for (const pluginId of ["demo", fileId]) {
+        expect(ownership.resolveUpdate(pluginId)).toMatchObject({
+          ok: true,
+          value: { kind: "package", installOwner: "demo", pluginIds: [fileId] },
+        });
+      }
+    },
+  );
 
   it("still updates its own plugin while the config file lists the previous folder", async () => {
     const { original, recorded, originalParams } = await createStates(npmInstall);

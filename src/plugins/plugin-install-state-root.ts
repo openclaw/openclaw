@@ -211,16 +211,17 @@ export function resolveStateInstallRecords(
 
 /**
  * Whether a recorded install is in another state directory and does not own the entry in
- * `plugins.load.paths` that loads it. An update goes to this state directory and leaves that entry
- * alone, so the recorded files would keep loading.
+ * `plugins.load.paths` that loads it. An update goes to this state directory and only moves an entry
+ * that the install owns, so the recorded files would keep loading. Installs from a local path are
+ * never updated.
  */
 export function isConfiguredFromAnotherState(
   install: PluginInstallRecord,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
+    install.source !== "path" &&
     install.installPath !== undefined &&
-    !isLinkedPathInstallRecord(install, env) &&
     isInstalledInAnotherState(resolveUserPath(install.installPath, env), { env }) &&
     !ownsConfiguredLoadPath(install, resolvePluginInstallStateRoot({ env }))
   );
