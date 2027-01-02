@@ -117,6 +117,9 @@ const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
 
+const LOCAL_MODEL_CONNECTION_REFUSED_USER_TEXT =
+  "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.";
+
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
   provider?: string,
@@ -266,6 +269,9 @@ export function renderAssistantRequestFailureCopy(
   const credentialCopy = formatGatewayCredentialError(undefined, facts.code);
   if (credentialCopy) {
     return credentialCopy;
+  }
+  if (facts.code === "openclaw.local_model_connection_refused") {
+    return LOCAL_MODEL_CONNECTION_REFUSED_USER_TEXT;
   }
   if (facts.code === "incomplete_tool_call") {
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
@@ -902,6 +908,9 @@ export function renderRecordedAssistantFailureCopy(
         : classification?.reason,
   });
   if (status !== undefined || (classification && classification.reason !== "timeout")) {
+    return classifiedCopy;
+  }
+  if (code === "openclaw.local_model_connection_refused") {
     return classifiedCopy;
   }
   return formatTransportErrorCopy([raw, code].filter(Boolean).join(" ")) ?? classifiedCopy;

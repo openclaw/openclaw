@@ -75,6 +75,16 @@ describe("renderAssistantRequestFailureCopy", () => {
       text,
     ]);
   });
+  it("keeps local model refusal guidance in the live and reopened chat", () => {
+    const expected =
+      "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.";
+    const fields = {
+      errorMessage: "connect ECONNREFUSED 127.0.0.1:45000",
+      errorCode: "openclaw.local_model_connection_refused",
+    };
+    expect(copies(makeAssistant(fields))).toEqual([expected, expected]);
+    expect(renderAssistantRequestFailureCopy({ code: fields.errorCode })).toBe(expected);
+  });
   it.each(["no_service", "not_in_session", "credential_not_found"])(
     "does not treat a provider SDK code as a credential gateway response: %s",
     (code) => {

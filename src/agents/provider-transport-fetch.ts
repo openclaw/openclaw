@@ -13,6 +13,7 @@ import {
 import { recordSelectedProviderRequestCredential } from "../../packages/ai/src/utils/provider-failure.js";
 import {
   isManagedProxyActive,
+  readGuardedFetchDispatchFailure,
   withTrustedEnvProxyGuardedFetchMode,
 } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
@@ -453,19 +454,26 @@ export function buildGuardedModelFetch(
           : guardedFetchOptions,
       );
     } catch (error) {
-      const remediatedError = withModelProviderNetworkRemediation(
-        await attachLocalServiceDiagnostics(
-          error,
-          localServiceLease,
-          headersController.signal.aborted ? headersController.signal : localServiceSignal,
-        ),
-        { baseUrl: model.baseUrl, providerId: model.provider, url },
+      const transportError = await attachLocalServiceDiagnostics(
+        error,
+        localServiceLease,
+        headersController.signal.aborted ? headersController.signal : localServiceSignal,
       );
+      const failedDispatch = readGuardedFetchDispatchFailure(transportError);
+      const remediatedError = withModelProviderNetworkRemediation(transportError, {
+        baseUrl: model.baseUrl,
+        providerId: model.provider,
+        url: failedDispatch?.url ?? url,
+        managedLocalService: localServiceLease !== undefined,
+        proxied:
+          failedDispatch?.proxied ??
+          ((dispatcherPolicy !== undefined && dispatcherPolicy.mode !== "direct") || useEnvProxy),
+      });
       emitModelTransportError(
         log,
         "model-fetch",
         `provider=${model.provider} api=${model.api} model=${model.id} ` +
-          `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(remediatedError)}${diagnosticContext}`,
+          `elapsedMs=${Date.now() - fetchStartedAt} ${summarizeProviderTransportError(transportError)}${diagnosticContext}`,
         baseSignal,
       );
       localServiceLease?.release();

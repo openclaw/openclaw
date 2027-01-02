@@ -935,6 +935,16 @@ describe("formatAssistantErrorText", () => {
     );
   });
 
+  it("points to the local model server for a confirmed refusal at the configured endpoint", () => {
+    expectBothCopies(
+      {
+        ...makeAssistantError("connect ECONNREFUSED 127.0.0.1:45000"),
+        errorCode: "openclaw.local_model_connection_refused",
+      },
+      "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
+    );
+  });
+
   it("returns a friendly disk-space message", () => {
     expectCopy(
       "ENOSPC: no space left on device, write",

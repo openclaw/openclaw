@@ -292,6 +292,10 @@ export function formatAssistantErrorText(
     return formatRawAssistantErrorForUi(raw, msg.errorCode, msg.errorBody);
   }
 
+  if (msg.errorCode === "openclaw.local_model_connection_refused") {
+    return renderAssistantRequestFailureCopy({ code: msg.errorCode });
+  }
+
   const transportCopy =
     classifiedFacts.signal.messageVerdict?.transportCopy ??
     formatTransportErrorCopy(

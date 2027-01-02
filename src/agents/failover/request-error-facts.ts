@@ -80,6 +80,10 @@ export function resolveReplyFailoverFacts(
     reason === "timeout" && (status === undefined || status === 408)
       ? formatTransportErrorCopy([rawError, described.code].filter(Boolean).join(" "))
       : undefined;
+  const localRefusalCopy =
+    described.code === "openclaw.local_model_connection_refused"
+      ? renderAssistantRequestFailureCopy({ code: described.code })
+      : undefined;
   const classification = reason ? ({ kind: "reason", reason } as const) : null;
   const storageCopy = renderAssistantRequestFailureCopy({
     storageFailure: classifyGatewayStorageFailure(error),
@@ -148,9 +152,10 @@ export function resolveReplyFailoverFacts(
             reason,
             projection && { failure: captureApiRejection(rawError, source, projection) },
           )
-        : transportCopy
-          ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
-          : undefined),
+        : (localRefusalCopy ??
+          (transportCopy
+            ? `⚠️ ${transportCopy} Check the conversation for any completed work before trying again.`
+            : undefined))),
     providerRequestError: resolveProviderRequestFailureCopy({
       rawError: route ? providerDiagnostic : rawError,
       body,

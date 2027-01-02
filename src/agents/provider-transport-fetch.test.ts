@@ -517,6 +517,72 @@ describe("buildGuardedModelFetch", () => {
     expect(latestGuardedFetchParams().policy).toBeUndefined();
   });
 
+  it("marks a loopback refusal on a direct connection with custom TLS", async () => {
+    const target = { ...localModel, baseUrl: "https://127.0.0.1:18000/v1" };
+    buildProviderRequestDispatcherPolicyMock.mockReturnValue({
+      mode: "direct",
+      connect: { servername: "proof.local" },
+    });
+    const refusal = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18000"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+        address: "127.0.0.1",
+        port: 18000,
+      }),
+    });
+    fetchWithSsrFGuardMock.mockRejectedValue(refusal);
+    await expect(request({}, target)).rejects.toMatchObject({
+      code: Symbol.for("openclaw.local_model_connection_refused"),
+    });
+  });
+
+  it.each(["explicit-proxy", "env-proxy"] as const)(
+    "keeps generic guidance for a loopback refusal through %s",
+    async (mode) => {
+      buildProviderRequestDispatcherPolicyMock.mockReturnValue(
+        mode === "explicit-proxy" ? { mode, proxyUrl: "http://127.0.0.1:3128" } : { mode },
+      );
+      const refusal = Object.assign(new TypeError("fetch failed"), {
+        cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18000"), {
+          code: "ECONNREFUSED",
+          syscall: "connect",
+          address: "127.0.0.1",
+          port: 18000,
+        }),
+      });
+      fetchWithSsrFGuardMock.mockRejectedValue(refusal);
+      await expect(request({}, localModel)).rejects.toBe(refusal);
+    },
+  );
+
+  it("keeps the refused socket code in the transport error log", async () => {
+    const capture = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+    const refusal = Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18000"), {
+        code: "ECONNREFUSED",
+        syscall: "connect",
+        address: "127.0.0.1",
+        port: 18000,
+      }),
+    });
+    fetchWithSsrFGuardMock.mockRejectedValue(refusal);
+    try {
+      await expect(request({}, localModel)).rejects.toMatchObject({
+        code: Symbol.for("openclaw.local_model_connection_refused"),
+      });
+      await capture.flush();
+      const message = capture.records.find((record) =>
+        record.message.includes("[model-fetch] error"),
+      )?.message;
+      expect(message).toContain("causeCode=ECONNREFUSED");
+    } finally {
+      capture.cleanup();
+      setLoggerOverride(null);
+    }
+  });
+
   it("releases guarded fetch slots when an unsanitized stream is abandoned", async () => {
     const { release } = mockStream(["chunk-1", "chunk-2"], undefined, { open: true });
     const response = await request(streaming, model, { sanitizeSse: false });

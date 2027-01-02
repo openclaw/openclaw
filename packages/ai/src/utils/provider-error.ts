@@ -372,6 +372,7 @@ export function projectProviderError(
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,
       "openclaw.provider_headers_timeout",
+      "openclaw.local_model_connection_refused",
     ]);
     let ownedErrorCode: string | undefined;
     for (

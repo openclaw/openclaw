@@ -109,7 +109,8 @@ export function isPublicProviderFailureCode(code: unknown) {
     code === CLAUDE_FIVE_HOUR_LIMIT_CODE ||
     code === "invalid_provider_content_type" ||
     code === "item_conflict" ||
-    code === "persistent_chain_lost"
+    code === "persistent_chain_lost" ||
+    code === "openclaw.local_model_connection_refused"
   );
 }
 

@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { streamOpenAICompletions } from "../../packages/ai/src/providers/openai-completions.js";
-import { respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
+import { closeHttpServer, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import "../llm/ai-transport-host.js";
 import { isRetryableAssistantError } from "../llm/utils/retry.js";
@@ -12,12 +13,16 @@ import { createRetryController } from "./embedded-agent-runner/run/failover-retr
 import { classifyFailoverSignal } from "./failover/classify.js";
 import { attachModelProviderLocalService } from "./provider-local-service.js";
 import { createProviderLocalServiceTestFixture } from "./provider-local-service.test-support.js";
+import { attachModelProviderRequestTransport } from "./provider-request-config.js";
 import { completionContext, startCompletionServer } from "./simple-completion.test-support.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 const fixture = createProviderLocalServiceTestFixture();
 afterEach(fixture.cleanup);
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 function model(baseUrl: string, requestTimeoutMs?: number) {
   return makeProviderModelFixture<"openai-completions">({
@@ -109,13 +114,94 @@ it.each([
   }
 });
 
-it("keeps remote network and HTTP failures retryable without trusting upstream diagnostics", async () => {
-  const refused = await stream(model(`http://127.0.0.1:${await fixture.claimPort()}/v1`)).result();
-  expect(formatUserFacingAssistantErrorText(refused)).toContain(
-    "Couldn't connect to the AI service.",
+it.each(["127.0.0.1", "localhost"] as const)(
+  "points to the local model server when %s refuses the configured endpoint",
+  async (host) => {
+    const port = await fixture.claimPort();
+    const refused = await stream(model(`http://${host}:${port}/v1`)).result();
+    const text = formatUserFacingAssistantErrorText(refused);
+    expect(text).toBe(
+      "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
+    );
+    expect(text).not.toContain(String(port));
+    expect(isRetryableAssistantError(refused)).toBe(true);
+  },
+);
+
+it("keeps generic guidance when a redirect leads to a refused loopback port", async () => {
+  const closedPort = await fixture.claimPort();
+  await using redirector = await startCompletionServer((_req, res) => {
+    res.writeHead(303, { location: `http://127.0.0.1:${closedPort}/v1/chat/completions` });
+    res.end();
+  });
+  const target = attachModelProviderRequestTransport(model(redirector.baseUrl), {
+    allowPrivateNetwork: true,
+  });
+  const refused = await stream(target).result();
+  const text = formatUserFacingAssistantErrorText(refused);
+  expect(text).not.toContain("local model server refused");
+  expect(text).toContain("Couldn't connect");
+  expect(isRetryableAssistantError(refused)).toBe(true);
+});
+
+it("keeps generic guidance when a same-port redirect is refused on another loopback address", async () => {
+  const port = await fixture.claimPort();
+  const redirector = createServer((_req, res) => {
+    res.writeHead(303, { location: `http://[::1]:${port}/v1/chat/completions` });
+    res.end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    redirector.once("error", reject);
+    redirector.listen(port, "127.0.0.1", resolve);
+  });
+  try {
+    const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${port}/v1`), {
+      allowPrivateNetwork: true,
+    });
+    const refused = await stream(target).result();
+    const text = formatUserFacingAssistantErrorText(refused);
+    expect(text).not.toContain("local model server refused");
+    expect(text).toContain("Couldn't connect");
+    expect(isRetryableAssistantError(refused)).toBe(true);
+  } finally {
+    await closeHttpServer(redirector);
+  }
+});
+
+it("points to the local model server when env-proxy NO_PROXY bypasses the loopback port", async () => {
+  const modelPort = await fixture.claimPort();
+  const proxyPort = await fixture.claimPort();
+  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${proxyPort}`);
+  vi.stubEnv("NO_PROXY", "127.0.0.1");
+  vi.stubEnv("no_proxy", "127.0.0.1");
+  const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${modelPort}/v1`), {
+    proxy: { mode: "env-proxy" },
+  });
+  const refused = await stream(target).result();
+  expect(formatUserFacingAssistantErrorText(refused)).toBe(
+    "The local model server refused the connection. Check that it's running and listening on the port in its base URL, then try again.",
   );
   expect(isRetryableAssistantError(refused)).toBe(true);
+});
 
+it("keeps generic guidance when env-proxy routes the refusal through the proxy", async () => {
+  const modelPort = await fixture.claimPort();
+  vi.stubEnv("HTTP_PROXY", `http://127.0.0.1:${modelPort}`);
+  vi.stubEnv("http_proxy", `http://127.0.0.1:${modelPort}`);
+  vi.stubEnv("NO_PROXY", "");
+  vi.stubEnv("no_proxy", "");
+  const target = attachModelProviderRequestTransport(model(`http://127.0.0.1:${modelPort}/v1`), {
+    proxy: { mode: "env-proxy" },
+  });
+  const refused = await stream(target).result();
+  const text = formatUserFacingAssistantErrorText(refused);
+  expect(text).not.toContain("local model server refused");
+  expect(text).toContain("Couldn't connect");
+  expect(isRetryableAssistantError(refused)).toBe(true);
+});
+
+it("keeps HTTP failures retryable without trusting upstream diagnostics", async () => {
   const message = "The proofsrv server stopped (SIGKILL).\nServer output: opaque upstream text";
   await using upstream = await startCompletionServer((_req, res) =>
     respondJson(res, { error: { code: "local_service_failed", message } }, 503),

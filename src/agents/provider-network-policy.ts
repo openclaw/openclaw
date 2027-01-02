@@ -1,9 +1,16 @@
 import {
   isCloudMetadataIpAddress,
   isLinkLocalIpAddress,
+  isLoopbackIpAddress,
   isRfc8215LocalUseNat64Ipv6Address,
+  normalizeIpAddress,
   parseCanonicalIpAddress,
 } from "@openclaw/net-policy/ip";
+import {
+  collectNestedErrorCandidates,
+  extractErrorCodeOrErrno,
+} from "@openclaw/normalization-core/error-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   mergeSsrFPolicies,
   ssrfPolicyFromHttpBaseUrlFakeIpHostnameAllowlist,
@@ -78,31 +85,100 @@ export function resolveProviderTransportSsrFPolicy(params: {
   );
 }
 
+function refusalTargetsConfiguredEndpoint(
+  refusal: Record<string, unknown>,
+  baseUrl: string,
+): boolean {
+  const parsed = URL.parse(baseUrl);
+  if (!parsed) {
+    return false;
+  }
+  const port = refusal.port;
+  const address = refusal.address;
+  if (typeof port !== "number" || !Number.isFinite(port) || typeof address !== "string") {
+    return false;
+  }
+  const expectedPort = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+  if (port !== expectedPort) {
+    return false;
+  }
+  const hostname = parsed.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/, "")
+    .toLowerCase();
+  if (hostname === "localhost") {
+    return isLoopbackIpAddress(address);
+  }
+  const expectedAddress = normalizeIpAddress(hostname);
+  return expectedAddress !== undefined && expectedAddress === normalizeIpAddress(address);
+}
+
 export function withModelProviderNetworkRemediation(
   error: unknown,
   params: {
     baseUrl?: string;
     providerId: string;
     url: string;
+    managedLocalService?: boolean;
+    proxied?: boolean;
   },
 ): unknown {
   const baseOrigin = resolveHttpOrigin(params.baseUrl);
   const requestOrigin = resolveHttpOrigin(params.url);
   const hostname = normalizeProviderOriginHostname(params.baseUrl);
   if (
-    !(error instanceof SsrFBlockedError) ||
-    !baseOrigin ||
-    requestOrigin !== baseOrigin ||
-    !hostname ||
-    !isRfc8215LocalUseNat64Ipv6Address(hostname)
+    error instanceof SsrFBlockedError &&
+    baseOrigin &&
+    requestOrigin === baseOrigin &&
+    hostname &&
+    isRfc8215LocalUseNat64Ipv6Address(hostname)
   ) {
-    return error;
+    return new SsrFBlockedError(
+      `Configured model provider ${params.providerId} uses local-use NAT64 origin ` +
+        `${baseOrigin}, which OpenClaw blocks by default. Move the provider to a ` +
+        `loopback, LAN, or tailnet address, or set ` +
+        `models.providers.${params.providerId}.request.allowPrivateNetwork=true only for an ` +
+        `operator-controlled endpoint. Original block: ${error.message}`,
+    );
   }
-  return new SsrFBlockedError(
-    `Configured model provider ${params.providerId} uses local-use NAT64 origin ` +
-      `${baseOrigin}, which OpenClaw blocks by default. Move the provider to a ` +
-      `loopback, LAN, or tailnet address, or set ` +
-      `models.providers.${params.providerId}.request.allowPrivateNetwork=true only for an ` +
-      `operator-controlled endpoint. Original block: ${error.message}`,
-  );
+  if (
+    !params.managedLocalService &&
+    !params.proxied &&
+    baseOrigin &&
+    requestOrigin === baseOrigin &&
+    hostname &&
+    (hostname === "localhost" || isLoopbackIpAddress(hostname)) &&
+    params.baseUrl
+  ) {
+    const baseUrl = params.baseUrl;
+    const socketAttempts = collectNestedErrorCandidates(error)
+      .map(asOptionalRecord)
+      .filter(
+        (candidate): candidate is Record<string, unknown> =>
+          candidate !== undefined &&
+          typeof candidate.port === "number" &&
+          Number.isFinite(candidate.port) &&
+          typeof candidate.address === "string",
+      );
+    const endpointAttempts = socketAttempts.filter((candidate) =>
+      refusalTargetsConfiguredEndpoint(candidate, baseUrl),
+    );
+    const refusalRecord = endpointAttempts.find(
+      (candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED",
+    );
+    if (
+      refusalRecord &&
+      socketAttempts.length === endpointAttempts.length &&
+      socketAttempts.every((candidate) => extractErrorCodeOrErrno(candidate) === "ECONNREFUSED")
+    ) {
+      const message =
+        typeof refusalRecord.message === "string" && refusalRecord.message.trim()
+          ? refusalRecord.message
+          : "connect ECONNREFUSED";
+      return Object.assign(new Error(message, { cause: error }), {
+        code: Symbol.for("openclaw.local_model_connection_refused"),
+      });
+    }
+  }
+  return error;
 }

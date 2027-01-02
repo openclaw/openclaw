@@ -42,7 +42,7 @@ import {
 } from "./ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
 import { resolveUndiciAutoSelectFamilyConnectOptions } from "./undici-family-policy.js";
-import { createHttp1EnvHttpProxyAgent } from "./undici-runtime.js";
+import { createHttp1EnvHttpProxyAgent, readEnvProxyDispatchRoute } from "./undici-runtime.js";
 
 type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
@@ -53,6 +53,46 @@ export const GUARDED_FETCH_MODE = {
 } as const;
 
 export type GuardedFetchMode = (typeof GUARDED_FETCH_MODE)[keyof typeof GUARDED_FETCH_MODE];
+
+const GUARDED_FETCH_DISPATCH_FAILURE = Symbol.for("openclaw.guarded_fetch_dispatch_failure");
+
+export type GuardedFetchDispatchFailure = {
+  url: string;
+  proxied: boolean;
+};
+
+function attachGuardedFetchDispatchFailure(
+  error: unknown,
+  failure: GuardedFetchDispatchFailure,
+): void {
+  if (typeof error !== "object" || error === null) {
+    return;
+  }
+  if (Reflect.get(error, GUARDED_FETCH_DISPATCH_FAILURE) === undefined) {
+    Reflect.set(error, GUARDED_FETCH_DISPATCH_FAILURE, failure);
+  }
+}
+
+export function readGuardedFetchDispatchFailure(
+  error: unknown,
+): GuardedFetchDispatchFailure | undefined {
+  let current: unknown = error;
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (typeof current !== "object" || current === null) {
+      return undefined;
+    }
+    const value: unknown = Reflect.get(current, GUARDED_FETCH_DISPATCH_FAILURE);
+    if (typeof value === "object" && value !== null) {
+      const url: unknown = Reflect.get(value, "url");
+      const proxied: unknown = Reflect.get(value, "proxied");
+      if (typeof url === "string" && typeof proxied === "boolean") {
+        return { url, proxied };
+      }
+    }
+    current = Reflect.get(current, "cause");
+  }
+  return undefined;
+}
 
 export type GuardedFetchOptions = {
   url: string;
@@ -512,11 +552,12 @@ async function fetchWithSsrFGuardInternal(
       } else if (canUseManagedProxy) {
         if (shouldCheckManagedProxyBypass) {
           const pinned = await resolvePinnedHostname();
-          dispatcher = shouldUseConfiguredLocalOriginManagedProxyBypass({
+          const managedProxyBypassed = shouldUseConfiguredLocalOriginManagedProxyBypass({
             url: parsedUrl,
             managedProxyBypass: params.managedProxyBypass,
             resolvedAddresses: pinned.addresses,
-          })
+          });
+          dispatcher = managedProxyBypassed
             ? createPinnedDispatcher(
                 pinned,
                 dispatcherPolicy,
@@ -666,6 +707,11 @@ async function fetchWithSsrFGuardInternal(
         if (initiated) {
           void captureAdmission.capture?.({ ...captureParams, error });
         }
+        attachGuardedFetchDispatchFailure(error, {
+          url: parsedUrl.toString(),
+          proxied:
+            readEnvProxyDispatchRoute(dispatcher) ?? dispatcherPolicy?.mode === "explicit-proxy",
+        });
         throw error;
       }
       params.onResponse?.(response.status);
