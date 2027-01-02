@@ -28,7 +28,11 @@ import {
 } from "./path-policy.js";
 import type { AgentTool } from "./runtime/index.js";
 import { assertSandboxPath, markHostRootEscape } from "./sandbox-paths.js";
-import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
+import {
+  hasSandboxRemovalCheck,
+  resolveSandboxFileMutationQueueKey,
+  SANDBOX_REMOVE_TARGET_EXISTS,
+} from "./sandbox/file-mutation-identity.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeysResolution,
@@ -469,24 +473,38 @@ async function preflightPatchHunks(
   options: ApplyPatchOptions,
 ): Promise<void> {
   const staged = new Map<string, string | null | typeof REMOVED>();
+  async function entryExists(target: PatchTarget, operation: "add" | "move" | "delete") {
+    if (options.sandbox) {
+      const { bridge, root } = options.sandbox;
+      const request = { filePath: target.resolved, cwd: root, signal: options.signal };
+      if (operation === "delete" && hasSandboxRemovalCheck(bridge)) {
+        return bridge[SANDBOX_REMOVE_TARGET_EXISTS](request);
+      }
+      const expectedPolicyPath = await bridge.resolveReadPolicyPath?.(request);
+      const entry = await bridge.stat({ ...request, expectedPolicyPath });
+      return entry !== null;
+    }
+    const entry = await lstatIfExists(target.resolved);
+    if (options.workspaceOnly === false && operation === "delete" && entry?.isDirectory()) {
+      throw new Error(`Cannot delete ${target.display}: expected a file, found a directory.`);
+    }
+    return entry !== undefined;
+  }
   async function checkEntry(
     target: PatchTarget,
     stage: string,
     operation: "add" | "move" | "delete",
     readmit?: boolean,
   ) {
-    if (options.sandbox || staged.size === 0) {
+    if (staged.size === 0) {
       return;
     }
     const planned = staged.get(stage);
     if (planned === null || (planned === undefined && (readmit || stage.startsWith(PATH_STAGE)))) {
       return;
     }
-    const entry = planned === undefined ? await lstatIfExists(target.resolved) : undefined;
-    if (options.workspaceOnly === false && operation === "delete" && entry?.isDirectory()) {
-      throw new Error(`Cannot delete ${target.display}: expected a file, found a directory.`);
-    }
-    const exists = planned === undefined ? entry !== undefined : planned !== REMOVED;
+    const exists =
+      planned === undefined ? await entryExists(target, operation) : planned !== REMOVED;
     if (exists === (operation === "delete") || hasCaseVariant(staged, stage)) {
       return;
     }

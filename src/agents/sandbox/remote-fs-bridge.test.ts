@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createSandboxedReadTool, createSandboxedWriteTool } from "../agent-tools.read.js";
+import { applyPatch } from "../apply-patch.test-support.js";
 import { createCoreCodingTools } from "../core-coding-tools.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
@@ -1320,6 +1321,37 @@ describe("remote sandbox fs bridge", () => {
 });
 
 describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shell)", () => {
+  it.each([
+    { first: "first.txt", remaining: "file.txt", content: "other" },
+    { first: "file.txt", remaining: "first.txt", content: "first" },
+  ])(
+    "can delete a hardlink name after deleting $first in one patch",
+    async ({ first, remaining, content }) => {
+      const { bridge, workspaceDir, remoteDir, at, put, contents } = await createFixture(true);
+      await put("first.txt", "first");
+      await put("file.txt", "other");
+      const input = [
+        "*** Begin Patch",
+        `*** Delete File: ${first}`,
+        "*** Delete File: alias.txt",
+        "*** End Patch",
+      ].join("\n");
+      const options = {
+        cwd: workspaceDir,
+        sandbox: { root: workspaceDir, bridge, workspaceMounts: bridge.pathMappings },
+      };
+
+      await expect(applyPatch(input, options)).rejects.toThrow(/not found/i);
+      await contents("first.txt", "first");
+      await contents("file.txt", "other");
+
+      await fs.link(at("file.txt"), at("alias.txt"));
+      await applyPatch(input, options);
+      expect(await fs.readdir(remoteDir)).toEqual([remaining]);
+      await contents(remaining, content);
+    },
+  );
+
   it("reports failed forced removals and accepts an already missing file", async () => {
     const { bridge, contents, put } = await createFixture(true);
     await put("group/child.txt", "keep");

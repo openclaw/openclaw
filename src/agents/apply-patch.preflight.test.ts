@@ -139,6 +139,83 @@ describe("applyPatch preflight", () => {
     await expectFiles(dir, { "important.txt": "irreplaceable\n" });
   });
 
+  it("keeps the first sandbox file until a missing delete target is restored", async () => {
+    const memory = createMemoryPatchSandbox({ "work.md": "original\n" });
+    memory.bridge.remove = async ({ filePath }) => {
+      if (!memory.files.delete(filePath)) {
+        throw new Error(`ENOENT: ${filePath}`);
+      }
+    };
+    const input = patch("*** Delete File: work.md", "*** Delete File: obsolete.md");
+    await expect(applyPatch(input, memory.options)).rejects.toThrow(/ENOENT|not found/i);
+    expect(memory.files.get("/sandbox/work.md")).toBe("original\n");
+
+    memory.files.set("/sandbox/obsolete.md", "previous\n");
+    await applyPatch(input, memory.options);
+    expect(memory.files.size).toBe(0);
+  });
+
+  it.each(["add", "move"] as const)(
+    "keeps sandbox files until the occupied %s destination is moved aside",
+    async (operation) => {
+      const move = operation === "move";
+      const memory = createMemoryPatchSandbox({
+        "work.md": "original\n",
+        "guide.md": "keep\n",
+        ...(move ? { "draft.md": "draft\n" } : {}),
+      });
+      const initial = new Map(memory.files);
+      const input = patch(
+        "*** Delete File: work.md",
+        move
+          ? "*** Update File: draft.md\n*** Move to: guide.md\n@@\n-draft\n+final"
+          : "*** Add File: guide.md\n+final",
+      );
+      await expect(applyPatch(input, memory.options)).rejects.toThrow(
+        "Cannot create guide.md: the file already exists",
+      );
+      expect(memory.files).toEqual(initial);
+      expect(memory.remove).not.toHaveBeenCalled();
+
+      await memory.bridge.rename({ from: "guide.md", to: "saved.md" });
+      await applyPatch(input, memory.options);
+      expect(Object.fromEntries(memory.files)).toEqual({
+        "/sandbox/saved.md": "keep\n",
+        "/sandbox/guide.md": "final\n",
+      });
+    },
+  );
+
+  it("checks a new sandbox subdirectory through the bridge's resolved policy path", async () => {
+    const memory = createMemoryPatchSandbox({ "work.md": "original\n" });
+    const { bridge } = memory;
+    const stat = bridge.stat;
+    bridge.resolveReadPolicyPath = ({ filePath }) => filePath.replace("/sandbox/", "/mount/");
+    bridge.stat = async (params) => {
+      if (params.expectedPolicyPath !== "/mount/new/guide.md") {
+        throw new Error("Unresolved destination");
+      }
+      return stat(params);
+    };
+    await applyPatch(
+      patch("*** Delete File: work.md", "*** Add File: new/guide.md\n+created"),
+      memory.options,
+    );
+    expect(memory.files).toEqual(new Map([["/sandbox/new/guide.md", "created\n"]]));
+  });
+
+  it("keeps earlier sandbox files when checking a later entry fails", async () => {
+    const memory = createMemoryPatchSandbox({ "work.md": "original\n" });
+    memory.bridge.stat = async () => {
+      throw new Error("Metadata unavailable");
+    };
+    await expect(
+      applyPatch(patch("*** Delete File: work.md", "*** Add File: guide.md\n+new"), memory.options),
+    ).rejects.toThrow("Metadata unavailable");
+    expect(memory.files.get("/sandbox/work.md")).toBe("original\n");
+    expect(memory.remove).not.toHaveBeenCalled();
+  });
+
   it("updates files that earlier hunks in the same patch add or change", async () => {
     const memory = createMemoryPatchSandbox({ "notes.txt": "one\n" });
     await applyPatch(
