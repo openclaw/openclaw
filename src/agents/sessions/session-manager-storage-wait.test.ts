@@ -1,11 +1,10 @@
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { getOwnedSessionTranscriptActor } from "../../config/sessions/transcript-write-context.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
-import { forceFullGc } from "../../test-utils/retention.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
@@ -126,9 +125,7 @@ it("lets go of a finished turn's conversation while its writer and signals live 
       return { prepared, binding, conversation: new WeakRef(conversation) };
     }
     const finished = await finishTurn();
-    await nextTurn();
-    forceFullGc();
-    expect(finished.conversation.deref()).toBeUndefined();
+    await expect(expectCollected(finished.conversation)).resolves.toBeUndefined();
     expect(finished.binding.storageWait).toBeUndefined();
     await expect(finished.prepared.withOwnedTranscriptWrite(async () => {})).rejects.toThrow(
       "attempt disposed",
