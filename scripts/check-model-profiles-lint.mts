@@ -86,7 +86,7 @@ function isLiteralData(node: Node): boolean {
 }
 
 function copyExports(source: string) {
-  const copies = new Set<string>();
+  const copies = new Map<string, number[]>();
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
   const scopes = new Map<Node, Scope>();
   traverse(ast, {
@@ -103,10 +103,11 @@ function copyExports(source: string) {
       return;
     }
     const scope = scopes.get(fn);
-    const params = new Set<string>();
-    function bind(pattern: Node) {
+    const params = new Map<string, number[]>();
+    const used = new Set<number>();
+    function bind(pattern: Node, indices: number[]) {
       for (const key of Object.keys(getBindingIdentifiers(pattern))) {
-        params.add(key);
+        params.set(key, indices);
       }
       traverseFast(pattern, (part) => {
         if (part.type === "AssignmentPattern") {
@@ -116,11 +117,19 @@ function copyExports(source: string) {
         }
       });
     }
-    fn.params.forEach(bind);
+    fn.params.forEach((param, index) => bind(param, [index]));
     function copied(value: Node): boolean {
       switch (value.type) {
-        case "Identifier":
-          return params.has(value.name);
+        case "Identifier": {
+          const indices = params.get(value.name);
+          if (!indices) {
+            return false;
+          }
+          for (const index of indices) {
+            used.add(index);
+          }
+          return true;
+        }
         case "MemberExpression":
         case "OptionalMemberExpression":
           return copied(value.object);
@@ -186,15 +195,17 @@ function copyExports(source: string) {
           return;
         }
         for (const declaration of statement.declarations) {
+          used.clear();
           if (declaration.init && copied(declaration.init)) {
-            bind(declaration.id);
+            bind(declaration.id, [...used]);
           }
         }
       }
       result = last.argument;
     }
+    used.clear();
     if (result && copied(result)) {
-      copies.add(name);
+      copies.set(name, [...used]);
     }
   }
   for (const statement of ast.program.body) {
@@ -216,7 +227,7 @@ function copyExports(source: string) {
   return copies;
 }
 
-type ReadCopies = (file: string, specifier: string) => Set<string> | undefined;
+type ReadCopies = (file: string, specifier: string) => ReturnType<typeof copyExports> | undefined;
 
 function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
   if (
@@ -474,7 +485,7 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
     let found = false;
     traverseFast(value, (part) => {
       if (found) {
-        return;
+        return traverseFast.stop;
       }
       if (
         part.type === "MemberExpression" ||
@@ -486,14 +497,22 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           member && visibleWrites(origin, assertion)?.findLast((write) => write.member === member);
         if (assignment && assignment.value) {
           found = usesProfile(assignment.value, assignment.scope, mode, assertion, seen);
-          return;
+          return undefined;
         }
       }
       if (part.type === "CallExpression") {
         const callee = part.callee;
+        if (
+          mode === "result" &&
+          /^Object\.(?:isFrozen|isSealed|isExtensible)$/u.test(text(callee)) &&
+          !scope.getBinding("Object")
+        ) {
+          found = part.arguments.some((arg) => usesProfile(arg, scope, "input", assertion));
+          return undefined;
+        }
         if (parsesProfile(text(callee), part)) {
           found = mode === "input";
-          return;
+          return undefined;
         }
         const receiver = originOf(callee, scope);
         const binding =
@@ -509,10 +528,9 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           mode === "result" &&
           !/^(?:vitest|(?:node:)?assert(?:\/strict)?)$/u.test(imported.node.source.value)
         ) {
-          found =
-            part.arguments.length === 0 ||
-            part.arguments.some((arg) => !isProfileCopy(arg, scope, assertion));
-          if (!found) {
+          const authored = part.arguments.map((arg) => isProfileCopy(arg, scope, assertion));
+          found = !authored.length || authored.includes(false);
+          if (authored.includes(true)) {
             const copies = readCopies(file, imported.node.source.value);
             if (copies) {
               const key = binding?.isImportSpecifier() ? binding.node.imported : undefined;
@@ -524,7 +542,11 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
                 : member
                   ? String(JSON.parse(member)[0])
                   : "default";
-              found = !copies.has(name);
+              const indices = copies.get(name);
+              found = !indices || indices.some((index) => !authored[index]);
+              if (!found) {
+                return traverseFast.skip;
+              }
             }
           }
         } else if (
@@ -549,6 +571,7 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           }
         }
       }
+      return undefined;
     });
     return found;
   }
@@ -632,7 +655,7 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
       if (!callback) {
         return;
       }
-      let readsYaml = false;
+      let comparesYaml = false;
       let observesResult = false;
       let repeatsClass = false;
       const exposed = new Set<Node>();
@@ -641,7 +664,6 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           const { node: call, scope } = assertion;
           const name = text(call.callee);
           if (parsesProfile(name, call)) {
-            readsYaml = true;
             return;
           }
           const operands = comparison(assertion);
@@ -665,6 +687,14 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           if (!actual) {
             return;
           }
+          comparesYaml ||= operands.some((value) => {
+            const input = originOf(value, scope);
+            return (
+              input.type !== "ArrowFunctionExpression" &&
+              input.type !== "FunctionExpression" &&
+              usesProfile(value, scope, "input", assertion)
+            );
+          });
           observesResult ||= expected.some((value) =>
             usesProfile(value, scope, "result", assertion),
           );
@@ -676,7 +706,7 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           if (supplied || exposed.has(origin) || (!parsed && !isLiteralData(origin))) {
             observesResult ||= usesProfile(actual, scope, "result", assertion);
           } else if (parsed || profileField) {
-            readsYaml = true;
+            comparesYaml = true;
           } else {
             const actualIds = classIds(origin);
             if (
@@ -690,7 +720,7 @@ function mirrorTests(file: string, source: string, readCopies: ReadCopies) {
           }
         },
       });
-      if (repeatsClass || (readsYaml && !observesResult)) {
+      if (repeatsClass || (comparesYaml && !observesResult)) {
         count += 1;
       }
     },
@@ -886,7 +916,7 @@ function readCounts(root: string, staged: boolean, ref?: string) {
     .filter((file) =>
       /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.(?:generated|test)\.ts$/u.test(file),
     );
-  const modules = new Map<string, Set<string> | undefined>();
+  const modules = new Map<string, ReturnType<ReadCopies>>();
   const readCopies: ReadCopies = (file, specifier) => {
     if (!/^\.{1,2}\//u.test(specifier)) {
       return undefined;

@@ -356,6 +356,51 @@ it.each([
   check(expected);
 });
 
+it("distinguishes assertions about object state and parser rejection from value mirrors", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/results-model-profile.test.ts";
+  write(
+    "test/scripts/helpers.ts",
+    `export const protect = options => Object.freeze({...options});
+    export const seal = options => Object.seal({...options});`,
+  );
+  const imports = `import { protect, seal } from './helpers.js'; import assert from 'node:assert/strict';`;
+  write(
+    file,
+    `${imports}
+    it('rejects invalid input', () => expect(() => parseAgentProfileV2Yaml(invalidYaml)).toThrow());
+    it('rejects invalid input with assert', () => assert.throws(() => parseYaml(invalidYaml)));
+    it('protects values', () => expect(Object.isFrozen(protect(parseYaml(input).spec))).toBe(true));
+    it('seals values', () => { const value = seal(parseYaml(input).spec); assert(Object.isSealed(value)); });`,
+  );
+  check(0);
+  write(
+    file,
+    `${imports}
+    it('copies values', () => expect(protect(parseYaml(input).spec).level).toBe('high'));
+    it('still copies values', () => expect(seal(parseYaml(input).spec).level).toBe('high'));`,
+  );
+  expect(check(1)).toContain("results-model-profile.test.ts: 2 > 0");
+});
+
+it("tracks the argument that reaches the returned copy even with unused parameters", () => {
+  const { write, check } = repo();
+  const file = "test/scripts/arguments-model-profile.test.ts";
+  write(
+    "test/scripts/helpers.ts",
+    `export const first = (value, ignored) => ({ ...value });
+    export const last = (ignored, {level}) => { const selected = level; return {level:selected}; };`,
+  );
+  const imports = `import { first, last } from './helpers.js';`;
+  write(
+    file,
+    `${imports}
+    it('copies first', () => expect(first({level:parseYaml(input).spec.level}, 'qwen').level).toBe('xhigh'));
+    it('copies last', () => expect(last('qwen', {level:parseYaml(input).spec.level}).level).toBe('xhigh'));`,
+  );
+  expect(check(1)).toContain("arguments-model-profile.test.ts: 2 > 0");
+});
+
 it("distinguishes composed selector inputs from copies of authored fields", () => {
   const { write, check } = repo();
   const file = "test/scripts/composed-model-profile.test.ts";
