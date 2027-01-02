@@ -394,7 +394,7 @@ export async function requestOlderChatHistoryPage(
       controller: new AbortController(),
       signal,
       timeoutMs: compactFill ? COMPACT_FILL_TIMEOUT_MS : undefined,
-      isCurrent: "limit" in selector ? () => false : isCurrent,
+      isCurrent,
       request: (readSignal) =>
         client.request<ChatHistoryResult>(
           "chat.history",

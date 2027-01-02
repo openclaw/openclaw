@@ -565,7 +565,7 @@ export async function recoverTailEntries(
       pendingTailEntries.set(signal, () => (current() && ownsLeaf() ? [row, ...queue] : undefined));
     }
     try {
-      page = await requestOlderChatHistoryPage(client, key, agentId, query, ownsChat, signal);
+      page = await requestOlderChatHistoryPage(client, key, agentId, query, () => false, signal);
       if (page.messages?.some(needsFullText)) {
         const nextLeaf = page.sessionInfo?.activeLeafEntryId;
         if (

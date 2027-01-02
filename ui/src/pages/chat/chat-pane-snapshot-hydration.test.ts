@@ -4,7 +4,7 @@ import { IDBFactory } from "fake-indexeddb";
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { type GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
@@ -329,7 +329,7 @@ describe("stored chat snapshot hydration", () => {
     },
   );
 
-  it.each(["repeated", "advanced", "incomplete", "reconnect"])(
+  it.each(["repeated", "advanced", "incomplete", "reconnect", "retry"])(
     "keeps the readable offline page and both cursors until the gap joins (%s)",
     async (mode) => {
       installTranscriptDomMocks();
@@ -367,6 +367,13 @@ describe("stored chat snapshot hydration", () => {
           }
           if (query?.cursor === "older-" + latest) {
             limits.push(query.limit);
+            if (mode === "retry" && limits.length === 2) {
+              throw new GatewayRequestError({
+                code: "UNAVAILABLE",
+                message: "Busy",
+                retryable: true,
+              });
+            }
             if (mode === "incomplete" && limits.length === 1) {
               return { sessionId, messages: [row(4)], olderCursor: "older-4" };
             }
@@ -415,7 +422,16 @@ describe("stored chat snapshot hydration", () => {
         } else {
           state.chatHistoryCursor = undefined;
         }
+        if (mode === "retry") {
+          vi.useFakeTimers();
+        }
         await loadChatHistory(state, { startup: true, deferBranches: true });
+        if (mode === "retry") {
+          await vi.advanceTimersByTimeAsync(499);
+          expect(limits).toEqual([2, 2]);
+          await vi.advanceTimersByTimeAsync(1);
+          vi.useRealTimers();
+        }
         commitCurrentChatHistorySnapshot(state);
         await store.flush();
         expect.soft(await new SessionSnapshotStore().read(key)).toMatchObject(prior);
@@ -429,7 +445,7 @@ describe("stored chat snapshot hydration", () => {
         } finally {
           offline.disconnectedCallback();
         }
-        expect(limits).toEqual([2, latest - 3]);
+        expect(limits).toEqual(mode === "retry" ? [2, 2, 2] : [2, latest - 3]);
         held.resolve({
           sessionId,
           messages: messages.slice(1, latest - 2),
@@ -445,6 +461,7 @@ describe("stored chat snapshot hydration", () => {
         await store.flush();
         expect(await new SessionSnapshotStore().read(key)).toMatchObject(joined);
       } finally {
+        vi.useRealTimers();
         held.resolve({});
         await dispose();
       }
