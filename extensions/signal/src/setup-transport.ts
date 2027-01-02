@@ -5,6 +5,7 @@ import {
   patchChannelConfigForAccount,
 } from "openclaw/plugin-sdk/setup-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSignalAccountEntry } from "./account-selection.js";
 import type { SignalTransportConfig } from "./account-types.js";
 import {
@@ -183,7 +184,7 @@ export async function probeSignalTransport(params: {
   probeNative?: SignalNativeTransportProbe;
   probeContainer?: SignalContainerTransportProbe;
 }): Promise<SignalTransportProbeResult> {
-  const timeoutMs = params.timeoutMs ?? 10_000;
+  const timeoutMs = params.timeoutMs ?? resolveTimeoutMs("plugin.signal.probe", 10_000, params.cfg);
   const transport =
     params.transport.kind === "managed-native"
       ? prepareSignalManagedNativeTransport({
@@ -192,7 +193,7 @@ export async function probeSignalTransport(params: {
           overrides: params.transport,
         })
       : params.transport;
-  const resolved = resolveSignalTransport(transport);
+  const resolved = resolveSignalTransport(transport, undefined, params.cfg);
   if (resolved.kind === "container") {
     const probeContainer =
       params.probeContainer ?? (await import("./transport-probes.runtime.js")).containerCheck;

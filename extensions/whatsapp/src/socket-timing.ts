@@ -4,13 +4,14 @@ import type {
   WAMessage,
   WAPresence,
 } from "baileys";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import {
   parseStrictPositiveInteger,
   resolveTimerTimeoutMs,
 } from "openclaw/plugin-sdk/number-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { markWhatsAppNativeReplyAbsent } from "./inbound/send-result.js";
 import { resolveQuotedMessageOptionsForSend } from "./quoted-message.js";
 
@@ -56,6 +57,7 @@ class WhatsAppSocketOperationTimeoutError extends Error {
 
 export function resolveWhatsAppSocketTiming(
   overrides?: WhatsAppSocketTimingOptions,
+  cfg?: OpenClawConfig,
 ): Required<WhatsAppSocketTimingOptions> {
   return {
     keepAliveIntervalMs:
@@ -63,10 +65,18 @@ export function resolveWhatsAppSocketTiming(
       DEFAULT_WHATSAPP_SOCKET_TIMING.keepAliveIntervalMs,
     connectTimeoutMs:
       parseStrictPositiveInteger(overrides?.connectTimeoutMs) ??
-      DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs,
+      resolveTimeoutMs(
+        "plugin.whatsapp.socket.connect",
+        DEFAULT_WHATSAPP_SOCKET_TIMING.connectTimeoutMs,
+        cfg,
+      ),
     defaultQueryTimeoutMs:
       parseStrictPositiveInteger(overrides?.defaultQueryTimeoutMs) ??
-      DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+      resolveTimeoutMs(
+        "plugin.whatsapp.socket.query",
+        DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+        cfg,
+      ),
   };
 }
 
@@ -77,7 +87,13 @@ export function isWhatsAppSocketOperationTimeoutError(
 }
 
 export function resolveWhatsAppSocketOperationTimeoutMs(timeoutMs: number): number {
-  return resolveTimerTimeoutMs(timeoutMs, DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs);
+  return resolveTimerTimeoutMs(
+    timeoutMs,
+    resolveTimeoutMs(
+      "plugin.whatsapp.socket.query",
+      DEFAULT_WHATSAPP_SOCKET_TIMING.defaultQueryTimeoutMs,
+    ),
+  );
 }
 
 export async function withWhatsAppSocketOperationTimeout<T>(

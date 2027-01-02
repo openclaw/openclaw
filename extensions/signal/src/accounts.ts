@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/account-resolution";
 import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSignalAccountEntry } from "./account-selection.js";
 import type { SignalAccountConfig, SignalTransportConfig } from "./account-types.js";
 import {
@@ -196,6 +197,7 @@ function resolveSignalManagedNativePort(params: {
 export function resolveSignalTransport(
   transport: SignalTransportConfig | undefined,
   managedNativePort = DEFAULT_SIGNAL_MANAGED_NATIVE_PORT,
+  cfg?: OpenClawConfig,
 ): ResolvedSignalTransport {
   if (transport?.kind === "external-native" || transport?.kind === "container") {
     return {
@@ -230,7 +232,10 @@ export function resolveSignalTransport(
     ...(configPath ? { configPath } : {}),
     httpHost,
     httpPort,
-    startupTimeoutMs: managedTransport?.startupTimeoutMs ?? 30_000,
+    startupTimeoutMs:
+      managedTransport?.startupTimeoutMs === undefined
+        ? resolveTimeoutMs("plugin.signal.daemon-startup", 30_000, cfg)
+        : Math.min(120_000, Math.max(1_000, managedTransport.startupTimeoutMs)),
     ...(managedTransport?.receiveMode ? { receiveMode: managedTransport.receiveMode } : {}),
     ...(managedTransport?.ignoreStories !== undefined
       ? { ignoreStories: managedTransport.ignoreStories }
@@ -254,6 +259,7 @@ export function resolveSignalAccount(params: {
       accountConfig: merged,
       transport: merged.transport,
     }),
+    params.cfg,
   );
   return {
     accountId,

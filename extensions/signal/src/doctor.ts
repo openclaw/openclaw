@@ -43,7 +43,7 @@ export const signalDoctor: ChannelDoctorAdapter = {
     const { detectSignalTransport } = await import("./transport-detection.js");
     const transport = await migrateLegacySignalTransportConfig({
       cfg,
-      detect: detectSignalTransport,
+      detect: (params) => detectSignalTransport({ ...params, cfg }),
     });
     return {
       ...transport,

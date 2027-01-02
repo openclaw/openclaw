@@ -1,5 +1,6 @@
 import path from "node:path";
 import type { BaseProbeResult } from "openclaw/plugin-sdk/channel-contract";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
@@ -10,6 +11,7 @@ import {
   normalizeStringEntries,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { expandIMessageUserPath } from "./cli-path.js";
 import { createIMessageRpcClient } from "./client.js";
 import { DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS } from "./constants.js";
@@ -31,6 +33,7 @@ export type IMessageProbe = BaseProbeResult & {
 };
 
 export type IMessageProbeOptions = {
+  cfg?: OpenClawConfig;
   cliPath?: string;
   dbPath?: string;
   remoteHost?: string;
@@ -233,16 +236,20 @@ export async function probeIMessage(
   timeoutMs?: number,
   opts: IMessageProbeOptions = {},
 ): Promise<IMessageProbe> {
-  const cfg = opts.cliPath || opts.dbPath ? undefined : await captureRuntimeConfigAsyncReader()();
-  const explicitCliPath = opts.cliPath?.trim() || cfg?.channels?.imessage?.cliPath?.trim();
+  const hasPathOverride = Boolean(opts.cliPath || opts.dbPath);
+  const cfg = opts.cfg ?? (hasPathOverride ? undefined : await captureRuntimeConfigAsyncReader()());
+  const channel = hasPathOverride ? undefined : cfg?.channels?.imessage;
+  const explicitCliPath = opts.cliPath?.trim() || channel?.cliPath?.trim();
   const cliPath = explicitCliPath || "imsg";
-  const dbPath = opts.dbPath?.trim() || cfg?.channels?.imessage?.dbPath?.trim();
+  const dbPath = opts.dbPath?.trim() || channel?.dbPath?.trim();
   const remoteHost = await resolveIMessageRemoteHost({
     cliPath,
-    remoteHost: opts.remoteHost ?? cfg?.channels?.imessage?.remoteHost,
+    remoteHost: opts.remoteHost ?? channel?.remoteHost,
   });
   const effectiveTimeout =
-    timeoutMs ?? cfg?.channels?.imessage?.probeTimeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS;
+    timeoutMs ??
+    cfg?.channels?.imessage?.probeTimeoutMs ??
+    resolveTimeoutMs("plugin.imessage.probe", DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS, cfg);
 
   if (
     (opts.platform ?? process.platform) !== "darwin" &&
@@ -283,6 +290,7 @@ export async function probeIMessage(
   });
 
   const client = await createIMessageRpcClient({
+    ...(cfg ? { timeouts: cfg.timeouts } : {}),
     cliPath,
     dbPath,
     remoteHost,

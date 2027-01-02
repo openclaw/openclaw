@@ -122,6 +122,22 @@ it("uploads into an owner-only remote directory and cleans after success", async
   expect(cleanup?.[1].input).toBe(`set -eu\nrm -rf -- ${remoteDir}\n`);
 });
 
+it("passes configured connection and cleanup budgets to SSH and SCP", async () => {
+  respond({}, {}, {});
+  await stage({
+    cfg: {
+      timeouts: { "plugin.imessage.remote-connect": 17_001, "plugin.imessage.remote-cleanup": 713 },
+    },
+    timeoutMs: 42_500,
+  });
+  expect(runCommand.mock.calls.map(([argv]) => argv.includes("ConnectTimeout=18"))).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(runCommand.mock.calls.map(([, opts]) => opts.timeoutMs)).toEqual([42_500, 42_500, 713]);
+});
+
 it("cleans the token-owned parent after setup timeout", async () => {
   respond({ code: null, termination: "timeout" }, {});
 
