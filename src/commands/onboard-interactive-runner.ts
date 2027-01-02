@@ -1,11 +1,20 @@
 import path from "node:path";
 import { restoreTerminalState } from "../../packages/terminal-core/src/restore.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { t } from "../wizard/i18n/index.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
 export { isTerminalInteractive as hasInteractiveOnboardingTty } from "../cli/terminal-interactivity.js";
+
+export function formatNonInteractiveOnboardingCommand(): string {
+  return formatRecoveryCommand("openclaw onboard --non-interactive --accept-risk ...");
+}
+
+export function formatOnboardingTtyRequired(): string {
+  return t("wizard.guided.ttyRequired", { command: formatNonInteractiveOnboardingCommand() });
+}
 
 export async function runInteractiveOnboarding(
   action: () => Promise<void>,

@@ -28,6 +28,7 @@ import {
 import { noteRecommendedInstalls, runManualStage } from "./onboard-guided-manual.js";
 import { enableDefaultOnboardingInternalHooks } from "./onboard-hooks.js";
 import {
+  formatOnboardingTtyRequired,
   hasInteractiveOnboardingTty,
   runGuidedOnboardingHandoff,
   type GuidedOnboardingHandoff,
@@ -743,7 +744,7 @@ export async function runGuidedOnboarding(
   deps: GuidedOnboardingDeps = {},
 ): Promise<void> {
   if (!hasInteractiveOnboardingTty()) {
-    runtime.error(t("wizard.guided.ttyRequired"));
+    runtime.error(formatOnboardingTtyRequired());
     runtime.exit(1);
     return;
   }
