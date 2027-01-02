@@ -89,6 +89,7 @@ private const val FILE_CHAT = "agent:main:file-proof"
 private const val PDF_NAME = "release-report.pdf"
 private const val CSV_NAME = "release-metrics.csv"
 private const val SENT_NAME = "my-plan.csv"
+private const val SENT_COPY_NAME = "my-plan-final.csv"
 private const val RECORDING_NAME = "interview.m4a"
 private const val FILE_READY_TIMEOUT_MS = 15_000L
 private const val DOWNLOAD_FAILURE = "Download failed. Check your connection and try again."
@@ -320,7 +321,7 @@ class ChatFileAttachmentLayoutTest {
 
   @Test
   fun sentDocumentIsReadAndSharedWithoutTheGateway() {
-    sendPlan()
+    sendPlan(SENT_NAME, SENT_COPY_NAME)
     gateway.dropConnection()
     composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
       shadowOf(Looper.getMainLooper()).idle()
@@ -328,17 +329,35 @@ class ChatFileAttachmentLayoutTest {
     }
     composeRule.waitForIdle()
     readAndShareSentPlan()
+    readAndShareSentPlan(SENT_COPY_NAME)
+
+    composeRule.onNodeWithText("Here is my plan.").performTouchInput { longClick() }
+    composeRule.onNodeWithText("Share").performClick()
+    val send = checkNotNull(awaitLaunch().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+    val streams = checkNotNull(send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
+    assertEquals(listOf(SENT_NAME, SENT_COPY_NAME), streams.map { it.lastPathSegment })
+
+    composeRule.onNodeWithContentDescription("Download $SENT_COPY_NAME").performClick()
+    composeRule.onNodeWithText("Save").performClick()
+    awaitText("Saved to Downloads")
+    val saved = downloads.items.values.single()
+    assertEquals(SENT_COPY_NAME, saved.name)
+    assertArrayEquals(SENT_BYTES, saved.file.readBytes())
+
+    composeRule.onNodeWithContentDescription("Download $CSV_NAME").performClick()
+    awaitText("Waiting for connection")
+    composeRule.onNodeWithText("Save").assertDoesNotExist()
     assertTrue(gateway.inboundRequests.isEmpty() && gateway.fileDownloadIds().isEmpty())
   }
 
-  private fun sendPlan() {
+  private fun sendPlan(vararg names: String = arrayOf(SENT_NAME)) {
     val sent =
       runBlocking {
         runtime.sendChatForOwnerAwaitAcceptance(
           owner = ChatComposerOwner(gateway.endpoint.stableId, "main", FILE_CHAT),
           message = "Here is my plan.",
           thinking = "off",
-          attachments = listOf(OutgoingAttachment("file", "text/csv", SENT_NAME, Base64.getEncoder().encodeToString(SENT_BYTES))),
+          attachments = names.map { OutgoingAttachment("file", "text/csv", it, Base64.getEncoder().encodeToString(SENT_BYTES)) },
           idempotencyKey = "sent-file",
         )
       }
@@ -349,13 +368,13 @@ class ChatFileAttachmentLayoutTest {
     }
   }
 
-  private fun readAndShareSentPlan() {
+  private fun readAndShareSentPlan(name: String = SENT_NAME) {
     composeRule.onNodeWithText(FILE_UNAVAILABLE, useUnmergedTree = true).assertDoesNotExist()
-    composeRule.onNodeWithText(SENT_NAME, useUnmergedTree = true).performClick()
+    composeRule.onNodeWithText(name, useUnmergedTree = true).performClick()
     composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("monday,harbour", substring = true).fetchSemanticsNodes().isNotEmpty() }
-    composeRule.onNodeWithContentDescription("Share $SENT_NAME").performClick()
+    composeRule.onNodeWithContentDescription("Share $name").performClick()
     val shared = shareIntent(awaitLaunch())
-    checkExport(shared, stream(shared), "text/csv", SENT_BYTES)
+    assertEquals(name, checkExport(shared, stream(shared), "text/csv", SENT_BYTES).lastPathSegment)
     composeRule.onNodeWithContentDescription("Close").performClick()
   }
 

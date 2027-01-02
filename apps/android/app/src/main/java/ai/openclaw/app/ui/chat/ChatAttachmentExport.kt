@@ -54,7 +54,7 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
   when {
     (type == "image" || type == "file") && !base64.isNullOrBlank() -> {
       source = ChatExportSource.Inline(base64)
-      key = "inline:${base64.length}:${base64.hashCode()}"
+      key = "inline:${base64.length}:${base64.hashCode()}:${attachmentName().orEmpty()}"
       stem = if (type == "image") "image" else "attachment"
     }
 

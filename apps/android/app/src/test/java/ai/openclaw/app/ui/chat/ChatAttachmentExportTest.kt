@@ -48,6 +48,13 @@ class ChatAttachmentExportTest {
   }
 
   @Test
+  fun identicalSentFilesStaySeparateUnderTheirOwnNames() {
+    val files = listOf("draft.csv", "final.csv", "draft.csv").map { ChatMessageContent(type = "file", mimeType = "text/csv", fileName = it, base64 = "AAAA") }
+
+    assertEquals(listOf("draft.csv", "final.csv"), files.toAttachmentDescriptors().map { it.fileName })
+  }
+
+  @Test
   fun fileNamesKeepTheOriginalNameAndStaySingleSafeSegments() {
     assertEquals("release-report.pdf", chatAttachmentFileName("release-report.pdf", "application/pdf", "attachment"))
     assertEquals("résumé final.pdf", chatAttachmentFileName("résumé final.pdf", "application/pdf", "attachment"))
