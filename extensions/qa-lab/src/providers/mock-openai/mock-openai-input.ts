@@ -227,7 +227,7 @@ export function extractCurrentRuntimeContextTexts(input: ResponsesInputItem[]): 
 }
 
 export function hasCurrentGeneratedMediaDelivery(input: ResponsesInputItem[]): boolean {
-  return extractCurrentRuntimeContextCarriers(input).some((text) =>
+  return [extractLastUserText(input), ...extractCurrentRuntimeContextCarriers(input)].some((text) =>
     /^\[Generated media delivered\]\r?$/mu.test(text),
   );
 }
