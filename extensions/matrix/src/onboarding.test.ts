@@ -1,5 +1,6 @@
 import { createQueuedWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { listMatrixDirectoryGroupsLive } from "./directory-live.js";
 import { matrixOnboardingAdapter } from "./onboarding.js";
 import {
   createConfiguredMatrixTopLevelConfig,
@@ -14,6 +15,12 @@ import type { CoreConfig, MatrixConfig } from "./types.js";
 vi.mock("./matrix/deps.js", () => ({
   ensureMatrixSdkInstalled: vi.fn(async () => {}),
   isMatrixSdkAvailable: vi.fn(() => true),
+}));
+
+vi.mock("./directory-live.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./directory-live.js")>()),
+  listMatrixDirectoryGroupsLive: vi.fn(),
+  listMatrixDirectoryPeersLive: vi.fn(async () => []),
 }));
 
 function assertConfigured(
@@ -59,14 +66,23 @@ function updatePrompter(inviteAutoJoin?: "off" | "allowlist", ...inviteTargets: 
 
 describe("matrix onboarding", () => {
   installMatrixOnboardingEnvRestoreHooks();
-  beforeEach(() => installMatrixTestRuntime());
+  beforeEach(() => {
+    installMatrixTestRuntime();
+    vi.mocked(listMatrixDirectoryGroupsLive)
+      .mockReset()
+      .mockImplementation(async ({ query }) =>
+        /^((room:)?#ops:example\.org|Project Room)$/u.test(query ?? "")
+          ? [{ kind: "group", id: "!ops:example.org", name: query ?? undefined }]
+          : [],
+      );
+  });
 
   it("routes env-shortcut add-account flow through Matrix invite auto-join setup", async () => {
     installMatrixScopedEnvShortcut();
     const { prompter } = createMatrixWizard({
       selectValues: ["add-account", "allowlist", "allowlist"],
       textValues: ["ops", "!ops-room:example.org", "#ops-invites:example.org"],
-      confirmValues: [true, true, true],
+      confirmValues: [true, true, false, true],
     });
 
     const result = await configure({
@@ -168,7 +184,7 @@ describe("matrix onboarding", () => {
           "!ops-room:example.org",
           "#ops-invites:example.org",
         ],
-        confirmValues: [false, true, true],
+        confirmValues: [false, true, false, true],
       }).prompter,
       shouldPromptAccountIds: true,
       forceAllowFrom: true,
@@ -205,109 +221,284 @@ describe("matrix onboarding", () => {
 
   const room = "!ops:example.org";
   const otherRoom = "!other:example.org";
-  const alice = ["@alice:example.org"];
+  const alias = "#ops:example.org";
+  const alice = { users: ["@alice:example.org"], requireMention: false };
+  const off = { enabled: false };
+  const bob = { users: ["@bob:example.org"] };
+  const ops = (account: MatrixConfig = {}): MatrixConfig => ({
+    defaultAccount: "ops",
+    accounts: { ops: { ...namedAccount("ops"), ...account } },
+  });
   const configureRooms = async (
-    matrix: MatrixConfig,
-    options: { groupPolicy?: "open"; enter?: string } = {},
+    saved: MatrixConfig,
+    options: { enter?: string; yes?: boolean; people?: string; groupPolicy?: "open" } = {},
   ) => {
     const { prompter, note } = createMatrixWizard({ selectValues: ["update", "allowlist"] });
-    vi.mocked(prompter.confirm).mockImplementation(
-      async ({ message }) =>
+    const asked: string[] = [];
+    vi.mocked(prompter.confirm).mockImplementation(async ({ message }) => {
+      if (message.startsWith("The bot answers no one in ")) {
+        asked.push(message);
+        return options.yes ?? options.people !== undefined;
+      }
+      return (
         message.includes("Keep them?") ||
-        (message.includes("rooms access") && Boolean(options.enter)),
-    );
-    vi.mocked(prompter.text).mockImplementation(async ({ message }) =>
-      message.startsWith("Matrix rooms") ? (options.enter ?? "") : "https://matrix.example.org",
-    );
-    const { channels } = matrixConfig({ ...namedAccount("main"), ...matrix });
+        (message.includes("rooms access") && options.enter !== undefined)
+      );
+    });
+    vi.mocked(prompter.text).mockImplementation(async ({ message, initialValue, validate }) => {
+      if (message.startsWith("Matrix users the bot answers in ")) {
+        expect(initialValue).toBeUndefined();
+        expect(validate?.(options.people ?? "")).toBeUndefined();
+        return options.people ?? "";
+      }
+      return message.startsWith("Matrix rooms")
+        ? (options.enter ?? "")
+        : "https://matrix.example.org";
+    });
+    const { channels } = matrixConfig({ ...namedAccount("main"), ...saved });
     const defaults = { groupPolicy: options.groupPolicy };
     const result = await configure({ cfg: { channels: { ...channels, defaults } }, prompter });
-    return { matrix: result.cfg.channels?.matrix, note };
+    const matrix = result.cfg.channels?.matrix;
+    const account = saved.accounts ? matrix?.accounts?.ops : matrix;
+    const notes = note.mock.calls.filter(([, title]) => title === "Matrix rooms");
+    return { matrix, account, asked, notes: notes.map(([message]) => message) };
   };
-  const silentRoomsNote = (path = "channels.matrix.groupAllowFrom", profile?: string) => [
-    [
-      "The bot ignores everyone in a room that has no allowed users.",
-      "To allow people in all such rooms, run this after setup with their Matrix user IDs. It replaces the whole list, so include everyone:",
-      `openclaw ${profile ? `--profile ${profile} ` : ""}config set ${path} "['@user:server']"`,
-    ].join("\n"),
-    "Matrix rooms",
+  const question = (names: string) => [
+    `The bot answers no one in ${names} yet. Add people it answers there?`,
   ];
 
-  it.each<{ name: string; matrix: MatrixConfig; path?: string; profile?: string }>([
-    { name: "a listed room", matrix: { groups: { [room]: {} } } },
-    { name: "a switched-on room", matrix: { groups: { [room]: { enabled: true } } } },
+  it.each<{
+    name: string;
+    saved: MatrixConfig;
+    enter?: string;
+    names?: string;
+    groups?: MatrixConfig["groups"];
+    rooms?: MatrixConfig["rooms"];
+  }>([
     {
-      name: "one of several rooms",
-      matrix: { groups: { [otherRoom]: { users: alice }, [room]: {} } },
+      name: "an entered room",
+      saved: {},
+      enter: room,
+      groups: { [room]: { enabled: true, ...bob } },
     },
-    { name: "a room under the older rooms key", matrix: { rooms: { [room]: {} } } },
-    { name: "a room with empty users", matrix: { groups: { [room]: { users: [] } } } },
     {
-      name: "a room next to an empty list",
-      matrix: { groupAllowFrom: [], groups: { [room]: {} } },
+      name: "a room entered by alias",
+      saved: {},
+      enter: alias,
+      names: `${alias} (${room})`,
+      groups: { [room]: { enabled: true, ...bob } },
     },
-    { name: "a room of a profile", matrix: { groups: { [room]: {} } }, profile: "work" },
+    {
+      name: "a room entered in place of its alias",
+      saved: { groups: { [alias]: alice } },
+      enter: room,
+      groups: { [room]: { enabled: true, ...bob } },
+    },
+    {
+      name: "a saved room",
+      saved: {
+        dm: { allowFrom: ["@dm:example.org"] },
+        groups: { [room]: { requireMention: false } },
+      },
+      groups: { [room]: { requireMention: false, ...bob } },
+    },
+    {
+      name: "a room with blank users",
+      saved: { groups: { [room]: { users: [" "] } } },
+      groups: { [room]: bob },
+    },
+    {
+      name: "a room next to other rooms",
+      saved: { groups: { [otherRoom]: alice, "!off:example.org": off, [room]: {} } },
+      groups: { [otherRoom]: alice, "!off:example.org": off, [room]: bob },
+    },
+    {
+      name: "a room shared with other accounts only",
+      saved: { groups: { [room]: off }, ...ops({ groups: {} }) },
+      enter: room,
+      groups: { [room]: { enabled: true, ...bob } },
+    },
+    {
+      name: "a room under the older rooms key",
+      saved: { rooms: { [room]: {} } },
+      rooms: { [room]: bob },
+    },
     {
       name: "an open room limited by allowlistOnly",
-      matrix: { groupPolicy: "open", allowlistOnly: true, groups: { [room]: {} } },
+      saved: { groupPolicy: "open", allowlistOnly: true, groups: { [room]: {} } },
+      groups: { [room]: bob },
     },
     {
       name: "a room of a named account",
-      matrix: {
-        defaultAccount: "ops",
-        accounts: { ops: { ...namedAccount("ops"), groups: { [room]: {} } } },
-      },
-      path: "channels.matrix.accounts.ops.groupAllowFrom",
+      saved: ops({ groups: { [room]: {} } }),
+      groups: { [room]: bob },
     },
     {
-      name: "a room inherited by a named account",
-      matrix: {
-        groups: { [room]: {} },
-        defaultAccount: "ops",
-        accounts: { ops: namedAccount("ops") },
-      },
-      path: "channels.matrix.accounts.ops.groupAllowFrom",
+      name: "a room shared with a named account",
+      saved: { groups: { [room]: alice, [otherRoom]: {} }, ...ops() },
+      names: otherRoom,
+      groups: { [otherRoom]: bob },
     },
-  ])("shows how to allow someone when $name allows no one", async ({ matrix, path, profile }) => {
-    vi.stubEnv("OPENCLAW_PROFILE", profile);
-    const result = await configureRooms(matrix);
-    expect(result.note).toHaveBeenCalledWith(...silentRoomsNote(path, profile));
-    expect(JSON.stringify(result.matrix)).not.toContain('"groupAllowFrom":["');
+  ])("saves the people to answer in $name", async ({ saved, enter, names, groups, rooms }) => {
+    const people = bob.users.join(", ");
+    const { matrix, account, asked } = await configureRooms(saved, { enter, people });
+    expect(asked).toEqual(question(names ?? room));
+    expect(account?.groups).toEqual(groups);
+    expect(account?.rooms).toEqual(rooms);
+    expect(account).not.toHaveProperty("groupAllowFrom");
+    if (saved.accounts) {
+      expect(matrix?.groups).toEqual(saved.groups);
+    }
   });
 
-  it("shows how to allow someone when a room is entered", async () => {
-    const result = await configureRooms({}, { enter: room });
-    expect(result.note).toHaveBeenCalledWith(...silentRoomsNote());
-    expect(result.matrix?.groups).toEqual({ [room]: { enabled: true } });
-    expect(result.matrix?.groupAllowFrom).toBeUndefined();
+  it("asks when the list for all rooms holds only blanks", async () => {
+    const result = await configureRooms({ groupAllowFrom: [""], groups: { [room]: {} } });
+    expect(result.asked).toEqual(question(room));
+    expect(result.matrix?.groupAllowFrom).toEqual([""]);
   });
 
-  it.each<{ name: string; matrix: MatrixConfig; groupPolicy?: "open" }>([
-    { name: "a saved list", matrix: { groupAllowFrom: alice } },
+  it.each([
+    { name: "the answer is no", yes: false },
+    { name: "the people are left blank", yes: true },
+  ])("says who is ignored when $name", async ({ yes }) => {
+    const enter = `${room}, ${otherRoom}`;
+    const { matrix, asked, notes } = await configureRooms({}, { enter, yes });
+    expect(asked).toEqual(question(`${room}, ${otherRoom}`));
+    expect(notes.at(-1)).toBe(
+      `The bot ignores everyone in ${room}, ${otherRoom}. To add people, run this setup again.`,
+    );
+    expect(matrix?.groups).toEqual({ [room]: { enabled: true }, [otherRoom]: { enabled: true } });
+    expect(matrix).not.toHaveProperty("groupAllowFrom");
+  });
+
+  it("names saved entries without an ID and does not look them up", async () => {
+    const groups = { [alias]: {}, "Project Room": {}, "*": {}, "#b:example.org": alice };
+    const { matrix, asked, notes } = await configureRooms({ groups });
+    expect(asked).toEqual([]);
+    expect(notes).toEqual([
+      expect.stringContaining(`confirm these rooms: ${alias}, Project Room, *. The bot may`),
+    ]);
+    expect(matrix?.groups).toEqual(groups);
+    expect(listMatrixDirectoryGroupsLive).not.toHaveBeenCalled();
+  });
+
+  it.each<{ name: string; saved: MatrixConfig; groupPolicy?: "open" }>([
+    { name: "a saved list", saved: { groupAllowFrom: alice.users } },
+    { name: "a shared list", saved: { groupAllowFrom: alice.users, ...ops() } },
+    { name: "a list of the account", saved: ops({ groupAllowFrom: alice.users }) },
+    { name: "room users", saved: { groups: { [room]: alice } } },
+    { name: "switched-off rooms", saved: { groups: { [room]: off } } },
+    { name: "no rooms", saved: { groups: {} } },
+    { name: "open rooms", saved: { groupPolicy: "open" } },
+    { name: "open rooms by default", saved: {}, groupPolicy: "open" },
+    { name: "disabled rooms", saved: { groupPolicy: "disabled", allowlistOnly: true } },
+  ])("does not ask for people with $name", async ({ saved, groupPolicy }) => {
+    const { asked, notes } = await configureRooms(
+      { groups: { [room]: {} }, ...saved },
+      { groupPolicy },
+    );
+    expect(asked).toEqual([]);
+    expect(notes).toEqual([]);
+  });
+
+  it.each<{
+    name: string;
+    saved: MatrixConfig;
+    enter: string;
+    groups: MatrixConfig["groups"];
+  }>([
     {
-      name: "an inherited list",
-      matrix: {
-        groupAllowFrom: alice,
-        defaultAccount: "ops",
-        accounts: { ops: namedAccount("ops") },
-      },
+      name: "users and other settings",
+      saved: { groups: { [room]: alice } },
+      enter: `${room}, ${otherRoom}`,
+      groups: { [room]: alice, [otherRoom]: { enabled: true } },
     },
     {
-      name: "a list of the account",
-      matrix: {
-        defaultAccount: "ops",
-        accounts: { ops: { ...namedAccount("ops"), groupAllowFrom: alice } },
-      },
+      name: "a switched-off room",
+      saved: { groups: { [room]: off } },
+      enter: `room:${room}, ${otherRoom}`,
+      groups: { [room]: off, [otherRoom]: { enabled: true } },
     },
-    { name: "room users", matrix: { groups: { [room]: { users: alice } } } },
-    { name: "switched-off rooms", matrix: { groups: { [room]: { enabled: false } } } },
-    { name: "no rooms", matrix: { groups: {} } },
-    { name: "open rooms", matrix: { groupPolicy: "open" } },
-    { name: "open rooms by default", matrix: {}, groupPolicy: "open" },
-    { name: "disabled rooms", matrix: { groupPolicy: "disabled", allowlistOnly: true } },
-  ])("does not show how to allow someone with $name", async ({ matrix, groupPolicy }) => {
-    const { note } = await configureRooms({ groups: { [room]: {} }, ...matrix }, { groupPolicy });
-    expect(note).not.toHaveBeenCalledWith(expect.anything(), "Matrix rooms");
+    {
+      name: "the first of two entries for one ID",
+      saved: { groups: { [`room:${room}`]: off, [room]: alice } },
+      enter: room,
+      groups: { [room]: off },
+    },
+    {
+      name: "the ID that is entered by alias",
+      saved: { groups: { [alias]: alice, [room]: off } },
+      enter: alias,
+      groups: { [room]: off },
+    },
+    {
+      name: "rooms under the older key",
+      saved: { rooms: { [room]: alice } },
+      enter: room,
+      groups: { [room]: alice },
+    },
+    {
+      name: "shared rooms without copying them",
+      saved: { groups: { [room]: off, "!b:example.org": alice }, ...ops() },
+      enter: `${room}, !b:example.org, ${otherRoom}`,
+      groups: { [room]: {}, "!b:example.org": {}, [otherRoom]: { enabled: true } },
+    },
+    {
+      name: "the account's own part of a shared room",
+      saved: { groups: { [room]: alice }, ...ops({ groups: { [room]: { skills: ["a"] } } }) },
+      enter: `${room}, ${otherRoom}`,
+      groups: { [room]: { skills: ["a"] }, [otherRoom]: { enabled: true } },
+    },
+    {
+      name: "nothing of an alias, a room name or *",
+      saved: {
+        dangerouslyAllowNameMatching: true,
+        groups: { [alias]: alice, "Project Room": alice, "*": alice },
+      },
+      enter: `${alias}, Project Room, *`,
+      groups: { [room]: { enabled: true }, "*": { enabled: true } },
+    },
+    {
+      name: "nothing of two aliases when only one is found",
+      saved: { groups: { "#b:example.org": off, [alias]: alice } },
+      enter: `#b:example.org, ${alias}`,
+      groups: { [room]: { enabled: true }, "#b:example.org": { enabled: true } },
+    },
+    {
+      name: "nothing of a key that the bot does not read as an ID",
+      saved: { groups: { [`room:room:${room}`]: alice } },
+      enter: room,
+      groups: { [room]: { enabled: true } },
+    },
+  ])("keeps $name when the room list changes", async ({ saved, enter, groups }) => {
+    const { matrix, account } = await configureRooms(saved, { enter });
+    expect(account?.groups).toEqual(groups);
+    expect(account?.rooms).toBeUndefined();
+    if (saved.accounts) {
+      expect(matrix?.groups).toEqual(saved.groups);
+    }
+  });
+
+  it("keeps rooms listed by ID when the server does not answer", async () => {
+    vi.mocked(listMatrixDirectoryGroupsLive).mockRejectedValue(new Error("offline"));
+    const { matrix } = await configureRooms(
+      { groups: { [alias]: alice, [room]: off } },
+      { enter: `${alias}, room:${room}` },
+    );
+    expect(matrix?.groups).toEqual({ [alias]: { enabled: true }, [`room:${room}`]: off });
+  });
+
+  it("does not ask for people who a shared entry for the same ID would override", async () => {
+    const saved = { groups: { [`room:${room}`]: alice }, ...ops() };
+    const { account, asked, notes } = await configureRooms(saved, { enter: room });
+    expect(asked).toEqual([]);
+    expect(notes).toEqual([`Resolved: ${room}`]);
+    expect(account?.groups).toEqual({ [room]: { enabled: true } });
+  });
+
+  it("looks up each listed alias once", async () => {
+    await configureRooms({ groups: { [alias]: {}, [room]: {} } }, { enter: `${alias}, ${room}` });
+    expect(listMatrixDirectoryGroupsLive).toHaveBeenCalledTimes(1);
   });
 
   it("clears Matrix invite auto-join allowlists when switching auto-join off", async () => {
