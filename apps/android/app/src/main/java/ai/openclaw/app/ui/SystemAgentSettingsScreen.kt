@@ -1,39 +1,42 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.systemagent.SystemAgentChatAccess
 import ai.openclaw.app.systemagent.SystemAgentChatMessage
 import ai.openclaw.app.systemagent.SystemAgentChatQuestion
 import ai.openclaw.app.systemagent.SystemAgentChatQuestionOption
 import ai.openclaw.app.systemagent.SystemAgentChatState
-import ai.openclaw.app.ui.design.ClawIcons
-import ai.openclaw.app.ui.design.ClawPanel
+import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawPrimaryButton
 import ai.openclaw.app.ui.design.ClawScaffold
 import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawSectionLabel
+import ai.openclaw.app.ui.design.ClawStatus
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTextField
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.ClawTopBar
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -43,12 +46,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,6 +66,9 @@ import kotlinx.coroutines.launch
 internal fun SystemAgentSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenGateway: () -> Unit = {},
+  onOpenGatewayAccess: () -> Unit = onOpenGateway,
+  onOpenDashboard: () -> Unit = {},
 ) {
   val state by viewModel.systemAgentChatState.collectAsState()
   val lifecycleOwner = LocalLifecycleOwner.current
@@ -74,90 +85,141 @@ internal fun SystemAgentSettingsScreen(
     }
   }
 
-  ClawScaffold {
-    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        ClawPlainIconButton(
-          icon = Icons.AutoMirrored.Filled.ArrowBack,
-          contentDescription = nativeString("Back"),
-          onClick = onBack,
-        )
-        Text(
-          text = nativeString("OpenClaw"),
-          style = ClawTheme.type.display,
-          color = ClawTheme.colors.text,
-          modifier = Modifier.weight(1f),
-        )
-        Icon(
-          imageVector = ClawIcons.OpenClaw,
-          contentDescription = null,
-          tint = ClawTheme.colors.primary,
-          modifier = Modifier.size(24.dp),
+  when {
+    state.access != SystemAgentChatAccess.Ready -> {
+      SystemAgentAccessPage(
+        viewModel = viewModel,
+        access = state.access,
+        onOpenGateway = onOpenGateway,
+        onOpenGatewayAccess = onOpenGatewayAccess,
+        onOpenDashboard = onOpenDashboard,
+        onBack = onBack,
+      )
+    }
+
+    state.expectsSensitiveReply && state.handoff == null -> {
+      key(state.sessionId) {
+        PrivateSetupAnswer(
+          state = state,
+          onInputChange = viewModel::setSystemAgentChatInput,
+          onSend = viewModel::sendSystemAgentChatInput,
+          onCancelSetup = viewModel::cancelSystemAgentPrivateAnswer,
+          onRestart = viewModel::restartSystemAgentChat,
+          onBack = onBack,
         )
       }
+    }
 
-      when (state.access) {
-        SystemAgentChatAccess.Ready -> {
-          key(state.sessionId) {
-            SystemAgentConversation(
-              state = state,
-              onInputChange = viewModel::setSystemAgentChatInput,
-              onSend = viewModel::sendSystemAgentChatInput,
-              onAnswer = viewModel::answerSystemAgentQuestion,
-              onSkip = viewModel::skipSystemAgentQuestion,
-              onRestart = viewModel::restartSystemAgentChat,
-              onOpenChat = viewModel::openSystemAgentChatHandoff,
-            )
+    else -> {
+      ClawScaffold(contentPadding = PaddingValues()) {
+        Column(Modifier.fillMaxSize()) {
+          ClawTopBar(
+            title = nativeString("Setup assistant"),
+            onNavigate = onBack,
+            actions = {
+              ClawPlainIconButton(
+                icon = ImageVector.vectorResource(R.drawable.ic_symbol_restart_alt),
+                contentDescription = nativeString("Restart setup assistant"),
+                onClick = viewModel::restartSystemAgentChat,
+              )
+            },
+          )
+          Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+            key(state.sessionId) {
+              SystemAgentConversation(
+                state = state,
+                onInputChange = viewModel::setSystemAgentChatInput,
+                onSend = viewModel::sendSystemAgentChatInput,
+                onAnswer = viewModel::answerSystemAgentQuestion,
+                onSkip = viewModel::skipSystemAgentQuestion,
+                onRestart = viewModel::restartSystemAgentChat,
+                onOpenChat = viewModel::openSystemAgentChatHandoff,
+              )
+            }
           }
-        }
-
-        else -> {
-          SystemAgentAccessGate(access = state.access)
         }
       }
     }
   }
 }
 
+/** Says what is missing and opens the page that can fix it. Limited access is never reported as an old Gateway. */
 @Composable
-private fun SystemAgentAccessGate(access: SystemAgentChatAccess) {
-  val title =
+private fun SystemAgentAccessPage(
+  viewModel: MainViewModel,
+  access: SystemAgentChatAccess,
+  onOpenGateway: () -> Unit,
+  onOpenGatewayAccess: () -> Unit,
+  onOpenDashboard: () -> Unit,
+  onBack: () -> Unit,
+) {
+  val gatewayName = rememberActiveGatewayName(viewModel)
+  var showUpdate by rememberSaveable { mutableStateOf(false) }
+  if (showUpdate && access == SystemAgentChatAccess.GatewayUpdateRequired) {
+    BackHandler { showUpdate = false }
+    SetupUpdateRequiredPage(viewModel, gatewayName, onOpenDashboard = onOpenDashboard, onBack = { showUpdate = false })
+    return
+  }
+  SettingsPage(title = nativeString("Setup assistant"), onBack = onBack) {
     when (access) {
-      SystemAgentChatAccess.Disconnected -> nativeString("Gateway Required")
-      SystemAgentChatAccess.MissingAdminScope -> nativeString("Full Access Required")
-      SystemAgentChatAccess.CheckingGateway -> nativeString("Checking Gateway")
-      SystemAgentChatAccess.GatewayUpdateRequired -> nativeString("Gateway Update Required")
-      SystemAgentChatAccess.Ready -> ""
+      SystemAgentChatAccess.Disconnected -> {
+        ClawEmptyState(
+          title = nativeString("Connect to a Gateway"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
+          action = { ClawSecondaryButton(text = nativeString("Gateway"), onClick = onOpenGateway) },
+        )
+      }
+
+      SystemAgentChatAccess.MissingAdminScope -> {
+        ClawEmptyState(
+          title = nativeString("Full access required"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_lock),
+          action = { ClawSecondaryButton(text = nativeString("Review access"), onClick = onOpenGatewayAccess) },
+        )
+      }
+
+      SystemAgentChatAccess.CheckingGateway -> {
+        ClawStatusStrip(
+          text = nativeString("Checking \$gatewayName", gatewayName),
+          modifier = Modifier.settingsPageStrip(),
+        )
+      }
+
+      SystemAgentChatAccess.GatewayUpdateRequired -> {
+        ClawEmptyState(
+          title = nativeString("Gateway update required"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_system_update),
+          action = { ClawSecondaryButton(text = nativeString("View details"), onClick = { showUpdate = true }) },
+        )
+      }
+
+      SystemAgentChatAccess.Ready -> {}
     }
-  val detail =
-    when (access) {
-      SystemAgentChatAccess.Disconnected -> nativeString("Connect this phone to a Gateway before opening OpenClaw.")
-      SystemAgentChatAccess.MissingAdminScope -> nativeString("Reconnect with operator.admin access to review and change Gateway settings.")
-      SystemAgentChatAccess.CheckingGateway -> nativeString("Checking whether this Gateway supports the OpenClaw settings assistant.")
-      SystemAgentChatAccess.GatewayUpdateRequired -> nativeString("Update this Gateway to use the OpenClaw settings assistant.")
-      SystemAgentChatAccess.Ready -> ""
+  }
+}
+
+@Composable
+private fun SetupUpdateRequiredPage(
+  viewModel: MainViewModel,
+  gatewayName: String,
+  onOpenDashboard: () -> Unit,
+  onBack: () -> Unit,
+) {
+  val gatewayVersion by viewModel.gatewayVersion.collectAsState()
+  val update by viewModel.gatewayUpdateAvailable.collectAsState()
+  val current = update?.currentVersion?.takeIf(String::isNotBlank) ?: gatewayVersion
+  val latest = update?.latestVersion?.takeIf(String::isNotBlank)
+  SettingsPage(title = nativeString("Update required"), onBack = onBack) {
+    SettingsCopy(nativeString("Update \$gatewayName to use the setup assistant.", gatewayName))
+    SettingsGroup(gatewayName) {
+      SettingsRow(title = nativeString("Runtime"), value = current ?: nativeString("Unknown"))
+      latest?.let { SettingsRow(title = nativeString("Update"), value = nativeString("\$version available", it)) }
     }
-  ClawPanel(modifier = Modifier.fillMaxWidth()) {
-    Column(
-      modifier = Modifier.fillMaxWidth().padding(24.dp),
-      horizontalAlignment = Alignment.CenterHorizontally,
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      Icon(
-        imageVector = if (access == SystemAgentChatAccess.Disconnected) Icons.Default.Lock else ClawIcons.OpenClaw,
-        contentDescription = null,
-        tint = ClawTheme.colors.warning,
-        modifier = Modifier.size(42.dp),
-      )
-      Text(text = title, style = ClawTheme.type.title, color = ClawTheme.colors.text)
-      Text(
-        text = detail,
-        style = ClawTheme.type.body,
-        color = ClawTheme.colors.textMuted,
-        textAlign = TextAlign.Center,
+    SettingsList {
+      SettingsRow(
+        title = nativeString("Open dashboard"),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard),
+        onClick = onOpenDashboard,
       )
     }
   }
@@ -228,12 +290,14 @@ private fun SystemAgentConversation(
       }
     }
   }
-  Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  Column(modifier = Modifier.widthIn(max = 660.dp).fillMaxSize().padding(horizontal = 12.dp)) {
     LazyColumn(
       state = listState,
-      modifier = Modifier.weight(1f),
+      // Short conversations keep the reply field right below the last answer.
+      modifier = Modifier.weight(1f, fill = false),
       reverseLayout = true,
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      contentPadding = PaddingValues(top = 16.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
       items(rows, key = { it.key }) { row ->
         when (row) {
@@ -244,7 +308,7 @@ private fun SystemAgentConversation(
           }
 
           SystemAgentConversationRow.Working -> {
-            Text(nativeString("OpenClaw is working…"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
+            ClawStatusStrip(text = nativeString("OpenClaw is working…"))
           }
 
           is SystemAgentConversationRow.Message -> {
@@ -266,30 +330,11 @@ private fun SystemAgentConversation(
       ClawSecondaryButton(
         text = nativeString("Jump to latest"),
         onClick = { scope.launch { listState.animateScrollToItem(0) } },
+        modifier = Modifier.padding(top = 8.dp).align(Alignment.CenterHorizontally),
       )
     }
 
-    state.errorText?.let { error ->
-      ClawPanel(modifier = Modifier.fillMaxWidth()) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          Text(error, style = ClawTheme.type.caption, color = ClawTheme.colors.warning, modifier = Modifier.weight(1f))
-          ClawSecondaryButton(text = nativeString("Restart"), onClick = onRestart, icon = Icons.Default.Refresh)
-        }
-      }
-    }
-
-    state.handoff?.let {
-      ClawPanel(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Text(nativeString("OpenClaw is ready to continue in your ordinary chat."), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          ClawPrimaryButton(text = nativeString("Open Chat"), onClick = onOpenChat)
-        }
-      }
-    }
+    state.errorText?.let { SystemAgentError(it, onRestart) }
 
     if (state.handoff == null) {
       SystemAgentComposer(
@@ -297,26 +342,67 @@ private fun SystemAgentConversation(
         onInputChange = onInputChange,
         onSend = onSend,
       )
+    } else {
+      SystemAgentHandoffActions(onOpenChat = onOpenChat, onRestart = onRestart)
     }
   }
 }
 
 @Composable
+internal fun SystemAgentError(
+  text: String,
+  onRestart: () -> Unit,
+) {
+  ClawStatusStrip(
+    text = text,
+    modifier = Modifier.settingsPageStrip(),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+    status = ClawStatus.Danger,
+    actionLabel = nativeString("Restart"),
+    onAction = onRestart,
+  )
+}
+
+@Composable
+private fun SystemAgentHandoffActions(
+  onOpenChat: () -> Unit,
+  onRestart: () -> Unit,
+) {
+  Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 12.dp), horizontalArrangement = Arrangement.End) {
+    ClawSecondaryButton(text = nativeString("Open chat"), onClick = onOpenChat, icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat))
+  }
+  SettingsList {
+    SettingsRow(
+      title = nativeString("Restart setup assistant"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_restart_alt),
+      onClick = onRestart,
+    )
+  }
+}
+
+@Composable
 private fun SystemAgentMessage(message: SystemAgentChatMessage) {
-  val user = message.role == SystemAgentChatMessage.Role.User
-  Row(
-    modifier = Modifier.fillMaxWidth(),
-    horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
-  ) {
+  if (message.role == SystemAgentChatMessage.Role.User) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+      Box(Modifier.offset(x = (-8).dp).fillMaxWidth(0.88f), contentAlignment = Alignment.CenterEnd) {
+        Text(
+          text = message.text,
+          style = ClawTheme.type.body,
+          color = ClawTheme.colors.selectedText,
+          modifier =
+            Modifier
+              .padding(vertical = 4.dp)
+              .background(ClawTheme.colors.userMessageSurface, RoundedCornerShape(ClawTheme.radii.message))
+              .padding(horizontal = 16.dp, vertical = 12.dp),
+        )
+      }
+    }
+  } else {
     Text(
       text = message.text,
-      style = ClawTheme.type.body,
+      style = ClawTheme.type.body.copy(lineHeight = 24.8.sp),
       color = ClawTheme.colors.text,
-      modifier =
-        Modifier
-          .fillMaxWidth(if (user) 0.8f else 0.9f)
-          .background(if (user) ClawTheme.colors.primary.copy(alpha = 0.14f) else ClawTheme.colors.surfaceRaised, RoundedCornerShape(14.dp))
-          .padding(horizontal = 12.dp, vertical = 9.dp),
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
     )
   }
 }
@@ -328,28 +414,29 @@ private fun SystemAgentQuestionCard(
   onAnswer: (SystemAgentChatQuestionOption) -> Unit,
   onSkip: () -> Unit,
 ) {
-  ClawPanel(modifier = Modifier.fillMaxWidth()) {
-    Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-      Text(question.header.uppercase(), style = ClawTheme.type.caption, color = ClawTheme.colors.text)
-      Text(question.question, style = ClawTheme.type.body, color = ClawTheme.colors.text)
+  Column(Modifier.fillMaxWidth()) {
+    ClawSectionLabel(question.header, Modifier.padding(horizontal = 12.dp))
+    Text(
+      text = question.question,
+      style = ClawTheme.type.body.copy(lineHeight = 24.8.sp),
+      color = ClawTheme.colors.text,
+      modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, end = 12.dp, bottom = 14.dp),
+    )
+    SettingsGroup {
       question.options.forEach { option ->
-        ClawSecondaryButton(
-          text =
-            if (option.recommended) {
-              nativeString(
-                "\$label · \$recommendation",
-                option.label,
-                nativeString("Recommended"),
-              )
-            } else {
-              option.label
-            },
-          onClick = { onAnswer(option) },
+        SettingsRow(
+          title = option.label,
+          detail = listOfNotNull(nativeString("Recommended").takeIf { option.recommended }, option.description).joinToString(" · ").ifEmpty { null },
           enabled = enabled,
+          onClick = { onAnswer(option) },
         )
-        option.description?.let { Text(it, style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted) }
       }
-      ClawSecondaryButton(text = nativeString("Skip for now"), onClick = onSkip, enabled = enabled)
+      SettingsRow(
+        title = nativeString("Skip"),
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_skip_next),
+        enabled = enabled,
+        onClick = onSkip,
+      )
     }
   }
 }
@@ -360,24 +447,30 @@ private fun SystemAgentComposer(
   onInputChange: (String) -> Unit,
   onSend: () -> Unit,
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  val canAnswer = !state.sending && state.errorText == null
+  Column(Modifier.padding(start = 8.dp, top = 1.dp, end = 8.dp, bottom = 8.dp), horizontalAlignment = Alignment.End) {
     ClawTextField(
       value = state.input,
       onValueChange = onInputChange,
-      placeholder =
-        if (state.expectsSensitiveReply) {
-          nativeString("Enter secret…")
-        } else {
-          nativeString("Reply to OpenClaw…")
-        },
-      secret = state.expectsSensitiveReply,
+      placeholder = nativeString("Ask about setup"),
+      label = nativeString("Your answer"),
       maxLines = 5,
-      enabled = !state.sending && state.errorText == null,
+      enabled = canAnswer,
     )
-    ClawPrimaryButton(
-      text = nativeString("Send"),
-      onClick = onSend,
-      enabled = state.input.isNotBlank() && !state.sending && state.errorText == null,
-    )
+    SetupSendButton(enabled = canAnswer && state.input.isNotBlank(), sending = false, onSend = onSend, modifier = Modifier.padding(top = 8.dp))
+  }
+}
+
+@Composable
+internal fun SetupSendButton(
+  enabled: Boolean,
+  sending: Boolean,
+  onSend: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  if (enabled) {
+    ClawPrimaryButton(text = nativeString("Send"), onClick = onSend, modifier = modifier)
+  } else {
+    ClawSecondaryButton(text = nativeString("Send"), onClick = onSend, modifier = modifier, enabled = false, loading = sending)
   }
 }

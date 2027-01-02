@@ -467,6 +467,30 @@ describe("release validation no-push transport", () => {
     ).toBeUndefined();
   });
 
+  it("reuses repo E2E objects only for the same trusted repository and commit", () => {
+    const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
+    for (const name of ["build", "test"]) {
+      const build = job(repo, name);
+      const local = step(build, "Materialize trusted artifact harness");
+      const remote = step(build, "Checkout trusted artifact harness");
+      expect(local.env?.HARNESS_PATHS).toBe(remote.with?.["sparse-checkout"]);
+      for (const [repository, ref, reuse] of [
+        ["openclaw/openclaw", "abc", true],
+        ["openclaw/openclaw", "def", false],
+        ["other/openclaw", "abc", false],
+      ] as const) {
+        const context = {
+          eventName: "workflow_dispatch" as const,
+          repository,
+          runAttempt: 1,
+          inputs: { ref, workflow_sha: "abc", workflow_repository: "openclaw/openclaw" },
+        };
+        expect(evaluateWorkflowCondition(local.if ?? "true", context)).toBe(reuse);
+        expect(evaluateWorkflowCondition(remote.if ?? "true", context)).toBe(!reuse);
+      }
+    }
+  });
+
   it("uploads only public repo E2E timeout diagnostics after failure", () => {
     const repo = readWorkflow(".github/workflows/openclaw-repo-e2e-reusable.yml");
     const test = job(repo, "test");
@@ -1698,6 +1722,22 @@ describe("release validation no-push transport", () => {
     });
     const targeted = job(workflow, "validate_docker_lanes");
     const checkout = step(targeted, "Checkout trusted release harness");
+    const local = step(targeted, "Materialize trusted release harness");
+    for (const cpus of [1, 4]) {
+      const result = runWorkflowShellScript(
+        `
+        nproc() { echo ${cpus}; }
+        git() { echo "$@"; }
+        OPENCLAW_TOOLING_SHA=pinned
+        ${local.run}
+      `,
+        { linuxWorkflow: true },
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout.trim()).toBe(
+        `${cpus === 1 ? "" : "-c checkout.workers=2 "}worktree add --quiet --detach .release-harness pinned`,
+      );
+    }
     for (const [repository, sha, reuse] of [
       ["openclaw/openclaw", "a", true],
       ["openclaw/openclaw", "b", false],
@@ -1718,7 +1758,6 @@ describe("release validation no-push transport", () => {
         },
       };
       expect(evaluateWorkflowCondition(checkout.if ?? "true", context)).toBe(!reuse);
-      const local = step(targeted, "Materialize trusted release harness");
       expect(evaluateWorkflowCondition(local.if ?? "true", context)).toBe(reuse);
     }
     const targetedRun = step(targeted, "Run targeted Docker E2E lanes");

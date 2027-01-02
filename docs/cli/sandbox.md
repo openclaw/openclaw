@@ -27,10 +27,12 @@ Shows each sandbox with its status, backend, age, idle time, and session or agen
 
 Remove sandboxes so that they are built again with your current config the next time the agent runs.
 
+Replace `<exact-scope-key>` with the full `Session` value from `openclaw sandbox list`, including any workspace suffix.
+
 ```bash
 openclaw sandbox recreate --all
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
-openclaw sandbox recreate --session "agent:main:main"
+openclaw sandbox recreate --session "<exact-scope-key>"
 openclaw sandbox recreate --browser --all      # only browser containers
 ```
 
@@ -43,6 +45,10 @@ Stop the Gateway first. Pass exactly one of `--all`, `--session`, or `--agent`.
 | `--agent <id>`    | Recreate all sandboxes of one agent.                      |
 | `--browser`       | Only browser containers.                                  |
 | `--force`         | Skip the confirmation.                                    |
+
+Without `--force`, recreate asks for confirmation. Scripts can pipe an answer (`y` or `n`) or use
+`--force` after checking the selected runtimes. Ctrl-C cancels removal. A missing or unrecognized
+answer exits with an error and keeps the runtimes.
 
 <Warning>
 For `ssh` and OpenShell `remote`, this deletes the remote workspace. Changes that exist only there are lost. The

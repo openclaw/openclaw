@@ -37,9 +37,10 @@ import {
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
+import { createGatewayReloadWaiters } from "../process/gateway-work-admission.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
-import { diffConfigPaths } from "./config-diff.js";
+import { diffConfigPaths, diffGatewayConfigPaths } from "./config-diff.js";
 import {
   candidateApplications,
   createObservedCandidate,
@@ -53,7 +54,11 @@ import {
   transferCandidateApplications,
 } from "./config-reload-candidates.js";
 import { reconcileInitialConfigSource } from "./config-reload-initial-source.js";
-import { isNoopGatewayReloadPlan, type GatewayReloadPlan } from "./config-reload-plan.js";
+import {
+  isNoopGatewayReloadPlan,
+  listConfigReloadRefinementPrefixes,
+  type GatewayReloadPlan,
+} from "./config-reload-plan.js";
 import { resolveGatewayReloadSettings } from "./config-reload-settings.js";
 import { refreshConfigReloadSkills } from "./config-reload-skills.js";
 import { appendExternalConfigReloadAudit } from "./config-reload-source-audit.js";
@@ -108,6 +113,9 @@ export function startGatewayConfigReloader(
   const initialSourceConfig = opts.initialCompareConfig ?? opts.initialConfig;
   let currentConfig = opts.initialConfig;
   let currentCompareConfig = initialSourceConfig;
+  let deferredRestartRuntimeBaseline:
+    | { compareConfig: OpenClawConfig; installRecords: PluginInstallRecords }
+    | undefined;
   let currentSourceConfig = initialSourceConfig;
   let currentSshSource =
     opts.initialSshSource ?? coerceConfig(opts.initialAuthoredConfig).gateway?.nodes?.ssh;
@@ -190,6 +198,7 @@ export function startGatewayConfigReloader(
   const activeReloads = new Set<Promise<unknown>>();
   let pluginOperationTail: Promise<unknown> = Promise.resolve();
   let missingConfigRetries = 0;
+  const waiters = createGatewayReloadWaiters();
   let pendingInProcessConfig: GatewayConfigReloadCandidate | null = null;
   let activeConfigCandidate: GatewayConfigReloadCandidate | null = null;
   let retryCandidate: GatewayConfigReloadCandidate | null = null;
@@ -505,6 +514,7 @@ export function startGatewayConfigReloader(
         onRuntimeCommitted?.();
         runAfterPluginLifecycleCommit(() => opts.onRuntimeConfigCommitted?.(plan, runtimeConfig));
         committedRuntimeConfig = runtimeConfig;
+        deferredRestartRuntimeBaseline = undefined;
         acceptedSourceSnapshot = undefined;
         if (!independent) {
           currentSourceConfig = nextSourceConfig;
@@ -528,8 +538,21 @@ export function startGatewayConfigReloader(
     await appliedRevision.flush(currentConfig);
     await checkpoint();
     let publishedSource: { rollback: () => Promise<void>; commit?: () => void } | undefined;
-    const unchanged = changedPaths.length === 0 && !pluginLifecycle;
-    const runtimeConfig = unchanged ? currentConfig : nextConfig;
+    const revertsDeferredRestart =
+      deferredRestartRuntimeBaseline !== undefined &&
+      !pluginLifecycle &&
+      !independent &&
+      followUp.mode === "auto" &&
+      opts.canRetireDeferredRestart?.() === true &&
+      diffConfigPaths(deferredRestartRuntimeBaseline.installRecords, nextPluginInstallRecords)
+        .length === 0 &&
+      diffGatewayConfigPaths(
+        deferredRestartRuntimeBaseline.compareConfig,
+        nextCompareConfig,
+        listConfigReloadRefinementPrefixes(),
+      ).changedPaths.length === 0;
+    const unchanged = (changedPaths.length === 0 || revertsDeferredRestart) && !pluginLifecycle;
+    const runtimeConfig = unchanged && !revertsDeferredRestart ? currentConfig : nextConfig;
     const publishSource =
       unchanged && opts.onEffectiveConfigUnchanged
         ? async () => {
@@ -572,7 +595,11 @@ export function startGatewayConfigReloader(
           committedRuntimeConfig ?? runtimeConfig,
           ownership,
           nextSourceConfig,
-          { runtimeApplied, ...(publishSource ? { publishSource } : {}) },
+          {
+            runtimeApplied,
+            ...(publishSource ? { publishSource } : {}),
+            ...(revertsDeferredRestart ? { revertsDeferredRestart } : {}),
+          },
         );
         await checkpoint();
         if (!publishedSource) {
@@ -612,6 +639,7 @@ export function startGatewayConfigReloader(
     };
     if (unchanged) {
       if (
+        !revertsDeferredRestart &&
         candidate &&
         acceptedSourceSnapshot &&
         persistedHash !== lastSourceOnly?.hash &&
@@ -630,6 +658,9 @@ export function startGatewayConfigReloader(
         return completeApplication();
       }
       await commitReloadBaseline();
+      if (revertsDeferredRestart) {
+        deferredRestartRuntimeBaseline = undefined;
+      }
       clearDeferredPluginApplication();
       publishedSource?.commit?.();
       opts.onConfigRevisionApplied?.(nextConfigRevisionHash);
@@ -670,8 +701,14 @@ export function startGatewayConfigReloader(
     }
     if (plan.restartGateway) {
       await opts.onConfigChange?.(plan, nextConfig);
+      const baseline = opts.hasOutstandingGatewayRestart?.()
+        ? opts.canRetireDeferredRestart?.()
+          ? deferredRestartRuntimeBaseline
+          : undefined
+        : { compareConfig: currentCompareConfig, installRecords: currentPluginInstallRecords };
       await opts.onRestart(plan, nextConfig, ownership, nextSourceConfig);
       await commitReloadBaseline();
+      deferredRestartRuntimeBaseline = followUp.requiresRestart ? undefined : baseline;
       settleCandidateApplications(candidate, "restart-pending");
       return completeApplication();
     }
@@ -727,6 +764,7 @@ export function startGatewayConfigReloader(
         ? applicationStatus.runtime
         : undefined;
     if (independent && deferred) {
+      deferredRestartRuntimeBaseline = undefined;
       ownership.publishRuntimeEnv();
       commitPublishedRuntimeEnv();
       currentConfig = committedRuntimeConfig ?? nextConfig;
@@ -748,16 +786,22 @@ export function startGatewayConfigReloader(
       return { runtime, isCurrent, sourceAccepted: false };
     }
     await commitReloadBaseline();
+    deferredRestartRuntimeBaseline = undefined;
     settleRuntimeApplication(applicationStatus ?? "applied");
     return completeApplication(runtime);
   };
+
+  const runWithWaitingWriters = <T>(
+    run: () => Promise<T>,
+    candidate?: GatewayConfigReloadCandidate | null,
+  ) => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
 
   const runAcceptedTransaction = async (
     run: () => Promise<void>,
     candidate?: GatewayConfigReloadCandidate,
   ) => {
     const runTransaction = opts.runTransaction;
-    const transaction = () => runWithCandidateWaitingRoots(run, candidate);
+    const transaction = () => runWithWaitingWriters(run, candidate);
     await runOutsideSetupCredentialAccess(() =>
       runTransaction ? runTransaction(transaction) : transaction(),
     );
@@ -1180,7 +1224,7 @@ export function startGatewayConfigReloader(
         }
         retryCandidate = null;
         activeConfigCandidate = candidate;
-        const applied = await runWithCandidateWaitingRoots(
+        const applied = await runWithWaitingWriters(
           () =>
             applySnapshot(snapshot, candidate, epoch, {
               pluginLifecycle: {
@@ -1291,7 +1335,11 @@ export function startGatewayConfigReloader(
         schedule(activeConfigCandidate ? 0 : undefined);
         return;
       }
-      const application = getRuntimeConfigWriteApplication(event)?.claim();
+      const receipt = getRuntimeConfigWriteApplication(event);
+      const application = receipt?.claim();
+      if (receipt && application?.runTransaction) {
+        waiters.track(receipt.result);
+      }
       if (application && event.runtimeRefresh?.verifiedSshDestinations) {
         application.verifiedSshDestinations = event.runtimeRefresh.verifiedSshDestinations;
       }

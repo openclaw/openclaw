@@ -146,6 +146,28 @@ test.for(["reject", "abort", "native-write"] as const)(
   },
 );
 
+test("keeps an ordered read when another session is saved, and refuses lost membership", async ({
+  store,
+}) => {
+  store.replace();
+  addSessionMember(store.scope, { identityId: "leaves", addedBy: "owner", addedAt: 1 });
+  const other = entryFixture(store.env, "other");
+  const consume = vi.fn((reads: readonly PreparedSessionEntryWorkerRead[]) => {
+    reads.forEach((read) => read.assertCurrent());
+  });
+  const read = (change: () => void) =>
+    withSessionEntriesFromStoresInWorker([store.input], consume, {
+      ordered: true,
+      prepareConsume: async () => change(),
+    });
+  await read(() => other.replace({ sessionId: "other" }));
+  expect(consume).toHaveBeenCalledTimes(1);
+  await expect(read(() => removeSessionMember(store.scope, "leaves"))).rejects.toThrow(
+    "changed during read",
+  );
+  expect(consume).toHaveBeenCalledTimes(1);
+});
+
 test("settles pending profile identity preparation while agent custody stays held", async ({
   store,
 }) => {

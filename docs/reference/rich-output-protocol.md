@@ -98,7 +98,7 @@ For a YouTube video, supply its URL directly:
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
 ```
 
-The Control UI and iOS show a thumbnail card and load the player when the user presses
+The Control UI, iOS and Android show a thumbnail card and load the player when the user presses
 **Play**. This works without `gateway.controlUi.allowExternalEmbedUrls`. In strict embed
 mode the card shows a watch link instead. On other surfaces, use a normal YouTube link.
 See [YouTube videos](/web/control-ui/chat#youtube-videos) for supported URLs and privacy.

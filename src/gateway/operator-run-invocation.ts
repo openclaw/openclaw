@@ -54,7 +54,7 @@ export function retainGatewayOperatorInvocation(
   const source = invocation.participationAuthority ?? captured.authority;
   const scopes = invocation.participationAuthority
     ? intersectOperatorScopes(captured.authority.scopes, source.scopes)
-    : source.scopes;
+    : intersectOperatorScopes(source.scopes, invocation.scopeLimit ?? source.scopes);
   const participationCeiling = intersectParticipationCeilings(
     intersectParticipationCeilings(
       captured.authority.participationCeiling,

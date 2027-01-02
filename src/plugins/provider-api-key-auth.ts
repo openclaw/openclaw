@@ -37,6 +37,7 @@ type ProviderApiKeyAuthMethodOptions = {
   noteMessage?: string;
   noteTitle?: string;
   applyConfig?: (cfg: OpenClawConfig) => OpenClawConfig;
+  selectModel?: (ctx: ProviderAuthContext, apiKey: string) => Promise<string | { error: string }>;
   resolveDefaultModel?: (params: {
     apiKey: string;
     config: OpenClawConfig;
@@ -184,12 +185,18 @@ export function createProviderApiKeyAuthMethod(
       });
       assertValidApiKey(apiKey);
       const profileIds = resolveProfileIds(params);
-      const defaultModel = await resolveDefaultModel(params, {
-        apiKey,
-        config: ctx.config,
-        ...(ctx.signal ? { signal: ctx.signal } : {}),
-      });
+      const defaultModel =
+        params.selectModel && ctx.selectSetupModel && !ctx.credentialOnly
+          ? await params.selectModel(ctx, apiKey)
+          : await resolveDefaultModel(params, {
+              apiKey,
+              config: ctx.config,
+              ...(ctx.signal ? { signal: ctx.signal } : {}),
+            });
 
+      if (typeof defaultModel === "object" && defaultModel) {
+        return { profiles: [], setupError: defaultModel.error };
+      }
       return {
         profiles: profileIds.map((profileId) => ({
           profileId,

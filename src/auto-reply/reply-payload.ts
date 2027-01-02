@@ -240,6 +240,12 @@ export type ReplyInputLane = {
   adoptionFailure?: { error: unknown };
 };
 
+export type AcpSourceRange = {
+  content: string;
+  start: number;
+  separator?: string;
+};
+
 export type ReplyPayloadMetadata = {
   providerNoticeSentence?: string;
   providerNoticeRendered?: true;
@@ -255,6 +261,7 @@ export type ReplyPayloadMetadata = {
     sentTexts: string[];
     sentMediaUrls?: string[];
   };
+  currentInputMediaSends?: MessagingToolSend[];
   carriedMediaSends?: readonly {
     sources: readonly string[];
     messagingToolSentTargets: MessagingToolSend[];
@@ -264,7 +271,9 @@ export type ReplyPayloadMetadata = {
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
+  acpSourceRange?: AcpSourceRange;
   blockReplySources?: readonly BlockReplySource[];
+  blockReplyTimeout?: true;
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;

@@ -12,7 +12,7 @@ import { hasInternalDiagnosticEventListeners } from "../infra/diagnostic-event-l
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
   createDiagnosticTraceContext,
-  getActiveDiagnosticTraceContext,
+  getDiagnosticTraceParent,
 } from "../infra/diagnostic-trace-context.js";
 import { isDiagnosticsTimelineEnabled } from "../infra/diagnostics-timeline.js";
 import {
@@ -211,7 +211,7 @@ async function executePreparedModel(
   completionOptions.signal?.throwIfAborted();
 
   const lifecycle = createModelLifecycle({
-    modelReasoning: completionModel.reasoning,
+    model: completionModel,
     ctx: {
       config: params.cfg,
       ...(sessionKey ? { sessionKey } : {}),
@@ -221,7 +221,7 @@ async function executePreparedModel(
       api: params.model.api,
       transport: "auto",
       purpose: params.purpose,
-      trace: getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
+      trace: getDiagnosticTraceParent() ?? createDiagnosticTraceContext(),
       nextCallId: () => requestId,
       suppressPluginHooks: true,
       suppressRunStatusEvents: suppressSessionActivity,
@@ -241,6 +241,9 @@ async function executePreparedModel(
   try {
     if (strictReasoningTags) {
       reasoningTagTextPolicy.markStrict(lifecycle.propagatedOptions);
+    }
+    if (lifecycle.observer.request.observeOutputTiming) {
+      lifecycle.observer.request.onCompletionChunk = (chunk) => lifecycle.observeChunk(chunk);
     }
     const result = await lifecycle.runInTransportContext(() =>
       complete(completionModel, params.context, lifecycle.propagatedOptions),

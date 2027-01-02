@@ -572,6 +572,22 @@ describe("older-page prepend reuse", () => {
     resetChatThreadState();
   });
 
+  it("reads each message once when long agent turns leave few prompts to anchor a page", () => {
+    resetChatThreadState();
+    const history = Array.from({ length: 600 }, (_, index) =>
+      message(`long-${index}`, index % 100 ? "assistant" : "user", index + 1, `Step ${index}`),
+    );
+    build("long-turns", history.slice(75), {});
+    let items: ReturnType<typeof build> = [];
+    const sizes = seamBuilds(() => {
+      items = build("long-turns", history, {});
+    });
+    expect(sizes.reduce((total, size) => total + size, 0)).toBeLessThanOrEqual(600);
+    build("long-turns-full", history.slice(75), {});
+    expect(items).toEqual(build("long-turns-full", history, {}, fresh()));
+    resetChatThreadState();
+  });
+
   it.each([
     [{}, {}, 120],
     [{ showToolCalls: false }, { seed: 3 }, 120],

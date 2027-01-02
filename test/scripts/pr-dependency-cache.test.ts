@@ -954,6 +954,11 @@ describePosix("frozen PR dependency identity", () => {
     "interrupted intent",
     "shared tooling",
     "capacity uses",
+    "a concurrent publication discards only the losing stage and transition",
+    "retained wrapper reuses byte-identical published tooling below the install floor",
+    "discardDependencyCacheStage frees space before settlement and preserves interrupted publication: ENOSPC",
+    "discardDependencyCacheStage frees space before settlement and preserves interrupted publication: EDQUOT",
+    "discardDependencyCacheStage removes owned unpublished stages and refuses foreign or tampered stages",
   ])("checks dependency capacity: %s", (name) => {
     const result = spawnSync(
       requireNodeTool("node"),
@@ -1392,6 +1397,7 @@ retireAnchorDependencies(anchor, () => {
         `
 import { performance } from "node:perf_hooks";
 let elapsed = 0;
+process.env.OPENCLAW_PR_PHASE_TIMINGS = "1";
 performance.now = () => elapsed;
 Atomics.wait = () => {
   elapsed += 1_000;
@@ -1401,6 +1407,9 @@ withDependencyCacheLock(cache, () => { throw new Error("Stole a live lock"); });
       );
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain("metadata is busy after 60000 ms; retain");
+      expect(result.stderr).toContain(
+        "openclaw-pr-timing phase=dependency-cache-metadata-wait seconds=60.000",
+      );
       expect(readdirSync(join(f.cache, ".metadata-lock"))).toHaveLength(2);
     });
     expect(existsSync(join(f.cache, ".metadata-lock"))).toBe(false);

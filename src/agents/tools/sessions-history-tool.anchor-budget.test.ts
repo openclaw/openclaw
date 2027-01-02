@@ -1,4 +1,6 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { Value } from "typebox/value";
 import { expect, it } from "vitest";
 import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { scheduledKnowledgeScribeBindings } from "../knowledge-scribe-scope.js";
@@ -9,6 +11,7 @@ import {
 } from "../tool-result-limits.js";
 import { createSessionsHistoryTool } from "./sessions-history-tool.js";
 import {
+  type CallGatewayRequest,
   historyFixture,
   readHistory,
   readHistoryDetails,
@@ -545,6 +548,30 @@ it("keeps one message whole when only the model limit is exceeded", async () => 
   });
 });
 
+type HistoryRow = { role: string; timestamp: number; content: string };
+
+function pagedSource(source: HistoryRow[], defaultLimit: number) {
+  return ({ params }: CallGatewayRequest) => {
+    const { offset = 0, limit = defaultLimit } = params as { offset?: number; limit?: number };
+    const end = Math.max(0, source.length - offset);
+    const start = Math.max(0, end - limit);
+    return {
+      messages: source.slice(start, end),
+      offset,
+      ...(start > 0 ? { nextOffset: source.length - start } : {}),
+      hasMore: start > 0,
+      totalMessages: source.length,
+    };
+  };
+}
+
+function resumedHistory(work: ConversationScribeWork, source: HistoryRow[]) {
+  return historyFixture(pagedSource(source, 2), {
+    historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+    historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
+  });
+}
+
 it.each([0, 4])(
   "advances conversation checkpoint past an oversized message after limit:1 maxChars:64000 retry (batch=%i)",
   async (batch) => {
@@ -579,24 +606,10 @@ it.each([0, 4])(
       { role: "assistant", timestamp: 2000, content: "🦊".repeat(30_000) },
       { role: "user", timestamp: 3000, content: "newest normal message" },
     ];
-    const { tool } = historyFixture(
-      (request) => {
-        const { offset = 0, limit = 10 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, messages.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: messages.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: messages.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: messages.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
-      },
-    );
+    const { tool } = historyFixture(pagedSource(messages, 10), {
+      historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
+      recoveryExhausted: (sessionKey, offset) => work.recoveryExhausted(sessionKey, offset),
+    });
 
     const first = await tool.execute("p0", {
       sessionKey: key,
@@ -619,6 +632,9 @@ it.each([0, 4])(
     });
     work.observe("sessions_history", clipped, false);
     expect(readHistoryDetails(clipped).contentTruncated).toBe(true);
+    if (batch) {
+      expect(() => work.finishWindow(key, 3000)).toThrow("limit: 1");
+    }
     expect(work.check()).toContain("offset 1");
     expect(work.check()).toContain("maxChars: 64000");
 
@@ -671,6 +687,12 @@ it.each([0, 4])(
   },
 );
 
+const scheduledTodayPrompt = [
+  'Scheduled run of the Knowledge scribe "Learn from conversations".',
+  "- Conversations: active only, from today on (new conversations only).",
+  "Use knowledge_plan_conversations.",
+].join("\n");
+
 it("keeps yesterday's unfinished conversations eligible after midnight for scheduled from-today scribes", () => {
   const tz = "America/New_York";
   const now = Date.parse("2026-12-29T00:05:00-05:00");
@@ -680,11 +702,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
 
   const scheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     now,
   )!;
@@ -724,11 +742,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
 
   const startedToday = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     Date.parse("2026-12-29T09:00:00-05:00"),
     Date.parse("2026-12-29T09:00:00-05:00"),
@@ -784,11 +798,7 @@ it("keeps yesterday's unfinished conversations eligible after midnight for sched
   const newYearsEve = Date.parse("2026-12-31T23:55:00-05:00");
   const newYearScheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     newYearNow,
   )!;
@@ -806,11 +816,7 @@ it("filters invalid carryover sessionKeys without failing carryoverSources", () 
   const yesterdayLate = Date.parse("2026-12-28T23:50:00-05:00");
   const scheduled = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
-    [
-      'Scheduled run of the Knowledge scribe "Learn from conversations".',
-      "- Conversations: active only, from today on (new conversations only).",
-      "Use knowledge_plan_conversations.",
-    ].join("\n"),
+    scheduledTodayPrompt,
     tz,
     now,
   )!;
@@ -880,6 +886,67 @@ it("bounds uncheckpointed from-today history reads to start of day and does not 
   });
 });
 
+it("only removes reader-confirmed empty chats from this plan, not later runs", async () => {
+  const queued = "agent:main:queued",
+    missing = "agent:main:missing";
+  const pending = ["agent:main:new", "agent:main:busy", queued, missing];
+  for (const arrived of [false, true]) {
+    const work = ConversationScribeWork.fromPrompt(
+      "agent:main:scribe",
+      "- Conversations: active only, from any time.\n- Each run: learn up to 4 pending conversations.\nUse knowledge_plan_conversations.",
+    )!;
+    const sessions = pending.map((key) => ({ key, updatedAt: arrived ? 300 : 200 }));
+    work.observe("sessions_list", { details: { sessions, hasMore: false } }, false);
+    work.inventory();
+    const { tool } = historyFixture(
+      ({ params }) => {
+        if (asOptionalRecord(params)?.sessionKey === queued) {
+          return {
+            messages: [],
+            totalMessages: 0,
+            hasMore: false,
+            offset: 0,
+            pendingInputs: { items: [], total: 0, queuedCount: 1 },
+          };
+        }
+        const messages =
+          !arrived && asOptionalRecord(params)?.sessionKey === pending[0]
+            ? []
+            : [{ role: "user", timestamp: 100, content: "new" }];
+        return { messages, totalMessages: messages.length, hasMore: false, offset: 0 };
+      },
+      { historyAfter: (key, result) => work.historyAfter(key, result) },
+    );
+    const plan = { pending, covered: [], coveredCount: 0, remaining: 0 };
+    const empty = await work.confirmedEmpty(plan, {
+      ...tool,
+      execute: async (...args) => {
+        const result =
+          asOptionalRecord(args[1])?.sessionKey === missing
+            ? { content: [], details: { status: "error", error: `No session found: ${missing}` } }
+            : await tool.execute(...args);
+        work.observe("sessions_history", result, false);
+        return result;
+      },
+    });
+    expect.soft(empty).toEqual(arrived ? [] : [pending[0]]);
+    work.observe(
+      "knowledge_plan_conversations",
+      { details: { ...plan, pending: pending.filter((key) => !empty.includes(key)) } },
+      false,
+    );
+    expect.soft(work.inventory()?.batchLimit).toBe(arrived ? 0 : 1);
+    expect(() => work.publicationWindow("agent:main:busy", 100)).toThrow();
+    const retry = await tool.execute("retry", {
+      sessionKey: missing,
+      offset: 0,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", retry, false);
+    expect(() => work.publicationWindow(missing, 100)).not.toThrow();
+  }
+});
+
 it("resumes a long uncheckpointed conversation from a partial checkpoint without skipping older or newer messages", async () => {
   const key = "agent:main:long-chat";
   const prompt =
@@ -891,25 +958,6 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { role: "assistant", timestamp: 300, content: "middle reply" },
     { role: "user", timestamp: 400, content: "newest before pause" },
   ];
-  const makeFixture = (work: ConversationScribeWork, source: typeof messages) =>
-    historyFixture(
-      (request) => {
-        const { offset = 0, limit = 2 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, source.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: source.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: source.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: source.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
-      },
-    );
 
   const run1 = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt)!;
   run1.observe(
@@ -923,7 +971,41 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const { tool: tool1 } = makeFixture(run1, messages);
+  const decision = { role: "user", timestamp: 300, content: "keep this decision" };
+  const speaker = { senderName: "Kai", senderId: "42", senderUsername: "kai" };
+  const media = [{ kind: "image", url: "media://inbound/sketch" }];
+  const compact = historyFixture(
+    {
+      offset: 0,
+      nextOffset: 3,
+      hasMore: true,
+      totalMessages: 4,
+      messages: [
+        { role: "user", timestamp: 250, content: [], __openclaw: { media } },
+        { ...decision, __openclaw: { ...speaker, id: "wire-id" }, idempotencyKey: "wire-key" },
+        { role: "assistant", timestamp: 400, content: [{ type: "toolCall", name: "read" }] },
+      ],
+    },
+    { historyAfter: (session, result) => run1.historyAfter(session, result) },
+  );
+  const first = await compact.tool.execute("compact", {
+    sessionKey: key,
+    conversationOnly: true,
+    offset: 0,
+  });
+  expect.soft(Value.Check(compact.tool.outputSchema!, first.details)).toBe(true);
+  expect(readHistoryDetails(first).messages).toEqual([
+    { role: "user", timestamp: 250, content: [], media },
+    { ...decision, ...speaker },
+  ]);
+  expect(first.details).toMatchObject({ through: 400, nextOffset: 3 });
+  expect(JSON.stringify(first.content)).not.toMatch(/wire-id|wire-key|toolCall/);
+  run1.observe("sessions_history", first, false);
+  expect(() => run1.publicationWindow(key, 400)).toThrow("No complete read");
+  expect(() => run1.finishWindow(key, 399, true)).toThrow("through: 400");
+  expect(run1.finishWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
+  expect(run1.publicationWindow(key, 400, true)).toEqual({ listedAt: 450, partialBefore: 250 });
+  const { tool: tool1 } = resumedHistory(run1, messages);
   const page0 = await tool1.execute("p0", {
     sessionKey: key,
     conversationOnly: true,
@@ -983,7 +1065,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: tool2 } = makeFixture(run2, updatedMessages);
+  const { tool: tool2 } = resumedHistory(run2, updatedMessages);
   const seenTexts: string[] = [];
   const seenStamps: number[] = [];
   let offset: number | undefined = 0;
@@ -1003,7 +1085,8 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     }
     if (!checkedGapRejection && details.hasMore) {
       checkedGapRejection = true;
-      expect(() => run2.publicationWindow(key, 600, true)).toThrow("No additional unread pages");
+      expect(() => run2.finishWindow(key, 600, true)).toThrow("offset: 2");
+      expect(run2.checkReply("Scribe status: failed")).toContain("offset 2");
     }
     offset = details.hasMore ? (details.nextOffset as number) : undefined;
   }
@@ -1041,7 +1124,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: tool3 } = makeFixture(run3, filteredOnlyMessages);
+  const { tool: tool3 } = resumedHistory(run3, filteredOnlyMessages);
   const emptyResume = await tool3.execute("r3", {
     sessionKey: key,
     conversationOnly: true,
@@ -1081,7 +1164,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     { details: { pending: [key], covered: [], coveredCount: 0, remaining: 0 } },
     false,
   );
-  const { tool: scopedTool } = makeFixture(scopedRun, scopedMessages);
+  const { tool: scopedTool } = resumedHistory(scopedRun, scopedMessages);
   const scopedPage = await scopedTool.execute("s0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1093,6 +1176,21 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     listedAt: now,
     coveredFrom: thirtyDaysAgo - 1,
   });
+  const corrected = { through: now - 1_000, coveredFrom: thirtyDaysAgo - 1 };
+  expect(scopedRun.publicationWindow(key, now - 100)).toMatchObject(corrected);
+  scopedRun.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: key,
+        through: corrected.through,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(scopedRun.publicationWindow(key, now - 100)).toEqual({ ...corrected, recoverOnly: true });
 
   const widenedRun = ConversationScribeWork.fromPrompt("agent:main:scribe", prompt, "UTC", now)!;
   widenedRun.observe(
@@ -1116,7 +1214,7 @@ it("resumes a long uncheckpointed conversation from a partial checkpoint without
     },
     false,
   );
-  const { tool: widenedTool } = makeFixture(widenedRun, scopedMessages);
+  const { tool: widenedTool } = resumedHistory(widenedRun, scopedMessages);
   const widenedPage = await widenedTool.execute("w0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1212,25 +1310,6 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     { role: "user", timestamp: 1050, content: "partial boundary" },
     { role: "assistant", timestamp: 1100, content: "newest arrival" },
   ];
-  const makePagedTool = (work: ConversationScribeWork, source: typeof historyMessages) =>
-    historyFixture(
-      (request) => {
-        const { offset = 0, limit = 2 } = request.params as { offset?: number; limit?: number };
-        const end = Math.max(0, source.length - offset);
-        const start = Math.max(0, end - limit);
-        return {
-          messages: source.slice(start, end),
-          offset,
-          ...(start > 0 ? { nextOffset: source.length - start } : {}),
-          hasMore: start > 0,
-          totalMessages: source.length,
-        };
-      },
-      {
-        historyAfter: (sessionKey, result) => work.historyAfter(sessionKey, result),
-        historySkipWindow: (sessionKey) => work.historySkipWindow(sessionKey),
-      },
-    );
 
   const partialThenWiden = ConversationScribeWork.fromPrompt("agent:main:scribe", allTimePrompt)!;
   partialThenWiden.observe(
@@ -1261,7 +1340,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     false,
   );
   expect(partialThenWiden.historyAfter(key)).toBeUndefined();
-  const { tool: toolPtw } = makePagedTool(partialThenWiden, historyMessages);
+  const { tool: toolPtw } = resumedHistory(partialThenWiden, historyMessages);
   const ptwTexts: string[] = [];
   let ptwOffset: number | undefined = 0;
   while (ptwOffset !== undefined) {
@@ -1302,7 +1381,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     },
     false,
   );
-  const { tool: toolW1 } = makePagedTool(widenRun1, historyMessages.slice(0, 6));
+  const { tool: toolW1 } = resumedHistory(widenRun1, historyMessages.slice(0, 6));
   const w1p0 = await toolW1.execute("w1-0", {
     sessionKey: key,
     conversationOnly: true,
@@ -1342,7 +1421,7 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
     },
     false,
   );
-  const { tool: toolW2 } = makePagedTool(widenRun2, historyMessages.slice(0, 6));
+  const { tool: toolW2 } = resumedHistory(widenRun2, historyMessages.slice(0, 6));
   const w2Texts: string[] = [];
   let w2Offset: number | undefined = 0;
   while (w2Offset !== undefined) {
@@ -1364,4 +1443,78 @@ it("aligns defaultAfter with earliestDay for midnight carryover and supports wid
   expect(w2Texts).not.toContain("older 4");
   expect(w2Texts).not.toContain("scoped covered");
   expect(widenRun2.publicationWindow(key, 1000)).toBe(1050);
+});
+
+it("keeps readable rows ahead of a clipped row and defers only the refused source", async () => {
+  const key = "agent:main:long";
+  const other = "agent:main:other";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 2 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    {
+      details: { sessions: [key, other].map((id) => ({ key: id, updatedAt: 10 })), hasMore: false },
+    },
+    false,
+  );
+  work.inventory();
+  work.observe(
+    "knowledge_plan_conversations",
+    { details: { pending: [key, other], covered: [], coveredCount: 0, remaining: 0 } },
+    false,
+  );
+  const { tool } = resumedHistory(
+    work,
+    ["x".repeat(65000), "first", "second"].map((content, i) => ({
+      content,
+      role: "user",
+      timestamp: i + 1,
+    })),
+  );
+  const read = async (offset: number, sessionKey = key, limit = 200) => {
+    const page = await tool.execute("read", {
+      sessionKey,
+      offset,
+      limit,
+      maxChars: 64000,
+      conversationOnly: true,
+    });
+    work.observe("sessions_history", page, false);
+    return page.details;
+  };
+  expect(await read(0)).toMatchObject({
+    contentTruncated: false,
+    nextOffset: 2,
+    messages: [{ content: "first" }, { content: "second" }],
+  });
+  expect(() => work.finishWindow(key, 3)).toThrow("offset: 2");
+  expect(await read(2)).toMatchObject({ contentTruncated: true });
+  expect(() => work.finishWindow(key, 3)).toThrow("limit: 1");
+  expect(work.inventory()?.outstanding).toContain(key);
+  expect(() => work.finishWindow(key, 3)).toThrow("Nothing was published");
+  expect(work.inventory()?.outstanding).toEqual([other]);
+  expect(work.checkReply("Scribe status: failed")).toContain(other);
+  await read(0, other, 1);
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
+  work.observe("knowledge_finish_conversation", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+  expect(work.finishWindow(other, 3, true)).toMatchObject({ partialBefore: 3 });
+  work.observe(
+    "knowledge_finish_conversation",
+    {
+      details: {
+        sessionKey: other,
+        through: 3,
+        partialBefore: 3,
+        state: "published",
+        items: [{ key: "checkpoint" }],
+      },
+    },
+    false,
+  );
+  expect(work.checkReply("Scribe status: on")).toContain("Leave deferred checkpoints unchanged");
+  work.observe("sessions_history", {}, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
 });

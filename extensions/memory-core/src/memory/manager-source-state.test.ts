@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { ensureMemoryIndexSchema } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   inspectMemorySourceState,
   loadMemorySourceFileState,
@@ -60,6 +60,37 @@ it("stops dispatching file inspections after discovery is cancelled", async () =
   } finally {
     release.resolve();
     await Promise.allSettled([discovery]);
+  }
+});
+
+it.each([
+  ["EACCES", "memory/locked.md"],
+  ["EPERM", "memory/locked.md"],
+  ["EIO", "memory/locked.md"],
+  ["path-mismatch", "memory/locked.md"],
+  ["EACCES", undefined],
+])("only skips reported file permission failures (%s, %s)", async (code, memoryPath) => {
+  const failure = Object.assign(new Error("inspection failed"), { code, memoryPath });
+  const params = {
+    workspaceDir: "/workspace",
+    settings: { extraPaths: [], multimodal: { enabled: false, modalities: [], maxFileBytes: 0 } },
+    concurrency: 1,
+    files: {
+      listFiles: async () => ["/workspace/memory/locked.md"],
+      inspectFile: async () => {
+        throw failure;
+      },
+    },
+  };
+  await expect(resolveMemorySourceFileEntries(params)).rejects.toBe(failure);
+  const onUnreadableFile = vi.fn();
+  const partial = resolveMemorySourceFileEntries({ ...params, onUnreadableFile });
+  if (memoryPath && (code === "EACCES" || code === "EPERM")) {
+    await expect(partial).resolves.toEqual([]);
+    expect(onUnreadableFile.mock.calls).toEqual([[memoryPath, code]]);
+  } else {
+    await expect(partial).rejects.toBe(failure);
+    expect(onUnreadableFile).not.toHaveBeenCalled();
   }
 });
 
@@ -123,3 +154,64 @@ it.skipIf(process.platform === "win32").each(["canonical", "empty", "nested"])(
     expect(inspection.issues.at(-1)).toContain("configure its resolved absolute directory");
   },
 );
+
+it("keeps rows under unreadable folders, including workspace ancestors, without double counting listed files", async () => {
+  const workspaceDir = tempDirs.make("openclaw-memory-unreadable-");
+  const listed = { path: "../shared/locked/explicit.md", hash: "hash-listed" };
+  const inspection = await inspectMemorySourceState({
+    readIndexedRows: async () => [
+      { path: "../notes.md", hash: "hash-ancestor" },
+      { path: "../shared/locked/kept.md", hash: "hash-kept" },
+      listed,
+    ],
+    workspaceDir,
+    settings: { extraPaths: [], multimodal: { enabled: false, modalities: [], maxFileBytes: 0 } },
+    concurrency: 1,
+    files: {
+      listFiles: async (...args) => {
+        args[6]?.("../..", "EACCES");
+        args[6]?.("../shared/locked", "EIO");
+        return [path.join(workspaceDir, listed.path)];
+      },
+      inspectFile: async (file) => ({
+        path: listed.path,
+        absPath: file,
+        hash: listed.hash,
+        mtimeMs: 1,
+        size: 1,
+        kind: "markdown" as const,
+      }),
+    },
+  });
+  expect(inspection).toMatchObject({ dirty: false, eligible: 3 });
+  expect(inspection.issues).toEqual([
+    'memory folder "../.." cannot be read (EACCES); its notes stay as last indexed until it is readable again',
+    'memory folder "../shared/locked" cannot be read (EIO); its notes stay as last indexed until it is readable again',
+  ]);
+});
+
+it("stops keeping rows that the current rules exclude or that only share a folder name", async () => {
+  const workspaceDir = tempDirs.make("openclaw-memory-unreadable-scope-");
+  const inspection = await inspectMemorySourceState({
+    readIndexedRows: async () => [
+      { path: "../notes.md", hash: "hash-sibling" },
+      { path: "memory/locked/private.md", hash: "hash-excluded" },
+    ],
+    workspaceDir,
+    settings: {
+      extraPaths: [],
+      excludePaths: ["memory/locked/private.md"],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 0 },
+    },
+    concurrency: 1,
+    files: {
+      listFiles: async (...args) => {
+        args[6]?.("../../w", "EACCES");
+        args[6]?.("memory/locked", "EACCES");
+        return [];
+      },
+      inspectFile: async () => null,
+    },
+  });
+  expect(inspection).toMatchObject({ dirty: true, eligible: 0 });
+});

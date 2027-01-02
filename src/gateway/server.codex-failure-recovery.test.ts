@@ -748,6 +748,7 @@ module.exports = {
         const thread = await ready(peer.runId);
         expect(thread.clientId).not.toBe(previous.clientId);
         expect(chatFailures.has(continued.runId)).toBe(false);
+        exitGate.allowExitTimeout();
         heldPeer = { runId: peer.runId, thread, startedAt: peerStartedAt };
         expectedProcessesBeforeRelease = nativeProcesses.size;
         expect(expectedProcessesBeforeRelease).toBe(beforeRecoveryProcesses + 1);
@@ -957,6 +958,8 @@ function holdNativeExit(
   const { stdin, pid } = child;
   const waiting = createDeferred();
   const exited = createDeferred();
+  const exitTimeoutAllowed = createDeferred();
+  let restoreTimer = () => {};
   let closing = false;
   child.once("exit", () => exited.resolve());
   const onListener = (event: string) => {
@@ -966,7 +969,18 @@ function holdNativeExit(
   };
   child.on("newListener", onListener);
   const end = vi.spyOn(stdin, "end").mockImplementation(() => {
-    if (!closing && !withholdExitConfirmation && freezeTimers) {
+    if (!closing && withholdExitConfirmation) {
+      // Gate the grace timer installed synchronously between stdin.end() and the exit listener.
+      const schedule = globalThis.setTimeout;
+      const timer = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementationOnce((callback, delay, ...args) =>
+          schedule(() => {
+            void exitTimeoutAllowed.promise.then(() => callback(...args));
+          }, delay),
+        );
+      restoreTimer = () => timer.mockRestore();
+    } else if (!closing && freezeTimers) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     }
     closing = true;
@@ -991,6 +1005,8 @@ function holdNativeExit(
     const once = child.once.bind(child);
     const receipt = vi.spyOn(child, "once").mockImplementation((event, listener) => {
       if (event === "exit" && closing) {
+        restoreTimer();
+        restoreTimer = () => {};
         waiting.resolve();
         return child;
       }
@@ -1024,11 +1040,14 @@ function holdNativeExit(
     pid,
     waiting: waiting.promise,
     exited: exited.promise,
+    allowExitTimeout: exitTimeoutAllowed.resolve,
     release: () => {
       if (released) {
         return;
       }
       released = true;
+      restoreTimer();
+      exitTimeoutAllowed.resolve();
       vi.useRealTimers();
       child.off("newListener", onListener);
       restoreExitConfirmation();
