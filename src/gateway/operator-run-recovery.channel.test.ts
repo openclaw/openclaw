@@ -2,6 +2,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { canChannelRequesterStartTurn } from "../agents/subagents/announce/completion-requester-access.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import {
@@ -128,3 +129,25 @@ it.each(["unlink", "reassign"] as const)(
       }
     }),
 );
+
+it("lets finished child work start a turn only while the sender stays linked", () =>
+  withAdminIngress(async ({ admins, context, gateway }) => {
+    const member = expectDefined(admins[0], "linked member");
+    setUserProfileRole(member.profile.id, "member");
+    const turn = await context(member.identity.senderId);
+    const authority = expectDefined(
+      prepareInternalGetReplyOptions(undefined, turn)?.operatorAuthority,
+      "verified channel member authority",
+    );
+    const canStart = (started = authority) =>
+      canChannelRequesterStartTurn({
+        authority: started,
+        agentId: "main",
+        context: gateway,
+        assertCurrent: () => {},
+      });
+    expect(await canStart()).toBe(true);
+    expect(await canStart({ ...authority, channelRecoverySource: undefined })).toBe(false);
+    await changeCanonicalUserChannelIdentity("unlink", member.profile.id, member.identity);
+    expect(await canStart()).toBe(false);
+  }));

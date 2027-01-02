@@ -3,6 +3,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { isInProcessDelegatedSessionRun } from "../../../gateway/in-process-session-run.js";
 import { createLifecycleTypingManager } from "../../../gateway/lifecycle-typing.js";
 import { registerGatewayLifecycleRuntime } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { dispatchGatewayMethodInProcess } from "../../../gateway/server-plugin-in-process-dispatch.js";
@@ -31,10 +32,12 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
 import type { AdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import * as requesterAccess from "./completion-requester-access.js";
 import { deliverSubagentAnnouncement, testing } from "./subagent-announce-delivery.test-support.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
 
@@ -411,6 +414,85 @@ it.for(["subagent_settle", "subagent_announce"] as const)(
     });
     fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
     await withinTest(delivery, signal);
+  },
+);
+
+it.for([
+  { hasReceipt: true, canStart: true },
+  { hasReceipt: false, canStart: true },
+  { hasReceipt: true, canStart: false },
+])(
+  "binds a retained requester only for an owned settle batch with current access (%o)",
+  async ({ hasReceipt, canStart }, { signal }) => {
+    vi.spyOn(requesterAccess, "canChannelRequesterStartTurn").mockResolvedValue(canStart);
+    const groupAddress = "-1001234567890:topic:42";
+    const groupKey = `agent:main:telegram:group:${groupAddress}`;
+    const fixture = setup("subagent_settle", groupKey);
+    const authority = createTestOperatorAuthority({
+      profileId: "settle-staff",
+      scopes: ["operator.write"],
+      source: {},
+      channelRecoverySource: { reference: { version: 1, id: "telegram-person" } },
+    });
+    const requesterOrigin = {
+      sessionKey: groupKey,
+      messageProvider: "telegram",
+      senderId: "staff-fixture",
+    };
+    const sourceSessionKey = "agent:main:subagent:settle-child";
+    const delivery = withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: groupKey,
+        operatorAuthority: authority,
+        requesterOrigin,
+        personalToolIdentityScoped: true,
+        personalToolSelection: {
+          operatorAuthority: authority,
+          requesterOrigin,
+          assertCurrent: vi.fn(),
+        },
+      },
+      () =>
+        deliverSubagentAnnouncement({
+          ...fixture.params,
+          sourceSessionKey,
+          settleWakeSourceSessionKeys: [sourceSessionKey],
+          ...(hasReceipt ? { sourceReceiptAdmission: { prepare: vi.fn() } } : {}),
+        }),
+    );
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(
+          fixture.dispatchEntered.promise,
+          delivery,
+          "settle dispatch not reached",
+        ),
+        signal,
+      );
+      expect(
+        isInProcessDelegatedSessionRun("agent", fixture.dispatch.mock.calls[0]?.[1], authority, {
+          canonicalKey: groupKey,
+          entry: {
+            ...fixture.state.entry,
+            createdVia: "channel",
+            delivery: normalizeSessionDeliveryState({
+              origin: {
+                provider: "telegram",
+                accountId: "test-bot",
+                chatType: "group",
+                from: `telegram:group:${groupAddress}`,
+                to: `telegram:${groupAddress}`,
+                threadId: 42,
+              },
+            }),
+          },
+        }),
+      ).toBe(hasReceipt && canStart);
+    } finally {
+      fixture.dispatchDone.resolve(response([{ text: "Completed" }], sentDeliveryStatus));
+      await withinTest(delivery, signal);
+    }
   },
 );
 

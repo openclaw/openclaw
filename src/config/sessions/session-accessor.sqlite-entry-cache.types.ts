@@ -78,6 +78,12 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     visibility: entry.visibility,
     incognito: entry.incognito,
     participantToolGrants: entry.participantToolGrants,
+    ...(entry.createdVia === "channel" &&
+    entry.delivery?.kind === "external" &&
+    entry.delivery.route.channel === "telegram" &&
+    entry.delivery.origin.chatType === "group"
+      ? { createdVia: entry.createdVia, delivery: entry.delivery }
+      : {}),
     createdActor: entry.createdActor,
     owner: entry.owner,
     sandbox: entry.sandbox,

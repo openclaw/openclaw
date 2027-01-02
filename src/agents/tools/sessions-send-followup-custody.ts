@@ -1,16 +1,81 @@
 import { getRuntimeConfig } from "../../config/config.js";
 import { resolveGatewayOperatorRoleActor } from "../../gateway/operator-role-policy.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
-import { authorizePreparedSessionMutation } from "../../gateway/session-sharing-policy.js";
+import { resolveTelegramGroupRoute } from "../../gateway/session-channel-group.js";
+import {
+  authorizePreparedSessionMutation,
+  wasSessionSendAdmitted,
+  type SessionSharingTarget,
+} from "../../gateway/session-sharing-policy.js";
 import { prepareSessionMutationFacts } from "../../gateway/session-sharing-preparation.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
+import type { AdmittedRunOperatorAuthority } from "../admitted-run-operator-authority.types.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
 import { captureRequesterFollowupAuthority } from "../subagents/requester-cron-authority.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
+type GatewayToolCallerIdentity = NonNullable<ReturnType<typeof getGatewayToolCallerIdentity>>;
+
 class FollowupAccessChangedError extends Error {}
+
+function captureFollowupRequester(caller: GatewayToolCallerIdentity) {
+  const authority = caller.operatorAuthority;
+  const instance = caller.operationalRunInstance;
+  if (!caller.receiptAuthority || !authority?.source || !instance) {
+    return undefined;
+  }
+  const run = getAgentRunContext(instance.runId);
+  if (
+    !run ||
+    run.agentId !== caller.agentId ||
+    run.sessionKey !== caller.sessionKey ||
+    !run.sessionId
+  ) {
+    return undefined;
+  }
+  const sessionId = run.sessionId;
+  const accountId = normalizeAccountId(caller.turnSourceAccountId);
+  const peer = caller.turnSourceTo?.replace(/^telegram:(?:group:)?/u, "");
+  const thread = String(caller.turnSourceThreadId ?? "");
+  const matches = (
+    target: SessionSharingTarget,
+    retained: AdmittedRunOperatorAuthority | undefined,
+  ) =>
+    retained?.profileId === authority.profileId &&
+    retained.source === authority.source &&
+    target.agentId === caller.agentId &&
+    target.canonicalKey === caller.sessionKey &&
+    target.entry.sessionId === sessionId;
+  return {
+    matches,
+    admitsReply(target: SessionSharingTarget) {
+      if (wasSessionSendAdmitted(authority, target)) {
+        return true;
+      }
+      const { entry } = target;
+      if (
+        caller.turnSourceChannel !== "telegram" ||
+        caller.turnSourceLocal ||
+        !authority.channelRecoverySource
+      ) {
+        return false;
+      }
+      const group = resolveTelegramGroupRoute(target.canonicalKey, entry);
+      return Boolean(
+        group &&
+        group.accountId === accountId &&
+        entry.delivery?.kind === "external" &&
+        (peer === group.groupId || peer === group.conversationId) &&
+        (thread === String(entry.delivery.route.thread?.id ?? "") ||
+          (!thread && peer === group.conversationId)),
+      );
+    },
+  };
+}
 
 export async function prepareSessionsSendFollowup(params: {
   runId: string;
@@ -20,6 +85,7 @@ export async function prepareSessionsSendFollowup(params: {
   requesterSessionKey: string;
   targetAgentId: string;
   targetSessionKey: string;
+  admittedChild?: { sessionId: string; lifecycleRevision: string | undefined };
 }): Promise<FollowupRequest | undefined> {
   const caller = getGatewayToolCallerIdentity();
   if (!caller) {
@@ -31,6 +97,7 @@ export async function prepareSessionsSendFollowup(params: {
   ) {
     throw new Error("Followup result requester differs from its admitted tool caller.");
   }
+  const requester = captureFollowupRequester(caller);
   const captured = await captureOperatorToolGatewayContinuationContext(undefined, {
     retainRequester: true,
   });
@@ -105,9 +172,23 @@ export async function prepareSessionsSendFollowup(params: {
       }
     };
     const admitTargets = () => {
+      let parentMatched = false;
       const currentConfig = getRuntimeConfig();
-      for (const read of facts) {
+      for (const [index, read] of facts.entries()) {
         const currentFacts = read.readCurrent(currentConfig);
+        const { target } = currentFacts;
+        const { entry } = target;
+        const matchesRequester =
+          index === 0 && requester?.matches(target, captured.operatorAuthority) === true;
+        const delegatedRun =
+          actor.kind === "operator" &&
+          (index === 0
+            ? matchesRequester && requester.admitsReply(target)
+            : parentMatched &&
+              params.admittedChild?.sessionId === entry.sessionId &&
+              params.admittedChild.lifecycleRevision === entry.lifecycleRevision &&
+              entry.spawnedBy === params.requesterSessionKey &&
+              (entry.parentSessionKey ?? entry.spawnedBy) === params.requesterSessionKey);
         const denied = authorizePreparedSessionMutation(
           {
             cfg: currentConfig,
@@ -122,15 +203,17 @@ export async function prepareSessionsSendFollowup(params: {
                 ? undefined
                 : client.internal?.operatorRunAuthority?.readCurrentRoleFacts?.().policy,
             aliases: new Set(profile?.aliases ?? []),
+            delegatedRun,
           },
         );
         if (denied) {
           throw new FollowupAccessChangedError("Followup session access was revoked.");
         }
+        parentMatched ||= matchesRequester;
       }
     };
-    admitTargets();
     assertCurrent();
+    admitTargets();
     const requesterSessionId = facts[0]!.readCurrent(getRuntimeConfig()).target.entry.sessionId;
     if (params.requesterTurnRunId && params.withRequesterAuthority) {
       const requesterTurnRunId = params.requesterTurnRunId;

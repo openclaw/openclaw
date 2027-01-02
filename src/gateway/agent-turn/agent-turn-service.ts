@@ -151,6 +151,7 @@ export function createAgentTurnService(
         authorizeAgentTurnSession({
           cfg: loaded.cfg,
           principal,
+          agentRequest: request,
           sessionKey: loaded.canonicalKey,
           agentId: loaded.agentId,
           entry: loaded.entry,
@@ -368,6 +369,7 @@ export function createAgentTurnService(
           const sessionAuthorizationError = await authorizeAgentTurnSession({
             cfg: cfgLocal,
             principal,
+            agentRequest: request,
             sessionKey: canonicalSessionKey,
             agentId: sessionAgentId,
             entry,

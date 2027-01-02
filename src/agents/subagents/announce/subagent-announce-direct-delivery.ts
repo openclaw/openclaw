@@ -35,8 +35,12 @@ import {
   resolveCommandReplyExpectation,
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
-import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import {
+  readRetainedRequesterToolCaller,
+  resolveGatewayToolOperatorSelection,
+} from "../../tools/gateway-caller-context.js";
 import { readFollowupSuccessor } from "../completion/session-followup-completion.js";
+import { canChannelRequesterStartTurn } from "./completion-requester-access.js";
 import {
   deliverCompletionDirect,
   runAnnounceAgentCall,
@@ -380,12 +384,40 @@ async function sendSubagentAnnounceDirectlyBound(
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
+    const requesterSettleBatch =
+      sourceToolId === "subagent_settle" &&
+      params.sourceReceiptAdmission !== undefined &&
+      params.settleWakeSourceSessionKeys?.length &&
+      params.isSourceSessionEffectsAllowed?.() === true;
+    const retainedAuthority =
+      (isSubagentCompletion || requesterSettleBatch) &&
+      requesterToolCaller?.sessionKey === canonicalRequesterSessionKey &&
+      requesterToolCaller.agentId === requesterAgentId
+        ? resolveGatewayToolOperatorSelection().operatorAuthority
+        : undefined;
+    const completionAuthority =
+      retainedAuthority &&
+      (await canChannelRequesterStartTurn({
+        authority: retainedAuthority,
+        agentId: requesterAgentId,
+        context: params.resolveGatewayContext?.() ?? getPluginRuntimeGatewayRequestScope()?.context,
+        assertCurrent: () => params.signal?.throwIfAborted(),
+      }))
+        ? retainedAuthority
+        : undefined;
     const requesterRun = boundRequesterSessionId
       ? {
           sessionKey: canonicalRequesterSessionKey,
           sessionId: boundRequesterSessionId,
           lifecycleRevision: requesterLifecycleRevision ?? null,
           runId: params.directIdempotencyKey,
+          ...(completionAuthority && {
+            continuation: {
+              kind: "requester" as const,
+              sessionKey: canonicalRequesterSessionKey,
+              authority: completionAuthority,
+            },
+          }),
         }
       : undefined;
     if (requesterRun) {

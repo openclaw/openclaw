@@ -1,7 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
+import {
+  createAdmittedRunOperatorAuthority,
+  prepareSystemAgentRunAdmission,
+} from "../agents/admitted-run-context.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -29,6 +32,7 @@ import {
   loadSessionEntry,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { prepareCronRunAdmission } from "../cron/run-admission.js";
@@ -39,11 +43,18 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import { GATEWAY_CLIENT_MODES } from "../utils/message-channel.js";
+import { prepareAgentRequestPreflight } from "./agent-turn/agent-request-preflight.js";
+import { createAgentTurnService } from "./agent-turn/agent-turn-service.js";
+import { createAgentTurnIo } from "./agent-turn/io.js";
+import { bindInProcessSessionRun } from "./in-process-session-run.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
@@ -51,6 +62,7 @@ import {
 import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
 import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { sessionCreateHandlers } from "./server-methods/sessions-create.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
@@ -287,11 +299,17 @@ async function createHostedCreation(
     options.sessionMutationAuthorization?.assertCurrent();
     options.respond(true, { status: "started" });
   });
+  const agentHandler = vi.fn(async (options: GatewayRequestHandlerOptions) => {
+    options.sessionMutationAuthorization?.assertCurrent();
+    expect(options.client?.connect.scopes).not.toContain("operator.admin");
+    options.respond(true, { status: "accepted" });
+  });
   context.getGatewayMethodRegistry = () =>
     createGatewayMethodRegistry(
       createCoreGatewayMethodDescriptors({
         "sessions.create": handler,
         "chat.send": chatHandler,
+        agent: agentHandler,
       }),
     );
   const withCaller = <T>(run: () => T) => withGatewayToolCallerIdentity(caller, run);
@@ -351,6 +369,113 @@ async function createHostedCreation(
       ) => withCaller(() => tool.execute(toolCallId, params, signal)),
     };
   };
+  type FollowupKind =
+    | "controlled"
+    | "peer"
+    | "private"
+    | "read-only"
+    | "unrelated"
+    | "participant-ceiling"
+    | "returns-to-group"
+    | "returns-to-group-from-web"
+    | "returns-to-web-chat";
+  const groupKey = "agent:main:telegram:group:-1001234567890:topic:42";
+  const groupAddress = "-1001234567890:topic:42";
+  const prepareFollowup = async (kind: FollowupKind) => {
+    const original = expectDefined(caller.operatorAuthority, "original non-admin authority");
+    const returns = kind.startsWith("returns-");
+    const inGroup = returns && kind !== "returns-to-web-chat";
+    const targetKey = inGroup ? groupKey : childKey;
+    const targetScope = { ...childScope, sessionKey: targetKey };
+    const authority =
+      kind === "participant-ceiling"
+        ? createAdmittedRunOperatorAuthority({
+            ...original,
+            participationCeiling: {
+              kind: "send",
+              profileId,
+              sessionKey: parentKey,
+              tools: ["*"],
+              permission: "workspace",
+              source: {
+                agentId: "main",
+                sessionId: "scope-parent-session",
+                lifecycleRevision: null,
+                creatorProfileId: "owner",
+                root: state.workspaceDir,
+              },
+            },
+          })
+        : returns
+          ? createAdmittedRunOperatorAuthority({
+              ...original,
+              ...(kind !== "returns-to-group-from-web" && {
+                channelRecoverySource: { reference: { version: 1, id: "telegram-person" } },
+              }),
+            })
+          : original;
+    const isChild = kind !== "peer" && !returns;
+    await upsertSessionEntryCore(targetScope, {
+      sessionId: "scope-followup-target",
+      updatedAt: 1,
+      sandbox: "required",
+      visibility: "shared",
+      ...(isChild
+        ? {
+            createdActor: { type: "agent", id: "main" },
+            spawnedBy: kind === "unrelated" ? "agent:main:unrelated" : parentKey,
+          }
+        : {
+            createdActor: returns
+              ? { type: "human", source: "profile", id: "someone-else" }
+              : person,
+          }),
+      ...(inGroup && {
+        createdVia: "channel",
+        delivery: normalizeSessionDeliveryState({
+          origin: {
+            provider: "telegram",
+            accountId: "test-bot",
+            chatType: "group",
+            from: `telegram:group:${groupAddress}`,
+            to: `telegram:${groupAddress}`,
+            threadId: 42,
+          },
+        }),
+      }),
+      ...(kind === "private" && { visibility: "draft" }),
+    });
+    if (kind === "read-only") {
+      await addSessionMember(childScope, {
+        identityId: profileId,
+        addedBy: "owner",
+        access: "read",
+      });
+    }
+    const target = expectDefined(loadSessionEntry(targetScope), "stored followup target");
+    const runId = "scope-followup-" + kind;
+    const requestParams = bindInProcessSessionRun(
+      { sessionKey: targetKey, agentId: "main", idempotencyKey: runId, message: "Follow up" },
+      {
+        sessionKey: targetKey,
+        sessionId: target.sessionId,
+        lifecycleRevision: target.lifecycleRevision ?? null,
+        runId,
+        ...(isChild && { continuation: { kind: "child", sessionKey: parentKey, authority } }),
+        ...(returns && { continuation: { kind: "requester", sessionKey: targetKey, authority } }),
+      },
+    );
+    const principal = {
+      ...client,
+      internal: {
+        ...client.internal,
+        syntheticClient: true,
+        operatorRoleActor: { kind: "operator", profileId },
+        operatorRunAuthority: authority,
+      },
+    } as const;
+    return { requestParams, principal, target, targetKey };
+  };
   return {
     ...(await bindTool()),
     bindTool,
@@ -399,6 +524,79 @@ async function createHostedCreation(
         }),
       ),
     beforeCreate,
+    startDuringRecovery: async (bound: boolean) => {
+      const { requestParams, principal: guest } = await prepareFollowup("controlled");
+      const principal = {
+        ...guest,
+        connect: {
+          ...guest.connect,
+          client: { ...guest.connect.client, mode: GATEWAY_CLIENT_MODES.BACKEND },
+        },
+      };
+      const recover = vi.fn().mockRejectedValue(new Error("followup reached recovery"));
+      const startup = createAgentDatabaseStartupObservation(new Map(), sourceController.signal);
+      startup.registerInputRecovery("main", {
+        sessions: new Map([[childKey, Promise.resolve()]]),
+        completion: new Promise(() => {}),
+        deferred: new Map([
+          [childKey, Object.assign(recover, { settled: new Promise<void>(() => {}) })],
+        ]),
+      });
+      context.agentDatabaseStartup = startup;
+      const respond = vi.fn();
+      const io = createAgentTurnIo(respond);
+      const preflight = expectDefined(
+        await prepareAgentRequestPreflight({
+          request: bound ? requestParams : { ...requestParams },
+          context,
+          client: principal,
+          io,
+        }),
+        "followup preflight",
+      );
+      const started = createAgentTurnService({ context, isWebchatConnect: () => false }).startTurn({
+        preflight,
+        principal,
+        io,
+      });
+      return { recover, respond, started };
+    },
+    followup: async (kind: FollowupKind) => {
+      const { requestParams, principal, target, targetKey } = await prepareFollowup(kind);
+      const admission = await authorizeGatewayRequestPreDispatch({
+        method: "agent",
+        requestParams,
+        client: principal,
+        context,
+        methodRegistry: context.getGatewayMethodRegistry!(),
+      });
+      try {
+        if (!admission.error) {
+          admission.sessionMutationAuthorization?.assertCurrent();
+          const { authorizeAgentTurnSession } =
+            await import("./agent-turn/agent-turn-source-admission.js");
+          const recheck = (agentRequest: unknown) =>
+            authorizeAgentTurnSession({
+              cfg,
+              principal,
+              sessionKey: targetKey,
+              agentId: "main",
+              entry: target,
+              agentRequest,
+            });
+          await expect(recheck(requestParams)).resolves.toBeNull();
+          if (kind === "controlled" || kind === "returns-to-group") {
+            await expect(recheck({ ...requestParams })).resolves.toMatchObject({
+              code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
+            });
+          }
+        }
+        return admission.error;
+      } finally {
+        admission.sessionMutationAuthorization?.release?.();
+        admission.sessionAccessAuthority?.release();
+      }
+    },
     revoke: () => sourceController.abort(new Error("original native source revoked")),
     profileId,
     retireChannel: () => channelHost?.retire(),
@@ -426,6 +624,48 @@ async function withHostedCreation(
     }
   });
 }
+
+describe("admitted followup routes", () => {
+  it.each(["controlled", "peer", "returns-to-group"] as const)(
+    "runs the %s followup with only session-scoped write",
+    async (kind) =>
+      withHostedCreation(async (fixture) => {
+        await expect(fixture.followup(kind)).resolves.toBeNull();
+      }),
+  );
+
+  it.each([
+    "private",
+    "read-only",
+    "unrelated",
+    "participant-ceiling",
+    "returns-to-group-from-web",
+    "returns-to-web-chat",
+  ] as const)("refuses the %s followup before starting an agent", async (kind) =>
+    withHostedCreation(async (fixture) => {
+      await expect(fixture.followup(kind)).resolves.toMatchObject({
+        code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u),
+      });
+    }),
+  );
+});
+
+describe("followup admission during startup recovery", () => {
+  it("admits the bound child and refuses an unbound copy", () =>
+    withHostedCreation(async (fixture) => {
+      const copied = await fixture.startDuringRecovery(false);
+      await copied.started;
+      expect(copied.respond).toHaveBeenCalledExactlyOnceWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: expect.stringMatching(/^(FORBIDDEN|INVALID_REQUEST)$/u) }),
+      );
+      expect(copied.recover).not.toHaveBeenCalled();
+      const bound = await fixture.startDuringRecovery(true);
+      await expect(bound.started).rejects.toThrow("followup reached recovery");
+      expect(bound.recover).toHaveBeenCalledOnce();
+    }));
+});
 
 describe("hosted session tool narrow scope projection", () => {
   it("creates through the real router with the original narrow operator source", () =>

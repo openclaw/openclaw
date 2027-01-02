@@ -404,6 +404,33 @@ it.each(["tree", "all"] as const)(
   },
 );
 
+it("keeps parent lineage for a same-agent child when all sessions are visible", async () => {
+  const parentKey = "agent:main:dashboard:parent";
+  const targetSessionKey = "agent:main:subagent:child";
+  const cfg: OpenClawConfig = { tools: { sessions: { visibility: "all" } } };
+  const access = await resolveAccess({
+    action: "send",
+    requesterSessionKey: parentKey,
+    targetSessionKey,
+    visibility: "all",
+    readConfig: () => cfg,
+    callGateway: vi.fn(async () => ({
+      session: {
+        key: targetSessionKey,
+        agentId: "main",
+        sessionId: "child",
+        spawnedBy: parentKey,
+        childOwnerSessionKeys: [parentKey],
+      },
+    })) as never,
+  });
+  expect(access).toEqual({
+    allowed: true,
+    expectedSessionId: "child",
+    basis: "parent-lineage",
+  });
+});
+
 it("persists unknown ownership evidence with an opaque target through the local writer", async () => {
   const now = Date.now();
   const stateDir = tempDirs.make("openclaw-session-access-audit-");
