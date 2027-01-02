@@ -10,6 +10,7 @@ import ai.openclaw.app.chat.ChatReactionAccess
 import ai.openclaw.app.chat.ChatSessionDeletion
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionMessageSubscription
+import ai.openclaw.app.chat.ChatSessionPeople
 import ai.openclaw.app.chat.ChatTranscriptCache
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.ChatWidgetSurfaceUrls
@@ -1458,6 +1459,7 @@ class NodeRuntime internal constructor(
   }
 
   private val gatewayStatusLock = Any()
+  internal val chatPeople = ChatSessionPeople(scope, json)
 
   private val operatorSession: GatewaySession =
     GatewaySession(
@@ -1503,8 +1505,10 @@ class NodeRuntime internal constructor(
           publishAgentDiscoveryUnavailable("Loading available agents…")
         }
         refreshAgents()
+        operatorSession.captureRequestLease()?.let { chatPeople.connect(it, operatorSession.sessionRouting, hello.hasMultiplePeople) }
       },
       onDisconnected = { message ->
+        chatPeople.disconnect()
         operatorAgentBootstrapJob?.cancel()
         operatorAgentBootstrapJob = null
         if (wearRealtimeTalkControllerLazy.isInitialized()) wearRealtimeTalkController.abort()
@@ -2142,6 +2146,10 @@ class NodeRuntime internal constructor(
     }.also {
       it.applyMainSessionKey(_mainSessionKey.value)
     }
+
+  init {
+    scope.launch { chat.reactionViewerId.collect(chatPeople::setViewer) }
+  }
 
   private val messageSpeechControllerLazy =
     lazy {
@@ -2938,7 +2946,7 @@ class NodeRuntime internal constructor(
     }
   }
 
-  fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice) {
+  internal fun dismissExecApprovalsNotice(expected: GatewayExecApprovalNotice) {
     // A stale banner callback must not clear a replacement publication or overwrite newer rows.
     mutableExecApprovalInbox.update { inbox ->
       if (inbox.notice == expected) inbox.copy(notice = null) else inbox
@@ -6387,6 +6395,7 @@ class NodeRuntime internal constructor(
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }
     chat.handleGatewayEvent(event, payloadJson)
+    payloadJson?.let { chatPeople.handleEvent(event, it) }
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
@@ -8722,6 +8731,36 @@ class NodeRuntime internal constructor(
       }
     }
     reconcilePendingExecApprovalWrites(gatewayScope)
+    refreshExecApprovalRecords(gatewayScope)
+  }
+
+  /** Restores finished reviews after a restart. The inbox works without them. */
+  private suspend fun refreshExecApprovalRecords(gatewayScope: GatewayDataScope) {
+    val methodsSnapshot = captureGatewayMethods()
+    if (methodsSnapshot.approvalRpcFamily != GatewayApprovalRpcFamily.Canonical || gatewayAdvertisesMethod("approval.history") != true) return
+    val records =
+      try {
+        val response =
+          requestGatewayApprovalData(
+            gatewayScope = gatewayScope,
+            methodsSnapshot = methodsSnapshot,
+            method = "approval.history",
+            paramsJson = buildJsonObject { put("limit", JsonPrimitive(50)) }.toString(),
+          )
+        parseGatewayExecApprovalHistory(response, json, identityStore.loadOrCreate().deviceId)
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        return
+      }
+    publishGatewayApprovalData(gatewayScope, methodsSnapshot) {
+      synchronized(execApprovalsStateLock) {
+        mutableExecApprovalInbox.update { inbox ->
+          val pendingIds = inbox.approvals.mapTo(mutableSetOf()) { it.id }
+          inbox.copy(records = mergeExecApprovalRecords(inbox.records, records.filterNot { it.request.id in pendingIds }))
+        }
+      }
+    }
   }
 
   private suspend fun refreshExecApprovalFromGateway(
@@ -8770,7 +8809,7 @@ class NodeRuntime internal constructor(
                 lookup
                   .takeIf { mutableExecApprovalInbox.value.approvals.any { it.id == id } }
                   ?.let(::gatewayExecApprovalRemoteTerminalNotice)
-              markExecApprovalResolved(id, notice)
+              markExecApprovalResolved(id, notice, lookup)
             }
           }
         }
@@ -9068,7 +9107,7 @@ class NodeRuntime internal constructor(
               (retained + row)
                 .filterActiveExecApprovals()
                 .sortedBy { it.createdAtMs ?: Long.MAX_VALUE }
-            mutableExecApprovalInbox.update { it.copy(approvals = nextRows) }
+            mutableExecApprovalInbox.update { it.withApprovals(nextRows) }
             scheduleExecApprovalExpiryPrune(nextRows)
           }
         }
@@ -9168,7 +9207,7 @@ class NodeRuntime internal constructor(
           }
         ).filterActiveExecApprovals()
           .sortedBy { it.createdAtMs ?: Long.MAX_VALUE }
-      mutableExecApprovalInbox.update { it.copy(approvals = nextRows) }
+      mutableExecApprovalInbox.update { it.withApprovals(nextRows) }
       scheduleExecApprovalExpiryPrune(nextRows)
     }
   }
@@ -9183,6 +9222,7 @@ class NodeRuntime internal constructor(
   private fun markExecApprovalResolved(
     id: String,
     notice: GatewayExecApprovalNotice?,
+    terminal: GatewayExecApprovalSnapshot.Terminal? = null,
   ) {
     synchronized(execApprovalsStateLock) {
       resolvedExecApprovalIds.add(id)
@@ -9190,7 +9230,7 @@ class NodeRuntime internal constructor(
       execApprovalsRefreshSeq.incrementAndGet()
       // One publication prevents consumers from pairing a terminal notice with its actionable card.
       mutableExecApprovalInbox.update { inbox ->
-        inbox.copy(approvals = inbox.approvals.filterNot { it.id == id }, refreshing = false, notice = notice ?: inbox.notice)
+        inbox.withApprovals(inbox.approvals.filterNot { it.id == id }, notice, listOfNotNull(terminal)).copy(refreshing = false)
       }
       scheduleExecApprovalExpiryPrune(mutableExecApprovalInbox.value.approvals)
     }
@@ -9223,11 +9263,9 @@ class NodeRuntime internal constructor(
           val nextRows = (rows + retainedRows).filterNot { it.id in resolvedExecApprovalIds }.filterActiveExecApprovals()
           execApprovalsSnapshotReady = failedKinds.isEmpty()
           mutableExecApprovalInbox.update {
-            it.copy(
-              approvals = nextRows,
-              notice = notice ?: it.notice,
-              errorText = if (failedKinds.isEmpty()) null else execApprovalLoadFailureMessage(),
-            )
+            it
+              .withApprovals(nextRows, notice, terminalApprovals)
+              .copy(errorText = if (failedKinds.isEmpty()) null else execApprovalLoadFailureMessage())
           }
           scheduleExecApprovalExpiryPrune(nextRows)
         }
@@ -9249,7 +9287,7 @@ class NodeRuntime internal constructor(
 
   private fun pruneExpiredExecApprovals() {
     synchronized(execApprovalsStateLock) {
-      mutableExecApprovalInbox.update { it.copy(approvals = it.approvals.filterActiveExecApprovals()) }
+      mutableExecApprovalInbox.update { it.withApprovals(it.approvals.filterActiveExecApprovals()) }
       scheduleExecApprovalExpiryPrune(mutableExecApprovalInbox.value.approvals)
     }
   }

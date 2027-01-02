@@ -56,6 +56,10 @@ data class ChatMessage(
   val sender: ChatMessageSender? = null,
   val origin: ChatMessageOrigin? = null,
   val submittedContext: List<ChatSubmittedContext> = emptyList(),
+  /** Children this receipt reports. Only the receipt itself carries them. */
+  val completedSubagents: List<ChatSubagentCompletion> = emptyList(),
+  /** What woke the turn again, such as "subagent". */
+  val continuation: String? = null,
   val provider: String? = null,
   val model: String? = null,
   val deliveryMirror: ChatDeliveryMirror? = null,
@@ -157,6 +161,7 @@ data class ChatTranscriptMarker(
   val tokensBefore: Double? = null,
   val tokensAfter: Double? = null,
   val projectName: String? = null,
+  val conflict: ChatWorkspaceConflict? = null,
 )
 
 /** One selectable transcript branch returned by sessions.branches.list. */
@@ -230,6 +235,7 @@ data class ChatToolActivity(
   @kotlinx.serialization.Transient val browserTab: ChatBrowserTab? = null,
   @kotlinx.serialization.Transient val connectorSignIn: ChatConnectorSignInRequest? = null,
   @kotlinx.serialization.Transient val nodePermission: ChatNodePermission? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
 )
 
 @Serializable
@@ -278,6 +284,7 @@ data class ChatPendingToolCall(
   val runId: String? = null,
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
+  val reviews: List<ChatCommandReview> = emptyList(),
 )
 
 data class ChatDiffStat(
@@ -445,6 +452,21 @@ internal data class ChatActiveRunPresentation(
   val thinking: Boolean = false,
 )
 
+internal data class ChatMessageHit(
+  val sessionKey: String,
+  val ownerAgentId: String,
+  val sessionId: String,
+  val messageId: String,
+  val snippet: String,
+  val session: ChatSessionEntry?,
+)
+
+internal data class ChatMessageTarget(
+  val sessionKey: String,
+  val agentId: String,
+  val messageId: String,
+)
+
 /**
  * Stable session selector row; [key] is the gateway session key used in chat requests.
  */
@@ -476,6 +498,7 @@ data class ChatSessionEntry(
   val hasColorMetadata: Boolean = color != null,
   val pinned: Boolean? = null,
   val archived: Boolean? = null,
+  val worktreeState: String? = null,
   val sharingRole: String? = null,
   val visibility: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
@@ -496,6 +519,7 @@ data class ChatSessionEntry(
   val observerDigest: SessionObserverDigest? = null,
   val hasObserverDigestMetadata: Boolean = observerDigest != null,
   val lastActivityAt: Long? = null,
+  val lastMessagePreview: String? = null,
   val inputTokens: Long? = null,
   val totalTokens: Long? = null,
   val hasTotalTokensMetadata: Boolean = totalTokens != null,
@@ -532,6 +556,10 @@ data class ChatSessionEntry(
   val forkedFromParent: Boolean? = null,
   val spawnedBy: String? = null,
   val hasActiveSubagentRun: Boolean? = null,
+  val placement: ChatPlacement? = null,
+  val hasPlacementMetadata: Boolean = placement != null,
+  val goal: ChatGoal? = null,
+  val hasGoalMetadata: Boolean = goal != null,
   val subagentRunState: String? = null,
   val swarmGroupId: String? = null,
   val swarmPhase: String? = null,
@@ -548,6 +576,7 @@ data class ChatSessionEntry(
   val hasRunMetadata: Boolean =
     status != null || startedAt != null || endedAt != null || runtimeMs != null || outputTokens != null,
   internal val snapshotAtMs: Long? = null,
+  internal val lastRunId: String? = null,
 ) {
   val localSnoozeWakeMs: Long? get() = snoozedUntil?.let { it + snoozeClockOffsetMs }
 

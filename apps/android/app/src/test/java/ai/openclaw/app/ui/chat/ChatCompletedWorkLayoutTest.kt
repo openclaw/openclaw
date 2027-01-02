@@ -46,6 +46,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
@@ -273,7 +274,7 @@ class ChatCompletedWorkLayoutTest {
     }
 
     composeRule.onNodeWithContentDescription("Chat actions").performTouchInput { click() }
-    composeRule.onNodeWithText("Agent browser").performTouchInput { click() }
+    composeRule.onNodeWithText("Browser").performTouchInput { click() }
     composeRule.onNodeWithText("Agent browser").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Close").performTouchInput { click() }
     showToolResults(listOf(browserResult("browser-next")))
@@ -305,18 +306,19 @@ class ChatCompletedWorkLayoutTest {
     val once = composeRule.onNodeWithText(nativeString("Allow once"))
     val always = composeRule.onNodeWithText(nativeString("Always allow"))
     once.assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Expires in ", substring = true).assertIsDisplayed()
     composeRule.onNodeWithText(nativeString("Deny")).assertIsDisplayed()
     always.assertDoesNotExist()
     composeRule.onNode(activityLine).assertDoesNotExist()
     composeRule.onNode(hasText("uptime") and hasClickAction()).performClick()
-    always.assertIsDisplayed()
     composeRule.onNodeWithText("Expires in ", substring = true).assertIsDisplayed()
+    always.assertDoesNotExist()
+    composeRule.onNodeWithText(nativeString("Approval for future runs")).performScrollTo().performClick()
+    always.performScrollTo().assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(allowedDecisions = listOf("allow-once", "deny")))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }
     always.assertDoesNotExist()
-    composeRule.onNodeWithText(nativeString("Command approval")).assertIsDisplayed()
+    composeRule.onNodeWithText(nativeString("Review command")).assertIsDisplayed()
 
     composeRule.runOnIdle { inbox.value = GatewayExecApprovalInboxState(listOf(approval.copy(id = "other", sessionKey = OTHER_SESSION))) }
     composeRule.waitUntil { composeRule.runOnIdle { model.execApprovalInbox.value == inbox.value } }

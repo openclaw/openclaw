@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayExecApprovalRecord
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
@@ -16,7 +17,9 @@ import ai.openclaw.app.chat.ChatQuestionDraft
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatReactionSummary
 import ai.openclaw.app.chat.ChatSessionEntry
+import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatWidgetResource
+import ai.openclaw.app.chat.ChatWorkspaceConflict
 import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.pendingConnectorSignIns
 import ai.openclaw.app.gateway.GatewayLoadedImage
@@ -65,6 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -144,6 +148,8 @@ internal fun ChatMessageList(
   reactionViewerId: String?,
   peers: Map<String, ChatPeer>,
   origins: ChatOriginNavigation,
+  subagents: List<ChatSubagent>,
+  onOpenSubagent: (ChatSubagent?) -> Unit,
   onReact: ((String, String, Boolean) -> Unit)?,
   historyLoading: Boolean,
   historyAccess: ChatHistoryAccess,
@@ -158,6 +164,9 @@ internal fun ChatMessageList(
   activeRunThinking: Boolean,
   pendingToolCalls: List<ChatPendingToolCall>,
   questions: List<ChatQuestionPrompt>,
+  onReviewConflict: (ChatWorkspaceConflict) -> Unit,
+  approvals: List<GatewayExecApprovalRecord>,
+  onReviewCommand: (ChatCommandReceipt) -> Unit,
   streamingAssistant: ChatController.StreamingAssistant?,
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
@@ -211,7 +220,7 @@ internal fun ChatMessageList(
   var openActivity by rememberSaveable(fullMessageOwner, selectionGeneration) { mutableStateOf<String?>(null) }
   val connectorSignIns = remember(messages) { pendingConnectorSignIns(messages) }
   val timeline =
-    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, streamingAssistantText, outboxItems, recoveryOutboxItems) {
+    remember(history, connectorSignIns, activeRunCount, activeRunId, subagentRunning, gatewayOffline, healthOk, presentedTools, questions, approvals, streamingAssistantText, outboxItems, recoveryOutboxItems) {
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
@@ -221,6 +230,7 @@ internal fun ChatMessageList(
           recoveryOutboxItems = recoveryOutboxItems,
           questions = questions,
           connectorSignIns = connectorSignIns,
+          approvals = approvals,
           activeRunId = activeRunId,
           subagentRunning = subagentRunning && !gatewayOffline && healthOk,
         )
@@ -249,7 +259,6 @@ internal fun ChatMessageList(
     val row = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == chatTimelineItemKey(item) }
     return ChatReturnPoint(sessionKey, fullMessageOwner.agentId, item.sourceEntryId, row?.offset ?: 0)
   }
-  val headerTextHeight = minimumChatLineHeight(chatProjectStyle()) + minimumChatLineHeight(chatTitleStyle())
   val readerLineHeight = minimumChatLineHeight(ClawTheme.type.body)
   val jumpFadeStart = 80.dp
   val jumpFadeEnd = 47.dp
@@ -265,10 +274,6 @@ internal fun ChatMessageList(
       }
     }
   val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
-  val minimumHeaderHeight =
-    with(density) {
-      maxOf(ClawTheme.spacing.touchTarget.roundToPx(), headerTextHeight).toDp()
-    }
   val minimumReaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
@@ -279,7 +284,7 @@ internal fun ChatMessageList(
     tabletopPanes = tabletopPanes,
     features = features,
     minimumInputHeight = minimumChatInputHeight(),
-    minimumHeaderHeight = minimumHeaderHeight,
+    minimumHeaderHeight = chatHeaderHeight,
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
@@ -287,6 +292,7 @@ internal fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = { dockGap, headerInset ->
+      SideEffect { anchors.readingTop = { with(density) { headerInset().toPx() } } }
       val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
         readers.Sheet()
@@ -469,6 +475,14 @@ internal fun ChatMessageList(
                       ChatToolActivityLine(item, waitingForApproval, activeRunThinking) { openActivity = it }
                     }
 
+                    is ChatTimelineItem.WorkspaceConflict -> {
+                      ChatWorkspaceConflictRow(item.conflict) { onReviewConflict(item.conflict) }
+                    }
+
+                    is ChatTimelineItem.CommandReceipt -> {
+                      ChatCommandReceiptRow(item.receipt) { onReviewCommand(item.receipt) }
+                    }
+
                     is ChatTimelineItem.QuestionPrompt -> {
                       ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
                     }
@@ -526,13 +540,12 @@ internal fun ChatMessageList(
                       }
                     }
 
+                    is ChatTimelineItem.DelegationReceipt -> {
+                      ChatDelegationReceipt(item, subagents, onOpenSubagent)
+                    }
+
                     ChatTimelineItem.SubagentWait -> {
-                      Text(
-                        text = nativeString("Waiting for subagents"),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = ClawTheme.type.caption,
-                        color = ClawTheme.colors.textMuted,
-                      )
+                      ChatSubagentWaitLine(subagents, onOpenSubagent)
                     }
 
                     ChatTimelineItem.Thinking -> {
