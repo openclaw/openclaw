@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { rmSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -71,14 +71,23 @@ export function ownedFixture(command, env) {
   if (stat && (!stat.isFile() || stat.nlink !== 1)) {
     throw new Error("Invalid Telegram fixture record");
   }
-  const record = cleanup ? JSON.parse(readFileSync(path, "utf8")) : {};
+  let committed = cleanup ? readFileSync(path, "utf8") : undefined;
+  const record = cleanup ? JSON.parse(committed) : {};
   function start(identity, data) {
     Object.assign(record, identity, data);
-    writeFileSync(path, JSON.stringify(record) + "\n", { flag: "wx", mode: 0o600, flush: true });
+    committed = JSON.stringify(record) + "\n";
+    writeFileSync(path, committed, { flag: "wx", mode: 0o600, flush: true });
   }
   function save(changes) {
+    // Recovery rejects unknown siblings of the manifest. A stopped writer
+    // can safely leave its uncommitted file in the private runtime tree.
+    const staging = join(dir, "..", "runtime");
+    mkdirSync(staging, { recursive: true, mode: 0o700 });
+    if (!lstatSync(staging).isDirectory() || readFileSync(path, "utf8") !== committed) {
+      throw new Error("Fixture state changed during the operation");
+    }
     Object.assign(record, changes);
-    publishState(path, record);
+    committed = publishState(path, record, staging);
   }
   return { record, start, save, cleanup, kind };
 }
@@ -122,6 +131,7 @@ async function addMember({ fixture: { start, save, record }, identity, request }
   }
   start(identity, {
     status: "adding-member",
+    addStartedAt: Math.floor(Date.now() / 1000),
     groupId: String(id),
     previousMembership: toTdJson(before),
     chatType: toTdJson(selected.type),
@@ -230,6 +240,45 @@ async function removeMembership({ env, signal, identity, fetchImpl }, group) {
   }
 }
 
+async function reconcileMembership({ request, identity, fixture: { record, save } }) {
+  const id = groupId(record.groupId);
+  const bot = Number(identity.sutBotId);
+  const chat = await request({ _: "getChat", chat_id: id });
+  groupChat(chat, id);
+  const previous = record.previousMembership;
+  const key = chat.type._ === "chatTypeBasicGroup" ? "basic_group_id" : "supergroup_id";
+  if (
+    record.chatType?.["@type"] !== chat.type._ ||
+    record.chatType[key] !== positiveId(chat.type[key]) ||
+    previous?.status?.["@type"] !== "chatMemberStatusLeft" ||
+    previous.member_id?.["@type"] !== "messageSenderUser" ||
+    previous.member_id.user_id !== bot
+  ) {
+    throw new Error("Original membership is unconfirmed. Preserve the lease for reconciliation.");
+  }
+  const live = await request({ _: "getChatMember", ...member(id, bot) });
+  if (live.member_id?._ !== "messageSenderUser" || live.member_id.user_id !== bot) {
+    throw new Error("The selected Telegram member changed");
+  }
+  if (live.status._ === "chatMemberStatusLeft") {
+    save({ status: "membership-removed", removal: false });
+    return;
+  }
+  // An administrator or another member may have added the bot. Only the
+  // leased tester’s own invitation since our recorded intent can be undone.
+  if (
+    live.status._ !== "chatMemberStatusMember" ||
+    String(live.inviter_user_id) !== identity.testerUserId ||
+    !Number.isSafeInteger(record.addStartedAt) ||
+    record.addStartedAt <= 0 ||
+    !Number.isSafeInteger(live.joined_chat_date) ||
+    live.joined_chat_date < record.addStartedAt
+  ) {
+    throw new Error("Temporary membership is unconfirmed. Preserve the lease for reconciliation.");
+  }
+  save({ status: "membership-added", additionReadback: toTdJson(live) });
+}
+
 async function cleanupGroup(ctx) {
   const {
     request,
@@ -242,6 +291,12 @@ async function cleanupGroup(ctx) {
     if (!exact.length) {
       save({ status: "create-failed" });
     }
+  }
+  if (
+    record.status === "adding-member" ||
+    (record.status === "membership-add-failed" && !record.addition?.failed_to_add_members?.length)
+  ) {
+    await reconcileMembership(ctx);
   }
   if (record.status === "membership-added") {
     groupId(record.groupId);
@@ -428,12 +483,38 @@ async function cleanupForum(ctx) {
       return forumReceipt(record);
     }
   }
-  const id = groupId(record.groupId ?? record.basicGroupId);
-  const chat = await request({ _: "getChat", chat_id: id });
+  let id = groupId(record.groupId ?? record.basicGroupId);
+  let chat = await request({ _: "getChat", chat_id: id });
   groupChat(chat, id);
+  let successor;
+  if (chat.type._ === "chatTypeBasicGroup") {
+    const basicId = positiveId(chat.type.basic_group_id);
+    const group = await request({ _: "getBasicGroup", basic_group_id: basicId });
+    // The server can complete the upgrade before the reply reaches us.
+    // The old chat being inactive alone is no proof of deletion.
+    if (group.id !== basicId || group.is_active !== (group.upgraded_to_supergroup_id === 0)) {
+      throw new Error("Cannot confirm the forum migration. Preserve the lease.");
+    }
+    if (!group.is_active) {
+      successor = positiveId(group.upgraded_to_supergroup_id);
+      chat = await request({ _: "createSupergroupChat", supergroup_id: successor, force: false });
+      if (
+        chat.type?._ !== "chatTypeSupergroup" ||
+        chat.type.is_channel ||
+        chat.type.supergroup_id !== successor ||
+        chat.id === id
+      ) {
+        throw new Error("Forum migration did not resolve to the recorded successor");
+      }
+      id = groupId(chat.id);
+    }
+  }
   const owner = await request({ _: "getChatMember", ...member(id, identity.testerUserId) });
   if (chat.title !== record.title || owner.status?._ !== "chatMemberStatusCreator") {
     throw new Error("Forum title or creator does not match the leased tester");
+  }
+  if (successor) {
+    save({ groupId: String(id), supergroupId: String(successor) });
   }
   // Creator rights can arrive before Telegram allows deletion. Only this
   // propagation error is retried. Never replay a confirmed deletion.
@@ -514,6 +595,21 @@ async function setMode({ request, env, signal, username, enabled }) {
 
 async function changeMode(ctx, enabled) {
   const { env, request, identity, signal, setThreadedMode = setMode } = ctx;
+  // Public chat lookup can use a cached username. Refresh the owner's bots
+  // before every toggle, including a retry after topic deletion.
+  const userId = Number(identity.sutBotId);
+  const owned = await request({ _: "getOwnedBots" });
+  const bot = owned.user_ids.includes(userId)
+    ? await request({ _: "getUser", user_id: userId })
+    : undefined;
+  if (
+    bot?.id !== userId ||
+    bot.type?._ !== "userTypeBot" ||
+    bot.usernames?.active_usernames?.[0]?.toLowerCase() !== identity.sutUsername.toLowerCase()
+  ) {
+    throw new Error("Threaded Mode target is not the current leased SUT");
+  }
+  signal.throwIfAborted();
   const state = await setThreadedMode({
     env,
     request,

@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -281,6 +282,7 @@ function forum(t) {
       assert.equal(f.read().title, q.title);
       return created;
     },
+    getBasicGroup: () => ({ id: 71, is_active: true, upgraded_to_supergroup_id: 0 }),
     upgradeBasicGroupChatToSupergroupChat: (q) => {
       assert.equal(f.read().basicGroupId, "-71");
       assert.equal(q.chat_id, -71);
@@ -404,6 +406,13 @@ function direct(t) {
   const modes = [];
   let current = false;
   Object.assign(f.actions, {
+    getOwnedBots: () => ({ _: "users", user_ids: [42] }),
+    getUser: () => ({
+      _: "user",
+      id: 42,
+      type: { _: "userTypeBot" },
+      usernames: { active_usernames: ["Target"] },
+    }),
     setThreadedMode: async ({ enabled, username }) => {
       assert.equal(username, "target");
       modes.push(enabled);
@@ -519,6 +528,153 @@ test("a renamed lease cannot silently change which bot is restored", async (t) =
   assert.equal(f.count("deleteForumTopic"), 0);
   assert.deepEqual(f.modes, [true]);
   assert.equal(f.read().status, "ready");
+});
+
+test("a lost upgrade reply follows the server migration before deleting a forum", async (t) => {
+  const f = forum(t);
+  f.actions.upgradeBasicGroupChatToSupergroupChat = () => {
+    throw new Error("no reply");
+  };
+  await assert.rejects(f.run("prepare"), /no reply/u);
+  let successor = 0;
+  f.actions.getBasicGroup = ({ basic_group_id }) => {
+    assert.equal(basic_group_id, 71);
+    return { _: "basicGroup", id: 71, is_active: false, upgraded_to_supergroup_id: successor };
+  };
+  await assert.rejects(f.run("cleanup"), /migration/u);
+  successor = 80;
+  let next = { ...supergroup, type: { ...supergroup.type, supergroup_id: 81 } };
+  f.actions.createSupergroupChat = (q) => {
+    assert.equal(q.supergroup_id, 80);
+    assert.equal(q.force, false);
+    return next;
+  };
+  await assert.rejects(f.run("cleanup"), /migration/u);
+  next = { ...supergroup, title: "foreign" };
+  await assert.rejects(f.run("cleanup"), /title/u);
+  next = { ...supergroup, title: f.read().title };
+  f.actions.getChatMember = () => ({ status: { _: "chatMemberStatusMember" } });
+  await assert.rejects(f.run("cleanup"), /creator/u);
+  assert.equal(f.count("deleteChat"), 0);
+  assert.equal(f.read().groupId, undefined);
+  f.actions.getChatMember = ({ chat_id }) => {
+    assert.equal(chat_id, -100080);
+    return { status: { _: "chatMemberStatusCreator" } };
+  };
+  f.actions.deleteChat = ({ chat_id }) => {
+    assert.equal(chat_id, -100080);
+    assert.equal(f.read().groupId, "-100080");
+    assert.equal(f.read().supergroupId, "80");
+    return ok;
+  };
+  assert.equal((await f.run("cleanup")).status, "deleted");
+  assert.equal(f.count("deleteChat"), 1);
+  assert.equal(f.count("upgradeBasicGroupChatToSupergroupChat"), 1);
+});
+
+test("a disable-only retry requires current bot ownership and primary username", async (t) => {
+  const f = direct(t);
+  await f.run("prepare");
+  const change = f.actions.setThreadedMode;
+  f.actions.setThreadedMode = () => {
+    throw new Error("interrupted");
+  };
+  await assert.rejects(f.run("cleanup"), /interrupted/u);
+  assert.equal(f.read().topicDeleted, true);
+  f.actions.setThreadedMode = change;
+  const original = f.actions.getUser;
+  f.actions.getUser = () => ({
+    ...original(),
+    usernames: { active_usernames: ["renamed", "target"] },
+  });
+  await assert.rejects(f.run("cleanup"), /leased SUT/u);
+  f.actions.getUser = original;
+  f.actions.getOwnedBots = () => ({ user_ids: [88] });
+  await assert.rejects(f.run("cleanup"), /leased SUT/u);
+  assert.deepEqual(f.modes, [true]);
+  f.actions.getOwnedBots = () => ({ user_ids: [42] });
+  assert.equal((await f.run("cleanup")).status, "restored");
+  assert.equal(f.count("deleteForumTopic"), 1);
+  assert.deepEqual(f.modes, [true, false]);
+});
+
+test("an interrupted add needs an attributable join or confirmed absence", async (t) => {
+  for (const legacy of [false, true]) {
+    const f = lease(t);
+    const member_id = { _: "messageSenderUser", user_id: 42 };
+    const membership = (status, inviter_user_id = 0, joined_chat_date = 0) => ({
+      _: "chatMember",
+      member_id,
+      status: { _: "chatMemberStatus" + status },
+      inviter_user_id,
+      joined_chat_date,
+    });
+    let live = membership("Left");
+    f.actions.getChat = () => basic;
+    f.actions.getChatMember = () => live;
+    f.actions.addChatMember = () => {
+      throw new Error("reply lost");
+    };
+    await assert.rejects(f.run("prepare", "--chat", "-71"), /reply lost/u);
+    const record = f.read();
+    if (legacy) {
+      delete record.addStartedAt;
+      f.save({ ...record, status: "membership-add-failed" });
+    }
+    const now = Math.floor(Date.now() / 1000);
+    for (const cmp of [
+      membership("Administrator", 100, now),
+      membership("Member", 99, now),
+      membership("Member", 100, 1),
+    ]) {
+      live = cmp;
+      await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+    }
+    const methods = [];
+    writeFileSync(
+      join(f.root, "credentials.local.json"),
+      JSON.stringify({ sutBotToken: "synthetic" }),
+      { mode: 0o600 },
+    );
+    f.actions.fetch = async (url) => {
+      const name = url.split("/").at(-1);
+      methods.push(name);
+      return Response.json({ ok: true, result: name === "getMe" ? { id: 42 } : true });
+    };
+    live = membership("Member", 100, now);
+    if (legacy) {
+      await assert.rejects(f.run("cleanup"), /unconfirmed/u);
+      live = membership("Left");
+    }
+    assert.equal((await f.run("cleanup")).status, "membership-removed");
+    assert.equal((await f.run("cleanup")).status, "membership-removed");
+    assert.deepEqual(methods, legacy ? [] : ["getMe", "leaveChat"]);
+    assert.equal(f.count("addChatMember"), 1);
+  }
+});
+
+test("a stopped fixture write stays outside the retained driver directory", async (t) => {
+  const f = lease(t);
+  f.actions.createNewBasicGroupChat = () => {
+    writeFileSync(join(f.root, "runtime"), "unavailable", { flag: "wx" });
+    return created;
+  };
+  await assert.rejects(f.run("prepare"), /runtime|EEXIST|ENOTDIR/u);
+  assert.equal(f.read().status, "creating");
+  assert.deepEqual(readdirSync(f.state).sort(), ["config.local.json", "owned-test-group.json"]);
+});
+
+test("a stale cleanup cannot overwrite a newer receipt", async (t) => {
+  const f = lease(t);
+  f.actions.createNewBasicGroupChat = () => created;
+  await f.run("prepare");
+  f.actions.getChat = () => basic;
+  f.actions.deleteChat = () => {
+    f.save({ status: "deleted", groupId: "-71", revision: "newer" });
+    return ok;
+  };
+  await assert.rejects(f.run("cleanup"), /changed/u);
+  assert.equal(f.read().revision, "newer");
 });
 
 test("a mismatched selected SUT cannot change any threaded settings", async (t) => {

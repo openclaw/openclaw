@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
@@ -689,18 +690,20 @@ class TelegramRecorder {
   }
 }
 
-export function publishState(path, data) {
+export function publishState(path, data, staging = dirname(path)) {
   mkdirSync(dirname(path), { recursive: true });
-  const pending = join(dirname(path), "." + basename(path) + "." + process.pid + ".tmp");
+  const contents = JSON.stringify(data) + "\n";
+  const pending = join(staging, "." + basename(path) + "." + randomUUID() + ".tmp");
   const fd = openSync(pending, "wx", 0o600);
   try {
     try {
-      writeFileSync(fd, JSON.stringify(data) + "\n");
+      writeFileSync(fd, contents);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
     }
     renameSync(pending, path);
+    return contents;
   } finally {
     rmSync(pending, { force: true });
   }
