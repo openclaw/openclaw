@@ -871,6 +871,14 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
       targets: [{ path: state.configPath, engine: "file" }],
       config: {},
     });
+    const published = await beginStateUpgradeRestore(state.env, trial);
+    const image = published?.existing?.files.find(
+      ({ live }) => live === state.configPath,
+    )?.preimage;
+    if (!image) {
+      throw new Error("Expected published config recovery image");
+    }
+    expect(await fs.readFile(image, "utf8")).toBe(await fs.readFile(state.configPath, "utf8"));
     if (phase === "restoring") {
       await writeTrial(
         {
@@ -896,7 +904,7 @@ it.runIf(process.platform === "linux").for(["trial", "restoring"] as const)(
       state.configPath,
       path.join(prefix, "releases", ".trial"),
       restore.file,
-      ...(restore.existing?.files.flatMap(({ preimage }) => (preimage ? [preimage] : [])) ?? []),
+      image,
     ];
     for (const file of removed) {
       await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
