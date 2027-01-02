@@ -49,7 +49,8 @@ export class XaiRealtimeVoiceBridge
   private inputSpeechSequence = 0;
   private inputResponseStarted = false;
   private inputResponseFinished = false;
-  private outputResponse: { id?: string; ended: boolean } | undefined;
+  private outputResponse: { id?: string; ended: boolean; recoveryId?: string | null } | undefined;
+  private retiredOutputResponseIds = new Set<string>();
   private finalizedToolCallItems = new Set<string>();
   private inputTranscriptReplacements = new Map<string, string>();
   private inputSettleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -266,11 +267,33 @@ export class XaiRealtimeVoiceBridge
   protected handleEvent(event: XaiRealtimeEvent, connection: RealtimeVoiceSessionConnection): void {
     const responseId = event.response_id ?? event.response?.id;
     if (
-      event.type.startsWith("response.") &&
-      event.type !== "response.created" &&
-      this.outputResponse &&
-      (this.outputResponse.ended ||
-        (responseId && this.outputResponse.id && responseId !== this.outputResponse.id))
+      this.isRecoveryResponseTerminal(
+        event.type,
+        responseId,
+        this.outputResponse,
+        this.retiredOutputResponseIds,
+      )
+    ) {
+      if (!this.acceptsEvent(connection)) {
+        return;
+      }
+      this.retireOutputResponseId(responseId);
+      this.outputResponse = { id: responseId, ended: true };
+      this.responseActive = false;
+      this.responseCreateInFlight = false;
+      this.responseCancelInFlight = false;
+      this.toolCallBuffers.clear();
+      this.finalizedToolCallItems.clear();
+      this.flushPendingResponseCreate();
+      return;
+    }
+    if (
+      this.shouldFenceResponseEvent(
+        event.type,
+        responseId,
+        this.outputResponse,
+        this.retiredOutputResponseIds,
+      )
     ) {
       return;
     }
@@ -281,6 +304,7 @@ export class XaiRealtimeVoiceBridge
         responseId &&
         responseId !== this.outputResponse.id
       ) {
+        this.retireOutputResponseId(this.outputResponse.id);
         if (!this.inputResponseStarted) {
           this.outputResponse.ended = true;
           this.config.onResponseDone?.({ status: "cancelled", responseId: this.outputResponse.id });
@@ -289,6 +313,9 @@ export class XaiRealtimeVoiceBridge
           }
         }
         this.responseCancelInFlight = false;
+      }
+      if (responseId) {
+        this.retiredOutputResponseIds.delete(responseId);
       }
       this.inputResponseStarted = true;
       this.inputResponseFinished = false;
@@ -309,7 +336,10 @@ export class XaiRealtimeVoiceBridge
       ...(responseId ? { responseId } : {}),
     } as const;
     const emitBridgeEvent = () => this.config.onEvent?.(bridgeEvent);
-    if (event.type !== "response.done" || !this.acceptsEvent(connection)) {
+    if (
+      (event.type !== "response.done" && event.type !== "response.cancelled") ||
+      !this.acceptsEvent(connection)
+    ) {
       emitBridgeEvent();
     }
     if (!this.acceptsEvent(connection)) {
@@ -492,8 +522,10 @@ export class XaiRealtimeVoiceBridge
               .join("");
             this.flushAssistantTranscript(terminalTranscript);
           }
-          if (this.outputResponse) {
-            this.outputResponse.ended = true;
+          const terminalId = responseId ?? this.outputResponse?.id;
+          this.retireOutputResponseId(terminalId);
+          if (this.outputResponse || terminalId) {
+            this.outputResponse = { id: terminalId, ended: true };
           }
           this.config.onResponseDone?.(outcome);
           emitBridgeEvent();
@@ -502,6 +534,34 @@ export class XaiRealtimeVoiceBridge
           this.responseCreateInFlight = false;
           this.responseCancelInFlight = false;
           this.toolCallBuffers.clear();
+          this.finalizedToolCallItems.clear();
+          this.flushPendingResponseCreate();
+        }
+        return;
+      }
+      case "response.cancelled": {
+        if (this.isCurrentInputResponse(event)) {
+          this.inputResponseFinished = true;
+          this.flushPendingInputTranscript();
+          if (!this.acceptsEvent(connection)) {
+            return;
+          }
+        }
+        try {
+          if (this.acceptsEvent(connection)) {
+            this.flushAssistantTranscript();
+            if (!this.acceptsEvent(connection)) {
+              return;
+            }
+          }
+          const terminalId = responseId ?? this.outputResponse?.id;
+          this.retireOutputResponseId(terminalId);
+          if (this.outputResponse || terminalId) {
+            this.outputResponse = { id: terminalId, ended: true };
+          }
+          emitBridgeEvent();
+        } finally {
+          this.clearActiveResponseTurn();
           this.finalizedToolCallItems.clear();
           this.flushPendingResponseCreate();
         }
@@ -553,7 +613,21 @@ export class XaiRealtimeVoiceBridge
     this.inputResponseStarted = false;
     this.inputResponseFinished = false;
     this.outputResponse = undefined;
+    this.retiredOutputResponseIds.clear();
     this.finalizedToolCallItems.clear();
+  }
+
+  private retireOutputResponseId(responseId: string | undefined): void {
+    if (!responseId) {
+      return;
+    }
+    this.retiredOutputResponseIds.add(responseId);
+    if (this.retiredOutputResponseIds.size > 1_024) {
+      const oldest = this.retiredOutputResponseIds.values().next().value;
+      if (oldest !== undefined) {
+        this.retiredOutputResponseIds.delete(oldest);
+      }
+    }
   }
 
   private isCurrentInputResponse(event: XaiRealtimeEvent): boolean {
@@ -650,6 +724,18 @@ export class XaiRealtimeVoiceBridge
   private handleErrorEvent(error: unknown): void {
     const detail = readXaiRealtimeErrorDetail(error);
     if (detail.startsWith(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX)) {
+      if (!this.outputResponse || this.outputResponse.ended) {
+        this.retireOutputResponseId(this.outputResponse?.id);
+        const activeResponseId = detail
+          .slice(XAI_REALTIME_ACTIVE_RESPONSE_ERROR_PREFIX.length)
+          .trim()
+          .match(/^[^\s.,;]+/)?.[0];
+        this.outputResponse = {
+          id: this.outputResponse?.id,
+          ended: true,
+          recoveryId: activeResponseId ?? null,
+        };
+      }
       this.responseActive = true;
       this.responseCreateInFlight = false;
       this.responseCreatePending = true;
@@ -660,6 +746,7 @@ export class XaiRealtimeVoiceBridge
         return;
       }
       this.responseActive = false;
+      this.responseCreateInFlight = false;
       this.responseCancelInFlight = false;
       this.flushPendingResponseCreate();
       return;
