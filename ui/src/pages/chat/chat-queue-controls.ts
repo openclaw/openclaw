@@ -20,16 +20,17 @@ export async function resumeChatQueue(host: ChatHost): Promise<void> {
   if (!setChatQueuePaused(host, false)) {
     setChatError(host, t("chat.queue.pauseNotSaved"));
   }
-  void flushChatQueueForEvent(host);
+  const flushing = flushChatQueueForEvent(host);
   const view = getChatPendingInputs(host);
   const current = captureChatConnectionOwner(host, false);
   if (!view?.queuedInputs.some((input) => input.paused)) {
-    return;
+    return flushing;
   }
   const cleared = view.clearing ? await view.clearing : true;
   if (cleared && current() && getChatPendingInputs(host) === view) {
     void patchGatewayQueue(host, view, { queuePausedAt: null });
   }
+  return flushing;
 }
 
 async function clearGatewayQueue(host: ChatHost, view: ChatPendingInputView): Promise<boolean> {
