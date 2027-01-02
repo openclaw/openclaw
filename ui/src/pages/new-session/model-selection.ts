@@ -376,7 +376,6 @@ export abstract class NewSessionModelSelection {
     ) {
       return false;
     }
-    const runtimeChanged = this.agentRuntime !== selection.agentRuntime;
     const target =
       resolveDraftModelTarget(
         selection.model,
@@ -403,13 +402,13 @@ export abstract class NewSessionModelSelection {
     this.applyModelSelection(selection);
     this.markExplicitSelection();
     this.contextWindow = "";
-    return { target, runtimeChanged };
+    return target;
   }
 
-  protected persistSelection(agentRuntime = this.agentRuntime) {
+  protected persistSelection() {
     this.onSelectionChange({
       model: this.selected,
-      ...(agentRuntime !== undefined ? { agentRuntime } : {}),
+      agentRuntime: this.agentRuntime ?? "",
       thinkingLevel: this.thinkingLevel,
       fastMode: this.fastMode,
       ...(this.cyberAccessProgram === undefined

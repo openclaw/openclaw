@@ -679,7 +679,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
     this.selectionGeneration += 1;
     this.initialModelPending = false;
     this.restoringPreference = false;
-    const change = this.selectModelIntent(
+    const target = this.selectModelIntent(
       value,
       agentRuntime,
       {
@@ -691,10 +691,9 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       this.effectiveModel,
       this.ownsMetadata() && this.metadataState.status === "ready",
     );
-    if (change === false) {
+    if (target === false) {
       return;
     }
-    const { target, runtimeChanged } = change;
     this.metadataState.displayOnly = false;
     if (this.draftAccount && this.draftAccount.provider !== target?.provider) {
       this.clearDraftAccount();
@@ -705,7 +704,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
         model: buildQualifiedChatModelValue(target.model, target.provider),
       };
     }
-    this.persistSelection(runtimeChanged ? (this.agentRuntime ?? "") : undefined);
+    this.persistSelection();
     this.onDraftSelectionChange?.();
     this.notify();
   }

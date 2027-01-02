@@ -351,7 +351,11 @@ it("clears xhigh when an interactive model switch targets a profile ending at hi
   flush();
   find("model-option", "demo/limited")!.click();
   expect(control).toMatchObject({ selected: "demo/limited", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({
+    model: "demo/limited",
+    agentRuntime: "",
+    thinkingLevel: "",
+  });
 });
 const catalog = (id: string, startTerminal = true) => ({
   id,
@@ -1561,6 +1565,24 @@ describe("Effort edits and the remembered model", () => {
     const draft = remember(saved);
     await act(draft);
     expect(draft.store.main).toMatchObject(expected);
+  });
+
+  it("restores Effort after replacing a missing pinned model with an Automatic pick", async () => {
+    const draft = remember({ ...rememberedHigh, agentRuntime: "openclaw" });
+    const other = { ...row("example", "other"), agentRuntime: { id: "openclaw", source: "model" } };
+    const models = [fallback, other];
+    await draft.open({ ...partial, models });
+    expect(draft.control.selected).toBe("");
+    draft.control.selectModel("example/other");
+    draft.effort("low");
+
+    const reopened = remember(draft.store.main ?? {});
+    await reopened.open({ models });
+    expect(reopened.control).toMatchObject({
+      selected: "example/other",
+      agentRuntime: undefined,
+      thinkingLevel: "low",
+    });
   });
 
   it("does not carry a confirmed removal to another agent", async () => {
