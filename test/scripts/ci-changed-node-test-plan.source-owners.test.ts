@@ -213,6 +213,14 @@ describe("CI changed Node test plan", () => {
       "test/scripts/projection-write-cost.test.ts",
     ],
     [
+      "scripts/perf/sandbox-template-git-refresh-measure.mjs",
+      "test/scripts/sandbox-template-git-refresh-measure.test.ts",
+    ],
+    [
+      "scripts/perf/sandbox-template-git-checkout.c",
+      "test/scripts/sandbox-template-git-refresh-measure.test.ts",
+    ],
+    [
       "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
       "test/scripts/openshell-workflow.lifecycle.test.ts",
     ],

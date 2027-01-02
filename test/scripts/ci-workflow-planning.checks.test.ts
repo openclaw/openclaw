@@ -1662,6 +1662,7 @@ describe("ci workflow guards", () => {
     ["node", ["test/scripts/local-workspace-btrfs-probes.test.ts"], true],
     ["node", ["test/scripts/projection-write-cost.test.ts"], true],
     ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
+    ["node", ["test/scripts/sandbox-template-git-refresh-measure.test.ts"], true],
     ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
     ["node", undefined, true],

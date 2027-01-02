@@ -1614,6 +1614,7 @@ const nodeTestShards = targetNodeTestShards
           "test/scripts/local-workspace-btrfs-probes.test.ts",
           "test/scripts/projection-write-cost.test.ts",
           "test/scripts/sandbox-container-burst-measure.test.ts",
+          "test/scripts/sandbox-template-git-refresh-measure.test.ts",
           "test/scripts/sandbox-tmpfs-retention-measure.test.ts",
           "src/infra/update-retained-runtime-imports.process.test.ts",
           "src/agents/worktrees/filesystem-native.test.ts",

@@ -80,24 +80,36 @@ candidate regression. Keep cold creation separate from commit-change refreshes.
 
 ## Native Btrfs Git refresh attribution
 
-`sandbox-template-git-refresh-measure.py` isolates the private-checkout Git path
+`sandbox-template-git-refresh-measure.mjs` isolates the private-checkout Git path
 using the synthetic repository generated with `--divergent`. It requires
 `fixture-initial`, `fixture-source-one`, and `fixture-source-two` to be sibling
 commits with the same lockfile. Use the full 62,000-file fixture; the unchanged
 identity probe selects a file outside both the 22-file and 6,002-file diffs.
 
-Run it inside a disposable privileged Linux container with Python, Git,
-`btrfs-progs`, mount, and losetup already installed. Disable networking and mount
-only the synthetic fixture read-only. The image must support a loop-backed Btrfs
-mount; reserve at least 6 GiB of disposable disk space. For example, with the
-fixture and script paths made absolute:
+Build inside a Linux checkout with the frozen dependencies and pinned Bun.
+Use a disposable privileged Linux container on the same architecture with glibc, Git,
+`btrfs-progs`, and util-linux. Keep its network disabled.
+Bind only the synthetic fixture, read-only. Reserve at least 6 GiB of scratch
+space and ensure the kernel supports Btrfs and loop mounts.
 
 ```sh
+stage=$(mktemp -d)
+bun build scripts/perf/sandbox-template-git-refresh-measure.mjs --target=bun \
+  --packages=external --outfile "$stage/measure.mjs"
+cc -O2 -std=c17 scripts/perf/sandbox-template-git-checkout.c \
+  -o "$stage/sandbox-template-git-checkout"
+cp "$(bun --no-install -e 'process.stdout.write(process.execPath)')" "$stage/bun"
+mkdir -p "$stage/node_modules/@openclaw"
+for package in proc-safe fs-safe; do
+  dir=$(dirname "$(realpath "node_modules/@openclaw/$package")")
+  cp -RL "$dir/$package" "$dir/$package-linux-$(bun -p 'process.arch')-gnu" \
+    "$stage/node_modules/@openclaw/"
+done
 docker run --name template-git-proof --privileged --network none \
   --mount type=bind,src=/absolute/synthetic-repo,dst=/fixture,readonly \
-  -d <prepared-linux-image> sleep 1200
-docker cp scripts/perf/sandbox-template-git-refresh-measure.py template-git-proof:/measure.py
-docker exec template-git-proof python3 /measure.py \
+  -d "$prepared_linux_image" sleep 1200
+docker cp "$stage/." template-git-proof:/probe
+docker exec template-git-proof /probe/bun --no-install /probe/measure.mjs \
   --fixture /fixture --root /scratch --output /results
 docker cp template-git-proof:/results ./template-git-results
 docker rm -f template-git-proof
@@ -111,8 +123,10 @@ and preceding filesystem transactions settle outside the measured samples.
 Retired commits/blobs must remain inaccessible; selected source, retained
 synthetic dependencies, unchanged-file identity, and `git fsck` must pass.
 
-The script unmounts its volume and detaches its loop device in `finally`; remove
-the disposable container after collecting results, including after failures.
+The script unmounts its private volume on exit. The kernel releases the loop
+device after the last reference closes. A failed run leaves `complete: false`
+and the samples completed before failure. Remove the container and staging
+directory after collecting results, including after failures.
 This measures native Git work, not full `templatePrepare`: it excludes the
 installer, template registry, manifests, projection synchronization, agent DB,
 and Gateway. Peak RSS is not allocated bytes. Record exact fixture commit IDs
@@ -130,7 +144,7 @@ and same-commit reuse separately. The real frozen-lockfile installer must expose
 the selected dependency implementation. Run two baseline controls followed by
 five serial counterbalanced pairs; report owner wall time, CPU, and allocation.
 
-The native Python probe accepts the same `--lock-change` fixture. Its baseline
+The Bun probe accepts the same `--lock-change` fixture. Its baseline
 creates a fresh source checkout; its candidate snapshots the prior generation
 before importing the delta. Git checkout counters come from `/proc/<pid>/io`
 after exit and before reaping, with Trace2 file-write counts and unchanged-file
