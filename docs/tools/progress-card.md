@@ -98,6 +98,8 @@ In the Control UI, an `in_progress` step stays active while the conversation's a
 
 Helper activity includes queued helpers, so a conversation waiting only on a queued helper may still show an active step.
 
+An unfinished step also stays active while the session waits for a background command to resume it. The card counts detached background commands without marking an unrelated step active.
+
 Each browser stores its own display preferences:
 
 | Setting                                                     | Effect                                                                                                                                                              |

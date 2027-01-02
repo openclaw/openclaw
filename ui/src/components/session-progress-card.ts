@@ -160,7 +160,9 @@ export function progressCardPresentation(
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&
-    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "queued"));
+    (runtime?.hasActiveSubagentRun === true ||
+      (sessionStatus !== "queued" &&
+        (hasActiveRun || (runtime?.waitingForBackgroundProcess === true && !runOutcome))));
   const terminalTimestamp =
     runOutcome &&
     !runtime?.hasActiveSubagentRun &&
