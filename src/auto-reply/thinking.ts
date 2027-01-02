@@ -3,6 +3,11 @@ import {
   supportsNativeOpenAIResponsesEndpoint,
 } from "@openclaw/ai/internal/openai-responses-payload-policy";
 import {
+  requiresClaudeMandatoryAdaptiveThinking,
+  resolveClaudeOpus5ModelIdentity,
+  resolveClaudeSonnet5ModelIdentity,
+} from "@openclaw/llm-core/model-contracts/anthropic";
+import {
   listDeclaredModelThinkingLevels,
   listMappedAdvancedThinkingLevels,
 } from "@openclaw/model-catalog-core/model-catalog-types";
@@ -70,6 +75,7 @@ type RankedThinkingLevelOption = ThinkingLevelOption & {
 
 type ResolvedThinkingProfile = {
   levels: RankedThinkingLevelOption[];
+  foregroundOffHandoff?: true;
   retryOnLevel?: ProviderThinkLevel;
   defaultLevel?: ThinkLevel | null;
   requestedDefaultLevel?: ProviderThinkingProfile["requestedDefaultLevel"];
@@ -311,6 +317,18 @@ function resolveModelThinkingProfile(
       context.thinkingLevelMap,
       mappedLevels,
     );
+    const authoredOffEffort = context.thinkingLevelMap?.off;
+    if (
+      !providerProfile &&
+      compat?.thinkingRequired !== true &&
+      (authoredOffEffort === undefined || authoredOffEffort === "off") &&
+      candidate?.api === "anthropic-messages" &&
+      !requiresClaudeMandatoryAdaptiveThinking(candidate) &&
+      (resolveClaudeSonnet5ModelIdentity(candidate) !== undefined ||
+        resolveClaudeOpus5ModelIdentity(candidate) !== undefined)
+    ) {
+      normalized.foregroundOffHandoff = true;
+    }
     // Only a provider's binary offer makes "on" a retry alias. Catalog
     // display labels and account filtering cannot turn a scalar into a switch.
     const choice = pluginProfile.levels.find(({ id }) => id !== "off");
@@ -551,11 +569,14 @@ export function prepareThinkingPolicy(params: ThinkingProfileParams) {
     canRetry: (level: ThinkLevel) =>
       !(level === "off" && candidate?.compat?.thinkingRequired) && supports(level),
     labels: () => profile.levels.map(({ label }) => label),
-    select(level?: ThinkLevel) {
+    select(level?: ThinkLevel, options?: { foregroundExplicitOff?: true }) {
       const requestedLevel = level ?? defaultLevel;
       return {
         requestedLevel,
-        level: resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
+        level:
+          options?.foregroundExplicitOff && level === "off" && profile.foregroundOffHandoff
+            ? level
+            : resolveSupportedThinkingLevelFromProfile(profile, requestedLevel),
         supported: supports(requestedLevel),
         ...(level === undefined && profile.requestedDefaultLevel !== undefined
           ? { requestedProfileDefault: true as const }

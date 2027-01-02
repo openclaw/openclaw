@@ -39,8 +39,33 @@ describe("diagnostic stability bundles", () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
-  function readBundle(file: string): DiagnosticStabilityBundle {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as DiagnosticStabilityBundle;
+  function writeFailure(
+    reason: string,
+    error?: unknown,
+    options?: { now?: Date; shutdownStep?: string },
+  ) {
+    const result = writeDiagnosticStabilityBundleForFailureSync(reason, error, {
+      stateDir: tempDir,
+      ...options,
+    });
+    if (result.status !== "written") {
+      throw new Error(`expected written bundle, got ${result.status}`);
+    }
+    return result;
+  }
+
+  function readStoredBundle(file: string) {
+    const raw = fs.readFileSync(file, "utf8");
+    const bundle: DiagnosticStabilityBundle = JSON.parse(raw);
+    return { raw, bundle };
+  }
+
+  function readExportedBundle(file: string) {
+    const result = readDiagnosticStabilityBundleFileSync(file);
+    if (result.status !== "found") {
+      throw new Error(`expected readable bundle, got ${result.status}`);
+    }
+    return result.bundle;
   }
 
   function createImportedBundle(): Record<string, unknown> {
@@ -93,19 +118,10 @@ describe("diagnostic stability bundles", () => {
       ),
       { code: "ERR_TEST" },
     );
-    const result = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_startup_failed",
-      error,
-      {
-        stateDir: tempDir,
-        now: new Date("2026-04-22T12:00:00.000Z"),
-      },
-    );
-
-    expect(result.status).toBe("written");
-    const file = result.status === "written" ? result.path : "";
-    const bundle = readBundle(file);
-    const raw = fs.readFileSync(file, "utf8");
+    const { path: file } = writeFailure("gateway.restart_startup_failed", error, {
+      now: new Date("2026-04-22T12:00:00.000Z"),
+    });
+    const { raw, bundle } = readStoredBundle(file);
 
     expect(bundle.version).toBe(1);
     expect(bundle.generatedAt).toBe("2026-04-22T12:00:00.000Z");
@@ -132,20 +148,11 @@ describe("diagnostic stability bundles", () => {
       code: "ERR_CONFIG_PARSE",
       stack: `Error: OPENAI_API_KEY=${secret}\n    at finishPosixAuthority (relay-host.js:12:3)`,
     });
-    const result = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_startup_failed",
-      error,
-      {
-        stateDir: tempDir,
-        now: new Date("2026-04-22T12:00:00.000Z"),
-      },
-    );
+    const { path: file } = writeFailure("gateway.restart_startup_failed", error, {
+      now: new Date("2026-04-22T12:00:00.000Z"),
+    });
+    const { raw, bundle } = readStoredBundle(file);
 
-    if (result.status !== "written") {
-      throw new Error(`expected written bundle, got ${result.status}`);
-    }
-    const bundle = readBundle(result.path);
-    const raw = fs.readFileSync(result.path, "utf8");
     expect(bundle.reason).toBe("gateway.restart_startup_failed");
     expect(bundle.error).toEqual({
       name: "Error",
@@ -156,33 +163,23 @@ describe("diagnostic stability bundles", () => {
     expect(bundle.snapshot.count).toBe(0);
     expect(bundle.snapshot.events).toEqual([]);
     expect(raw).not.toContain(secret);
-    const readback = readDiagnosticStabilityBundleFileSync(result.path);
-    expect(readback.status).toBe("found");
-    if (readback.status === "found") {
-      expect(readback.bundle.error?.stack).toContain(
-        "\n    at finishPosixAuthority (relay-host.js:12:3)",
-      );
-      expect(readback.bundle.error?.stack).not.toContain(secret);
-    }
+    const readback = readExportedBundle(file);
+    expect(readback.error?.stack).toContain("\n    at finishPosixAuthority (relay-host.js:12:3)");
+    expect(readback.error?.stack).not.toContain(secret);
   });
 
   it("keeps bounded failure messages and stacks UTF-16 safe", () => {
     const prefix = "a".repeat(499);
     const stackPrefix = "a".repeat(7_999);
-    const result = writeDiagnosticStabilityBundleForFailureSync(
+    const result = writeFailure(
       "gateway.restart_startup_failed",
       Object.assign(new Error(`${prefix}😀${"b".repeat(500)}`), {
         stack: `${stackPrefix}😀${"b".repeat(1_000)}`,
       }),
-      { stateDir: tempDir },
     );
-
-    expect(result.status).toBe("written");
-    if (result.status !== "written") {
-      return;
-    }
-    expect(readBundle(result.path).error?.message).toBe(`${prefix}...`);
-    expect(readBundle(result.path).error).toHaveProperty("stack", stackPrefix);
+    const { bundle } = readStoredBundle(result.path);
+    expect(bundle.error?.message).toBe(`${prefix}...`);
+    expect(bundle.error).toHaveProperty("stack", stackPrefix);
   });
 
   it("preserves redacted shutdown causes and stacks through bundle readback", () => {
@@ -191,23 +188,11 @@ describe("diagnostic stability bundles", () => {
     cause.stack = `${cause.name}: ${cause.message}\n    at closeOwner (fixture.js:12:3)`;
     const stepError = new Error("shutdown step failed (gateway lifetime sidecars)", { cause });
     const error = new AggregateError([stepError], "Gateway shutdown did not complete cleanly");
-    const result = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_close_failed",
-      error,
-      {
-        stateDir: tempDir,
-        shutdownStep: "gateway-server-close",
-      },
-    );
-    if (result.status !== "written") {
-      throw new Error(`expected written bundle, got ${result.status}`);
-    }
-    const readback = readDiagnosticStabilityBundleFileSync(result.path);
-    expect(readback.status).toBe("found");
-    if (readback.status !== "found") {
-      return;
-    }
-    expect(readback.bundle.evidence?.shutdown).toMatchObject({
+    const result = writeFailure("gateway.restart_close_failed", error, {
+      shutdownStep: "gateway-server-close",
+    });
+    const readback = readExportedBundle(result.path);
+    expect(readback.evidence?.shutdown).toMatchObject({
       step: "gateway-server-close",
       errors: [
         { name: "AggregateError", message: "Gateway shutdown did not complete cleanly" },
@@ -220,7 +205,7 @@ describe("diagnostic stability bundles", () => {
       ],
     });
     expect(fs.readFileSync(result.path, "utf8")).not.toContain(secret);
-    expect(JSON.stringify(readback.bundle)).not.toContain(secret);
+    expect(JSON.stringify(readback)).not.toContain(secret);
   });
 
   it("bounds cyclic shutdown error graphs and stack text without losing non-Error throws", () => {
@@ -230,29 +215,16 @@ describe("diagnostic stability bundles", () => {
     );
     error.cause = error;
     error.stack = "a".repeat(7_999) + "😀" + "b".repeat(1_000);
-    const result = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.stop_close_failed",
-      error,
-      {
-        shutdownStep: "gateway-server-close",
-        stateDir: tempDir,
-      },
-    );
-    expect(result.status).toBe("written");
-    if (result.status !== "written") {
-      return;
-    }
-    expect(readBundle(result.path).evidence?.shutdown?.errors.length).toBeLessThanOrEqual(32);
-    expect(readBundle(result.path).evidence?.shutdown?.errors[0]?.stack).toBe("a".repeat(7_999));
-    const nonError = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.stop_close_failed",
-      "fixture string failure",
-      {
-        shutdownStep: "startup-operations",
-        stateDir: tempDir,
-      },
-    );
-    expect(nonError.status === "written" && readBundle(nonError.path).evidence?.shutdown).toEqual({
+    const result = writeFailure("gateway.stop_close_failed", error, {
+      shutdownStep: "gateway-server-close",
+    });
+    const { bundle } = readStoredBundle(result.path);
+    expect(bundle.evidence?.shutdown?.errors.length).toBeLessThanOrEqual(32);
+    expect(bundle.evidence?.shutdown?.errors[0]?.stack).toBe("a".repeat(7_999));
+    const nonError = writeFailure("gateway.stop_close_failed", "fixture string failure", {
+      shutdownStep: "startup-operations",
+    });
+    expect(readStoredBundle(nonError.path).bundle.evidence?.shutdown).toEqual({
       step: "startup-operations",
       errors: [{ message: "fixture string failure" }],
     });
@@ -298,15 +270,9 @@ describe("diagnostic stability bundles", () => {
     emitDiagnosticEvent({ type: "webhook.received", channel: "telegram" });
 
     for (let index = 0; index < 22; index += 1) {
-      const result = writeDiagnosticStabilityBundleForFailureSync(
-        "gateway.restart_respawn_failed",
-        undefined,
-        {
-          stateDir: tempDir,
-          now: new Date(Date.UTC(2026, 3, 22, 12, 0, index)),
-        },
-      );
-      expect(result.status).toBe("written");
+      writeFailure("gateway.restart_respawn_failed", undefined, {
+        now: new Date(Date.UTC(2026, 3, 22, 12, 0, index)),
+      });
     }
 
     const bundleDir = path.join(tempDir, "logs", "stability");
@@ -318,34 +284,16 @@ describe("diagnostic stability bundles", () => {
 
   it("keeps the published bundle within retention despite future mtimes", () => {
     for (let index = 0; index < 20; index++) {
-      const older = writeDiagnosticStabilityBundleForFailureSync(
-        "gateway.startup_failed",
-        undefined,
-        {
-          stateDir: tempDir,
-          now: new Date(Date.UTC(2026, 3, 22, 12, 0, index)),
-        },
-      );
-      expect(older.status).toBe("written");
-      if (older.status !== "written") {
-        throw new Error("Fixture publication failed");
-      }
+      const older = writeFailure("gateway.startup_failed", undefined, {
+        now: new Date(Date.UTC(2026, 3, 22, 12, 0, index)),
+      });
       const future = new Date(Date.UTC(2036, 3, 22, 12, 0, index));
       fs.utimesSync(older.path, future, future);
     }
 
-    const current = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_respawn_failed",
-      undefined,
-      {
-        stateDir: tempDir,
-        now: new Date("2026-04-22T12:01:00.000Z"),
-      },
-    );
-    expect(current.status).toBe("written");
-    if (current.status !== "written") {
-      throw new Error("Current publication failed");
-    }
+    const current = writeFailure("gateway.restart_respawn_failed", undefined, {
+      now: new Date("2026-04-22T12:01:00.000Z"),
+    });
     expect(current.message).toContain(current.path);
     expect(fs.existsSync(current.path)).toBe(true);
     expect(readDiagnosticStabilityBundleFileSync(current.path).status).toBe("found");
@@ -356,25 +304,12 @@ describe("diagnostic stability bundles", () => {
     startDiagnosticStabilityRecorder();
     emitDiagnosticEvent({ type: "webhook.received", channel: "telegram" });
 
-    const older = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_startup_failed",
-      undefined,
-      {
-        stateDir: tempDir,
-        now: new Date("2026-04-22T12:00:00.000Z"),
-      },
-    );
-    const newer = writeDiagnosticStabilityBundleForFailureSync(
-      "gateway.restart_respawn_failed",
-      undefined,
-      {
-        stateDir: tempDir,
-        now: new Date("2026-04-22T12:00:01.000Z"),
-      },
-    );
-
-    expect(older.status).toBe("written");
-    expect(newer.status).toBe("written");
+    writeFailure("gateway.restart_startup_failed", undefined, {
+      now: new Date("2026-04-22T12:00:00.000Z"),
+    });
+    writeFailure("gateway.restart_respawn_failed", undefined, {
+      now: new Date("2026-04-22T12:00:01.000Z"),
+    });
 
     const latest = readLatestDiagnosticStabilityBundleSync({ stateDir: tempDir });
 
@@ -445,19 +380,9 @@ describe("diagnostic stability bundles", () => {
         ],
       },
     });
-    const written = writeDiagnosticStabilityBundleForFailureSync("uncaught_exception", undefined, {
-      stateDir: tempDir,
-    });
-    expect(written.status).toBe("written");
-    if (written.status !== "written") {
-      throw new Error("Expected exported diagnostics");
-    }
-    const readback = readDiagnosticStabilityBundleFileSync(written.path);
-    expect(readback.status).toBe("found");
-    if (readback.status !== "found") {
-      throw new Error("Expected readable diagnostics");
-    }
-    expect(readback.bundle.snapshot.events[0]).toMatchObject({
+    const written = writeFailure("uncaught_exception");
+    const readback = readExportedBundle(written.path);
+    expect(readback.snapshot.events[0]).toMatchObject({
       type: "diagnostic.memory.pressure",
       level: "critical",
       reason: "worker_heap_threshold",
@@ -466,7 +391,7 @@ describe("diagnostic stability bundles", () => {
       thresholdBytes: 990,
       workerThreadId: 2,
     });
-    expect(readback.bundle.snapshot.events[0]?.memory).toMatchObject({
+    expect(readback.snapshot.events[0]?.memory).toMatchObject({
       anonymousRssBytes: 3072,
       anonymousSwapBytes: 0,
       heapSizeLimitBytes: 4096,
@@ -507,7 +432,7 @@ describe("diagnostic stability bundles", () => {
       ],
       workerMemoryMissing: [{ script: "other", threadId: 3, reason: "stale" }],
     });
-    expect(JSON.stringify(readback.bundle)).not.toContain("secret-worker");
+    expect(JSON.stringify(readback)).not.toContain("secret-worker");
   });
 
   it.each(["rss_threshold", "process_memory_threshold"] as const)("sanitizes %s", (reason) => {
@@ -656,26 +581,23 @@ describe("diagnostic stability bundles", () => {
     });
     fs.writeFileSync(file, `${JSON.stringify(bundle, null, 2)}\n`, "utf8");
 
-    const result = readDiagnosticStabilityBundleFileSync(file);
-
-    expect(result.status).toBe("found");
-    if (result.status !== "found") {
-      return;
-    }
-    expect(result.bundle.reason).toBe("unknown");
-    expect(result.bundle.host).toEqual({ hostname: "<redacted-hostname>" });
-    expect(result.bundle.error?.code).toBe("ERR_TEST");
-    expect(result.bundle.error?.message).toContain("OPENAI_API_KEY=");
-    expect(result.bundle.error?.message).not.toContain("sk-1234567890abcdef");
-    expect(result.bundle.error).not.toHaveProperty("stack");
-    expect(result.bundle.evidence?.memoryPressure?.topSessionFiles?.[0]?.relativePath).toBe(
+    const exported = readExportedBundle(file);
+    const pressure = exported.evidence?.memoryPressure;
+    const sanitized = JSON.stringify(exported);
+    expect(exported.reason).toBe("unknown");
+    expect(exported.host).toEqual({ hostname: "<redacted-hostname>" });
+    expect(exported.error?.code).toBe("ERR_TEST");
+    expect(exported.error?.message).toContain("OPENAI_API_KEY=");
+    expect(exported.error?.message).not.toContain("sk-1234567890abcdef");
+    expect(exported.error).not.toHaveProperty("stack");
+    expect(pressure?.topSessionFiles?.[0]?.relativePath).toBe(
       "agents/<agent>/sessions/<session>.jsonl",
     );
-    expect(result.bundle.evidence?.memoryPressure).toMatchObject({
+    expect(pressure).toMatchObject({
       ...retainedRuntimeEvidence,
       reason,
     });
-    expect(result.bundle.evidence?.memoryPressure?.memory?.workerHeaps?.[0]?.retainedData).toEqual([
+    expect(pressure?.memory?.workerHeaps?.[0]?.retainedData).toEqual([
       {
         structure: "catalog-config",
         entries: 1,
@@ -692,26 +614,26 @@ describe("diagnostic stability bundles", () => {
       "private-model-key",
       "private-provider-name",
     ]) {
-      expect(JSON.stringify(result.bundle)).not.toContain(secret);
+      expect(sanitized).not.toContain(secret);
     }
-    expect(result.bundle.evidence?.memoryPressure).toMatchObject({
+    expect(pressure).toMatchObject({
       thresholdBytes: 0,
       rssGrowthBytes: -1,
       windowMs: 0.5,
       heapStatistics: { totalHeapSizeBytes: 1536 },
     });
-    expect(Object.keys(result.bundle.evidence?.memoryPressure?.heapStatistics ?? {})).toEqual([
+    expect(Object.keys(pressure?.heapStatistics ?? {})).toEqual([
       "totalHeapSizeBytes",
       "usedHeapSizeBytes",
       "heapSizeLimitBytes",
     ]);
-    expect(result.bundle.snapshot.events[0]).toEqual({
+    expect(exported.snapshot.events[0]).toEqual({
       seq: 1,
       ts: 1,
       type: "webhook.error",
       channel: "telegram",
     });
-    expect(result.bundle.snapshot.events[1]).toEqual({
+    expect(exported.snapshot.events[1]).toEqual({
       seq: 2,
       ts: 2,
       type: "exec.approval.followup_suppressed",
@@ -719,7 +641,7 @@ describe("diagnostic stability bundles", () => {
       reason: "session_rebound",
       phase: "gateway_preflight",
     });
-    expect(JSON.stringify(result.bundle.snapshot.events[2])).toBe(
+    expect(JSON.stringify(exported.snapshot.events[2])).toBe(
       JSON.stringify({
         seq: 3,
         ts: 3,
@@ -730,7 +652,7 @@ describe("diagnostic stability bundles", () => {
         context: {},
       }),
     );
-    expect(result.bundle.snapshot.events[3]).toEqual({
+    expect(exported.snapshot.events[3]).toEqual({
       seq: 4,
       ts: 4,
       type: "model.call.error",
@@ -739,13 +661,12 @@ describe("diagnostic stability bundles", () => {
       providerProcessingMs: 20.25,
       providerWaitEstimateMs: 109.75,
     });
-    expect(result.bundle.snapshot.summary.byType).toEqual({
+    expect(exported.snapshot.summary.byType).toEqual({
       "webhook.error": 1,
       "exec.approval.followup_suppressed": 1,
       "model.usage": 1,
       "model.call.error": 1,
     });
-    const sanitized = JSON.stringify(result.bundle);
     for (const secret of [
       "private reason",
       "top-level-secret",
@@ -823,12 +744,8 @@ describe("diagnostic stability bundles", () => {
     bundle.process = { ...originalProcess, ...identity };
     fs.writeFileSync(file, JSON.stringify(bundle), "utf8");
 
-    const result = readDiagnosticStabilityBundleFileSync(file);
-    expect(result.status).toBe("found");
-    if (result.status !== "found") {
-      throw new Error("Expected readable stability bundle");
-    }
-    expect(result.bundle.process).toEqual({ ...originalProcess, ...expected });
+    const exported = readExportedBundle(file);
+    expect(exported.process).toEqual({ ...originalProcess, ...expected });
   });
 
   it("rejects oversized bundle files before reading them", () => {

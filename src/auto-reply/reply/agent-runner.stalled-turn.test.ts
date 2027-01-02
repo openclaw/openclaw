@@ -340,7 +340,8 @@ describe("runReplyAgent stalled turn continuation", () => {
   });
 
   it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const bridgeStarted = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
     const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
@@ -384,7 +385,7 @@ describe("runReplyAgent stalled turn continuation", () => {
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
         true,
       );
-      vi.setSystemTime(startedAt + SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
+      await vi.advanceTimersByTimeAsync(SESSION_WATCHDOG_QUIET_TOOL_MS - 1);
       await stalled.operation.watchdog.tick();
       expect(stalled.operation.result).toBeNull();
       expect(drainedRuns).not.toHaveBeenCalled();

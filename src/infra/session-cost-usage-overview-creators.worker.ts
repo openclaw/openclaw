@@ -512,6 +512,55 @@ function addQuarterMissingToTarget(
   }
 }
 
+function formatCreatorBuckets(
+  buckets: ReadonlyMap<number, FrozenCreatorBucket>,
+  creatorMetadata: readonly UsageOverviewSqlCreator[],
+): Pick<UsageOverviewSqlReport, "creators" | "creatorDays" | "creatorActivity"> {
+  const creators: UsageOverviewSqlReport["creators"] = [];
+  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
+  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
+
+  const entries = [...buckets];
+  for (const [creatorId, bucket] of entries) {
+    const { actor, channel, accountId } = creatorMetadata[creatorId]!;
+    creators.push({
+      actor,
+      channel,
+      accountId,
+      counted: bucket.counted,
+      latest: bucket.latest,
+      totals: bucket.cached > 0 ? bucket.totals : null,
+      missing: toMissingRecord(bucket.missing),
+    });
+  }
+  creators.sort((left, right) => right.latest - left.latest);
+
+  entries.sort((left, right) => left[0] - right[0]);
+  for (const [creatorId, bucket] of entries) {
+    const { actor, channel, accountId } = creatorMetadata[creatorId]!;
+    const dayKeys = [...bucket.days.keys()];
+    dayKeys.sort((a, b) => a - b);
+    for (const day of dayKeys) {
+      const dayData = bucket.days.get(day)!;
+      creatorDays.push({
+        actor,
+        channel,
+        accountId,
+        day,
+        totals: dayData.totals,
+        missing: toMissingRecord(dayData.missing),
+      });
+    }
+    const activityKeys = [...bucket.activity.keys()];
+    activityKeys.sort();
+    for (const days of activityKeys) {
+      const sessions = bucket.activity.get(days)!;
+      creatorActivity.push({ actor, channel, accountId, days, sessions });
+    }
+  }
+  return { creators, creatorDays, creatorActivity };
+}
+
 function projectBaselineReport(
   baseline: CreatorsBaseline,
   creatorKeys: readonly string[] | undefined,
@@ -615,44 +664,10 @@ function projectBaselineReport(
     }
   }
 
-  const creators: UsageOverviewSqlReport["creators"] = [];
-  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
-  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
-
-  const sortedBuckets = [...buckets.entries()].toSorted(
-    ([, left], [, right]) => right.latest - left.latest,
+  const { creators, creatorDays, creatorActivity } = formatCreatorBuckets(
+    buckets,
+    baseline.creators,
   );
-  for (const [creatorId, bucket] of sortedBuckets) {
-    const meta = baseline.creators[creatorId]!;
-    creators.push({
-      ...meta,
-      counted: bucket.counted,
-      latest: bucket.latest,
-      totals: bucket.cached > 0 ? bucket.totals : null,
-      missing: toMissingRecord(bucket.missing),
-    });
-  }
-  const byCreatorId = [...buckets.entries()].toSorted(([left], [right]) => left - right);
-  for (const [creatorId, bucket] of byCreatorId) {
-    const meta = baseline.creators[creatorId]!;
-    for (const [day, dayData] of [...bucket.days.entries()].toSorted(([a], [b]) => a - b)) {
-      creatorDays.push({
-        ...meta,
-        day,
-        totals: dayData.totals,
-        missing: toMissingRecord(dayData.missing),
-      });
-    }
-    for (const [days, sessions] of [...bucket.activity.entries()].toSorted(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    )) {
-      creatorActivity.push({
-        ...meta,
-        days,
-        sessions,
-      });
-    }
-  }
 
   return {
     ...(scoped && keptKeys ? { creatorScoped: true } : {}),
@@ -1900,43 +1915,11 @@ export function readCreatorsOnlyOverviewSqlInDatabase(
     }
   }
 
-  const reportCreators: UsageOverviewSqlReport["creators"] = [];
-  const creatorDays: UsageOverviewSqlReport["creatorDays"] = [];
-  const creatorActivity: UsageOverviewSqlReport["creatorActivity"] = [];
-  const sortedBuckets = [...keptByCreator.entries()].toSorted(
-    ([, left], [, right]) => right.latest - left.latest,
-  );
-  for (const [creatorId, bucket] of sortedBuckets) {
-    const meta = creators[creatorId]!;
-    reportCreators.push({
-      ...meta,
-      counted: bucket.counted,
-      latest: bucket.latest,
-      totals: bucket.cached > 0 ? bucket.totals : null,
-      missing: toMissingRecord(bucket.missing),
-    });
-  }
-  const byCreatorId = [...keptByCreator.entries()].toSorted(([left], [right]) => left - right);
-  for (const [creatorId, bucket] of byCreatorId) {
-    const meta = creators[creatorId]!;
-    for (const [day, dayData] of [...bucket.days.entries()].toSorted(([a], [b]) => a - b)) {
-      creatorDays.push({
-        ...meta,
-        day,
-        totals: dayData.totals,
-        missing: toMissingRecord(dayData.missing),
-      });
-    }
-    for (const [days, sessions] of [...bucket.activity.entries()].toSorted(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    )) {
-      creatorActivity.push({
-        ...meta,
-        days,
-        sessions,
-      });
-    }
-  }
+  const {
+    creators: reportCreators,
+    creatorDays,
+    creatorActivity,
+  } = formatCreatorBuckets(keptByCreator, creators);
 
   return {
     report: {

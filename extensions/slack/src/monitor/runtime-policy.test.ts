@@ -7,6 +7,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveSlackGroupSystemPrompt, resolveSlackGroupToolPolicy } from "../group-policy.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
+import { registerSlackChannelEvents } from "./events/channels.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
 
 const lookup = vi.hoisted(() => vi.fn());
@@ -25,6 +26,7 @@ async function setup(
   const cfg = {
     channels: { slack: { groupPolicy: "allowlist", channels, ...slack } },
   } as OpenClawConfig;
+  const handlers = new Map<string, (args: object) => Promise<void>>();
   const log = vi.fn();
   const info = async ({ channel }: { channel: string }) => ({
     ok: true,
@@ -34,10 +36,22 @@ async function setup(
     cfg,
     installationIdentity: { kind: "workspace", teamId: "T_EXPECTED" },
     runtime: { log, error: vi.fn(), exit: vi.fn() },
-    app: { client: { conversations: { info } } } as unknown as App,
+    app: {
+      client: { conversations: { info } },
+      event: (name: string, handler: (args: object) => Promise<void>) =>
+        handlers.set(name, handler),
+    } as unknown as App,
   });
+  registerSlackChannelEvents({ ctx: base });
   return {
     log,
+    toolsFor: (groupId: string) =>
+      resolveSlackGroupToolPolicy({ cfg, accountId: "default", groupId }),
+    rename: (id: string, name: string) =>
+      handlers.get("channel_rename")?.({
+        event: { channel: { id, name } },
+        body: { event_id: "Ev1" },
+      }),
     cacheName: (channelId: string) => base.resolveChannelName(channelId),
     seenName: async (channelId: string) =>
       (await (await base.readRuntimeContext()).resolveChannelName(channelId)).name,
@@ -50,6 +64,7 @@ async function setup(
           accountId: "default",
           chatType: "channel",
           groupId: channelId,
+          groupParentId: "C0PARENT000",
           groupChannel: channelName ? `#${channelName}` : undefined,
           recorded,
         });
@@ -114,6 +129,43 @@ describe("Slack channel settings by name", () => {
     },
   );
 
+  it("apply as soon as Slack reports that a channel now has the name", async () => {
+    lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+    const names: Record<string, string> = { C0AAAAAAAAA: "archive" };
+    const { rename, see, toolsFor } = await setup(names);
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
+    names.C0AAAAAAAAA = "ops";
+    await rename("C0AAAAAAAAA", "ops");
+    expect(toolsFor("C0AAAAAAAAA")).toEqual(block);
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: true, tools: block });
+  });
+
+  it.each([
+    ["couldn't be asked", true],
+    ["gave no name", false],
+  ])("apply after a rename although Slack %s at that moment", async (_label, fails) => {
+    lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+    let name = "archive";
+    let down = false;
+    const { rename, see } = await setup({
+      get C0AAAAAAAAA() {
+        if (down && !fails) {
+          return "";
+        }
+        if (down) {
+          throw new Error("internal_error");
+        }
+        return name;
+      },
+    });
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
+    name = "ops";
+    down = true;
+    await rename("C0AAAAAAAAA", "ops");
+    down = false;
+    expect(await see("C0AAAAAAAAA")).toEqual({ allowed: true, tools: block });
+  });
+
   it("go to the channel that has the name now, not to one that had it before", async () => {
     lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
     const names: Record<string, string> = { C0AAAAAAAAA: "ops" };
@@ -142,7 +194,11 @@ describe("Slack channel settings by name", () => {
   });
 
   const named = { "#ops": { systemPrompt: "Name rule" }, "*": { systemPrompt: "Default rule" } };
-  const byId = (key: string) => ({ ...named, [key]: { systemPrompt: "ID rule" } });
+  const byId = (key: string) => ({
+    ...named,
+    C0PARENT000: { systemPrompt: "Unrelated parent rule" },
+    [key]: { systemPrompt: "ID rule" },
+  });
   it.each([
     ["unconfirmed name", false, named, {}, "Default rule", "Name rule"],
     ["confirmed name", true, named, {}, "Name rule", "Name rule"],

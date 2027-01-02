@@ -90,7 +90,8 @@ async function deliverPrimaryWebhook(
   if (
     plan.mode !== "webhook" ||
     result.triggerEval?.fired === false ||
-    (result.status !== "error" && result.executionStarted === false)
+    (result.executionStarted === false &&
+      (result.status !== "error" || (job.trigger && !result.triggerEval)))
   ) {
     return result;
   }
