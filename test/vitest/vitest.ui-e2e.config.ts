@@ -29,6 +29,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/agent-create-reconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/agent-file-lifecycle.real-gateway.e2e.test.ts",
   "ui/src/e2e/agents-settings-delete.e2e.test.ts",
+  "ui/src/e2e/automation-notes.real-gateway.e2e.test.ts",
   "ui/src/e2e/automation-session-queue.real-gateway.e2e.test.ts",
   "ui/src/e2e/background-work.real-gateway.e2e.test.ts",
   "ui/src/e2e/boot-module-boundaries.e2e.test.ts",
