@@ -215,7 +215,7 @@ async function startWhatsAppChannel(target: string) {
     ready: "Listening for WhatsApp inbound messages",
     recordsReplies: !isGroup,
     diagnostics: () => "",
-    config: (key: string, { systemPrompt }: { systemPrompt?: string }) => {
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => {
       const other = { systemPrompt: OTHER_CHAT };
       const chats = (rules: object) => (isGroup ? { groups: rules } : { direct: rules });
       return {
