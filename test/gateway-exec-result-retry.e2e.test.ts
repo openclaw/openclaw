@@ -164,12 +164,14 @@ it.skipIf(process.platform === "win32").for(cases)(
           const attempts = turns.length;
           await setTimeout(12_000, undefined, { signal });
           expect(turns).toHaveLength(attempts);
-          const shown = (await messages()).map((message) => JSON.stringify(message));
+          const history = await messages();
+          const shown = history.map((message) => JSON.stringify(message));
+          const notices = history.map(({ content }) => JSON.stringify(content) ?? "");
           expect(
             shown.filter((message) => message.includes("Model refused this once")),
           ).toHaveLength(1);
           expect(
-            shown.filter((message) => /billing|credits/i.test(message)),
+            notices.filter((notice) => /billing|credits/i.test(notice)),
             shown.join("\n"),
           ).toHaveLength(1);
           return;

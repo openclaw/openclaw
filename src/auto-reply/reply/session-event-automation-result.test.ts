@@ -1125,9 +1125,10 @@ it.for([
       try {
         const outcome = await enqueueSessionEventForHost("Exec completed: READY", {
           ...scope,
-          source: "exec",
+          ...(stored
+            ? { source: "exec", execResultStored: true }
+            : { source: "cron_failure_repair", replyExpectation: "optional" }),
           contextKey: "exec:error-notice",
-          execResultStored: stored,
           suppressErrorDelivery: hidden,
           deliveryContext: route,
           expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
