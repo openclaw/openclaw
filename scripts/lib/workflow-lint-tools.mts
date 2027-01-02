@@ -1571,7 +1571,10 @@ function privateStockLocation(contents: string) {
   return { home: dir, root };
 }
 
-export function hasPreCommitInstallation(hook: HookCache) {
+export function canInheritPreCommitHome(hook: HookCache) {
+  if (hook.tool === "zizmor" && zizmorWheel()) {
+    return false;
+  }
   return withHookIndex(hook, "pinned-input", (db, root) => {
     const row = indexedCheckout(db, root, hook.repo, hook.revision, "pinned-input");
     return row && row !== "uncloned" && Boolean(readCachedHook(row, root, hook, "pinned-input"));

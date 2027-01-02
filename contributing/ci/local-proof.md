@@ -534,6 +534,11 @@ If neither location works, the checker can still use a verified executable in a
 read-only tool cache. Once lint starts, a failure removes the copy and returns
 the error without running lint again.
 
+If the wheel download fails, the stock hook may reuse a pre-commit environment
+only after the checker verifies its zizmor executable. A completed installation
+marker alone is insufficient. If verification fails, the runner can install the
+pinned hook in a private store. For offline use, prime a verified copy first.
+
 Keep a copied cache at its original absolute path because its index records
 full checkout paths. A busy index gets a brief wait. An unreadable index
 produces a warning and the checker tries the next source. The standard checks

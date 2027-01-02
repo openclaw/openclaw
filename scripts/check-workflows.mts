@@ -13,7 +13,7 @@ import {
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 import {
   cachedPreCommitHome,
-  hasPreCommitInstallation,
+  canInheritPreCommitHome,
   type HookCache,
   probeCachedZizmor,
   resolveCachedHook,
@@ -590,7 +590,7 @@ function runConfiguredHook(
 type StockPlan = Extract<WorkflowPlan, { kind: "stock" }>;
 
 function installedStockRunner(plan: StockPlan, env: NodeJS.ProcessEnv, warmOnly = false) {
-  const inherited = hasPreCommitInstallation(plan.cache);
+  const inherited = canInheritPreCommitHome(plan.cache);
   if (warmOnly && !inherited) {
     return undefined;
   }

@@ -564,6 +564,17 @@ describe("check-workflows", () => {
       version: "2.21.0",
       status: 0,
     },
+    ...(zizmorWheel()
+      ? [false, true].map((explicit) => ({
+          runner: explicit ? "pre-commit" : "python3",
+          tool: "zizmor",
+          explicit,
+          local: false,
+          version: "4.7.0",
+          status: explicit ? 0 : 13,
+          rejected: true,
+        }))
+      : []),
     {
       runner: "pre-commit",
       tool: "actionlint",
@@ -593,6 +604,7 @@ describe("check-workflows", () => {
     "checks the stock $tool installation and $runner $version before inheriting its store (exit $status)",
     (scenario) => {
       const { runner, tool, explicit, local, status, version } = scenario;
+      const rejected = "rejected" in scenario && scenario.rejected;
       const cloneOnly = "cloneOnly" in scenario && scenario.cloneOnly;
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
@@ -622,7 +634,12 @@ describe("check-workflows", () => {
         writeFileSync(path.join(dir, ".install_state_v2"), "");
         writeCommand(path.join(dir, "bin"), tool, ["echo direct >> calls", "exit 25"]);
       }
-      chmodSync(home, 0o775);
+      if (rejected && !explicit) {
+        writeCommand(bin, "git", [`echo ${repo.rev}`]);
+        writeFileSync(path.join(checkout, ".pre-commit-hooks.yaml"), "- id: zizmor\n");
+      } else {
+        chmodSync(home, 0o775);
+      }
       writeCommand(bin, "go", [
         'if [ "$1" = version ]; then exit 0; fi',
         'echo "$1" >> calls',
@@ -640,7 +657,9 @@ describe("check-workflows", () => {
       writeCommand(bin, runner, [
         ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
         `if [ "$1" = --version ]; then echo "pre-commit ${version}"; exit 0; fi`,
-        'test "$PRE_COMMIT_HOME" = "$ORIGINAL" || exit 23',
+        rejected
+          ? 'test -n "$PRE_COMMIT_HOME" && test "$PRE_COMMIT_HOME" != "$REJECTED_HOME" && test -d "$PRE_COMMIT_HOME" || exit 23'
+          : 'test "$PRE_COMMIT_HOME" = "$ORIGINAL" || exit 23',
         'test "$1 $2 $4 $5 $6" = "run --config $TOOL --files .github/workflows/a.yaml" || exit 24',
         'echo "$3" > config-used',
         'echo "$4" >> calls',
@@ -649,7 +668,7 @@ describe("check-workflows", () => {
       const result = spawnSync(
         testNodeExecPath,
         [
-          ...(tool === "zizmor"
+          ...(tool === "zizmor" && !rejected
             ? [
                 "--import",
                 "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
@@ -664,12 +683,22 @@ describe("check-workflows", () => {
             PATH: bin,
             HOME: base,
             TOOL: tool,
+            ...(rejected
+              ? {
+                  REJECTED_HOME: home,
+                  HTTPS_PROXY: "http://127.0.0.1:1",
+                  npm_config_fetch_timeout: "1000",
+                }
+              : {}),
             SKIP: tool === "actionlint" ? "zizmor" : "actionlint",
             ...(explicit ? { PRE_COMMIT_HOME: home, ORIGINAL: home } : {}),
           },
         },
       );
       expect(result.status, result.stderr).toBe(status);
+      if (rejected) {
+        expect(result.stderr).toContain("Trying the pinned hook");
+      }
       if (status === 42) {
         expect(readFileSync(path.join(base, "calls"), "utf8")).toBe("install\ncold\n");
         return;
@@ -741,7 +770,9 @@ describe("check-workflows", () => {
       const mask = (name: string) =>
         Number.parseInt(readFileSync(path.join(temp, name + ".mask"), "utf8"), 8);
       expect(mask("hook")).toBe(0o077);
-      if (!status) expect(mask("post")).toBe(0o002);
+      if (!status) {
+        expect(mask("post")).toBe(0o002);
+      }
       expect(readFileSync(path.join(temp, "commands"), "utf8").trimEnd().split("\n")).toEqual([
         "probe",
         "actionlint",
