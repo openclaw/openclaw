@@ -4,7 +4,11 @@ import type {
   WorkerWriteOperationContext,
 } from "../state/worker-operation-registry.js";
 import {
+  announcePluginVersion,
   clearPluginNotifications,
+  forgetPlugin,
+  recordInstalledPlugins,
+  type PluginAnnouncement,
   dismissPluginNotification,
   ensurePluginNotificationSchema,
   publishPluginNotification,
@@ -36,12 +40,38 @@ export const pluginNotificationWorkerOperations = {
     );
   },
   "pluginNotifications.clear": (
-    input: { pluginId: string; key?: string },
+    input: { pluginId: string; key: string },
     context: WorkerWriteOperationContext,
   ) =>
     context.writeAdmitted(({ db }) => clearPluginNotifications(db, input.pluginId, input.key), {
       operationLabel: "pluginNotifications.clear",
     }),
+  "pluginNotifications.forget": (
+    input: { pluginId: string },
+    context: WorkerWriteOperationContext,
+  ) =>
+    context.writeAdmitted(({ db }) => forgetPlugin(db, input.pluginId), {
+      operationLabel: "pluginNotifications.forget",
+    }),
+  "pluginNotifications.recordInstalled": (
+    input: { versions: Readonly<Record<string, string>> },
+    context: WorkerWriteOperationContext,
+  ) =>
+    context.writeAdmitted(({ db }) => recordInstalledPlugins(db, input.versions), {
+      operationLabel: "pluginNotifications.recordInstalled",
+    }),
+  "pluginNotifications.announce": (
+    input: { announcement: PluginAnnouncement; now: number },
+    context: WorkerWriteOperationContext,
+  ) => {
+    if (input.announcement.notification) {
+      prepare(context);
+    }
+    return context.writeAdmitted(
+      ({ db }) => announcePluginVersion(db, input.announcement, input.now),
+      { operationLabel: "pluginNotifications.announce" },
+    );
+  },
   "pluginNotifications.dismiss": (
     input: { profileId: string; entries: readonly { pluginId: string; key: string }[] },
     context: WorkerWriteOperationContext,

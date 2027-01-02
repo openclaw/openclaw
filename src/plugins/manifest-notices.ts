@@ -4,15 +4,23 @@ import { z } from "zod";
 const line = (max: number) =>
   z
     .string()
-    .transform((value) => value.replace(/\s+/gu, " ").trim())
+    .transform((value) =>
+      value
+        .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+        .replace(/\s+/gu, " ")
+        .trim(),
+    )
     .pipe(z.string().min(1).max(max));
 
 const note = {
   title: line(120),
   body: line(280).optional(),
   page: z.strictObject({
-    id: z.string().min(1).max(128),
-    params: z.record(z.string(), z.string()).optional(),
+    id: z.string().min(1).max(256),
+    params: z
+      .record(z.string().regex(/^[A-Za-z0-9_-]{1,64}$/), z.string().max(256))
+      .refine((value) => Object.keys(value).length <= 8, "must have at most 8 entries")
+      .optional(),
   }),
 };
 

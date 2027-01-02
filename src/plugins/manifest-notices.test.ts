@@ -38,6 +38,10 @@ it.each([
   { notices: { setup: { title: "", page } }, field: "setup.title" },
   { notices: { setup: { title: "Set up" } }, field: "setup.page" },
   {
+    notices: { setup: { title: "Set up", page: { id: "notes", params: { "view.name": "x" } } } },
+    field: "setup.page.params",
+  },
+  {
     notices: { whatsNew: [{ version: "soon", title: "Search", page }] },
     field: "whatsNew.0.version",
   },

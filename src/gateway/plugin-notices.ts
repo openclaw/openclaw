@@ -2,18 +2,10 @@ import { compareValidSemver } from "../infra/semver.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginManifestNotices } from "../plugins/manifest-notices.js";
 import type { PluginNotificationInput } from "../plugins/runtime/notification.types.js";
-import {
-  readConfigMachineStateAsync,
-  writeConfigMachineStateAsync,
-} from "../state/config-machine-state-async.js";
-import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
+import { PLUGIN_SETUP_NOTICE_KEY, type PluginNotifications } from "./plugin-notifications.js";
 
-export const PLUGIN_SETUP_NOTICE_KEY = "setup";
 const PLUGIN_UPDATE_NOTICE_KEY = "whats-new";
-const STATE_KEY = "plugins.announcedVersions";
 const log = createSubsystemLogger("gateway/plugin-notices");
-
-type AnnouncedVersions = Record<string, string>;
 
 export type PluginNoticeSource = {
   id: string;
@@ -22,25 +14,6 @@ export type PluginNoticeSource = {
   active: boolean;
   notices?: PluginManifestNotices;
 };
-
-const readAnnounced = (options?: OpenClawStateDatabaseOptions) =>
-  readConfigMachineStateAsync<AnnouncedVersions>(STATE_KEY, options);
-
-export async function forgetPluginNotices(
-  pluginIds: readonly string[],
-  options: OpenClawStateDatabaseOptions,
-): Promise<void> {
-  const announced = await readAnnounced(options);
-  if (!announced || !pluginIds.some((id) => Object.hasOwn(announced, id))) {
-    return;
-  }
-  const removed = new Set(pluginIds);
-  await writeConfigMachineStateAsync(
-    STATE_KEY,
-    Object.fromEntries(Object.entries(announced).filter(([id]) => !removed.has(id))),
-    options,
-  );
-}
 
 function newestNote(source: PluginNoticeSource, previous: string) {
   return (source.notices?.whatsNew ?? [])
@@ -81,10 +54,12 @@ function dueNotice(
 }
 
 export function createPluginNotices(options: {
-  readSources: () => readonly PluginNoticeSource[] | undefined;
-  publish: (pluginId: string, notice: PluginNotificationInput) => Promise<unknown>;
+  readSources: () =>
+    | { plugins: readonly PluginNoticeSource[]; installedIds: readonly string[] }
+    | undefined;
+  notifications: Pick<PluginNotifications, "announce" | "readAnnounced" | "recordInstalled">;
 }) {
-  const clearedSetup = new Set<string>();
+  const { notifications } = options;
   let closed = false;
   let tail: Promise<void> = Promise.resolve();
 
@@ -93,32 +68,34 @@ export function createPluginNotices(options: {
     if (closed || !sources) {
       return;
     }
-    const stored = await readAnnounced();
-    const announced: AnnouncedVersions = { ...stored };
-    for (const source of sources) {
-      if (!stored) {
-        if (source.active || !source.bundled) {
-          announced[source.id] = source.version;
-        }
-        continue;
+    const announced = await notifications.readAnnounced();
+    if (!announced) {
+      if (announced === null) {
+        log.warn("the record of announced plugin versions is unreadable; starting a new one");
       }
-      const previous = Object.hasOwn(stored, source.id) ? stored[source.id] : undefined;
+      await notifications.recordInstalled(
+        Object.fromEntries([
+          ...sources.installedIds.map((id) => [id, ""]),
+          ...sources.plugins
+            .filter(({ active, bundled }) => active || !bundled)
+            .map(({ id, version }) => [id, version]),
+        ]),
+      );
+      return;
+    }
+    for (const source of sources.plugins) {
+      const previous = Object.hasOwn(announced, source.id) ? announced[source.id] : undefined;
       if (closed || !source.active || previous === source.version) {
         continue;
       }
-      const notice = dueNotice(source, previous);
       try {
-        if (notice && !(previous === undefined && clearedSetup.has(source.id))) {
-          await options.publish(source.id, notice);
-        }
-        announced[source.id] = source.version;
+        await notifications.announce(
+          { pluginId: source.id, version: source.version, previous },
+          dueNotice(source, previous),
+        );
       } catch (error) {
         log.warn(`could not add the ${source.id} notice: ${String(error)}`);
       }
-    }
-    clearedSetup.clear();
-    if (!closed && JSON.stringify(announced) !== JSON.stringify(stored)) {
-      await writeConfigMachineStateAsync(STATE_KEY, announced);
     }
   }
 
@@ -128,9 +105,6 @@ export function createPluginNotices(options: {
         log.warn(`plugin notices failed: ${String(error)}`);
       });
       return tail;
-    },
-    setupCleared(pluginId: string): void {
-      clearedSetup.add(pluginId);
     },
     async dispose(): Promise<void> {
       closed = true;
