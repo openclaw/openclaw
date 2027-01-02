@@ -49,7 +49,7 @@ import {
   adoptPluginNativeAdmissions,
   capturePluginNativeAdmissionInputs,
   nativeAdmissionStateFor,
-  settlePluginNativeAdmissionState,
+  settlePluginNativeAdmissionPublications,
   type PluginNativeAdmissionTransfer,
 } from "./plugin-native-admission-state.js";
 import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
@@ -203,7 +203,7 @@ export async function preparePluginGenerationArtifact(
     if (source && step.value.sourceDigest !== source.sourceDigest) {
       throw new Error("Plugin source custody digest changed during preparation");
     }
-    await settlePluginNativeAdmissionState(admission);
+    await settlePluginNativeAdmissionPublications(admission);
     return {
       artifact: step.value,
       hostRoot: params.hostRoot,
@@ -506,7 +506,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       );
       pendingNativeLoads.clear();
       const value = accept(await task.result, metrics);
-      await settlePluginNativeAdmissionState(admission);
+      await settlePluginNativeAdmissionPublications(admission);
       return value;
     } finally {
       try {

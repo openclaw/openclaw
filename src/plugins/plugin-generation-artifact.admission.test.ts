@@ -946,8 +946,65 @@ it("bounds unindexed admission state across distinct plugin roots while preservi
   });
 });
 
-it("waits for a detached native directory when invalidation races async eviction", async () => {
-  await withOpenClawTestState({ label: "native-eviction-in-flight" }, async (state) => {
+it.each(["async", "sync"])(
+  "waits for a detached native directory when invalidation races %s eviction",
+  async (kind) => {
+    await withOpenClawTestState({ label: "native-eviction-in-flight" }, async (state) => {
+      await using resources = captureResources();
+      const cache = resources.cache();
+      const previous = resources.capture(cache, createFixture(state.path("first"), false).root);
+      const view = nativeAdmissionStateFor(cache);
+      const [root] = view.roots;
+      if (!root) {
+        throw new Error("Expected a live native capture");
+      }
+      await resources
+        .capture(cache, createFixture(state.path("second"), false).root)
+        .disposeAsync();
+
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const dispose = root.disposeAsync.bind(root);
+      root.disposeAsync = async () => {
+        started.resolve();
+        await resume.promise;
+        await dispose();
+      };
+
+      if (kind === "sync") {
+        root.dispose = (track) => {
+          const pending = root.disposeAsync();
+          track?.(pending);
+        };
+      }
+      const releasing = kind === "sync" ? previous.dispose() : previous.disposeAsync();
+      await started.promise;
+      const viewSettled = vi.fn();
+      const settlingView = settlePluginNativeAdmissionState(view).then(viewSettled);
+      await setImmediate();
+      invalidatePluginCacheMetadata(cache);
+      const settled = vi.fn();
+      const retired = vi.fn();
+      const settlement = settlePluginNativeAdmissions(cache).then(settled);
+      const retirement = retirePluginCache(cache).then(retired);
+      try {
+        await setImmediate();
+        expect(fs.existsSync(root.directory)).toBe(true);
+        expect(viewSettled).not.toHaveBeenCalled();
+        expect(settled).not.toHaveBeenCalled();
+        expect(retired).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        await Promise.all([releasing, settlingView, settlement, retirement]);
+      }
+      expect(fs.existsSync(root.directory)).toBe(false);
+      expect(view.retiring.size).toBe(0);
+    });
+  },
+);
+
+it("prepares another plugin while a detached native directory is retiring", async () => {
+  await withOpenClawTestState({ label: "native-preparation-in-flight" }, async (state) => {
     await using resources = captureResources();
     const cache = resources.cache();
     const previous = resources.capture(cache, createFixture(state.path("first"), false).root);
@@ -957,7 +1014,6 @@ it("waits for a detached native directory when invalidation races async eviction
       throw new Error("Expected a live native capture");
     }
     await resources.capture(cache, createFixture(state.path("second"), false).root).disposeAsync();
-
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
     const dispose = root.disposeAsync.bind(root);
@@ -966,31 +1022,37 @@ it("waits for a detached native directory when invalidation races async eviction
       await resume.promise;
       await dispose();
     };
-
     const releasing = previous.disposeAsync();
     await started.promise;
-    const viewSettled = vi.fn();
-    const settlingView = settlePluginNativeAdmissionState(view).then(viewSettled);
-    await setImmediate();
-    invalidatePluginCacheMetadata(cache);
-    const settled = vi.fn();
-    const retired = vi.fn();
-    const settlement = settlePluginNativeAdmissions(cache).then(settled);
-    const retirement = retirePluginCache(cache).then(retired);
+    const next = createFixture(state.path("independent"), false);
+    const preparation = withPluginCache(cache, () =>
+      withPluginGenerationSourceCustody(async () => {
+        const { artifact } = await preparePluginGenerationArtifact({
+          rootDir: next.root,
+          source: next.entry,
+          standalone: true,
+        });
+        resources.keep(artifact);
+        expectBytes(artifact.resolve(next.entry), fs.readFileSync(next.entry));
+      }),
+    );
+    const timeout = AbortSignal.timeout(10_000);
+    const stalled = new Promise<never>((_, reject) => {
+      timeout.addEventListener(
+        "abort",
+        () => reject(new Error("Independent plugin waited for native cleanup")),
+        { once: true },
+      );
+    });
     try {
-      await setImmediate();
+      await Promise.race([preparation, stalled]);
       expect(fs.existsSync(root.directory)).toBe(true);
-      expect(viewSettled).not.toHaveBeenCalled();
-      expect(settled).not.toHaveBeenCalled();
-      expect(retired).not.toHaveBeenCalled();
     } finally {
       resume.resolve();
-      await Promise.all([releasing, settlingView, settlement, retirement]);
+      await Promise.all([releasing, preparation]);
     }
-    expect(fs.existsSync(root.directory)).toBe(false);
-    expect(view.retiring.size).toBe(0);
   });
-});
+}, 30_000);
 
 it("evicts edited dependency captures while a sibling still reads the original", async () => {
   await withOpenClawTestState({ label: "native-shared-dependency" }, async (state) => {

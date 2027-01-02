@@ -193,8 +193,13 @@ export async function createPluginCaptureOwner(
           void committed.catch(() => {});
           return committed;
         },
-        dispose() {
-          void dispose().catch((error: unknown) => process.emitWarning(String(error)));
+        dispose(track?: (cleanup: Promise<void>) => void) {
+          const cleanup = dispose();
+          if (track) {
+            track(cleanup);
+          } else {
+            void cleanup.catch((error: unknown) => process.emitWarning(String(error)));
+          }
         },
         disposeAsync: dispose,
       };

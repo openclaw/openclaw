@@ -23,9 +23,9 @@ export function retainPluginNativeRoot(root: PluginNativeCaptureRoot) {
   const lease = {
     directory: root.directory,
     commit: () => root.commit(),
-    dispose: () => {
+    dispose: (track?: (cleanup: Promise<void>) => void) => {
       if (release()) {
-        root.dispose();
+        root.dispose(track);
       }
     },
     disposeAsync: async () => {

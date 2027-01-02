@@ -163,7 +163,9 @@ export function acquirePluginNativeAdmissionConsumer(
         return;
       }
       try {
-        disposeNativeRoots(detachAndPrune());
+        disposeNativeRoots(detachAndPrune(), (cleanup) => {
+          void trackBackgroundPromise(state, cleanup);
+        });
       } finally {
         void retireInvalidatedScopesIfIdle(state);
       }
@@ -290,11 +292,14 @@ function collectReceiptCandidates(
   return { files, namespaces, paths };
 }
 
-export function disposeNativeRoots(roots: NativeSnapshot[]): void {
+export function disposeNativeRoots(
+  roots: NativeSnapshot[],
+  track?: (cleanup: Promise<void>) => void,
+): void {
   const errors: unknown[] = [];
   for (const root of roots) {
     try {
-      root.dispose();
+      root.dispose(track);
     } catch (error) {
       errors.push(error);
     }
@@ -560,7 +565,7 @@ function disposeAdmissionState(state: AdmissionState): Promise<void> {
     try {
       await state.inspectionNativeEsm?.dispose?.();
     } finally {
-      await settlePendingPublications(state);
+      await settlePluginNativeAdmissionPublications(state);
       for (const release of state.pins.values()) {
         release();
       }
@@ -656,7 +661,9 @@ export async function settlePluginNativeAdmissions(cache = getPluginCache()): Pr
   }
 }
 
-async function settlePendingPublications(state: AdmissionState): Promise<void> {
+export async function settlePluginNativeAdmissionPublications(
+  state: AdmissionState,
+): Promise<void> {
   await Promise.all(state.pending);
   for (const key of state.publications.keys()) {
     startNativeAdmissionPublication(state, key);
@@ -665,7 +672,7 @@ async function settlePendingPublications(state: AdmissionState): Promise<void> {
 }
 
 export async function settlePluginNativeAdmissionState(state: AdmissionState): Promise<void> {
-  await settlePendingPublications(state);
+  await settlePluginNativeAdmissionPublications(state);
   await Promise.all(state.retiring);
 }
 

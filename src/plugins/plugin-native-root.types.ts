@@ -6,6 +6,6 @@ export type PluginSourceCaptureStorage = Readonly<{
 export type PluginNativeCaptureRoot = {
   directory: string;
   commit(): void | Promise<void>;
-  dispose(): void;
+  dispose(track?: (cleanup: Promise<void>) => void): void;
   disposeAsync(): Promise<void>;
 };
