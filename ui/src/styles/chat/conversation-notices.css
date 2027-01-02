@@ -70,9 +70,6 @@
   width: 100%;
   min-width: 0;
   padding: 36px 0 58px;
-}
-
-.chat-conversation-loading--delayed {
   animation: chat-skeleton-reveal 150ms ease-out 500ms backwards;
 }
 
@@ -131,7 +128,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .chat-conversation-loading--delayed {
+  .chat-conversation-loading {
     animation-duration: 0.01ms;
   }
 }

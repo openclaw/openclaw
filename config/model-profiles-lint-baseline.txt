@@ -40,14 +40,12 @@ no-scalar-leaf-wrapper extensions/ollama/model-profiles/cloud-thinking.yml	1
 no-scalar-leaf-wrapper extensions/openrouter/model-profiles/deepseek-v4.yml	1
 no-scalar-leaf-wrapper extensions/particle/model-profiles/particle-1.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-3-8-flash.yml	1
-no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-3-8-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/qwen-4-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-deepseek-v4-pro.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5-1.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5-2.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-glm-5.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-3-8-flash.yml	1
-no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-3-8-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-qwen-4-max.yml	1
 no-scalar-leaf-wrapper extensions/qwen/model-profiles/token-plan-thinking-only.yml	1
 no-scalar-leaf-wrapper extensions/tencent/model-profiles/tokenhub-hy4.yml	1
@@ -81,7 +79,7 @@ profile-leaf-count-ratchet extensions/ollama/model-profiles	1
 profile-leaf-count-ratchet extensions/openai/model-profiles	2
 profile-leaf-count-ratchet extensions/openrouter/model-profiles	1
 profile-leaf-count-ratchet extensions/particle/model-profiles	1
-profile-leaf-count-ratchet extensions/qwen/model-profiles	11
+profile-leaf-count-ratchet extensions/qwen/model-profiles	9
 profile-leaf-count-ratchet extensions/tencent/model-profiles	2
 profile-leaf-count-ratchet extensions/vercel-ai-gateway/model-profiles	1
 profile-leaf-count-ratchet extensions/vllm/model-profiles	1
