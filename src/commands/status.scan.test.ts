@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../config/bundled-channel-config-metadata.generated.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -281,16 +282,35 @@ describe("status scans", () => {
     { scenario: "reachable", gatewayReachable: true },
     { scenario: "full report", validateOfflineConfig: false },
     { scenario: "expired budget", expired: true },
+    { scenario: "interrupted read", interrupt: true },
     { scenario: "explicit remote target", override: "wss://gateway.example.com" },
   ])(
     "checks channel config only for an offline local target with time left ($scenario)",
-    async ({ gatewayReachable = false, validateOfflineConfig, expired, override, fullRead }) => {
+    async ({
+      gatewayReachable = false,
+      validateOfflineConfig,
+      expired,
+      override,
+      fullRead,
+      interrupt,
+    }) => {
       const snapshot = createTestConfigSnapshot(cfg, cfg, "/tmp/openclaw.json");
       const issues = [{ path: "channels.telegram.allowFrom", message: "must be array" }];
-      mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => ({
-        snapshot: options?.skipPluginValidation ? snapshot : { ...snapshot, valid: false, issues },
-      }));
-      const result = await collectStatusScanOverview({
+      const work = new AsyncWorkScope();
+      const reason = new Error("status interrupted");
+      let readFinished = false;
+      mocks.readConfigFileSnapshotWithPluginMetadata.mockImplementation(async (options) => {
+        if (options?.skipPluginValidation) {
+          return { snapshot };
+        }
+        if (interrupt) {
+          work.beginClose(reason);
+          await nextEventLoopTurn();
+        }
+        readFinished = true;
+        return { snapshot: { ...snapshot, valid: false, issues } };
+      });
+      const params: Parameters<typeof collectStatusScanOverview>[0] = {
         commandName: "status",
         opts: createStatusGatewayProbeBudget(expired ? 0 : 1234),
         showSecrets: false,
@@ -307,7 +327,13 @@ describe("status scans", () => {
           gatewayReachable,
           gatewaySelf: null,
         },
-      });
+      };
+      if (interrupt) {
+        await expect(work.run(() => collectStatusScanOverview(params))).rejects.toBe(reason);
+        expect(readFinished).toBe(false);
+        return;
+      }
+      const result = await collectStatusScanOverview(params);
       expect(result.configDiagnostics).toEqual(
         fullRead ? { path: "/tmp/openclaw.json", issues } : null,
       );

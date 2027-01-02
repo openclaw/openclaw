@@ -5,6 +5,7 @@ import type { BestEffortConfigSnapshot } from "../config/io.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { resolveGatewayAuthTokenSourceConflict } from "../gateway/auth-token-source-conflict.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { collectChannelStatusIssues as collectChannelStatusIssuesFn } from "../infra/channels-status-issues.js";
 import { resolveOsSummary } from "../infra/os-summary.js";
 import type { UpdateCheckResult } from "../infra/update-check.js";
@@ -272,6 +273,7 @@ export async function collectStatusScanOverview(params: {
   setProgressLabel("probingGateway");
   const gatewaySnapshot = await bootstrap.gatewayProbePromise;
   params.progress?.tick();
+  const signal = getAsyncWorkSignal();
   if (
     params.validateOfflineConfig !== false &&
     !configDiagnostics &&
@@ -284,17 +286,22 @@ export async function collectStatusScanOverview(params: {
       () =>
         measureCliCommandStartup(
           "status.config-validation",
-          () => readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(() => null),
+          () =>
+            racePromiseWithAbortSignal(
+              () => readConfigFileSnapshotWithPluginMetadata({ observe: false }).catch(() => null),
+              signal,
+              (aborted) => aborted.reason,
+            ),
           { config: cfg, env },
         ),
       params.opts.gatewayProbeDeadlineMs,
       () => performance.now(),
     );
+    signal?.throwIfAborted();
     if (validated && validated !== ABSOLUTE_DEADLINE_EXPIRED && !validated.snapshot.valid) {
       configDiagnostics = { path: validated.snapshot.path, issues: validated.snapshot.issues };
     }
   }
-  const signal = getAsyncWorkSignal();
   let runtimeDegradation: StatusScanOverviewResult["runtimeDegradation"] = null;
   if (gatewaySnapshot.gatewayReachable) {
     const status =
