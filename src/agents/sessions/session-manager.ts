@@ -488,7 +488,12 @@ export class SessionManager extends SessionManagerBranching {
     let previous: string | null = null;
     for (const source of suffix.order) {
       const id = ids.get(source);
-      const entry = id && this.byId.get(id);
+      // SDK writers can drop the old tail. Only mapped copies belong to the
+      // selected window. The runner maps every entry it replays.
+      if (id === undefined) {
+        continue;
+      }
+      const entry = this.byId.get(id);
       if (!entry) {
         throw new Error("Incomplete transcript rewrite");
       }

@@ -568,21 +568,26 @@ it.each(["full", "bounded"] as const)(
   },
 );
 
-it("keeps a new SDK root detached from a clipped prefix", async () => {
+it("detaches a new SDK root and drops the old tail from a bounded branch", async () => {
   const { target, directory } = await persistedTarget("rewrite-detached-root");
   const seed = await SessionManager.openAsync(target, directory);
   await seed.appendMessageAsync(makeUserMessage("prefix", 1));
   const start = expectDefined(await seed.appendMessageAsync(makeUserMessage("old", 2)), "start");
+  const tail = expectDefined(await seed.appendMessageAsync(makeUserMessage("tail", 3)), "tail");
   await waitForSessionTranscriptProjection(target);
-  const view = await SessionManager.openAsync(target, directory, { maxEvents: 1, maxBytes: 4096 });
-  expect(view.getBranch()).toMatchObject([{ id: start, parentId: null }]);
+  const view = await SessionManager.openAsync(target, directory, { maxEvents: 2, maxBytes: 4096 });
+  expect(view.getBranch()).toMatchObject([
+    { id: start, parentId: null },
+    { id: tail, parentId: start },
+  ]);
   const staged = await view.prepareTranscriptRewriteAsync({ firstChangedEntryId: start });
   const writer = staged.sessionManager;
   await writer.resetLeafAsync();
   const root = await writer.appendCustomEntryAsync("rewrite-root");
-  const copy = expectDefined(await writer.appendMessageAsync(makeUserMessage("new", 3)), "copy");
+  const copy = expectDefined(await writer.appendMessageAsync(makeUserMessage("new", 4)), "copy");
   await staged.commit(new Map([[start, copy]]));
   await waitForSessionTranscriptProjection(target);
+  expect(await loadTranscriptEvents(target)).toContainEqual(expect.objectContaining({ id: tail }));
   for (const reader of [view, await SessionManager.openAsync(target, directory)]) {
     expect(reader.getBranch()).toMatchObject([
       { id: root, parentId: null },
