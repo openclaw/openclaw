@@ -1018,8 +1018,9 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     },
   );
 
-  it("keeps cached root help when config only configures non-CLI plugins or mentions plugins in paths", async () => {
+  it("keeps cached root help for non-CLI plugins or path-only mentions and defers on dynamic/CLI triggers", async () => {
     const extDir = path.join(root, "extra-plugin");
+    const wsExtDir = path.join(root, "agent-ws", ".openclaw", "extensions", "ws-cli");
     await fs.mkdir(extDir, { recursive: true });
     await fs.writeFile(
       path.join(extDir, "openclaw.plugin.json"),
@@ -1029,8 +1030,10 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
     await helpFixture(
       {
         rootHelpText: "PRECOMPUTED root help\n",
+        nodesHelpText: "PRECOMPUTED nodes help\n",
         cliHelpPluginCatalog: {
-          rootPluginIds: ["browser", "memory-core"],
+          bundledPluginIds: ["browser", "codex", "discord", "memory-core"],
+          rootPluginIds: ["browser", "codex", "memory-core"],
           defaultEnabledRootPluginIds: ["browser", "memory-core"],
           channelIds: ["matrix"],
           providerIds: ["codex"],
@@ -1039,10 +1042,20 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
       "process.stdout.write('RUNTIME ENTRY\\n');\n",
     );
     const configPath = path.join(root, "openclaw.json");
+    const runHelp = (args = ["--help"]) =>
+      runLauncher(args, { env: { OPENCLAW_CONFIG_PATH: configPath } });
+
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({ logging: { file: "/tmp/few-plugins/openclaw.log" } }),
+      "utf8",
+    );
+    expectOutput(runHelp(), "PRECOMPUTED root help\n");
+    expectOutput(runHelp(["nodes", "--help"]), "PRECOMPUTED nodes help\n");
+
     await fs.writeFile(
       configPath,
       JSON.stringify({
-        logging: { file: "/tmp/few-plugins/openclaw.log" },
         plugins: {
           enabled: true,
           load: { paths: [extDir] },
@@ -1051,24 +1064,37 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
       }),
       "utf8",
     );
-    expectOutput(
-      runLauncher(["--help"], { env: { OPENCLAW_CONFIG_PATH: configPath } }),
-      "PRECOMPUTED root help\n",
-    );
+    expectOutput(runHelp(), "PRECOMPUTED root help\n");
+    expectOutput(runHelp(["nodes", "--help"]), "RUNTIME ENTRY\n");
 
+    for (const deferredConfig of [
+      { plugins: { load: { paths: ["${PLUGIN_ROOT}"] } } },
+      { plugins: { entries: { "managed-npm-plugin": { enabled: true } } } },
+      { agents: { defaults: { agentRuntime: { id: "codex" } } }, plugins: { deny: ["discord"] } },
+    ]) {
+      await fs.writeFile(configPath, JSON.stringify(deferredConfig), "utf8");
+      expectOutput(runHelp(), "RUNTIME ENTRY\n");
+    }
+
+    await fs.mkdir(wsExtDir, { recursive: true });
     await fs.writeFile(
-      path.join(extDir, "openclaw.plugin.json"),
+      path.join(wsExtDir, "openclaw.plugin.json"),
       JSON.stringify({
-        id: "plain-plugin",
-        cliCommands: [{ name: "plain", description: "Plain", hasSubcommands: false }],
+        id: "ws-cli",
+        cliCommands: [{ name: "wscli", description: "WS", hasSubcommands: false }],
         configSchema: { type: "object" },
       }),
       "utf8",
     );
-    expectOutput(
-      runLauncher(["--help"], { env: { OPENCLAW_CONFIG_PATH: configPath } }),
-      "RUNTIME ENTRY\n",
+    await fs.writeFile(
+      configPath,
+      JSON.stringify({
+        agents: { list: [{ id: "worker", workspace: path.join(root, "agent-ws") }] },
+        plugins: { entries: { "ws-cli": { enabled: true } } },
+      }),
+      "utf8",
     );
+    expectOutput(runHelp(), "RUNTIME ENTRY\n");
   });
 
   it("resolves an empty requested cache relative to the temporary root, not cwd", async () => {

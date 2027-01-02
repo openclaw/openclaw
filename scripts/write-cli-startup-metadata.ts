@@ -55,6 +55,7 @@ type BundledChannelCatalog = {
 };
 
 type BundledCliHelpPluginCatalog = {
+  bundledPluginIds: string[];
   rootPluginIds: string[];
   defaultEnabledRootPluginIds: string[];
   channelIds: string[];
@@ -334,6 +335,7 @@ function readBundledChannelCatalog(
 function readBundledCliHelpPluginCatalog(
   extensionsDirOverride: string = extensionsDir,
 ): BundledCliHelpPluginCatalog {
+  const bundledPluginIds = new Set<string>();
   const rootPluginIds = new Set<string>();
   const defaultEnabledRootPluginIds = new Set<string>();
   const channelIds = new Set<string>();
@@ -346,6 +348,7 @@ function readBundledCliHelpPluginCatalog(
     );
   } catch {
     return {
+      bundledPluginIds: [],
       rootPluginIds: [],
       defaultEnabledRootPluginIds: [],
       channelIds: [],
@@ -373,6 +376,7 @@ function readBundledCliHelpPluginCatalog(
       if (!id) {
         continue;
       }
+      bundledPluginIds.add(id);
       const hasCliCommands = Array.isArray(parsed.cliCommands) && parsed.cliCommands.length > 0;
       const isMemory =
         parsed.kind === "memory" || (Array.isArray(parsed.kind) && parsed.kind.includes("memory"));
@@ -400,6 +404,7 @@ function readBundledCliHelpPluginCatalog(
     } catch {}
   }
   return {
+    bundledPluginIds: [...bundledPluginIds].toSorted(),
     rootPluginIds: [...rootPluginIds].toSorted(),
     defaultEnabledRootPluginIds: [...defaultEnabledRootPluginIds].toSorted(),
     channelIds: [...channelIds].toSorted(),
@@ -1136,6 +1141,7 @@ async function writeCliStartupMetadata(options?: {
         channelCatalogSignature: channelCatalog.signature,
         cliHelpPluginCatalogSignature: cliHelpPluginCatalog.signature,
         cliHelpPluginCatalog: {
+          bundledPluginIds: cliHelpPluginCatalog.bundledPluginIds,
           rootPluginIds: cliHelpPluginCatalog.rootPluginIds,
           defaultEnabledRootPluginIds: cliHelpPluginCatalog.defaultEnabledRootPluginIds,
           channelIds: cliHelpPluginCatalog.channelIds,

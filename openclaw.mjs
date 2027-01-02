@@ -465,7 +465,7 @@ const hasAnyMatchingKey = (record, ids) => {
 const manifestHasMemoryKind = (kind) =>
   kind === "memory" || (Array.isArray(kind) && kind.includes("memory"));
 
-const pluginDirAffectsRootHelp = (candidatePath, rootIds, depth = 0) => {
+const pluginDirAffectsRootHelp = (candidatePath, rootIds, discoveredIds, depth = 0) => {
   let stat;
   try {
     stat = statSync(candidatePath);
@@ -489,7 +489,11 @@ const pluginDirAffectsRootHelp = (candidatePath, rootIds, depth = 0) => {
         return true;
       }
       const id = normalizePolicyId(manifest.id);
-      return Boolean(id && rootIds.has(id));
+      if (!id || rootIds.has(id)) {
+        return true;
+      }
+      discoveredIds.add(id);
+      return false;
     } catch {
       return true;
     }
@@ -520,7 +524,7 @@ const pluginDirAffectsRootHelp = (candidatePath, rootIds, depth = 0) => {
     }
     const childPath = path.join(candidatePath, entry.name);
     if (entry.isDirectory() || entry.isSymbolicLink()) {
-      if (pluginDirAffectsRootHelp(childPath, rootIds, depth + 1)) {
+      if (pluginDirAffectsRootHelp(childPath, rootIds, discoveredIds, depth + 1)) {
         return true;
       }
     } else if (/\.(?:[cm]?js|[cm]?ts)$/u.test(entry.name)) {
@@ -534,12 +538,14 @@ const readLauncherCliHelpCatalog = () => {
   const catalog = loadLauncherStartupMetadata()?.cliHelpPluginCatalog;
   if (
     !isPlainRecord(catalog) ||
+    !Array.isArray(catalog.bundledPluginIds) ||
     !Array.isArray(catalog.rootPluginIds) ||
     !Array.isArray(catalog.defaultEnabledRootPluginIds)
   ) {
     return null;
   }
   return {
+    bundledIds: new Set(catalog.bundledPluginIds.map(normalizePolicyId).filter(Boolean)),
     rootIds: new Set(catalog.rootPluginIds.map(normalizePolicyId).filter(Boolean)),
     defaultEnabledIds: new Set(
       catalog.defaultEnabledRootPluginIds.map(normalizePolicyId).filter(Boolean),
@@ -557,44 +563,84 @@ const readLauncherCliHelpCatalog = () => {
   };
 };
 
-const pluginsObjectAffectsNodesHelp = (plugins) => {
-  if (plugins.enabled === false) {
+const hasConfiguredPluginSettings = (plugins) =>
+  plugins.enabled === false ||
+  (Array.isArray(plugins.allow) && plugins.allow.length > 0) ||
+  (Array.isArray(plugins.deny) && plugins.deny.length > 0) ||
+  (Array.isArray(plugins.load?.paths) && plugins.load.paths.length > 0) ||
+  (isPlainRecord(plugins.slots) && Object.keys(plugins.slots).length > 0) ||
+  (isPlainRecord(plugins.entries) && Object.keys(plugins.entries).length > 0) ||
+  (isPlainRecord(plugins.installs) && Object.keys(plugins.installs).length > 0);
+
+const hasConfiguredModelProviderMatch = (value, providerIds) => {
+  if (typeof value === "string") {
+    const slash = value.indexOf("/");
+    return slash > 0 && providerIds.has(normalizePolicyId(value.slice(0, slash)));
+  }
+  if (Array.isArray(value)) {
+    return value.some((item) => hasConfiguredModelProviderMatch(item, providerIds));
+  }
+  if (isPlainRecord(value)) {
+    return Object.values(value).some((item) => hasConfiguredModelProviderMatch(item, providerIds));
+  }
+  return false;
+};
+
+const hasIndirectPluginActivationConfig = (parsed, catalog) => {
+  if (hasAnyMatchingKey(parsed.channels, catalog.channelIds)) {
     return true;
   }
-  if (Array.isArray(plugins.load?.paths) && plugins.load.paths.length > 0) {
+  if (hasAnyMatchingKey(parsed.models?.providers, catalog.providerIds)) {
     return true;
   }
-  if (isPlainRecord(plugins.installs) && Object.keys(plugins.installs).length > 0) {
+  if (parsed.browser?.enabled === false) {
     return true;
   }
-  if (
-    Array.isArray(plugins.deny) &&
-    plugins.deny.some((id) => normalizePolicyId(id) === "canvas")
-  ) {
-    return true;
+  if (isPlainRecord(parsed.auth?.profiles)) {
+    for (const profile of Object.values(parsed.auth.profiles)) {
+      if (isPlainRecord(profile) && catalog.providerIds.has(normalizePolicyId(profile.provider))) {
+        return true;
+      }
+    }
   }
-  if (Array.isArray(plugins.allow) && plugins.allow.length > 0) {
-    const allowed = new Set(plugins.allow.map(normalizePolicyId));
-    if (!allowed.has("canvas")) {
+  const agentConfigs = [
+    ...(isPlainRecord(parsed.agents?.defaults) ? [parsed.agents.defaults] : []),
+    ...(Array.isArray(parsed.agents?.list) ? parsed.agents.list.filter(isPlainRecord) : []),
+  ];
+  for (const agent of agentConfigs) {
+    if (
+      agent.agentRuntime !== undefined ||
+      agent.cliBackends !== undefined ||
+      agent.decisionModel !== undefined ||
+      agent.worker !== undefined ||
+      agent.sandbox !== undefined ||
+      hasConfiguredModelProviderMatch(agent.model, catalog.providerIds) ||
+      hasConfiguredModelProviderMatch(agent.models, catalog.providerIds)
+    ) {
       return true;
     }
   }
-  return hasAnyMatchingKey(plugins.entries, new Set(["canvas"]));
+  if (
+    (typeof parsed.tools?.web?.search?.provider === "string" &&
+      parsed.tools.web.search.provider.trim()) ||
+    (typeof parsed.tools?.web?.fetch?.provider === "string" &&
+      parsed.tools.web.fetch.provider.trim())
+  ) {
+    return true;
+  }
+  for (const key of ["workers", "storage", "talk", "speech", "acp"]) {
+    if (isPlainRecord(parsed[key]) && Object.keys(parsed[key]).length > 0) {
+      return true;
+    }
+  }
+  return false;
 };
 
 const pluginsObjectAffectsRootHelp = (parsed, configPath) => {
   const plugins = parsed.plugins;
   const catalog = readLauncherCliHelpCatalog();
   if (!catalog) {
-    return (
-      plugins.enabled === false ||
-      (Array.isArray(plugins.allow) && plugins.allow.length > 0) ||
-      (Array.isArray(plugins.deny) && plugins.deny.length > 0) ||
-      (Array.isArray(plugins.load?.paths) && plugins.load.paths.length > 0) ||
-      (isPlainRecord(plugins.slots) && Object.keys(plugins.slots).length > 0) ||
-      (isPlainRecord(plugins.entries) && Object.keys(plugins.entries).length > 0) ||
-      (isPlainRecord(plugins.installs) && Object.keys(plugins.installs).length > 0)
-    );
+    return hasConfiguredPluginSettings(plugins);
   }
   if (plugins.enabled === false) {
     return true;
@@ -602,10 +648,7 @@ const pluginsObjectAffectsRootHelp = (parsed, configPath) => {
   if (isPlainRecord(plugins.slots) && Object.keys(plugins.slots).length > 0) {
     return true;
   }
-  if (hasAnyMatchingKey(parsed.channels, catalog.channelIds)) {
-    return true;
-  }
-  if (hasAnyMatchingKey(parsed.models?.providers, catalog.providerIds)) {
+  if (hasIndirectPluginActivationConfig(parsed, catalog)) {
     return true;
   }
   if (
@@ -657,24 +700,70 @@ const pluginsObjectAffectsRootHelp = (parsed, configPath) => {
           : typeof record.sourcePath === "string" && record.sourcePath.trim()
             ? record.sourcePath.trim()
             : null;
-      if (installPath) {
-        externalRoots.add(resolveLauncherUserPath(installPath));
+      if (!installPath) {
+        return true;
       }
+      externalRoots.add(resolveLauncherUserPath(installPath));
     }
   }
   const stateDir = process.env.OPENCLAW_STATE_DIR?.trim()
     ? resolveLauncherUserPath(process.env.OPENCLAW_STATE_DIR.trim())
     : path.dirname(configPath);
   externalRoots.add(path.join(stateDir, "extensions"));
-  const configuredWorkspace =
+  const workspaceDirs = new Set([path.join(stateDir, "workspace")]);
+  if (
     typeof parsed.agents?.defaults?.workspace === "string" &&
     parsed.agents.defaults.workspace.trim()
-      ? resolveLauncherUserPath(parsed.agents.defaults.workspace.trim())
-      : path.join(stateDir, "workspace");
-  externalRoots.add(path.join(configuredWorkspace, "extensions"));
+  ) {
+    workspaceDirs.add(resolveLauncherUserPath(parsed.agents.defaults.workspace.trim()));
+  }
+  if (Array.isArray(parsed.agents?.list)) {
+    for (const agent of parsed.agents.list) {
+      if (typeof agent?.workspace === "string" && agent.workspace.trim()) {
+        workspaceDirs.add(resolveLauncherUserPath(agent.workspace.trim()));
+      }
+    }
+  }
+  for (const workspaceDir of workspaceDirs) {
+    externalRoots.add(path.join(workspaceDir, ".openclaw", "extensions"));
+  }
+  const discoveredIds = new Set();
   for (const candidatePath of externalRoots) {
-    if (pluginDirAffectsRootHelp(candidatePath, catalog.rootIds, 0)) {
+    if (pluginDirAffectsRootHelp(candidatePath, catalog.rootIds, discoveredIds, 0)) {
       return true;
+    }
+  }
+  const knownSafeIds = new Set(discoveredIds);
+  for (const id of catalog.bundledIds) {
+    if (!catalog.rootIds.has(id)) {
+      knownSafeIds.add(id);
+    }
+  }
+  if (Array.isArray(plugins.allow)) {
+    for (const item of plugins.allow) {
+      const id = normalizePolicyId(item);
+      if (!id || (!catalog.defaultEnabledIds.has(id) && !knownSafeIds.has(id))) {
+        return true;
+      }
+    }
+  }
+  if (isPlainRecord(plugins.entries)) {
+    for (const [rawId, entry] of Object.entries(plugins.entries)) {
+      if (isPlainRecord(entry) && entry.enabled === false) {
+        continue;
+      }
+      const id = normalizePolicyId(rawId);
+      if (!id || !knownSafeIds.has(id)) {
+        return true;
+      }
+    }
+  }
+  if (isPlainRecord(plugins.installs)) {
+    for (const rawId of Object.keys(plugins.installs)) {
+      const id = normalizePolicyId(rawId);
+      if (!id || !knownSafeIds.has(id)) {
+        return true;
+      }
     }
   }
   return false;
@@ -699,6 +788,9 @@ const shouldDeferRootHelpToRuntimeEntry = (target = "root") => {
     if (!/\bplugins\b|\$include\b/.test(raw)) {
       return false;
     }
+    if (/\$\{/.test(raw)) {
+      return true;
+    }
     let parsed;
     try {
       parsed = JSON.parse(raw);
@@ -712,7 +804,7 @@ const shouldDeferRootHelpToRuntimeEntry = (target = "root") => {
       return false;
     }
     return target === "nodes"
-      ? pluginsObjectAffectsNodesHelp(parsed.plugins)
+      ? hasConfiguredPluginSettings(parsed.plugins)
       : pluginsObjectAffectsRootHelp(parsed, configPath);
   }
   return false;
