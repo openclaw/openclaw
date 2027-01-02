@@ -39,12 +39,15 @@ class MockAgent extends EventEmitter {
     super();
   }
 
-  createOriginDispatcher(options: Record<string, unknown>): EventEmitter {
+  createOriginDispatcher(
+    options: Record<string, unknown>,
+    origin = "https://service.test",
+  ): EventEmitter {
     const factory = this.options?.factory;
     if (typeof factory !== "function") {
       throw new Error("expected origin dispatcher factory");
     }
-    return factory(new URL("https://service.test"), options) as EventEmitter;
+    return factory(new URL(origin), options) as EventEmitter;
   }
 }
 
@@ -158,6 +161,32 @@ it("handles an internal error from direct agent client before connect", () => {
   expect(() => client.emit("error", error)).not.toThrow();
   expect(logDebug).toHaveBeenCalledWith(expect.stringContaining(error.message));
 });
+it("omits the URL IP from TLS SNI but preserves an explicit DNS name", () => {
+  const agent = createHttp1Agent();
+  if (!(agent instanceof MockAgent)) {
+    throw new Error("expected the test agent");
+  }
+  const client = agent.createOriginDispatcher(
+    { connections: 1, connect: proxyConnect },
+    "https://127.0.0.1",
+  );
+  if (
+    !(client instanceof MockClient) ||
+    !client.options ||
+    typeof client.options !== "object" ||
+    !("connect" in client.options) ||
+    typeof client.options.connect !== "function"
+  ) {
+    throw new Error("expected a client connector");
+  }
+  const callback = vi.fn();
+  client.options.connect({ hostname: "127.0.0.1", servername: "127.0.0.1" }, callback);
+  expect(proxyConnect).toHaveBeenLastCalledWith({ hostname: "127.0.0.1" }, callback);
+  const named = { hostname: "127.0.0.1", servername: "service.example.test" };
+  client.options.connect(named, callback);
+  expect(proxyConnect).toHaveBeenLastCalledWith(named, callback);
+});
+
 it("adds active managed proxy CA trust to explicit ProxyAgent options", () => {
   const registration = registerActiveManagedProxyUrl(new URL("https://proxy.test:8443"), {
     proxyTls: { ca: "explicit-proxy-agent-ca" },

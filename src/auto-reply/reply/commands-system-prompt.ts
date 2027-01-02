@@ -94,14 +94,7 @@ export async function resolveCommandsSystemPromptBundle(params: HandleCommandsPa
       }
       if (sandboxWorkspace.containerWorkdir) {
         const { prompt } = await resolveRuntimeSkillsPrompt({
-          sandbox: {
-            enabled: true,
-            containerWorkdir: sandboxWorkspace.containerWorkdir,
-            skillsEligibility: sandboxWorkspace.skillsEligibility,
-            skillsWorkspaceDir: sandboxWorkspace.skillsWorkspaceDir || undefined,
-            skillUsagePaths: sandboxWorkspace.skillUsagePaths,
-            workspaceAccess: sandboxWorkspace.workspaceAccess,
-          },
+          sandbox: { ...sandboxWorkspace, enabled: true },
           skillsAnchorWorkspace: sandboxWorkspace.workspaceDir,
           skillsSnapshot,
           config,

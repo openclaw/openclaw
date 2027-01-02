@@ -14,6 +14,7 @@ import {
   getFailoverErrorCode,
   isFailoverError,
 } from "../../agents/failover/error.js";
+import { isPlainRequestAbort } from "../../agents/failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
@@ -160,9 +161,10 @@ export function resolveDeferredLifecycleTerminal(
 export function createAgentLifecycleTerminalBackstop(params: {
   runId: string;
   sessionKey?: string;
-  startedAt?: number;
+  startedAt?: number | null;
   getLifecycleGeneration: () => string;
   onTerminalEvent?: (event: Parameters<typeof emitAgentEvent>[0]) => void;
+  suppressErrorNotice?: boolean;
   resolveTerminationFields: (error?: unknown) => {
     aborted?: true;
     stopReason?: string;
@@ -171,7 +173,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
 }): AgentLifecycleTerminalBackstop {
   const workspaceReadiness = captureAgentWorkspaceReadiness(params.sessionKey);
   let state: LifecycleTerminalState = { kind: "pending", metadata: {} };
-  let startedAt = params.startedAt ?? Date.now();
+  let startedAt = params.startedAt === undefined ? Date.now() : params.startedAt;
   let observedBackendStart = false;
   const beginAttempt = () => {
     if (state.kind !== "emitted") {
@@ -218,7 +220,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
       ...(workspaceFailure ? {} : pending.metadata),
       phase: restartAbort ? "end" : terminalPhase,
       endedAt: Date.now(),
-      startedAt,
+      ...(startedAt !== null ? { startedAt } : {}),
     };
     if (restartAbort) {
       data.aborted = true;
@@ -294,6 +296,10 @@ export function createAgentLifecycleTerminalBackstop(params: {
             provider,
             model,
             failoverReason: reason,
+            ...(reason === "timeout" &&
+              httpStatus === undefined &&
+              !terminalValue.timeout &&
+              isPlainRequestAbort(rawError, code) && { providerRuntimeFailureKind: "interrupted" }),
             httpStatus: sameRoute?.httpStatus ?? httpStatus,
             rateLimitResetAt: sameRoute?.rateLimitResetAt ?? rateLimitResetAt,
             // Classify the underlying provider evidence, not the finished error text.
@@ -398,7 +404,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    const settled = { ...event, data: { ...event.data, executionSettled: true } };
+    const settled = {
+      ...event,
+      data: {
+        ...event.data,
+        executionSettled: true,
+        ...(params.suppressErrorNotice && event.data.phase === "error"
+          ? { suppressErrorNotice: true }
+          : {}),
+      },
+    };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
   };

@@ -52,7 +52,7 @@ describe("createSlackSetupWizardProxy", () => {
   });
 
   it("forwards groupAccess.resolveAllowlist when present and uses the configured fallback otherwise", async () => {
-    const groupResolved = ["G1-resolved"];
+    const groupResolved = { entries: ["G1-resolved"], preserveRules: true };
     const resolveAllowlist = vi.fn(async () => groupResolved);
     const fakeWithGroupAccess = makeFakeWizard({
       groupAccess: {
@@ -84,6 +84,6 @@ describe("createSlackSetupWizardProxy", () => {
       entries: ["G1", "G2"],
       prompter: undefined as never,
     });
-    expect(b).toEqual(["G1", "G2"]);
+    expect(b).toEqual({ entries: ["G1", "G2"], preserveRules: false });
   });
 });

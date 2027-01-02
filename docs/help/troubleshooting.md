@@ -163,12 +163,12 @@ Deeper docs: [Blocked plugin path ownership](/tools/plugin#blocked-plugin-path-o
 
 ## Directory is writable by group or others
 
-If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix the directory named in the error:
+If `openclaw gateway status` reports that a directory “is writable by group or others and has no sticky bit,” ask the owner to fix each directory named in the error:
 
 - For a private directory, run `chmod go-w <path>`.
 - For a shared temp directory that others need to write to, run `chmod +t <path>`.
 
-Retry the original command. If it names another parent directory, fix that directory too.
+The error lists every parent directory that needs a fix. Retry the original command after fixing all of them.
 
 If you already have saved settings or data, keep your current state directory. Changing it would point OpenClaw at a different database. If Doctor reported the error, rerun Doctor after the repair so it checks the same database. To install the managed Gateway service, use the [standard account and profile paths](/cli/gateway/restart-and-supervision#install-identity).
 

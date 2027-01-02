@@ -83,9 +83,8 @@ openclaw pairing approve whatsapp <CODE>
 
 ## Runtime model
 
-- **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway has kept the message for recovery. Do not resend it.
-- **Offline queue:** queued messages can stay pending until the account reconnects.
-- **Catch-up:** after startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old.
+- **Reconnects:** outbound sends wait up to 10 seconds for a reconnecting account. If `message send` reports pending delivery, the Gateway keeps the message until the account reconnects. Do not resend it.
+- **Catch-up:** after restart or reconnect, established sessions answer offline DMs up to 24 hours old. After 20 minutes, group messages, self-chat and DMs you answered from your phone are skipped. `openclaw channels logs --channel whatsapp` shows skipped DMs.
 - **Group mentions:** `@+<digits>` and `@<digits>` in text and captions become native mentions when they match a current participant.
 - **Ignored chats:** `@status` and `@broadcast`.
 - **Sessions:** direct chats follow `session.dmScope` (default `main`, the agent main session). With the default `session.groupScope: "per-group"`, each group uses `agent:<agentId>:whatsapp:group:<jid>`.
@@ -340,9 +339,8 @@ WhatsApp shows a typing indicator while an automatic turn runs, unless typing is
 
 ## Tools, actions, and config writes
 
-- Agents can use the WhatsApp reaction action (`react`).
-- `channels.whatsapp.actions.reactions` and `channels.whatsapp.actions.polls` default to `true`; `channels.whatsapp.actions.calls` defaults to `false`.
-- Config writes from the channel are on by default; disable them with `channels.whatsapp.configWrites: false`.
+- `channels.whatsapp.actions.reactions` (the `react` action) and `channels.whatsapp.actions.polls` default to `true`; `channels.whatsapp.actions.calls` defaults to `false`.
+- Config writes are on by default; disable with `channels.whatsapp.configWrites: false`.
 
 ## Troubleshooting
 

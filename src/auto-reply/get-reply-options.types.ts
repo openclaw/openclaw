@@ -219,7 +219,7 @@ export type GetReplyOptions = {
   onPreparedAgentRunStart?: (start: PreparedAgentRunStart) => unknown;
   onRestartResumeSaved?: RestartResumeNotice;
   /**
-   * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use onPreparedAgentRunStart with a prepared transcript boundary. Removal is pending until published plugins have migrated.
    * Notifies when an agent run starts. Return "reply-dispatch" synchronously to accept
    * completion ownership offered in options; all other legacy callback results are ignored.
    */
@@ -276,7 +276,7 @@ export type GetReplyOptions = {
    * commentary progress inside an ephemeral streaming draft should yield those
    * draft lines while the getter returns true, so progress is not rendered in
    * both lanes at once.
-   * @deprecated Use onVerboseProgressVisibilityAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+   * @deprecated Use onVerboseProgressVisibilityAsync. Removal is pending until published plugins have migrated.
    */
   onVerboseProgressVisibility?: (isActive: () => boolean) => void;
   onVerboseProgressVisibilityAsync?: (isActive: () => Promise<boolean>) => Promise<void> | void;
@@ -397,6 +397,9 @@ export type GetReplyOptions = {
   ) => Promise<void> | void;
   adoptQueuedFollowupProgressDraft?: (
     payload: ReplyPayload,
+    adopt: ProgressContinuationCapability["adopt"],
+  ) => Promise<boolean> | boolean;
+  adoptContinuationProgressDraft?: (
     adopt: ProgressContinuationCapability["adopt"],
   ) => Promise<boolean> | boolean;
   allowProgressCallbacksWhenSourceDeliverySuppressed?: boolean;

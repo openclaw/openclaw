@@ -14,6 +14,7 @@ import { callAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
+import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.native.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import {
@@ -234,21 +235,25 @@ describe("sessions_send steering", () => {
           await setImmediate();
           if (outcome === "restart") {
             await receiver.restartAfterDequeue();
-            await vi.waitFor(async () => {
-              const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
-              const notes = events.filter((e) =>
-                JSON.stringify(e).includes("restart-undelivered-send"),
-              );
-              expect(notes).toHaveLength(1);
-              expect(notes[0]).toMatchObject({
-                display: false,
-                content: expect.stringContaining("may not have been delivered"),
-              });
-              expect(JSON.stringify(notes)).not.toContain(PARTICIPANT_SHARED);
-              expect(JSON.stringify(notes)).toContain("Check with the recipient");
-              expect(JSON.stringify(notes)).toContain("runId participant-delayed-steer");
-              expect(JSON.stringify(notes)).not.toContain("Alice's accepted steering");
+            const stored = await listSessionPendingInputs({
+              agentId: "main",
+              sessionKey: PARTICIPANT_SHARED,
+              sessionId: "participant-shared-id",
+              storePath: sessionToolsStorePath(cfg),
             });
+            expect(stored.items).toMatchObject([
+              {
+                runId: "participant-delayed-steer",
+                state: "queued",
+                message: {
+                  content: expect.stringContaining(
+                    "Alice's accepted steering survives the sending turn",
+                  ),
+                },
+              },
+            ]);
+            const events = await sessionToolsTranscript(REQUESTER, "session-tools-requester-id");
+            expect(JSON.stringify(events)).not.toContain("restart-undelivered-send");
             return;
           }
           await receiver.commit();

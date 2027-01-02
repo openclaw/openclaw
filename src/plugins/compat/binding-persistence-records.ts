@@ -3,13 +3,13 @@ import type { PluginCompatRecord } from "./types.js";
 export const BINDING_PERSISTENCE_COMPAT_RECORDS = [
   {
     code: "conversation-binding-sync-persistence",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-09",
     warningStarts: "2026-10-09",
     removeAfter: "2026-12-31",
     replacement:
-      "Use createAccountScopedConversationBindingManagerV2, iMessage createIMessageConversationBindingManagerV2, registerSessionBindingAdapterV2, and awaited service list/resolve/touch methods. V2 adapters supply a coherent inspection snapshot with its current-source assertion. Legacy synchronous operations preserve completion and expiry semantics through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Use createAccountScopedConversationBindingManagerV2, iMessage createIMessageConversationBindingManagerV2, registerSessionBindingAdapterV2, and awaited service list/resolve/touch methods. V2 adapters supply a coherent inspection snapshot with its current-source assertion. Legacy synchronous operations preserve completion and expiry semantics through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings",
     surfaces: [
       "openclaw/plugin-sdk/thread-bindings-runtime.createAccountScopedConversationBindingManager",
@@ -35,13 +35,13 @@ export const BINDING_PERSISTENCE_COMPAT_RECORDS = [
   },
   {
     code: "native-session-binding-sync-persistence",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-09",
     warningStarts: "2026-10-09",
     removeAfter: "2026-12-31",
     replacement:
-      "Use createNativeSessionBindingLifecycleV2 and resolvePreparedNativeSessionBinding with the worker-backed binding store, and release the prepared capture after terminal cleanup. Implement AgentHarness.resolveSessionRuntimeOwnershipAsync for preparation. Released synchronous authority factories remain deprecated compatibility adapters.",
+      "Use createNativeSessionBindingLifecycleV2 and resolvePreparedNativeSessionBinding with the worker-backed binding store, and release the prepared capture after terminal cleanup. Implement AgentHarness.resolveSessionRuntimeOwnershipAsync for preparation. Released synchronous authority factories remain deprecated compatibility adapters. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-plugin-state-and-conversation-bindings",
     surfaces: [
       "openclaw/plugin-sdk/agent-harness-session-runtime.createNativeSessionBindingLifecycle",
@@ -55,13 +55,13 @@ export const BINDING_PERSISTENCE_COMPAT_RECORDS = [
   },
   {
     code: "approval-event-sync-publication",
-    status: "deprecated",
+    status: "removal-pending",
     owner: "sdk",
     deprecated: "2026-10-10",
     warningStarts: "2026-10-10",
     removeAfter: "2026-12-31",
     replacement:
-      "Await approvalEvents.publishRequestedAsync. The legacy publisher retains synchronous delivery counts for synchronous subscribers and refuses async eligibility before delivery; removed in the first January 2027 stable release after the final compatibility day, 2026-12-31.",
+      "Await approvalEvents.publishRequestedAsync. The legacy publisher retains synchronous delivery counts for synchronous subscribers and refuses async eligibility before delivery; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-gateway-approval-publication",
     surfaces: ["GatewayRequestHandlerOptions.context.approvalEvents.publishRequested"],
     diagnostics: ["TypeScript @deprecated annotation and the shared capability-family warning"],

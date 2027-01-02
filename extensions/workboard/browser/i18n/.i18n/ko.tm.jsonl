@@ -88,6 +88,7 @@
 ["workboard.detailLastDispatch","Last dispatch","마지막 배정","2026-10-14T14:18:08.185Z"]
 ["workboard.detailLastSeen","Last seen {time}","마지막 감지 {time}","2026-10-14T14:18:03.794Z"]
 ["workboard.detailNoSessionYet","No session yet","아직 세션 없음","2026-10-14T14:18:03.794Z"]
+["workboard.detailNoteUnconfirmed","Note not confirmed. Check Activity before posting again.","메모가 확인되지 않았습니다. 다시 게시하기 전에 활동을 확인하세요.","2027-01-01T04:31:21.479Z"]
 ["workboard.detailNotifications","Notifications","알림","2026-10-14T14:18:03.794Z"]
 ["workboard.detailOccurrences","{count} occurrences","{count}회 발생","2026-10-14T14:18:03.794Z"]
 ["workboard.detailOpenManually","Open a session manually","수동으로 세션 열기","2026-10-14T14:18:03.794Z"]

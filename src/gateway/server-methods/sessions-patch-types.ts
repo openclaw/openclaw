@@ -34,6 +34,7 @@ export type MutationTarget = SessionPatchTargetIdentity & {
 export type PreparedPatchTarget = SessionPatchArchiveTarget & {
   archivePreparation?: SessionPatchArchivePreparation;
   index: number;
+  rowAlreadyPublished?: true;
   targetAgentId: string;
   permissionChange?: ActiveSessionPermissionChange;
   accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };

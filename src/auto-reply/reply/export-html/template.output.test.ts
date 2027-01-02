@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import * as html from "../../../../test/helpers/export-html-template.js";
 
-function render(messages: unknown[]) {
+function render(messages: unknown[], parents: Record<number, string> = {}) {
   return html.renderTemplate({
     header: { id: "session", timestamp: html.now() },
     entries: messages.map((message, index) => ({
       id: String(index),
-      parentId: index ? String(index - 1) : null,
+      parentId: parents[index] ?? (index ? String(index - 1) : null),
       timestamp: html.now(),
       type: "message",
       message,
@@ -48,6 +48,90 @@ it("keeps typed autolink labels literal and renders explicit link labels as Mark
     [url, url],
     ["©", url],
   ]);
+});
+
+function read(path: string, id = "call") {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", id, name: "read", arguments: { path } }],
+  };
+}
+
+function result(content: string, isError = false, toolCallId = "call") {
+  return { role: "toolResult", toolCallId, content, isError };
+}
+
+it.each(["across turns", "in one message"])("matches repeated IDs %s in order", async (scope) => {
+  const first = read("budget.txt");
+  const second = read("missing.txt");
+  const success = result("Budget: 200");
+  const calls =
+    scope === "across turns"
+      ? [first, success, { role: "user", content: "Read the next file" }, second]
+      : [{ role: "assistant", content: [...first.content, ...second.content] }, success];
+  const { document } = await render([
+    ...calls,
+    result("File not found", true),
+    read("pending.txt"),
+  ]);
+
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("Budget: 200");
+  expect(textOf(document, ".tool-execution.error .tool-output")).toBe("File not found");
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("pending.txt");
+  expect(textOf(document, ".tree-role-tool")).toBe("[read: budget.txt]\n[read: missing.txt]");
+});
+
+it("preserves an outer call when a nested call finishes first", async () => {
+  const { document } = await render([
+    read("outer.txt"),
+    read("inner.txt", "nested"),
+    result("Inner data", false, "nested"),
+    result("Outer error", true),
+  ]);
+
+  expect(textOf(document, ".tool-execution.error .tool-output")).toBe("Outer error");
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("Inner data");
+  expect(textOf(document, ".tree-role-tool")).toBe("[read: inner.txt]\n[read: outer.txt]");
+});
+
+it("uses the latest assistant message when a call ID is reused without a user turn", async () => {
+  const { document } = await render([
+    read("unfinished.txt"),
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "call", name: "bash", arguments: { command: "pwd" } }],
+    },
+    { ...result("/project"), toolName: "bash" },
+  ]);
+
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
+  expect(textOf(document, ".tool-execution.success .tool-output")).toBe("/project");
+  expect(textOf(document, ".tree-role-tool")).toBe("[bash: pwd]");
+});
+
+it("keeps a running call across user steering until its ID is reused", async () => {
+  const { document } = await render(
+    [
+      read("unfinished.txt"),
+      read("contacts.txt", "lookup"),
+      { role: "user", content: "Use the work address" },
+      result("Alice verified.", false, "lookup"),
+      read("a.txt"),
+      result("first"),
+      result("second"),
+    ],
+    { 6: "4" },
+  );
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
+  expect(textOf(document, ".tool-output")).toBe("Alice verified.\nsecond");
+  expect(textOf(document, ".tree-role-tool")).toBe(
+    "[read: contacts.txt]\n[read: a.txt]\n[read: a.txt]",
+  );
+  html
+    .requireElement(document.querySelector<HTMLElement>('.tree-node[data-id="5"]'), "first branch")
+    .click();
+  expect(textOf(document, ".tool-output")).toBe("Alice verified.\nfirst");
+  expect(textOf(document, ".tool-execution.pending .tool-path")).toBe("unfinished.txt");
 });
 
 it.each([

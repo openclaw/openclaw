@@ -35,6 +35,9 @@ internal val clawFontFamily =
     Font(resId = R.font.manrope_700_bold, weight = FontWeight.Bold),
   )
 
+internal const val LITERAL_TEXT_FEATURES = "'liga' 0"
+internal const val TABULAR_TEXT_FEATURES = "'tnum', $LITERAL_TEXT_FEATURES"
+
 @Immutable
 internal data class ClawColors(
   val canvas: Color,
@@ -402,6 +405,7 @@ private fun clawTypography(fontFamily: FontFamily): ClawTypography {
     TextStyle(
       fontFamily = fontFamily,
       fontWeight = FontWeight.Medium,
+      fontFeatureSettings = LITERAL_TEXT_FEATURES,
       letterSpacing = 0.sp,
       lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
     )
