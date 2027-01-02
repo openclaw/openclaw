@@ -119,9 +119,7 @@ async function createSharedWorkspace(dir: string, assertCurrent: () => void): Pr
   }
   const recovery =
     "Cannot preserve sandbox workspace permissions. Have the owner prepare the shared folder with the same access as the parent, then retry.";
-  const plain = await hasPlainWorkspacePermissions(parentDir).catch((cause: unknown) => {
-    throw new Error(recovery, { cause });
-  });
+  const plain = await hasPlainWorkspacePermissions(parentDir).catch(() => false);
   if (!plain) {
     throw new Error(recovery);
   }
