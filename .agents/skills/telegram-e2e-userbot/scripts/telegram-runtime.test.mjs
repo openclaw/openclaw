@@ -141,6 +141,17 @@ test("preflight selects a local TDLib path without importing restored credential
     process.platform === "darwin" ? home + path.delimiter + choice.DYLD_LIBRARY_PATH : undefined,
   );
   assert.equal(resolve(choice), explicit);
+  if (process.platform === "darwin") {
+    const dir = path.join(home, "build:local");
+    fs.mkdirSync(dir);
+    const library = path.join(dir, "libtdjson.dylib");
+    fs.writeFileSync(library, "");
+    assert.throws(
+      () => resolve({ ...choice, TELEGRAM_USER_DRIVER_TDLIB_PATH: library }),
+      /colon.*DYLD_LIBRARY_PATH/u,
+    );
+    assert.equal(resolve({ TELEGRAM_USER_DRIVER_TDLIB_PATH: library }), library);
+  }
   for (const key of ["TELEGRAM_PROOF_PARENT_PID", "TELEGRAM_PROOF_AUTHORITY_FILE"]) {
     const pinned = createTelegramRuntimeEnvironment(path.join(root, "restored"), {
       ...env,

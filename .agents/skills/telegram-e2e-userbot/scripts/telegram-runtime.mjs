@@ -17,13 +17,15 @@ function libraryEnvironment(hostEnv) {
     return {};
   }
   const env = { TELEGRAM_USER_DRIVER_TDLIB_PATH: library };
-  const key = process.platform === "darwin" ? "DYLD_LIBRARY_PATH" : "LD_LIBRARY_PATH";
-  if ((process.platform === "darwin" || process.platform === "linux") && hostEnv[key]) {
+  if (process.platform === "darwin" && hostEnv.DYLD_LIBRARY_PATH) {
     // dyld searches by filename before trying an absolute path. Keep the selected build first.
-    env[key] =
-      process.platform === "darwin"
-        ? path.dirname(library) + path.delimiter + hostEnv[key]
-        : hostEnv[key];
+    const dir = path.dirname(library);
+    if (dir.includes(path.delimiter)) {
+      throw new Error("Use a TDLib directory without a colon or unset DYLD_LIBRARY_PATH.");
+    }
+    env.DYLD_LIBRARY_PATH = dir + path.delimiter + hostEnv.DYLD_LIBRARY_PATH;
+  } else if (process.platform === "linux" && hostEnv.LD_LIBRARY_PATH) {
+    env.LD_LIBRARY_PATH = hostEnv.LD_LIBRARY_PATH;
   }
   return env;
 }
@@ -58,7 +60,7 @@ export async function prepareTelegramRuntime(signal, hostEnv = process.env) {
   } catch {
     signal?.throwIfAborted();
     throw new Error(
-      "TDLib probe failed. Run npm ci --include=optional --ignore-scripts in the skill's runtime directory.",
+      "TDLib probe failed. Check the selected library and its search path, or run npm ci --include=optional --ignore-scripts in the skill's runtime directory.",
     );
   }
   signal?.throwIfAborted();
