@@ -55,6 +55,7 @@ export type PreparedTemporarySkills = {
   containerName: string;
   mountPlan: SandboxMountPlan;
   sourceInaccessible?: boolean;
+  abortSignal?: AbortSignal;
   verifyLiveSource?: (visible: (guestPath: string) => Promise<boolean>) => Promise<boolean>;
   sync: () => Promise<void>;
 };
@@ -473,6 +474,7 @@ export async function ensureSandboxWorkspaceLayout(
       containerName: temporarySkills.containerName,
       mountPlan,
       sourceInaccessible,
+      abortSignal: params.abortSignal,
       verifyLiveSource: owner
         ? async (visible) => {
             assertCurrent?.();

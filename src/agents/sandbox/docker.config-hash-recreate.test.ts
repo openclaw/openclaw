@@ -771,6 +771,40 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     expect(verifyLiveSource).toHaveBeenCalledOnce();
   });
 
+  it("uses the mount inspection budget and preserves Docker diagnostics on live bind checks", async () => {
+    prepareCreation(true);
+    const sync = vi.fn(async () => {});
+    const initial = await prepareTemporarySkills(sync);
+    await ensure({ temporarySkills: initial });
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.calls.length = 0;
+    sync.mockClear();
+    const caller = new AbortController();
+    const failure = new Error("Container is paused");
+    const engine = await import("./container-engine.js");
+    const temporarySkills = {
+      ...initial,
+      abortSignal: caller.signal,
+      verifyLiveSource: async (visible: (path: string) => Promise<boolean>) => {
+        using exec = vi.spyOn(engine, "execContainer");
+        exec.mockRejectedValueOnce(failure);
+        return await visible("/workspace/probe");
+      },
+    };
+    using deadline = vi.spyOn(AbortSignal, "timeout");
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.mount-inspect": 20_000 }));
+    try {
+      await expect(ensure({ temporarySkills })).rejects.toBe(failure);
+      expect(deadline).toHaveBeenCalledWith(20_000);
+      caller.abort();
+      await expect(ensure({ temporarySkills })).rejects.toMatchObject({ name: "AbortError" });
+      expect(sync).not.toHaveBeenCalled();
+      expectNoMutation();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each(["disposable", "persistent", "writable"])(
     "checks custody before replacing a stopped %s temporary sandbox with obsolete mounts",
     async (kind) => {

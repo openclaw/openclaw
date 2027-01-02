@@ -29,6 +29,7 @@ import {
 } from "./docker-persistent-target.js";
 import {
   compareSandboxMountPlan,
+  execSandboxMountInspection,
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
@@ -390,13 +391,22 @@ async function ensureSandboxContainerLifecycle<T>(
   if (params.temporarySkills) {
     params.assertCurrent?.();
     if (running && params.temporarySkills.verifyLiveSource) {
+      const signal = params.temporarySkills.abortSignal ?? params.operatorAuthority?.signal;
       const visible = await params.temporarySkills.verifyLiveSource(async (guestPath) => {
-        const result = await execContainer(
-          engine,
-          ["exec", containerId, "/bin/sh", "-c", 'test -d "$1"', "sh", guestPath],
-          { allowFailure: true, signal: AbortSignal.timeout(10_000) },
+        const { stdout } = await execSandboxMountInspection(
+          { engine, containerName: containerId, signal },
+          [
+            "/bin/sh",
+            "-c",
+            'if test -d "$1"; then printf present; else printf absent; fi',
+            "sh",
+            guestPath,
+          ],
         );
-        return result.code === 0;
+        if (stdout !== "present" && stdout !== "absent") {
+          throw new Error(`Unexpected skills mount inspection result for ${containerName}.`);
+        }
+        return stdout === "present";
       });
       if (!visible) {
         throw new Error(
