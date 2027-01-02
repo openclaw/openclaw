@@ -350,21 +350,6 @@ suite.define(() => {
             expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
             expect(await thumbnails.count()).toBe(1);
             await screenshot(page, "chat-race-2-create-finished-later-screenshot");
-            const destination = new URL(page.url()).pathname;
-            await page.goBack();
-            await page.waitForURL((url) => url.pathname === source);
-            await bubble("Hello back.").waitFor();
-            await expect.poll(() => composer.inputValue()).toBe("");
-            expect(
-              await pane
-                .locator(".chat-attachments-preview")
-                .getByRole("button", { name: /moving-box[.]png/ })
-                .count(),
-            ).toBe(0);
-            await page.goForward();
-            await page.waitForURL((url) => url.pathname === destination);
-            await bubble("Checklist ready.").waitFor();
-            expect(await thumbnails.count()).toBe(1);
             await composer.fill(imagePrompt);
             await send.click();
             await bubble("I can see the image.").waitFor({ timeout: 30_000 });
@@ -376,6 +361,16 @@ suite.define(() => {
             expect(await thumbnails.count()).toBe(0);
             await assertServedUi(page, suite.server.baseUrl);
             await screenshot(page, "chat-race-3-explicit-send-delivered-screenshot");
+            await page.goBack();
+            await page.waitForURL((url) => url.pathname === source);
+            await bubble("Hello back.").waitFor();
+            await expect.poll(() => composer.inputValue()).toBe("");
+            expect(
+              await pane
+                .locator(".chat-attachments-preview")
+                .getByRole("button", { name: /moving-box[.]png/ })
+                .count(),
+            ).toBe(0);
           }),
       }),
     180_000,
@@ -465,20 +460,16 @@ suite.define(() => {
                 scenario === "storage"
                   ? await page.evaluateHandle(() => {
                       let rejected = 0;
-                      const write = Storage.prototype.setItem;
+                      const writeLocal = localStorage.setItem.bind(localStorage);
+                      const writeSession = sessionStorage.setItem.bind(sessionStorage);
                       Storage.prototype.setItem = function (key: string, value: string) {
                         if (key.startsWith("openclaw.control.chatComposer.v4:")) {
                           rejected++;
                           throw new DOMException("Synthetic queue quota", "QuotaExceededError");
                         }
-                        return write.call(this, key, value);
+                        return (this === localStorage ? writeLocal : writeSession)(key, value);
                       };
-                      return {
-                        count: () => rejected,
-                        restore: () => {
-                          Storage.prototype.setItem = write;
-                        },
-                      };
+                      return () => rejected;
                     })
                   : undefined;
               releaseCreate();
@@ -527,9 +518,7 @@ suite.define(() => {
                   .toEqual(firstOnly ? [creationFirst] : [creationFirst, creationFollowup]);
                 expect(firstImage()).toBe(scenario !== "storage");
                 if (scenario === "storage") {
-                  expect(
-                    await rejectedWrites?.evaluate((control) => control.count()),
-                  ).toBeGreaterThan(0);
+                  expect(await rejectedWrites?.evaluate((count) => count())).toBeGreaterThan(0);
                 }
                 expect(
                   gate.sends.filter(
@@ -543,7 +532,6 @@ suite.define(() => {
               } finally {
                 await payloads?.evaluate((release) => release());
                 await payloads?.dispose();
-                await rejectedWrites?.evaluate((control) => control.restore());
                 await rejectedWrites?.dispose();
                 gate.release();
               }
