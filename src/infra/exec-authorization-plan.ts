@@ -10,7 +10,6 @@ import type {
   CommandRisk,
   CommandStep,
 } from "./command-explainer/types.js";
-import { isDispatchWrapperExecutable } from "./dispatch-wrapper-resolution.js";
 import {
   type ExecCommandAnalysis,
   type ExecCommandSegment,
@@ -37,7 +36,6 @@ import {
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
   POSIX_INLINE_COMMAND_FLAGS,
-  resolveShellPositionalCarrier,
 } from "./shell-inline-command.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
@@ -110,7 +108,6 @@ type PlanningContext = {
 
 const POWERSHELL_NAMES = new Set(["powershell", "pwsh"]);
 const WINDOWS_CMD_NAMES = new Set(["cmd", "cmd.exe"]);
-const POSITIONAL_CARRIER_BLOCKED_EXECUTABLES = new Set(["find", "xargs"]);
 const SHELL_WRAPPER_PRELUDE_REASON = "shell-env-assignment";
 function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | undefined {
   switch (platform) {
@@ -437,51 +434,6 @@ function hasCommandPrelude(step: CommandStep): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*\+?=/u.test(wrapperPrefixForStep(step).trimStart());
 }
 
-async function positionalCarrierSteps(params: {
-  wrapper: CommandStepWithSegment;
-  context: PlanningContext;
-}): Promise<CommandStepWithSegment[] | null> {
-  const carrier = resolveShellPositionalCarrier(params.wrapper.segment.argv);
-  if (!carrier || !canUseWrapperShellInvocation(params.wrapper.segment)) {
-    return null;
-  }
-  const carriedName = normalizeExecutableToken(carrier.executable);
-  if (
-    isDispatchWrapperExecutable(carriedName) ||
-    POSITIONAL_CARRIER_BLOCKED_EXECUTABLES.has(carriedName) ||
-    POSIX_PARSEABLE_SHELL_WRAPPERS.has(carriedName) ||
-    carriedName.endsWith("-wrapper")
-  ) {
-    return null;
-  }
-  const carriedArgv = [carrier.executable, ...carrier.args];
-  const raw = carriedArgv.join(" ");
-  const carriedSpan = {
-    startIndex: params.wrapper.step.span.endIndex,
-    endIndex: params.wrapper.step.span.endIndex,
-    startPosition: params.wrapper.step.span.endPosition,
-    endPosition: params.wrapper.step.span.endPosition,
-  };
-  const step: CommandStep = {
-    context: "wrapper-payload",
-    executable: carrier.executable,
-    argv: carriedArgv,
-    text: raw,
-    span: carriedSpan,
-    executableSpan: carriedSpan,
-  };
-  return [
-    {
-      step,
-      segment: await commandSegmentFromArgv(
-        carriedArgv,
-        params.context,
-        params.wrapper.segment.sourceArgv,
-      ),
-    },
-  ];
-}
-
 function createCandidate(params: {
   step: CommandStep;
   segment: ExecCommandSegment;
@@ -612,13 +564,12 @@ function canInspectAssignment(explanation: CommandExplanation) {
   );
 }
 
-async function wrapperPayloadPlan(params: {
-  context: PlanningContext;
+function wrapperPayloadPlan(params: {
   explanation: CommandExplanation;
   blockingRisk: ReturnType<typeof hasBlockingRisk>;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
-}): Promise<ExecAuthorizationGroup[] | null> {
+}): ExecAuthorizationGroup[] | null {
   const wrapper = params.topLevelSteps[0];
   if (
     !wrapper ||
@@ -651,15 +602,13 @@ async function wrapperPayloadPlan(params: {
     }
     return null;
   }
-  const carriedSteps = await positionalCarrierSteps({ wrapper, context: params.context });
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
   if (
-    !carriedSteps &&
-    (isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
-      params.topLevelSteps.length !== 1 ||
-      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
+    isPathScopedExecutableToken(wrapper.segment.argv[0] ?? "") ||
+    params.topLevelSteps.length !== 1 ||
+    !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment))
   ) {
     return null;
   }
@@ -673,8 +622,8 @@ async function wrapperPayloadPlan(params: {
     ? operators.filter((operator) => operator.parentCommandId === wrapper.step.id)
     : operators;
   const groups = groupsFromSteps({
-    steps: carriedSteps ?? nestedStepsForWrapper,
-    operators: carriedSteps ? undefined : operatorsForWrapper,
+    steps: nestedStepsForWrapper,
+    operators: operatorsForWrapper,
     transport,
     risks,
   });
@@ -835,8 +784,7 @@ async function planFromExplanation(params: {
       }
     }
   }
-  const payloadPlan = await wrapperPayloadPlan({
-    context: params.context,
+  const payloadPlan = wrapperPayloadPlan({
     explanation: params.explanation,
     blockingRisk,
     topLevelSteps,

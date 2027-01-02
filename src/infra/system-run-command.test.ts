@@ -24,6 +24,8 @@ test.each(["-c", "-lc"])("binds the original sh %s argument for both request for
     expect(resolveSystemRunCommandRequest({ command, rawCommand })).toMatchObject({
       ok: true,
       shellPayload: payload,
+      commandText: formatExecCommand(command),
+      previewText: null,
     });
   }
   expect(resolveSystemRunCommandRequest({ command, rawCommand: "cat report" }).ok).toBe(false);

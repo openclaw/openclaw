@@ -1420,6 +1420,40 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "requires every step and the exact forwarded fields for a positional grant",
+  async () => {
+    const f = fixture();
+    f.env.PATH = f.dir + ":/bin:/usr/bin";
+    const tool = f.exe("report");
+    const args = ["one two", ""];
+    const saved = [{ pattern: tool, argPattern: f.hash([tool, ...args]) }];
+    const run = "bash +c -- '$0 \"$@\"' report 'one two'";
+    const complete = run + " ''";
+    await f.expectAllowed(complete, saved, true);
+    await f.reject(run, saved);
+    const chain = complete + " && summary";
+    const summary = f.exe("summary");
+    await f.reject(chain, saved);
+    await f.expectAllowed(chain, [...saved, { pattern: summary }], true);
+    for (const script of ['$0 "$1"', "$0 $@"]) {
+      await f.reject(complete.replace('$0 "$@"', script), saved);
+      const direct = await f.analyze(["bash", "+c", "--", script, "report", ...args]);
+      expect(await f.allowed(direct, saved)).toBe(false);
+      expect(await f.patterns(direct)).toEqual([]);
+    }
+    await f.expectAllowed(
+      "bash -c '$0 $@' '' ' report ' ok",
+      [{ pattern: tool, argPattern: f.hash([tool, "ok"]) }],
+      true,
+    );
+    const local = fixture();
+    local.exe("bash");
+    f.env.PATH = local.dir + ":" + f.env.PATH;
+    await f.reject(complete, saved);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps a positional script grant on a verified receiver with the complete tail",
   async () => {
     const f = fixture(true);

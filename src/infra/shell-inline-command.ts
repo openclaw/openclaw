@@ -311,6 +311,10 @@ export function isDirectShellPositionalCarrierCommand(command: string): boolean 
   return positionalCarrier.test(trimShellBoundaryWhitespace(command));
 }
 
+function isSingleShellField(value: string): boolean {
+  return value.length > 0 && !/[ \t\n*?]|\[[^[]*\]/u.test(value);
+}
+
 export function resolveShellPositionalCarrier(argv: readonly string[]) {
   const { command, valueTokenIndex } = resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
@@ -320,22 +324,34 @@ export function resolveShellPositionalCarrier(argv: readonly string[]) {
     return null;
   }
   const [, zero, tail] = match;
-  const forwardsAll = /^(?:\$(?:@|\{@\})|"\$(?:@|\{@\})")$/u.test(tail?.trim() ?? "");
-  let executable = argv[valueTokenIndex + 1] ?? "";
-  const args = argv.slice(valueTokenIndex + 2);
-  if (zero?.startsWith("$") && !["zsh", "fish"].includes(normalizeExecutableToken(argv[0] ?? ""))) {
+  const forwarding = tail?.trim();
+  const unquoted = forwarding === "$@" || forwarding === "${@}";
+  const quoted = forwarding === '"$@"' || forwarding === '"${@}"';
+  const splits = !["zsh", "fish"].includes(normalizeExecutableToken(argv[0] ?? ""));
+  let index = valueTokenIndex + 1;
+  let executable = argv[index] ?? "";
+  if (splits && zero?.startsWith("$")) {
     executable = trimShellBoundaryWhitespace(executable);
-    if (/[ \t\n]/u.test(executable)) {
-      return null;
+    if (unquoted) {
+      while (!executable && index + 1 < argv.length) {
+        executable = trimShellBoundaryWhitespace(argv[++index] ?? "");
+      }
     }
-    if (!executable && forwardsAll) {
-      executable = args.shift() ?? "";
+    if (!executable && quoted) {
+      executable = argv[++index] ?? "";
+    } else if (!isSingleShellField(executable)) {
+      return null;
     }
   }
   if (!executable || executable !== executable.trim()) {
     return null;
   }
-  return { executable, args, durable: args.length === 0 ? !tail : forwardsAll };
+  const args = argv.slice(index + 1);
+  const durable =
+    args.length === 0
+      ? !tail
+      : quoted || (unquoted && args.every(splits ? isSingleShellField : Boolean));
+  return { executable, args, durable };
 }
 
 function powerShellSwitchKey(token: string): string | undefined {
