@@ -29,6 +29,22 @@ test("bad arguments fail before desktop setup or profile creation", () => {
   }
 });
 
+test("missing desktop prerequisites are usage errors", () => {
+  const invalid = spawnSync(
+    process.execPath,
+    [
+      join(import.meta.dirname, "remote-connection-smoke.mjs"),
+      process.execPath,
+      "--artifacts-dir",
+      ".",
+    ],
+    { env: {}, encoding: "utf8", timeout: 10000 },
+  );
+  assert.equal(invalid.status, 2);
+  assert.match(invalid.stderr, /FAIL: Run (?:inside xvfb-run|as a non-root user)/u);
+  assert.equal(invalid.stdout, "");
+});
+
 async function setup(t, source = "file", credential = "token") {
   const root = mkdtempSync(join(tmpdir(), "reconnect-fixture-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

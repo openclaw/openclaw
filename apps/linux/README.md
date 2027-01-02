@@ -325,8 +325,11 @@ xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
 
 Repeat with `--source env --credential password` for environment rotation.
 Use `--label before` or `--label after` to distinguish builds in the same
-directory. Both runs enforce the same checks. Inspect the JSON report and
-screenshots in `$proof`. The driver removes its temporary profile and uses
+directory. Both runs enforce the same checks. A rerun replaces the JSON report
+for that label, source and credential even on interruption. Inspect only the
+screenshots named in the current report. Invalid arguments or missing desktop
+prerequisites exit with status 2, and a failed check exits with status 1.
+The driver removes its temporary profile and uses
 only synthetic credentials. For a quick protocol check, run
 `node --test apps/linux/tests/test-remote-connection-smoke.mjs`.
 

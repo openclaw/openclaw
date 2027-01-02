@@ -11,6 +11,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -49,9 +50,9 @@ function driverDigest() {
   return hash.digest("hex");
 }
 
-async function binaryDigest(file) {
+async function binaryDigest(file, signal) {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  for await (const chunk of createReadStream(file, { signal })) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -219,19 +220,14 @@ async function launchPhase(
   }
 }
 
-async function drive({ binary, source, credential, label, artifacts }) {
-  const stem = [label, source, credential].join("-");
-  const report = {
-    label,
-    source,
-    credential,
-    binary_sha256: await binaryDigest(binary),
-    harness_sha256: driverDigest(),
-    boundary: "native-connect-and-dashboard",
-    real_gateway_websocket: false,
-    passed: false,
-    phases: [],
-  };
+function reportStem({ label, source, credential }) {
+  return [label, source, credential].join("-");
+}
+
+async function drive(options) {
+  const { binary, source, credential, label, artifacts } = options;
+  const stem = reportStem(options);
+  const report = { passed: false, phases: [] };
   let fixture;
   try {
     const observer = await buildObserver();
@@ -255,18 +251,30 @@ async function drive({ binary, source, credential, label, artifacts }) {
     report.failure = diagnostic(error);
   } finally {
     await fixture?.close();
-    try {
-      writeFileSync(join(artifacts, stem + ".json"), JSON.stringify(report, null, 2) + "\n");
-    } catch {
-      const message = "Cannot save the reconnect report. Check the artifact directory.";
-      report.passed = false;
-      if (report.failure) {
-        report.report_error = message;
-        console.error(message);
-      } else report.failure = message;
-    }
-    console.log(JSON.stringify(report));
   }
+  return report;
+}
+
+function publishReport(artifacts, report) {
+  try {
+    // A short write must not truncate an earlier result or follow a link at the destination.
+    const stage = mkdtempSync(join(artifacts, ".reconnect-"));
+    try {
+      const file = join(stage, "report.json");
+      writeFileSync(file, JSON.stringify(report, null, 2) + "\n");
+      renameSync(file, join(artifacts, reportStem(report) + ".json"));
+    } finally {
+      rmSync(stage, { recursive: true, force: true });
+    }
+  } catch {
+    const message = "Cannot save the reconnect report. Check the artifact directory.";
+    report.passed = false;
+    if (report.failure) {
+      report.report_error = message;
+      console.error(message);
+    } else report.failure = message;
+  }
+  console.log(JSON.stringify(report));
   check(report.passed, report.failure);
   console.log("PASS: native saved reconnect retains SecretRef and follows rotation");
 }
@@ -278,6 +286,10 @@ function executable(file) {
   } catch {
     return false;
   }
+}
+
+function prerequisite(ok, message) {
+  if (!ok) throw new UsageError(message);
 }
 
 function options() {
@@ -311,20 +323,20 @@ function options() {
     !["before", "after"].includes(label)
   )
     throw new UsageError(usage);
-  check(
+  prerequisite(
     process.platform === "linux" && process.geteuid() !== 0,
     "Run as a non-root user on Linux with WebKit sandboxing enabled",
   );
-  check(
+  prerequisite(
     process.env.DISPLAY && process.env.DBUS_SESSION_BUS_ADDRESS,
     "Run inside xvfb-run and a private dbus-run-session",
   );
-  check(executable(args.positionals[0]), "The native app binary must be executable");
-  check(
+  prerequisite(executable(args.positionals[0]), "The native app binary must be executable");
+  prerequisite(
     !executable("/usr/bin/openclaw") && !executable("/bin/openclaw"),
     "The minimal system PATH must not contain an OpenClaw CLI",
   );
-  check(
+  prerequisite(
     executable("/usr/bin/import") && executable("/usr/bin/identify"),
     "Screenshot capture requires ImageMagick's import and identify",
   );
@@ -365,8 +377,20 @@ function environment(root) {
 }
 
 async function supervise({ binary, artifacts, source, credential, label }) {
+  const report = {
+    label,
+    source,
+    credential,
+    binary_sha256: null,
+    harness_sha256: driverDigest(),
+    boundary: "native-connect-and-dashboard",
+    real_gateway_websocket: false,
+    passed: false,
+    phases: [],
+  };
   const cwd = mkdtempSync(join(tmpdir(), "openclaw-reconnect-"));
-  let worker, reason, timer, force;
+  const digest = new AbortController();
+  let worker, reason, force;
   function signalGroup(signal) {
     if (worker?.pid) {
       try {
@@ -381,10 +405,15 @@ async function supervise({ binary, artifacts, source, credential, label }) {
     reason = signal
       ? "Native reconnect smoke interrupted by " + signal
       : "Native reconnect driver exceeded 150 seconds";
+    digest.abort();
     signalGroup("SIGTERM");
     force = setTimeout(() => signalGroup("SIGKILL"), 5000);
   }
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  const timer = setTimeout(stop, 150000);
   try {
+    report.binary_sha256 = await binaryDigest(binary, digest.signal);
     // A stuck accessibility call cannot block the outer deadline. The new
     // process group also owns the desktop and any surviving children.
     worker = fork(
@@ -409,13 +438,16 @@ async function supervise({ binary, artifacts, source, credential, label }) {
         stdio: ["ignore", "inherit", "inherit", "ipc"],
       },
     );
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
-    timer = setTimeout(stop, 150000);
-    const [code, signal] = await once(worker, "exit");
+    // Only the supervisor can distinguish a completed run from a worker
+    // interrupted just before exit. Publish one terminal result after cleanup.
+    worker.once("message", (outcome) => Object.assign(report, outcome));
+    const [code, signal] = await once(worker, "close");
     check(!reason, reason);
-    if (code === 1) process.exitCode = 1;
-    else check(code === 0, "Native reconnect driver exited with " + (signal ?? code));
+    check(code === 0, "Native reconnect driver exited with " + (signal ?? code));
+    check(report.passed || report.failure, "Native reconnect driver returned no result");
+  } catch (error) {
+    report.passed = false;
+    report.failure = reason ?? diagnostic(error);
   } finally {
     clearTimeout(timer);
     clearTimeout(force);
@@ -427,6 +459,7 @@ async function supervise({ binary, artifacts, source, credential, label }) {
       rmSync(cwd, { force: true, recursive: true });
     }
   }
+  publishReport(artifacts, report);
 }
 
 try {
@@ -439,8 +472,11 @@ try {
         process.env.HOME === process.cwd() && process.env.XDG_RUNTIME_DIR === resolve("runtime"),
         "Missing private display session",
       );
-      process.disconnect();
-      await drive(selected);
+      try {
+        process.send(await drive(selected));
+      } finally {
+        process.disconnect();
+      }
     } else await supervise(selected);
   }
 } catch (error) {
