@@ -1263,6 +1263,40 @@ describe("a tool that runs after the other calls", () => {
   });
 });
 
+it.each(["parallel", "sequential"] as const)(
+  "keeps an exclusive call between independent reads in %s mode",
+  async (toolExecution) => {
+    const names = ["readA", "readB", "exclusive", "readC", "readD"];
+    const active = new Set<string>();
+    const overlap: string[][] = [];
+    const tools = names.map((name) => {
+      const tool = makeTool(name);
+      const execute = tool.execute;
+      if (name === "exclusive") {
+        tool.executionMode = "sequential";
+      }
+      tool.execute = async (...args) => {
+        active.add(name);
+        overlap.push([...active]);
+        await setImmediate();
+        active.delete(name);
+        return execute(...args);
+      };
+      return tool;
+    });
+    const { agent, requests } = captureAgent(tools, { toolExecution });
+    await agent.prompt("read around an exclusive call");
+    expect(overlap).toEqual(
+      toolExecution === "parallel"
+        ? [["readA"], ["readA", "readB"], ["exclusive"], ["readC"], ["readC", "readD"]]
+        : names.map((name) => [name]),
+    );
+    expect(requests[1]?.filter((m) => m.role === "toolResult").map((m) => m.toolCallId)).toEqual(
+      names,
+    );
+  },
+);
+
 describe("steering waiting before a parallel batch", () => {
   const names = ["first", "second", "third"];
   const steer = { role: "user" as const, content: "wait", timestamp: 2 };

@@ -525,16 +525,21 @@ async function executeToolCalls(
     }
   }
   const pendingInput = hasUndeliveredSteering(config);
-  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall || pendingInput;
+  const mode =
+    config.toolExecution === "sequential" || pendingInput
+      ? "sequential"
+      : hasSequentialToolCall
+        ? "mixed"
+        : "parallel";
   const lastTools = new Set(
     pendingInput ? [] : currentContext.tools?.filter(runsAfterOtherCalls).map(({ name }) => name),
   );
   const lastCalls = toolCalls.filter(({ name }) => lastTools.has(name));
   const otherCalls = toolCalls.filter(({ name }) => !lastTools.has(name));
-  if (sequential && scheduling) {
+  if (mode !== "parallel" && scheduling) {
     await scheduling.waitForPrevious();
   }
-  return executeToolCallGroups(batch, [...otherCalls, ...lastCalls], sequential, otherCalls.length);
+  return executeToolCallGroups(batch, [...otherCalls, ...lastCalls], mode, otherCalls.length);
 }
 
 export type ToolBatchContext = {
@@ -557,7 +562,7 @@ export type ToolBatchContext = {
 async function executeToolCallGroups(
   batch: ToolBatchContext,
   toolCalls: AgentToolCall[],
-  sequential: boolean,
+  mode: "sequential" | "mixed" | "parallel",
   lastGroup: number,
 ): Promise<ExecutedToolCallBatch> {
   const finalizedCalls: FinalizedToolCallOutcome[] = [];
@@ -566,11 +571,22 @@ async function executeToolCallGroups(
   let cursor = 0;
   let fatal: ExecutedToolCallBatch["fatal"];
 
+  function needsExclusiveGroup(call: AgentToolCall | undefined) {
+    const resolution = call && batch.resolved.get(call);
+    return (
+      resolution?.kind !== "resolved" ||
+      !resolution.tool ||
+      resolution.tool.executionMode === "sequential"
+    );
+  }
+
   while (cursor < toolCalls.length) {
+    const sequential =
+      mode === "sequential" || (mode === "mixed" && needsExclusiveGroup(toolCalls[cursor]));
     const beforeLastGroup = cursor > 0 && cursor === lastGroup;
     const checksSteering = () =>
       !batch.signal?.aborted &&
-      ((sequential && batch.toolPlan.executionStarted) ||
+      ((mode !== "parallel" && batch.toolPlan.executionStarted) ||
         (beforeLastGroup && hasUndeliveredSteering(batch.config)));
     if (checksSteering()) {
       const steering = getSteeringBetweenTools(batch.config);
@@ -596,7 +612,11 @@ async function executeToolCallGroups(
     try {
       try {
         while (cursor < toolCalls.length) {
-          const toolCall = toolCalls[cursor++];
+          const toolCall = toolCalls[cursor];
+          if (mode === "mixed" && entries.length > 0 && needsExclusiveGroup(toolCall)) {
+            break;
+          }
+          cursor++;
           if (!toolCall) {
             continue;
           }
@@ -630,7 +650,7 @@ async function executeToolCallGroups(
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
       started = launched?.started ?? [];
       const startedIndices = new Set(started.map(({ index }) => index));
-      if (!sequential && launched?.started.length && !launched.rejected) {
+      if (mode === "parallel" && launched?.started.length && !launched.rejected) {
         batch.onParallelStarted?.();
       }
       for (const { index, entry, outcome } of launched?.completed ?? []) {
