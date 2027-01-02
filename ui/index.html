@@ -158,14 +158,13 @@
         } catch (e) {
           if (!nativeIOS) return;
         }
-        if (bootRoute === "new") {
-          try {
-            var browser = JSON.parse(localStorage.getItem("openclaw.browser.panel.v1"));
-            if (browser?.open && browser.dock === "right") {
-              root.style.setProperty("--boot-new-columns", "52px 1fr 380px");
-            }
-          } catch {}
-        }
+        try {
+          var browser =
+            bootRoute === "new" && JSON.parse(localStorage.getItem("openclaw.browser.panel.v1"));
+          if (browser?.open && browser.dock === "right") {
+            root.style.setProperty("--boot-new-columns", "52px 1fr 380px");
+          }
+        } catch {}
         try {
           var t = nativeIOS ? "claw" : s?.theme;
           var legacy = LEGACY[t]?.split(":");
@@ -726,37 +725,35 @@
 
         @media (769px <= width <= 900px) and (height > 500px) {
           & .connect-splash__main {
-            padding-top: 58px;
+            padding: 58px 20px 0;
           }
 
-          @media not (pointer: coarse) {
+          @media (pointer: coarse) and (orientation: landscape) {
             & .connect-splash__main {
-              padding-inline: 20px;
+              padding: 0;
+            }
+
+            & .connect-splash__layout {
+              grid-template-columns: var(--boot-new-columns, 292px 1fr);
+            }
+
+            & .connect-splash__sidebar {
+              display: flex;
+            }
+
+            & .loading-skeleton__composer {
+              height: 92px;
             }
           }
+        }
 
-          @media (pointer: coarse) {
-            & .loading-skeleton {
-              padding-inline: calc(1vw + 18px);
-            }
+        @media (pointer: coarse) and (max-width: 1100px) {
+          & .connect-splash__main {
+            padding-inline: 0;
+          }
 
-            @media (orientation: landscape) {
-              & .connect-splash__main {
-                padding: 0;
-              }
-
-              & .connect-splash__layout {
-                grid-template-columns: var(--boot-new-columns, 292px 1fr);
-              }
-
-              & .connect-splash__sidebar {
-                display: flex;
-              }
-
-              & .loading-skeleton__composer {
-                height: 92px;
-              }
-            }
+          & .loading-skeleton {
+            padding-inline: calc(1vw + 18px);
           }
         }
 

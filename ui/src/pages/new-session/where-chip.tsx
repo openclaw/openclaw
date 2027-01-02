@@ -64,17 +64,13 @@ export function WhereChip(props: WhereChipProps) {
         : "";
     return { cloudSelection, cloudPresentation, label, configurationSummary };
   });
-  const labelPending = () =>
-    props.state.kind === "local" && props.params.gateway.gatewayNamePending;
-  const label = () =>
-    labelPending() ? t("newSession.where") : `${t("newSession.where")}: ${view().label}`;
   return (
     <SessionPicker
       lazy
       ref={props.ref}
       kind="where"
-      label={label()}
-      value={labelPending() ? undefined : view().label}
+      label={`${t("newSession.where")}: ${view().label}`}
+      value={view().label}
       icon={triggerIcon()}
       summary={view().configurationSummary}
       triggerAttributes={{

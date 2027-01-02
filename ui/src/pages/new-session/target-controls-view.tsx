@@ -153,17 +153,6 @@ export function NewSessionPlaceControls(props: {
             isAdmin: place.isAdmin(),
           });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
-    const agentRoster = context?.agents.state;
-    const projectLabelPending = Boolean(
-      agentRoster?.agentsLoading &&
-      !agentRoster.agentsList &&
-      !workspacePath &&
-      !place.folder &&
-      !place.deviceFolder &&
-      !place.freshWorkspace &&
-      !browser.remoteProject &&
-      !browser.projectId,
-    );
     const projectState = resolveProjectChip({
       folder: place.deviceFolder?.path ?? place.folder,
       workspace: workspacePath,
@@ -178,9 +167,6 @@ export function NewSessionPlaceControls(props: {
       browser,
       whereState,
       projectState,
-      projectLabelPending,
-      checkoutPending:
-        projectLabelPending && !nativeTerminal && !place.hostedEnvironment && place.canWrite(),
     };
   });
   return (
@@ -230,14 +216,13 @@ export function NewSessionPlaceControls(props: {
               <ProjectChip
                 params={props.params}
                 state={view().projectState}
-                labelPending={view().projectLabelPending}
                 nativeTerminal={view().nativeTerminal}
                 focus={view().browser.projectFocus}
               />
             )}
-            {(view().checkoutPending || props.params.place.checkoutVisible) &&
+            {props.params.place.checkoutVisible &&
             !(view().nativeTerminal && props.params.place.terminalOnNode) ? (
-              view().checkoutPending || props.params.place.repositoryState.checkoutPending ? (
+              props.params.place.repositoryState.checkoutPending ? (
                 <CheckoutLoadingRow />
               ) : (
                 <CheckoutChip params={props.params} folderLabel={view().projectState.label} />

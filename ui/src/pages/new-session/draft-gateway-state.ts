@@ -268,10 +268,6 @@ export class DraftGatewayState {
     return this.#gatewayNameValue;
   }
 
-  get gatewayNamePending(): boolean {
-    return !this.#gatewayNameValue && this.#gatewayNameRequest !== undefined;
-  }
-
   get cloudProfiles(): readonly DraftCloudProfile[] {
     return this.#cloudProfilesValue;
   }
