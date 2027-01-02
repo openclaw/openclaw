@@ -524,6 +524,123 @@ function delivered(id, text, sender = 42, reply = 10) {
   };
 }
 
+test("direct photo albums preserve the caption and ordered sent IDs for the selected topic", async (t) => {
+  const { run, root } = deliveryFixture(t, (q) => {
+    assert.equal(q._, "sendMessageAlbum");
+    assert.deepEqual(q.topic_id, { _: "messageTopicForum", forum_topic_id: 12 });
+    assert.deepEqual(
+      q.input_message_contents.map((m) => m.caption.text),
+      ["literal {sut}", ""],
+    );
+    return {
+      _: "messages",
+      messages: [201, 202].map((id) =>
+        Object.assign(delivered(id, "", 43, null), { topic_id: q.topic_id }),
+      ),
+    };
+  });
+  const file = join(root, "sample.jpg");
+  writeFileSync(file, "sample");
+  const result = await run(
+    "send",
+    "--photo",
+    file,
+    "--photo",
+    file,
+    "--caption",
+    "literal {sut}",
+    "--forum-topic-id",
+    "12",
+  );
+  assert.deepEqual(result.sentMessageIds, [201, 202]);
+  assert.deepEqual(
+    result.sent.map((m) => m.messageId),
+    [201, 202],
+  );
+  await assert.rejects(run("send", "--photo", file, "--text", "invalid"), /photo/u);
+  await assert.rejects(
+    run("send", "--text", "invalid", "--forum-topic-id", "4", "--thread-id", "12"),
+    /thread/u,
+  );
+});
+
+test("photo probe expands the caption and matches a reply inside the thread", async (t) => {
+  const { run, root } = deliveryFixture(t, (q, emit) => {
+    assert.deepEqual(q.topic_id, { _: "messageTopicThread", message_thread_id: 4 });
+    assert.equal(q.input_message_content.caption.text, "target");
+    emit({
+      _: "updateNewMessage",
+      message: {
+        ...delivered(11, "done"),
+        topic_id: { _: "messageTopicThread", message_thread_id: 3 },
+      },
+    });
+    emit({ _: "updateNewMessage", message: { ...delivered(12, "done"), topic_id: q.topic_id } });
+    return { ...delivered(10, "", 43, null), topic_id: q.topic_id };
+  });
+  const file = join(root, "test.png");
+  writeFileSync(file, "sample");
+  const result = await run(
+    "probe",
+    "--photo",
+    file,
+    "--caption",
+    "{sut}",
+    "--expect",
+    "done",
+    "--thread-id",
+    "4",
+    "--timeout-ms",
+    "500",
+  );
+  assert.equal(result.reply.messageId, 12);
+  assert.equal(result.sentMessages[0].threadId, 4);
+});
+
+test("wait filters a native reply by sender, thread and lower bound without sending", async (t) => {
+  const { run, emit, client } = deliveryFixture(t, () => assert.fail("unexpected send"));
+  const iter = client.iterUpdates.bind(client);
+  let n = 0;
+  client.iterUpdates = () => {
+    const stream = iter();
+    if (++n === 2) {
+      for (const [id, sender, thread] of [
+        [9, 42, 4],
+        [11, 10, 4],
+        [12, 42, 6],
+        [13, 42, 4],
+      ]) {
+        emit({
+          _: "updateNewMessage",
+          message: {
+            ...delivered(id, "match", sender),
+            topic_id: { _: "messageTopicThread", message_thread_id: thread },
+          },
+        });
+      }
+    }
+    return stream;
+  };
+  const result = await run(
+    "wait",
+    "--expect",
+    "match",
+    "--thread-id",
+    "4",
+    "--after-message-id",
+    "9",
+    "--from-bot",
+    "42",
+    "--reply-to",
+    "10",
+    "--timeout-ms",
+    "500",
+  );
+  assert.equal(result.message.messageId, 13);
+  assert.equal(result.observedCount, 4);
+  assert.deepEqual(result.observed, []);
+});
+
 test("pre-send expands the template once and publishes the settled message", async (t) => {
   const { run, output, client } = deliveryFixture(t, (query, emit) => {
     const { text } = query.input_message_content.text;

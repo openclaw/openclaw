@@ -7,7 +7,7 @@ import {
   probeTelegramRuntime,
   proofAuthority,
 } from "./telegram-client.mjs";
-import { sendAndObserve } from "./telegram-delivery.mjs";
+import { sendAndObserve, verifyReplyTarget } from "./telegram-delivery.mjs";
 import { ownedFixture, runFixture } from "./telegram-fixture.mjs";
 import { normalizeMessage, photoFile } from "./telegram-message.mjs";
 import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
@@ -38,13 +38,16 @@ function positive(value, name) {
 function argumentsFor(command, args) {
   const common = { json: flag, "timeout-ms": string };
   const multiple = { ...string, multiple: true };
-  const delivery = { ...common, chat: string, text: string, output: string };
   const inspect = { ...common, output: string };
+  const target = { ...inspect, chat: string, "reply-to": string, "thread-id": string };
+  const delivery = { ...target, text: string, photo: multiple, caption: string };
+  const watch = { expect: multiple, "from-bot": string };
   const options = {
     doctor: { json: flag, output: string },
     chats: { ...inspect, limit: string },
     transcript: { ...inspect, limit: string, chat: string },
-    send: delivery,
+    send: { ...delivery, "forum-topic-id": string },
+    wait: { ...target, ...watch, "after-message-id": string },
     serve: { ...common, chat: string, "observe-chat": multiple },
     "binding-forum": { ...common, mode: string, fixture: string },
     "prepare-group": { ...common, chat: string },
@@ -53,7 +56,7 @@ function argumentsFor(command, args) {
     "cleanup-forum": common,
     "prepare-dm-topic": common,
     "cleanup-dm-topic": common,
-    probe: { ...delivery, expect: multiple, "any-sut-reply": flag },
+    probe: { ...delivery, ...watch, "require-reply": flag, "any-sut-reply": flag },
     status: { ...inspect, "require-chat": string, "check-chat": string },
     "resolve-chat": { ...inspect, chat: string },
     record: {
@@ -76,7 +79,7 @@ function argumentsFor(command, args) {
   };
   if (!Object.hasOwn(options, command)) {
     throw new Error(
-      "Expected doctor, status, chats, transcript, resolve-chat, send, probe, record, serve or a fixture command",
+      "Expected doctor, status, chats, transcript, resolve-chat, send, wait, probe, record, serve or a fixture command",
     );
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
@@ -143,9 +146,37 @@ export async function runTelegramUserCommand(
     }
   }
   const seconds = Number(values.seconds ?? 30);
-  if ((command === "send" || command === "probe") && !values.text?.trim()) {
-    throw new Error("Expected a text message");
+  const deliver = command === "send" || command === "probe";
+  const attachments = values.photo ?? [];
+  const text = attachments.length
+    ? (values.caption ?? "")
+    : (values.text ?? (command === "probe" ? "@{sut} Reply exactly: USER-E2E-{run}" : ""));
+  if (
+    deliver &&
+    (attachments.length > 10 ||
+      (attachments.length && values.text !== undefined) ||
+      (!attachments.length && (values.caption !== undefined || !text.trim())))
+  ) {
+    throw new Error("Expected a text message or 1-10 photos with an optional caption");
   }
+  const files = attachments.map(photoFile);
+  const threadId =
+    values["thread-id"] == null || values["thread-id"] === "0"
+      ? undefined
+      : positive(values["thread-id"], "thread id");
+  const forumTopicId =
+    values["forum-topic-id"] == null
+      ? undefined
+      : positive(values["forum-topic-id"], "forum topic id");
+  if (forumTopicId != null && (threadId != null || forumTopicId > 2147483647)) {
+    throw new Error("Use one message thread or one valid forum topic");
+  }
+  const replyTo =
+    values["reply-to"] == null ? undefined : positive(values["reply-to"], "reply target");
+  const afterId =
+    values["after-message-id"] == null || values["after-message-id"] === "0"
+      ? 0
+      : positive(values["after-message-id"], "lower message bound");
   let actions;
   let initial;
   if (command === "record") {
@@ -198,7 +229,7 @@ export async function runTelegramUserCommand(
   }
   const expires = performance.now() + timeoutMs;
   const probe =
-    command === "probe"
+    command === "probe" || command === "wait"
       ? {
           timeoutMs,
           expect: values.expect ?? [],
@@ -307,15 +338,32 @@ export async function runTelegramUserCommand(
     }
     check();
     const sutUserId = positive(values["sut-user-id"] ?? user.sutUserId, "SUT user id");
-    if (command === "send" || command === "probe") {
+    if (deliver || command === "wait") {
+      const from = values["from-bot"]?.replace(/^@+/u, "");
+      const sender =
+        !from || from.toLowerCase() === user.sutUsername.toLowerCase()
+          ? sutUserId
+          : positive(
+              /^\d+$/u.test(from) ? from : await resolveTelegramChat(request, "@" + from),
+              "bot user id",
+            );
+      if (deliver) {
+        await verifyReplyTarget(request, chatId, replyTo, forumTopicId, threadId);
+      }
       const result = await sendAndObserve({
         client,
         chatId,
-        sutUserId,
+        sutUserId: sender,
+        files,
+        replyTo,
+        threadId,
+        forumTopicId,
+        waitOnly: command === "wait",
+        afterId,
         username: user.sutUsername,
         clock,
         signal: stop,
-        text: values.text,
+        text,
         probe,
       });
       return finish(result);

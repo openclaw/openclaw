@@ -109,11 +109,15 @@ const options = {
 };
 
 export function messageRequest({ chatId, username, action, replyTo, quote = null, files = [] }) {
-  const { text, forumTopicId } = action;
+  const { text, forumTopicId, threadId } = action;
   const target = {
     chat_id: chatId,
     topic_id:
-      forumTopicId == null ? null : { _: "messageTopicForum", forum_topic_id: forumTopicId },
+      forumTopicId != null
+        ? { _: "messageTopicForum", forum_topic_id: forumTopicId }
+        : threadId != null
+          ? { _: "messageTopicThread", message_thread_id: threadId }
+          : null,
     reply_to: replyTo
       ? {
           _: "inputMessageReplyToMessage",
@@ -250,7 +254,7 @@ export function normalizeMessage(input, users) {
     senderUsername: users?.get(senderId) ?? "",
     date: raw.date ?? null,
     replyToMessageId: replyFields(raw).replyToMessageId,
-    threadId: raw.message_thread_id ?? null,
+    threadId: raw.topic_id?.message_thread_id ?? raw.message_thread_id ?? null,
     contentType,
     text,
     entities: (contentType === "messageText" ? content?.text : content?.caption)?.entities ?? [],

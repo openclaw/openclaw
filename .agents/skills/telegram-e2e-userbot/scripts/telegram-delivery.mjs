@@ -1,7 +1,7 @@
 import { untilAborted } from "./telegram-client.mjs";
 import { messageRequest, normalizeMessage } from "./telegram-message.mjs";
 
-export async function verifyReplyTarget(request, chatId, replyTo, forumTopicId) {
+export async function verifyReplyTarget(request, chatId, replyTo, forumTopicId, threadId) {
   if (replyTo == null) {
     return;
   }
@@ -11,6 +11,7 @@ export async function verifyReplyTarget(request, chatId, replyTo, forumTopicId) 
     message.chat_id !== chatId ||
     message.id !== replyTo ||
     (forumTopicId != null && message.topic_id?.forum_topic_id !== forumTopicId) ||
+    (threadId != null && message.topic_id?.message_thread_id !== threadId) ||
     !(await request({ _: "getMessageProperties", ...target })).can_be_replied
   ) {
     throw new Error("Telegram reply target is unavailable in the selected chat or topic");
@@ -23,6 +24,7 @@ export async function confirmedMessages({
   count,
   submissionMs,
   forumTopicId,
+  threadId,
   replyTo,
   knownIds,
   send,
@@ -115,6 +117,7 @@ export async function confirmedMessages({
         final.id <= 0 ||
         final.sending_state ||
         knownIds.has(final.id) ||
+        (threadId != null && final.topic_id?.message_thread_id !== threadId) ||
         (forumTopicId != null &&
           (final.topic_id?._ !== "messageTopicForum" ||
             final.topic_id.forum_topic_id !== forumTopicId))
@@ -153,12 +156,32 @@ export function expandText(text, username, clock) {
   return { text: text?.replaceAll("{run}", run).replaceAll("{sut}", () => username), run };
 }
 
-export function sendDirect({ client, chatId, username, text, files = [], clock, signal }) {
-  const request = messageRequest({ chatId, username, action: { text }, files });
+export function sendDirect({
+  client,
+  chatId,
+  username,
+  text,
+  files = [],
+  replyTo,
+  threadId,
+  forumTopicId,
+  clock,
+  signal,
+}) {
+  const request = messageRequest({
+    chatId,
+    username,
+    action: { text, threadId, forumTopicId },
+    replyTo,
+    files,
+  });
   return confirmedMessages({
     client,
     chatId,
     count: files.length || 1,
+    replyTo,
+    threadId,
+    forumTopicId,
     knownIds: new Set(),
     send: () => client.invoke(request),
     submissionMs: files.length > 1 ? 60_000 : 30_000,
@@ -168,89 +191,129 @@ export function sendDirect({ client, chatId, username, text, files = [], clock, 
   });
 }
 
+async function waitForReply({
+  updates,
+  chatId,
+  sutUserId,
+  probe,
+  afterId,
+  replyTo,
+  threadId,
+  signal,
+}) {
+  const observed = [];
+  let observedCount = 0;
+  let reply = null;
+  const deadline = performance.now() + probe.timeoutMs;
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(), probe.timeoutMs);
+  const stop = AbortSignal.any([timeout.signal, signal]);
+  try {
+    while (performance.now() < deadline) {
+      const { done, value } = await untilAborted(updates.next(), stop);
+      // A queued update can resolve after a paused process resumes, before its timer runs.
+      if (performance.now() >= deadline) {
+        break;
+      }
+      if (done) {
+        throw new Error("TDLib closed before a reply arrived");
+      }
+      if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) {
+        continue;
+      }
+      const message = normalizeMessage(value.message, probe.users);
+      observedCount++;
+      observed.push(message);
+      if (observed.length > 10) {
+        observed.shift();
+      }
+      if (
+        message.messageId > afterId &&
+        !value.message.sending_state &&
+        (threadId == null || message.threadId === threadId) &&
+        value.message.sender_id?.user_id === sutUserId &&
+        (replyTo == null ||
+          (message.replyToMessageId === replyTo &&
+            (!value.message.reply_to?.chat_id || value.message.reply_to.chat_id === chatId))) &&
+        probe.expect.every((part) => message.text.includes(part))
+      ) {
+        reply = message;
+        break;
+      }
+    }
+  } catch (error) {
+    if (!timeout.signal.aborted || error !== timeout.signal.reason) {
+      throw error;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  signal.throwIfAborted();
+  return { ok: reply !== null, message: reply, observedCount, observed: reply ? [] : observed };
+}
+
 export async function sendAndObserve({
   client,
   chatId,
   username,
   sutUserId,
   text,
+  files = [],
   probe,
+  waitOnly = false,
+  afterId = 0,
+  replyTo,
+  threadId,
+  forumTopicId,
   clock,
   signal,
 }) {
-  const payload = expandText(text, username, clock);
-  // A reply can arrive while TDLib is still settling the outgoing ID. Keep
-  // a separate subscription before the send and match against its final ID.
+  // Subscribe before sending so a fast reply can arrive before the outgoing receipt.
   const updates = probe ? client.iterUpdates() : undefined;
   try {
-    const [outgoing] = await sendDirect({
+    if (waitOnly) {
+      return await waitForReply({
+        updates,
+        chatId,
+        sutUserId,
+        probe,
+        afterId,
+        replyTo,
+        threadId,
+        signal,
+      });
+    }
+    const payload = files.length && !probe ? { text } : expandText(text, username, clock);
+    const outgoing = await sendDirect({
       client,
       chatId,
       username,
       text: payload.text,
+      files,
+      replyTo,
+      threadId,
+      forumTopicId,
       clock,
       signal,
     });
-    const sent = normalizeMessage(outgoing);
+    const sentMessages = outgoing.map((message) => normalizeMessage(message));
+    const [sent] = sentMessages;
     if (!probe) {
-      return { ok: true, sent };
+      return files.length
+        ? { ok: true, sent: sentMessages, sentMessageIds: sentMessages.map((m) => m.messageId) }
+        : { ok: true, sent };
     }
-    const observed = [];
-    let observedCount = 0;
-    let reply = null;
-    const deadline = performance.now() + probe.timeoutMs;
-    const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(), probe.timeoutMs);
-    const stop = AbortSignal.any([timeout.signal, signal]);
-    try {
-      while (performance.now() < deadline) {
-        const { done, value } = await untilAborted(updates.next(), stop);
-        // A queued update can resolve after a paused process resumes, before its timer runs.
-        if (performance.now() >= deadline) {
-          break;
-        }
-        if (done) {
-          throw new Error("TDLib closed before a reply arrived");
-        }
-        if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) {
-          continue;
-        }
-        const message = normalizeMessage(value.message, probe.users);
-        observedCount++;
-        observed.push(message);
-        if (observed.length > 10) {
-          observed.shift();
-        }
-        if (
-          message.messageId > sent.messageId &&
-          value.message.sender_id?.user_id === sutUserId &&
-          (probe.anySutReply ||
-            (message.replyToMessageId === sent.messageId &&
-              (!value.message.reply_to?.chat_id || value.message.reply_to.chat_id === chatId))) &&
-          probe.expect.every((part) => message.text.includes(part))
-        ) {
-          reply = message;
-          break;
-        }
-      }
-    } catch (error) {
-      if (!timeout.signal.aborted || error !== timeout.signal.reason) {
-        throw error;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
-    signal.throwIfAborted();
-    return {
-      ok: reply !== null,
+    const { message: reply, ...result } = await waitForReply({
+      updates,
       chatId,
-      run: payload.run,
-      sent,
-      sentMessages: [sent],
-      reply,
-      observedCount,
-      observed: reply ? [] : observed,
-    };
+      sutUserId,
+      probe,
+      afterId: sent.messageId,
+      replyTo: probe.anySutReply ? undefined : sent.messageId,
+      threadId,
+      signal,
+    });
+    return { ...result, chatId, run: payload.run, sent, sentMessages, reply };
   } finally {
     await updates?.return();
   }
