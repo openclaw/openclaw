@@ -321,10 +321,13 @@ suite.define(() => {
             await composer.fill(`/new ${firstMessage}`);
             await send.click();
             const releaseCreate = await gate.created;
-            await page.evaluate(
+            const pasted = await page.evaluate(
               async (png) => {
                 const image = new Blob([new Uint8Array(png)], { type: "image/png" });
                 await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
+                const [item] = await navigator.clipboard.read();
+                const pasted = await item.getType("image/png");
+                return [...new Uint8Array(await pasted.arrayBuffer())];
               },
               [...later],
             );
@@ -355,7 +358,7 @@ suite.define(() => {
             await bubble("I can see the image.").waitFor({ timeout: 30_000 });
             expect(sends.slice(sendCount)).toHaveLength(2);
             expect(sends.at(-1)?.attachments).toEqual([
-              expect.objectContaining({ content: later.toString("base64") }),
+              expect.objectContaining({ content: Buffer.from(pasted).toString("base64") }),
             ]);
             expect(imageInputs.slice(imageCount)).toHaveLength(2);
             expect(await thumbnails.count()).toBe(0);
