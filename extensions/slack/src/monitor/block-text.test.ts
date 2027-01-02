@@ -290,6 +290,12 @@ describe("reads lists back no worse than before native lists", () => {
     expect(
       resolveSlackMessageText({ ...message, blocks: [{ ...intro, block_id: "slack0" }, steps] }),
     ).toBe(`${prose}\n:one: Stage\nCheck logs\n${item}`);
+    expect(
+      resolveSlackMessageText({
+        text: "A longer message text",
+        blocks: [{ type: "section", block_id: marker, text: { type: "mrkdwn", text: "Short" } }],
+      }),
+    ).toBe("A longer message text");
   });
 
   const text = (value: string) => ({ type: "text", text: value });

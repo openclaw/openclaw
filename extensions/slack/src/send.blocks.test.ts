@@ -100,6 +100,12 @@ it("retries a generated native list with complete mrkdwn and the same delivery o
   expect(postedMessage(1)).toEqual(fallback);
 });
 
+it("sends a list as text only when native lists are off", async () => {
+  await send("- **First**\n- Second", { nativeLists: false });
+  expect(postedMessage()).toMatchObject({ text: "• *First*\n• Second" });
+  expect(postedMessage()).not.toHaveProperty("blocks");
+});
+
 it("reports the broadcast Markdown although Slack flattens a list message's text", async () => {
   client.chat.postMessage.mockImplementationOnce(({ text, blocks }) => ({
     ok: true,

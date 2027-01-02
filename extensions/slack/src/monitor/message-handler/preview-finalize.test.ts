@@ -95,7 +95,7 @@ describe("finalizeSlackPreviewEdit", () => {
       {
         ts: "171234.567",
         text: "7. :one: Stage   • Check logs 8. Deploy",
-        blocks: [{ type: "rich_text", block_id: marker, elements: [] }],
+        blocks: [{ ...message?.blocks?.[0], block_id: marker }],
       },
     ];
     const { client } = createClient(stored(message?.blocks?.[0]?.block_id));

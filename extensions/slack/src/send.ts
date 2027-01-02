@@ -115,6 +115,7 @@ type SlackSendOpts = {
   textIsSlackMrkdwn?: boolean;
   textIsSlackPlainText?: boolean;
   literalText?: boolean;
+  nativeLists?: false;
   authoredTextPlacement?: SlackAuthoredTextPlacement;
   nativeDataFallbackBaseText?: string;
   mediaMaxBytes?: number;
@@ -940,6 +941,7 @@ export async function sendMessageSlack(
         const resolvedChunks = prepareSlackSendTextChunks(trimmedMessage, textChunkLimit, {
           literal: opts.textIsSlackPlainText || opts.literalText,
           mrkdwn: opts.textIsSlackMrkdwn,
+          nativeLists: opts.nativeLists,
           tableMode: resolveMarkdownTableMode({
             cfg,
             channel: "slack",

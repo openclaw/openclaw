@@ -530,7 +530,12 @@ export function markdownToSlackMessages(
 export function prepareSlackSendTextChunks(
   text: string,
   limit: number,
-  options: SlackMarkdownOptions & { literal?: boolean; mrkdwn?: boolean; chunkMode?: ChunkMode },
+  options: SlackMarkdownOptions & {
+    literal?: boolean;
+    mrkdwn?: boolean;
+    nativeLists?: false;
+    chunkMode?: ChunkMode;
+  },
 ): SlackMarkdownMessage[] {
   if (!text) {
     return [];
@@ -546,7 +551,12 @@ export function prepareSlackSendTextChunks(
     }));
   }
   const messages = markdownToSlackMessages(text, limit, options);
-  return messages.length ? messages : [{ text }];
+  if (!messages.length) {
+    return [{ text }];
+  }
+  return options.nativeLists === false
+    ? messages.map((message) => ({ text: message.text }))
+    : messages;
 }
 
 function slackNativeListsNeedRoleProtection(text: string, blocks: readonly KnownBlock[]): boolean {

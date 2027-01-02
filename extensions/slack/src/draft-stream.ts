@@ -78,6 +78,7 @@ export function createSlackDraftStream(params: {
         accountId: params.accountId,
         ...(params.eventScope ? { client: params.eventScope.client } : {}),
         ...(update.blocks ? { blocks: update.blocks } : {}),
+        nativeLists: false,
       },
     );
 
@@ -141,6 +142,7 @@ export function createSlackDraftStream(params: {
             identity: params.identity,
             eventScope: params.eventScope,
             ...(visibleUpdate.textIsSlackMrkdwn ? { textIsSlackMrkdwn: true } : {}),
+            nativeLists: false,
             ...(params.metadata ? { metadata: params.metadata } : {}),
             ...(visibleUpdate.blocks ? { blocks: visibleUpdate.blocks } : {}),
           });

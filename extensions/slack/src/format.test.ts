@@ -571,6 +571,16 @@ describe("Slack Markdown message lists", () => {
     });
   });
 
+  it("does not turn a package version into an email link", () => {
+    const [message] = markdownToSlackMessages(
+      "Use @slack/types@3.3.1\n\n- Bump lodash@4.17.21\n- Ask ops@example.com",
+      4000,
+    );
+    const sent = JSON.stringify(message?.blocks);
+    expect(sent.match(/mailto:[^"|]+/gu)).toEqual(["mailto:ops@example.com"]);
+    expect(sent).toContain("Bump lodash@4.17.21");
+  });
+
   it("links a bare URL that follows a colon", () => {
     expect(readMarkedBlocks(markdownToSlackMessages("- Docs:https://a.com", 4000)[0])).toEqual([
       {
@@ -618,6 +628,12 @@ describe("Slack Markdown message lists", () => {
       "a broadcast nested in an escaped angle token",
       "- &lt;example &lt;!here&gt;&gt;",
       "• &lt;example &lt;!here&gt;&gt;",
+    ],
+    ["an emoji with a skin tone", "- :wave::skin-tone-3: Hi", "• :wave::skin-tone-3: Hi"],
+    [
+      "an emoji in a link label",
+      "- [:rocket: Deploy](https://example.com)",
+      "• <https://example.com|:rocket: Deploy>",
     ],
     ["an empty ordered item", "1. First\n2.\n3. Third", "1. First\n2. \n3. Third"],
     [
@@ -676,9 +692,17 @@ describe("Slack Markdown message lists", () => {
         4000,
       );
       expect(readMarkedBlocks(message)).toEqual([
-        { type: "section", text: { type: "mrkdwn", text: `Before ${mention}`, verbatim: true } },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `Before ${mention}`, verbatim: true },
+          expand: true,
+        },
         { type: "rich_text", elements: [list("bullet", 0, `Inside ${mention}`)] },
-        { type: "section", text: { type: "mrkdwn", text: `After ${mention}`, verbatim: true } },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `After ${mention}`, verbatim: true },
+          expand: true,
+        },
       ]);
     },
   );
@@ -695,6 +719,7 @@ describe("Slack Markdown message lists", () => {
         text: "See <https://example.com/a?b=1&amp;c=2|*https://example.com/a?b=1&amp;c=2*>, <http://www.example.org|www.example.org>, <mailto:ops@example.com|ops@example.com>, <https://example.net> and `https://code.example`.",
         verbatim: true,
       },
+      expand: true,
     });
   });
 
@@ -713,11 +738,12 @@ describe("Slack Markdown message lists", () => {
       4000,
     );
     expect(readMarkedBlocks(message)).toEqual([
-      { type: "section", text: { type: "mrkdwn", text: "*Before*", verbatim: true } },
+      { type: "section", text: { type: "mrkdwn", text: "*Before*", verbatim: true }, expand: true },
       { type: "rich_text", elements: [list("bullet", 0, "List")] },
       {
         type: "section",
         text: { type: "mrkdwn", text: "```\n- code\n1. code\n```\nAfter", verbatim: true },
+        expand: true,
       },
     ]);
     expect(markdownToSlackMessages("```\n- code\n```", 4000)).toEqual([

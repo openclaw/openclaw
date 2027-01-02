@@ -222,10 +222,15 @@ describe("Slack edits", () => {
       {
         conversationReadOrigin: "direct-operator",
         preparedEditText: "1. ~old~ new",
-        contentIsSlackMrkdwn: true,
+        nativeLists: false,
       },
     );
     expectUpdate("1. ~old~ new");
+  });
+
+  it("edits a list as text only when native lists are off", async () => {
+    await edit("- **First**\n- Second", { nativeLists: false });
+    expectUpdate("• *First*\n• Second");
   });
 
   it("does not reparse rendered mrkdwn edits as Markdown lists", async () => {

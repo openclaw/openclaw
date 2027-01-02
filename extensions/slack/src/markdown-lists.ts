@@ -13,7 +13,7 @@ import { SLACK_MAX_BLOCKS } from "./blocks-input.js";
 import { SLACK_SECTION_TEXT_MAX } from "./presentation.js";
 
 const SLACK_INLINE_TOKEN =
-  /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
+  /<([^>\n]+)>|((?<![\w/])(?:https?:\/\/|www\.)[^\s<>]+|(?<![\w.+-])[\w.+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+)|:([a-z0-9_+-]+):(?!\/\/)/giu;
 
 const SLACK_NATIVE_LIST_BLOCK_ID_PREFIX = "openclaw_text_";
 
@@ -26,7 +26,15 @@ export function readSlackNativeListMarker(
   blocks: readonly unknown[] | undefined,
 ): string | undefined {
   const blockId = asOptionalRecord(blocks?.[0])?.block_id;
-  return typeof blockId === "string" && blockId.startsWith(SLACK_NATIVE_LIST_BLOCK_ID_PREFIX)
+  return typeof blockId === "string" &&
+    blockId.startsWith(SLACK_NATIVE_LIST_BLOCK_ID_PREFIX) &&
+    blocks?.some((raw) => {
+      const elements = asOptionalRecord(raw)?.elements;
+      return (
+        Array.isArray(elements) &&
+        elements.some((element) => asOptionalRecord(element)?.type === "rich_text_list")
+      );
+    })
     ? blockId
     : undefined;
 }
@@ -119,6 +127,9 @@ function pushInlineText(
     let tokenText = match[0];
     let token: RichTextElement | undefined;
     if (match[3]) {
+      if (match[3].startsWith("skin-tone-")) {
+        return false;
+      }
       token = { type: "emoji", name: match[3], style };
     } else if (match[2]) {
       tokenText = trimBareLink(match[2]);
@@ -254,7 +265,7 @@ function renderListItem(
     const elementStyle = Object.keys(style).length ? style : undefined;
     const link = links.find((span) => span.start <= start && span.end >= end);
     start = end;
-    if (link && !isSlackRichTextUrl(link.href)) {
+    if (link && (!isSlackRichTextUrl(link.href) || /:[a-z0-9_+-]+:/iu.test(text))) {
       return undefined;
     }
     if (link) {
@@ -416,7 +427,11 @@ export function renderSlackMarkdownLists(
       return false;
     }
     if (text) {
-      blocks.push({ type: "section", text: { type: "mrkdwn", text, verbatim: true } });
+      blocks.push({
+        type: "section",
+        text: { type: "mrkdwn", text, verbatim: true },
+        expand: true,
+      });
       richText = undefined;
       list = undefined;
     }

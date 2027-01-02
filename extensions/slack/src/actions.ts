@@ -410,7 +410,7 @@ export async function editSlackMessage(
   channelId: string,
   messageId: string,
   content: string,
-  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[] } = {},
+  opts: SlackActionClientOpts & { blocks?: (Block | KnownBlock)[]; nativeLists?: false } = {},
 ) {
   await applySlackMessageEdit(channelId, messageId, content, opts);
 }
@@ -434,7 +434,7 @@ export async function editSlackRenderedMessage(
   await applySlackMessageEdit(channelId, messageId, content, {
     ...opts,
     preparedEditText: content,
-    contentIsSlackMrkdwn: true,
+    nativeLists: false,
   });
 }
 
@@ -446,13 +446,13 @@ export async function applySlackMessageEdit(
     blocks?: (Block | KnownBlock)[];
     nativeListBlocks?: (Block | KnownBlock)[];
     preparedEditText?: string;
-    contentIsSlackMrkdwn?: boolean;
+    nativeLists?: false;
   },
 ): Promise<string> {
   let renderedContent = opts.preparedEditText;
   let nativeListBlocks = opts.blocks == null ? opts.nativeListBlocks : undefined;
   const derivesNativeLists =
-    opts.blocks == null && nativeListBlocks === undefined && !opts.contentIsSlackMrkdwn;
+    opts.blocks == null && nativeListBlocks === undefined && opts.nativeLists !== false;
   if (renderedContent === undefined || derivesNativeLists) {
     const accountId =
       opts.accountId ?? (opts.cfg ? resolveDefaultSlackAccountId(opts.cfg) : undefined);

@@ -259,14 +259,6 @@ async function dispatchSlackMessageWithSetup(
       replyRenderPlan.mode === "single"
         ? replyRenderPlan.text.trim()
         : replyRenderPlan.fallbackText.trim();
-    const nativeListBlocks =
-      !slackBlocks?.length && !requiresSeparateFallbackDelivery && replySourceText
-        ? markdownToSlackMessages(
-            replySourceText.trim(),
-            Number.POSITIVE_INFINITY,
-            markdownOptions,
-          )[0]?.blocks
-        : undefined;
     const previewFinalText =
       replyRenderPlan.mode === "single" && replyRenderPlan.textIsSlackMrkdwn
         ? trimmedFinalText
@@ -311,7 +303,14 @@ async function dispatchSlackMessageWithSetup(
           return {
             text: previewFinalText,
             blocks: slackBlocks,
-            nativeListBlocks,
+            nativeListBlocks:
+              !slackBlocks?.length && replySourceText
+                ? markdownToSlackMessages(
+                    replySourceText.trim(),
+                    Number.POSITIVE_INFINITY,
+                    markdownOptions,
+                  )[0]?.blocks
+                : undefined,
             threadTs,
           };
         },

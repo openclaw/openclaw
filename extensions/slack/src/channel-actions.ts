@@ -353,7 +353,7 @@ export function createSlackActions(
           {
             ...ctx.toolContext,
             preparedEditText: accessibleContent,
-            contentIsSlackMrkdwn: Boolean(presentation),
+            nativeLists: presentation ? false : undefined,
           },
         );
       }
