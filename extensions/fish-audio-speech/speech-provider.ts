@@ -30,6 +30,8 @@ const FISH_AUDIO_MAX_OWN_VOICE_PAGES = 20;
 const FISH_AUDIO_MODELS = [
   "drama-3",
   "drama-3-preview",
+  "s3-pro",
+  "s3-pro-free",
   "s2.1-pro-free",
   "s2.1-pro",
   "s2-pro",

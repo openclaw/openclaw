@@ -189,8 +189,13 @@ it("rejects a blank API key before network access", async () => {
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it("lists S3 Pro so voice-model refs such as fish-audio/s3-pro are not dropped", () => {
+  expect(provider.models).toEqual(expect.arrayContaining(["s3-pro", "s3-pro-free"]));
+});
+
 it.each([
   ["model", "drama-3-preview", { model: "drama-3-preview" }],
+  ["model", "s3-pro", { model: "s3-pro" }],
   ["topp", "1", { topP: 1 }],
   ["speed", "0.5", { speed: 0.5 }],
 ] as const)("accepts %s=%s directives", (key, value, overrides) => {

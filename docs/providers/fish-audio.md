@@ -64,6 +64,8 @@ Without `speakerVoiceId`, Fish Audio uses its default voice.
 | `s2.1-pro`        | Default. Production S2.1 service with your plan's service guarantees. |
 | `drama-3`         | Natural-language voice direction and word-level delivery tags.        |
 | `drama-3-preview` | Preview of Drama 3. Behavior and availability may change.             |
+| `s3-pro`          | S3 Pro, Fish Audio's current recommended model. Billed to API credit. |
+| `s3-pro-free`     | S3 Pro under Fish Audio's free fair-use limits.                       |
 | `s2-pro`          | Previous S2 generation.                                               |
 | `s1`              | Previous generation with parenthesized emotion controls.              |
 | `s2.1-pro-free`   | Promotional access ended on August 31, 2026.                          |
