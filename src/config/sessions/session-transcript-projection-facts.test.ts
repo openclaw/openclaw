@@ -251,6 +251,46 @@ it("serves committed actor postimages without projection SQL and confines facts 
   });
 });
 
+it("keeps an imported chat readable when an unrelated selection was invalid", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      {
+        type: "leaf",
+        id: "skipped",
+        parentId: "user",
+        targetId: "user",
+        appendParentId: "missing",
+      },
+      { type: "leaf", id: "kept", parentId: "user", targetId: "user" },
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "user",
+        summary: "summary",
+        firstKeptEntryId: "kept",
+        tokensBefore: 10,
+      },
+    ]);
+    f.write(() => {
+      markIndexDirty(f.database.db, f.scope.sessionId);
+      reconcileIndex(f.database.db, f.scope.sessionId);
+    });
+    expect(
+      readProjection(
+        f.database,
+        f.scope,
+        (projection) =>
+          resolveTranscriptBoundaryWindow(projection, "context")?.keptMessagePositions,
+      ),
+    ).toEqual({ kind: "value", value: [0] });
+    const context = readBoundedContext(f.scope, { maxBytes: 64_000, maxEvents: 10 });
+    const range = context.firstKeptRanges.get("compact");
+    assert(range);
+    expect(context.events.slice(range.startIndex, range.endIndex)).toMatchObject([{ id: "user" }]);
+  });
+});
+
 it("resolves a later selection only inside the admitted transcript snapshot", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const f = fixture([

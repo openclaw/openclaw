@@ -548,7 +548,7 @@ export function resolveSqliteKeptId(
   id: string,
   beforeSeq?: number,
 ) {
-  return resolveCanonicalParentId(id, createKeptControlReader(projection, beforeSeq));
+  return resolveCanonicalParentId(id, createKeptControlReader(projection, "read", beforeSeq));
 }
 
 export function typedNavigationCount(
@@ -585,6 +585,7 @@ export function typedNavigationCount(
 
 export function createKeptControlReader(
   projection: CurrentTranscriptProjection,
+  intent: "read" | "rewrite",
   beforeSeq?: number,
 ) {
   const {
@@ -597,7 +598,7 @@ export function createKeptControlReader(
   const fromNavigation = (id: string, seq: number) => {
     const rows = readTranscriptNavigationEvents(database, sessionId, seq);
     tree = scanSessionTranscriptTree(rows);
-    if (tree.hasInvalidLeafControl) {
+    if (intent === "rewrite" && tree.hasInvalidLeafControl) {
       throw new Error("Invalid transcript retention selection");
     }
     return getTranscriptControlParent(tree.byId.get(id));

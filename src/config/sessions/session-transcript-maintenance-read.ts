@@ -506,7 +506,7 @@ export function readSessionTranscriptMaintenance(
         const keptTargets = resolveRewriteKeptTargets(
           request.firstKeptIds,
           events,
-          createKeptControlReader(projection),
+          createKeptControlReader(projection, "rewrite"),
         );
         return {
           kind: "transcript-maintenance" as const,
