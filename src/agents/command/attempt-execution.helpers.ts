@@ -306,11 +306,12 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
     scanCompleteTranscript?: boolean;
   },
 ): Promise<boolean> {
+  const requireCompleteScan = params.scanCompleteTranscript === true;
   const expectedPath = claudeCliSessionTranscriptPath(params);
   if (!expectedPath) {
-    return false;
+    return requireCompleteScan;
   }
-  return await readCliTranscriptFile(expectedPath, false, async (fh, size) => {
+  return await readCliTranscriptFile(expectedPath, requireCompleteScan, async (fh, size) => {
     let lastAssistantToolUseIds: Set<string> = new Set();
     let answeredToolResultIds: Set<string> = new Set();
     let activeAssistantMessageId: string | undefined;
@@ -346,17 +347,15 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
         }
       }
     };
-    if (params.scanCompleteTranscript) {
-      await visitClaudeCliProjectEntries(expectedPath, undefined, visit, size);
-    } else if (params.throughCheckpointId !== undefined) {
-      const found = await visitClaudeCliProjectEntries(
+    if (requireCompleteScan || params.throughCheckpointId !== undefined) {
+      const complete = await visitClaudeCliProjectEntries(
         expectedPath,
-        params.throughCheckpointId,
+        requireCompleteScan ? undefined : params.throughCheckpointId,
         visit,
         size,
       );
-      if (!found) {
-        return false;
+      if (!complete) {
+        return requireCompleteScan;
       }
     } else {
       await visitClaudeTranscriptTail(fh, size, visit);

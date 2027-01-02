@@ -4,6 +4,7 @@ import * as privateTempWorkspace from "@openclaw/fs-safe/temp";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as claudeHistory from "../../gateway/cli-session-history.claude.js";
 import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
@@ -367,6 +368,30 @@ describe("CLI execution cancellation", () => {
       { type: "content_block_stop", index: 0 },
       { type: "content_block_start", index: 1, content_block: resultA },
     ].map((event) => ({ type: "stream_event", event }));
+
+    it.each(["read error", "incomplete visit"])(
+      "does not bind after a matched Read when the final scan fails: %s",
+      async (failure) => {
+        const scan = vi.spyOn(claudeHistory, "visitClaudeCliProjectEntries");
+        if (failure === "read error") {
+          scan.mockRejectedValueOnce(new Error("Transcript read failed"));
+        } else {
+          scan.mockResolvedValueOnce(false);
+        }
+        await expectStoppedToolSession(false, async function* (sessionId, transcript) {
+          for (const record of read) {
+            await fs.appendFile(transcript, JSON.stringify({ ...record, sessionId }) + "\n");
+            yield { ...record, session_id: sessionId };
+          }
+        });
+        expect(scan).toHaveBeenCalledExactlyOnceWith(
+          expect.any(String),
+          undefined,
+          expect.any(Function),
+          expect.any(Number),
+        );
+      },
+    );
 
     it.each([
       { name: "same-row server search", frames: [together], disk: [together], bind: true },
