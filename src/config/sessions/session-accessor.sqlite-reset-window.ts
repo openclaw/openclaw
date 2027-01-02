@@ -59,6 +59,7 @@ type ResetMessageWindow = {
   boundarySeq: number;
   boundaryType: "reset" | "compaction";
   firstKeptActivePosition?: number;
+  unresolvedFirstKept?: true;
   contextPrefixEventCount: number;
   keptMessagePositions: number[];
   contextPrefixSizeBytes: number;
@@ -373,7 +374,7 @@ function findLatestResetMessageWindow(
     let id = firstKeptEntryId;
     let indexedFirstKept = lookup(id);
     if (!indexedFirstKept) {
-      const target = resolveSqliteKeptId(projection, id, latestBoundary.seq);
+      const target = resolveSqliteKeptId(projection, id, beforeRawSeq);
       if (target && target !== id) {
         id = target;
         indexedFirstKept = lookup(id);
@@ -450,6 +451,11 @@ function findLatestResetMessageWindow(
     boundarySeq: latestBoundary.seq,
     boundaryType: includesBoundary ? "compaction" : "reset",
     firstKeptActivePosition,
+    ...(typeof firstKeptEntryId === "string" &&
+    firstKeptEntryId !== latestBoundary.event_id &&
+    firstKeptActivePosition === undefined
+      ? { unresolvedFirstKept: true as const }
+      : {}),
     contextPrefixEventCount,
     keptMessagePositions,
     contextPrefixSizeBytes,
@@ -478,7 +484,7 @@ export function resolveTranscriptBoundaryWindow(
     ) {
       return cached.window;
     }
-    if (cached.generation === generation && cached.window) {
+    if (cached.generation === generation && cached.window && !cached.window.unresolvedFirstKept) {
       const latestBoundary = readLatestActiveBoundaryMetadata(projection, scope);
       if (latestBoundary?.seq === cached.window.boundarySeq) {
         if (!uncommitted) {

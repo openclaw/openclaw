@@ -893,6 +893,7 @@ export function createSessionTranscriptActiveContextReader(
         ),
         ...(boundary ? [[boundary.seq, boundary.active_position] as const] : []),
       ]),
+      fence?.beforeRawSeq,
     );
     const omittedAfterBoundary = boundary && omittedPosition > boundary.active_position;
     const version = projection.version;

@@ -27,6 +27,7 @@ export function readBoundedRetentionRanges(
   detachedSequences?: ReadonlySet<number>,
   omittedPosition = -1,
   activePositions?: ReadonlyMap<number, number>,
+  beforeRawSeq?: number,
 ): SessionTranscriptBoundedActiveContext["firstKeptRanges"] {
   const sequences = new Map<string, number>();
   const positions = new Map<string, number>();
@@ -75,7 +76,7 @@ export function readBoundedRetentionRanges(
     if (sequences.has(id)) {
       continue;
     }
-    const target = resolveSqliteKeptId(projection, id, cut.seq);
+    const target = resolveSqliteKeptId(projection, id, beforeRawSeq);
     if (target && target !== id) {
       cut.firstKeptEntryId = target;
       if (!sequences.has(target)) {

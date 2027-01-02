@@ -251,6 +251,48 @@ it("serves committed actor postimages without projection SQL and confines facts 
   });
 });
 
+it("resolves a later selection only inside the admitted transcript snapshot", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      {
+        type: "compaction",
+        id: "compact",
+        parentId: "assistant",
+        summary: "summary",
+        firstKeptEntryId: "selection",
+        tokensBefore: 10,
+      },
+    ]);
+    const retained = (beforeRawSeq?: number) =>
+      readProjection(
+        f.database,
+        f.scope,
+        (projection) =>
+          resolveTranscriptBoundaryWindow(projection, "context", beforeRawSeq)
+            ?.keptMessagePositions,
+      );
+    expect(retained()).toEqual({ kind: "value", value: [] });
+    f.write(() =>
+      f.append([
+        { type: "leaf", id: "selection", parentId: "compact", targetId: "user" },
+        { type: "leaf", id: "back", parentId: "user", targetId: "compact" },
+      ]),
+    );
+    f.write(() => reconcileIndex(f.database.db, f.scope.sessionId));
+    expect(retained()).toEqual({ kind: "value", value: [0, 1] });
+    expect(retained(3)).toEqual({ kind: "value", value: [] });
+    const context = readBoundedContext(f.scope, { maxBytes: 64_000, maxEvents: 10 });
+    const range = context.firstKeptRanges.get("compact");
+    assert(range);
+    expect(context.events.slice(range.startIndex, range.endIndex)).toMatchObject([
+      { id: "user" },
+      { id: "assistant" },
+    ]);
+  });
+});
+
 it("reads just the summary header for an indexed compaction that keeps itself", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const f = fixture([

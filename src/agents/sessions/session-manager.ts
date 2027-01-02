@@ -564,8 +564,6 @@ export class SessionManager extends SessionManagerBranching {
     return {
       sessionManager: prepared,
       replayBoundary: async (sourceId: string) => {
-        // A bounded branch exposes a clipped start. Replay the stored boundary and
-        // translate its anchor only once the full ID map includes forward references.
         const source = sourceEntry(sourceId);
         if (source?.type !== "compaction" && source?.type !== "reset") {
           throw new Error("Expected a transcript boundary to replay");
@@ -629,8 +627,6 @@ export class SessionManager extends SessionManagerBranching {
         const first = entries[0];
         const source = first && sources.get(first.id);
         const parentId = suffix ? suffix.parentId : source && this.boundedParentIds.get(source.id);
-        // Only automatic replay preserves an intervening hidden edge. An SDK
-        // writer can deliberately select the same visible predecessor instead.
         if (first && parentId !== undefined && (suffix || first.parentId === null)) {
           first.parentId = parentId;
           publication.boundedParentIds.set(first.id, first.parentId);
@@ -650,8 +646,6 @@ export class SessionManager extends SessionManagerBranching {
               (suffix ? latest?.timestamp : this.labelTimestampsById.get(targetId)) ??
               entry.timestamp;
           }
-          // An SDK writer may keep the original message even after copying it.
-          // Only replayed boundaries follow the source through the ID map.
           if (
             (entry.type === "compaction" || entry.type === "reset") &&
             original?.type === entry.type &&
@@ -660,8 +654,6 @@ export class SessionManager extends SessionManagerBranching {
           ) {
             const kept = original.firstKeptEntryId;
             const range = this.boundedFirstKeptById.get(original.id);
-            // With no suffix, navigation resolves controls and opaque links. Never
-            // substitute the first visible message for a clipped, persisted start.
             let start = suffix?.keptTargets.get(kept) ?? kept;
             if (suffix && !suffix.order.has(start)) {
               start =
@@ -687,8 +679,6 @@ export class SessionManager extends SessionManagerBranching {
               });
             }
           }
-          // Automatic copies keep transcript-only notices out of the prompt.
-          // A staged SDK replacement owns its own visibility.
           if (
             automaticReplay &&
             original?.type === "custom_message" &&
@@ -709,8 +699,6 @@ export class SessionManager extends SessionManagerBranching {
           for (const [id, parent] of this.logicalParentsById) {
             publication.logicalParentsById.set(id, parent);
           }
-          // A clipped start belongs to the branch that crossed its stored edge.
-          // Copying the visible turn onto another root does not copy that prefix.
           for (const [boundary, sourceId] of replayedBoundaries) {
             const range = this.boundedFirstKeptById.get(sourceId);
             if (!range?.truncated || sources.get(boundary)?.id !== sourceId) {

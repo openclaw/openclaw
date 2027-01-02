@@ -546,7 +546,7 @@ function readActiveTranscriptAppendParentId(
 export function resolveSqliteKeptId(
   projection: CurrentTranscriptProjection,
   id: string,
-  beforeSeq: number,
+  beforeSeq?: number,
 ) {
   return resolveCanonicalParentId(id, createKeptControlReader(projection, beforeSeq));
 }
