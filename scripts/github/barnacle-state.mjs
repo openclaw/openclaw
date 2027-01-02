@@ -94,6 +94,9 @@ export function cheapProtection(pr, policy = "response") {
   const stale = policy === "stale";
   if (
     labelsOf(pr).some((label) => {
+      if (policy === "capacity" && pr.head && label === READY_FOR_MAINTAINER) {
+        return false;
+      }
       if (
         stale &&
         (label === "maintainer" ||
@@ -953,7 +956,7 @@ export async function snapshotOf(
   io,
   number,
   kind = "pull-request",
-  inspectChecks = true,
+  inspectChecksOption = true,
 ) {
   const get = () =>
     io.call(
@@ -961,6 +964,8 @@ export async function snapshotOf(
       kind === "issue" ? { issue_number: number } : { pull_number: number },
     );
   const { data: pr } = await get();
+  const inspectChecks =
+    typeof inspectChecksOption === "function" ? inspectChecksOption(pr) : inspectChecksOption;
   const base = { issue_number: number };
   const observations = await Promise.allSettled([
     io.pages(github.rest.issues.listComments, base),
@@ -1016,7 +1021,7 @@ export async function snapshotOf(
       }
       cursors.add(after);
       const response = await io.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId login} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,${inspectChecks ? "$head:GitObjectID!," : ""}$after:String){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){${inspectChecks ? "object(oid:$head){...on Commit{oid statusCheckRollup{state}}}" : ""} pullRequest(number:$number){id lastEditedAt reviewDecision reviews(first:100,after:$after){nodes{id databaseId:fullDatabaseId submittedAt state lastEditedAt commit{oid} author{__typename ...on User{id:databaseId login} ...on Bot{id:databaseId}}} pageInfo{hasNextPage endCursor}}}}}`,
         { number, ...(inspectChecks ? { head: pr.head.sha } : {}), after },
       );
       checkRollup =
@@ -1102,6 +1107,7 @@ export async function snapshotOf(
     ci,
     statuses,
     checkRollup,
+    reviewDecision: meta.reviewDecision,
     ownershipProtection: ownerProtection,
     historyProtection,
     unstable,
