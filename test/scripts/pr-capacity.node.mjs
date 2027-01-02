@@ -440,6 +440,8 @@ describe("capacity withdrawals", () => {
   }
   for (const [name, change] of Object.entries({
     "other closer": (row) => (row.timeline.at(-1).actor = bot),
+    "earlier closure": (row) => (row.timeline.at(-1).created_at = row.comments.at(-1).created_at),
+    "unrelated later closure": (row) => (row.timeline.at(-1).created_at = now),
     "another commenter": (row) => (row.comments.at(-1).user = bot),
     "earlier comment": (row) =>
       Object.assign(row.comments.at(-1), { created_at: at(5), updated_at: at(5) }),
@@ -543,7 +545,7 @@ describe("capacity withdrawals", () => {
       assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
     });
   }
-  for (const failure of ["lost response", "unavailable readback", "rejected write"]) {
+  for (const failure of ["lost response", "unavailable readback", "rejected write", "wrong App"]) {
     it("continues to the next issue: " + failure, async () => {
       const h = withdrawal();
       const api = h.github.rest.issues;
@@ -553,9 +555,12 @@ describe("capacity withdrawals", () => {
       api.createComment = async (params) => {
         attempts.push(params.issue_number);
         if (params.issue_number === 1 && failure === "rejected write") {
-          throw new Error(failure);
+          throw Object.assign(new Error(failure), { status: 403 });
         }
         const response = await create(params);
+        if (params.issue_number === 1 && failure === "wrong App") {
+          h.rows.get(1).comments[0].performed_via_github_app.id = 99;
+        }
         if (params.issue_number === 1 && failure === "lost response") {
           h.rows
             .get(3)
@@ -571,7 +576,9 @@ describe("capacity withdrawals", () => {
         return get(params);
       };
       if (failure === "rejected write") {
-        await assert.rejects(h.run(), /unconfirmed.*#1/i);
+        await assert.rejects(h.run(), /unconfirmed.*#1.*create.*403/i);
+      } else if (failure === "wrong App") {
+        await assert.rejects(h.run(), /unconfirmed.*#1.*receipt mismatch/i);
       } else {
         await h.run();
       }

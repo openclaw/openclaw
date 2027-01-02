@@ -492,7 +492,8 @@ function explicitWithdrawal(snapshot, event, since) {
     !contraryIntent.test(pr.body) &&
     closed?.event === "closed" &&
     closed.actor?.id === pr.user.id &&
-    time(closed.created_at) >= time(reason?.created_at) &&
+    time(closed.created_at) >= at &&
+    time(closed.created_at) <= at + 1000 &&
     before?.event === "commented" &&
     Number.isSafeInteger(before.id) &&
     before.id === reason?.id &&
@@ -659,20 +660,30 @@ export async function reportCapacityWithdrawal({
       continue;
     }
     const body = `To free a PR slot, the author closed [PR #${pr.number}](https://github.com/${repository}/pull/${pr.number}) without merging it.\n\n${marker}\n`;
+    let failure = "create";
     try {
       const { data: posted } = await io.call(github.rest.issues.createComment, { ...target, body });
+      failure = "readback";
       const { data: stored } = await io.call(github.rest.issues.getComment, {
         comment_id: posted.id,
       });
       if (verifiedComment(stored, body, expectedAppId)) {
         continue;
       }
-    } catch {
-      core.info(`Checking the withdrawal receipt on #${number} after an uncertain response.`);
+      failure = "receipt mismatch";
+    } catch (error) {
+      if (Number.isInteger(error.status)) {
+        failure += ` HTTP ${error.status}`;
+      }
     }
-    const receipts = await io.pages(github.rest.issues.listComments, target).catch(() => []);
+    const receipts = await io.pages(github.rest.issues.listComments, target).catch((error) => {
+      failure += Number.isInteger(error.status)
+        ? `; receipt lookup HTTP ${error.status}`
+        : "; receipt lookup failed";
+      return [];
+    });
     if (!receipts.some((comment) => verifiedComment(comment, body, expectedAppId))) {
-      unconfirmed.push(`#${number}`);
+      unconfirmed.push(`#${number} (${failure})`);
     }
   }
   if (unconfirmed.length) {
