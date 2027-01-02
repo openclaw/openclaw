@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionsResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<
@@ -114,9 +115,17 @@ vi.mock("../config/io.js", () => ({
 
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { callGateway } from "../gateway/call.js";
+import { enableConsoleCapture } from "../logging/console.js";
+import { flushLogger, getResolvedLoggerSettings, setLoggerOverride } from "../logging/logger.js";
+import { loggingState } from "../logging/state.js";
+import {
+  captureConsoleSnapshot,
+  restoreConsoleSnapshot,
+} from "../logging/test-helpers/console-snapshot.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { registerAttachCli } from "./attach-cli.js";
+import { isCommandJsonOutputMode } from "./program/json-mode.js";
 
 const activeActions = new Set<Promise<void>>();
 function runAttach(...args: string[]) {
@@ -140,6 +149,8 @@ async function waitForSpawn(action: Promise<void>) {
 const calls = (method: string) => gatewayCalls.filter((call) => call.method === method);
 
 describe("openclaw attach (action)", () => {
+  const logDirs = useAutoCleanupTempDirTracker(afterEach);
+
   beforeEach(() => {
     spawned = createDeferred();
     revokeStarted = createDeferred();
@@ -228,6 +239,53 @@ describe("openclaw attach (action)", () => {
     }
   });
 
+  it.each([
+    { args: ["--print-config"], json: true },
+    { args: ["--bin", "--print-config"], json: false },
+  ])("resolves parsed output mode for $args", async ({ args, json }) => {
+    const program = new Command();
+    await registerAttachCli(program);
+    const attach = program.commands[0]!;
+    attach.parseOptions(args);
+    expect(isCommandJsonOutputMode(attach, ["node", "openclaw", "attach", ...args])).toBe(json);
+  });
+
+  it("keeps the handoff and reminder out of captured diagnostics", async ({ onTestFinished }) => {
+    const snapshot = captureConsoleSnapshot();
+    const { consolePatched, rawConsole } = loggingState;
+    onTestFinished(() => {
+      restoreConsoleSnapshot(snapshot);
+      Object.assign(loggingState, { consolePatched, rawConsole });
+      setLoggerOverride(null);
+    });
+    const dir = logDirs.make("attach-log-");
+    setLoggerOverride({ level: "info", file: join(dir, "openclaw-YYYY-MM-DD.log") });
+    const { defaultRuntime: runtime } =
+      await vi.importActual<typeof import("../runtime.js")>("../runtime.js");
+    vi.mocked(defaultRuntime.writeJson).mockImplementationOnce(runtime.writeJson);
+    using error = vi.spyOn(defaultRuntime, "error").mockImplementation(runtime.error);
+    using stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    using stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    console.info = vi.fn();
+    loggingState.consolePatched = false;
+    enableConsoleCapture();
+    console.info("capture control");
+
+    await runAttach("--print-config");
+    await flushLogger();
+
+    const log = readFileSync((await getResolvedLoggerSettings()).file!, "utf8");
+    expect(log).toContain("capture control");
+    expect(log).not.toContain("Grant is live");
+    expect(log).not.toContain(grant().token);
+    expect(error).not.toHaveBeenCalled();
+    const output = JSON.parse(stdout.mock.calls.map(([chunk]) => String(chunk)).join(""));
+    expect(output.env).toEqual(grant().env);
+    expect(stderr).toHaveBeenCalledWith(
+      `Grant is live until ${output.expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${output.configPath} when done.\n`,
+    );
+  });
+
   it("preserves a global-scope URL main session when granting attach access", async () => {
     await runAttach(
       "https://gateway.example/base/dashboard/ops",
@@ -261,9 +319,7 @@ describe("openclaw attach (action)", () => {
       launch: ["claude", "--strict-mcp-config", "--mcp-config", configPath],
     });
     expect(defaultRuntime.writeStdout).not.toHaveBeenCalled();
-    expect(logs).toEqual([
-      `ERR:Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${configPath} when done.`,
-    ]);
+    expect(logs).toEqual([]);
     expect(existsSync(configPath)).toBe(true);
     expect(gatewayCalls.some((call) => call.method === "attach.revoke")).toBe(false);
   });

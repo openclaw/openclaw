@@ -11,6 +11,7 @@ import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
+import { setCommandJsonMode } from "./program/json-mode.js";
 import {
   callSessionTargetGateway,
   resolveSessionTarget,
@@ -38,8 +39,11 @@ export function writeClaudeMcpConfig(mcpConfig: AttachGrant["mcpConfig"]) {
 }
 
 export async function registerAttachCli(program: Command) {
-  program
-    .command("attach")
+  setCommandJsonMode(
+    program.command("attach"),
+    "output",
+    ({ command }) => command.getOptionValue("printConfig") === true,
+  )
     .description("Attach Claude Code to a gateway session with scoped MCP tools")
     .argument("[target]", "Control UI URL, host/agent/ref, short ref, or agent:... key")
     .option("--session <key>", "Gateway session key to bind (default: main session)", (value) => {
@@ -154,8 +158,8 @@ export async function registerAttachCli(program: Command) {
               configPath: config.path,
               launch: [opts.bin, ...claudeArgs],
             });
-            defaultRuntime.error(
-              `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
+            process.stderr.write(
+              `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.\n`,
             );
             keepGrant = true;
             return;
