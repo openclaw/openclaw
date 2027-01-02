@@ -72,6 +72,38 @@ async function capture(page: Page, directory: string | undefined, name: string) 
 }
 
 suite.define(() => {
+  it("forgets microphone access only through the current desktop document", async () => {
+    await suite.withPage({}, async ({ page }) => {
+      await installMockGateway(page);
+      const requests = await installAdapter(page);
+      await page.goto(`${suite.server.baseUrl}settings/connection`);
+      const settings = page.locator("openclaw-connection-page");
+      await settings.getByText("Connected", { exact: true }).waitFor();
+      const forget = settings.getByRole("button", { name: "Forget microphone access" });
+      expect(await settings.getByText("Microphone access", { exact: true }).count()).toBe(0);
+      await ready(page, "studio-document", "profile:studio");
+      const publish = (remembered: boolean) =>
+        page.evaluate(
+          (detail) =>
+            window.dispatchEvent(new CustomEvent("openclaw:native-gateways-changed", { detail })),
+          { ...snapshot, currentId: "profile:studio", microphoneAccessRemembered: remembered },
+        );
+      await publish(true);
+      await settings.getByText(/Studio can use your microphone/).waitFor();
+      await forget.click();
+      await expect.poll(requests).toEqual([
+        {
+          command: "gateway_request",
+          params: { message: { type: "forget-microphone" }, token: "studio-document" },
+        },
+      ]);
+      expect(await forget.isVisible()).toBe(true);
+      await publish(false);
+      await settings.getByText(/No saved permission for Studio/).waitFor();
+      expect(await forget.count()).toBe(0);
+    });
+  });
+
   it.each(["index.html?mode=stopped", "gateways.html"])(
     "keeps one dismissible native Gateway notice on %s without modal alerts",
     async (file) => {
