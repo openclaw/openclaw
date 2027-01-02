@@ -552,6 +552,30 @@ it.each(["original", "replacement", null])(
   },
 );
 
+it.each([
+  { command: "/reset", confirmed: true },
+  { command: "/reset", confirmed: false },
+  { command: "/clear", confirmed: true },
+  { command: "/clear", confirmed: false },
+])(
+  "drops the old position behind an own $command only once it succeeded: $confirmed",
+  async ({ command, confirmed }) => {
+    const queue = await saveOffline("anchor", command, "After");
+    expect(queue.at(-1)).toMatchObject({ text: "After", expectedLeafEntryId: "anchor" });
+    const send = vi.fn(ack("ok"));
+    const host = makeAnchoredHost({
+      "chat.send": send,
+      "sessions.reset": { ok: true, key: "agent:main", entry: { sessionId: "original" } },
+    });
+    host.confirmConversationReset = async () => confirmed;
+    await subscribeAndResumeIdle(host);
+    await waitForFast(() => expect(host.chatQueue).toEqual([]));
+    const sent = requireRecord(send.mock.lastCall?.[0], "message behind the command");
+    expect(sent.message).toBe("After");
+    expect(sent.expectedLeafEntryId === "anchor").toBe(!confirmed);
+  },
+);
+
 it.each(["busy", "rejected"] as const)(
   "keeps the offline head ahead of later inputs after %s",
   async (mode) => {
