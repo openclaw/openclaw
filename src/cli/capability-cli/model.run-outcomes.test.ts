@@ -353,43 +353,27 @@ it("rejects --file before sending it to a text-only local model", async () =>
 it.each([
   [undefined, undefined],
   ["vllm/Qwen/Qwen3-32B", "Qwen/Qwen3-32B"],
-  ["vllm/DEMO", "demo"],
+  ["vllm/DEMO", "DEMO"],
+  ["vllm/qwen/qwen3-32b", "qwen/qwen3-32b"],
+  ["ollama/Team-Model", "Team-Model"],
 ] as const)(
-  "uses the remote agent and its Gateway catalog for model %s",
+  "forwards the original model spelling to the remote agent for %s",
   async (model, expectedModel) =>
     withOpenClawTestState({}, async (state) => {
       await state.writeConfig({
         agents: { entries: { main: {} } },
         gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
       });
-      if (model) {
-        mocks.callGateway.mockResolvedValueOnce({
-          models: ["demo", "qwen/qwen3-32b", "Qwen/Qwen3-32B"].map((id) => ({
-            provider: "vllm",
-            id,
-            name: id,
-          })),
-        });
-      }
       mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
       await runModel("--gateway", "--agent", "Work", ...(model ? ["--model", model] : []));
-      expect(mocks.callGateway).toHaveBeenCalledTimes(model ? 2 : 1);
-      if (model) {
-        expect(mocks.callGateway).toHaveBeenNthCalledWith(
-          1,
-          expect.objectContaining({
-            method: "models.list",
-            params: expect.objectContaining({ agentId: "work" }),
-          }),
-        );
-      }
+      expect(mocks.callGateway).toHaveBeenCalledTimes(1);
       expect(mocks.callGateway).toHaveBeenLastCalledWith(
         expect.objectContaining({
           method: "agent",
           params: expect.objectContaining({
             agentId: "work",
             sessionKey: expect.stringMatching(/^agent:work:/),
-            ...(model ? { provider: "vllm", model: expectedModel } : {}),
+            ...(model ? { provider: model.split("/")[0], model: expectedModel } : {}),
           }),
         }),
       );

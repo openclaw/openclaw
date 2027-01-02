@@ -395,7 +395,7 @@ export async function resolveEmbeddedModelSelection(params: {
     if (explicitProviderOverride && !explicitModel) {
       throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
     }
-    const explicitRef =
+    const requestedRef =
       explicitProviderOverride && explicitModel
         ? normalizeAgentCommandModelRef(
             params.cfg,
@@ -412,8 +412,25 @@ export async function resolveEmbeddedModelSelection(params: {
               params.modelManifestContext,
             )
           : null;
-    if (!explicitRef) {
+    if (!requestedRef) {
       throw new Error("Invalid model override.");
+    }
+    let explicitRef = requestedRef;
+    if (
+      params.opts.modelRun &&
+      explicitProviderOverride &&
+      explicitModelOverride &&
+      !visibilityPolicy.allows(requestedRef)
+    ) {
+      const prefix = `${requestedRef.provider}/`;
+      const requestedId = requestedRef.model.toLowerCase();
+      const matches = [...visibilityPolicy.allowedKeys].filter(
+        (key) => key.startsWith(prefix) && key.slice(prefix.length).toLowerCase() === requestedId,
+      );
+      const [match] = matches;
+      if (match && matches.length === 1) {
+        explicitRef = { ...requestedRef, model: match.slice(prefix.length) };
+      }
     }
     assertOperatorModelAllowed(operatorAuthority, explicitRef);
     if (!visibilityPolicy.allows(explicitRef)) {

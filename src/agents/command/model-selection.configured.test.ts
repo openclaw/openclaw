@@ -525,6 +525,50 @@ describe("command selection with configured model facts", () => {
     },
   );
 
+  it.each([
+    ["qwen/qwen3-32b", "Qwen/Qwen3-32B"],
+    ["DEMO", "demo"],
+    ["Team-Model", "Team-Model"],
+  ])("selects the allowed one-shot model for %s", async (model, allowed) => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: [`custom/${allowed}`] };
+    fixture.inventory.mockReturnValue(customCatalog("Qwen/Qwen3-32B", "demo", "team-model"));
+    const opts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model,
+    };
+    expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: allowed });
+  });
+
+  it("rejects ambiguous one-shot model spellings and keeps ordinary overrides exact", async () => {
+    const fixture = createFixture();
+    fixture.inventory.mockReturnValue(customCatalog("Manual", "manual"));
+    const opts = { message: "Run", allowModelOverride: true, provider: "custom", model: "MANUAL" };
+    await expect(fixture.select({ opts })).rejects.toThrow("is not allowed");
+    fixture.defaults.modelPolicy = { allow: ["custom/manual", "custom/Manual"] };
+    await expect(fixture.select({ opts: { ...opts, modelRun: true } })).rejects.toThrow(
+      "is not allowed",
+    );
+  });
+
+  it("checks operator policy on the corrected one-shot model", async () => {
+    const fixture = createRestrictedFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/child"] };
+    const opts = {
+      ...fixture.opts,
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "CHILD",
+    };
+    await expect(fixture.select({ opts })).rejects.toThrow(
+      "Your operator role cannot use this model",
+    );
+  });
+
   it("applies both operator and agent policy to a permitted alias", async () => {
     const fixture = createRestrictedFixture();
     const opts = {
