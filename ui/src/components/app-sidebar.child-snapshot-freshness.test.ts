@@ -52,8 +52,8 @@ function result(sessions: SessionsListResult["sessions"]): SessionsListResult {
 }
 
 function childRequest(
-  parent: GatewaySessionRow,
-  list: (params: { offset?: number }) => unknown,
+  parent: GatewaySessionRow | GatewaySessionRow[],
+  list: (params: { spawnedBy?: string; offset?: number }) => unknown,
   other: GatewayRequestHandler = () => ({}),
 ): GatewayRequestHandler {
   return (method, params) => {
@@ -62,7 +62,7 @@ function childRequest(
     }
     if (method === "sessions.list") {
       const query = params as { spawnedBy?: string; offset?: number };
-      return query?.spawnedBy ? list(query) : result([parent]);
+      return query?.spawnedBy ? list(query) : result(Array.isArray(parent) ? parent : [parent]);
     }
     return other(method, params);
   };
@@ -257,6 +257,102 @@ it.each(["manual", "spawned"] as const)(
       expect(rowElement(sidebar, key)?.textContent).toContain("Follow up");
       expect(read).toHaveBeenCalledTimes(5);
     } finally {
+      disposeRoster(mounted);
+      vi.useRealTimers();
+    }
+  },
+);
+
+it.each(["manual", "folded"] as const)(
+  "recovers failed %s reads while an expanded idle branch is the only possible match",
+  async (placement) => {
+    vi.useFakeTimers();
+    const key = "agent:main:follow";
+    const manual = placement === "manual";
+    const worker: GatewaySessionRow = {
+      key: "agent:main:subagent:review",
+      kind: "direct",
+      spawnedBy: parentKey,
+      childSessions: [key],
+    };
+    const branch = manual ? parentKey : worker.key;
+    const link = manual ? { sidebarParentKey: parentKey } : { spawnedBy: branch };
+    const parent: GatewaySessionRow = {
+      key: parentKey,
+      kind: "direct",
+      label: "Review notes",
+      ...(manual
+        ? { sidebarMoves: { added: [key], removed: [] } }
+        : { childSessions: [worker.key] }),
+    };
+    const follow: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      label: "Follow up",
+      ...link,
+      updatedAt: 1,
+    };
+    const refresh = deferred<SessionsListResult>();
+    const read = vi
+      .fn(async () => result([follow]))
+      .mockResolvedValueOnce(result([follow]))
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce(
+        result([{ ...follow, updatedAt: 2, hasActiveRun: true, status: "running" }]),
+      );
+    const calls: (string | undefined)[] = [];
+    const mounted = await mountChildren(manual ? parent : [parent, worker], ({ spawnedBy }) => {
+      calls.push(spawnedBy);
+      return spawnedBy === branch ? read() : result([worker]);
+    });
+    const { sidebar, harness, sessions } = mounted;
+    sidebar.connected = true;
+    const retries = () =>
+      sidebar.querySelectorAll<HTMLButtonElement>("[data-retry-child-sessions]");
+    const change = async () => {
+      harness.publishEvent("sessions.changed", {
+        sessionKey: key,
+        agentId: "main",
+        reason: "patch",
+        ...link,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settleLitElement(sidebar);
+    };
+    const empty = "No active sessions match this filter";
+    try {
+      expandCollapsed(sidebar);
+      await waitForFast(() => expect(rowElement(sidebar, key)).not.toBeNull());
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      expect(sidebar.textContent).toContain(empty);
+      await change();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(sidebar.textContent).not.toContain(empty);
+      expect(
+        sidebar.querySelector('.sidebar-session-empty-hint[role="status"]')?.textContent,
+      ).toContain("Loading");
+      refresh.reject(new Error("Cannot load child sessions"));
+      await vi.advanceTimersByTimeAsync(0);
+      await settleLitElement(sidebar);
+      expect(sidebar.textContent).toContain("Cannot load child sessions");
+      expect(sidebar.textContent).not.toContain(empty);
+      expect(retries()).toHaveLength(1);
+      expect(retries()[0]?.getAttribute("aria-label")).toBe("Retry: Review notes");
+      await change();
+      expect(read).toHaveBeenCalledTimes(2);
+      calls.length = 0;
+      retries()[0]!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      await settleLitElement(sidebar);
+      expect(calls).toEqual([branch]);
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(retries()).toHaveLength(0);
+      expect(sidebar.querySelectorAll("[data-session-key]")).toHaveLength(1);
+      expect(rowElement(sidebar, key)?.textContent).toContain("Follow up");
+      expect(sessions.state.result?.sessions.map((row) => row.key)).not.toContain(key);
+    } finally {
+      refresh.resolve(result([follow]));
       disposeRoster(mounted);
       vi.useRealTimers();
     }

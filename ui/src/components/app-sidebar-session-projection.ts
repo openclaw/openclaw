@@ -127,8 +127,10 @@ export type SidebarVisibleSections = {
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
   grouped?: SidebarVisibleSections;
-  runningChildParents?: readonly RunningChildParent[];
-  runningSources?: SidebarRecentSession[];
+  runningChildParents?: {
+    sources: SidebarRecentSession[];
+    checks: readonly RunningChildParent[];
+  };
   /** The route kept a row the ordinary page window would not have shown. */
   routeShapedWindow?: boolean;
 };
@@ -189,20 +191,27 @@ export function runningChildFeedback(
     SessionDataOwner,
     "childSessionErrorsByParent" | "loadingChildSessionKeys" | "loadedChildSessionKeys"
   >,
-  parents: readonly RunningChildParent[] = [],
+  reads?: SidebarVisibleSections["runningChildParents"],
 ) {
-  const pending = parents.some(({ activityKeys }) =>
-    activityKeys.some(
-      (key) =>
-        !data.childSessionErrorsByParent.has(key) &&
-        (data.loadingChildSessionKeys.has(key) || !data.loadedChildSessionKeys.has(key)),
-    ),
-  );
-  if (!parents.length || !data.childSessionErrorsByParent.size) {
+  if (!reads) {
+    return { failed: [], pending: false };
+  }
+  const { sources, checks } = reads;
+  const pending =
+    checks.some(({ activityKeys }) =>
+      activityKeys.some(
+        (key) => !data.childSessionErrorsByParent.has(key) && !data.loadedChildSessionKeys.has(key),
+      ),
+    ) ||
+    (data.loadingChildSessionKeys.size > 0 &&
+      sources.some((session) =>
+        sidebarChildReadKeys(session).branch.some((key) => data.loadingChildSessionKeys.has(key)),
+      ));
+  if (!data.childSessionErrorsByParent.size) {
     return { failed: [], pending };
   }
   const remaining = new Set(data.childSessionErrorsByParent.keys());
-  const owners = parents.map(({ session, matches }) => ({
+  const owners = checks.map(({ session, matches }) => ({
     session,
     matches,
     keys: new Array<string>(),
@@ -238,6 +247,14 @@ export function runningChildFeedback(
     }
     if (keys.length) {
       failed.push({ label: session.label, keys });
+    }
+  }
+  for (const session of sources) {
+    if (!remaining.size) {
+      break;
+    }
+    if (remaining.delete(session.key)) {
+      failed.push({ label: session.label, keys: [session.key] });
     }
   }
   return { failed, pending };
@@ -732,7 +749,12 @@ export class SidebarSessionProjection {
         const directlyRunning = isSidebarRunWorking(session);
         const matches = directlyRunning || session.subagentSummary?.hasRunningDescendant;
         const checkActivity = session.hasActiveSubagentRun && !directlyRunning;
-        if (matches || checkActivity) {
+        if (
+          matches ||
+          checkActivity ||
+          this.children.isExpanded(session.key) ||
+          session.key === input.route.highlightedKey
+        ) {
           runningChildParents?.push({
             session,
             matches: Boolean(matches),
@@ -915,8 +937,7 @@ export class SidebarSessionProjection {
         },
       ],
       visibleRows: running,
-      runningChildParents,
-      runningSources: sources,
+      runningChildParents: { sources, checks: runningChildParents ?? [] },
       needsListButton: roster?.hasMore === true,
     };
   }
