@@ -244,7 +244,7 @@ defineDiscordVoiceTests((h) => {
     expect(sendMessageDiscord).not.toHaveBeenCalled();
   });
 
-  it.each([
+  it.each<{ name: string; channels: Record<string, object>; missing: boolean }>([
     { name: "a known name", channels: { lobby: deny }, missing: false },
     { name: "a missing name without tool rules", channels: {}, missing: true },
     { name: "a missing name with a tool rule", channels: { lobby: deny }, missing: true },

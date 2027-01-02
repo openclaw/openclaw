@@ -54,40 +54,15 @@ export async function loadVoiceChannelName(client: Client, id?: string) {
   return channel?.name ?? undefined;
 }
 
-async function canReadTarget(
-  client: Client,
-  session: VoiceSessionEntry["agentSessionContext"],
-  userId: string,
-): Promise<boolean> {
-  const { groupId = "", groupParentId = groupId, groupSpace: guildId = "" } = session;
-  if (!groupParentId) {
-    return false;
-  }
-  const [channel, thread, { rawData: guild }, member] = await Promise.all([
-    client.fetchChannel(groupParentId),
-    groupParentId === groupId ? undefined : client.fetchChannel(groupId),
-    client.fetchGuild(guildId),
-    client.fetchMember(guildId, userId),
-  ]);
-  session.groupChannel ??= channel.name ?? undefined;
-  return (
-    guild !== undefined &&
-    (await canReadDiscordChannelHistory(
-      { guildId, userId, guild, member, channel, source: thread ?? channel },
-      () => client.fetchThreadMember(groupId, userId),
-    ))
-  );
-}
-
 async function canUseTarget(
   params: Parameters<typeof resolveDiscordVoiceIngressContext>[0],
   speaker: Awaited<ReturnType<DiscordVoiceSpeakerContextResolver["resolveIdentity"]>>,
 ): Promise<boolean> {
-  const { entry, userId } = params;
+  const { client, entry, userId } = params;
   const session = entry.agentSessionContext;
-  const { groupId = "", groupSpace, groupParentId } = session;
+  const { groupId = "", groupSpace: guildId, groupParentId } = session;
   const policy = await params.readPolicy?.();
-  if (!groupSpace) {
+  if (!guildId) {
     return (
       policy?.dmEnabled === true &&
       entry.targetUserId === userId &&
@@ -96,32 +71,31 @@ async function canUseTarget(
           ...policy,
           sender: speaker,
           configuredAllowFrom: policy.allowFrom,
-          rest: params.client.rest,
+          rest: client.rest,
           eventKind: "message",
         })
       ).senderAccess.allowed
     );
   }
-  const access = canReadTarget(params.client, session, userId);
-  const readable = await withTimeout(access, TARGET_ACCESS_WAIT_MS, "access check").catch(
-    (error: unknown) => {
-      logger.warn(`discord voice: target access unavailable: ${formatErrorMessage(error)}`);
-      return false;
-    },
-  );
+  const isThread = groupParentId !== undefined;
+  const [source, parent, { rawData: guild }, member] = await Promise.all([
+    client.fetchChannel(groupId),
+    isThread ? client.fetchChannel(groupParentId) : undefined,
+    client.fetchGuild(guildId),
+    client.fetchMember(guildId, userId),
+  ]);
+  const channel = parent ?? source;
+  session.groupChannel ??= channel.name ?? undefined;
   const { groupChannel } = session;
-  if (!readable || !groupChannel) {
+  const access = guild && { guildId, userId, guild, member, channel, source };
+  const readThreadMember = () => client.fetchThreadMember(groupId, userId);
+  if (!access || !groupChannel || !(await canReadDiscordChannelHistory(access, readThreadMember))) {
     return false;
   }
-  const sender =
-    groupSpace === entry.guildId
-      ? speaker
-      : await params.speakerContext.resolveIdentity(groupSpace, userId);
   const guildInfo = resolveDiscordGuildEntry({
-    guild: { id: groupSpace, name: "" },
+    guild: { id: guildId, name: "" },
     guildEntries: (policy ?? params).discordConfig.guilds,
   });
-  const isThread = groupParentId !== undefined;
   const channelConfig = resolveDiscordChannelConfigWithFallback({
     guildInfo,
     channelId: groupId,
@@ -131,10 +105,13 @@ async function canUseTarget(
     parentName: isThread ? groupChannel : undefined,
     scope: isThread ? "thread" : "channel",
   });
-  const { memberRoleIds } = sender;
-  const { allowNameMatching } = policy ?? {};
-  const facts = { channelConfig, guildInfo, memberRoleIds, sender, allowNameMatching };
-  return resolveDiscordMemberAccessState(facts).memberAllowed;
+  return resolveDiscordMemberAccessState({
+    channelConfig,
+    guildInfo,
+    memberRoleIds: member.roles,
+    sender: speaker,
+    allowNameMatching: policy?.allowNameMatching,
+  }).memberAllowed;
 }
 
 export async function resolveDiscordVoiceIngressContext(params: {
@@ -175,8 +152,15 @@ export async function resolveDiscordVoiceIngressContext(params: {
   if (!access.ok) {
     return null;
   }
-  const turn =
-    entry.voiceSession && !(await canUseTarget(params, speaker)) ? entry.voiceSession : entry;
+  const inTarget = withTimeout(
+    entry.voiceSession ? canUseTarget(params, speaker) : Promise.resolve(true),
+    TARGET_ACCESS_WAIT_MS,
+    "access check",
+  ).catch((error: unknown) => {
+    logger.warn(`discord voice: target access unavailable: ${formatErrorMessage(error)}`);
+    return false;
+  });
+  const turn = (await inTarget) ? entry : (entry.voiceSession ?? entry);
   const session = turn.agentSessionContext;
   const scope = resolveDiscordPolicyScope({ ...params, ...session });
   const needsName = session.groupSpace && scope.needsName;

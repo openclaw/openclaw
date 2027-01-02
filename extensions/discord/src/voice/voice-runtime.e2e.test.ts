@@ -608,7 +608,6 @@ defineDiscordVoiceTests(
         guild: { id: "g1", name: "" },
         type: ChannelType.GuildVoice,
       });
-      client.fetchGuild.mockResolvedValue({ id: "g1", name: "Guild One" });
       client.fetchMember.mockResolvedValue({
         nickname: "Owner Nick",
         user: {
