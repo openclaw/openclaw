@@ -910,6 +910,12 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
   if (protection(before)) {
     return;
   }
+  if (beforeClose) {
+    context.capacityActivity ??= humanActivityAt(before);
+    if (context.capacityActivity !== humanActivityAt(before)) {
+      return;
+    }
+  }
   const body = responseClosureBody(before, rule);
   const existing = before.comments.findLast((comment) =>
     verifiedResponseReceipt(before, comment.id, body, context.barnacleAppId, true),

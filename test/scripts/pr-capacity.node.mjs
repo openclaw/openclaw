@@ -775,7 +775,7 @@ describe("protected contributor capacity", () => {
       assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
     });
   }
-  for (const change of ["hold", "reopened", "slot freed"]) {
+  for (const change of ["hold", "reopened", "slot freed", "human comment"]) {
     it(`withholds a stale closure after a push with ${change}`, async () => {
       const h = harness(21);
       h.onComment = (row) => {
@@ -783,7 +783,15 @@ describe("protected contributor capacity", () => {
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
         row.pr.head.sha = "d".repeat(40);
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
-        if (change === "hold") {
+        if (change === "human comment") {
+          row.comments.push({
+            id: 800,
+            user: author,
+            body: "Please check this handoff",
+            created_at: now,
+            updated_at: now,
+          });
+        } else if (change === "hold") {
           row.pr.labels.push({ name: HOLD });
         } else if (change === "reopened") {
           row.timeline.push({ event: "reopened", id: 900, created_at: now, actor: author });
@@ -793,6 +801,7 @@ describe("protected contributor capacity", () => {
       };
       await h.run();
       assert.deepEqual(h.closed(), []);
+      assert.equal(h.writes.filter((write) => write.kind === "comment").length, 1);
     });
   }
   it("ignores stale label-only and stale-head events", async () => {
