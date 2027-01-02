@@ -531,6 +531,7 @@ describe("cron trigger evaluation", () => {
   it.each([
     [
       "before the condition check",
+      undefined,
       {
         admitScheduledOccurrence: async () => {
           throw new CronHumanOwnerUnavailableError("requester-access-ended");
@@ -539,25 +540,30 @@ describe("cron trigger evaluation", () => {
     ],
     [
       "during the condition check",
+      1,
       {
         evaluateCronTrigger: async () => {
           throw new CronHostRefusalError(operatorRefusalText("role-denies", "run this automation"));
         },
       },
     ],
-  ])("sends nothing to the result webhook when access is refused %s", async (_when, deps) => {
-    const sendCronWebhook = vi.fn();
-    const h = await createHarness({ ...deps, sendCronWebhook });
-    const job = await h.cron.add(
-      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
-    );
-    await runWhenDue(h.cron, job.id);
-    expect(h.cron.getJob(job.id)).toMatchObject({
-      enabled: true,
-      state: { lastRunStatus: "error", lastDeliveryStatus: "not-requested" },
-    });
-    expect(sendCronWebhook).not.toHaveBeenCalled();
-  });
+  ])(
+    "sends nothing to the result webhook when access is refused %s",
+    async (_when, triggerEvalCount, deps) => {
+      const sendCronWebhook = vi.fn();
+      const h = await createHarness({ ...deps, sendCronWebhook });
+      const job = await h.cron.add(
+        watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+      );
+      await runWhenDue(h.cron, job.id);
+      expect(h.cron.getJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { lastRunStatus: "error", lastDeliveryStatus: "not-requested" },
+      });
+      expect(h.cron.getJob(job.id)?.state.triggerEvalCount).toBe(triggerEvalCount);
+      expect(sendCronWebhook).not.toHaveBeenCalled();
+    },
+  );
 
   it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {
     const sendCronWebhook = vi.fn();

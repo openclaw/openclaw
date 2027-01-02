@@ -1032,13 +1032,16 @@ it.each([
         },
         { timeout: 120_000 },
       );
-      const accessAlerts = () => observed.alerts.filter((text) => /access|role/u.test(text)).length;
+      const accessAlerts = () =>
+        observed.alerts.filter(
+          (text) => !text.includes("The run was interrupted before it finished."),
+        );
       await pass(20);
       const waiting = await read(id);
       expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
       expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
       expect(waitingCause(waiting)).toBe(cause);
-      expect(accessAlerts()).toBe(1);
+      expect(accessAlerts()).toEqual([expect.stringMatching(/access|role/u)]);
       expect(existsSync(marker)).toBe(false);
 
       const runTurn = vi
@@ -1055,7 +1058,7 @@ it.each([
         if (kind === "command") {
           expect(readFileSync(marker, "utf8")).toBe("ran\n");
         }
-        expect(accessAlerts()).toBe(1);
+        expect(accessAlerts()).toEqual([expect.stringMatching(/access|role/u)]);
       } finally {
         runTurn.mockRestore();
       }
