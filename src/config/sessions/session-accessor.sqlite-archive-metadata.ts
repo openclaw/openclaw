@@ -42,45 +42,44 @@ function readTranscriptArchiveRows(
     return [];
   }
   const kysely = getNodeSqliteKysely<ArchiveDatabase>(db);
-  const selected = sqliteStringSet(selectors);
-  // archive_name is stored after archive_blob, so a table scan reads every blob. CROSS JOIN
-  // keeps the requested names outer, so each seeks the unique archive_name index whatever the
-  // planner statistics say; with IN, stale or full-list estimates choose the scan.
-  const identities = kysely
-    .selectFrom(
-      sqliteStringSetEntries(encodeSqliteStringSet([...new Set(archiveNames)])).as("name"),
-    )
-    .crossJoin("session_transcript_archives")
-    .whereRef("archive_name", "=", "name.value")
-    .select((expression) => [
-      "archive_name as archiveName",
-      "session_id as sessionId",
-      "session_key as sessionKey",
-      expression.lit(0).as("createdAt"),
-    ]);
-  const query = kysely
-    .selectFrom("session_transcript_archives")
-    .select((expression) => [
-      "archive_name as archiveName",
-      "session_id as sessionId",
-      "session_key as sessionKey",
-      (ordered ? expression.ref("created_at") : expression.lit(0)).as("createdAt"),
-    ])
-    .$if(ordered, (ordering) => ordering.orderBy("created_at").orderBy("session_id"))
-    .where((expression) =>
-      expression.or([
-        ...(selectors.length > 0
-          ? [expression("session_id", "in", selected), expression("session_key", "in", selected)]
-          : []),
-        ...(archiveNames.length > 0
-          ? [expression("archive_name", "in", sqliteStringSet(archiveNames))]
-          : []),
-      ]),
-    );
-  const rows = executeSqliteQuerySync(
-    db,
-    ordered || selectors.length > 0 ? query : identities,
-  ).rows;
+  const query =
+    ordered || selectors.length > 0
+      ? kysely
+          .selectFrom("session_transcript_archives")
+          .select((expression) => [
+            "archive_name as archiveName",
+            "session_id as sessionId",
+            "session_key as sessionKey",
+            (ordered ? expression.ref("created_at") : expression.lit(0)).as("createdAt"),
+          ])
+          .$if(ordered, (ordering) => ordering.orderBy("created_at").orderBy("session_id"))
+          .where((expression) => {
+            const selected = sqliteStringSet(selectors);
+            return expression.or([
+              ...(selectors.length > 0
+                ? [
+                    expression("session_id", "in", selected),
+                    expression("session_key", "in", selected),
+                  ]
+                : []),
+              ...(archiveNames.length > 0
+                ? [expression("archive_name", "in", sqliteStringSet(archiveNames))]
+                : []),
+            ]);
+          })
+      : kysely
+          .selectFrom(
+            sqliteStringSetEntries(encodeSqliteStringSet([...new Set(archiveNames)])).as("name"),
+          )
+          .crossJoin("session_transcript_archives")
+          .whereRef("archive_name", "=", "name.value")
+          .select((expression) => [
+            "archive_name as archiveName",
+            "session_id as sessionId",
+            "session_key as sessionKey",
+            expression.lit(0).as("createdAt"),
+          ]);
+  const rows = executeSqliteQuerySync(db, query).rows;
   return rows
     .map((row) =>
       Object.assign(row, { agentId: resolveAgentIdFromSessionKey(row.sessionKey, agentId) }),
