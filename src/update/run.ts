@@ -11,8 +11,9 @@ import {
   resolveGitInstallDir,
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
+import { unwritablePackageAdvice } from "../cli/update-cli/update-command-admit-service-account.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
+import { formatErrorMessage, formatUncaughtError, hasErrnoCode } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -115,7 +116,7 @@ export async function prepareUpdate(params: {
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
-  admitTarget?: (current: boolean) => Promise<void>;
+  admitTarget?: (current: boolean, version?: string) => Promise<void>;
   restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -127,7 +128,7 @@ export async function prepareUpdate(params: {
   const deadline = Date.now() + timeoutMs;
   const remainingMs = () => Math.max(1, deadline - Date.now());
   const probeOptions = () => ({ timeoutMs: Math.min(10_000, remainingMs()) });
-  const { channel, sha } = params;
+  const { channel, sha, signal } = params;
   const { env = process.env, node = process.execPath, tag, requestedChannel } = params;
   const prefix = resolvePrefix(env);
   const recordStep = (step: UpdateRunStep) =>
@@ -199,8 +200,9 @@ export async function prepareUpdate(params: {
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
   let gitCheckout: string | undefined;
+  let lock: Awaited<ReturnType<typeof acquireUpdateLock>> | undefined;
   try {
-    const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
+    lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
     if (!lock.acquired) {
       return await fail("update-running", `Update ${lock.lock.runId} is already running.`);
     }
@@ -416,12 +418,12 @@ export async function prepareUpdate(params: {
       }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {
-        await params.admitTarget?.(false);
+        await params.admitTarget?.(false, packageTarget?.version);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
           "package-not-writable",
-          `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
+          `The global package at ${runningRoot} is not writable. ${await unwritablePackageAdvice(env, runningRoot, packageTarget?.spec, params.restart)}`,
         );
       }
       const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
@@ -566,8 +568,7 @@ export async function prepareUpdate(params: {
         );
       }
       await verifyServingRelease(serving);
-      releaseRoot = await publishStaging(staging);
-      staging = undefined;
+      releaseRoot = await publishStaging(staging, { deadlineAtMs: deadline, signal });
       if (target.kind === "git") {
         const repaired = await runCommandWithTimeout(
           ["git", "-C", target.checkout, "worktree", "repair", releaseRoot],
@@ -665,7 +666,7 @@ export async function prepareUpdate(params: {
       }
       throw error;
     } finally {
-      const abandonedRoot = staging?.releaseRoot ?? releaseRoot;
+      const abandonedRoot = releaseRoot ?? staging?.releaseRoot;
       if (
         abandonedRoot &&
         (!releaseRoot || (await readTrial(prefix))?.target !== path.relative(prefix, releaseRoot))
@@ -677,7 +678,7 @@ export async function prepareUpdate(params: {
           ).catch(() => undefined);
         }
         await fs
-          .rm(staging?.path ?? path.dirname(abandonedRoot), { recursive: true, force: true })
+          .rm(path.dirname(abandonedRoot), { recursive: true, force: true })
           .catch(() => undefined);
       }
       try {
@@ -689,6 +690,13 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
+    if (!lock && ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))) {
+      return await fail(
+        "prefix-not-writable",
+        `OpenClaw couldn’t write to ${path.join(prefix, "releases")}. Check the folder’s permissions and whether the drive is read-only, then retry.`,
+        formatErrorMessage(error),
+      );
+    }
     return await fail(
       "update-failed",
       "The update failed. No new version was activated.",

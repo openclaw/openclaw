@@ -43,7 +43,11 @@ import type {
 } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
-import { nativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
+import {
+  isNativeAndroidHost,
+  isNativeWebChromeHost,
+  nativeEmbedHost,
+} from "./native-web-chrome.ts";
 import { resolveOnboardingMode } from "./onboarding-mode.ts";
 import {
   hasOperatorApprovalsAccess,
@@ -70,16 +74,13 @@ const FocusDashboard = lazy(() => import("./app-root-focus-view.tsx"), {
 });
 
 const TerminalPanel = lazy(() => import("../components/terminal/terminal-panel-registration.tsx"), {
-  export: "TerminalPanelHost",
+  export: "FocusTerminalPanel",
 });
 const DesktopPanel = lazy(() => import("../components/desktop/desktop-panel-solid.tsx"), {
   export: "DesktopPanel",
 });
 const BrowserDocument = lazy(() => import("../components/browser/browser-document.tsx"), {
   export: "BrowserDocument",
-});
-const BoardDocument = lazy(() => import("../components/board/board-document.tsx"), {
-  export: "OpenClawBoardDocument",
 });
 const ApprovalPage = lazy(() => import("../pages/approval/approval-page.tsx"), {
   export: "ApprovalPage",
@@ -110,7 +111,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   }>();
   let shell: SolidReadinessShell | undefined;
   const login = connectedElementRef<HTMLElement>();
-  const terminalElement = connectedElementRef<HTMLElement & { readonly available?: boolean }>();
+  const terminalElement = connectedElementRef<
+    HTMLElement & Pick<HTMLElementTagNameMap["openclaw-terminal-panel"], "available" | "toolbar">
+  >();
   const translations = projectI18n(i18n);
   const t = translations.t;
   const gateway = projectGateway(context.gateway);
@@ -251,7 +254,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
   }
 
   onSettled(() => {
-    const disconnectViewport = connectShellViewport();
+    const disconnectViewport = connectShellViewport(() => {
+      const route = context.router.getState();
+      return (route.pendingMatches[0] ?? route.matches[0])?.routeId === "chat";
+    });
     const disconnectTooltips = installTitleTooltips(host.ownerDocument);
     const embedHost = nativeEmbedHost();
     host.ownerDocument.documentElement.classList.toggle(
@@ -267,6 +273,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     if (embedHost) {
       void import("../styles/native-embed.css");
     }
+    const androidHost = isNativeAndroidHost();
+    host.ownerDocument.documentElement.classList.toggle("openclaw-native-android", androidHost);
     void import("../components/session-progress-hovercard-registration.ts");
     if (window) {
       Object.defineProperty(window, "openclawControlUi", {
@@ -279,7 +287,7 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         terminal: TerminalPanel,
         desktop: DesktopPanel,
         browser: BrowserDocument,
-        dashboard: BoardDocument,
+        dashboard: FocusDashboard,
       }[focusTarget.kind];
       void component.preload().catch(() => {});
     }
@@ -492,12 +500,18 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               available={available()}
               agentId={agentId()}
               themeMode={themeMode()}
-              fullscreen={true}
+              onReconnect={() => snapshot().client?.reconnectNow("terminal reconnect requested")}
             />
             <openclaw-toast-host />
           </Show>
         </LazyRootBoundary>
-        <Show when={!connected() && snapshot().lastError === null}>
+        <Show
+          when={
+            !connected() &&
+            snapshot().lastError === null &&
+            !(terminal() && available() && terminalElement.read()?.toolbar)
+          }
+        >
           <Splash />
         </Show>
         <Show when={!available() && (connected() || snapshot().lastError)}>
@@ -658,15 +672,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                 snapshot={snapshot()}
                 renderSplash={Splash}
                 renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
-                renderDocument={(documentProps) => (
-                  <BoardDocument
-                    {...documentProps}
-                    gatewaySnapshot={snapshot()}
-                    sessions={context.sessions}
-                    onDocumentClose={isNativeWebChromeHost() ? null : closeDocument}
-                    ref={notifyMounted}
-                  />
-                )}
+                onClose={closeDocument}
+                onMounted={notifyMounted}
               />
             </LazyRootBoundary>
           </Match>

@@ -44,7 +44,7 @@ import {
   getPendingStoredChatPickerPatch,
 } from "./chat-settings-patches.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
-import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
+import { hasOpenSessionTurn, isChatBusy } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 
 export async function sendQueuedChatMessage(
@@ -94,6 +94,14 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
+    if (
+      queued?.admissionPending &&
+      onRetryRoute() &&
+      host.currentSessionId &&
+      queued.sessionId !== host.currentSessionId
+    ) {
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    }
     const refresh = options?.refreshTarget;
     if (refresh && !host.chatLoading && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
       const current = readQueuedMessageById(host, id);
@@ -126,7 +134,7 @@ export async function sendQueuedChatMessage(
     return (
       !options?.canDispatch ||
       options.canDispatch() ||
-      (!options.retryAbortedAttempt && failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR))
+      failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR)
     );
   };
   if (!reviewed && !retryOwnerIsCurrent()) {
@@ -166,9 +174,7 @@ export async function sendQueuedChatMessage(
   const needsHistory =
     reviewed ||
     (!queued.sendAttempts &&
-      (!queued.offlineTarget ||
-        !options?.offlineAdmission ||
-        options.offlineAdmission.mode === "history"));
+      !(queued.offlineTarget && queued.queueMode && options?.offlineAdmission));
   const history = needsHistory
     ? waitForQueuedChatHistory(host, queued, queuedSessionKey, options)
     : undefined;
@@ -278,7 +284,7 @@ export async function deliverChatQueueItem(
         visible &&
         !admittedItem.queueMode &&
         !sendOptions.allowActiveRunSend &&
-        (isChatBusy(host) || hasDirectSessionRun(host))
+        (isChatBusy(host) || hasOpenSessionTurn(host))
       ) {
         const parked = finishChatDeliveryAdmission(host, admittedItem, storageMode, sendOptions);
         if (typeof parked === "string") {

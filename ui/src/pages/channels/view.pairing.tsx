@@ -187,7 +187,7 @@ export function renderChannelPairingQueue(props: ChannelsProps) {
       <SettingsSection
         title={t("channels.pairing.title")}
         description={t("channels.pairing.subtitle")}
-        count={snapshot()?.requests.length || undefined}
+        count={requests().length || undefined}
         actions={
           <ChannelRefresh
             updatedAt={props.canManagePairing ? props.channels.pairingLastSuccess : null}
@@ -460,11 +460,11 @@ function PairingPromptContent(params: {
           <button
             type="button"
             class={["btn", approving() ? "primary" : "danger"]}
-            disabled={!params.props.channels.connected || busy()}
+            disabled={!params.props.channels.connected || busy() || params.props.checkingPairing}
             onClick={() => params.props.onPairingPromptConfirm()}
           >
             {t(
-              busy()
+              busy() || params.props.checkingPairing
                 ? "common.loading"
                 : reef() && !approving()
                   ? "channels.reef.decline"

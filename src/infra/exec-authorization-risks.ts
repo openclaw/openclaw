@@ -127,7 +127,7 @@ export function hasUnquotedShellExpansionSource(value: string, zsh = false): boo
 function isShellExpansionDynamicArgument(risk: CommandRisk): boolean {
   return (
     risk.kind === "dynamic-argument" &&
-    /(?:\$[A-Za-z0-9_@*?#$!-]|\$\{|`|\$\(|\$\[|[<>]\()/u.test(risk.text)
+    /(?:\{[^{}]*\.\.|\$[A-Za-z0-9_@*?#$!"-]|\$\{|`|\$\(|\$\[|[<>]\()/u.test(risk.text)
   );
 }
 

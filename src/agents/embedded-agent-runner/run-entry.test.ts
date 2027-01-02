@@ -395,7 +395,9 @@ describe("runEmbeddedAgentEntry", () => {
     async (settlement) => {
       const committed = settlement === "committed side effect";
       usePrimaryFallback(async (params, result) => {
-        expect(await classify(params, result)).toBe(committed ? undefined : null);
+        expect(await classify(params, result)).toEqual(
+          committed ? undefined : { stopReason: "returned_terminal_error" },
+        );
       });
       const run = await runEntry({
         selection: { cfg: {}, provider: "provider", model: "model" },
@@ -449,7 +451,6 @@ describe("runEmbeddedAgentEntry", () => {
       {
         error: { kind: "retry_limit", message: "provider failed" },
         stopReason: "error",
-        modelFallbackStopReason: "idle_timeout_circuit_breaker",
       },
     ],
   ] as const)("does not finalize a %s candidate", async (_label, status, meta) => {

@@ -78,6 +78,26 @@ describe("pixverse video generation provider", () => {
     return { models: { providers: { pixverse } } };
   }
 
+  it("declares audio unsupported only for template requests", async () => {
+    const provider = buildPixVerseVideoGenerationProvider();
+    const resolve = (providerOptions?: Record<string, unknown>) =>
+      provider.resolveModelCapabilities?.({
+        provider: "pixverse",
+        model: "v6",
+        cfg: {},
+        providerOptions,
+      });
+    const templateCapabilities = {
+      generate: { supportsAudio: false },
+      imageToVideo: { enabled: true, supportsAudio: false },
+    };
+    expect(await resolve({ templateId: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ template_id: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ templateId: 0 })).toBeUndefined();
+    expect(await resolve({ seed: 7 })).toBeUndefined();
+    expect(await resolve()).toBeUndefined();
+  });
+
   it("redacts the configured tenant from a rejected submission", async () => {
     post.mockResolvedValueOnce(
       releasedResponse(new Response("bad tenant studio", { status: 400 })),
@@ -101,6 +121,41 @@ describe("pixverse video generation provider", () => {
       "PixVerse video generation task 123 timed out after 7000ms",
     );
   });
+
+  it.each([503, 401, "connection"] as const)(
+    "keeps the submitted task ID and error details after %s poll failures",
+    async (failure) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+      const connectionError = new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
+      poll.mockImplementation(async () => {
+        if (failure !== "connection") {
+          return new Response("bad tenant studio", { status: failure });
+        }
+        throw connectionError;
+      });
+
+      const result = generateVideo({ cfg: mockTenantConfig() }).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const error = await result;
+      expect(error).toMatchObject({
+        message:
+          failure === "connection"
+            ? "PixVerse video generation task 123: fetch failed"
+            : `PixVerse video generation task 123: PixVerse video status request failed (HTTP ${failure}): bad tenant ***`,
+      });
+      if (failure === "connection") {
+        expect(error).toBe(connectionError);
+      } else {
+        expect(error).toMatchObject({ status: failure });
+      }
+      expect(post).toHaveBeenCalledOnce();
+      expect(poll).toHaveBeenCalledTimes(failure === 401 ? 1 : 2);
+    },
+  );
 
   it("submits text-to-video, releases before polling, and returns the output URL", async () => {
     const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });

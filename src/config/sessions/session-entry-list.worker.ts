@@ -12,7 +12,6 @@ import {
 } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -78,6 +77,7 @@ import type {
   SessionStoreProjectionWorkerInput,
   SessionStoreProjectionWorkerResult,
 } from "./session-store-projection.types.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 const RESTART_RECOVERY_ROW_BYTES = 64 * 1024;
 const RESTART_RECOVERY_MARKER_BYTES = 8 * 1024;
@@ -129,7 +129,7 @@ function cleanupCandidate(
 
   const target = cleanup.sessionKey?.trim().toLowerCase();
   const ids: string[] = [];
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const distinctIds = db.selectFrom("session_nodes").select("current_session_id").distinct();
   let query = distinctIds;
   if (target?.startsWith("agent:") && readSqliteTextEncoding(database.db) === "UTF-8") {
@@ -191,7 +191,7 @@ function readSessionEntryPage(
   allowOversizedRow = false,
   unseededKeys?: Set<string>,
 ): ListPage {
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const {
     activeSubagentCandidates,
     cleanup,
@@ -224,7 +224,9 @@ function readSessionEntryPage(
   let candidates = db
     .selectFrom("session_nodes")
     .select(["session_key", "current_session_id", "updated_at"])
-    .$if(activeSubagentCandidates !== undefined, (query) => query.select("created_via"))
+    .$if(activeSubagentCandidates !== undefined, (query) =>
+      query.select(["created_via", "parent_session_key"]),
+    )
     .orderBy("session_key")
     .limit(limit);
   if (after !== undefined) {
@@ -256,13 +258,17 @@ function readSessionEntryPage(
 
   const identities = executeSqliteQuerySync(database.db, candidates).rows;
   const selected = identities.filter(
-    ({ session_key: key, current_session_id: id, created_via }) => {
+    ({ session_key: key, current_session_id: id, created_via, parent_session_key }) => {
       if (isInternalSessionEffectsKey(key)) {
         unseededKeys?.add(key);
         return false;
       }
       if (activeSubagentCandidates !== undefined) {
-        return isSubagentSessionKey(key) || created_via === "spawn";
+        return (
+          isSubagentSessionKey(key) ||
+          created_via === "spawn" ||
+          (created_via === "operator" && Boolean(parent_session_key))
+        );
       }
       if (cronRetention || expiredCronRuns) {
         return (

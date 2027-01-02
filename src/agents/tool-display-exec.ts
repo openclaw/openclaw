@@ -4,9 +4,12 @@ import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text
 import { formatInlineCodeSpan } from "../shared/markdown-code.js";
 import {
   binaryName,
+  findHeredocGroupEnd,
   hasShellCompoundCommand,
+  type HeredocMarker,
   optionValue,
   parseHeredocMarker,
+  readShellLine,
   scanTopLevelChars,
   parseShellWords,
   parseShellOptions,
@@ -86,7 +89,7 @@ function summarizeKnownExec(words: string[], hereInput?: ShellWords["hereInput"]
       stash: "stash git changes",
     };
 
-    const mappedSummary = sub ? map[sub] : undefined;
+    const mappedSummary = sub && Object.hasOwn(map, sub) ? map[sub] : undefined;
     if (mappedSummary) {
       return mappedSummary;
     }
@@ -272,7 +275,8 @@ function summarizeKnownExec(words: string[], hereInput?: ShellWords["hereInput"]
       lint: "run lint",
       run: positional[1] ? `run ${positional[1]}` : "run script",
     };
-    return map[sub] ?? `run ${bin} ${sub}`;
+    const mappedSummary = Object.hasOwn(map, sub) ? map[sub] : undefined;
+    return mappedSummary ?? `run ${bin} ${sub}`;
   }
 
   if (bin === "node" || bin === "python" || bin === "python3" || bin === "ruby" || bin === "php") {
@@ -363,21 +367,16 @@ function summarizePipeline(stage: string): string | undefined {
   return summarize(stage);
 }
 
-type HeredocTerminator = {
-  value: string;
-  stripLeadingTabs: boolean;
-};
-
-function collectHeredocTerminators(commandLine: string): HeredocTerminator[] {
-  const terminators: HeredocTerminator[] = [];
+function collectHeredocMarkers(commandLine: string): HeredocMarker[] {
+  const markers: HeredocMarker[] = [];
   scanTopLevelChars(commandLine, (_char, index) => {
     const marker = parseHeredocMarker(commandLine, index, /\s/u);
     if (marker) {
-      terminators.push(marker);
+      markers.push(marker);
     }
     return true;
   });
-  return terminators;
+  return markers;
 }
 
 function commandWithoutHeredocBodies(command: string): string | undefined {
@@ -385,32 +384,26 @@ function commandWithoutHeredocBodies(command: string): string | undefined {
     return undefined;
   }
 
-  const lines = command.split(/\r?\n/u);
   const summaryLines: string[] = [];
   let foundHeredoc = false;
+  let lineStart = 0;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
+  while (lineStart < command.length) {
+    const { line, end } = readShellLine(command, lineStart);
     summaryLines.push(line);
+    lineStart = end + 1;
 
-    const terminators = collectHeredocTerminators(line);
-    if (terminators.length === 0) {
+    const markers = collectHeredocMarkers(line);
+    if (markers.length === 0) {
       continue;
     }
     foundHeredoc = true;
 
-    for (const terminator of terminators) {
-      index += 1;
-      while (index < lines.length) {
-        const candidate = terminator.stripLeadingTabs
-          ? (lines[index] ?? "").replace(/^\t+/u, "")
-          : (lines[index] ?? "");
-        if (candidate === terminator.value) {
-          break;
-        }
-        index += 1;
-      }
+    const bodyEnd = findHeredocGroupEnd(command, markers, lineStart);
+    if (bodyEnd === undefined) {
+      break;
     }
+    lineStart = bodyEnd + 1;
   }
 
   if (!foundHeredoc) {

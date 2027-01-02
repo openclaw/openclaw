@@ -23,4 +23,11 @@ export * from "../utils/sanitize-unicode.js";
 export * from "../utils/system-prompt-cache-boundary.js";
 export { projectCopilotRequestFacts } from "../providers/github-copilot-request-facts.js";
 
-export { preparedRequestSuffix, providerToolResultObserver } from "../provider-options.js";
+export {
+  observesOutputTiming,
+  preparedRequestSuffix,
+  providerRequestObservation,
+  type ProviderRequestObservation,
+  providerSnapshotText,
+  providerToolResultObserver,
+} from "../provider-options.js";

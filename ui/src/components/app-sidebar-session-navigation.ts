@@ -168,7 +168,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     if (this.admittedRoster?.context !== context) {
       this.admittedRoster = undefined;
     }
-    if (this.navigationVisible && this.navigationView === "sessions" && !this.contextualSidebar) {
+    if (!this.admittedRoster || this.sessionData.sessionLineageVisible) {
       // Live IDs are stable across activity updates. Restored cards can change independently.
       const lastIds = this.admittedRoster?.visibleIds;
       const cards = this.sidebarSnapshot?.cards;
@@ -425,9 +425,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     projected: SidebarRecentSession[],
     ownerFacet: SessionsListResult["owners"],
   ): SidebarRecentSession[] {
-    const result = personalSidebarOwnerProjection(this, projected, ownerFacet);
     const agentId = this.sidebarAgentsMode === "roster" ? "*" : this.expandedAgentId();
     this.sessionOwnerFilter.observeOwnerFacet(agentId, ownerFacet);
+    const result = personalSidebarOwnerProjection(this, projected, ownerFacet);
     this.ownerOptions = result.ownerOptions;
     this.sessionOwnershipVisibility = result.ownershipVisibility;
     this.activeSessionOwnerId = result.activeOwnerId;

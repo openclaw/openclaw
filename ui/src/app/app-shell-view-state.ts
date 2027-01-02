@@ -14,7 +14,7 @@ import { hasSessionRightDock, rightDockWidthWithBrowser } from "../lib/right-doc
 import { sectionListsItems } from "../lib/section-navigation.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
-import { settingsParentTarget } from "../lib/settings-navigation.ts";
+import { accessPageBack, settingsParentTarget } from "../lib/settings-navigation.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import { pluginPageLabel } from "../pages/plugin/route.tsx";
 import { isPluginPromptLink } from "../pages/plugins/route-data.ts";
@@ -123,13 +123,6 @@ export function readShellView(host: ShellViewHost) {
     historyRecovering,
   );
   const presentationScope = gatewayPresentationScope(context.gateway);
-  const initialConnection =
-    !runtime.warmBoot &&
-    !presentationScope.readyOnce &&
-    !gatewaySnapshot.offlineStable &&
-    (connectionStatus === "connecting" ||
-      connectionStatus === "starting" ||
-      connectionStatus === "restoring");
   const terminalAvailable = isTerminalAvailable(gatewaySnapshot, config.terminalEnabled ?? false);
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
@@ -205,7 +198,9 @@ export function readShellView(host: ShellViewHost) {
         const { routeId, ...location } = backTarget;
         host.shellNavigation.navigate(routeId, location);
       }
-    : undefined;
+    : floatingHeader && activeRoute === "access" && host.routeState.location?.search
+      ? () => accessPageBack.go?.()
+      : undefined;
   const pageSidebar = sidebarViewForPage(
     activeRoute,
     Boolean(navigationSectionForPage(context.plugins.registrations("navigation"), activePluginKey)),
@@ -350,6 +345,13 @@ export function readShellView(host: ShellViewHost) {
     !onboarding &&
     !settingsTakeover &&
     !mobileNavLayout;
+  const initialConnection =
+    (!runtime.warmBoot || settingsTakeover) &&
+    !presentationScope.readyOnce &&
+    !gatewaySnapshot.offlineStable &&
+    (connectionStatus === "connecting" ||
+      connectionStatus === "starting" ||
+      connectionStatus === "restoring");
   const shellConnectionStatus = !nativeEmbed && !initialConnection ? connectionStatus : null;
   const gatewayStatus: GatewayStatusProps = {
     kind: shellConnectionStatus ?? (!nativeEmbed && gatewayConnected ? "connected" : null),

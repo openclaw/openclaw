@@ -480,6 +480,7 @@ function DesktopPresentation(props: {
         <DesktopDocumentView
           {...content}
           surfaceRef={props.view.surfaceRef}
+          machineName={props.view.machine?.name ?? null}
           controlling={props.view.controlling}
           sizing={props.view.sizing}
           sandboxChoice={props.view.sandboxChoice}

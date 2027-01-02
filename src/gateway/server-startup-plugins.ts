@@ -11,12 +11,14 @@ import { installationRoot } from "../infra/update-immutable-install.js";
 import { seedHostUpdateSchedule } from "../infra/update-status-state.js";
 import {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
-  collectRegisteredEmbeddingProviderIds,
   collectUnregisteredConfiguredMemoryEmbeddingProviders,
   listAmbientOnlyConfiguredChannelIds,
 } from "../plugins/channel-plugin-ids.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
-import { getRegisteredEmbeddingProvider } from "../plugins/embedding-providers.js";
+import {
+  collectRegisteredEmbeddingProviderIds,
+  getRegisteredEmbeddingProvider,
+} from "../plugins/embedding-providers.js";
 import { extractPluginInstallRecordsFromInstalledPluginIndex } from "../plugins/installed-plugin-index-install-records.js";
 import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
 import { loadPluginLookUpTable } from "../plugins/plugin-lookup-table.js";

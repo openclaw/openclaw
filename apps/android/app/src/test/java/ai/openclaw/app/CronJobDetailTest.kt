@@ -47,17 +47,15 @@ class CronJobDetailTest {
     assertEquals("Daily report", detail.name)
     assertEquals("sha256:fixture", detail.configRevision)
     assertEquals("cron", detail.scheduleKind)
-    assertEquals("0 9 * * *", detail.scheduleLabel.resolveNativeText())
-    assertEquals("0 9 * * * · Europe/Vienna · Stagger Every 5m", detail.scheduleDetail.resolveNativeText())
+    assertEquals("Daily at 9:00 AM", detail.scheduleLabel.resolveNativeText().replace('\u202f', ' '))
     assertEquals("0 9 * * *", detail.scheduleCronExpr)
     assertEquals("Europe/Vienna", detail.scheduleTimezone)
     assertEquals(300000L, detail.scheduleStaggerMs)
-    assertEquals("Agent turn · openai/gpt-5.5 · Thinking high", detail.payloadLabel.resolveNativeText())
     assertEquals("Summarize the day", detail.payloadText)
     assertEquals("openai/gpt-5.5", detail.payloadModel)
     assertEquals("high", detail.payloadThinking)
-    assertEquals("Announce · telegram · chat-42 · Account primary", detail.deliveryLabel.resolveNativeText())
-    assertEquals("After 3 · Announce · telegram · ops · Cooldown Every 1h", detail.failureAlertLabel.resolveNativeText())
+    assertEquals(GatewayCronDelivery(mode = "announce", channel = "telegram", to = "chat-42", accountId = "primary"), detail.delivery)
+    assertEquals(GatewayCronFailureAlert(enabled = true, after = 3L, cooldownMs = 3_600_000L), detail.failureAlert)
     assertEquals(2L, detail.consecutiveErrors)
     assertEquals("error", detail.lastRunStatus)
   }
@@ -66,13 +64,13 @@ class CronJobDetailTest {
   fun preservesWholeMinutesWhenProjectingIntervalSchedules() {
     val cases =
       listOf(
-        88_200_000L to "Every 1470m",
-        172_860_000L to "Every 2881m",
-        86_400_000L to "Every 1d",
-        172_800_000L to "Every 2d",
-        90_000_000L to "Every 25h",
-        5_400_000L to "Every 90m",
-        86_400_001L to "Every 1d",
+        88_200_000L to "Every 1470 minutes",
+        172_860_000L to "Every 2881 minutes",
+        86_400_000L to "Every day",
+        172_800_000L to "Every 2 days",
+        90_000_000L to "Every 25 hours",
+        5_400_000L to "Every 90 minutes",
+        86_400_001L to "Every day",
       )
 
     for ((everyMs, expected) in cases) {
@@ -85,25 +83,25 @@ class CronJobDetailTest {
       val detail = requireNotNull(parseGatewayCronJobDetail(job))
 
       assertEquals("schedule label for $everyMs", expected, detail.scheduleLabel.resolveNativeText())
-      assertEquals("schedule detail for $everyMs", expected, detail.scheduleDetail.resolveNativeText())
       assertEquals(everyMs, detail.scheduleEveryMs)
     }
   }
 
   @Test
-  fun preservesWholeMinutesWhenProjectingFailureCooldowns() {
-    val cases = listOf(88_200_000L to "Every 1470m", 86_400_000L to "Every 1d")
+  fun namesCommonRepeatsAndKeepsOtherExpressionsExact() {
+    val cases =
+      mapOf(
+        "0 17 * * 5" to "Fridays at 5:00 PM",
+        "30 8 * * 1-5" to "Weekdays at 8:30 AM",
+        "15 * * * *" to "Every hour",
+        "0 */6 * * *" to "Every 6 hours",
+        "*/7 * * * *" to "*/7 * * * *",
+        "0 9 1 * *" to "0 9 1 * *",
+        "0 9 * * 1,3" to "0 9 * * 1,3",
+      )
 
-    for ((cooldownMs, expected) in cases) {
-      val alert =
-        buildJsonObject {
-          put("after", 3)
-          put("cooldownMs", cooldownMs)
-        }
-      val job = JsonObject(parseJob() + ("failureAlert" to alert))
-      val detail = requireNotNull(parseGatewayCronJobDetail(job))
-
-      assertEquals("After 3 · Cooldown $expected", detail.failureAlertLabel.resolveNativeText())
+    for ((expression, expected) in cases) {
+      assertEquals(expression, expected, cronExpressionLabel(expression).resolveNativeText().replace('\u202f', ' '))
     }
   }
 
@@ -137,7 +135,6 @@ class CronJobDetailTest {
     requireNotNull(detail)
     assertEquals("script", detail.payloadKind)
     assertEquals(script, detail.payloadText)
-    assertEquals("Script · Timeout 90s · 4 tools", detail.payloadLabel.resolveNativeText())
     assertNull(detail.payloadCommandArgv)
   }
 

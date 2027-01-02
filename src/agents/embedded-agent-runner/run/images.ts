@@ -49,6 +49,7 @@ import {
   resolveSandboxedBridgeMediaPath,
 } from "../../sandbox-media-paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.js";
+import { getSandboxStart } from "../../sandbox/starting-context.js";
 import {
   type ImageOmissionReason,
   MAX_IMAGE_INPUT_BYTES,
@@ -227,8 +228,11 @@ async function loadMediaFromRef(
   attachment = false,
 ): Promise<WebMediaResult | null> {
   options.signal?.throwIfAborted();
+  const workspaceStaged =
+    ref.type === "path" && ref.staged === true && !path.isAbsolute(ref.resolved);
   const gatewayAttachment =
     attachment &&
+    !workspaceStaged &&
     Boolean(
       ref.type === "media-uri" ||
       getAgentWorkspaceAccess(
@@ -237,6 +241,9 @@ async function loadMediaFromRef(
       )?.prepareTurnAttachments,
     );
   const sandbox = gatewayAttachment ? undefined : options.sandbox;
+  if (sandbox) {
+    await getSandboxStart(sandbox.bridge)?.(options.signal);
+  }
   try {
     let targetPath = ref.resolved;
 
@@ -752,14 +759,17 @@ async function materializePromptMediaMessages(
       : [{ type: "text" as const, text: message.content }];
     const existingImages = content.filter((block): block is ImageContent => block.type === "image");
     const load = (media: readonly MediaFact[], inlineImages: ImageContent[]) =>
-      detectAndLoadPromptImages({
-        ...options,
-        prompt: "",
-        media,
-        existingImages: inlineImages,
-        existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
-        mediaImageLayout,
-      });
+      detectAndLoadPromptImages(
+        {
+          ...options,
+          prompt: "",
+          media,
+          existingImages: inlineImages,
+          existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
+          mediaImageLayout,
+        },
+        options.signal,
+      );
     const result = !options.model.input?.includes("image")
       ? { images: [], imageFactIndexes: [], failedMediaCount: 0 }
       : options.imageSessionKey &&

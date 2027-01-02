@@ -134,27 +134,55 @@ To move the NuGet caches out of the workspace, set `NUGET_HTTP_CACHE_PATH` and
 
 ### Docker daemon
 
-OpenClaw uses the Docker CLI's current context. To choose another daemon, set `DOCKER_HOST` or
+OpenClaw uses the Docker CLI's current context. Each Docker sandbox stays tied to its
+original local daemon. If you switched by mistake, restore the original connection.
+
+Before switching, run `openclaw sandbox list` and save any files you need that exist
+only in the containers. While the original daemon is reachable,
+[recreate each Docker sandbox](/cli/sandbox#openclaw-sandbox-recreate) on that daemon
+using its full key from the list. This removes the container so OpenClaw can rebuild
+it on the new daemon when you next use it.
+
+If you run the [Gateway in Docker](#gateway-in-docker), you can
+[recreate sandboxes while the Gateway runs](/cli/sandbox#recreate-while-the-gateway-runs).
+Then move the Gateway to the new daemon. Mount the new daemon's Docker socket and
+keep the existing bind mounts for the state directory and workspace.
+
+If the Gateway runs directly on the host, set `DOCKER_HOST` or
 `DOCKER_CONTEXT` (not both) in the [Gateway service environment](/help/environment) and
 restart the Gateway. For rootless Docker, use
 `DOCKER_HOST=unix:///run/user/<uid>/docker.sock`.
 
-OpenClaw does not reuse a sandbox from a different local daemon. Restore the original
-connection, or recreate the sandbox while its daemon is reachable.
+#### AppArmor blocks sandbox startup
+
+If the sandbox ends during preparation or Docker reports `container ... is not running`
+on the first command, test the Docker daemon the Gateway uses. After you build the
+sandbox image, this command should print `hi`.
+
+```bash
+docker run --rm --init --security-opt no-new-privileges openclaw-sandbox:trixie-slim echo hi
+```
+
+If you see `exec /sbin/docker-init: operation not permitted`, run `sudo journalctl -k`
+on the Docker host. Look for `apparmor="DENIED"` and `info="no new privs"` in the same
+entry. With Docker installed via Snap, AppArmor can block the switch from
+`snap.docker.dockerd` to `docker-default`.
+
+If you confirm this denial, keep sandboxing enabled and
+[switch to a Docker daemon](#docker-daemon) that passes the check.
 
 ### Sandboxed browser
 
 The browser runs in its own container and starts when the browser tool needs it. These keys
 are under `agents.defaults.sandbox.browser`:
 
-| Key                                                                | Default                    | Meaning                                                                                                                                |
-| ------------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `autoStart`                                                        | `true`                     | Start the browser when needed.                                                                                                         |
-| `autoStartTimeoutMs`                                               | 12 seconds                 | How long to wait for it.                                                                                                               |
-| `network`                                                          | `openclaw-sandbox-browser` | Docker network. `"none"` does not work; `openclaw doctor --fix` then restores the default network and turns the sandboxed browser off. |
-| `cdpSourceRange`                                                   | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
-| `allowHostControl`                                                 | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
-| `allowedControlUrls`, `allowedControlHosts`, `allowedControlPorts` | none                       | Limit what `target: "custom"` can reach.                                                                                               |
+| Key                  | Default                    | Meaning                                                                                                                                |
+| -------------------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `autoStart`          | `true`                     | Start the browser when needed.                                                                                                         |
+| `autoStartTimeoutMs` | 12 seconds                 | How long to wait for it.                                                                                                               |
+| `network`            | `openclaw-sandbox-browser` | Docker network. `"none"` does not work; `openclaw doctor --fix` then restores the default network and turns the sandboxed browser off. |
+| `cdpSourceRange`     | none                       | Addresses that may control the browser, as a range such as `172.21.0.1/32`.                                                            |
+| `allowHostControl`   | `false`                    | Let sandboxed sessions use the browser on the host.                                                                                    |
 
 To watch a running browser, open **Desktop** in its session. If [Host Desktop](/gateway/config-browser-ui-desktop)
 is on, it opens first, and a **Sandbox browser** button in the controls switches between the two.

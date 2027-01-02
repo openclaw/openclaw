@@ -379,10 +379,10 @@ final class NodePairingApprovalPrompter {
         } else if rpcOk {
             await self.notify(resolution: expected, request: request, via: "local", source: source)
         } else {
-            // RPC failed and nothing resolved it elsewhere: bring the card
-            // back, tell the user the optimistic dismiss did not stick, and
-            // re-sync with gateway truth instead of claiming an outcome.
+            try? await self.refreshPairingList(timeoutMs: 2500, source: source)
+            guard self.owns(source) else { return }
             self.syncCards()
+            guard self.queue.contains(where: { $0.requestId == request.requestId }) else { return }
             await PairingPromptSupport.notifyDecisionFailed(
                 kind: .node,
                 decision: decision,

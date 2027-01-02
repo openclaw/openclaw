@@ -1,5 +1,5 @@
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { resolveOpenClawReleaseCohortVersion } from "../infra/npm-registry-spec.js";
@@ -43,6 +43,7 @@ function claimPluginDiagnostic(seen: Set<string>, diagnostic: WorkspacePluginDia
 
 function pluginVersionReadinessToHealthFindings(
   readiness: PluginVersionRestartReadiness | undefined,
+  env?: NodeJS.ProcessEnv,
 ): HealthFinding[] {
   if (!readiness) {
     return [];
@@ -57,8 +58,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Could not check plugin restart readiness: ${readiness.reason}`,
         path: "plugins",
         requirement: "plugin-version-restart-readiness",
-        fixHint:
-          "Repair the Gateway service installation, then rerun openclaw doctor before restarting.",
+        fixHint: `Repair the Gateway service installation, then rerun ${formatRecoveryCommand("openclaw doctor", env)} before restarting.`,
       },
     ];
   }
@@ -80,7 +80,7 @@ function pluginVersionReadinessToHealthFindings(
         message: `Active official plugins match post-restart OpenClaw ${drift.gatewayVersion}, but the running Gateway is ${runningGatewayVersion}.`,
         path: "plugins",
         requirement: "plugin-version-gateway-restart",
-        fixHint: formatCliCommand("openclaw gateway restart"),
+        fixHint: formatRecoveryCommand("openclaw gateway restart", env),
       },
     ];
   }
@@ -117,7 +117,7 @@ function pluginVersionReadinessToHealthFindings(
       requirement: "plugin-version-drift",
       fixHint: updateTarget
         ? formatOfflinePluginUpdateHint([updateTarget])
-        : `No install command generated; retry openclaw doctor after checking registry availability (${targetError}).`,
+        : `No install command generated; retry ${formatRecoveryCommand("openclaw doctor", env)} after checking registry availability (${targetError}).`,
     };
   });
 }
@@ -171,6 +171,7 @@ export function collectPluginLoadHealthFindings(
 export function collectWorkspaceStatusHealthFindings(
   cfg: OpenClawConfig,
   options: {
+    env?: NodeJS.ProcessEnv;
     pluginVersionReadiness?: PluginVersionRestartReadiness;
     runWithPluginMetadataSnapshot?: PluginMetadataSnapshotScopeRunner;
   } = {},
@@ -243,7 +244,7 @@ export function collectWorkspaceStatusHealthFindings(
   }
 
   return [
-    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness),
+    ...pluginVersionReadinessToHealthFindings(options.pluginVersionReadiness, options.env),
     ...workspaceFindings,
   ];
 }

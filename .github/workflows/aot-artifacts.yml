@@ -86,15 +86,25 @@ jobs:
           echo "OPENCLAW_BUILD_TIMESTAMP=$build_timestamp" >> "$GITHUB_ENV"
           printf '%s\n' "$build_timestamp" > "$AOT_ROOT/evidence/build-timestamp.txt"
 
+      - name: Setup Go for the standalone artifact helper
+        uses: actions/setup-go@90ad2b35f69faf97585ad74d28fa006d2739b7af # v7.0.0 + post-release fixes
+        with:
+          go-version: "1.27.5"
+          cache: false
+
       - name: Check artifact helper boundaries
         env:
           TMPDIR: ${{ runner.temp }}/openclaw-aot-${{ github.run_id }}-${{ github.run_attempt }}/tmp
-        run: python3 test/scripts/test_aot_artifact.py
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          go build -trimpath -o "$AOT_ROOT/helper" scripts/aot-artifact/*.go
+          go test -count=1 scripts/aot-artifact/*.go
 
       - name: Admit native host and storage
-        run: |
-          cp scripts/aot-artifact.py "$AOT_ROOT/helper.py"
-          python3 "$AOT_ROOT/helper.py" admit
+        run: '"$AOT_ROOT/helper" admit'
 
       - name: Verify toolchain artifact provenance
         env:
@@ -104,7 +114,7 @@ jobs:
           set -euo pipefail
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$TOOLCHAIN_ARTIFACT_ID" > "$AOT_ROOT/evidence/toolchain-artifact.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$TOOLCHAIN_RUN_ID" > "$AOT_ROOT/evidence/toolchain-run.json"
-          python3 "$AOT_ROOT/helper.py" provenance
+          "$AOT_ROOT/helper" provenance
 
       - name: Download selected same-repository toolchain artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -117,7 +127,7 @@ jobs:
           path: ${{ runner.temp }}/openclaw-aot-${{ github.run_id }}-${{ github.run_attempt }}/download
 
       - name: Verify and extract pinned standard compiler
-        run: python3 "$AOT_ROOT/helper.py" extract
+        run: '"$AOT_ROOT/helper" extract'
 
       - name: Setup pinned Node and repository package manager
         uses: ./.github/actions/setup-node-env
@@ -125,14 +135,19 @@ jobs:
           install-bun: "false"
           cache-mode: off
 
+      - name: Check standalone output and archive boundaries
+        env:
+          TMPDIR: ${{ runner.temp }}/openclaw-aot-${{ github.run_id }}-${{ github.run_attempt }}/tmp
+        run: node --test test/scripts/aot-artifact.node.mjs
+
       - name: Build canonical runtime and UI
         env:
           TMPDIR: ${{ runner.temp }}/openclaw-aot-${{ github.run_id }}-${{ github.run_attempt }}/tmp
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$AOT_ROOT/helper.py" measure runtime -- pnpm build
-          OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 python3 "$AOT_ROOT/helper.py" measure ui -- pnpm ui:build
+          "$AOT_ROOT/helper" measure runtime -- pnpm build
+          OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 "$AOT_ROOT/helper" measure ui -- pnpm ui:build
 
       - name: Compile emitted-JS AOT
         env:
@@ -140,12 +155,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 "$AOT_ROOT/helper.py" admit
-          python3 "$AOT_ROOT/helper.py" measure aot -- \
+          "$AOT_ROOT/helper" admit
+          "$AOT_ROOT/helper" measure aot -- \
             "$AOT_ROOT/toolchain/bin/bun" scripts/build-bun-standalone.mjs "$AOT_ROOT/output" --compile-aot
 
       - name: Validate manifest and isolated smoke
-        run: python3 "$AOT_ROOT/helper.py" verify-output
+        run: node scripts/aot-artifact/verify-output.mjs
 
       - name: Upload unsigned experimental artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

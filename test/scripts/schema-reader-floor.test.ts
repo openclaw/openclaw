@@ -48,7 +48,6 @@ function evaluate(
     freshPostgresFloor?: number;
     migrationSchema?: (version: number) => string;
   } = {},
-  changedGuardFiles: string[] = [],
 ) {
   const base = { agent: current.agent, state: current.state };
   const before = current[family];
@@ -73,7 +72,7 @@ function evaluate(
         }
       : {}),
   };
-  return evaluateSchemaReaderFloor({ base, head, changedGuardFiles });
+  return evaluateSchemaReaderFloor({ base, head });
 }
 
 it("passes current main", () => {
@@ -360,14 +359,8 @@ it("reads the base catalog from the base SQL, not the head's generated catalogs"
     evaluateSchemaReaderFloor({
       base: sides(baseSql),
       head: sides(addColumn(baseSql, "session_windows", "floor_probe TEXT")),
-      changedGuardFiles: [],
     }),
   ).toEqual([]);
-});
-
-it("fails any classifier edit", () => {
-  const [message] = evaluate("agent", {}, ["src/infra/sqlite-schema-contract.ts"]);
-  expect(message).toContain("cannot be decided cheaply");
 });
 
 it.each(["strict", "fresh"] as const)(
@@ -384,9 +377,7 @@ it.each(["strict", "fresh"] as const)(
           },
         },
       };
-      expect(
-        evaluateSchemaReaderFloor({ base: current, head, changedGuardFiles: [] })[0],
-      ).toContain(
+      expect(evaluateSchemaReaderFloor({ base: current, head })[0]).toContain(
         key === "strict"
           ? "AGENT_STRICT_READER_FLOOR changes"
           : "AGENT_SCHEMA_READER_FLOOR changes",
@@ -406,7 +397,6 @@ it("retains the stored PostgreSQL floor when the newest step declares a lower fl
   const messages = evaluateSchemaReaderFloor({
     base: { ...current, agent },
     head: { ...current, agent: head },
-    changedGuardFiles: [],
   });
   expect(messages).toHaveLength(1);
   expect(messages[0]).toContain("not AGENT_STRICT_READER_FLOOR");

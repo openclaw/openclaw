@@ -16,7 +16,7 @@ import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { findChatSendPayload, makeChatHost } from "./chat-host.test-support.ts";
+import { requestCalls, makeChatHost, findChatSendPayload } from "./chat-host.test-support.ts";
 import { row, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { resolveChatPaneFollowUpMode } from "./chat-pane-state.ts";
@@ -32,7 +32,9 @@ import {
 } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { readPendingSendStatus } from "./chat-thread-items.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { splitUnreadSteers } from "./chat-unread-steers.ts";
 import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
@@ -119,16 +121,13 @@ describe("chat submission handoff", () => {
       const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored input");
       ack.resolve({ runId: stored.sendRunId, status: "started" });
       await sending;
-      expect(stored).toMatchObject({ displayTargetRunId: mode === "opener" ? null : "working" });
-      expect(findChatSendPayload(host)).not.toHaveProperty("displayTargetRunId");
-      if (mode === "inherited") {
-        expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
-      }
+      expect(stored.waitingForInjection).toBe(mode === "opener" ? undefined : true);
+      expect(findChatSendPayload(host).queueMode).toBe(mode === "opener" ? undefined : "steer");
     },
   );
 
   it.each([{ ids: [] }, { ids: ["one"] }, { ids: ["one", "two"] }])(
-    "remembers a session-level steer without guessing its target ($ids)",
+    "marks a session-level steer as unread until the agent takes it ($ids)",
     async ({ ids }) => {
       const dispatched = createDeferred();
       const ack = createDeferred<unknown>();
@@ -155,12 +154,9 @@ describe("chat submission handoff", () => {
       const stored = expectDefined(listStoredChatOutboxes(host)[0]?.queue[0], "stored steer");
       ack.resolve({ runId: stored.sendRunId, status: "started" });
       await sending;
-      expect(stored).toMatchObject({
-        displayTargetRunId: ids.length === 1 ? "one" : null,
-        waitingForInjection: true,
-      });
+      expect(stored.waitingForInjection).toBe(true);
       expect(findChatSendPayload(host)).not.toHaveProperty("waitingForInjection");
-      expect(host.chatMessages.at(-1)).toMatchObject({ __openclaw: { awaitingInjection: true } });
+      expect(readPendingSendStatus(host.chatMessages.at(-1))?.state).toBe("sending");
     },
   );
 
@@ -195,7 +191,9 @@ describe("chat submission handoff", () => {
     const rows = () =>
       buildChatItems(
         createProps({
-          messages: host.chatMessages,
+          messages: splitUnreadSteers(host.chatMessages, {
+            runId: host.chatRunId,
+          }).read,
           queue: host.chatQueue,
           pendingInputs: getChatPendingInputs(host)?.page.items,
           runId: host.chatRunId,
@@ -211,7 +209,7 @@ describe("chat submission handoff", () => {
     const steer = expectDefined(host.chatQueue.at(-1), "steer submission");
     ack.resolve({ runId: steer.sendRunId, status: "accepted" });
     try {
-      expect(rows()).toEqual(["Original request", "Later steer"]);
+      expect(rows()).toEqual(["Original request"]);
     } finally {
       await sending;
     }
@@ -423,18 +421,32 @@ describe("chat submission handoff", () => {
     host.sessions.dispose();
   });
 
-  it("leaves inherited steering to the server when another view may have sent first", async () => {
+  it("sends Steer as Steer when it is the inherited default", async () => {
     const host = makeChatHost({
       chatRunId: "active-run",
       chatFollowUpMode: "steer",
       requestHandlers: { "chat.send": { status: "started" } },
     });
     await handleSendChat(host, "Ordinary send");
-    expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
+    expect(findChatSendPayload(host)).toHaveProperty("queueMode", "steer");
+  });
+
+  it("steers past a message that waits for the end of the turn when Steer is the default", async () => {
+    const host = makeChatHost({
+      chatRunId: "active-run",
+      chatFollowUpMode: "steer",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host, "After the turn", { followUpMode: "queue" });
+    await handleSendChat(host, "Read this now");
+    expect(requestCalls(host.request, "chat.send").map((call) => call[1])).toMatchObject([
+      { message: "After the turn", queueMode: "followup" },
+      { message: "Read this now", queueMode: "steer" },
+    ]);
   });
 
   it.each(["server", "reconnect", "startup"] as const)(
-    "keeps ordinary sends separate from explicit Steer during %s",
+    "keeps the default at Steer while another message waits (%s)",
     (source) => {
       const host = createTestPageState(makeChatHost({ chatRunId: "active-run" }));
       host.chatEffectiveQueueMode = "steer";
@@ -471,20 +483,16 @@ describe("chat submission handoff", () => {
         ];
       }
       expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe(
-        source === "startup" ? undefined : "followup",
+        source === "startup" ? undefined : "steer",
       );
       host.settings.chatFollowUpMode = "steer";
       expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
     },
   );
 
-  it.each([
-    { policy: "default", submitting: true },
-    { policy: "steer", submitting: true },
-    { policy: "queue", submitting: false },
-  ] as const)(
+  it.each([{ policy: "default" }, { policy: "steer" }, { policy: "queue" }] as const)(
     "preserves $policy input handoff but only Steer can pass an older offline message",
-    async ({ policy, submitting }) => {
+    async ({ policy }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
         connected: false,
@@ -508,7 +516,9 @@ describe("chat submission handoff", () => {
       let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
-        expect(queued.queueMode).toBe(policy === "steer" ? "steer" : undefined);
+        expect(queued.queueMode).toBe(
+          { default: undefined, steer: "steer", queue: "followup" }[policy],
+        );
         handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
@@ -527,7 +537,7 @@ describe("chat submission handoff", () => {
         queueMode: "steer",
       });
       expect(host.chatQueue).toMatchObject([{ id: predecessor.id, sendAttempts: 0 }]);
-      expect(handoffState).toBe(submitting ? "submitting" : "waiting-idle");
+      expect(handoffState).toBe("submitting");
       expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     },
   );

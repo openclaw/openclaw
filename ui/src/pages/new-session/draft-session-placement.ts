@@ -131,6 +131,10 @@ export async function completeDraftSessionPlacement(params: {
       if (ownsSubmissionRecovery()) {
         pending.promoteToDispatching(sessionKey);
         pending.retryAllowed = true;
+        const captured = pending.capture();
+        if (captured) {
+          pauseSessionPlacementRecovery(captured, cleanupError, pending.persistent);
+        }
       }
       params.setError(t("newSession.placementStartFailed", { error: cleanupError }));
     } else if (ownsSubmissionRecovery()) {

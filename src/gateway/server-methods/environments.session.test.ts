@@ -25,6 +25,7 @@ import {
   createPersonalToolParticipant as participant,
   withPersonalToolTurn,
 } from "../../auto-reply/reply/personal-tool-turn.test-support.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   ensureSessionEntrySync,
   replaceSessionEntrySync,
@@ -50,12 +51,13 @@ const identity = {
   sessionId: "personal-tools",
 };
 
-support.setupWorkerEnvironmentServiceSuite((config, root) => {
-  config.session = { store: path.join(root, "sessions.json") };
-});
+support.setupWorkerEnvironmentServiceSuite();
 beforeEach(() => {
   ensureSessionEntrySync(
-    { ...identity, storePath: support.testState.config.session!.store },
+    {
+      ...identity,
+      storePath: resolveSessionStorePathCore(undefined, { agentId: identity.agentId }),
+    },
     { sessionId: identity.sessionId, updatedAt: 1 },
   );
 });
@@ -122,7 +124,10 @@ it("discovers and observes an existing sandbox browser through the session opera
   const skillLibrarySelections = [
     { skillId: "sample-skill", revision: "a".repeat(64), name: "sample", ownerProfileId: null },
   ];
-  const sessionStore = { ...identity, storePath: config.session!.store };
+  const sessionStore = {
+    ...identity,
+    storePath: resolveSessionStorePathCore(undefined, { agentId: identity.agentId }),
+  };
   const storedEntry = {
     sessionId: identity.sessionId,
     updatedAt: 1,
@@ -501,7 +506,7 @@ it("discovers and observes an existing sandbox browser through the session opera
     inspect.State.Running = true;
     await resetSessionEntryLifecycle({
       agentId: identity.agentId,
-      storePath: config.session!.store!,
+      storePath: sessionStore.storePath,
       target: { canonicalKey: identity.sessionKey, storeKeys: [identity.sessionKey] },
       buildNextEntry: () => ({
         sessionId: identity.sessionId,
@@ -556,21 +561,18 @@ it("discovers and observes an existing sandbox browser through the session opera
     runtimeConfig = config;
     execute.mockClear();
 
-    replaceSessionEntrySync(
-      { ...identity, storePath: config.session!.store },
-      {
-        sessionId: identity.sessionId,
+    replaceSessionEntrySync(sessionStore, {
+      sessionId: identity.sessionId,
+      lifecycleRevision: "reset",
+      updatedAt: 3,
+      localWorkspaceHandoff: {
+        worktreeId: "unfinished-checkout",
+        fromSessionId: "predecessor",
+        toSessionId: identity.sessionId,
         lifecycleRevision: "reset",
-        updatedAt: 3,
-        localWorkspaceHandoff: {
-          worktreeId: "unfinished-checkout",
-          fromSessionId: "predecessor",
-          toSessionId: identity.sessionId,
-          lifecycleRevision: "reset",
-          projectionRevision: 1,
-        },
+        projectionRevision: 1,
       },
-    );
+    });
     await expectWorkerStatusWithoutSandbox();
     expect(execute).not.toHaveBeenCalled();
   } finally {
