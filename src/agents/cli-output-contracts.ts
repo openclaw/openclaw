@@ -59,6 +59,7 @@ export type CliOutput = {
   answerTextParts?: number[];
   pendingNativeText?: string;
   endsAtTool?: true;
+  stoppedTurn?: true;
   coveredNativeReplies?: [externalId: string, sourceText: string][];
   rawText?: string;
   rawFinalText?: string;

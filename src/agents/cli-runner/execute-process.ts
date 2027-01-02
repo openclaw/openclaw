@@ -1015,6 +1015,7 @@ export async function executeCliProcess(params: {
   return {
     ...transformCliResultText(parsed, context.backendResolved.textTransforms?.output),
     ...(terminalInterruption ? { terminalInterruption } : {}),
+    ...(streamingParser?.endedStopped() ? { stoppedTurn: true as const } : {}),
     diagnostics: { ...parsed.diagnostics, process: processDiagnostics },
     finalPromptText: params.prompt,
   };

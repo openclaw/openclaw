@@ -540,13 +540,18 @@ async function runPreparedCliAgentOwned(
       cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined;
     const restart = isAgentRunRestartAbortReason(params.abortSignal?.reason);
     async function persistTurn(cliSessionId: string | undefined, usage?: Usage) {
-      const reply = restart ? prepareCliRunTerminalReply(context, output) : preparedReply;
-      const parts = (reply.text && output.streamedTextParts) || reply.textParts;
+      const out: CliOutput =
+        restart && output.stoppedTurn && !output.terminalInterruption
+          ? { ...output, terminalInterruption: { reason: "aborted" } }
+          : output;
+      const reply = restart ? prepareCliRunTerminalReply(context, out) : preparedReply;
+      const parts = (reply.text && out.streamedTextParts) || reply.textParts;
       const { privateCompletion, inputProvenance } = params;
       const hooked = hookRunner?.hasHooks("before_message_write");
-      const delivery = !privateCompletion && output.preToolText?.length && !restart;
+      const delivery = !privateCompletion && out.preToolText?.length && !restart;
       const rows = resolveCliAssistantRows({
-        output,
+        output: out,
+        restart,
         preserveNativeWrites:
           restart || privateCompletion || isHostGeneratedInputProvenance(inputProvenance) || hooked,
         deliveryText: delivery ? (parts?.join("\n\n") ?? reply.text) : undefined,
@@ -556,20 +561,7 @@ async function runPreparedCliAgentOwned(
         savedReplies: nativeReplies.turn.savedByReplyKey,
         sourceReplyWasDelivered: reply.sourceReplyMirror.delivered,
       });
-      const final = reply.nativeFinalText;
-      const unfinished = output.terminalInterruption !== undefined;
-      const record = nativeReplies.replies.get(output.resumeCheckpointId ?? "");
-      const extended = record && final !== record.text && final?.startsWith(record.text);
-      if (
-        restart &&
-        !unfinished &&
-        !extended &&
-        !reply.sourceReplyMirror.delivered &&
-        nativeReplies.replies.size
-      ) {
-        rows.text = output.coveredNativeReplies || record?.text === final ? "" : (final ?? "");
-        delete rows.nativeIdentity;
-      }
+      const unfinished = out.terminalInterruption !== undefined;
       const safe = (s: string) =>
         sanitizeAssistantVisibleTextWithProfile(s, "history") === s && !hasCliRawToolProtocol(s);
       return persistCliAssistantTranscript({
@@ -579,8 +571,8 @@ async function runPreparedCliAgentOwned(
         text: restart && unfinished && !rows.nativeIdentity && !safe(rows.text) ? "" : rows.text,
         modelId: context.modelId,
         usage,
-        stopReason: resolveCliAssistantStopReason(output),
-        yielded: output.yielded,
+        stopReason: resolveCliAssistantStopReason(out),
+        yielded: out.yielded,
         contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
         tainted: turnTaint.observed,
       });

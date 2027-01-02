@@ -499,6 +499,64 @@ describe("CLI execution cancellation", () => {
     );
     expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking the file."]);
   });
+  it.each(["aborted_streaming", "hook_stopped"])(
+    "keeps a %s reply interrupted when the transport exits before restart",
+    async (terminal_reason) => {
+      const stopped = { ...finalResult, result: "", terminal_reason, stop_reason: "tool_use" };
+      const rows = await interrupt([note, tool, ...tail, stopped], "settled");
+      expect(rows).toMatchObject([
+        { content: [{ text: "Checking" }], stopReason: "stop" },
+        { content: [{ text: "Working." }], stopReason: "aborted" },
+      ]);
+      expect(rows[1]).not.toHaveProperty("__openclaw.externalId");
+    },
+  );
+  it("applies the unfinished text checks to a stopped reply after a clean exit", async () => {
+    const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+    const rows = await interrupt(
+      [note, tool, secondFrame, delta("Working.\n<invoke>"), stopped],
+      "settled",
+    );
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
+  });
+  it.each(["settled", "process"])(
+    "writes a result that echoes a saved note once on restart: %s",
+    async (via) => {
+      const rows = await interrupt([note, tool, { ...finalResult, result: "Checking" }], via);
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking"]);
+      expect(rows[0]).toMatchObject({ __openclaw: { externalId: "note" } });
+    },
+  );
+  it.each(["settled", "process"])(
+    "keeps a rendered result that native records cover only in raw form: %s",
+    async (via) => {
+      context.backendResolved.textTransforms = { output: [{ from: "Ticket: ", to: "Case " }] };
+      const rows = await interrupt(
+        [
+          delta("Ticket: "),
+          record("label", { type: "text", text: "Ticket: " }),
+          delta("42"),
+          record("value", { type: "text", text: "42" }),
+          { ...finalResult, result: "Ticket: 42" },
+        ],
+        via,
+      );
+      expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Ticket:", "Case 42"]);
+    },
+  );
+  it("keeps a stopped reply separate from a later unfinished message", async () => {
+    const stopped = { ...finalResult, result: "", terminal_reason: "hook_stopped" };
+    const rows = await interrupt([
+      note,
+      tool,
+      ...tail,
+      stopped,
+      claudeMessageStart("third"),
+      delta("More"),
+    ]);
+    expect(rows.map(extractAssistantTranscriptSourceText)).toEqual(["Checking", "Working."]);
+    expect(rows[1]).toMatchObject({ stopReason: "aborted" });
+  });
   it("retains both records when restart follows a clean plugin result", async () => {
     const rows = await interrupt([note, finalResult], "settled");
     expect(rows[1]).toMatchObject({ stopReason: "stop" });

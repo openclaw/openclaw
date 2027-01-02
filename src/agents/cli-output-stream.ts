@@ -13,6 +13,7 @@ import type {
 } from "./cli-output-contracts.js";
 import type { CliEventProjectionState, ThinkingTracker } from "./cli-output-events.js";
 import {
+  claudeVisibleText,
   createLeadingTaggedReasoningRouter,
   createToolUseTracker,
   dispatchClaudeCliStreamingToolEvent,
@@ -103,6 +104,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let sawGeminiStructuredOutput = false;
   let terminalResultCount = 0;
   let acceptedResult: string | undefined;
+  let stoppedResult = false;
   let sawClaudeSyntheticNoResponse = false;
   const toolTracker = createToolUseTracker();
   const acceptsTaskResult = createClaudeTaskResultFilter();
@@ -200,6 +202,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
   const beginClaudeMessage = (messageId?: string) => {
     finishTaggedReasoningMessage();
+    if (stoppedResult && output && pendingNativeText !== undefined) {
+      output.pendingNativeText = claudeVisibleText(pendingNativeText);
+      pendingNativeText = undefined;
+      pendingRawStart = undefined;
+    }
     taggedReasoningRouter = createLeadingTaggedReasoningRouter();
     currentTaggedReasoningText = "";
     pendingMessageSeparator = true;
@@ -519,6 +526,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       preToolText = undefined;
       acceptedResult = interim || stoppedTurn ? undefined : result.text;
+      stoppedResult = stoppedTurn;
       const finalMessageText = result.text || finalStreamedMessageText();
       const coveredNativeReplies =
         params.onNativeReply && !interim && !stoppedTurn
@@ -834,6 +842,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     getDiagnosticUsage: usageObserver.diagnosticUsage,
     getTerminalResultCount: () => terminalResultCount,
     getAcceptedResult: () => acceptedResult,
+    endedStopped: () => stoppedResult,
     hasTerminalResult() {
       return terminalResultCount > 0;
     },
