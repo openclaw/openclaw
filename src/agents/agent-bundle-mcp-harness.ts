@@ -18,6 +18,7 @@ import {
   buildBundleMcpToolsFromCatalog,
   materializeBundleMcpToolsForRun,
 } from "./agent-bundle-mcp-materialize.js";
+import { assignSafeServerNames } from "./agent-bundle-mcp-names.js";
 import {
   buildConfiguredRequesterConnectCatalog,
   mergeMcpConnectCatalog,
@@ -44,6 +45,11 @@ import {
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
 import type { ToolPolicyFilterEvent } from "./tool-policy-pipeline.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import {
+  hasVerifiedCronCreatorSelection,
+  isFiniteCronCreatorSelection,
+} from "./tools/cron-tool-creator-cap.js";
+import type { CronCreatorToolAllowlistEntry } from "./tools/cron-tool.types.js";
 
 type RequesterScopedHarnessMcpTools = {
   tools: AnyAgentTool[];
@@ -51,10 +57,23 @@ type RequesterScopedHarnessMcpTools = {
   dispose: () => Promise<void>;
 };
 
+export type ScheduledMcpNoticeDetails = {
+  notice: string;
+  failedTools: string[];
+};
+
 type StaticHarnessMcpTools = {
   tools: AnyAgentTool[];
   interactiveToolNames?: ReadonlySet<string>;
   diagnosticNotice?: string;
+  scheduledNotice?: (
+    selection: readonly string[],
+    entries: readonly CronCreatorToolAllowlistEntry[],
+  ) => string | undefined;
+  scheduledNoticeDetails?: (
+    selection: readonly string[],
+    entries: readonly CronCreatorToolAllowlistEntry[],
+  ) => ScheduledMcpNoticeDetails | undefined;
   dispose: () => Promise<void>;
 };
 
@@ -87,7 +106,7 @@ function applyConfiguredMcpApproval(
     grants?: readonly McpToolGrant[];
     requestApproval?: (params: InteractiveConfiguredMcpApprovalRequest) => Promise<void>;
     interactiveToolNames?: Set<string>;
-    onOmitted?: (message: string) => void;
+    onOmitted?: (message: string, toolName?: string) => void;
   },
 ): AnyAgentTool[] {
   return tools.flatMap((tool) => {
@@ -116,6 +135,7 @@ function applyConfiguredMcpApproval(
     if (!requestApproval) {
       options.onOmitted?.(
         `${mcp.serverName}/${mcp.toolName}: requires interactive Codex approval (${approvalMode}); ${formatMcpCodexApprovalRemedy(mcp.serverName)}`,
+        tool.name,
       );
       return [];
     }
@@ -238,13 +258,19 @@ function applyHarnessToolPolicy(
   params: MaterializeRequesterScopedMcpToolsForHarnessRunParams & {
     onFilter?: (event: ToolPolicyFilterEvent) => void;
   },
+  scheduledToolsAllow?: string[],
 ): AnyAgentTool[] {
   if (tools.length === 0) {
     return tools;
   }
-  const allowed = applyEmbeddedAttemptToolsAllow(tools, params.toolsAllow, {
+  const permitted = applyEmbeddedAttemptToolsAllow(tools, params.toolsAllow, {
     toolMeta: (tool) => getPluginToolMeta(tool),
   });
+  const allowed = scheduledToolsAllow
+    ? applyEmbeddedAttemptToolsAllow(permitted, scheduledToolsAllow, {
+        toolMeta: (tool) => getPluginToolMeta(tool),
+      })
+    : permitted;
   const profile = params.conversationCapabilityProfile;
   if (!profile) {
     return allowed;
@@ -263,11 +289,13 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
     MaterializeRequesterScopedMcpToolsForHarnessRunParams,
     "requesterSenderId" | "agentAccountId" | "messageChannel"
   > & {
+    scheduledToolsAllow?: string[];
     projectedMcpServers?: CodexMcpServersConfig;
     retireSessionRuntimeAfterDispose?: boolean;
   },
 ): Promise<StaticHarnessMcpTools> {
   const conversationCapabilityProfile = await resolveHarnessCapabilityProfile(params);
+  const reserved = new Set(params.reservedToolNames);
   const acquisition = await acquireSessionMcpRuntime({
     storeAdmission: params.storeAdmission,
     sessionId: params.sessionId,
@@ -302,11 +330,12 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
           toolDenylist: conversationCapabilityProfile?.policy.explicitToolDenylist,
         }
       : undefined,
-    reservedToolNames: params.reservedToolNames,
+    reservedToolNames: reserved,
     ...(retireSnapshotRuntime ? { disposeRuntime: retireSnapshotRuntime } : {}),
   });
   try {
     const omissions: string[] = [];
+    const omittedToolNames = new Set<string>();
     const policyParams = {
       ...params,
       conversationCapabilityProfile,
@@ -320,7 +349,11 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
       },
     };
     const fullPermission = params.autoApproveCodexAppServerApprovals === true;
-    const policyTools = applyHarnessToolPolicy(liveRuntime.tools, policyParams);
+    const policyTools = applyHarnessToolPolicy(
+      liveRuntime.tools,
+      policyParams,
+      params.scheduledToolsAllow,
+    );
     const projectedApproval = params.projectedMcpServers
       ? { projectedMcpServers: params.projectedMcpServers }
       : {};
@@ -335,11 +368,20 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
             grants: await loadConfiguredMcpToolGrants(params.cfg, params.agentId),
           }
         : {}),
-      onOmitted: (message) => omissions.push(message),
+      onOmitted: (message, toolName) => {
+        omissions.push(message);
+        if (toolName) {
+          omittedToolNames.add(toolName.toLowerCase());
+        }
+      },
     });
     liveRuntime.restrictAppTools?.(
       applyConfiguredMcpApproval(
-        applyHarnessToolPolicy(liveRuntime.appTools ?? liveRuntime.tools, policyParams),
+        applyHarnessToolPolicy(
+          liveRuntime.appTools ?? liveRuntime.tools,
+          policyParams,
+          params.scheduledToolsAllow,
+        ),
         {
           fullPermission,
           ...projectedApproval,
@@ -349,26 +391,167 @@ export async function materializeStaticMcpToolsForHarnessRunCore(
         },
       ),
     );
-    const messages = [
-      ...(liveRuntime.diagnostics ?? []).map(
+    const diagnostics = liveRuntime.diagnostics ?? [];
+    const notice = (issues: typeof diagnostics, prioritizeOmissions = false) => {
+      const failures = issues.map(
         (diagnostic) => `${diagnostic.serverName}: ${diagnostic.message}`,
-      ),
-      ...omissions,
-    ];
-    const runLabel = params.requestInteractiveCodexApproval ? "this run" : "this scheduled run";
-    const bounded = [...new Set(messages)]
-      .map((message) => truncateUtf16Safe(message.replaceAll(/\s+/g, " ").trim(), 180))
-      .filter(Boolean)
-      .slice(0, 4);
-    const diagnosticNotice =
-      bounded.length > 0
+      );
+      const messages = prioritizeOmissions
+        ? [...omissions, ...failures]
+        : [...failures, ...omissions];
+      const runLabel = params.requestInteractiveCodexApproval ? "this run" : "this scheduled run";
+      const bounded = [...new Set(messages)]
+        .map((message) => truncateUtf16Safe(message.replaceAll(/\s+/g, " ").trim(), 180))
+        .filter(Boolean)
+        .slice(0, 4);
+      return bounded.length > 0
         ? `Configured MCP is incomplete for ${runLabel}: ${bounded.join("; ")}. ` +
-          "Do not claim MCP-backed work succeeded; report this blocker to the operator."
+            "Do not claim MCP-backed work succeeded; report this blocker to the operator."
         : undefined;
+    };
+    const diagnosticNotice = notice(diagnostics);
+    const isRuntimeWideDiagnostic = (diagnostic: (typeof diagnostics)[number]) =>
+      diagnostic.serverName === "Gateway" && diagnostic.launchSummary === "MCP runtime capacity";
+    const catalog = acquisition.runtime.peekCatalog();
+    const canonicalSafePrefixes = new Map<string, Set<string>>();
+    const rawFallbackPrefixes = new Map<string, Set<string>>();
+    const addPrefix = (map: Map<string, Set<string>>, serverName: string, value?: string) => {
+      const normalized = value?.trim().toLowerCase();
+      if (!normalized) {
+        return;
+      }
+      const prefixes = map.get(serverName) ?? new Set<string>();
+      prefixes.add(`${normalized}__`);
+      map.set(serverName, prefixes);
+    };
+    const diagnosticServerNames = new Set<string>();
+    const orderedServerNames: string[] = [];
+    const seenServers = new Set<string>();
+    const trackServer = (serverName: string) => {
+      if (!seenServers.has(serverName)) {
+        seenServers.add(serverName);
+        orderedServerNames.push(serverName);
+      }
+    };
+    for (const serverName of Object.keys(catalog?.servers ?? {})) {
+      trackServer(serverName);
+    }
+    for (const diagnostic of diagnostics) {
+      if (!isRuntimeWideDiagnostic(diagnostic)) {
+        diagnosticServerNames.add(diagnostic.serverName);
+        trackServer(diagnostic.serverName);
+      }
+    }
+    const assignedSafeNames = assignSafeServerNames(orderedServerNames);
+    for (const serverName of Object.keys(catalog?.servers ?? {})) {
+      addPrefix(
+        canonicalSafePrefixes,
+        serverName,
+        catalog?.servers[serverName]?.safeServerName ?? assignedSafeNames.get(serverName),
+      );
+      addPrefix(rawFallbackPrefixes, serverName, serverName);
+    }
+    for (const tool of catalog?.tools ?? []) {
+      addPrefix(canonicalSafePrefixes, tool.serverName, tool.safeServerName);
+      addPrefix(rawFallbackPrefixes, tool.serverName, tool.serverName);
+    }
+    for (const diagnostic of diagnostics) {
+      if (isRuntimeWideDiagnostic(diagnostic)) {
+        continue;
+      }
+      addPrefix(
+        canonicalSafePrefixes,
+        diagnostic.serverName,
+        diagnostic.safeServerName ?? assignedSafeNames.get(diagnostic.serverName),
+      );
+      addPrefix(rawFallbackPrefixes, diagnostic.serverName, diagnostic.serverName);
+    }
+    const findUniquePrefixOwner = (
+      lower: string,
+      prefixMap: Map<string, Set<string>>,
+    ): { serverName: string; matched: true } | { matched: false } | { ambiguous: true } => {
+      const matches: Array<{ serverName: string; prefixLen: number }> = [];
+      for (const [serverName, prefixes] of prefixMap) {
+        let bestLen = 0;
+        for (const prefix of prefixes) {
+          if (lower.startsWith(prefix) && lower.length > prefix.length) {
+            bestLen = Math.max(bestLen, prefix.length);
+          }
+        }
+        if (bestLen > 0) {
+          matches.push({ serverName, prefixLen: bestLen });
+        }
+      }
+      if (matches.length === 0) {
+        return { matched: false };
+      }
+      const maxLen = Math.max(...matches.map((match) => match.prefixLen));
+      const longestOwners = matches.filter((match) => match.prefixLen === maxLen);
+      const owner = longestOwners[0];
+      if (!owner || longestOwners.length !== 1) {
+        return { ambiguous: true };
+      }
+      return { serverName: owner.serverName, matched: true };
+    };
+    const buildDetails = (
+      relevant: typeof diagnostics,
+      prioritizeOmissions = false,
+      failedTools = omittedToolNames,
+    ): ScheduledMcpNoticeDetails | undefined => {
+      const text = notice(relevant, prioritizeOmissions);
+      if (!text) {
+        return undefined;
+      }
+      return { notice: text, failedTools: [...failedTools] };
+    };
+    const scheduledNoticeDetails: StaticHarnessMcpTools["scheduledNoticeDetails"] = (
+      selection,
+      entries,
+    ) => {
+      if (!isFiniteCronCreatorSelection(selection, entries)) {
+        return buildDetails(diagnostics);
+      }
+      if (!hasVerifiedCronCreatorSelection(selection, entries)) {
+        const dependsOnMcp = allowed.length > 0 || selection.some((name) => name.includes("__"));
+        const failedTools = new Set(omittedToolNames);
+        const attributedServers = new Set<string>();
+        for (const name of selection) {
+          const lower = name.toLowerCase();
+          const canonical = findUniquePrefixOwner(lower, canonicalSafePrefixes);
+          const resolved =
+            "matched" in canonical && !canonical.matched
+              ? findUniquePrefixOwner(lower, rawFallbackPrefixes)
+              : canonical;
+          if ("serverName" in resolved && diagnosticServerNames.has(resolved.serverName)) {
+            attributedServers.add(resolved.serverName);
+            failedTools.add(lower);
+          }
+        }
+        const relevant = diagnostics.filter(
+          (diagnostic) =>
+            (dependsOnMcp && isRuntimeWideDiagnostic(diagnostic)) ||
+            attributedServers.has(diagnostic.serverName),
+        );
+        return buildDetails(relevant, true, failedTools);
+      }
+      const selected = new Set(allowed.map((tool) => getPluginToolMeta(tool)?.mcp?.serverName));
+      return buildDetails(
+        diagnostics.filter(
+          (diagnostic) =>
+            selected.has(diagnostic.serverName) ||
+            (selected.size > 0 && isRuntimeWideDiagnostic(diagnostic)),
+        ),
+      );
+    };
+    const scheduledNotice: StaticHarnessMcpTools["scheduledNotice"] = (selection, entries) =>
+      scheduledNoticeDetails(selection, entries)?.notice;
     return {
       tools: allowed,
       ...(interactiveToolNames.size ? { interactiveToolNames } : {}),
       ...(diagnosticNotice ? { diagnosticNotice } : {}),
+      ...((diagnostics.length || omissions.length) && !params.requestInteractiveCodexApproval
+        ? { scheduledNotice, scheduledNoticeDetails }
+        : {}),
       dispose: liveRuntime.dispose,
     };
   } catch (error) {

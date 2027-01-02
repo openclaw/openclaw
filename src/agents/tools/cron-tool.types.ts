@@ -63,6 +63,7 @@ export type CronToolOptions = {
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {
     signal?: AbortSignal;
+    toolsAllow?: string[];
     toolScope?: "visible" | "all";
   }) => Promise<CronCreatorToolAuthoritySnapshot>;
   creatorAuthorityUnavailableReason?: "queued-local-operator-configured-mcp";

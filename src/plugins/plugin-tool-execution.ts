@@ -29,6 +29,12 @@ export function bindPluginToolExecutionSource<T extends object>(target: object, 
   return ToolExecutionOwner.bindSource(target, source);
 }
 
+const boundExecutors = new WeakMap<Function, Function>();
+
+export function isBoundToolExecutor(bound: Function, source: Function): boolean {
+  return boundExecutors.get(bound) === source;
+}
+
 const SOURCE_TOOL = Symbol.for("openclaw.beforeToolCallSourceTool");
 
 export function preserveToolExecutionRefusal<T extends object>(
@@ -79,6 +85,9 @@ export function createPluginToolExecutionBinding(context: {
         return value;
       }
       const bound = (...args: unknown[]) => context.call(value, tool, args);
+      if (key === "execute") {
+        boundExecutors.set(bound, value);
+      }
       return preserveToolExecutionRefusal(key, value, bound);
     };
     for (

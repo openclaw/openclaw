@@ -59,7 +59,9 @@ import {
   executePlannedCronMutation,
 } from "./cron-tool-creation-plan.js";
 import {
+  annotateDefaultCronToolDiscoveryError,
   applyCronToolDefaults,
+  finiteCronCreateSelection,
   assertInheritedCronToolCaptureReady,
   capCronJobToolsAllowOnCreate,
   cronCreateRequiresCreatorAuthority,
@@ -515,21 +517,39 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               ) {
                 delete job.enabled;
               }
-              applyCronToolDefaults(job, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
+              const addedDefaults = applyCronToolDefaults(
+                job,
+                runtimeConfig.cron?.defaultTools,
+                params.toolsAllowMode,
+              );
               const requiresCreatorAuthority = cronCreateRequiresCreatorAuthority(
                 job,
                 opts?.creatorToolAllowlist,
+                addedDefaults,
               );
+              const selection = finiteCronCreateSelection(job, opts?.creatorToolAllowlist);
               assertCronCreatorAuthorityResolutionAvailable({
                 required: requiresCreatorAuthority,
                 resolveCreatorToolAuthority: opts?.resolveCreatorToolAuthority,
                 creatorToolAllowlistCaptureRef: opts?.creatorToolAllowlistCaptureRef,
                 unavailableReason: opts?.creatorAuthorityUnavailableReason,
               });
-              const resolvedAuthority =
-                requiresCreatorAuthority && opts?.resolveCreatorToolAuthority
-                  ? await opts.resolveCreatorToolAuthority({ signal: operationSignal })
-                  : undefined;
+              let resolvedAuthority: CronCreatorToolAuthoritySnapshot | undefined;
+              if (requiresCreatorAuthority && opts?.resolveCreatorToolAuthority) {
+                try {
+                  resolvedAuthority = await opts.resolveCreatorToolAuthority({
+                    signal: operationSignal,
+                    ...(selection ? { toolsAllow: selection } : {}),
+                  });
+                } catch (error) {
+                  throw annotateDefaultCronToolDiscoveryError(
+                    error,
+                    selection,
+                    addedDefaults,
+                    operationSignal?.aborted,
+                  );
+                }
+              }
               operationSignal?.throwIfAborted();
               const creatorToolAllowlist = resolvedAuthority?.tools ?? opts?.creatorToolAllowlist;
               const creatorToolAllowlistCaptureRef = resolvedAuthority
@@ -542,6 +562,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 job,
                 creatorToolAllowlist,
                 resolvedAuthority?.holdsRuntimeAuthority,
+                addedDefaults,
               );
               assertInheritedCronToolCaptureReady(job, creatorToolAllowlistCaptureRef);
               const sessionTarget = normalizeLowercaseStringOrEmpty(job.sessionTarget);
@@ -652,7 +673,11 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                 throw new Error("displayName must be a non-empty string or null");
               }
               const patch = normalizeCronJobPatch(canonicalPatch) ?? canonicalPatch;
-              applyCronToolDefaults(patch, runtimeConfig.cron?.defaultTools, params.toolsAllowMode);
+              const addedDefaults = applyCronToolDefaults(
+                patch,
+                runtimeConfig.cron?.defaultTools,
+                params.toolsAllowMode,
+              );
               if (recoveredFlatPatch && isEmptyRecoveredCronPatch(patch)) {
                 throw new Error("job required");
               }
@@ -680,6 +705,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
                   id,
                   expectedConfigRevision,
                   patch,
+                  addedDefaults,
                   assertCommandEdit,
                   creatorJob,
                   creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,

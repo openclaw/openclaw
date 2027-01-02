@@ -19,6 +19,10 @@ import {
   rewrapToolWithBeforeToolCallHook,
   wrapToolWithBeforeToolCallHook,
 } from "../agent-tools.before-tool-call.js";
+import {
+  createCronScheduledToolProjection,
+  readCronScheduledToolProjection,
+} from "../exec-tool-target-pinning.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
   filterRuntimeCompatibleTools,
@@ -127,6 +131,32 @@ describe("AgentRuntimePlan tool policy helpers", () => {
       await instance.dispose();
     }
   });
+
+  it.each([false, true])(
+    "preserves only the host executor through provider normalization (replace: %s)",
+    (replace) => {
+      const { provider } = createNormalizer("projection-fixture", ({ tools }) =>
+        tools.map((tool) => (replace ? { ...tool, execute: vi.fn() } : { ...tool })),
+      );
+      const alias = createCronScheduledToolProjection(
+        createParameterFreeTool("exec"),
+        () => {},
+        "exec",
+        {
+          kind: "exec",
+          name: "gateway_exec",
+          description: "Gateway exec",
+          ask: "always",
+        },
+      );
+      useNormalizer(provider);
+      const tool = expectDefined(normalizeTools([alias])[0], "normalized projection");
+      expect(tool.execute).not.toBe(alias.execute);
+      expect(readCronScheduledToolProjection(tool)?.execTarget).toEqual(
+        replace ? undefined : { host: "gateway", ask: "always" },
+      );
+    },
+  );
 
   it.each(["plan", "provider"] as const)(
     "quarantines bad schemas before %s normalization",

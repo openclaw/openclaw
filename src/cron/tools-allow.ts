@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
+import {
+  DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+  expandShippedCoreToolPolicyNames,
+  normalizeToolPolicyName,
+} from "../agents/tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import {
@@ -33,6 +38,37 @@ function hasCronScript(job: CronToolJob): boolean {
 
 export function cronJobUsesToolRuntime(job: CronToolJob): boolean {
   return job.payload?.kind === "agentTurn" || hasCronScript(job);
+}
+
+export function isFiniteCronToolSelection(
+  selection: unknown,
+  pluginGroupIds?: ReadonlySet<string>,
+): selection is readonly string[] {
+  return (
+    Array.isArray(selection) &&
+    selection.length > 0 &&
+    selection.every((entry): entry is string => {
+      if (typeof entry !== "string") {
+        return false;
+      }
+      const trimmed = entry.trim();
+      if (!trimmed || trimmed.includes("*")) {
+        return false;
+      }
+      const normalized = normalizeToolPolicyName(trimmed);
+      if (
+        normalized === "*" ||
+        normalized === "bundle-mcp" ||
+        normalized === DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY ||
+        normalized.startsWith("group:") ||
+        pluginGroupIds?.has(normalized)
+      ) {
+        return false;
+      }
+      const shippedExpanded = expandShippedCoreToolPolicyNames([normalized]);
+      return (shippedExpanded?.length ?? 1) === 1;
+    })
+  );
 }
 
 export function applyDefaultCronToolsAllow(job: CronToolRuntimeSpec): void {

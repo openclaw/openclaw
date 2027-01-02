@@ -175,7 +175,8 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
   };
   const computerContextEpoch: CodexComputerContextEpoch = { value: 0 };
   const runCleanups: Array<(reason: string) => Promise<void>> = [];
-  const cronCreatorToolAllowlist: Array<string | { name: string; pluginId?: string }> = [];
+  const cronCreatorToolAllowlist: Parameters<typeof captureFinalCodexCronCreatorToolAllowlist>[0] =
+    [];
   const cronCreatorToolAllowlistCaptureRef: {
     value?: { version: 1; source: "final-executable-surface" };
   } = {};
@@ -280,6 +281,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
               throw new Error("configured MCP authority resolver was invoked before tool setup");
             }
             options?.signal?.throwIfAborted();
+            if (options?.toolsAllow) {
+              return resolveCreatorAuthorityImpl(options);
+            }
             const scope = options?.toolScope ?? "all";
             const cached = creatorAuthorityPromises[scope];
             if (cached) {
@@ -695,9 +699,24 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
     for (const tool of scopedMcpTools?.tools ?? []) {
       chatOnlyToolNames.add(tool.name);
     }
+    const configuredMcpToolNames = new Set(configuredMcp?.tools.map((tool) => tool.name));
     const creatorTools = chatOnlyToolNames.size
       ? toolBridge.availableTools.filter((tool) => !chatOnlyToolNames.has(tool.name))
       : toolBridge.availableTools;
+    function scopedNoticeFailure(
+      snapshot: Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>> | undefined,
+      selection: readonly string[] | undefined,
+      entries: typeof cronCreatorToolAllowlist,
+    ) {
+      if (snapshot?.scheduledNoticeDetails && selection) {
+        return snapshot.scheduledNoticeDetails(selection, entries);
+      }
+      if (snapshot?.scheduledNotice && selection) {
+        const notice = snapshot.scheduledNotice(selection, entries);
+        return notice ? { notice } : undefined;
+      }
+      return snapshot?.diagnosticNotice ? { notice: snapshot.diagnosticNotice } : undefined;
+    }
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
@@ -713,6 +732,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       }
     };
     if (canResolveAnyScheduledCreatorAuthority) {
+      let cronAuthorityDiscoverySeq = 0;
       resolveCreatorAuthorityImpl = async (options) => {
         options?.signal?.throwIfAborted();
         if (codexAppAuthorityUnavailableReason) {
@@ -736,15 +756,15 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         let materialized:
           | Awaited<ReturnType<typeof materializeStaticMcpToolsForHarnessRun>>
           | undefined;
+        const resolveConfiguredMcp =
+          canResolveScheduledConfiguredMcpCreatorAuthority && options?.toolScope !== "visible";
         try {
-          if (
-            canResolveScheduledConfiguredMcpCreatorAuthority &&
-            options?.toolScope !== "visible"
-          ) {
+          if (resolveConfiguredMcp) {
             try {
               materialized = await materializeStaticMcpToolsForHarnessRun({
                 ...mcpOptions,
-                sessionId: `cron-authority:${params.runId}`,
+                scheduledToolsAllow: options?.toolsAllow,
+                sessionId: `cron-authority:${params.runId}:${++cronAuthorityDiscoverySeq}`,
                 agentId: sessionAgentId,
                 reservedToolNames: configuredMcp
                   ? reservedToolNames
@@ -761,29 +781,51 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             }
           }
           options?.signal?.throwIfAborted();
-          if (materialized?.diagnosticNotice) {
-            throw new Error(
-              `${materialized.diagnosticNotice} Sign in to the affected MCP server and retry, or provide an explicit finite toolsAllow list containing only currently visible tools. No automation changes were saved.`,
-            );
-          }
           const configuredTools = materialized
             ? projectCodexExecutableDynamicTools({
                 tools: filterCodexDynamicTools(materialized.tools, pluginConfig),
                 hookContext,
               }).availableTools
             : [];
+          const baseCreatorTools =
+            resolveConfiguredMcp && configuredMcpToolNames.size > 0
+              ? creatorTools.filter((tool) => !configuredMcpToolNames.has(tool.name))
+              : creatorTools;
           const authorityTools: typeof cronCreatorToolAllowlist = [];
           const captureRef: typeof cronCreatorToolAllowlistCaptureRef = {};
           await captureFinalCodexCronCreatorToolAllowlist(
             authorityTools,
             captureRef,
-            [...creatorTools, ...configuredTools],
+            [...baseCreatorTools, ...configuredTools],
             { nativeToolSurfaceEnabled },
           );
           if (!captureRef.value) {
             throw new Error("cron creator authority snapshot did not produce provenance");
           }
           options?.signal?.throwIfAborted();
+          const failure = scopedNoticeFailure(materialized, options?.toolsAllow, authorityTools);
+          if (failure?.notice) {
+            const recovery = /requires interactive (?:Codex )?approval/i.test(failure.notice)
+              ? "Remove the tool requiring interactive approval or select a tool approved for scheduled use."
+              : /authentication required|unauthorized|HTTP 401/i.test(failure.notice)
+                ? "Sign in to the affected MCP server and retry."
+                : "Check the MCP server connection and configuration, then retry.";
+            const alternative = options?.toolsAllow?.length
+              ? ""
+              : " Alternatively, provide an explicit finite toolsAllow list containing only currently visible tools.";
+            const error = new Error(
+              `${failure.notice} ${recovery}${alternative} No automation changes were saved.`,
+            );
+            if ("failedTools" in failure) {
+              Object.defineProperty(error, Symbol.for("openclaw.cronDiscoveryFailureTargets"), {
+                value: {
+                  failedTools: failure.failedTools,
+                },
+                enumerable: false,
+              });
+            }
+            throw error;
+          }
           return Object.freeze({
             tools: Object.freeze(authorityTools.map((entry) => Object.freeze(entry))),
             provenance: Object.freeze(captureRef.value),

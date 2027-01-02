@@ -30,6 +30,7 @@ import { readStreamSandboxContext } from "../sandbox/stream-context.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { projectEffectiveExecPolicy } from "../session-permission-exec-mode.js";
 import {
+  annotateDefaultCronToolDiscoveryError,
   assertInheritedCronToolCaptureReady,
   CRON_CREATOR_AUTHORITY_RECOVERY_MESSAGE,
   hasCronCreatorGatewayExecTool,
@@ -349,6 +350,7 @@ async function prepareCronJobUpdateForGateway(
   params.operationSignal?.throwIfAborted();
   const planInput = {
     patch: params.patch,
+    addedDefaults: params.addedDefaults,
     creatorToolAllowlist: params.creatorToolAllowlist,
     creatorAuthorityComplete: params.creatorAuthorityComplete,
     refreshCreatorAuthority: params.refreshCreatorAuthority,
@@ -399,13 +401,24 @@ async function prepareCronJobUpdateForGateway(
     if (!params.resolveCreatorToolAuthority) {
       throw new Error("cron update requires complete creator tool authority");
     }
-    resolvedAuthority = await params.resolveCreatorToolAuthority({
-      signal: params.operationSignal,
-      toolScope: finalPlan.toolScope,
-    });
+    try {
+      resolvedAuthority = await params.resolveCreatorToolAuthority({
+        signal: params.operationSignal,
+        toolScope: finalPlan.toolScope,
+        ...(finalPlan.toolsAllow ? { toolsAllow: finalPlan.toolsAllow } : {}),
+      });
+    } catch (error) {
+      throw annotateDefaultCronToolDiscoveryError(
+        error,
+        finalPlan.toolsAllow,
+        params.addedDefaults,
+        params.operationSignal?.aborted,
+      );
+    }
     params.operationSignal?.throwIfAborted();
     finalPlan = planCronJobUpdatePatch({
       patch: params.patch,
+      addedDefaults: params.addedDefaults,
       creatorToolAllowlist: resolvedAuthority.tools,
       currentJob: existingRecord,
       creatorAuthorityComplete: true,
@@ -440,6 +453,7 @@ export async function updateCronJobFromAgentTool(params: {
   id: string;
   expectedConfigRevision?: string;
   patch: Record<string, unknown>;
+  addedDefaults?: readonly string[];
   assertCommandEdit?: (patch: Record<string, unknown>) => void;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined;
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;

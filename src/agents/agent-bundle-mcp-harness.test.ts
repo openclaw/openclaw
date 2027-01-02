@@ -702,6 +702,155 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
       await result.dispose();
     },
   );
+
+  it("scopes finite discovery notices, retains Gateway capacity errors, and disambiguates canonical safe server prefixes", async () => {
+    const runtime = makeStaticRuntime("scoped-prefixes");
+    const catalog = runtime.peekCatalog()!;
+    setCatalog(runtime, {
+      ...catalog,
+      servers: {
+        "user-mail": {
+          serverName: "user-mail",
+          safeServerName: "user-mail",
+          launchSummary: "stdio user-mail",
+          toolCount: 1,
+          codexApprovalMode: "approve",
+        },
+        "mail.team": {
+          serverName: "mail.team",
+          safeServerName: "mail-team",
+          launchSummary: "stdio mail.team",
+          toolCount: 0,
+          codexApprovalMode: "approve",
+        },
+        "mail-team": {
+          serverName: "mail-team",
+          safeServerName: "mail-team-2",
+          launchSummary: "stdio mail-team",
+          toolCount: 1,
+          codexApprovalMode: "approve",
+        },
+      },
+      tools: [
+        {
+          serverName: "user-mail",
+          safeServerName: "user-mail",
+          toolName: "inbox",
+          inputSchema: { type: "object", properties: {} },
+          fallbackDescription: "inbox",
+        },
+        {
+          serverName: "mail-team",
+          safeServerName: "mail-team-2",
+          toolName: "ping",
+          inputSchema: { type: "object", properties: {} },
+          fallbackDescription: "ping",
+        },
+      ],
+      diagnostics: [
+        {
+          serverName: "mail.team",
+          safeServerName: "mail-team",
+          launchSummary: "stdio mail.team",
+          message: "offline",
+        },
+        {
+          serverName: "Gateway",
+          safeServerName: "gateway",
+          launchSummary: "MCP runtime capacity",
+          message: "capacity exceeded",
+        },
+      ],
+    });
+    const readOnly = await staticTools("scoped-prefixes-read", {
+      toolsAllow: ["*"],
+      scheduledToolsAllow: ["read"],
+    });
+    const result = await staticTools("scoped-prefixes-check", {
+      toolsAllow: ["*"],
+      scheduledToolsAllow: ["user-mail__inbox"],
+    });
+    try {
+      const creator = ["read", "user-mail__inbox", { name: "github_read", pluginId: "github" }];
+      expect(readOnly.scheduledNotice!(["read"], creator)).toBeUndefined();
+      expect(result.scheduledNotice!(["user-mail__inbox"], creator)).toContain(
+        "Gateway: capacity exceeded",
+      );
+      expect(result.scheduledNotice!(["user-mail__inbox"], creator)).not.toContain("mail.team:");
+      expect(result.scheduledNotice!(["mail-team__inbox"], creator)).toContain(
+        "mail.team: offline",
+      );
+      expect(
+        result.scheduledNoticeDetails!(["mail-team__inbox", "mail-team-2__ping"], creator)
+          ?.failedTools,
+      ).toEqual(["mail-team__inbox"]);
+      expect(result.scheduledNotice!(["mail-team-2__missing"], creator)).not.toContain(
+        "mail.team:",
+      );
+      expect(result.scheduledNotice!(["github"], creator)).toContain("mail.team: offline");
+    } finally {
+      await readOnly.dispose();
+      await result.dispose();
+    }
+  });
+
+  it("excludes prompt-only siblings outside the scheduled selection and reports selected approval first", async () => {
+    const runtime = makeStaticRuntime("selected-approval");
+    const catalog = runtime.peekCatalog()!;
+    setCatalog(runtime, {
+      ...catalog,
+      servers: {
+        ...catalog.servers,
+        approved: {
+          serverName: "approved",
+          safeServerName: "approved",
+          launchSummary: "stdio approved",
+          toolCount: 1,
+          codexApprovalMode: "approve",
+        },
+        "user-mail": {
+          ...catalog.servers["user-mail"]!,
+          codexApprovalMode: "prompt",
+        },
+      },
+      tools: [
+        ...catalog.tools,
+        {
+          serverName: "approved",
+          safeServerName: "approved",
+          toolName: "ping",
+          inputSchema: { type: "object", properties: {} },
+          fallbackDescription: "ping",
+        },
+      ],
+      diagnostics: [
+        {
+          serverName: "down-1",
+          safeServerName: "down-1",
+          launchSummary: "down-1",
+          message: "offline",
+        },
+      ],
+    });
+    const approvedOnly = await staticTools("approved-only", {
+      toolsAllow: ["*"],
+      scheduledToolsAllow: ["approved__ping"],
+    });
+    const blockedSelected = await staticTools("blocked-selected", {
+      toolsAllow: ["*"],
+      scheduledToolsAllow: ["user-mail__inbox"],
+    });
+    try {
+      expect(toolNames(approvedOnly.tools)).toEqual(["approved__ping"]);
+      expect(approvedOnly.scheduledNotice!(["approved__ping"], ["approved__ping"])).toBeUndefined();
+      expect(blockedSelected.scheduledNotice!(["user-mail__inbox"], ["read"])).toContain(
+        "user-mail/inbox: requires interactive Codex approval (prompt)",
+      );
+    } finally {
+      await approvedOnly.dispose();
+      await blockedSelected.dispose();
+    }
+  });
 });
 
 afterEach(() => {

@@ -294,14 +294,14 @@ describe("cron tool creator cap", () => {
   });
 
   it.each([
-    [["gateway_exec"], "visible"],
-    [["exec", "read"], "visible"],
-    [["read", "calendar__list"], undefined],
-    [["group:fs"], undefined],
-    [["*"], undefined],
+    [["gateway_exec"], "visible", undefined],
+    [["exec", "read"], "visible", undefined],
+    [["read", "calendar__list"], undefined, ["read", "calendar__list"]],
+    [["group:fs"], undefined, undefined],
+    [["*"], undefined, undefined],
   ] as const)(
     "limits an owner's fresh grant to visible tools only when they cover %j",
-    (toolsAllow, toolScope) => {
+    (toolsAllow, toolScope, expectedToolsAllow) => {
       const creatorToolAllowlist = capture([gatewayExecAlias(testTool("exec")), testTool("read")]);
       const plan = planCronJobUpdatePatch({
         patch: { payload: { toolsAllow } },
@@ -310,9 +310,36 @@ describe("cron tool creator cap", () => {
         creatorAuthorityComplete: false,
         refreshCreatorAuthority: true,
       });
-      expect(plan).toEqual({ kind: "needs-creator-authority", toolScope });
+      expect(plan).toEqual({
+        kind: "needs-creator-authority",
+        ...(toolScope ? { toolScope } : {}),
+        ...(expectedToolsAllow ? { toolsAllow: expectedToolsAllow } : {}),
+      });
     },
   );
+
+  it("rejects explicit finite selectors with unverified origin and preserves scoped discovery for conditional jobs", () => {
+    expect(() =>
+      capCronJobToolsAllowOnCreate(
+        { payload: { kind: "agentTurn", message: "run", toolsAllow: ["node__untrusted"] } },
+        [{ name: "node__untrusted", pluginId: "remote-node", ownerUnverified: true }],
+      ),
+    ).toThrow(/origin could not be verified.*No automation changes were saved/);
+
+    const conditionalUpdate = planCronJobUpdatePatch({
+      patch: { payload: { kind: "agentTurn", toolsAllow: ["read", "allowed__ping"] } },
+      currentJob: {
+        payload: agentPayload,
+        trigger: { script: "return { fire: true };" },
+      },
+      creatorToolAllowlist: ["read"],
+      creatorAuthorityComplete: false,
+    });
+    expect(conditionalUpdate).toEqual({
+      kind: "needs-creator-authority",
+      toolsAllow: ["read", "allowed__ping"],
+    });
+  });
 
   it("still resolves stream execution authority when all requested tools are visible", () => {
     expect(

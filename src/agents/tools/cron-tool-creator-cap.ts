@@ -4,6 +4,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
 } from "../../cron/stream-exec-authority.js";
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
+import { isFiniteCronToolSelection } from "../../cron/tools-allow.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
@@ -27,7 +28,11 @@ type CronCreatorCapCaptureOptions = {
 type CronJobUpdatePatchPlan =
   | { kind: "ready"; patch: Record<string, unknown> }
   | { kind: "needs-current-job" }
-  | { kind: "needs-creator-authority"; toolScope?: "visible" };
+  | {
+      kind: "needs-creator-authority";
+      toolScope?: "visible";
+      toolsAllow?: string[];
+    };
 
 const NATIVE_CRON_CREATOR_CAPABILITIES: ReadonlySet<string> = new Set([
   "read",
@@ -215,8 +220,32 @@ function hasCronTriggerScript(value: unknown): boolean {
   return isRecord(value) && typeof value.script === "string" && value.script.trim().length > 0;
 }
 
+function cronCreatorPluginGroupIds(
+  entries: readonly CronCreatorToolAllowlistEntry[] | undefined,
+): ReadonlySet<string> | undefined {
+  if (!entries || entries.length === 0) {
+    return undefined;
+  }
+  const pluginGroups = buildPluginToolGroups({
+    tools: normalizeCronCreatorToolsAllow(entries),
+    toolMeta: (tool) =>
+      tool.pluginId
+        ? { pluginId: tool.pluginId, ownerUnverified: tool.ownerUnverified }
+        : undefined,
+  });
+  return pluginGroups.byPlugin.size > 0 ? new Set(pluginGroups.byPlugin.keys()) : undefined;
+}
+
+export function isFiniteCronCreatorSelection(
+  selection: unknown,
+  entries?: readonly CronCreatorToolAllowlistEntry[],
+): selection is readonly string[] {
+  return isFiniteCronToolSelection(selection, cronCreatorPluginGroupIds(entries));
+}
+
 function classifyExplicitToolsAllow(
   payload: Record<string, unknown> | undefined,
+  pluginGroupIds?: ReadonlySet<string>,
 ): "absent" | "empty" | "finite" | "resolved" {
   if (!payload || !Object.hasOwn(payload, "toolsAllow")) {
     return "absent";
@@ -228,17 +257,35 @@ function classifyExplicitToolsAllow(
   if (values.length === 0) {
     return "empty";
   }
-  return values.some((entry) => {
-    const normalized = normalizeToolPolicyName(entry);
-    return normalized === "*" || normalized.startsWith("group:");
-  })
-    ? "resolved"
-    : "finite";
+  return isFiniteCronToolSelection(values, pluginGroupIds) ? "finite" : "resolved";
 }
 
-function unavailableCronToolError(entry: string): Error {
+function unavailableCronToolError(entry: string, addedDefaults?: readonly string[]): Error {
+  const hint = addedDefaults?.includes(entry)
+    ? ' This tool was added by cron.defaultTools. To request only your explicit list, set toolsAllowMode to "exact".'
+    : "";
   return new Error(
-    `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.`,
+    `Requested automation tool ${JSON.stringify(entry)} cannot be carried from this creator turn. No automation changes were saved. Use a supported tool name and creator runtime, or explicitly remove it from toolsAllow.${hint}`,
+  );
+}
+
+export { isFiniteCronToolSelection };
+
+export function hasVerifiedCronCreatorSelection(
+  selection: readonly string[],
+  entries: readonly CronCreatorToolAllowlistEntry[],
+): boolean {
+  if (!isFiniteCronCreatorSelection(selection, entries)) {
+    return false;
+  }
+  const select = createCronCreatorToolSelector(normalizeCronCreatorToolsAllow(entries));
+  const requested = expandToolGroups([...selection]);
+  return (
+    requested.length > 0 &&
+    requested.every((name) => {
+      const matches = select(name);
+      return matches.length > 0 && matches.every((tool) => !tool.ownerUnverified);
+    })
   );
 }
 
@@ -264,7 +311,10 @@ function assertNoMissingNativeStreamTool(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
 ): void {
-  if (classifyExplicitToolsAllow(payload) === "finite") {
+  if (
+    classifyExplicitToolsAllow(payload, cronCreatorPluginGroupIds(creatorToolAllowlist)) ===
+    "finite"
+  ) {
     explicitFiniteToolsNeedResolution(payload, creatorToolAllowlist);
   }
 }
@@ -272,6 +322,7 @@ function assertNoMissingNativeStreamTool(
 function explicitFiniteToolsNeedResolution(
   payload: Record<string, unknown> | undefined,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
+  addedDefaults?: readonly string[],
 ): boolean {
   const toolsAllow = payload?.toolsAllow;
   if (!Array.isArray(toolsAllow)) {
@@ -303,7 +354,7 @@ function explicitFiniteToolsNeedResolution(
     missingNative ??= name;
   }
   if (missingNative !== undefined) {
-    throw unavailableCronToolError(missingNative);
+    throw unavailableCronToolError(missingNative, addedDefaults);
   }
   return false;
 }
@@ -312,7 +363,7 @@ export function applyCronToolDefaults(
   value: unknown,
   defaultTools: readonly string[] | undefined,
   mode: unknown,
-): void {
+): string[] | undefined {
   if (mode !== undefined && mode !== "exact") {
     throw new Error('toolsAllowMode must be "exact" or omitted');
   }
@@ -323,13 +374,105 @@ export function applyCronToolDefaults(
     Array.isArray(toolsAllow) &&
     toolsAllow.every((entry) => typeof entry === "string")
   ) {
-    payload.toolsAllow = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+    const effective = resolveCronToolDefaults({ toolsAllow, defaultTools, mode });
+    payload.toolsAllow = effective;
+    const requested = new Set(normalizeToolList(toolsAllow));
+    return effective?.map(normalizeToolPolicyName).filter((name) => !requested.has(name));
   }
+  return undefined;
+}
+
+const CRON_DISCOVERY_FAILURE_TARGETS = Symbol.for("openclaw.cronDiscoveryFailureTargets");
+
+function readFailedCronTools(error: Error): Set<string> | undefined {
+  const targets = (error as unknown as Record<symbol, unknown>)[CRON_DISCOVERY_FAILURE_TARGETS];
+  if (!isRecord(targets) || !Array.isArray(targets.failedTools)) {
+    return undefined;
+  }
+  return new Set(
+    targets.failedTools
+      .filter((entry): entry is string => typeof entry === "string")
+      .map(normalizeToolPolicyName),
+  );
+}
+
+function escapeRegExp(value: string): string {
+  return value.replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function messageMentionsExactIdentifier(lowerMessage: string, identifier: string): boolean {
+  return new RegExp(`(?:^|[^a-z0-9_/-])${escapeRegExp(identifier)}(?:$|[^a-z0-9_/-])`).test(
+    lowerMessage,
+  );
+}
+
+export function annotateDefaultCronToolDiscoveryError(
+  error: unknown,
+  selection: readonly string[] | undefined,
+  addedDefaults: readonly string[] | undefined,
+  aborted?: boolean,
+): unknown {
+  if (!selection?.length || !addedDefaults?.length || aborted || !(error instanceof Error)) {
+    return error;
+  }
+  const failed = readFailedCronTools(error);
+  const message = error.message.toLowerCase();
+  const blamedDefaults = addedDefaults.filter((rawName) => {
+    const name = normalizeToolPolicyName(rawName);
+    if (!name || failed) {
+      return failed?.has(name) ?? false;
+    }
+    if (messageMentionsExactIdentifier(message, name)) {
+      return true;
+    }
+    const [server, tool, nested] = name.split("__");
+    return Boolean(
+      server &&
+      tool &&
+      nested === undefined &&
+      (messageMentionsExactIdentifier(message, server + "/" + tool) ||
+        (messageMentionsExactIdentifier(message, server + ":") &&
+          !selection.some(
+            (other) =>
+              normalizeToolPolicyName(other) !== name &&
+              normalizeToolPolicyName(other).startsWith(server + "__"),
+          ))),
+    );
+  });
+  if (blamedDefaults.length === 0) {
+    return error;
+  }
+  return new Error(
+    `${error.message} cron.defaultTools added ${JSON.stringify(blamedDefaults)}. To request only your explicit list, set toolsAllowMode to "exact".`,
+    { cause: error },
+  );
+}
+
+export function finiteCronCreateSelection(
+  value: unknown,
+  creatorToolAllowlist?: readonly CronCreatorToolAllowlistEntry[],
+): string[] | undefined {
+  if (
+    !isRecord(value) ||
+    !isRecord(value.payload) ||
+    cronCreateRequiresStreamExecAuthority(value) ||
+    (value.payload.kind !== "agentTurn" &&
+      value.payload.kind !== "script" &&
+      !hasCronTriggerScript(value.trigger))
+  ) {
+    return undefined;
+  }
+  const names = value.payload.toolsAllow;
+  if (!isFiniteCronCreatorSelection(names, creatorToolAllowlist)) {
+    return undefined;
+  }
+  return normalizeToolList([...names]);
 }
 
 export function cronCreateRequiresCreatorAuthority(
   value: unknown,
   creatorToolAllowlist?: readonly CronCreatorToolAllowlistEntry[],
+  addedDefaults?: readonly string[],
 ): boolean {
   if (!isRecord(value)) {
     return false;
@@ -339,12 +482,15 @@ export function cronCreateRequiresCreatorAuthority(
     assertNoMissingNativeStreamTool(payload, creatorToolAllowlist);
     return true;
   }
-  const explicitToolsAllow = classifyExplicitToolsAllow(payload);
+  const explicitToolsAllow = classifyExplicitToolsAllow(
+    payload,
+    cronCreatorPluginGroupIds(creatorToolAllowlist),
+  );
   if (explicitToolsAllow === "empty") {
     return false;
   }
   if (explicitToolsAllow === "finite") {
-    return explicitFiniteToolsNeedResolution(payload, creatorToolAllowlist);
+    return explicitFiniteToolsNeedResolution(payload, creatorToolAllowlist, addedDefaults);
   }
   return (
     hasCronTriggerScript(value.trigger) ||
@@ -358,6 +504,7 @@ function capCronJobToolsAllow(params: {
   payload: Record<string, unknown>;
   trigger?: unknown;
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[];
+  addedDefaults?: readonly string[];
   defaultToolsAllow?: unknown;
   creatorHoldsRuntimeAuthority?: boolean;
 }): void {
@@ -390,12 +537,21 @@ function capCronJobToolsAllow(params: {
     }
     return;
   }
+  const pluginGroupIds = cronCreatorPluginGroupIds(params.creatorToolAllowlist);
   const select = createCronCreatorToolSelector(creatorToolsAllow);
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
       const tools = select(entry);
       if (tools.length === 0) {
-        throw unavailableCronToolError(entry);
+        throw unavailableCronToolError(entry, params.addedDefaults);
+      }
+      if (
+        isFiniteCronToolSelection([entry], pluginGroupIds) &&
+        tools.some((tool) => tool.ownerUnverified)
+      ) {
+        throw new Error(
+          `Requested automation tool "${entry}" cannot be carried from this creator turn because its tool origin could not be verified. No automation changes were saved.`,
+        );
       }
       return tools;
     }),
@@ -410,6 +566,7 @@ export function capCronJobToolsAllowOnCreate(
   value: unknown,
   creatorToolAllowlist: readonly CronCreatorToolAllowlistEntry[] | undefined,
   creatorHoldsRuntimeAuthority?: boolean,
+  addedDefaults?: readonly string[],
 ): void {
   if (!isRecord(value) || !isRecord(value.payload) || !creatorToolAllowlist) {
     return;
@@ -417,6 +574,7 @@ export function capCronJobToolsAllowOnCreate(
   capCronJobToolsAllow({
     payload: value.payload,
     trigger: value.trigger,
+    addedDefaults,
     creatorToolAllowlist,
     creatorHoldsRuntimeAuthority,
   });
@@ -433,6 +591,7 @@ export function planCronJobUpdatePatch(params: {
   creatorAuthorityComplete?: boolean;
   refreshCreatorAuthority?: boolean;
   creatorHoldsRuntimeAuthority?: boolean;
+  addedDefaults?: readonly string[];
 }): CronJobUpdatePatchPlan {
   const patch = { ...params.patch };
   const payload = isRecord(patch.payload) ? { ...patch.payload } : undefined;
@@ -451,7 +610,10 @@ export function planCronJobUpdatePatch(params: {
     return { kind: "needs-creator-authority" };
   }
   const explicitPayloadKind = readCronPayloadKind(payload);
-  const explicitToolsAllow = classifyExplicitToolsAllow(payload);
+  const explicitToolsAllow = classifyExplicitToolsAllow(
+    payload,
+    cronCreatorPluginGroupIds(params.creatorToolAllowlist),
+  );
   if (payload === undefined && !Object.hasOwn(patch, "trigger")) {
     return { kind: "ready", patch };
   }
@@ -466,17 +628,19 @@ export function planCronJobUpdatePatch(params: {
   }
   const needsAdditionalTools =
     explicitToolsAllow === "finite" &&
-    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist);
+    explicitFiniteToolsNeedResolution(payload, params.creatorToolAllowlist, params.addedDefaults);
   if (params.creatorAuthorityComplete === false && explicitToolsAllow === "finite") {
     if (needsAdditionalTools) {
-      return { kind: "needs-creator-authority" };
-    }
-    if (params.refreshCreatorAuthority) {
+      if (!params.currentJob) {
+        return { kind: "needs-creator-authority" };
+      }
+    } else if (params.refreshCreatorAuthority) {
       return { kind: "needs-creator-authority", toolScope: "visible" };
     }
   }
   if (
     params.creatorToolAllowlist &&
+    !needsAdditionalTools &&
     (explicitToolsAllow === "empty" || explicitToolsAllow === "finite") &&
     explicitPayloadKind !== undefined
   ) {
@@ -484,6 +648,7 @@ export function planCronJobUpdatePatch(params: {
       payload: payload!,
       trigger: patch.trigger,
       creatorToolAllowlist: params.creatorToolAllowlist,
+      addedDefaults: params.addedDefaults,
     });
     return { kind: "ready", patch };
   }
@@ -519,7 +684,21 @@ export function planCronJobUpdatePatch(params: {
   const needsResolvedAuthority =
     explicitToolsAllow === "resolved" || reusesDefaultAuthority || needsAdditionalTools;
   if (needsResolvedAuthority && params.creatorAuthorityComplete === false) {
-    return { kind: "needs-creator-authority" };
+    const scopedToolsAllow =
+      needsAdditionalTools &&
+      explicitToolsAllow === "finite" &&
+      !reusesDefaultAuthority &&
+      !cronUpdateRequiresStreamExecAuthority(patch, params.currentJob) &&
+      (payloadKind === "agentTurn" || payloadKind === "script" || hasCronTriggerScript(trigger)) &&
+      Array.isArray(payload?.toolsAllow)
+        ? normalizeToolList(
+            payload.toolsAllow.filter((entry): entry is string => typeof entry === "string"),
+          )
+        : undefined;
+    return {
+      kind: "needs-creator-authority",
+      ...(scopedToolsAllow?.length ? { toolsAllow: scopedToolsAllow } : {}),
+    };
   }
   if (
     !needsResolvedAuthority &&
@@ -530,6 +709,7 @@ export function planCronJobUpdatePatch(params: {
       payload: payload!,
       trigger,
       creatorToolAllowlist: params.creatorToolAllowlist,
+      addedDefaults: params.addedDefaults,
     });
     return { kind: "ready", patch };
   }
@@ -546,6 +726,7 @@ export function planCronJobUpdatePatch(params: {
     payload: nextPayload,
     trigger,
     creatorToolAllowlist: params.creatorToolAllowlist,
+    addedDefaults: params.addedDefaults,
     defaultToolsAllow:
       existingPayloadRecord && existingPayloadRecord.toolsAllowIsDefault !== true
         ? existingPayloadRecord.toolsAllow
