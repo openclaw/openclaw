@@ -78,6 +78,7 @@ import type {
   PluginInstallRecords,
   VerifiedSshDestinations,
 } from "./config-reload.types.js";
+import { PluginSelfTurnReloadDeferredError } from "./server-plugin-reload-cleanup.js";
 import {
   assertConfigReloadWriteSnapshot,
   assertReloadPublicationCurrent,
@@ -1257,14 +1258,19 @@ export function startGatewayConfigReloader(
         if (candidate === retriedCandidate && !pendingInProcessConfig && !retryCandidate) {
           retryCandidate = candidate;
         }
+        const interrupted = earlierPending && !committed && !pluginDrainRetry && !reloadOff;
         if (error instanceof PluginRuntimeApplicationError && error.retryAfterDrain) {
+          const selfTurn =
+            error.cause instanceof PluginSelfTurnReloadDeferredError
+              ? error.cause.instances[0]
+              : undefined;
           if (reloadOff) {
             settleCandidateApplications(candidate, "failed");
-            throw new PluginRuntimeApplicationError(
-              `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${params.pluginIds.join(" ")}\` after that work finishes.`,
-              error.details,
-              { cause: error },
-            );
+            const reloadIds = params.pluginIds.join(" ");
+            const message = selfTurn
+              ? `Plugin ${selfTurn.pluginId} cannot replace itself from its own active turn, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that turn finishes.`
+              : `Running work did not finish within the drain budget, and gateway.reload.mode is off. Run \`openclaw plugins reload ${reloadIds}\` after that work finishes.`;
+            throw new PluginRuntimeApplicationError(message, error.details, { cause: error });
           }
           pluginDrainRetry = reportConfigReloadFailure({
             error,
@@ -1274,9 +1280,13 @@ export function startGatewayConfigReloader(
             onIdle: retryDeferredPlugins,
             log: opts.log,
           });
+          if (interrupted && selfTurn) {
+            pluginDrainRetry?.abort();
+            retryDeferredPlugins();
+          }
         } else {
           settleCandidateApplications(candidate, "failed");
-          if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
+          if (interrupted) {
             retryDeferredPlugins();
           }
         }
