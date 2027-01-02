@@ -1,4 +1,5 @@
 import { normalizeInternalTurnContext } from "../../auto-reply/internal-turn-source.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import { isGatewayRestartDraining } from "../../process/gateway-work-admission.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
@@ -71,6 +72,7 @@ import { buildInboundSessionCreationStamp } from "./session-entry-provenance.js"
 import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import {
+  canPrepareSessionPredicates,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   sessionEntryCommitGuardOptions,
@@ -418,6 +420,22 @@ async function patchSqliteSessionEntrySnapshot(
           expectedCreationIdentity: targetIdentity,
         })
       : undefined;
+  const sourceAssertion = options.workerGuard?.source;
+  const sqliteScoped =
+    useWorker &&
+    !canPrepareSessionPredicates(sourceAssertion) &&
+    typeof params.update !== "function" &&
+    !params.sharedWriteReserved &&
+    !sourceAssertion?.nativeSource;
+  const chatKeys =
+    sqliteScoped ||
+    (useWorker &&
+      Boolean(getDatabaseEngineInput("agent")) &&
+      !canPrepareSessionPredicates(sourceAssertion))
+      ? params.selection.kind === "entry"
+        ? [sessionKey]
+        : [sessionKey, params.selection.target.canonicalKey, ...params.selection.target.storeKeys]
+      : undefined;
   const shutdownCapture =
     captureWorker &&
     !creatingExecution &&
@@ -436,6 +454,7 @@ async function patchSqliteSessionEntrySnapshot(
   let queuedExecution = creatingExecution;
   const workerPatch = (source: PreparedSessionSourceAuthority, assertSource?: () => void) =>
     patchSessionEntryInWorker({
+      chatKeys,
       database: { ...databaseOptions, path: databasePath },
       expectedCreationIdentity: targetIdentity,
       databaseIdentity:
@@ -480,10 +499,18 @@ async function patchSqliteSessionEntrySnapshot(
       writtenSource = result.writtenSource;
       return result.entry;
     });
-  const sourceAssertion = options.workerGuard?.source;
+  const stop =
+    options.readStopActivity &&
+    typeof params.update !== "function" &&
+    params.update.kind === "lifecycle"
+      ? { lifecycle: params.update.lifecycle, readActivity: options.readStopActivity }
+      : undefined;
   const pendingCommit = runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
+      if (stop) {
+        stop.lifecycle.visibleActivityAt = await stop.readActivity();
+      }
       if (useWorker) {
         if (shutdownCapture) {
           const result = await shutdownCapture;
@@ -493,6 +520,10 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
+        if (chatKeys && (source.checks.length || source.transaction)) {
+          await source.release?.();
+          throw new Error("Session source changed during patch admission");
+        }
         const locality: "same-store" | "cross-store" =
           !source.nativeSource &&
           source.checks.every(
@@ -615,6 +646,9 @@ async function patchSqliteSessionEntrySnapshot(
       ? "foreground-reentrant"
       : "foreground",
     options.signal,
+    chatKeys,
+    stop ? "stop" : undefined,
+    sqliteScoped,
   );
   let committed: SessionEntry | null;
   try {

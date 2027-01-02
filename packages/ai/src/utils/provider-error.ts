@@ -290,7 +290,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
         ? safeParseJsonRecord(body)
         : asOptionalRecord(bodyValue);
     const message = readGatewayMessage(originalMessage);
-    const label = record?.error ?? message?.error;
+    const label = record?.error ?? message?.error ?? error?.error;
     if (label === "not_in_session" || label === "credential_not_found" || label === "no_service") {
       const wrapped =
         specificDiagnosticCode(error) ??
@@ -420,7 +420,7 @@ export function projectProviderError(
         : null;
     }
     recordProviderMessageVerdict(projection, verdict);
-    return rememberProviderFailure(projection, failure);
+    return rememberProviderFailure(projection, failure, error);
   } catch {
     return {
       stopReason: signal?.aborted ? "aborted" : "error",

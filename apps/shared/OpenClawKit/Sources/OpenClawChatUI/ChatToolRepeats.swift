@@ -108,7 +108,13 @@ extension ChatSessionSidebarModel {
 
 extension OpenClawChatViewModel {
     func addressedChatName(for key: String) -> String? {
-        ChatSessionSidebarModel.addressedChatName(for: key, in: self.sessions)
+        if let sidebarData = self.sidebarData {
+            return sidebarData.addressedChatName(for: key, agentID: self.currentSessionSnapshot().deliveryAgentID)
+        }
+        _ = self.sessionDisplayNamesRevision
+        let name = ChatSessionSidebarModel.addressedChatName(for: key, in: self.unobservedLegacySessions)
+        self.observedLegacyAddressedNames.record(name, for: key)
+        return name
     }
 }
 
@@ -118,6 +124,7 @@ struct ChatTranscriptPresentation {
     let metadata: [UUID: ChatMessageMetadata]
     var repeats: ChatToolRepeats = .none
     var inspectionRows: [ChatTranscriptRow] = []
+    var actionSources: [OpenClawChatMessage] = []
     var narratedStretch: (run: String, messages: Set<UUID>)?
     var activeTurnStart: (run: String, row: Int, inspectionRow: Int)?
     /// "↩ name" lines, from the whole history so a turn knows whether several people write here.
@@ -138,22 +145,38 @@ struct ChatTranscriptPresentation {
             collapsesWork: Bool,
             streamingTextRunID: String?)
         {
-            self.history = HistorySource(
+            let history = HistorySource(
                 messages,
                 model: model,
                 includesTools: displayOptions.contains(.toolActivity),
                 searchActive: searchActive)
+            self.history = history
             let localRuns = model.liveLocalRunIDs
             let advertisedRuns = model.liveAdvertisedRunIDs
+            let activeRunIDs = Set(advertisedRuns).union(localRuns)
+            let liveWake: ChatLiveWake? = model.liveWake.flatMap { wake in
+                if activeRunIDs.contains(wake.runID) || streamingTextRunID == wake.runID {
+                    return wake
+                }
+                #if os(iOS)
+                if history.calls.contains(where: { $0.runID == wake.runID }) {
+                    return wake
+                }
+                #endif
+                guard let firstWakeMessage = messages.first(where: { $0.workRunID == wake.runID }) else { return nil }
+                return firstWakeMessage.resumesProjectedTurn &&
+                    firstWakeMessage.sourceMetadata?.continuation?.source != nil
+                    ? nil : wake
+            }
             self.state = PresentationState(
                 displayOptions: displayOptions,
                 collapsesWork: collapsesWork,
                 streamingTextRunID: streamingTextRunID,
                 runWorking: model.hasBlockingRunActivity || model.hasStreamingAssistantText,
-                activeRunIDs: Set(advertisedRuns).union(localRuns),
+                activeRunIDs: activeRunIDs,
                 narratedRunID: OpenClawChatViewModel.preferredLiveUsageRunID(
                     localRunIDs: localRuns, sessionActiveRunIDs: advertisedRuns),
-                liveWake: model.liveWake)
+                liveWake: liveWake)
         }
     }
 
@@ -172,6 +195,13 @@ struct ChatTranscriptPresentation {
         #endif
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
+
+        func previousMessages(for model: OpenClawChatViewModel) -> [OpenClawChatMessage]? {
+            guard let history = self.last?.inputs.history, history.owner == ObjectIdentifier(model),
+                  history.session == model.currentSessionTarget, history.sessionID == model.sessionId
+            else { return nil }
+            return history.messages
+        }
 
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             var appended = false
@@ -286,6 +316,7 @@ struct ChatTranscriptPresentation {
                 metadata: prefix.metadata.merging(projected.metadata) { _, latest in latest },
                 repeats: prepared.repeats,
                 inspectionRows: prepared.rows,
+                actionSources: inputs.history.messages,
                 narratedStretch: projected.narratedStretch,
                 activeTurnStart: inputs.state.narratedRunID.map { ($0, prefix.rows.count, cut) })
         }
@@ -415,15 +446,15 @@ extension ChatTranscriptPresentation.HistorySource {
         let messages = subset ?? self.messages
         #if os(iOS)
         let refusals = self.liveRefusals
-        let reviewed = self.calls.filter { !$0.approvalReviews.isEmpty }
+        let refusedReviews = self.calls.filter { $0.approvalReviews.contains(where: \.status.isRefusal) }
         let messagesWithTools = self.calls.isEmpty ? messages : ChatAssistantRunGroup.orderedParts(
             messages.map(ChatTranscriptRow.message),
             tools: self.calls).compactMap { part -> OpenClawChatMessage? in
             switch part {
             case let .row(.message(recorded)):
                 var message = Self.attaching(refusals, to: recorded)
-                if !reviewed.isEmpty {
-                    message.presentationHasLiveReview = reviewed.contains { call in
+                if !refusedReviews.isEmpty {
+                    message.presentationHasLiveRefusedReview = refusedReviews.contains { call in
                         message.workRunID == call.runID && message.content
                             .contains { $0.isToolCall && $0.id == call.id }
                     }
@@ -445,7 +476,7 @@ extension ChatTranscriptPresentation.HistorySource {
                     timestamp: call.startedAt,
                     transcriptRunID: call.runID,
                     activity: call.activity.map { [$0] })
-                message.presentationHasLiveReview = !call.approvalReviews.isEmpty
+                message.presentationHasLiveRefusedReview = call.approvalReviews.contains(where: \.status.isRefusal)
                 return message
             default: return nil
             }
@@ -566,6 +597,7 @@ extension ChatTranscriptPresentation.Inputs {
             metadata: metadata,
             repeats: prepared.repeats,
             inspectionRows: inspectionRows,
+            actionSources: self.history.messages,
             narratedStretch: narratedStretch)
     }
 }
@@ -590,7 +622,7 @@ extension ChatToolRepeats {
             kept.content.removeAll { block in
                 (block.isToolCall || block.isToolResult) && block.id.map(repeats.absorbed.contains) == true
             }
-            return kept.recordsProgressUpdate ? kept : nil
+            return kept.recordsProgressUpdate || kept.recordsSessionSend ? kept : nil
         }, repeats)
         #else
         return (merged, .none)

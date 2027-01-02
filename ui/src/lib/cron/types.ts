@@ -27,7 +27,6 @@ export type CronFormState = {
   name: string;
   description: string;
   agentId: string;
-  ownerProfileId: string;
   sessionKey: string;
   clearAgent: boolean;
   enabled: boolean;
@@ -142,14 +141,13 @@ export type CronJobsState<Row = CronJob> = {
   cronSessionFilter?: { sessionKey: string; sessionAgentId: string };
 };
 
+export type CronDraft = { job: CronJob; form: CronFormState; conflict: string | null };
+
 export type CronState<Row = CronJob> = CronJobsState<Row> & {
   canRefreshRuns?: () => boolean;
   canExecuteJob?: (job: CronJob) => boolean;
+  ownerName?: (id: string | undefined) => string | undefined;
   cronEditingDisplayName?: boolean;
-  cronTransferConflict?: {
-    job: CronJob;
-    status: "current" | "unavailable" | "missing";
-  };
   cronStatus: CronStatus | null;
   cronScopedTotal: number | null;
   cronScopedNextWakeAtMs: number | null;
@@ -159,6 +157,7 @@ export type CronState<Row = CronJob> = CronJobsState<Row> & {
   cronNotice: string | null;
   cronForm: CronFormState;
   cronFormEdited: boolean;
+  cronDraftConflict: string | null;
   cronCreateOpen: boolean;
   cronFieldErrors: CronFieldErrors;
   cronEditingJob: CronJob | null;

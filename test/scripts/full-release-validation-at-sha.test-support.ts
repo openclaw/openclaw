@@ -195,7 +195,9 @@ if (JSON.stringify(args) === JSON.stringify(["view", "openclaw@latest", "version
   process.stdout.write(${JSON.stringify(JSON.stringify(options.npmLatest ?? "2026.8.1"))});
   process.exit(0);
 }
-if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) {
+const cache = args.pop();
+if (!/^--cache=.+openclaw-baseline-[a-zA-Z0-9]+$/u.test(cache) ||
+    JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online", "--fetch-retries=0"])) {
   throw new Error("No network: unexpected npm command " + args.join(" "));
 }
 if (fs.existsSync(${JSON.stringify(admissionCapturePath)}) || fs.existsSync(${JSON.stringify(acceptedRunPath)})) {

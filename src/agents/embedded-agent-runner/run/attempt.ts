@@ -161,6 +161,9 @@ async function runEmbeddedAttemptOwned(
     sandbox,
     sessionAgentId,
   } = setup;
+  params = { ...params, sandbox: sandbox ?? undefined };
+
+  sandbox?.workspaceSync?.defer();
 
   const executionState: EmbeddedAttemptExecutionState = {
     beforeAgentRunBlockedBy: undefined,
@@ -697,6 +700,10 @@ async function runEmbeddedAttemptOwned(
             recordAgentCleanupFailure();
           }
         });
+        await cleanupStep(
+          "sandbox-workspace-sync",
+          async () => await sandbox?.workspaceSync?.finish(),
+        );
       } finally {
         setup[Symbol.dispose]();
         externalAbortController.dispose();

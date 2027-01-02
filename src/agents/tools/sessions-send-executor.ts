@@ -13,6 +13,7 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
+import { readRunningCronJobId } from "../../infra/agent-run-registry.automation.js";
 import {
   logSessionOwnershipLookupFailure,
   lookupFailedDenialMessage,
@@ -102,7 +103,7 @@ export async function executeSessionsSend(
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
-    onAdmissionComplete: () => void;
+    onAdmissionComplete: (sessionKey: string) => void;
     onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
@@ -493,11 +494,15 @@ export async function executeSessionsSend(
         }
       }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
+      const reportingJobId = readRunningCronJobId(opts?.requesterTurnRunId);
       const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(reportingJobId && reportingJobId === opts?.cronSelfRemoveOnlyJobId
+          ? { jobId: reportingJobId, runId: opts?.requesterTurnRunId }
+          : {}),
         ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
@@ -815,7 +820,7 @@ export async function executeSessionsSend(
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
-        onAdmissionComplete();
+        onAdmissionComplete(receiptKey);
         return await finishSessionsSendReply({
           start,
           completion,

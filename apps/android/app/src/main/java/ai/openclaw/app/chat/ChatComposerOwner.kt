@@ -2,6 +2,7 @@ package ai.openclaw.app.chat
 
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
+import java.util.UUID
 
 /** Identifies the gateway chat that owns transient composer state and async results. */
 internal data class ChatComposerOwner(
@@ -19,6 +20,19 @@ internal data class ChatComposerOwner(
       ?.takeIf { it.isNotEmpty() } ?: agentId
   }
 }
+
+/**
+ * Key of a chat started on this phone. It is final from the start: the Gateway creates the conversation
+ * under it with the first message, so the queue never has to move to another destination.
+ */
+internal fun newLocalChatKey(agentId: String): String = "agent:$agentId:android-${UUID.randomUUID()}"
+
+internal fun isLocalChatKey(sessionKey: String): Boolean = resolveAgentIdFromMainSessionKey(sessionKey)?.let { sessionKey.startsWith("agent:$it:android-") } == true
+
+internal fun isUnsavedLocalChat(
+  sessionKey: String,
+  session: ChatSessionEntry?,
+): Boolean = isLocalChatKey(sessionKey) && session?.sessionId == null
 
 /** Last routing owner proven for one gateway, retained while that gateway reconnects. */
 internal data class GatewayDefaultAgentOwner(

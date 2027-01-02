@@ -189,7 +189,7 @@ export function isDownloadableAttachment(att: MSTeamsAttachmentLike): boolean {
   return typeof att.contentUrl === "string" && Boolean(att.contentUrl.trim());
 }
 
-export function isAdvertisedFileAttachment(attachment: MSTeamsAttachmentLike): boolean {
+function isAdvertisedFileAttachment(attachment: MSTeamsAttachmentLike): boolean {
   const contentType = normalizeContentType(attachment.contentType) ?? "";
   if (
     contentType.startsWith("text/html") ||
@@ -251,23 +251,14 @@ function fileHintFromUrl(src: string): string | undefined {
   return URL.parse(src)?.pathname.split("/").pop() || undefined;
 }
 
-export function extractInlineImageReferences(
-  attachments: MSTeamsAttachmentLike[],
+function extractInlineImageReferences(
+  htmlParts: string[],
+  representedAttachmentIds: Set<string>,
+  nativeImageUrls: Map<string, string>,
 ): InlineImageReference[] {
   const out: InlineImageReference[] = [];
   const seenReferences = new Set<string>();
-  const nativeImageUrls = resolveNativeImageUrls(attachments);
-  const representedAttachmentIds = new Set(
-    attachments.flatMap((attachment) => {
-      const id = attachment.id?.trim();
-      return id && !extractHtmlFromAttachment(attachment) ? [id] : [];
-    }),
-  );
-  for (const att of attachments) {
-    const html = extractHtmlFromAttachment(att);
-    if (!html) {
-      continue;
-    }
+  for (const html of htmlParts) {
     for (const value of htmlTagAttributeValues(
       replaceTeamsEmojiSpriteImagesWithAltText(html),
       "img",
@@ -377,9 +368,7 @@ export function summarizeMSTeamsHtmlAttachments(
   };
 }
 
-export function resolveUnrepresentedHtmlAttachmentIds(
-  attachments: MSTeamsAttachmentLike[],
-): string[] {
+function resolveUnrepresentedHtmlAttachmentIds(attachments: MSTeamsAttachmentLike[]): string[] {
   const representedIds = new Set<string>();
   for (const attachment of attachments) {
     const contentType = normalizeContentType(attachment.contentType) ?? "";
@@ -394,6 +383,53 @@ export function resolveUnrepresentedHtmlAttachmentIds(
   return extractMSTeamsHtmlAttachmentIds(attachments).filter((id) => !representedIds.has(id));
 }
 
+export function mapMSTeamsAttachmentMedia<T>(
+  attachments: MSTeamsAttachmentLike[],
+  map: {
+    file: (attachment: MSTeamsAttachmentLike) => T;
+    inlineImage: (image: InlineImageReference) => T;
+    htmlAttachment: (sourceId: string) => T;
+    onInlineCopy?: (nativeUrl: string, copyUrl: string) => void;
+  },
+): T[] {
+  const media: T[] = [];
+  const htmlParts: string[] = [];
+  const representedAttachmentIds = new Set<string>();
+  for (const attachment of attachments) {
+    const html = extractHtmlFromAttachment(attachment);
+    if (html) {
+      htmlParts.push(html);
+      continue;
+    }
+    const id = attachment.id?.trim();
+    if (id) {
+      representedAttachmentIds.add(id);
+    }
+    if (isAdvertisedFileAttachment(attachment)) {
+      media.push(map.file(attachment));
+    }
+  }
+  if (htmlParts.length === 0) {
+    return media;
+  }
+  const images = extractInlineImageReferences(
+    htmlParts,
+    representedAttachmentIds,
+    resolveNativeImageUrls(attachments),
+  );
+  for (const image of images) {
+    if (image.kind === "url" && image.nativeUrl) {
+      map.onInlineCopy?.(image.nativeUrl, image.url);
+    } else {
+      media.push(map.inlineImage(image));
+    }
+  }
+  for (const sourceId of resolveUnrepresentedHtmlAttachmentIds(attachments)) {
+    media.push(map.htmlAttachment(sourceId));
+  }
+  return media;
+}
+
 function createAdvertisedMediaFact(
   kind: MSTeamsInboundMedia["kind"],
   sourceId?: string,
@@ -404,14 +440,8 @@ function createAdvertisedMediaFact(
 export function resolveMSTeamsAdvertisedMedia(
   attachments: MSTeamsAttachmentLike[] | undefined,
 ): MSTeamsInboundMedia[] {
-  const list = attachments ?? [];
-  const fileAttachments = list.filter(isAdvertisedFileAttachment);
-  const inlineMedia = extractInlineImageReferences(list)
-    .filter((candidate) => candidate.kind !== "url" || !candidate.nativeUrl)
-    .map((candidate) => createAdvertisedMediaFact("image", candidate.sourceId));
-  const htmlAttachmentIds = resolveUnrepresentedHtmlAttachmentIds(list);
-  return [
-    ...fileAttachments.map((attachment) =>
+  return mapMSTeamsAttachmentMedia(attachments ?? [], {
+    file: (attachment) =>
       createAdvertisedMediaFact(
         isLikelyImageAttachment(attachment)
           ? "image"
@@ -421,8 +451,7 @@ export function resolveMSTeamsAdvertisedMedia(
             }),
         attachment.id?.trim() || undefined,
       ),
-    ),
-    ...inlineMedia,
-    ...htmlAttachmentIds.map((sourceId) => createAdvertisedMediaFact("document", sourceId)),
-  ];
+    inlineImage: (image) => createAdvertisedMediaFact("image", image.sourceId),
+    htmlAttachment: (sourceId) => createAdvertisedMediaFact("document", sourceId),
+  });
 }

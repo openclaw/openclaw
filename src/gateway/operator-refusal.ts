@@ -124,14 +124,6 @@ const refusalCauses = {
     why: "This automation runs on its owner's personal account.",
     nextStep: "Ask its owner or an administrator to run it.",
   },
-  "automation-shared-owner-required": {
-    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can take ownership this way.",
-    nextStep: "Select an available personal profile instead.",
-  },
-  "automation-shared-acceptance-required": {
-    why: "Only the OpenClaw ID owner signed in as Shared owner with administrator access can accept this offer.",
-    nextStep: "Ask that administrator to open this automation and accept the transfer.",
-  },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
@@ -143,8 +135,7 @@ const refusalCauses = {
   },
   "automation-turn-limited": {
     why: "This turn has limited access to automations.",
-    nextStep:
-      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+    nextStep: "Use the Automations page if you have access.",
   },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
@@ -153,8 +144,7 @@ const refusalCauses = {
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
-    nextStep:
-      "Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+    nextStep: "An administrator can take it over on the Automations page.",
   },
   "automation-edit-chat-unrecorded": {
     why: "This automation isn’t linked to a chat for editing.",
@@ -167,8 +157,7 @@ const refusalCauses = {
   },
   "automation-owner-removed": {
     why: "The automation's human owner no longer exists.",
-    nextStep:
-      "Ask an administrator to select a new owner on the Automations page before running it again.",
+    nextStep: "An administrator can take it over on the Automations page.",
   },
   "workspace-not-owned": {
     why: "Only the person who started this conversation or an administrator can restore its workspace.",
@@ -189,6 +178,10 @@ const legacyOperatorRefusalPrefix = "I did not ";
 const legacyRefusalGuidance: Partial<Record<OperatorRefusalCause, string>> = {
   "github-not-linked":
     "Your Gateway profile has no linked GitHub account, so I cannot check that the PR is yours. Link it once in the Control UI under Settings → Profile → Identity, on the configured GitHub host, then ask again.",
+  "automation-owner-unrecorded":
+    "The automation's human owner is not recorded. Run openclaw doctor --fix, or ask an administrator to select an owner on the Automations page.",
+  "automation-owner-removed":
+    "The automation's human owner no longer exists. Ask an administrator to select a new owner on the Automations page before running it again.",
   "creator-read-shared-audience":
     "Other people can read this conversation, and your other sessions may be private to you. Ask me again in a Draft session, which only you can read.",
 };
@@ -217,10 +210,18 @@ export function readOperatorRefusalCause(
     if (!isOperatorRefusalCause(cause)) {
       return false;
     }
-    const guidance =
-      (isLegacy ? legacyRefusalGuidance[cause] : undefined) ?? operatorRefusalGuidance(cause);
-    return text.endsWith(`. ${guidance}`);
+    const legacy = legacyRefusalGuidance[cause];
+    const current = operatorRefusalGuidance(cause);
+    const accepted = cause.startsWith("automation-owner-")
+      ? [current, legacy]
+      : [(isLegacy ? legacy : undefined) ?? current];
+    return accepted.some((guidance) => guidance && text.endsWith(`. ${guidance}`));
   });
+}
+
+export function isOwnerAccessMissing(error: unknown): error is Error {
+  const causes: string[] = ["requester-access-ended", "role-denies", "agent-not-in-role"];
+  return error instanceof Error && causes.includes(readOperatorRefusalCause(error.message) ?? "");
 }
 
 // Cron incident and streak hashes persisted the original wording. Keep their preimage without
@@ -240,7 +241,10 @@ export function operatorRefusalHashInput(error: string | undefined): string | un
   }
   const separator = text.indexOf(" | ");
   const primary = separator < 0 ? text : text.slice(0, separator).trimEnd();
-  const guidanceStart = primary.length - operatorRefusalGuidance(cause).length;
+  const guidance = primary.endsWith(legacyGuidance)
+    ? legacyGuidance
+    : operatorRefusalGuidance(cause);
+  const guidanceStart = primary.length - guidance.length;
   return (
     legacyOperatorRefusalPrefix +
     primary.slice(operatorRefusalPrefix.length, guidanceStart) +
@@ -253,14 +257,17 @@ function isOperatorRefusalCause(cause: string): cause is OperatorRefusalCause {
   return Object.hasOwn(refusalCauses, cause);
 }
 
+export const AUTOMATION_HANDOVER_REFUSED =
+  "Automations can't be handed over any more. An administrator can take this one over on the Automations page.";
+
 const automationEditMessages = {
+  handover: AUTOMATION_HANDOVER_REFUSED,
+  signIn: "To take over this automation, sign in with your own profile.",
   owner: "Only this automation’s owner or an administrator can change it.",
-  takeOwnership:
-    "To change what this automation does, take ownership of it on the Automations page first.",
-  separately: "Change this automation’s owner and what it does in separate saves.",
+  takeOwnership: "To change what this automation does, take it over on the Automations page first.",
   ownerOnPage: "Change the automation’s owner on the Automations page.",
   notTransferable:
-    "This automation can’t be handed over because it uses its owner’s access. Keep its current owner. If they’ve left, an administrator can create it again.",
+    "This automation can’t be taken over because it uses its owner’s access. Create it again from your own chat.",
   enableSeparately: "Save this change first, then turn the automation on.",
   ownAuthorization:
     "Only this automation’s owner can change what it does. Ask them to make the change.",

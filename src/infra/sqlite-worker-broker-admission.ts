@@ -69,13 +69,25 @@ export function validateSqliteWorkerDatabaseLocator(databasePath: string): void 
   }
 }
 
+export function hasSqliteWorkerStoreCapacity(
+  owners: ReadonlySet<{ postgresStore?: object }>,
+  limit: number,
+  postgresStore?: object,
+): boolean {
+  if (owners.size < limit) {
+    return true;
+  }
+  const stores = new Set([...owners].map((owner) => owner.postgresStore ?? owner));
+  return stores.size < limit || (postgresStore !== undefined && stores.has(postgresStore));
+}
+
 export function reserveSqliteWorkerClient(
-  clients: Set<object>,
+  clients: Set<{ postgresStore?: object }>,
   stores: Iterable<StoreClient>,
   limit: number,
-  client: object,
+  client: { postgresStore?: object },
 ): boolean {
-  const reserved = clients.size < limit;
+  const reserved = hasSqliteWorkerStoreCapacity(clients, limit, client.postgresStore);
   if (!reserved && ![...stores].some((store) => store.retireIdle)) {
     throw new SqliteWorkerError("SQLite worker store capacity reached", "overloaded");
   }
@@ -157,6 +169,7 @@ export function captureSqliteWorkerOpen(
   const carrierUrl = resolveRuntimeWorkerGenerationUrl(carrier, options.runtimeGeneration);
   return {
     ...native,
+    postgresWriter: custody.postgresWriter,
     carrierClass: custody.carrierClass ?? options.isolation,
     retireIdle: retireIdle ? () => inCaller(retireIdle) : undefined,
     maintenanceScope: custody.cleanupAccess
@@ -239,7 +252,7 @@ export function captureSqliteWorkerAdmissionPaths(
   if (
     [...actors].some(
       (entry) =>
-        entry.key !== identity.key &&
+        entry.identity.key !== identity.key &&
         [...admittedPaths].some((pathname) => entry.pathReferences.has(pathname)),
     )
   ) {

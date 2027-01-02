@@ -140,7 +140,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/channel-pairing` | `createChannelPairingController` |
     | `plugin-sdk/channel-config-helpers` | `createHybridChannelConfigAdapter`, `resolveChannelDmAccess`, `resolveChannelDmAllowFrom`, `resolveChannelDmPolicy`, `normalizeChannelDmPolicy`, `normalizeLegacyDmAliases` |
     | `plugin-sdk/channel-config-schema` | Shared channel config schema primitives plus Zod and direct JSON/TypeBox builders |
-    | `plugin-sdk/channel-policy` | `resolveChannelGroupRequireMention` |
+    | `plugin-sdk/channel-policy` | `resolveChannelGroupRequireMention`, `intersectToolPolicies` |
     | `plugin-sdk/channel-ingress-runtime` | Experimental ingress resolver, implicit-mention policy resolver, and route fact builders. See [Channel ingress API](/plugins/sdk-channel-ingress) |
     | `plugin-sdk/channel-outbound` | Message lifecycle, receipts, streaming, outbound identity, payload planning, and durable sends. See [Channel outbound API](/plugins/sdk-channel-outbound) |
     | `plugin-sdk/inbound-envelope` | Shared inbound route + envelope builder helpers |
@@ -356,7 +356,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/text-autolink-runtime` | File-reference autolink detection |
     | `plugin-sdk/reply-reference` | `createReplyReferencePlanner` |
     | `plugin-sdk/session-transcript-runtime` | [Transcript identity, reads, writes, and catalog pages](/plugins/sdk-runtime/agent#agent-and-session-namespaces) |
-    | `plugin-sdk/sqlite-runtime` | Agent storage through `openOpenClawAgentSqliteWorkerStoreV2`. Writable native handles and host SQL/callback helpers are deprecated through 2026-12-31 and removed in the first January 2027 stable release. Also `Generated` and `Selectable` types, `compileSqliteQueryBindings`, `iterateSqliteQuerySync` (consume before closing the database), `sqliteStringSet`, `borrowOpenClawAgentDatabase` (returns `{ db, release }`), and `withOpenClawAgentDatabaseAsync` |
+    | `plugin-sdk/sqlite-runtime` | Agent storage through `openOpenClawAgentSqliteWorkerStoreV2`. Writable native handles and host SQL/callback helpers are deprecated, with removal pending. Also `Generated` and `Selectable` types, `compileSqliteQueryBindings`, `iterateSqliteQuerySync` (consume before closing the database), `sqliteStringSet`, `borrowOpenClawAgentDatabase` (returns `{ db, release }`), and `withOpenClawAgentDatabaseAsync` |
     | `plugin-sdk/sqlite-worker-runtime` | Primitives for worker backends only: `runSqliteDeferredTransactionSync` (its callback must not return a Promise), `admitSqliteSchema`, `tableExists`, `getSqliteDatabaseAdmission`, `publishSqliteDatabaseAdmission` (mark schema-dependent facts with `schemaDependent: true`), `SqliteDatabaseAdmissionKey`, and `hasSqliteWorkerOutcomeUnknown` |
     | `plugin-sdk/cron-store-runtime` | Cron store path/load/save helpers |
     | `plugin-sdk/plugin-state-runtime` | Keyed-state and BLOB contracts, connection pragma, WAL maintenance, and STRICT-schema migration helpers. Plugin-state leases were removed; use SQLite transactions and keyed stores |

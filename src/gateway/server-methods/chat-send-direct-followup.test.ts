@@ -54,7 +54,9 @@ import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js"
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import { resumeSessionControllerMailboxes } from "../../sessions/session-controller.mailbox.js";
 import { isRpcSourceQueued } from "../../sessions/session-controller.rpc-sources.js";
+import { getAttachedBackend } from "../../sessions/session-controller.state.js";
 import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
@@ -71,6 +73,7 @@ import {
   setClientProfile,
   useBrowserFollowupFixture,
 } from "./chat-send-pending-inputs.test-support.js";
+import * as steerTargets from "./chat-send-steer-target.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
 import type { RespondFn } from "./types.js";
 
@@ -244,6 +247,69 @@ it.for([
   }
 });
 
+it.each(["followup", "steer"] as const)(
+  "runs a new message in an idle chat while an earlier %s is paused",
+  async (mode) => {
+    const fixture = await createFixture({ active: false, preserveContent: true });
+    const { scope, params } = fixture;
+    await initializeSessionReadContext(fixture.context);
+    const dispatchActual = await loadRealChatDispatch();
+    const config = steeringConfig(fixture);
+    const ran: string[] = [];
+    const pausedId = `paused-${mode}`;
+    const newId = `new-after-${mode}`;
+    dispatchInboundMessageMock.mockImplementation((raw: unknown) =>
+      dispatchActual({ ...(raw as DispatchParams), cfg: config }),
+    );
+    runtime.execute.mockReset().mockImplementation(async (turn) => {
+      const runId = await recordInput(turn);
+      ran.push(runId);
+      return successfulChatTurn(runId, "Answered.");
+    });
+    const send = (id: string) =>
+      fixture.send(undefined, undefined, {
+        ...params,
+        queueMode: "followup",
+        idempotencyKey: id,
+        message: `Message ${id}`,
+      });
+    try {
+      await patchSessionEntryCore(scope, () => ({ status: undefined }));
+      const command = createProcessSessionFixture({ id: "pausing-command", backgrounded: true });
+      Object.assign(command, {
+        agentId: scope.agentId,
+        sessionKey: scope.sessionKey,
+        scopeKey: scope.sessionKey,
+      });
+      addSession(command);
+      void markProcessAwaitedByYield(command, "yielded-run");
+      await send(pausedId);
+      await vi.waitFor(() => expect(isRpcSourceQueued(rpcSourceTesting.get(pausedId))).toBe(true));
+      const { input } = expectDefined(rpcSourceTesting.get(pausedId), "paused message");
+      input.policy = { ...input.policy, mode };
+      input.paused = true;
+      markExited(command, 0, null, "completed");
+      beginNotifyOnExit(command);
+      settleNotifyOnExit(command);
+      deleteSession(command.id);
+      await send(newId);
+      await vi.waitFor(() => expect(ran).toEqual([newId]), 5_000);
+      const target = { sessionKey: scope.sessionKey, agentId: scope.agentId };
+      resumeSessionControllerMailboxes(
+        captureSessionTarget({ ...target, storeScope: `${scope.storePath}.other` }),
+      );
+      expect(input.paused).toBe(true);
+      resumeSessionControllerMailboxes(
+        captureSessionTarget({ ...target, storeScope: scope.storePath }),
+      );
+      await vi.waitFor(() => expect(ran).toEqual([newId, pausedId]), 5_000);
+    } finally {
+      clearFixtureQueues(fixture);
+      await fixture.cleanup();
+    }
+  },
+);
+
 it("still knows what an Incognito chat waits for after the sending request has ended", async () => {
   await using fixture = await createFixture({ active: false, storage: "memory" });
   fixture.params.queueMode = "followup";
@@ -396,6 +462,7 @@ it.for(["completed", "failed", "cancelled"] as const)(
 
 it.for([
   { sender: "the same owner", delivery: "steered" },
+  { sender: "the same owner during compaction", delivery: "steered" },
   { sender: "another person", delivery: "queued" },
   { sender: "a connection without admin", delivery: "queued" },
 ] as const)(
@@ -421,30 +488,45 @@ it.for([
     const running = createDeferred();
     const release = createDeferred();
     const steered: string[] = [];
+    const captured = createDeferred();
+    const captureOriginal = steerTargets.captureChatSendReplyTargets;
+    const capture = vi
+      .spyOn(steerTargets, "captureChatSendReplyTargets")
+      .mockImplementation((...args) => {
+        const result = captureOriginal(...args);
+        if (args[0].rawMessage === steerParams.message) {
+          captured.resolve();
+        }
+        return result;
+      });
+    let attachReplacement: (() => void) | undefined;
+    let releaseReadiness: (() => void) | undefined;
     dispatchInboundMessageMock.mockImplementation((raw: unknown) =>
       dispatchActual({ ...(raw as DispatchParams), cfg: config }),
     );
     runtime.execute.mockReset().mockImplementation(async (params) => {
       const runId = await recordInput(params);
       const operation = expectDefined(params.replyOperation, "owner turn");
-      operation.attachBackend({
-        kind: "embedded",
-        runId,
-        supportsTranscriptCommitWait: true,
-        terminalReplyExpectation: params.followupRun.run.terminalReplyExpectation,
-        toolAuthorityFingerprint: operation.bindToolAuthorityRoute(params.followupRun.run),
-        cancel: () => {},
-        messageInjectionV2: {
-          version: 2,
-          isAvailable: () => true,
-          queueMessage: async (text, options, assertCurrent) => {
-            assertCurrent();
-            options?.onQueueAccepted?.(true);
-            await options?.userTurnTranscriptRecorder?.persistApproved();
-            steered.push(text);
+      attachReplacement = () =>
+        operation.attachBackend({
+          kind: "embedded",
+          runId,
+          supportsTranscriptCommitWait: true,
+          terminalReplyExpectation: params.followupRun.run.terminalReplyExpectation,
+          toolAuthorityFingerprint: operation.bindToolAuthorityRoute(params.followupRun.run),
+          cancel: () => {},
+          messageInjectionV2: {
+            version: 2,
+            isAvailable: () => true,
+            queueMessage: async (text, options, assertCurrent) => {
+              assertCurrent();
+              options?.onQueueAccepted?.(true);
+              await options?.userTurnTranscriptRecorder?.persistApproved();
+              steered.push(text);
+            },
           },
-        },
-      });
+        });
+      attachReplacement();
       running.resolve();
       await release.promise;
       return successfulChatTurn(runId, "Original work finished.");
@@ -459,8 +541,22 @@ it.for([
       } else if (test.sender === "a connection without admin") {
         fixture.client.connect.scopes = ["operator.read", "operator.write"];
       }
+      const operation = expectDefined(
+        getSessionControllerOperation(fixture.scope.sessionKey),
+        "current owner",
+      );
+      const backend = getAttachedBackend(operation);
+      if (test.sender === "the same owner during compaction") {
+        releaseReadiness = operation.holdBackendReadiness();
+      }
       steerSend = fixture.send(undefined, undefined, steerParams);
       void steerSend.catch(() => {});
+      if (test.sender === "the same owner during compaction") {
+        await withinTest(captured.promise, signal);
+        expect(steered).toEqual([]);
+        operation.detachBackend(expectDefined(backend, "previous receiver"));
+        expectDefined(attachReplacement, "replacement receiver")();
+      }
       const outcome = () =>
         steered.length > 0
           ? "steered"
@@ -476,8 +572,11 @@ it.for([
         test.delivery === "steered" ? [expect.stringContaining(steerParams.message)] : [],
       );
     } finally {
+      releaseReadiness?.();
       release.resolve();
+      capture.mockRestore();
       await steerSend?.catch(() => {});
+      await fixture.finishDispatch();
       clearFixtureQueues(fixture);
       await fixture.cleanup();
     }

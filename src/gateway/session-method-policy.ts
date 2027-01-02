@@ -15,11 +15,11 @@ export function isBrowserSessionStop(
   params: unknown,
   client: GatewayClient | null,
 ) {
-  if (
-    (method !== "sessions.abort" && method !== "chat.abort") ||
-    !isRecord(params) ||
-    !isAuthenticatedBrowserOperator(client)
-  ) {
+  return isAuthenticatedBrowserOperator(client) && isSessionStopTarget(method, params);
+}
+
+export function isSessionStopTarget(method: string, params: unknown) {
+  if ((method !== "sessions.abort" && method !== "chat.abort") || !isRecord(params)) {
     return false;
   }
   const key = method === "chat.abort" ? params.sessionKey : params.key;
@@ -65,6 +65,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["board.update", { fields: ["sessionKey"], required: true }],
   ["board.widget.grant", { fields: ["sessionKey"], required: true }],
   ["board.widget.put", { fields: ["sessionKey"], required: true }],
+  ["chat.imageUpload", { fields: ["sessionKey"], required: true }],
   ["chat.videoUpload", { fields: ["sessionKey"], required: true }],
   ["chat.abort", { queueTarget: "single", fields: ["sessionKey"], required: true }],
   ["chat.inject", { fields: ["sessionKey"], required: true }],

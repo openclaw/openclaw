@@ -24,25 +24,3 @@ openclaw-chat-svg-attachment {
 .chat-attachment-file-icon--unavailable {
   opacity: 0.42;
 }
-
-.chat-assistant-attachment-card--plugin-preview {
-  .chat-assistant-attachment-card__header {
-    border-bottom: 1px solid var(--chat-attachment-border);
-  }
-
-  .chat-assistant-attachment-card__plugin-stage {
-    height: 300px;
-  }
-}
-
-.chat-assistant-attachment-card__plugin-stage,
-.sidebar-attachment-preview__plugin {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.sidebar-attachment-preview__plugin {
-  flex: 1;
-  min-height: 360px;
-}

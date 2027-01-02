@@ -32,11 +32,13 @@ internal fun rememberChatCameraCapture(
   viewModel: MainViewModel,
   owner: ChatComposerOwner,
   mainSessionKey: String,
+  onBack: () -> Unit,
 ): () -> Unit {
   val context = LocalContext.current
   val app = context.applicationContext
   val currentOwner by rememberUpdatedState(owner)
   val currentMainSessionKey by rememberUpdatedState(mainSessionKey)
+  val currentOnBack by rememberUpdatedState(onBack)
   val composer = viewModel.chatComposerState
   val checkpoint = rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   var captureId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -64,16 +66,18 @@ internal fun rememberChatCameraCapture(
       if (!validResult || lease == null) {
         captureDirectory?.deleteRecursively()
         lease?.let { composer.cancelMediaAcquisition(it.authorizationId) }
+        if (result.resultCode == ChatCameraActivity.RESULT_BACK) currentOnBack()
         if (result.resultCode == Activity.RESULT_OK) failure = nativeString("Could not stage an attachment for sending.")
       } else {
         val importOwner =
           if (shouldMigrateComposerDraft(lease.owner, currentOwner, currentMainSessionKey)) currentOwner else lease.owner
-        val importJob =
-          viewModel.importChatComposerAttachments(importOwner, lease.authorizationId, currentMainSessionKey, listOf(checkNotNull(uri))) { captured ->
-            loadPickedMediaOrDocumentAttachment(app.contentResolver, captured)
-          }
         // The originating composer owns admission; the camera never sends or changes the target chat.
-        if (importJob == null) captureDirectory.deleteRecursively() else importJob.invokeOnCompletion { captureDirectory.deleteRecursively() }
+        viewModel.importChatComposerAttachments(
+          importOwner,
+          lease.authorizationId,
+          currentMainSessionKey,
+          listOf(pickedAttachmentSource(app.contentResolver, checkNotNull(uri), release = { captureDirectory.deleteRecursively() })),
+        )
       }
     }
 

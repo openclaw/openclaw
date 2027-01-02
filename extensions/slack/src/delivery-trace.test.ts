@@ -1208,10 +1208,10 @@ describe("slack delivery trace goldens", () => {
 
   it.each([
     { stoppedBySlack: false, clarificationThreadTs: undefined },
-    { stoppedBySlack: true, clarificationThreadTs: undefined },
+    { stoppedBySlack: true, clarificationThreadTs: INBOUND_TS },
     { stoppedBySlack: false, clarificationThreadTs: INBOUND_TS },
   ])(
-    "keeps top-level native output below later ingress (thread: $clarificationThreadTs, Slack Stop: $stoppedBySlack)",
+    "moves native output only below later replies in its thread (thread: $clarificationThreadTs, Slack Stop: $stoppedBySlack)",
     async ({ stoppedBySlack, clarificationThreadTs }) =>
       assertSlackSteeringTransportTrace({
         stoppedBySlack,

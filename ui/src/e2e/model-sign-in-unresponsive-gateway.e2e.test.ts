@@ -29,7 +29,7 @@ async function startSignIn(page: Page, context: BrowserContext, held: string) {
   await openModelSetup(page);
   const [reserved] = await Promise.all([
     context.waitForEvent("page"),
-    page.locator('[data-auth-choice="openrouter-oauth"] button').click(),
+    page.locator('button[data-auth-choice="openrouter-oauth"]').click(),
   ]);
   expect(reserved.url()).toBe("about:blank");
   await gateway.waitForRequest(held);

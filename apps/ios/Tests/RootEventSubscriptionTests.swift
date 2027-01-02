@@ -257,7 +257,8 @@ struct RootEventSubscriptionTests {
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
 
         for (keys, expectedReads) in [
-            (["ui.theme"], 0),
+            (["ui.themeMode"], 0),
+            (["ui.theme"], 2),
             ([IOSSidebarPins.preferenceKey], 1),
             (["ui.accent"], 2),
             ([IOSSidebarPins.preferenceKey, "ui.accent"], 3),
@@ -265,31 +266,30 @@ struct RootEventSubscriptionTests {
             let before = socket.snapshotSendCount()
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "users.prefs.changed", payload: AnyCodable(["keys": keys])))
+            await model.controlUIAppearanceTask?.value
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed keys: \(keys)")
         }
         #expect(model.personalSidebarPins.orderedKeys == ["agent:main:pinned"])
-        #expect(model.gatewayAccentColorHex == "#445566")
 
         for (paths, expectedReads) in [
             (["logging.level", "logging.consoleLevel"], 0),
-            (["logging.level", "ui.seamColor"], 2),
-            (["ui.prefs"], 2), (["session.scope"], 2), (["env"], 2), ([], 2),
+            (["logging.level", "ui.seamColor"], 3),
+            (["ui.prefs"], 3), (["session.scope"], 3), (["env"], 3), ([], 3),
         ] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = "#112233"
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: "config.changed", payload: AnyCodable(["changedPaths": paths])))
+            await model.controlUIAppearanceTask?.value
             #expect(socket.snapshotSendCount() - before == expectedReads, "Changed paths: \(paths)")
-            #expect(model.gatewayAccentColorHex == (expectedReads == 0 ? "#112233" : "#445566"))
+            #expect(model.gatewayAccentHex == (expectedReads == 0 ? nil : "#123456"))
         }
 
-        for event in ["config.changed", "users.prefs.changed"] {
+        for (event, expectedReads) in [("config.changed", 3), ("users.prefs.changed", 2), ("plugins.changed", 2)] {
             let before = socket.snapshotSendCount()
-            model.gatewayAccentColorHex = nil
             await model.handleOperatorGatewayServerEvent(EventFrame(
                 type: "event", event: event, payload: AnyCodable([:] as [String: String])))
-            #expect(socket.snapshotSendCount() - before == 2)
-            #expect(model.gatewayAccentColorHex == "#445566")
+            await model.controlUIAppearanceTask?.value
+            #expect(socket.snapshotSendCount() - before == expectedReads)
         }
         await model.operatorSession.disconnect()
     }

@@ -4,6 +4,7 @@ import { messageSubagentCompletions } from "../../../../../src/shared/subagent-c
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import {
   agentRunFrameActiveStatusParts,
@@ -11,6 +12,7 @@ import {
   coalesceAgentRunFrames,
   type AgentRunFrameRenderItem,
 } from "../chat-agent-run-grouping.ts";
+import { agentRunFrameResumes } from "../chat-agent-run-resumes.ts";
 import {
   assistantGroupCanOwnActiveRunStatus,
   explicitlyAbortedRunId,
@@ -19,7 +21,11 @@ import { isHandoffBoundaryItem } from "../chat-sessions-yield.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
 import { coalesceSystemEvents } from "../chat-system-event-grouping.ts";
 import type { TranscriptPart } from "../chat-thread-incremental.ts";
-import { persistedMessageEntryId, rawMessageTimestamp } from "../chat-thread-items.ts";
+import {
+  persistedMessageEntryId,
+  rawMessageTimestamp,
+  readPendingSendStatus,
+} from "../chat-thread-items.ts";
 import {
   type buildCachedChatItems,
   findLiveStreamIndex,
@@ -38,11 +44,11 @@ import {
 } from "../chat-turn-presentation.ts";
 import { readLiveTerminalRevision } from "../terminal-message-identity.ts";
 import { collectRenderableActivityGroup } from "./chat-activity-projection.ts";
-import { prepareChatStreamRender } from "./chat-message-markdown-view.tsx";
 import { resolveMessageGroupSenderLabel } from "./chat-message-sender.ts";
 import type { StreamGroupPart } from "./chat-message-stream-view.tsx";
 import {
   isVisibleChatStream,
+  prepareChatStreamRender,
   projectChatPositions,
   type ChatPositionIndex,
 } from "./chat-position-projection.ts";
@@ -72,6 +78,7 @@ type TranscriptIndex = Readonly<{
   messageRowKeysById: ReadonlyMap<string, string>;
   transcriptMessageKeys: ReadonlyMap<string, string>;
   loadedReplySources: ReadonlyMap<string, LoadedReplySource>;
+  pendingSends: readonly NonNullable<ReturnType<typeof readPendingSendStatus>>[];
   positionIndex: ChatPositionIndex;
   rows: readonly TranscriptRow<ChatRenderItem>[];
   liveItem?: StreamOwner;
@@ -304,7 +311,35 @@ function projectChainPart(
       recordedBackups.add(saved.phase === "restored" ? saved.fromModel : saved.toModel);
     }
   };
+  let sender: AgentRunFrameRenderItem | undefined;
   const transcriptItems = collapsedItems.filter((item, index) => {
+    if (item.kind === "agent-run-frame") {
+      item.sendContinues = false;
+      const sent = sender?.runId === item.runId ? sender : undefined;
+      if (sent) {
+        sent.sendContinues = true;
+      }
+      item.continuesAfterSend = Boolean(sent && (!sent.peerReplyOnly || sent.continuesAfterSend));
+      const tail = item.parts.at(-1);
+      sender = undefined;
+      if (tail?.kind === "group" && tail.recipientSession) {
+        item.peerReplyOnly = item.parts.every(
+          (part) =>
+            part === tail ||
+            (part.kind === "activity-run" &&
+              !agentRunFrameResumes(item).has(`${part.kind}:${part.key}`) &&
+              !collectRenderableActivityGroup(part.groups, {
+                showToolCalls: options.showToolCalls,
+                showReasoning: false,
+              })),
+        );
+        if (readSentTo(tail.messages[0]?.message)) {
+          sender = item;
+        }
+      }
+    } else {
+      sender = undefined;
+    }
     if (item.kind === "group" && item.role === "user") {
       fallback = undefined;
     } else if (item.kind === "system-event-group") {
@@ -472,6 +507,7 @@ export function projectTranscriptIndex(
         messageRowKeysById: joinMaps(parts.map((part) => part.messageRowKeysById)),
         transcriptMessageKeys: joinMaps(parts.map((part) => part.transcriptMessageKeys)),
         loadedReplySources: joinMaps(parts.map((part) => part.loadedReplySources)),
+        pendingSends: parts.flatMap((part) => part.pendingSends),
         positionIndex: {
           markers: parts.flatMap((part) => part.positionIndex.markers),
           markerIdsByMessageId: joinMaps(
@@ -491,6 +527,7 @@ export function projectTranscriptIndex(
     const loadedReplySources = new Map<string, LoadedReplySource>();
     const messageRowKeysById = new Map<string, string>();
     const transcriptMessageKeys = new Map<string, string>();
+    const pendingSends: NonNullable<ReturnType<typeof readPendingSendStatus>>[] = [];
     const rows: TranscriptRow<ChatRenderItem>[] = [];
     const seenLive = liveFrames.get(sharedExpansion) ?? new Set<string>();
     liveFrames.set(sharedExpansion, seenLive);
@@ -567,6 +604,11 @@ export function projectTranscriptIndex(
                 messageId: source.key,
                 senderLabel,
               });
+            } else if (group.role === "user") {
+              const pending = readPendingSendStatus(source.message);
+              if (pending) {
+                pendingSends.push(pending);
+              }
             }
           }
         }
@@ -582,6 +624,7 @@ export function projectTranscriptIndex(
       messageRowKeysById,
       transcriptMessageKeys,
       loadedReplySources,
+      pendingSends,
       positionIndex,
       rows,
       liveItem: chain.live?.item,
@@ -647,6 +690,7 @@ function completedFrameRows(
   }
   const groups = chatItemGroups(frame);
   if (
+    frame.peerReplyOnly ||
     (seenLive.has(frame.key) &&
       groups.reduce((count, group) => count + group.messages.length, 0) <=
         MAX_WHOLE_FRAME_MESSAGES) ||

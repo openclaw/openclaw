@@ -93,7 +93,7 @@ struct ChatActionsMenu: View {
             isMainChat: self.isMainChat,
             isSaved: session != nil,
             hasInfoPage: self.hasInfoPage,
-            hasContextUsage: self.viewModel?.contextUsage != nil,
+            hasContextUsage: !self.hasInfoPage && self.viewModel?.contextUsage != nil,
             offersArchive: session.map { ChatSessionSidebarModel.offersArchive($0, mainSessionKey: mainKey) }
                 ?? false,
             canShare: self.share != nil,
@@ -160,53 +160,92 @@ struct ChatActionsMenu: View {
     }
 
     private func menu(_ sections: [[Item]]) -> some View {
-        Menu {
+        let session = self.session
+        let state = MenuState(
+            sections: sections,
+            target: self.viewModel?.currentSessionTarget,
+            sessionID: session?.sessionId,
+            authority: self.appModel.operatorAuthorityGeneration,
+            isDisabled: self.isDisabled,
+            canStartNewChat: self.canStartNewChat,
+            isPinned: session?.pinned == true,
+            canArchive: self.canArchive,
+            category: session?.category?.trimmedNonEmpty)
+        return ActionMenu(model: self.viewModel, state: state) {
             ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
                 Section {
                     ForEach(section, id: \.self) { item in
-                        self.view(for: item)
+                        self.view(for: item, state: state)
                     }
                 }
             }
-        } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
-                .openClawToolbarHitTarget()
-                .contentShape(Rectangle())
+        }.equatable()
+    }
+
+    private struct MenuState: Equatable {
+        let sections: [[Item]]
+        let target: OpenClawChatSessionTarget?
+        let sessionID: String?
+        let authority: UInt64
+        let isDisabled: Bool
+        let canStartNewChat: Bool
+        let isPinned: Bool
+        let canArchive: Bool
+        let category: String?
+    }
+
+    private struct ActionMenu<Rows: View>: View, @MainActor Equatable {
+        let model: OpenClawChatViewModel?
+        let state: MenuState
+        @ViewBuilder let rows: () -> Rows
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.model === rhs.model && lhs.state == rhs.state
         }
-        .menuIndicator(.hidden)
-        .buttonStyle(.plain)
-        .tint(.primary)
-        .openClawToolbarHitTarget()
-        .accessibilityLabel("Chat actions")
+
+        var body: some View {
+            Menu { self.rows() } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
+                    .openClawToolbarHitTarget()
+                    .contentShape(Rectangle())
+            }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .tint(.primary)
+            .openClawToolbarHitTarget()
+            .accessibilityLabel("Chat actions")
+        }
     }
 
     @ViewBuilder
-    private func view(for item: Item) -> some View {
+    private func view(for item: Item, state: MenuState) -> some View {
         switch item {
         case .newChat:
             Button(action: self.newChat) {
                 Label("New Chat", systemImage: "plus.bubble")
             }
-            .disabled(!self.canStartNewChat)
+            .disabled(!state.canStartNewChat)
         case .share:
             Button { self.share?() } label: {
                 Label("Share…", systemImage: Self.shareSymbol)
             }
-            .disabled(self.isDisabled)
+            .disabled(state.isDisabled)
         case .sideChat:
             Button { self.sideChat?() } label: {
                 Label("Side Chat", systemImage: Self.sideChatSymbol)
             }
-            .disabled(self.isDisabled)
+            .disabled(state.isDisabled)
         case .pin:
-            let isPinned = self.session?.pinned == true
+            let isPinned = state.isPinned
             Button {
-                if let key = self.session?.key {
+                if let session = self.session, self.viewModel?.currentSessionTarget == state.target,
+                   session.sessionId == state.sessionID, (session.pinned == true) == isPinned
+                {
                     self.perform { _ in
-                        try await self.appModel.setPersonalSidebarPin(key, pinned: !isPinned)
+                        try await self.appModel.setPersonalSidebarPin(session.key, pinned: !isPinned)
                     }
                 }
             } label: {
@@ -214,7 +253,7 @@ struct ChatActionsMenu: View {
                     isPinned ? String(localized: "Unpin") : String(localized: "Pin"),
                     systemImage: isPinned ? "pin.slash" : "pin")
             }
-            .disabled(self.isDisabled)
+            .disabled(state.isDisabled)
         case .rename:
             Button {
                 self.draftText = self.session?.label?.trimmedNonEmpty
@@ -224,18 +263,15 @@ struct ChatActionsMenu: View {
             } label: {
                 Label("Rename…", systemImage: "pencil")
             }
-            .disabled(self.isDisabled)
+            .disabled(state.isDisabled)
         case .moveToGroup:
-            self.groupMenu.disabled(self.isDisabled)
+            self.groupMenu(current: state.category).disabled(state.isDisabled)
         case .hiddenPullRequests:
             if let viewModel { ChatPRRestoreMenu(viewModel: viewModel) }
         case .contextUsage:
-            if let viewModel, let usage = viewModel.contextUsage {
+            if let viewModel {
                 Menu {
-                    OpenClawChatContextUsageMenuItems(
-                        usage: usage,
-                        canCompact: !self.isDisabled && viewModel.canRequestSessionCompact,
-                        onCompact: viewModel.requestSessionCompact)
+                    ContextItems(model: viewModel, isDisabled: state.isDisabled)
                 } label: {
                     Label("Context usage", systemImage: "gauge.with.dots.needle.33percent")
                 }
@@ -243,26 +279,50 @@ struct ChatActionsMenu: View {
             }
         case .archive:
             Button {
-                if let session = self.session {
+                if self.canArchive, let session = self.session, self.viewModel?.currentSessionTarget == state.target,
+                   session.sessionId == state.sessionID
+                {
                     self.viewModel?.setSessionArchived(session, archived: true)
                 }
             } label: {
                 Label("Archive", systemImage: "archivebox")
             }
-            .disabled(self.isDisabled || !self.canArchive)
+            .disabled(state.isDisabled || !state.canArchive)
         }
     }
 
-    private var groupMenu: some View {
-        let current = self.session?.category?.trimmedNonEmpty
-        return Menu {
-            ForEach(self.appModel.sessionGroups.names(for: self.viewModel?.sessions ?? []), id: \.self) { group in
-                Button {
-                    self.patch(category: .some(group))
-                } label: {
-                    Label(group, systemImage: group == current ? "checkmark" : "folder")
+    private struct ContextItems: View {
+        let model: OpenClawChatViewModel
+        let isDisabled: Bool
+
+        var body: some View {
+            if let usage = self.model.contextUsage {
+                OpenClawChatContextUsageMenuItems(
+                    usage: usage,
+                    canCompact: !self.isDisabled && self.model.canRequestSessionCompact,
+                    onCompact: self.model.requestSessionCompact)
+            }
+        }
+    }
+
+    private struct GroupChoices: View {
+        @Environment(NodeAppModel.self) private var appModel
+        let model: OpenClawChatViewModel?
+        let current: String?
+        let select: (String) -> Void
+
+        var body: some View {
+            ForEach(self.appModel.sessionGroups.names(for: self.model?.sessions ?? []), id: \.self) { group in
+                Button { self.select(group) } label: {
+                    Label(group, systemImage: group == self.current ? "checkmark" : "folder")
                 }
             }
+        }
+    }
+
+    private func groupMenu(current: String?) -> some View {
+        Menu {
+            GroupChoices(model: self.viewModel, current: current) { self.patch(category: .some($0)) }
             Button {
                 self.draftText = ""
                 self.editor = .newGroup

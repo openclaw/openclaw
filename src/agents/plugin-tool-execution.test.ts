@@ -248,6 +248,7 @@ it("releases managed workspace admission while the helper waits for exchange com
     workspaceDir: fixture.sandbox.workspaceDir,
     workspaceCwd: fixture.sandbox.workspaceDir,
     assertCurrent() {},
+    async retireUnusedRuntime() {},
     retain() {
       retained++;
       return () => {
@@ -269,6 +270,7 @@ it("releases managed workspace admission while the helper waits for exchange com
       await action();
     },
     async checkpoint() {},
+    async reportSyncFailure() {},
     [Symbol.dispose]() {},
   });
   const capability = preparePluginToolExecutionCapabilities({ sandbox: fixture.sandbox })(() => {});

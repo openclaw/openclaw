@@ -108,14 +108,15 @@ export async function readSessionCommunicationLineage(
     const agentId =
       parseAgentSessionKey(key)?.agentId ??
       (owner.kind === "none" ? (linkedAgentId ?? child.agentId) : owner.agentId);
-    const parent =
+    const readParent = (sessionKey: string) =>
+      read({ agentId, sessionKey, storePath: "", entry: undefined });
+    let parent =
       chain.find((item) => item.agentId === agentId && item.sessionKey === key) ??
-      (await read({
-        agentId,
-        sessionKey: key,
-        storePath: "",
-        entry: undefined,
-      }));
+      (await readParent(key));
+    const run = parseCronRunScopeSuffix(key);
+    if (!parent.entry && run.runId && run.baseSessionKey && link?.sessionId) {
+      parent = await readParent(run.baseSessionKey);
+    }
     if (!parent.entry && !requiresParent) {
       break;
     }

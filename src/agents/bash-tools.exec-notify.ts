@@ -10,11 +10,14 @@ import {
 } from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetProducingRunModel,
+  readSessionEventTargetTurnSender,
   renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
+import { browserChannelGuard } from "../gateway/openclaw-id/tunnel-principal.js";
 import { captureOrdinaryOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import {
   restoreGatewayQueuedOperatorRecovery,
@@ -64,11 +67,12 @@ import {
   isOneShotRunSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { captureSourcePolicy } from "../sessions/source-policy.js";
 import {
   resolvePendingInputEndCause,
   resolveStoppedResultEndCause,
 } from "../sessions/user-turn-transcript-processing.js";
-import { openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
+import { enqueueOwedTurn, openAdmissions, wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   beginNotifyOnExit,
@@ -92,6 +96,7 @@ import {
   renderExecExitLabel,
   renderExecOutputFile,
 } from "./bash-tools.exec-output.js";
+import { captureOperatorModelPolicySnapshot } from "./operator-model-policy.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
@@ -381,7 +386,7 @@ function prepareExecExitWake(
     formatDurationCompact((session.endedAt ?? Date.now()) - session.startedAt) ?? "0s";
   const header = session.mcpTask
     ? `MCP job ${status === "completed" ? "finished" : "did not return a result"} (${session.id}, ${duration})`
-    : `Exec ${status} (${session.id.slice(0, 8)}, ${renderExecExitLabel(session)}, ${duration})`;
+    : `Exec ${status} (${session.id}, ${renderExecExitLabel(session)}, ${duration})`;
   const imageLines = new Set(session.mcpTaskImages?.split("\n"));
   const textLines = session.mcpTaskImages
     ? session.aggregated.split("\n").filter((line) => !imageLines.has(line))
@@ -417,15 +422,61 @@ function prepareExecExitWake(
 }
 
 /** Who asked for a command: from its completion target, or from the tool call when it has none. */
-export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
-  return captureOrdinaryOperatorRecoverySource(
-    target
-      ? readSessionEventTargetOperatorAuthority(target)
-      : getGatewayToolCallerIdentity()?.operatorAuthority,
-  );
+export function captureExecSource(target: SessionEventTarget | undefined) {
+  return {
+    operatorSource: captureOrdinaryOperatorRecoverySource(
+      target
+        ? readSessionEventTargetOperatorAuthority(target)
+        : getGatewayToolCallerIdentity()?.operatorAuthority,
+    ),
+    sourcePolicy: target && captureSourcePolicy(target, readSessionEventTargetTurnSender(target)),
+  };
 }
 
 type Requester = ReturnType<typeof readSessionEventTargetOperatorAuthority>;
+
+function equalRightsKey(
+  admitted: SessionEventTarget,
+  startedWith: NonNullable<Requester>,
+  sourcePolicy: unknown,
+) {
+  const authority = readSessionEventTargetOperatorAuthority(admitted);
+  const source = captureOrdinaryOperatorRecoverySource(authority);
+  const models = captureOperatorModelPolicySnapshot(authority?.modelPolicy);
+  if (
+    !authority ||
+    !source ||
+    source.kind === "unavailable" ||
+    (authority.modelPolicy && !models) ||
+    (authority.openclawIdPrincipal && browserChannelGuard(authority.openclawIdPrincipal)) ||
+    authority.participationCeiling ||
+    authority.signal ||
+    authority.ingress ||
+    authority.originStartGrant
+  ) {
+    return undefined;
+  }
+  return JSON.stringify([
+    source,
+    authority.profileId,
+    authority.canonicalIdentity,
+    models,
+    startedWith.grant,
+    authority.grant,
+    authority.scopes,
+    authority.gatewayAccessGrant,
+    authority.rolePolicy,
+    authority.roleOnly,
+    authority.device,
+    authority.deviceScopeCeiling,
+    authority.authPolicy,
+    authority.sharedGeneration,
+    authority.openclawIdPrincipal,
+    authority.openclawIdDeviceId,
+    authority.clientId,
+    sourcePolicy,
+  ]);
+}
 
 /** Returns nothing once the permission has ended. */
 function holdRequester(requester: Requester) {
@@ -438,7 +489,7 @@ function holdRequester(requester: Requester) {
 
 export async function captureOwedRequesterTarget(
   to: ChatRef,
-  source: unknown,
+  saved: { operatorSource?: unknown; sourcePolicy?: unknown } | undefined,
   context: GatewayRequestContext | undefined,
   assertCurrent: () => void,
   requester?: Requester,
@@ -457,7 +508,7 @@ export async function captureOwedRequesterTarget(
   const checked = await restore({
     agentId: to.agentId,
     context,
-    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : source,
+    source: releaseHeld ? { kind: "unavailable", reason: "no-source" } : saved?.operatorSource,
     liveAuthority: releaseHeld || !requester?.retain ? requester : undefined,
     held: releaseHeld !== undefined,
     assertCurrent,
@@ -488,6 +539,7 @@ export async function captureOwedRequesterTarget(
     const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
       operatorAuthority: authorized.authority,
       assertCurrent: authorized.assertCurrent,
+      restored: { policy: saved?.sourcePolicy },
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext);
     return { target, release: authorized.release };
@@ -529,19 +581,7 @@ async function deliverOnce({ owed, admit, options, diagnosticTrace }: OwedWake, 
     try {
       const target = await admissions.admit(admit);
       stopped?.throwIfAborted();
-      return enqueueSessionEvent(owed.text, {
-        ...options,
-        agentId: owed.to.agentId,
-        sessionKey: owed.to.sessionKey,
-        source: "exec",
-        sourceRunId: owed.originFacts?.sourceRunId,
-        mcpTask: owed.originFacts?.mcpTask,
-        execDelivery: owed.originFacts?.execDelivery,
-        execResultStored: stored,
-        contextKey: owed.id,
-        sourceTurnId: owed.id,
-        expectedTarget: target,
-      });
+      return enqueueOwedTurn({ owed, options }, target, stored);
     } catch (error) {
       const queueFull = stored && error instanceof SystemEventQueueFullError;
       if (!queueFull && !isOperatorAuthorityUnavailable(error)) {
@@ -633,9 +673,10 @@ async function notifyOnExit(
       return;
     }
     try {
+      const captured = captureExecSource(target);
       const operatorSource =
         session.operatorSource ??
-        captureExecRequesterSource(target) ??
+        captured.operatorSource ??
         ({
           kind: "unavailable",
           reason: "no-source",
@@ -648,8 +689,10 @@ async function notifyOnExit(
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
+        restartTraceparent: session.restartTraceparent,
         originFacts: {
           operatorSource,
+          sourcePolicy: session.sourcePolicy ?? captured.sourcePolicy,
           sourceRunId: session.startedByRunId,
           execDelivery,
           mcpTask: session.mcpTask,
@@ -692,7 +735,7 @@ async function notifyOnExit(
           ) =>
             captureOwedRequesterTarget(
               owed.to,
-              source,
+              { operatorSource: source, sourcePolicy: session.sourcePolicy },
               gateway ?? findGateway(),
               assertCurrent,
               requester,
@@ -702,16 +745,21 @@ async function notifyOnExit(
             diagnosticTrace: session.diagnosticTrace,
             sessionId: target.sessionId,
             requester: JSON.stringify(operatorSource),
+            model: readSessionEventTargetProducingRunModel(target),
             admit: savedSource
               ? () => admitRequester(savedSource, () => target.assertCurrent?.())
               : async (share) => {
                   if (!authority || neverHadSource) {
                     return { target };
                   }
-                  const requester = await share(authority, () =>
+                  const own = await share(authority, () =>
                     admitRequester(operatorSource, undefined, authority),
                   );
-                  return { target: renewSessionEventTargetForHost(target, requester.target) };
+                  const rights = equalRightsKey(own.target, authority, session.sourcePolicy);
+                  const first = rights
+                    ? await share(rights, async () => ({ target: own.target }))
+                    : own;
+                  return { target: renewSessionEventTargetForHost(target, first.target) };
                 },
             options: eventOptions,
             onStartFailed: () => releaseExitWait(session),

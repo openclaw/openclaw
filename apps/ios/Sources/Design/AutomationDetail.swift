@@ -11,7 +11,8 @@ struct AutomationDetail: View {
     @Environment(NodeAppModel.self) private var app
     @State private var job: AutomationGateway.Definition?
     @State private var runs: [AutomationGateway.Runs.Entry]?
-    @State private var models: [OpenClawChatModelChoice] = []
+    @State private var runsLoad: Task<Void, Never>?
+    @State private var catalog: (agent: String?, models: [OpenClawChatModelChoice])?
     @State private var editing: AutomationGateway.Definition?
     @State private var deletion: AutomationGateway.Definition?
     @State private var advanced = false
@@ -193,7 +194,8 @@ struct AutomationDetail: View {
     /// The catalog's display name when the Gateway lists the model, otherwise the configured reference.
     private func modelName(_ reference: String?) -> String {
         guard let reference else { return String(localized: "Agent default") }
-        return self.models.first { $0.selectionID == reference || $0.modelID == reference }?.name ?? reference
+        guard let catalog, catalog.agent == self.job?.agentId else { return reference }
+        return catalog.models.first { $0.selectionID == reference || $0.modelID == reference }?.name ?? reference
     }
 
     // MARK: - Actions
@@ -205,27 +207,34 @@ struct AutomationDetail: View {
                 "cron.get",
                 ["id": .init(self.id)])
             self.job = job
-            await self.loadSupplements(job)
+            self.runsLoad?.cancel()
+            self.runsLoad = Task { await self.loadRuns(job) }
+            if self.catalog == nil || self.catalog?.agent != job.agentId { Task { await self.loadModels(job) } }
         }
     }
 
     /// Runs and model names are secondary: a failure leaves the rest of the screen usable.
-    private func loadSupplements(_ job: AutomationGateway.Definition) async {
-        if let page = try? await self.gateway.read(
+    private func loadRuns(_ job: AutomationGateway.Definition) async {
+        let page = try? await self.gateway.read(
             AutomationGateway.Runs.self,
             "cron.runs",
             ["id": .init(job.id), "offset": .init(0), "limit": .init(3), "view": .init("summary")])
-        {
+        guard !Task.isCancelled else { return }
+        if let page {
             self.runs = page.entries
         } else if self.runs == nil {
             self.runs = []
         }
+    }
+
+    private func loadModels(_ job: AutomationGateway.Definition) async {
         var params = AutomationGateway.Params()
         if let agent = job.agentId { params["agentId"] = .init(agent) }
         if let data = try? await self.gateway.request("models.list", params),
-           let models = try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(data)
+           let models = try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(data),
+           self.job?.agentId == job.agentId
         {
-            self.models = models
+            self.catalog = (job.agentId, models)
         }
     }
 

@@ -8,7 +8,6 @@ import {
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
 import { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
-import { isCadDocumentMime, isCadFileName } from "../media/cad-media.js";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import { assertLocalMediaAllowed, resolveLocalMediaRoots } from "../media/local-media-access.js";
 import { isPatchFileName, PATCH_MIME } from "../media/patch-media.js";
@@ -41,8 +40,7 @@ export function toRecordFilename(
   const extension =
     contentType === "application/octet-stream" ||
     mimeTypeFromFilePath(safeName) === contentType ||
-    (contentType === PATCH_MIME && isPatchFileName(safeName)) ||
-    (isCadDocumentMime(contentType) && isCadFileName(safeName))
+    (contentType === PATCH_MIME && isPatchFileName(safeName))
       ? path.extname(safeName)
       : path.extname(filePath);
   return `${path.parse(safeName).name}${extension}`;
@@ -107,6 +105,7 @@ export function createManagedMediaSourceLoader(params: {
     localMediaPath?: string;
     maxBytes: number;
   }) => {
+    params.abortSignal?.throwIfAborted();
     if (localMediaPath && !params.mediaAccess) {
       const localRoots = params.localRoots;
       await assertLocalMediaAllowed(
@@ -142,11 +141,16 @@ export function createManagedMediaSourceLoader(params: {
     const ingestSource = localMediaPath ?? source;
     if (hasHttpUrlPrefix(ingestSource)) {
       const { saveRemoteMediaForStore } = await import("../media/store.remote.runtime.js");
+      const { ssrfPolicy } = buildOutboundMediaLoadOptions({
+        maxBytes,
+        mediaAccess: params.mediaAccess,
+      });
       return await saveRemoteMediaForStore({
         source: ingestSource,
         subdir: "outgoing/originals",
         maxBytes,
         abortSignal: params.abortSignal,
+        ...(ssrfPolicy ? { ssrfPolicy } : {}),
         createTooLargeError: (responseContentType) => {
           const mimeType = normalizeMimeType(responseContentType);
           return new ManagedMediaTooLargeError(

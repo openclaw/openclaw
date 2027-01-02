@@ -104,6 +104,7 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
+      notSent: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
