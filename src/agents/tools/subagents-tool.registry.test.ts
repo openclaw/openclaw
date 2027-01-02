@@ -266,3 +266,106 @@ it("lists the persisted pause age of a yielded leaf, never of a parent with a pe
     );
   }, true);
 });
+
+it("reads only the recorded parent turn and completion metadata for a visible persisted run", async () => {
+  await withRegistry(async () => {
+    const batchRunIds = ["correlated", "sibling"];
+    const run = persistedRun({
+      runId: "correlated",
+      requesterTurnRunId: "parent-turn",
+      task: "PRIVATE_TASK",
+      label: "PRIVATE_LABEL",
+      requesterSettleWake: {
+        status: "pending",
+        attemptCount: 0,
+        requesterRunId: "parent-turn",
+        batchRunIds,
+        rearmGeneration: 2,
+        privateInput: { runId: "wake", message: "PRIVATE_INPUT" },
+      },
+      delivery: {
+        status: "pending",
+        lastError: "PRIVATE_ERROR",
+        requesterDelivery: { state: "consumed", runId: "processor" },
+        requesterVisibleFinal: { requesterTurnRunId: "parent-turn", batchRunIds },
+      },
+    });
+    const sibling = persistedRun({ runId: "sibling", endedAt: Date.now() - 120_000 });
+    persistRegistryFixture(new Map([run, sibling].map((entry) => [entry.runId, entry])));
+    clearSubagentRunsReadCacheForTest();
+    const args = {
+      action: "list",
+      runId: run.runId,
+      metadataOnly: true,
+      expectedGeneration: 1,
+      expectedRearmGeneration: 2,
+      recentMinutes: 5,
+    };
+    const tool = createTool();
+    const result = await tool.execute("metadata", args);
+    expect(result.details).toEqual({
+      status: "ok",
+      action: "list",
+      run: {
+        runId: run.runId,
+        generation: 1,
+        requesterTurnRunId: "parent-turn",
+        wake: { requesterRunId: "parent-turn", batchRunIds, rearmGeneration: 2 },
+        delivery: {
+          status: "pending",
+          requesterDelivery: { state: "consumed" },
+          requesterVisibleFinal: { requesterTurnRunId: "parent-turn", batchRunIds },
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain("PRIVATE_");
+    const restricted = await tool.execute("metadata", { ...args, recentMinutes: 1 });
+    expect(restricted.details).toMatchObject({ status: "ok", run: { runId: run.runId } });
+    expect(JSON.stringify(restricted)).not.toMatch(/sibling|batchRunIds|requesterVisibleFinal/);
+    const unrecorded = await tool.execute("metadata", {
+      metadataOnly: true,
+      runId: sibling.runId,
+      recentMinutes: 5,
+    });
+    expect(unrecorded.details).toEqual({
+      action: "list",
+      status: "ok",
+      run: { runId: sibling.runId, generation: 1, delivery: { status: "not_required" } },
+    });
+    const foreign = createSubagentsTool({
+      config: {},
+      agentId: "other",
+      agentSessionKey: "agent:other:main",
+    });
+    const unavailable = { action: "list", status: "unavailable" };
+    expect((await foreign.execute("metadata", args)).details).toEqual(unavailable);
+    const anonymous = createSubagentsTool({ config: {} });
+    expect((await anonymous.execute("metadata", args)).details).toEqual(unavailable);
+    for (const change of [
+      { expectedGeneration: 2 },
+      { expectedRearmGeneration: 3 },
+      { runId: "missing" },
+    ]) {
+      expect((await tool.execute("metadata", { ...args, ...change })).details).toEqual(unavailable);
+    }
+  }, true);
+});
+
+it("does not expose requester facts for another session or store through a visible controller", async () => {
+  await withRegistry(async () => {
+    const tool = createTool();
+    for (const run of [
+      createRun({
+        runId: "delegated",
+        controllerSessionKey: ownerKey,
+        requesterSessionKey: "agent:main:other",
+      }),
+      createRun({ runId: "foreign", requesterStorePath: "/stores/foreign" }),
+      createRun({ runId: "unbound", requesterStorePath: undefined }),
+    ]) {
+      subagentRuns.set(run.runId, run);
+      const result = await tool.execute("metadata", { metadataOnly: true, runId: run.runId });
+      expect(result.details).toEqual({ action: "list", status: "unavailable" });
+    }
+  });
+});

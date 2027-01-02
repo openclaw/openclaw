@@ -1,8 +1,13 @@
 import { Type } from "typebox";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { readSnakeCaseParamRaw } from "../../param-key.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { optionalPositiveIntegerSchema, optionalStringEnum } from "../schema/typebox.js";
+import {
+  optionalNonNegativeIntegerSchema,
+  optionalPositiveIntegerSchema,
+  optionalStringEnum,
+} from "../schema/typebox.js";
 import { resolveSubagentChildAgentId } from "../subagents/registry/subagent-child-owner-match.js";
 import {
   ensureSubagentControllerOwnsRun,
@@ -32,11 +37,13 @@ import type { SubagentRunRecord } from "../subagents/registry/subagent-registry.
 import { isSameSubagentRunOwner } from "../subagents/registry/subagent-run-generation.js";
 import {
   jsonResult,
+  readNonNegativeIntegerParam,
   readPositiveIntegerParam,
   readToolStringParam,
   ToolInputError,
   type AnyAgentTool,
 } from "./common.js";
+import { projectSubagentCorrelation } from "./subagent-correlation.js";
 
 const SubagentsToolSchema = Type.Object({
   action: optionalStringEnum(["list", "cancel"] as const, {
@@ -45,12 +52,42 @@ const SubagentsToolSchema = Type.Object({
   }),
   recentMinutes: optionalPositiveIntegerSchema(),
   runId: Type.Optional(Type.String()),
+  metadataOnly: Type.Optional(
+    Type.Boolean({
+      description: "List only. Return recorded parent turn and completion metadata for one runId.",
+    }),
+  ),
+  expectedGeneration: optionalPositiveIntegerSchema(),
+  expectedRearmGeneration: optionalNonNegativeIntegerSchema(),
 });
 type SubagentsToolOptions = {
   agentSessionKey?: string;
   agentId?: string;
   config?: OpenClawConfig;
 };
+
+function readMetadataSelection(action: string, params: Record<string, unknown>) {
+  const metadataOnly = readSnakeCaseParamRaw(params, "metadataOnly");
+  if (metadataOnly !== undefined && typeof metadataOnly !== "boolean") {
+    throw new ToolInputError("metadataOnly must be a boolean");
+  }
+  const expectedGeneration = readPositiveIntegerParam(params, "expectedGeneration");
+  const expectedRearmGeneration = readNonNegativeIntegerParam(params, "expectedRearmGeneration");
+  if (!metadataOnly) {
+    if (expectedGeneration !== undefined || expectedRearmGeneration !== undefined) {
+      throw new ToolInputError("Generation checks require metadataOnly: true");
+    }
+    return undefined;
+  }
+  if (action !== "list") {
+    throw new ToolInputError("metadataOnly requires list");
+  }
+  return {
+    runId: readToolStringParam(params, "runId", { required: true }),
+    expectedGeneration,
+    expectedRearmGeneration,
+  };
+}
 
 export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTool {
   const readScope = (
@@ -111,6 +148,7 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
     execute: async (_toolCallId, args, signal) => {
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action") ?? "list";
+      const metadata = readMetadataSelection(action, params);
       const requestedRunId =
         action === "cancel" ? readToolStringParam(params, "runId", { required: true }) : undefined;
       const source = action === "cancel" ? captureOpenClawStateWorkerContext() : undefined;
@@ -177,6 +215,24 @@ export function createSubagentsTool(opts: SubagentsToolOptions = {}): AnyAgentTo
               readPositiveIntegerParam(params, "recentMinutes") ?? DEFAULT_RECENT_MINUTES,
             ),
           );
+          if (metadata) {
+            signal?.throwIfAborted();
+            const current = controllerRead.read();
+            const run =
+              opts.agentSessionKey?.trim() &&
+              current.controllerSessionKey === controller.controllerSessionKey &&
+              current.controllerAgentId === controller.controllerAgentId &&
+              projectSubagentCorrelation({
+                view: readContext.list.view,
+                sessionKey: current.callerSessionKey,
+                agentId: current.controllerAgentId,
+                config: cfg,
+                ...metadata,
+              });
+            return jsonResult(
+              run ? { status: "ok", action, run } : { status: "unavailable", action },
+            );
+          }
           const list = buildSubagentList({
             context: readContext.list,
             sessionEntries: await readSubagentListSessionEntries(cfg, readContext.list),

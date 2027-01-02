@@ -87,3 +87,15 @@ describe("subagents native run contract", () => {
     );
   });
 });
+
+it("rejects invalid metadata selections before they can list content or cancel a run", async () => {
+  for (const args of [
+    { action: "cancel", runId: entry.runId, metadataOnly: true },
+    { action: "list", runId: entry.runId, metadataOnly: "true" },
+    { action: "list", runId: entry.runId, expectedGeneration: 1 },
+    { action: "list", metadataOnly: true },
+  ]) {
+    await expect(tool.execute("invalid", args)).rejects.toThrow(/metadataOnly|runId/);
+  }
+  expect(owner.cancel).not.toHaveBeenCalled();
+});

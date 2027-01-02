@@ -329,6 +329,14 @@ reports `consumed_privately` or `delivered`; the linked section explains the dif
 A yielded child stays `waiting` until its continuation. A child waiting on an external
 message also reports `pausedForMs`.
 
+For one active or recent run your session requested, pass `action: "list"`,
+`runId`, and `metadataOnly: true`. The `run` object omits task text, labels, and
+errors. It includes the parent turn when recorded and completion batches only
+when every member is visible. Missing facts are unknown. Delivery to the parent
+does not prove that it replied to the user. Optional `expectedGeneration` and
+`expectedRearmGeneration` checks return `status: "unavailable"` on a mismatch,
+the same response as a run outside the list.
+
 `action: "cancel"` with a `runId` stops that run and its descendants. It requires
 permission to control the run, not just read access. `killed: true` with
 `reason: "no_controller_record"` means local cancellation succeeded but the worker may
