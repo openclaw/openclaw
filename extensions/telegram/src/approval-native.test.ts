@@ -17,6 +17,81 @@ const chatId = "-1003841603622";
 const directTopic = `${chatId}:direct-topic:77`;
 
 describe("telegram native approval adapter", () => {
+  describe("plugin approval forwarding", () => {
+    const target = { channel: "telegram", to: "700000001", accountId: "default" };
+    const forwardingCfg: OpenClawConfig = {
+      channels: {
+        telegram: { botToken: "tok", execApprovals: { ...execApprovals, target: "channel" } },
+      },
+      approvals: { plugin: { enabled: true, mode: "both", targets: [target] } },
+    };
+    function input(turnSourceChannel: string | null) {
+      return {
+        cfg: forwardingCfg,
+        approvalKind: "plugin" as const,
+        request: {
+          ...requestTimes,
+          id: "plugin:review",
+          request: { title: "Review", description: "Review the change", turnSourceChannel },
+        },
+        target: { ...target, source: "target" as const },
+      };
+    }
+    const suppress = telegramApprovalCapability.delivery?.shouldSuppressForwardingFallbackAsync;
+
+    it.each([null, "webchat"])("suppresses a second DM for a %s turn", async (source) => {
+      const params = input(source);
+      const native = telegramApprovalCapability.nativeAsync;
+      const delivery = { ...params, accountId: target.accountId };
+      expect(await native?.resolveOriginTarget?.(delivery)).toBeNull();
+      expect(await native?.resolveApproverDmTargets?.(delivery)).toEqual([{ to: target.to }]);
+      expect(await suppress?.(params)).toBe(true);
+    });
+
+    it.each([
+      { to: "700000002" },
+      { to: "700000001:direct-topic:77" },
+      { threadId: 77 },
+      { accountId: "other" },
+    ])("keeps a distinct forwarding destination %j", async (destination) => {
+      const params = input("webchat");
+      expect(await suppress?.({ ...params, target: { ...params.target, ...destination } })).toBe(
+        false,
+      );
+    });
+
+    it("suppresses only the selected origin topic when a channel route exists", async () => {
+      const params = input("telegram");
+      const request = {
+        ...params.request,
+        request: {
+          ...params.request.request,
+          turnSourceAccountId: "default",
+          turnSourceTo: `telegram:${chatId}:topic:77`,
+        },
+      };
+      const origin = { ...params.target, to: chatId, threadId: "77" };
+      expect(await suppress?.({ ...params, request, target: origin })).toBe(true);
+      expect(await suppress?.({ ...params, request, target: { ...origin, threadId: "78" } })).toBe(
+        false,
+      );
+      expect(await suppress?.({ ...params, request })).toBe(false);
+    });
+
+    it.each([{ enabled: false }, { sessionFilter: ["restricted"] }, { agentFilter: ["ops"] }])(
+      "keeps forwarding when native delivery is unavailable with %j",
+      async (overrides) => {
+        const telegram = { botToken: "tok", execApprovals: { ...execApprovals, ...overrides } };
+        expect(
+          await suppress?.({
+            ...input("webchat"),
+            cfg: { ...forwardingCfg, channels: { telegram } },
+          }),
+        ).toBe(false);
+      },
+    );
+  });
+
   it.each([undefined, "work"])(
     "reserves terminal UI recovery for plugin approvals on account %s",
     (accountId) => {
