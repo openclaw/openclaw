@@ -919,7 +919,7 @@ class OpenShellSandboxBackendImpl {
       'check_root "$@" || exit 1',
       "verify() (",
       'test ! -L "$1" || exit 1',
-      'cd "$1" || exit 1',
+      'cd -P "$1" || exit 1',
       "invalid=$(find . ! -type d ! -type f -print -quit) || exit 1",
       'test -z "$invalid" || exit 1',
       `find . -type f -print | (n=0; while IFS= read -r f; do n=$((n+1)); done; test "$n" -eq ${files.length}) || exit 1`,
