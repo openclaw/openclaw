@@ -5,6 +5,7 @@ import "../../../styles.css";
 import { registerMcpAppUnmountTarget } from "../../../components/mcp-app-unmount.ts";
 import "../../../styles/chat.ts";
 import { makeChatHost } from "../chat-host.test-support.ts";
+import { forwardChatWheelToTranscript } from "../chat-scroll-input.ts";
 import {
   handleChatScroll,
   handleChatScrollTakeover,
@@ -167,10 +168,10 @@ async function mount(
       ),
       "visible row",
     )[0];
-  const wheel = async (deltaY: number, steps = 1) => {
+  const wheel = async (deltaY: number, steps = 1, stepY = deltaY) => {
     for (let step = 0; step < steps; step++) {
       thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
-      thread.scrollBy(0, deltaY);
+      thread.scrollBy(0, stepY);
       await frame();
     }
   };
@@ -407,36 +408,50 @@ it("moves only as far as the wheel while rows around the reader change size", as
 });
 
 it.each([
-  ["", 0],
-  [" after pushing against the start", 40],
+  ["", 0, -60, false, 40],
+  [" after pushing against the start", 40, -60, false, 40],
+  [" after turning back down", 40, 60, false, 40],
+  [" after turning down by more than half a page", 0, 120, false, 2],
+  [" when the footer forwards both directions before a scroll event", 0, -140, true, 2],
 ])(
-  "keeps the message being read when a wheel step also lands on the height just added above%s",
-  async (_, pushes) => {
+  "preserves wheel movement when older messages load%s",
+  async (_, pushes, deltaY, forwarded, count) => {
     const { host, thread, top, visible, wheel } = await mount();
     await wheel(-120, 30);
     await wheel(-1500);
     await wheel(-600, pushes);
     await wheel(60, pushes ? 2 : 0);
+    if (deltaY > 0) {
+      await wheel(60 + deltaY, 1, 60);
+    }
     const box = expectDefined(host.querySelector<HTMLElement>(".chat-thread-content"), "box");
     const before = box.offsetHeight;
-    host.add(keys(40, "older"), 100, true);
+    host.add(keys(count, "older"), 100, true);
     host.requestRender();
     for (let index = 0; index < 30 && box.offsetHeight === before; index++) {
-      await wheel(-1);
+      await (deltaY > 0 ? frame() : wheel(-1));
     }
     const added = box.offsetHeight - before;
-    expect(added).toBeGreaterThan(1000);
+    expect(added).toBeGreaterThan(count === 2 ? 0 : 1000);
     const reading = visible();
     const position = top(reading);
     const offsets = observeOffsets(thread);
-    thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -60, bubbles: true, cancelable: true }));
-    thread.scrollBy(0, -60 - added);
+    if (forwarded) {
+      for (const step of [-200, 60]) {
+        forwardChatWheelToTranscript(new WheelEvent("wheel", { deltaY: step }), thread);
+      }
+    } else {
+      if (deltaY < 0) {
+        thread.dispatchEvent(new WheelEvent("wheel", { deltaY, bubbles: true, cancelable: true }));
+      }
+      thread.scrollBy(0, deltaY - added);
+    }
     await painted();
-    expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
     await frames(30);
-    expect(Math.abs(top(reading) - position - 60)).toBeLessThan(2);
+    expect(Math.abs(top(reading) - position + deltaY)).toBeLessThan(2);
     const movement = offsets.filter((event) => event.scrolling && !event.programmatic);
-    expect(movement.map((event) => event.delta)).toEqual([-60]);
+    expect(movement.map((event) => event.delta)).toEqual([deltaY]);
   },
 );
 
@@ -789,6 +804,16 @@ it("shows the messages wherever the scrollbar is dragged", async () => {
   expect(host.rows.get("row-0")?.isConnected).toBe(true);
   expect(top("row-0")).toBeCloseTo(0, 0);
   expect([...host.rows.values()].filter((row) => row.isConnected).length).toBeLessThan(150);
+});
+
+it("stops at the old first message when older messages arrive during a wheel step", async () => {
+  const { host, thread, visible, wheel } = await mount();
+  await wheel(-4800);
+  host.add(keys(100, "older"), 100, true);
+  host.requestRender();
+  await wheel(-thread.scrollTop);
+  await painted();
+  expect(visible()).toBe("row-0");
 });
 
 it("keeps its place when a wheel jumps past the mounted messages", async () => {

@@ -97,7 +97,10 @@ import type {
 } from "./types.js";
 import { publishUserPreferencesChanged } from "./user-preference-events.js";
 import { prepareUserBackgroundAction, usersBackgroundHandlers } from "./users-background.js";
-import { usersChannelIdentityHandlers } from "./users-channel-identity.js";
+import {
+  resolveOwnerChannelSenders,
+  usersChannelIdentityHandlers,
+} from "./users-channel-identity.js";
 import { prepareUserModelAccountAction } from "./users-model-account-access.js";
 import { usersPersonalFileHandlers } from "./users-personal-file.js";
 import {
@@ -417,7 +420,11 @@ export const usersHandlers: GatewayRequestHandlers = {
         respond(false, undefined, authenticatedProfileUnavailableError(syncError));
         return;
       }
-      const host = resolveConfiguredGitHubHost(options.context.getRuntimeConfig());
+      const cfg = options.context.getRuntimeConfig();
+      const ownerChannelSenders = await resolveOwnerChannelSenders(cfg, profileId, client).catch(
+        () => undefined,
+      );
+      const host = resolveConfiguredGitHubHost(cfg);
       const availability = await prepareUserProfileGitHubAttribution([profileId], {
         host,
         githubAvailability: true,
@@ -436,6 +443,7 @@ export const usersHandlers: GatewayRequestHandlers = {
         profile: {
           ...profile.listItem,
           ...(ssoEmail ? { ssoEmail } : {}),
+          ...(ownerChannelSenders?.length ? { ownerChannelSenders } : {}),
           gitCoauthorAvailable: Boolean(identity),
           ...(host === "github.com" && identity && "login" in identity
             ? {

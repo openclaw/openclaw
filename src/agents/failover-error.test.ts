@@ -715,3 +715,58 @@ it("does not treat an AbortError matching transport timeout wording as a signal 
   const err = Object.assign(new Error("request aborted"), { name: "AbortError" });
   expect(isSignalTimeoutReason(err)).toBe(false);
 });
+
+it("keeps Retry-After when a rate-limit error has no structured reset time", () => {
+  const now = Date.UTC(2027, 0, 1);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  try {
+    const error = { status: 429, message: "rate limited", headers: { "retry-after": "60" } };
+    expect(coerceToFailoverError(error)?.rateLimitResetAt).toBe(now + 60_000);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("reads structured rateLimitResetAt from nested causes only for valid rate-limit errors", () => {
+  const resetAt = Date.UTC(2030, 0, 2, 3, 4);
+  const cause = Object.assign(new Error("quota exhausted; retry in 10 seconds"), {
+    status: 429,
+    rateLimitResetAt: resetAt,
+  });
+  const wrapped = new Error("Muse Code: limit reached", { cause });
+
+  expect(describeFailoverError(wrapped)).toMatchObject({
+    reason: "rate_limit",
+    status: 429,
+    rateLimitResetAt: resetAt,
+  });
+  expect(coerceToFailoverError(wrapped, { provider: "meta", model: "muse-1" })).toMatchObject({
+    reason: "rate_limit",
+    provider: "meta",
+    model: "muse-1",
+    rateLimitResetAt: resetAt,
+  });
+
+  for (const invalid of [
+    0,
+    -1,
+    8_640_000_000_000_001,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    "2030-01-02",
+  ]) {
+    const bad = Object.assign(new Error("rate limited"), {
+      status: 429,
+      rateLimitResetAt: invalid,
+    });
+    expect(describeFailoverError(bad).rateLimitResetAt).toBeUndefined();
+    expect(coerceToFailoverError(bad)?.rateLimitResetAt).toBeUndefined();
+  }
+
+  const auth = Object.assign(new Error("unauthorized"), {
+    status: 401,
+    rateLimitResetAt: resetAt,
+  });
+  expect(describeFailoverError(auth).rateLimitResetAt).toBeUndefined();
+  expect(coerceToFailoverError(auth)?.rateLimitResetAt).toBeUndefined();
+});

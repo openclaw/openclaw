@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
+import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import type { AgentHarnessAttemptParamsV2 } from "../../agent-harness-runtime.js";
 import { SessionManager } from "../../agent-sessions.js";
@@ -23,7 +24,7 @@ export type TurnHistoryRun = {
   runId: string;
   prompt: string;
   promptRecorder: Recorder;
-  steerRecorder: (text: string) => Recorder;
+  steerRecorder: (text: string, provenance?: InputProvenance) => Recorder;
 };
 
 export function createTurnHistoryHarness<T extends object, Options, Result>(
@@ -48,10 +49,10 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
   afterEach(async () => {
     await state.cleanup();
   });
-  const recorder = (text: string, runId: string): Recorder =>
+  const recorder = (text: string, runId: string, provenance?: InputProvenance): Recorder =>
     createUserTurnTranscriptRecorder({
       target: { ...scope, sessionEntry: undefined },
-      input: { text, idempotencyKey: `${runId}:user` },
+      input: { text, idempotencyKey: `${runId}:user`, provenance },
     });
   const messages = async () =>
     (await readVisibleSessionTranscriptMessageEntries(scope)).map(({ message }) => message);
@@ -96,9 +97,9 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
             );
       });
     },
-    run: async (play: TurnHistoryPlay<T>, options?: Options) => {
+    run: async (play: TurnHistoryPlay<T>, options?: Options, provenance?: InputProvenance) => {
       const runId = "run-1";
-      const promptRecorder = recorder("PROMPT", runId);
+      const promptRecorder = recorder("PROMPT", runId, provenance);
       await promptRecorder.persistApproved();
       return await runTurn(
         {
@@ -107,7 +108,7 @@ export function createTurnHistoryHarness<T extends object, Options, Result>(
           runId,
           prompt: "PROMPT",
           promptRecorder,
-          steerRecorder: (text) => recorder(text, "run-steer"),
+          steerRecorder: (text, source) => recorder(text, `run-steer-${text}`, source),
         },
         play,
         options,
@@ -124,7 +125,10 @@ export function registerTurnHistoryContract<T extends object>(
       { terminal: { kind: string }; assistantTexts: string[] }
     >
   >,
+  { steering = true, toolRows = true }: { steering?: boolean; toolRows?: boolean } = {},
 ) {
+  const saved = (rows: string[]) =>
+    toolRows ? rows : rows.filter((row) => !/^(?:call|result):/u.test(row));
   it("saves every answer, tool call and steer once, in the order they happened", async () => {
     const beforeSteer = [
       "user:PROMPT",
@@ -132,24 +136,23 @@ export function registerTurnHistoryContract<T extends object>(
       "call:1",
       "result:1",
       "assistant:LONG ANSWER",
-      "user:STEER",
+      ...(steering ? ["user:STEER"] : []),
     ];
     const result = await harness.run(async ({ say, tool, steer }) => {
       await say("LOOKING");
       await tool("t1");
       await say("LONG ANSWER");
-      await steer("STEER");
-      expect(await harness.rows()).toEqual(beforeSteer);
+      if (steering) {
+        await steer("STEER");
+      }
+      expect(await harness.rows()).toEqual(saved(beforeSteer));
       await tool("t2");
       await say("SHORT ANSWER");
     });
     expect(result.terminal).toEqual({ kind: "ok" });
-    expect(await harness.rows()).toEqual([
-      ...beforeSteer,
-      "call:2",
-      "result:2",
-      "assistant:SHORT ANSWER",
-    ]);
+    expect(await harness.rows()).toEqual(
+      saved([...beforeSteer, "call:2", "result:2", "assistant:SHORT ANSWER"]),
+    );
     expect(result.assistantTexts.at(-1)).toMatch(/SHORT ANSWER$/u);
   });
 
@@ -158,7 +161,9 @@ export function registerTurnHistoryContract<T extends object>(
       await say("ANSWER");
       await tool("t1");
     });
-    expect(await harness.rows()).toEqual(["user:PROMPT", "assistant:ANSWER", "call:1", "result:1"]);
+    expect(await harness.rows()).toEqual(
+      saved(["user:PROMPT", "assistant:ANSWER", "call:1", "result:1"]),
+    );
     expect(await harness.modelTexts()).toEqual(["ANSWER"]);
   });
 
@@ -175,14 +180,16 @@ export function registerTurnHistoryContract<T extends object>(
       { abortSignal: stop.signal },
     );
     expect(result.terminal.kind).toBe("aborted");
-    expect(await harness.rows()).toEqual([
-      "user:PROMPT",
-      "assistant:LOOKING",
-      "call:1",
-      "result:1",
-      "assistant:ANSWER",
-      "call:2",
-      "result:2",
-    ]);
+    expect(await harness.rows()).toEqual(
+      saved([
+        "user:PROMPT",
+        "assistant:LOOKING",
+        "call:1",
+        "result:1",
+        "assistant:ANSWER",
+        "call:2",
+        "result:2",
+      ]),
+    );
   });
 }

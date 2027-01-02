@@ -10,6 +10,7 @@ export type TranscriptContent = GuardedTranscriptItem | JSX.Element;
 export type TranscriptRow<T = unknown> = {
   compactActivity?: true;
   estimatedSize?: number;
+  minHeight?: number;
   streaming?: boolean;
 } & (
   | { kind: "item"; key: string; item: T }

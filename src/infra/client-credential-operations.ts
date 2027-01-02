@@ -8,6 +8,7 @@ import type {
   ClientSocketRecord,
   ClientTokenRecord,
 } from "./client-credential-schema.js";
+import { decodeClientNativeTokenRole } from "./device-auth-store.kernel.js";
 import {
   salvageStoredIdentityRow,
   storedDeviceIdentityFromRow,
@@ -27,24 +28,6 @@ type ClientNativeTokenSelector =
 
 function encodeClientNativeTokenRole(role: string, gateway: string): string {
   return `v2.${Buffer.from(gateway).toString("base64url")}.${Buffer.from(role.trim()).toString("base64url")}`;
-}
-
-function decodeRole(stored: string): { role: string; gateway: string | null } {
-  const parts = stored.split(".");
-  if (parts.length === 3 && parts[0] === "v2" && parts[1] !== undefined && parts[2] !== undefined) {
-    try {
-      const decode = (component: string) => {
-        if (!/^[A-Za-z0-9_-]*$/u.test(component) || component.length % 4 === 1) {
-          throw new Error("Invalid component");
-        }
-        return new TextDecoder("utf-8", { fatal: true }).decode(
-          Buffer.from(component, "base64url"),
-        );
-      };
-      return { gateway: decode(parts[1]), role: decode(parts[2]) };
-    } catch {}
-  }
-  return { role: stored, gateway: null };
 }
 
 function clearClientNativeTokens(
@@ -67,7 +50,7 @@ function clearClientNativeTokens(
   );
   const roles = rows.rows
     .filter(({ role }) => {
-      const decoded = decodeRole(role);
+      const decoded = decodeClientNativeTokenRole(role);
       if (selector.kind === "role") {
         return decoded.role === selector.role.trim();
       }

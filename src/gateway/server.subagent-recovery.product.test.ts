@@ -5,7 +5,11 @@ import { expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../agents/prepared-model-runtime.errors.js";
 import * as announceOutput from "../agents/subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
@@ -91,7 +95,7 @@ function trackPlacementReads(sessionId: string) {
   return counts;
 }
 
-it.each([
+it.for([
   "resume",
   "takeover",
   "retry",
@@ -108,7 +112,8 @@ it.each([
   "global-cross",
 ] as const)(
   "recovers only the inspected native checkpoint: %s",
-  async (scenario) => {
+  { timeout: 90000 },
+  async (scenario, { signal }) => {
     const globalParent = scenario.startsWith("global-");
     const childAgent = scenario === "global-cross" ? "worker" : globalParent ? "research" : "main";
     const limited = scenario.startsWith("limited-");
@@ -206,6 +211,7 @@ it.each([
     if (limited) {
       const providers = expectDefined(cfg.models?.providers, "fixture providers");
       const provider = expectDefined(providers.synthetic, "fixture primary");
+      provider.apiKey = `synthetic-${randomUUID()}`;
       const primary = expectDefined(provider.models[0], "fixture model");
       providers["recovery-backup"] = {
         ...provider,
@@ -249,7 +255,7 @@ it.each([
               prepared: {
                 ...params.prepared,
                 acquireWorkspaceModelRuntime: async () => {
-                  await spawned.promise;
+                  await withinTest(spawned.promise, signal);
                   throw new PreparedModelRuntimePublicationSupersededError();
                 },
               },
@@ -264,7 +270,7 @@ it.each([
         deliver: false,
         idempotencyKey: randomUUID(),
       });
-      const { runId, childSessionKey } = await spawned.promise;
+      const { runId, childSessionKey } = await withinTest(spawned.promise, signal);
       const waitForRun = (id: string) =>
         gateway.client.request<{ status: string }>(
           "agent.wait",
@@ -1008,5 +1014,4 @@ it.each([
       await resetSubagentRegistryForTests({ persist: false });
     }
   },
-  90000,
 );

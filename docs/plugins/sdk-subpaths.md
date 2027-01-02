@@ -140,7 +140,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/channel-pairing` | `createChannelPairingController` |
     | `plugin-sdk/channel-config-helpers` | `createHybridChannelConfigAdapter`, `resolveChannelDmAccess`, `resolveChannelDmAllowFrom`, `resolveChannelDmPolicy`, `normalizeChannelDmPolicy`, `normalizeLegacyDmAliases` |
     | `plugin-sdk/channel-config-schema` | Shared channel config schema primitives plus Zod and direct JSON/TypeBox builders |
-    | `plugin-sdk/channel-policy` | `resolveChannelGroupRequireMention` |
+    | `plugin-sdk/channel-policy` | `resolveChannelGroupRequireMention`, `intersectToolPolicies` |
     | `plugin-sdk/channel-ingress-runtime` | Experimental ingress resolver, implicit-mention policy resolver, and route fact builders. See [Channel ingress API](/plugins/sdk-channel-ingress) |
     | `plugin-sdk/channel-outbound` | Message lifecycle, receipts, streaming, outbound identity, payload planning, and durable sends. See [Channel outbound API](/plugins/sdk-channel-outbound) |
     | `plugin-sdk/inbound-envelope` | Shared inbound route + envelope builder helpers |

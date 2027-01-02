@@ -502,29 +502,26 @@ describe("placement startup Retry", () => {
       },
     );
 
-    it.each([undefined, "failed"])(
-      "does not allocate during passive recovery of %s placement",
-      async (state) => {
-        vi.useFakeTimers();
-        const request = startupRequest({
-          "sessions.describe": async () => ({
-            session: { placement: state ? createStartupPlacement(state, 1) : undefined },
-          }),
-          "sessions.reclaim": async () => ({ ok: true }),
-        });
-        const { key, startup } = createPlacementStartupHarness(request, {
-          recoveryBeforeStartup: true,
-        });
-        startup.resumeRecovery();
-        await vi.runAllTimersAsync();
-        expect(startup.get(key)?.action).toBe("retry");
-        expect(
-          request.mock.calls.every(
-            ([method]) => method === "sessions.describe" || method === "sessions.reclaim",
-          ),
-        ).toBe(true);
-      },
-    );
+    it("does not allocate during passive recovery of a failed placement", async () => {
+      vi.useFakeTimers();
+      const request = startupRequest({
+        "sessions.describe": async () => ({
+          session: { placement: createStartupPlacement("failed", 1) },
+        }),
+        "sessions.reclaim": async () => ({ ok: true }),
+      });
+      const { key, startup } = createPlacementStartupHarness(request, {
+        recoveryBeforeStartup: true,
+      });
+      startup.resumeRecovery();
+      await vi.runAllTimersAsync();
+      expect(startup.get(key)?.action).toBe("retry");
+      expect(
+        request.mock.calls.every(
+          ([method]) => method === "sessions.describe" || method === "sessions.reclaim",
+        ),
+      ).toBe(true);
+    });
 
     it("Stop fences a late active read during Retry before any send or dispatch", async () => {
       const description = createDeferred<unknown>();

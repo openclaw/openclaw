@@ -3,6 +3,7 @@ import { posix as posixPath, win32 as win32Path } from "node:path";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { getSelectedCliProfile } from "../cli/profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshotScopeRunner } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { SkillStatusEntry } from "../skills/discovery/status.js";
@@ -151,9 +152,11 @@ export async function maybeRepairSkillReadiness(params: {
         );
       }
       if (includesGlobalCandidate && !willRepair) {
-        lines.push(
-          `Disable unused skills: ${formatRecoveryCommand("openclaw doctor --fix", process.env)}`,
-        );
+        const repairCommand = formatRecoveryCommand("openclaw doctor --fix", {
+          ...process.env,
+          OPENCLAW_PROFILE: getSelectedCliProfile(),
+        });
+        lines.push(`Disable unused skills: ${repairCommand}`);
       }
       lines.push(
         `Inspect details: ${formatCliCommand("openclaw skills check --agent <id>")} or ${formatCliCommand("openclaw skills info <name> --agent <id>")}`,

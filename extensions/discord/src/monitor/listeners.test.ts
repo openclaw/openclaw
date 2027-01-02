@@ -702,7 +702,8 @@ describe("DiscordPresenceListener", () => {
     ["guild roles", { roles: ["333"] }, false],
     ["named target channel users", { channels: { greetings: { users: ["111"] } } }, false],
     ["break-glass user name", { users: ["alice"] }, true],
-  ])("only wakes members the %s allowlist admits", async (_, access, allowNameMatching) => {
+    ["additional rule roles", { channels: { "*": {}, "#🔥": { roles: ["333"] } } }, false],
+  ])("only wakes members the %s allowlist admits", async (source, access, allowNameMatching) => {
     const fetchMember = vi.fn(async (_guildId: string, userId: string) => ({
       roles: userId === "111" ? ["333"] : [],
     }));
@@ -716,7 +717,7 @@ describe("DiscordPresenceListener", () => {
         fetchMember,
         fetchChannel: async () => ({
           id: "channel-1",
-          name: "greetings",
+          name: source === "additional rule roles" ? "🔥" : "greetings",
           type: ChannelType.GuildText,
         }),
       },
@@ -730,7 +731,7 @@ describe("DiscordPresenceListener", () => {
     expect(await listener.store.entries()).toEqual([]);
     await listener.transition("111", client);
     expectWake("111");
-    expect(fetchMember).toHaveBeenCalledTimes("roles" in access ? 2 : 0);
+    expect(fetchMember).toHaveBeenCalledTimes(source.endsWith("roles") ? 2 : 0);
   });
 
   it.each<{

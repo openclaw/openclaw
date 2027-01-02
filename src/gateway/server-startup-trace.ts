@@ -9,6 +9,7 @@ import {
   isDiagnosticsTimelineEnabled,
 } from "../infra/diagnostics-timeline.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { takeGatewayStartupDiagnostic } from "../infra/gateway-boot-restart.js";
 import {
   isUpdateCanaryStartupMilestone,
   supportsUpdateCanaryProgress,
@@ -103,6 +104,7 @@ export function createGatewayStartupTrace(
   updateCanary = false,
 ) {
   const progressEnabled = updateCanary && supportsUpdateCanaryProgress(process.argv);
+  const diagnostic = takeGatewayStartupDiagnostic(Math.round(performance.timeOrigin + startedAt));
   const logEnabled = isTruthyEnvValue(process.env.OPENCLAW_GATEWAY_STARTUP_TRACE);
   let timelineConfig: OpenClawConfig | undefined;
   let eventLoopDelay: ReturnType<typeof monitorEventLoopDelay> | undefined;
@@ -128,6 +130,7 @@ export function createGatewayStartupTrace(
     eventLoopDelay = undefined;
     closed = true;
     pluginWorkers.clear();
+    diagnostic.finish("close");
   };
   const started = startedAt;
   let last = started;
@@ -262,6 +265,9 @@ export function createGatewayStartupTrace(
       );
       emitEventLoopTimelineSample(name, eventLoopSample);
       last = now;
+      if (name === "sidecars.ready") {
+        diagnostic.finish(name);
+      }
       if (name === "ready") {
         close();
       }
@@ -320,7 +326,12 @@ export function createGatewayStartupTrace(
       emitDiagnosticsTimelineEvent({ ...span, type: "span.start" }, timelineOptions());
       let outcome: "success" | "failure" = "success";
       try {
-        const result = await withDiagnosticPhase(mappedName, run, { traceName: name });
+        const result = await withDiagnosticPhase(
+          mappedName,
+          run,
+          { traceName: name },
+          diagnostic.record,
+        );
         reportProgress(name);
         const now = performance.now();
         emitDiagnosticsTimelineEvent(

@@ -81,24 +81,46 @@ struct ChatPaneAnchor: UIViewRepresentable {
 
 struct ChatSlidingPage: ViewModifier {
     @Environment(\.openClawChatPane) private var pane
+    @State private var registeredPane: OpenClawChatPane?
 
     func body(content: Content) -> some View {
         content
-            .onAppear { self.pane?.chats += 1 }
-            .onDisappear { self.pane?.chats -= 1 }
+            .onAppear { self.syncRegistration() }
+            .onChange(of: self.pane.map(ObjectIdentifier.init)) { _, _ in self.syncRegistration() }
+            .onDisappear {
+                self.registeredPane?.chats -= 1
+                self.registeredPane = nil
+            }
+    }
+
+    private func syncRegistration() {
+        guard self.registeredPane !== self.pane else { return }
+        self.registeredPane?.chats -= 1
+        self.registeredPane = self.pane
+        self.registeredPane?.chats += 1
     }
 }
 
 struct ChatFloatingPanel: ViewModifier {
     @Environment(\.openClawChatPane) private var pane
+    @State private var registeredPane: OpenClawChatPane?
 
     func body(content: Content) -> some View {
         content
-            .onAppear {
-                self.pane?.floatingPanels += 1
-                self.pane?.onFloatingPanel?()
+            .onAppear { self.syncRegistration() }
+            .onChange(of: self.pane.map(ObjectIdentifier.init)) { _, _ in self.syncRegistration() }
+            .onDisappear {
+                self.registeredPane?.floatingPanels -= 1
+                self.registeredPane = nil
             }
-            .onDisappear { self.pane?.floatingPanels -= 1 }
+    }
+
+    private func syncRegistration() {
+        guard self.registeredPane !== self.pane else { return }
+        self.registeredPane?.floatingPanels -= 1
+        self.registeredPane = self.pane
+        self.registeredPane?.floatingPanels += 1
+        self.registeredPane?.onFloatingPanel?()
     }
 }
 

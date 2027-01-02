@@ -137,7 +137,7 @@ describe("prepared reply routing", () => {
         prepareCurrent: async () => {},
         assertCurrent: () => {},
         assertEffectCurrent: () => {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       await delivery.deliver(
         { text: "Checked the result", replyToId: "not-the-original" },
@@ -169,7 +169,7 @@ describe("prepared reply routing", () => {
       prepareCurrent: async () => {},
       assertCurrent: () => {},
       assertEffectCurrent: () => {},
-      sourceReplyDelivered: () => false,
+      shouldSuppressFinal: () => false,
     });
     await delivery.deliver({ text: "Workspace conflict", isStatusNotice: true }, "final");
     expect(delivery.summary).toBeUndefined();

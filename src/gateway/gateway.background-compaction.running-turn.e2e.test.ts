@@ -6,9 +6,11 @@ import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candi
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import * as sessionEntryReads from "../config/sessions/session-entry-read-runtime.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
+  DELEGATE,
   OTHER_MODEL,
   createBackgroundCompactionHarness,
   type ToolStep,
@@ -46,6 +48,14 @@ const unansweredToolCalls = (body: string) => {
   );
   return blocks.filter(({ type, id }) => type === "tool_use" && !answered.has(id));
 };
+const toolResults = (body: string) =>
+  (JSON.parse(body) as { messages: Array<{ content: unknown }> }).messages
+    .flatMap(({ content }) => (Array.isArray(content) ? content.filter(isRecord) : []))
+    .filter(({ type }) => type === "tool_result")
+    .map(({ tool_use_id: id, content }) => {
+      const parts = Array.isArray(content) ? content.filter(isRecord) : [{ text: content }];
+      return `${String(id)}: ${parts.map(({ text }) => String(text)).join("")}`;
+    });
 const count = (kind: (typeof requests)[number]) =>
   requests.filter((candidate) => candidate === kind).length;
 const summaryAsked = () => until(() => expect(held).toHaveLength(1));
@@ -126,6 +136,12 @@ describe("shared gateway", () => {
     expect(requests.lastIndexOf("summary")).toBeLessThan(4);
     expect(count("summary")).toBe(1);
     expect(unansweredToolCalls(summaryBodies[0]!)).toEqual([]);
+    const summarized = toolResults(summaryBodies[0]!);
+    const firstRound = toolResults(answers[1]!);
+    expect(new Set(firstRound).size).toBe(2);
+    expect(summarized).toEqual(expect.arrayContaining(firstRound));
+    const later = toolResults(answers[2]!).filter((result) => !summarized.includes(result));
+    expect(toolResults(answers[3]!)).toEqual(expect.arrayContaining(later));
     expectReusedPrefix(answers[0]!, summaryBodies[0]!);
     expect(answers.at(-1)).toContain("carried-by-checkpoint");
     expect(unansweredToolCalls(answers.at(-1)!)).toEqual([]);
@@ -327,6 +343,72 @@ describe("shared gateway", () => {
   }, 180_000);
 });
 
+describe("helper gateway", () => {
+  const delegate = async (key: string, steps: ToolStep[]) => {
+    fx.helpers = 1;
+    await start();
+    toolSteps.push(...steps);
+    await send(key, DELEGATE, 5_000);
+    await until(() => expect(answers.at(-1)).toContain(DELEGATE));
+    expect(toolSteps).toEqual([]);
+    await settled();
+    return answers.filter((body) => !body.includes(DELEGATE));
+  };
+
+  it("prepares the summary while a helper works and applies it at the trigger", async () => {
+    fx.summaries = "write";
+    let preparedBefore = 0;
+    const helper = await delegate("agent:main:helper-parent", [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK },
+      {
+        size: ABOVE_TRIGGER,
+        before: async () => {
+          await vi
+            .waitFor(() => expect(count("summary")).toBe(1), { timeout: 5_000 })
+            .catch(() => undefined);
+          await settled();
+          preparedBefore = count("summary");
+        },
+      },
+      { size: ABOVE_TRIGGER + 1_000 },
+      { size: 5_000, final: true },
+    ]);
+
+    expect(count("summary")).toBe(1);
+    expect(preparedBefore).toBe(1);
+    expectReusedPrefix(helper[2]!, summaryBodies[0]!);
+    expect(helper).toHaveLength(6);
+    expect(helper.at(-1)).toContain("carried-by-checkpoint");
+    const summarized = toolResults(summaryBodies[0]!);
+    const later = toolResults(helper[4]!).filter((result) => !summarized.includes(result));
+    expect(later).not.toEqual([]);
+    expect(toolResults(helper.at(-1)!)).toEqual(expect.arrayContaining(later));
+    expect(unansweredToolCalls(helper.at(-1)!)).toEqual([]);
+  }, 180_000);
+
+  it("starts no summary once a helper is done", async () => {
+    fx.summaries = "write";
+    const spawnedBy = "agent:main:helper-parent-done";
+    await delegate(spawnedBy, [
+      { size: 50_000, calls: 4 },
+      { size: 60_000, calls: 4 },
+      { size: ABOVE_EARLY_MARK, final: true },
+    ]);
+    const { sessions } = await chat.client.request<{ sessions: { key: string }[] }>(
+      "sessions.list",
+      { spawnedBy },
+    );
+    const helper = sessions[0]!.key;
+    await waitForSessionMaintenance(helper);
+    await settled();
+    expect(count("summary")).toBe(0);
+    expect(count("ping")).toBe(0);
+    expect(promptCacheKeepWarmState.candidates.has(`main\0${helper}`)).toBe(false);
+  }, 180_000);
+});
+
 describe("shared small-window gateway", () => {
   useSharedGateway({ contextWindow: 80_000 });
 
@@ -409,6 +491,51 @@ describe("shared memory gateway", () => {
     },
     180_000,
   );
+
+  it("saves notes once when the summary starts while the after-turn step reads the chat", async () => {
+    await start("memory");
+    const key = "agent:main:long-turn-notes-overlap";
+    const starts = vi.mocked(promptCacheKeepWarm.startEarlySummary);
+    const startNow = starts.getMockImplementation()!;
+    const readNow = sessionEntryReads.withSessionEntryReadOnlyInWorker;
+    const afterTurn = Promise.withResolvers<void>();
+    let turnStarts = false;
+    let holdsRead = false;
+    let overlapped = false;
+    vi.spyOn(sessionEntryReads, "withSessionEntryReadOnlyInWorker").mockImplementation(
+      async (...args) => {
+        const holds = holdsRead;
+        holdsRead = false;
+        const read = await readNow(...args);
+        if (holds) {
+          await summaryAsked();
+          overlapped = true;
+        }
+        return read;
+      },
+    );
+    starts.mockImplementation((...args) => {
+      if (args[3]) {
+        turnStarts = true;
+        return afterTurn.promise.then(() => startNow(...args));
+      }
+      if (!turnStarts) {
+        return startNow(...args);
+      }
+      holdsRead = !overlapped;
+      const started = startNow(...args);
+      holdsRead = false;
+      afterTurn.resolve();
+      return started;
+    });
+    await runLongTurn(key, [{ size: ABOVE_EARLY_MARK }], ABOVE_EARLY_MARK + 1_000);
+    await until(() => expect(overlapped).toBe(true));
+    held.shift()?.();
+    await until(() => expect(stored(key)?.idleSummary).toBeDefined());
+    await waitForSessionMaintenance(key);
+    expect(count("summary")).toBe(1);
+    expect(count("notes")).toBe(1);
+  }, 180_000);
 
   it("saves notes once when the long turn ends while its summary is being written", async () => {
     await start("memory");
