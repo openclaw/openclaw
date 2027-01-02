@@ -25,9 +25,14 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.aborted)
     }
 
+    func testACorrectedSentenceIsSpokenOnlyInItsCorrectedForm() async throws {
+        try await self.checkTranscriptCompletion(.corrected)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
         case aborted
+        case corrected
         case streamed
         case stop
         case disconnect
@@ -82,10 +87,20 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 socket.emitReceiveSuccess(.data(response))
                 submitted.fulfill()
                 return
+            case "sessions.messages.subscribe":
+                payload = [:]
+            case "sessions.messages.unsubscribe":
+                await requests.noteUnsubscribe(whilePlaying: player.isHeld)
+                payload = [:]
             default:
                 return
             }
             try socket.emitReceiveSuccess(.data(Self.response(id: id, payload: payload)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                capabilities: [GatewayServerCapability.sessionScopedStreamDeltas.rawValue]))
         })
         let gateway = GatewayNodeSession()
         do {
@@ -120,6 +135,15 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 try await stream("The list is fixed. I also") { !player.payloads.isEmpty }
                 try socket.emitReceiveSuccess(.data(Self.chatEvent(
                     runID: runID, state: "aborted", text: "The list is fixed. I also", sequence: sequence + 1)))
+            case .corrected:
+                player.holdsPlayback = true
+                let first = "Here is the result."
+                try await stream("\(first) The") { !player.payloads.isEmpty }
+                try await stream("\(first) The total is 12. It") { synthesizer.texts.count == 2 }
+                try await stream("\(first) The total is 15. It is paid.", state: "final") {
+                    synthesizer.texts.count == 3
+                }
+                player.releasePlayback()
             case .streamed:
                 player.holdsPlayback = true
                 let first = "The list is fixed."
@@ -161,6 +185,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             } else if outcome == .aborted {
                 XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
                 XCTAssertEqual(player.payloads.count, 1)
+                let playing = await requests.playingAtUnsubscribe
+                XCTAssertEqual(playing, false, "Speech must stop before the Gateway answers")
+            } else if outcome == .corrected {
+                XCTAssertEqual(
+                    synthesizer.texts,
+                    ["Here is the result.", "The total is 12.", "The total is 15. It is paid."])
+                XCTAssertEqual(player.payloads.count, 2)
             } else if outcome == .streamed {
                 XCTAssertEqual(
                     synthesizer.texts,
@@ -203,6 +234,11 @@ final class TalkTranscriptCompletionTests: XCTestCase {
 
 private actor TranscriptRequestCapture {
     private var requests: [Data] = []
+    private(set) var playingAtUnsubscribe: Bool?
+
+    func noteUnsubscribe(whilePlaying playing: Bool) {
+        self.playingAtUnsubscribe = playing
+    }
 
     func append(_ request: Data) {
         self.requests.append(request)
@@ -234,6 +270,9 @@ private final class TranscriptAudioPlayer: TalkBufferedAudioPlaying {
     private(set) var payloads: [Data] = []
     var holdsPlayback = false
     private var held: CheckedContinuation<Void, Never>?
+    var isHeld: Bool {
+        self.held != nil
+    }
 
     func setLevelHandler(_: (@MainActor (Double?) -> Void)?) {}
 

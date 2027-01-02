@@ -2,17 +2,25 @@ import Foundation
 import OpenClawKit
 
 struct IncrementalSpeechBuffer {
+    struct Segment {
+        var text: String
+        let start: Int
+    }
+
     private static let softBoundaryMinChars = 72
 
     private(set) var latestText: String = ""
     private(set) var directive: TalkDirective?
+    private(set) var segmentStart: Int = 0
+    private(set) var tookBackSegments = false
     private var spokenOffset: Int = 0
     private var inCodeBlock = false
 
-    mutating func ingest(text: String, isFinal: Bool) -> [String] {
+    mutating func ingest(text: String, isFinal: Bool, unspokenFrom: Int? = nil) -> [String] {
+        self.tookBackSegments = false
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
-        self.updateText(usable)
+        self.updateText(usable, unspokenFrom: unspokenFrom)
         return self.extractSegments(isFinal: isFinal)
     }
 
@@ -38,12 +46,16 @@ struct IncrementalSpeechBuffer {
         return parsed.stripped
     }
 
-    private mutating func updateText(_ newText: String) {
+    private mutating func updateText(_ newText: String, unspokenFrom: Int?) {
         if !newText.hasPrefix(self.latestText) {
             // A correction can only retain the spoken portion shared by both versions.
             let commonPrefix = self.latestText.hasPrefix(newText)
                 ? newText.count
                 : Self.commonPrefixCount(self.latestText, newText)
+            if let unspokenFrom, commonPrefix < self.spokenOffset {
+                self.tookBackSegments = true
+                self.spokenOffset = unspokenFrom
+            }
             self.spokenOffset = min(self.spokenOffset, commonPrefix)
         }
         self.latestText = newText
@@ -57,6 +69,7 @@ struct IncrementalSpeechBuffer {
     private mutating func extractSegments(isFinal: Bool) -> [String] {
         let chars = Array(latestText)
         guard self.spokenOffset < chars.count else { return [] }
+        self.segmentStart = self.spokenOffset
         var idx = self.spokenOffset
         var lastBoundary: Int?
         var inCodeBlock = self.inCodeBlock

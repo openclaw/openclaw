@@ -473,7 +473,7 @@ final class TalkModeManager {
     private var noiseFloorSamples: [Double] = []
     private var noiseFloor: Double?
 
-    private var incrementalSpeechQueue: [String] = []
+    private var incrementalSpeechQueue: [IncrementalSpeechBuffer.Segment] = []
     private var incrementalSpeechTask: Task<Void, Never>?
     private var incrementalSpeechTasksByGeneration: [Int: Task<Void, Never>] = [:]
     private var incrementalSpeechActive = false
@@ -2300,6 +2300,7 @@ final class TalkModeManager {
             transcriptProcessingGeneration: generation,
             streamingOwner: streamingOwner)
         streamingOwner.task?.cancel()
+        await self.quiesceTranscriptSpeech(ownedGeneration: streamingOwner.speechGeneration)
         if let params = streamingOwner.liveMessageSubscription {
             _ = try? await context.gateway.request(
                 method: "sessions.messages.unsubscribe", params: params, timeoutMs: 5000, ifCurrentRoute: context.route)
@@ -2307,7 +2308,6 @@ final class TalkModeManager {
         if let streamingTask = streamingOwner.task {
             await streamingTask.value
         }
-        await self.quiesceTranscriptSpeech(ownedGeneration: streamingOwner.speechGeneration)
         if self.isCurrentTranscriptProcessing(generation),
            let terminalStatus = streamingOwner.terminalStatus
         {
@@ -3787,9 +3787,24 @@ final class TalkModeManager {
         }
     }
 
+    private func ingestIncrementalSpeech(_ text: String, isFinal: Bool) {
+        let segments = self.incrementalSpeechBuffer.ingest(
+            text: text, isFinal: isFinal, unspokenFrom: self.incrementalSpeechQueue.first?.start)
+        if self.incrementalSpeechBuffer.tookBackSegments {
+            if self.incrementalSpeechPrefetch?.segment == self.incrementalSpeechQueue.first?.text {
+                self.incrementalSpeechPrefetch?.task.cancel()
+                self.incrementalSpeechPrefetch = nil
+            }
+            self.incrementalSpeechQueue.removeAll()
+        }
+        for segment in segments {
+            self.enqueueIncrementalSpeech(segment)
+        }
+    }
+
     private func enqueueIncrementalSpeech(_ text: String) {
         guard let trimmed = text.trimmedNonEmpty else { return }
-        self.incrementalSpeechQueue.append(trimmed)
+        self.incrementalSpeechQueue.append(.init(text: trimmed, start: self.incrementalSpeechBuffer.segmentStart))
         self.incrementalSpeechUsed = true
         if self.incrementalSpeechTask == nil {
             self.startIncrementalSpeechTask()
@@ -3815,7 +3830,7 @@ final class TalkModeManager {
             }
             while !Task.isCancelled {
                 guard !self.incrementalSpeechQueue.isEmpty else { break }
-                let segment = self.incrementalSpeechQueue.removeFirst()
+                let segment = self.incrementalSpeechQueue.removeFirst().text
                 self.setStatus(String(localized: "Speaking…"), phase: .speaking)
                 self.isSpeaking = true
                 self.lastSpokenText = segment
@@ -3858,17 +3873,17 @@ final class TalkModeManager {
         }
         guard var nextSegment = incrementalSpeechQueue.first else { return }
         if let existing = incrementalSpeechPrefetch {
-            if existing.segment == nextSegment, existing.context == context {
+            if existing.segment == nextSegment.text, existing.context == context {
                 return
             }
             existing.task.cancel()
             self.incrementalSpeechPrefetch = nil
         }
         if context.usesGatewaySpeech {
-            nextSegment = self.incrementalSpeechQueue.joined(separator: " ")
+            nextSegment.text = self.incrementalSpeechQueue.map(\.text).joined(separator: " ")
             self.incrementalSpeechQueue = [nextSegment]
         }
-        self.startIncrementalPrefetch(segment: nextSegment, context: context)
+        self.startIncrementalPrefetch(segment: nextSegment.text, context: context)
     }
 
     private func startIncrementalPrefetch(segment: String, context: IncrementalSpeechContext) {
@@ -3977,10 +3992,7 @@ final class TalkModeManager {
         guard self.incrementalSpeechActive,
               self.isCurrentSpeechGeneration(speechGeneration)
         else { return false }
-        let segments = self.incrementalSpeechBuffer.ingest(text: text, isFinal: true)
-        for segment in segments {
-            self.enqueueIncrementalSpeech(segment)
-        }
+        self.ingestIncrementalSpeech(text, isFinal: true)
         await self.finishIncrementalSpeech()
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         self.commitIncrementalOverride()
@@ -4020,19 +4032,13 @@ final class TalkModeManager {
             guard chatEvent.runId == runId else { continue }
             guard chatEvent.state == "delta" || chatEvent.state == "final" else { continue }
             guard let text = OpenClawChatEventText.assistantText(from: chatEvent) else { continue }
-            let segments = self.incrementalSpeechBuffer.ingest(text: text, isFinal: false)
+            self.ingestIncrementalSpeech(text, isFinal: false)
             if let lang = incrementalSpeechBuffer.directive?.language {
                 self.incrementalSpeechLanguages = TalkSpeechLocale.resolvedLanguages(
                     directiveLanguage: lang,
                     gatewaySelection: self.gatewaySpeechLocaleID)
             }
             guard await self.updateIncrementalContextIfNeeded(speechGeneration: speechGeneration) else { return }
-            guard self.isCurrentTranscriptProcessing(generation),
-                  self.isCurrentSpeechGeneration(speechGeneration)
-            else { return }
-            for segment in segments {
-                self.enqueueIncrementalSpeech(segment)
-            }
         }
     }
 
@@ -5090,9 +5096,7 @@ extension TalkModeManager {
     }
 
     func _test_playIncrementalDelta(_ text: String) async {
-        for segment in self.incrementalSpeechBuffer.ingest(text: text, isFinal: false) {
-            self.enqueueIncrementalSpeech(segment)
-        }
+        self.ingestIncrementalSpeech(text, isFinal: false)
         await self.incrementalSpeechTask?.value
     }
 
