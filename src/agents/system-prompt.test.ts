@@ -717,8 +717,8 @@ describe("buildAgentSystemPrompt", () => {
     const withoutSend = buildPreferPrompt(["sessions_spawn"]);
     const minimal = buildPreferPrompt(["sessions_spawn", "sessions_send"], "minimal");
 
-    expect(withSend).toContain("message it via `sessions_send`");
-    expect(withoutSend).not.toContain("message it via `sessions_send`");
+    expect(withSend).toContain("follow up via `sessions_send`");
+    expect(withoutSend).not.toContain("follow up via `sessions_send`");
     expect(minimal).not.toContain("## Delegation");
   });
 

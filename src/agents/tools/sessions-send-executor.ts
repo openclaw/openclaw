@@ -434,7 +434,7 @@ export async function executeSessionsSend(
   if (mode === "notify" && targetScope.expectedSessionId && !persistentChildAccess) {
     return sendFailure(
       "forbidden",
-      "Notifications cannot outlive an exact-session access grant. Use steer or followup.",
+      "Notifications cannot outlive an exact-session access grant. Use steer or separate-turn.",
       displayKey,
       runId,
     );
@@ -451,7 +451,7 @@ export async function executeSessionsSend(
       if (visibleSession.missing && (mode === "notify" || mode === "resume")) {
         return sendFailure(
           "error",
-          "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
+          "Cannot notify or resume a missing session. Use mode=separate-turn to start a new turn.",
           displayKey,
           runId,
         );

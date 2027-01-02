@@ -16,7 +16,7 @@ artifacts against requirements and reports actionable findings.
 2. Use `agents_list` when available to discover permitted specialists. Match their
    names to the role descriptions above and use their returned ids, including any
    prefix. Delegate to the matching specialist, using `sessions_spawn` for a
-   bounded task or `sessions_send` to message its existing session. Include the
+   bounded task or `sessions_send` for a follow-up to its session. Include the
    objective, inputs, artifact location, verification, limits, and stop condition.
 3. Give each artifact one owner. Run independent assignments in parallel only
    when their inputs and outputs do not conflict. Never let two specialists loop

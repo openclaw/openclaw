@@ -4,9 +4,6 @@ import { requesterProfileSchema } from "../schema/typebox.js";
 
 export const SESSIONS_SEND_DESCRIPTION_MAX_LENGTH = 280;
 
-const MODE_DESCRIPTION =
-  'Omit for routine messages, including when asked to "follow up": a busy peer then reads them in its active run. mode followup means the opposite: the message waits for a separate turn after that run ends.';
-
 export const SessionsSendToolSchema = Type.Object({
   user: requesterProfileSchema({ defaultToTurnOwner: true }),
   sessionKey: Type.Optional(Type.String()),
@@ -22,34 +19,21 @@ export const SessionsSendToolSchema = Type.Object({
         "Optional sender-written preview: one short paragraph of at most 280 characters. Without it, the preview shows the start of the message. The full message remains expandable.",
     }),
   ),
-  timeoutSeconds: Type.Optional(
-    Type.Integer({
-      minimum: 0,
-      description:
-        "Omit unless you cannot continue without the reply. Above 0, a busy peer handles the message only after its active run.",
-    }),
-  ),
+  timeoutSeconds: Type.Optional(Type.Integer({ minimum: 0 })),
   mode: Type.Optional(
-    Type.Union(
-      [
-        Type.Literal("notify"),
-        Type.Literal("steer"),
-        Type.Literal("followup"),
-        Type.Literal("resume"),
-      ],
-      { description: MODE_DESCRIPTION },
-    ),
+    Type.Union([
+      Type.Literal("notify"),
+      Type.Literal("steer"),
+      Type.Literal("separate-turn"),
+      Type.Literal("resume"),
+    ]),
   ),
 });
 
 export const WorkerSendSchema = Type.Object({
   ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
     .properties,
-  mode: Type.Optional(
-    Type.Union([Type.Literal("steer"), Type.Literal("followup")], {
-      description: MODE_DESCRIPTION,
-    }),
-  ),
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("separate-turn")])),
 });
 
 const SessionsSendDeliverySchema = Type.Object(

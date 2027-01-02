@@ -47,7 +47,7 @@ export function buildRequesterSettleWakeMessage(params: {
         label: child.label ?? null,
       }),
       child.waitForMessage
-        ? `The child will resume only through sessions_send to ${child.childSessionKey} without mode, or with mode "resume"; mode "followup" starts a separate turn and ends this wait. Do not wait for its completion without sending the needed continuation.`
+        ? `The child will resume only through sessions_send to ${child.childSessionKey} without mode, or with mode "resume"; mode "separate-turn" starts its own turn and ends this wait. Do not wait for its completion without sending the needed continuation.`
         : `The child asks the question below while its background commands keep running. Answer with sessions_send to ${child.childSessionKey} and mode "resume". A command exit can resume it first, and then that send is refused: send the answer with mode "steer" only if the child is still running. Its completion arrives on its own.`,
       wrapPromptDataBlock({ label: "Acknowledgment", text: pauseNotice.acknowledgment }),
     ].join("\n");

@@ -994,7 +994,7 @@ export async function createConfiguredAgentMainSession(params: {
   }
   if (params.mode === "notify" || params.mode === "resume") {
     throw new Error(
-      "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
+      "Cannot notify or resume a missing session. Use mode=separate-turn to start a new turn.",
     );
   }
   try {

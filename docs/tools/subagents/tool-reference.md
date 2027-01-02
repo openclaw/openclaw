@@ -304,7 +304,7 @@ with the final result. Scheduled runs and sub-agents cannot receive questions.
 The requester gets one notice per pause with the child's session key, run ID, label,
 and `acknowledgment`. Resume it with:
 
-- `sessions_send` to the child session. An ordinary message continues the original task; `mode: "followup"` starts a separate turn.
+- `sessions_send` to the child session. An ordinary message continues the original task; `mode: "separate-turn"` starts a separate turn. The older name `followup` still works.
 - The `sessions.send` Gateway method.
 - `api.runtime.subagent.run` on the paused `sessionKey` from a plugin.
 

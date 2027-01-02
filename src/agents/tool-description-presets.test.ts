@@ -80,11 +80,11 @@ it("distinguishes sessions_send local context selection from exact external addr
   expect(description).toContain("A runId alone can accompany an error");
   expect(description).toContain('`"steered"` joins a run');
   expect(description).toContain("tracks reply delivery, not completion");
-  expect(description).toContain(
-    "omit mode and timeoutSeconds: a busy peer session reads the message in its active run",
-  );
-  expect(description).toContain("mode:followup only for separate work that must not join that run");
+  expect(description).toContain("A timeoutSeconds:0 send to a busy session joins its active run");
   expect(description).toContain("An idle recipient or a default self-send starts a new turn");
+  expect(description).toContain(
+    "mode:separate-turn always starts a separate turn and preserves its independent reply",
+  );
   expect(description).not.toContain("conversations_");
 });
 
