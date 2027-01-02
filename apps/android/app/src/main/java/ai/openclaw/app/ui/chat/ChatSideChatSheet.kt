@@ -293,7 +293,7 @@ private fun SideChatConversation(
               agentName = agentName,
               gatewayName = settingsGatewayName(viewModel),
               onReview = { reviewedApproval = it.id },
-              onResolve = { decision -> viewModel.resolveExecApproval(it.id, decision) },
+              onResolve = { decision -> viewModel.resolveExecApproval(it, decision) },
             )
           }
         }
@@ -407,7 +407,7 @@ private fun SideChatConversation(
       agentName = agentName,
       gatewayName = settingsGatewayName(viewModel),
       chatTitle = title,
-      onResolve = { viewModel.resolveExecApproval(reviewed.request.id, it) },
+      onResolve = { viewModel.resolveExecApproval(reviewed.request, it) },
       onDismiss = { reviewedApproval = null },
     )
   }
