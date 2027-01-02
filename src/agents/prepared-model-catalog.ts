@@ -35,7 +35,10 @@ import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime-generation-scope.js";
-import { readCapturedPreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
+import {
+  readAdmittedPublishedModelCatalog,
+  readCapturedPreparedModelRuntimeCatalog,
+} from "./prepared-model-runtime.capture.js";
 import {
   isPreparedModelRuntimeMissingOwnerError,
   PreparedModelRuntimePublicationSupersededError,
@@ -709,6 +712,41 @@ export async function readPreparedModelCatalog(
   params: LoadPreparedModelCatalogParams = {},
 ): Promise<ModelCatalogEntry[]> {
   return (await loadPreparedModelCatalogSnapshot(params)).entries;
+}
+
+function readPublishedOwnerModelCatalog(owner: PreparedModelRuntimeSnapshot): ModelCatalogSnapshot {
+  try {
+    return (
+      owner.readFullModelCatalog?.() ??
+      readCapturedPreparedModelRuntimeCatalog(owner) ??
+      readAdmittedPublishedModelCatalog(owner) ??
+      owner.modelCatalog
+    );
+  } catch (error) {
+    if (error instanceof PreparedModelRuntimePublicationSupersededError) {
+      return (
+        readCapturedPreparedModelRuntimeCatalog(owner) ??
+        readAdmittedPublishedModelCatalog(owner) ??
+        owner.modelCatalog
+      );
+    }
+    throw error;
+  }
+}
+
+export function getAdmittedOrPublishedModelCatalogEntries(
+  params: GetPublishedPreparedModelCatalogOwnerParams = {},
+): ModelCatalogEntry[] {
+  const admitted = resolveAdmittedModelCatalogOwner(params);
+  if (admitted) {
+    const snapshot =
+      readCapturedPreparedModelRuntimeCatalog(admitted.owner) ??
+      readAdmittedPublishedModelCatalog(admitted.owner) ??
+      admitted.owner.modelCatalog;
+    return [...snapshot.entries];
+  }
+  const owner = getPublishedPreparedModelCatalogOwnerSnapshot(params);
+  return owner ? [...readPublishedOwnerModelCatalog(owner).entries] : [];
 }
 
 export async function loadPublishedPreparedModelCatalog(

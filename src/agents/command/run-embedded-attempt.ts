@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { sanitizeForLog } from "../../../packages/terminal-core/src/ansi.js";
 import { buildTerminalAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -723,8 +724,19 @@ async function runCommandAttempts(
       fallbackModel = fallbackResult.model;
       fallbackExhausted = fallbackResult.outcome === "exhausted";
       await fallbackResult.settleSessionOverride();
-      if (fallbackResult.attempts.length > 0 && result.meta.agentMeta) {
-        result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
+      if (result.meta.agentMeta) {
+        if (fallbackResult.attempts.length > 0) {
+          result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
+        }
+        if (
+          params.opts.modelRun &&
+          !result.meta.error &&
+          params.modelSelection.requestedAuthProfileId
+        ) {
+          result.meta.agentMeta.requestedAuthProfileIdHash = redactIdentifier(
+            params.modelSelection.requestedAuthProfileId,
+          );
+        }
       }
       if (!fallbackExhausted) {
         lifecycle.emitFinishing(terminal);

@@ -46,6 +46,7 @@ export type EmbeddedAgentMeta = {
   };
   runtimeModelSelection?: ProviderModelRef;
   credentialSource?: AgentRuntimeCredentialSource;
+  requestedAuthProfileIdHash?: string;
   authProfileIdHash?: string;
   fallbackAttempts?: FallbackAttempt[];
   cliSessionBinding?: CliSessionBinding;

@@ -314,6 +314,9 @@ export async function sendGatewayHello(
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),
+        ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY)
+          ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY]
+          : []),
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS)
           ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
           : []),

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import { MODEL_RUN_OUTPUT } from "../events.js";
@@ -151,6 +152,108 @@ describe("one-shot Gateway inference", () => {
     } finally {
       finish.resolve();
       vi.useRealTimers();
+    }
+  });
+
+  it("expands configured bare aliases on the Gateway only for bare-alias-only callers and preserves post-routing lookup for existing RPCs", async () => {
+    const cfg = {
+      agents: {
+        defaults: {
+          models: {
+            "vllm/main-demo": { alias: "quick" },
+          },
+        },
+        entries: {
+          main: {},
+          work: {
+            models: {
+              "vllm/demo@home": { alias: "quick" },
+            },
+          },
+        },
+      },
+    };
+    mocks.loadConfigReturn = cfg;
+    mocks.listAgentIds.mockReturnValue(["main", "work"]);
+    const context = makeContext();
+    const adminClient = {
+      ...operatorWriteCliClient(),
+      connect: {
+        ...operatorWriteCliClient().connect,
+        scopes: ["operator.admin"],
+      },
+    };
+    const bareAliasOnlyAdminClient = {
+      ...adminClient,
+      connect: {
+        ...adminClient.connect,
+        caps: [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY],
+      },
+    };
+
+    for (const [label, client, rawModel, expectedProvider, expectedModel] of [
+      ["rpc-bare-alias-passthrough", adminClient, "quick", undefined, "quick"],
+      ["rpc-bare-literal", adminClient, "demo", undefined, "demo"],
+      ["cli-alias", bareAliasOnlyAdminClient, "quick", "vllm", "demo@home"],
+      ["cli-alias-profile", bareAliasOnlyAdminClient, "quick@work", "vllm", "demo@work"],
+    ] as const) {
+      const sessionId = `model-run-${label}`;
+      const sessionKey = `agent:work:explicit:${sessionId}`;
+      mocks.loadSessionEntry.mockReturnValueOnce({
+        cfg,
+        storePath: getAgentTestStorePath(),
+        entry: undefined,
+        canonicalKey: sessionKey,
+      });
+      mocks.agentCommand.mockResolvedValueOnce({
+        payloads: [{ text: "ok" }],
+        meta: { durationMs: 10 },
+      });
+      await invokeAgent(
+        {
+          message: "hi",
+          agentId: "work",
+          sessionId,
+          sessionKey,
+          model: rawModel,
+          modelRun: true,
+          promptMode: "none",
+          idempotencyKey: `alias-${label}`,
+        },
+        { reqId: `alias-${label}`, client, context },
+      );
+      expectRecordFields(await waitForAgentCommandCall(), {
+        provider: expectedProvider,
+        model: expectedModel,
+        modelRun: true,
+      });
+      mocks.agentCommand.mockClear();
+    }
+
+    for (const rawModel of ["demo", "demo@home"] as const) {
+      const sessionId = `model-run-reject-${rawModel}`;
+      const sessionKey = `agent:work:explicit:${sessionId}`;
+      const respond = await invokeAgent(
+        {
+          message: "hi",
+          agentId: "work",
+          sessionId,
+          sessionKey,
+          model: rawModel,
+          modelRun: true,
+          promptMode: "none",
+          idempotencyKey: `reject-${rawModel}`,
+        },
+        { reqId: `reject-${rawModel}`, client: bareAliasOnlyAdminClient, context },
+      );
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          message: "Model overrides must use the form <provider/model>.",
+        }),
+      );
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
     }
   });
 });

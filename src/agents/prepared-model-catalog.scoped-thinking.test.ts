@@ -9,6 +9,7 @@ import { setPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.j
 import { withPreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import {
+  PreparedModelRuntimeInputSupersededError,
   PreparedModelRuntimeOwnerNotPublishedError,
   PreparedModelRuntimePublicationSupersededError,
 } from "./prepared-model-runtime.errors.js";
@@ -433,3 +434,57 @@ it.each<{
     expect(loadNativeModelCatalog).toHaveBeenCalledTimes(acquired ? 2 : 1);
   },
 );
+
+it("keeps admitted model catalog entries on their captured snapshot during reload", async () => {
+  const config = {};
+  const discovered: ModelCatalogEntry = { ...entry, id: "team-model", name: "Team Model" };
+  const readFullModelCatalog = vi.fn(() => catalog([discovered]));
+  const source = { ...owner(config, [entry]), readFullModelCatalog };
+  const admitted = capturePreparedModelRuntimeCatalog(source, source);
+  readFullModelCatalog.mockImplementation(() => {
+    throw new PreparedModelRuntimeInputSupersededError("superseded by reload");
+  });
+  publishedSnapshotMock.mockReturnValue(owner(config, [{ ...entry, id: "reloaded-model" }]));
+  const { getAdmittedOrPublishedModelCatalogEntries } = await import("./prepared-model-catalog.js");
+
+  const entries = withAdmitted(admitted, () =>
+    getAdmittedOrPublishedModelCatalogEntries({
+      config,
+      agentDir: admitted.agentDir,
+    }),
+  );
+
+  expect(entries).toEqual([discovered]);
+  expect(readFullModelCatalog).toHaveBeenCalledOnce();
+  expect(publishedSnapshotMock).not.toHaveBeenCalled();
+});
+
+it("reads published model catalog entries when not admitted and tolerates superseded live reads", async () => {
+  const config = {};
+  const discovered: ModelCatalogEntry = { ...entry, id: "team-model", name: "Team Model" };
+  const { getAdmittedOrPublishedModelCatalogEntries } = await import("./prepared-model-catalog.js");
+
+  publishedSnapshotMock.mockReturnValue({
+    ...owner(config, [entry]),
+    readFullModelCatalog: () => catalog([discovered]),
+  });
+  expect(
+    getAdmittedOrPublishedModelCatalogEntries({
+      config,
+      agentDir: "/tmp/model-catalog-passive-test",
+    }),
+  ).toEqual([discovered]);
+
+  publishedSnapshotMock.mockReturnValue({
+    ...owner(config, [entry]),
+    readFullModelCatalog: () => {
+      throw new PreparedModelRuntimeInputSupersededError("superseded");
+    },
+  });
+  expect(
+    getAdmittedOrPublishedModelCatalogEntries({
+      config,
+      agentDir: "/tmp/model-catalog-passive-test",
+    }),
+  ).toEqual([entry]);
+});

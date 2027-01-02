@@ -60,6 +60,7 @@ import { splitTrailingAuthProfile } from "../model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "../model-selection-shared.js";
 import {
+  modelKey,
   NO_MODEL_CONFIGURED_MESSAGE,
   resolveDefaultModelForAgent,
   resolveModelAliasFromPair,
@@ -395,7 +396,7 @@ export async function resolveEmbeddedModelSelection(params: {
     if (explicitProviderOverride && !explicitModel) {
       throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
     }
-    const explicitRef =
+    const requestedRef =
       explicitProviderOverride && explicitModel
         ? normalizeAgentCommandModelRef(
             params.cfg,
@@ -412,8 +413,46 @@ export async function resolveEmbeddedModelSelection(params: {
               params.modelManifestContext,
             )
           : null;
-    if (!explicitRef) {
+    if (!requestedRef) {
       throw new Error("Invalid model override.");
+    }
+    let explicitRef = requestedRef;
+    if (params.opts.modelRun) {
+      const candidates: Array<{ provider: string; id: string }> = [...visibilityPolicy.catalog];
+      const seen = new Set(candidates.map((entry) => modelKey(entry.provider, entry.id)));
+      const addCandidate = (candidateProvider: string, candidateId: string) => {
+        const key = modelKey(candidateProvider, candidateId);
+        if (seen.has(key)) {
+          return;
+        }
+        seen.add(key);
+        candidates.push({ provider: candidateProvider, id: candidateId });
+      };
+      const { getAdmittedOrPublishedModelCatalogEntries } =
+        await import("../model-catalog.runtime.js");
+      for (const entry of getAdmittedOrPublishedModelCatalogEntries({
+        config: params.cfg,
+        agentId: params.sessionAgentId,
+        workspaceDir: params.workspaceDir,
+      })) {
+        addCandidate(entry.provider, entry.id);
+      }
+      if (!visibilityPolicy.allowAny) {
+        for (const key of visibilityPolicy.allowedKeys) {
+          if (key.endsWith("*")) {
+            continue;
+          }
+          const slash = key.indexOf("/");
+          if (slash <= 0 || slash === key.length - 1) {
+            continue;
+          }
+          addCandidate(key.slice(0, slash), key.slice(slash + 1));
+        }
+      }
+      const matched = findModelInCatalog(candidates, requestedRef.provider, requestedRef.model);
+      if (matched) {
+        explicitRef = { ...requestedRef, model: matched.id };
+      }
     }
     assertOperatorModelAllowed(operatorAuthority, explicitRef);
     if (!visibilityPolicy.allows(explicitRef)) {
@@ -698,6 +737,9 @@ export async function resolveEmbeddedModelSelection(params: {
     defaultProvider,
     defaultModel,
     configuredDefaultAuthProfileId,
+    ...(explicitModelSelection?.profile
+      ? { requestedAuthProfileId: explicitModelSelection.profile }
+      : {}),
     providerForAuthProfileValidation,
     hasExplicitRunOverride,
     storedProviderOverride,

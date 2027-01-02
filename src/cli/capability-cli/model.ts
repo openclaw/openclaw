@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
+import { normalizeAgentIdSelectorStrict } from "@openclaw/normalization-core/agent-id";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import {
   normalizeOptionalString,
@@ -13,6 +14,7 @@ import {
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
+import { listAgentIds } from "../../agents/agent-roster.js";
 import { collectTextContentBlocks } from "../../agents/content-blocks.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -44,6 +46,18 @@ const HEIC_MODEL_RUN_MIMES = new Set([
   "image/heif",
   "image/heif-sequence",
 ]);
+
+async function resolveRemoteOnlyAgentId(cfg: OpenClawConfig, agent: string | undefined) {
+  if (!agent) {
+    return undefined;
+  }
+  const selector = normalizeAgentIdSelectorStrict(agent.trim());
+  if (!selector.ok || listAgentIds(cfg).includes(selector.value)) {
+    return undefined;
+  }
+  const { isImplicitLocalGatewayTarget } = await import("../../gateway/call.js");
+  return (await isImplicitLocalGatewayTarget({ config: cfg })) ? undefined : selector.value;
+}
 
 async function loadModelCatalogForInspection(cfg: OpenClawConfig, rawAgentId?: string) {
   const { resolveCapabilityProviderAgentId } = await import("./shared.js");
@@ -193,7 +207,11 @@ export function registerModelCapabilityCommands(capability: Command): void {
         });
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const run = async (
-          gateway?: <R>(params: Record<string, unknown>, modelOverride: boolean) => Promise<R>,
+          gateway?: <R>(
+            params: Record<string, unknown>,
+            modelOverride: boolean,
+            bareRemoteAlias?: boolean,
+          ) => Promise<R>,
           localGatewayAbsent?: true,
         ): Promise<CapabilityEnvelope> => {
           const files = opts.file as string[] | undefined;
@@ -215,17 +233,41 @@ export function registerModelCapabilityCommands(capability: Command): void {
                 ...(localGatewayAbsent ? { localGatewayAbsent } : {}),
               })
             : await captureRuntimeConfigAsyncReader()();
-          const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
-          const requestedModelRef = await expandConfiguredModelAlias(requestedModel, cfg, agentId);
-          const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
-          const modelRef = await canonicalizeCaseOnlyCatalogModelRef({
-            raw: requestedModelRef,
-            cfg,
-            defaultProvider: DEFAULT_PROVIDER,
-            loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
-            preserveAuthProfile: !gateway,
-          });
-          const hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
+          const remoteOnlyAgentId =
+            transport === "gateway" ? await resolveRemoteOnlyAgentId(cfg, agent) : undefined;
+          const agentId =
+            remoteOnlyAgentId ?? resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
+          let remoteModelOverride: { provider?: string; model: string } | undefined;
+          let modelRef: string | undefined;
+          let hasExplicitProviderModelOverride = false;
+          if (remoteOnlyAgentId) {
+            const trimmedModel = requestedModel?.trim();
+            if (trimmedModel) {
+              const { model: bareModel } = splitTrailingAuthProfile(trimmedModel);
+              if (!bareModel) {
+                throwExpectedCliError("Model overrides must use the form <provider/model>.");
+              }
+              remoteModelOverride = bareModel.includes("/")
+                ? requireProviderModelOverride(trimmedModel)
+                : { model: trimmedModel };
+              hasExplicitProviderModelOverride = Boolean(remoteModelOverride);
+            }
+          } else {
+            const requestedModelRef = await expandConfiguredModelAlias(
+              requestedModel,
+              cfg,
+              agentId,
+            );
+            const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
+            modelRef = await canonicalizeCaseOnlyCatalogModelRef({
+              raw: requestedModelRef,
+              cfg,
+              defaultProvider: DEFAULT_PROVIDER,
+              loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
+              preserveAuthProfile: !gateway,
+            });
+            hasExplicitProviderModelOverride = Boolean(explicitModelOverride);
+          }
           const imageFiles = await Promise.all(
             (files ?? []).map(async (filePath) => {
               const resolvedPath = resolveFilesystemPath(filePath);
@@ -421,7 +463,8 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { buildExplicitSessionIdSessionKey } =
             await import("../../agents/command/session.js");
           const { randomIdempotencyKey } = await import("../../gateway/call.js");
-          const { provider, model: gatewayModel } = requireProviderModelOverride(modelRef) ?? {};
+          const { provider, model: gatewayModel } =
+            remoteModelOverride ?? requireProviderModelOverride(modelRef) ?? {};
           const sessionId = `model-run-${randomUUID()}`;
           const sessionKey = buildExplicitSessionIdSessionKey({ agentId, sessionId });
           const response: {
@@ -452,6 +495,7 @@ export function registerModelCapabilityCommands(capability: Command): void {
               idempotencyKey: randomIdempotencyKey(),
             },
             Boolean(provider || gatewayModel),
+            Boolean(remoteModelOverride && !remoteModelOverride.provider),
           );
           if (response.status && response.status !== "ok" && response.status !== "completed") {
             throw new Error(
@@ -472,7 +516,9 @@ export function registerModelCapabilityCommands(capability: Command): void {
             transport: "gateway" as const,
             provider: agentMeta?.provider,
             model: agentMeta?.model,
-            requestedAuthProfileIdHash: pinnedProfile ? redactIdentifier(pinnedProfile) : undefined,
+            requestedAuthProfileIdHash:
+              (pinnedProfile ? redactIdentifier(pinnedProfile) : undefined) ??
+              agentMeta?.requestedAuthProfileIdHash,
             authProfileIdHash: agentMeta?.authProfileIdHash,
             usage:
               agentMeta?.usage?.costStatus !== undefined || hasObservedModelUsage(agentMeta?.usage)
@@ -495,13 +541,20 @@ export function registerModelCapabilityCommands(capability: Command): void {
         };
         if (transport === "gateway") {
           const { callGateway } = await import("../../gateway/call.js");
-          return await run((params, modelOverride) =>
+          return await run((params, modelOverride, bareRemoteAlias) =>
             callGateway({
               ...cliGatewayTraceOptions(),
               method: "agent",
               params,
               expectFinal: true,
-              caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
+              caps: [
+                MODEL_RUN_OUTPUT,
+                GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS,
+                ...(bareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : []),
+              ],
+              ...(bareRemoteAlias
+                ? { requiredCapabilities: [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] }
+                : {}),
               signal,
               timeoutMs: 120_000,
               clientName: modelOverride

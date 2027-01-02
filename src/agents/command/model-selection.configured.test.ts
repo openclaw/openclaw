@@ -22,7 +22,10 @@ import { createTestOperatorAuthority } from "../admitted-run-context.test-suppor
 import * as authProfiles from "../auth-profiles/store-runtime.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
 import { loadManifestModelCatalog } from "../model-catalog.js";
-import { loadProviderScopedThinkingCatalog } from "../model-catalog.runtime.js";
+import {
+  getAdmittedOrPublishedModelCatalogEntries,
+  loadProviderScopedThinkingCatalog,
+} from "../model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
 import * as modelProfiles from "../model-profile-selection.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
@@ -42,6 +45,7 @@ vi.mock("../model-catalog.runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../model-catalog.runtime.js")>();
   return {
     ...actual,
+    getAdmittedOrPublishedModelCatalogEntries: vi.fn().mockReturnValue([]),
     loadProviderScopedThinkingCatalog: vi.fn().mockResolvedValue([]),
   };
 });
@@ -524,6 +528,142 @@ describe("command selection with configured model facts", () => {
       expect(harnessRuntime.ensureSelectedAgentHarnessPlugin).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    ["qwen/qwen3-32b", "Qwen/Qwen3-32B"],
+    ["DEMO", "demo"],
+    ["Team-Model", "Team-Model"],
+  ])("selects the allowed one-shot model for %s", async (model, allowed) => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: [`custom/${allowed}`] };
+    fixture.inventory.mockReturnValue(customCatalog("Qwen/Qwen3-32B", "demo", "team-model"));
+    const opts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model,
+    };
+    expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: allowed });
+  });
+
+  it.each([
+    ["empty allowlist", []],
+    ["provider wildcard", ["custom/*"]],
+  ] as const)(
+    "canonicalizes a unique one-shot catalog spelling under %s",
+    async (_label, allow) => {
+      const fixture = createFixture();
+      fixture.defaults.modelPolicy = { allow: [...allow] };
+      fixture.inventory.mockReturnValue(customCatalog("demo"));
+      const opts = {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "DEMO",
+      };
+      expect(await fixture.select({ opts })).toMatchObject({ provider: "custom", model: "demo" });
+    },
+  );
+
+  it("preserves an exact published catalog ID when config declares a case-only sibling", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.custom.models = [configuredModel("Team-Model")];
+    fixture.inventory.mockReturnValue([]);
+    vi.mocked(getAdmittedOrPublishedModelCatalogEntries).mockReturnValueOnce(
+      customCatalog("team-model"),
+    );
+    const exactOpts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "team-model",
+    };
+    expect(await fixture.select({ opts: exactOpts })).toMatchObject({
+      provider: "custom",
+      model: "team-model",
+    });
+
+    vi.mocked(getAdmittedOrPublishedModelCatalogEntries).mockReturnValueOnce(
+      customCatalog("team-model"),
+    );
+    expect(await fixture.select({ opts: { ...exactOpts, model: "TEAM-MODEL" } })).toMatchObject({
+      provider: "custom",
+      model: "TEAM-MODEL",
+    });
+  });
+
+  it("rejects an exact disallowed one-shot model ID even when a case-only sibling is allowed", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/demo"] };
+    fixture.inventory.mockReturnValue(customCatalog("DEMO", "demo"));
+    const opts = {
+      message: "Run",
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "DEMO",
+    };
+    await expect(fixture.select({ opts })).rejects.toThrow(
+      'Model override "custom/DEMO" is not allowed',
+    );
+  });
+
+  it("rejects ambiguous one-shot model spellings and keeps ordinary overrides exact", async () => {
+    const fixture = createFixture();
+    fixture.inventory.mockReturnValue(customCatalog("Manual", "manual"));
+    const opts = { message: "Run", allowModelOverride: true, provider: "custom", model: "MANUAL" };
+    await expect(fixture.select({ opts })).rejects.toThrow("is not allowed");
+    fixture.defaults.modelPolicy = { allow: ["custom/manual", "custom/Manual"] };
+    await expect(fixture.select({ opts: { ...opts, modelRun: true } })).rejects.toThrow(
+      "is not allowed",
+    );
+  });
+
+  it("checks operator policy on the corrected one-shot model", async () => {
+    const fixture = createRestrictedFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/child"] };
+    const opts = {
+      ...fixture.opts,
+      allowModelOverride: true,
+      modelRun: true,
+      provider: "custom",
+      model: "CHILD",
+    };
+    await expect(fixture.select({ opts })).rejects.toThrow(
+      "Your operator role cannot use this model",
+    );
+  });
+
+  it("reports the requested auth profile pin for explicit model overrides", async () => {
+    const fixture = createFixture();
+    fixture.defaults.modelPolicy = { allow: ["custom/*"] };
+    fixture.inventory.mockReturnValue(customCatalog("child"));
+    const pinned = await fixture.select({
+      opts: {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "child@custom:primary",
+      },
+    });
+    expect(pinned.requestedAuthProfileId).toBe("custom:primary");
+
+    const unpinned = await fixture.select({
+      opts: {
+        message: "Run",
+        allowModelOverride: true,
+        modelRun: true,
+        provider: "custom",
+        model: "child",
+      },
+    });
+    expect(unpinned.requestedAuthProfileId).toBeUndefined();
+  });
 
   it("applies both operator and agent policy to a permitted alias", async () => {
     const fixture = createRestrictedFixture();

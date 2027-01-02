@@ -96,6 +96,7 @@ export const GATEWAY_CLIENT_CAPS = {
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_LISTING_EXPIRY: "model-listing-expiry",
   MODEL_LISTING_TTL: "model-listing-ttl",
+  MODEL_RUN_BARE_ALIAS_ONLY: "model-run-bare-alias-only",
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
   NO_QUESTION_INPUT: "no-question-input",

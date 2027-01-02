@@ -2,8 +2,10 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { Command } from "commander";
 import { beforeEach, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { NormalizedUsage, UsageLike } from "../../agents/usage.js";
 import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -35,7 +37,8 @@ vi.mock("../../agents/prepared-model-catalog.js", () => {
 });
 
 // mock-isolation: Supply final Gateway run outcomes without opening a WebSocket connection.
-vi.mock("../../gateway/call.js", () => ({
+vi.mock("../../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../gateway/call.js")>()),
   callGateway: mocks.callGateway,
   randomIdempotencyKey: () => "model-run-outcome-test",
 }));
@@ -347,6 +350,102 @@ it("rejects --file before sending it to a text-only local model", async () =>
     expect(mocks.runtime.error).toHaveBeenCalledExactlyOnceWith(
       'Model "openai/gpt-5.4" does not accept image input, so --file cannot be sent to it. Use an image-capable model, run openclaw infer image describe, or add --gateway to describe images for text-only models.',
     );
+  }));
+
+it.each([
+  [undefined, undefined, undefined],
+  ["vllm/Qwen/Qwen3-32B", "vllm", "Qwen/Qwen3-32B"],
+  ["vllm/DEMO", "vllm", "DEMO"],
+  ["vllm/qwen/qwen3-32b", "vllm", "qwen/qwen3-32b"],
+  ["ollama/Team-Model", "ollama", "Team-Model"],
+  ["quick", undefined, "quick"],
+  ["quick@work", undefined, "quick@work"],
+] as const)(
+  "forwards the original model spelling to the remote agent for %s",
+  async (model, expectedProvider, expectedModel) =>
+    withOpenClawTestState({}, async (state) => {
+      await state.writeConfig({
+        agents: {
+          defaults: { models: { "vllm/other": { alias: "quick" } } },
+          entries: { main: {} },
+        },
+        gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
+      });
+      mocks.callGateway.mockResolvedValue({ result: { payloads: [{ text: "ok" }] } });
+      await runModel("--gateway", "--agent", "Work", ...(model ? ["--model", model] : []));
+      expect(mocks.callGateway).toHaveBeenCalledTimes(1);
+      const callOptions = mocks.callGateway.mock.calls[0]?.[0];
+      const sentParams = callOptions?.params;
+      expect(sentParams).toMatchObject({
+        agentId: "work",
+        sessionKey: expect.stringMatching(/^agent:work:/),
+        ...(expectedModel ? { model: expectedModel } : {}),
+      });
+      expect(sentParams?.provider).toBe(expectedProvider);
+      const isBareRemoteAlias = expectedProvider === undefined && expectedModel !== undefined;
+      expect(callOptions?.caps).toEqual([
+        "model-run-output",
+        "session-scoped-events",
+        ...(isBareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : []),
+      ]);
+      expect(callOptions?.requiredCapabilities).toEqual(
+        isBareRemoteAlias ? [GATEWAY_CLIENT_CAPS.MODEL_RUN_BARE_ALIAS_ONLY] : undefined,
+      );
+      expect(mocks.acquire).not.toHaveBeenCalled();
+    }),
+);
+
+it("preserves the Gateway-resolved requested account hash for bare remote aliases", async () =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      agents: { entries: { main: {} } },
+      gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
+    });
+    const requestedHash = redactIdentifier("vllm:primary");
+    const answeringHash = redactIdentifier("vllm:backup");
+    mocks.callGateway.mockResolvedValue({
+      result: {
+        payloads: [{ text: "ok" }],
+        meta: {
+          agentMeta: {
+            provider: "vllm",
+            model: "demo",
+            requestedAuthProfileIdHash: requestedHash,
+            authProfileIdHash: answeringHash,
+          },
+        },
+      },
+    });
+    await runModel("--gateway", "--agent", "work", "--model", "quick");
+    expect(mocks.runtime.writeJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ok: true,
+        requestedAuthProfileIdHash: requestedHash,
+        authProfileIdHash: answeringHash,
+      }),
+      2,
+    );
+  }));
+
+it("still rejects unknown agents on an implicit local Gateway", async () =>
+  withOpenClawTestState({ env: { OPENCLAW_GATEWAY_URL: undefined } }, async (state) => {
+    await state.writeConfig({ agents: { entries: { main: {} } }, gateway: { mode: "local" } });
+    await expect(runModel("--gateway", "--agent", "work")).rejects.toThrow("exit 1");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(
+      expect.stringContaining('Unknown agent id "work"'),
+    );
+    expect(mocks.callGateway).not.toHaveBeenCalled();
+  }));
+
+it("rejects an invalid remote agent selector before sending a request", async () =>
+  withOpenClawTestState({}, async (state) => {
+    await state.writeConfig({
+      gateway: { mode: "remote", remote: { url: "ws://127.0.0.1:18996" } },
+    });
+    await expect(runModel("--gateway", "--agent", "bad/selector")).rejects.toThrow(
+      /Invalid --agent/,
+    );
+    expect(mocks.callGateway).not.toHaveBeenCalled();
   }));
 
 const haikuAliasConfig = {
