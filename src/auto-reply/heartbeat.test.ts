@@ -23,6 +23,7 @@ describe("stripHeartbeatToken", () => {
     expectStripped("  ", "heartbeat", true, "", false);
     expectStripped(HEARTBEAT_TOKEN, "heartbeat", true, "", true);
     expectStripped(`${HEARTBEAT_TOKEN}.`, "message", true, "", true);
+    expectStripped(`${HEARTBEAT_TOKEN}?`, "message", true, "", true);
     expectStripped(`**${HEARTBEAT_TOKEN}**`, "message", true, "", true);
     expectStripped(`<b>${HEARTBEAT_TOKEN}</b>`, "message", true, "", true);
   });
@@ -37,6 +38,9 @@ describe("stripHeartbeatToken", () => {
     [`${HEARTBEAT_TOKEN}\n{}`, "{}", true],
     [`{}\n${HEARTBEAT_TOKEN}`, "{}", true],
     [`${HEARTBEAT_TOKEN}\n[]`, "[]", true],
+    [`${HEARTBEAT_TOKEN}\n?`, "?", true],
+    [`?\n${HEARTBEAT_TOKEN}`, "?", true],
+    [`**${HEARTBEAT_TOKEN}**\n?`, "?", true],
   ] as const)("preserves content around the token in %s", (input, text, didStrip) => {
     expectStripped(input, "message", false, text, didStrip);
   });

@@ -324,6 +324,24 @@ it.each([
   },
 );
 
+it("keeps an authorized group command heartbeat acknowledgement out of CLI silence", () => {
+  const context = replyContext("required");
+  context.params.trigger = "user";
+  context.params.chatType = "group";
+  context.params.inputProvenance = { kind: "external_user" };
+  context.params.explicitCommandTurn = true;
+  const result = testRunResult({ context, output: { text: "HEARTBEAT_OK" } });
+
+  expect(result.meta.error).toMatchObject({
+    kind: "incomplete_turn",
+    message: "No answer was returned. Ask again if you still need one.",
+  });
+  expect(result.meta.terminalReply).toEqual({ disposition: "empty" });
+  expect(result.payloads?.[0]?.text).toBe(
+    "No answer was returned. Ask again if you still need one.",
+  );
+});
+
 it("preserves confirmed final delivery of an acknowledgement-only CLI result", () => {
   const context = replyContext("result-required");
   const result = testRunResult({

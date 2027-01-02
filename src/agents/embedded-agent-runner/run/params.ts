@@ -63,6 +63,7 @@ export type RunEmbeddedAgentParams = Pick<
   | "enforceFinalTag"
   | "silentExpected"
   | "terminalReplyExpectation"
+  | "explicitCommandTurn"
   | "suppressTranscriptOnlyAssistantPersistence"
   | "skillLibraryAuthoring"
 > & {

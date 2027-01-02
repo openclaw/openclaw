@@ -218,6 +218,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     !terminalAborted &&
     !terminalTimedOut &&
     !toolUseWithoutCall &&
+    input.attemptAssistant?.stopReason !== "length" &&
     !collectorResultRecorded &&
     !continuationPending &&
     terminalFacts.payloadCount === 0 &&
@@ -228,6 +229,7 @@ export async function resolveEmbeddedRunTerminal(input: {
       replyExpectation,
       inputProvenance: runParams.inputProvenance,
       trigger: runParams.trigger,
+      explicitCommandTurn: runParams.explicitCommandTurn,
     }) &&
     (isHeartbeatOnlyReplyText(input.prepared.finalAssistantRawText) ||
       isHeartbeatOnlyReplyText(input.prepared.preparedTerminalReply.text) ||

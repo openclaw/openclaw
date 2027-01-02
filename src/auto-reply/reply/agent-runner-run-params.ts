@@ -291,6 +291,7 @@ export function buildReplyRunStateParams(run: FollowupRun["run"]) {
     channelContext: run.channelContext,
     approvalReviewerDeviceId: run.approvalReviewerDeviceId,
     terminalReplyExpectation: resolveEffectiveRunTerminalReplyExpectation(run),
+    ...(run.explicitCommandTurn ? { explicitCommandTurn: true as const } : {}),
     clientCaps: run.clientCaps,
     pinnedWidgetAuthoring: run.internalEventExecution?.pinnedWidgetAuthoring,
     bootstrapUserProfileId: run.bootstrapUserProfileId,

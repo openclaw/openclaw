@@ -157,6 +157,9 @@ describe("prepareAgentRunTerminalReply", () => {
       }),
     ).toBe(false);
     expect(isExternalGroupHeartbeatSilenceEligible({ ...base, trigger: "cron" })).toBe(false);
+    expect(isExternalGroupHeartbeatSilenceEligible({ ...base, explicitCommandTurn: true })).toBe(
+      false,
+    );
   });
 
   it("completes a settled silent turn without a missing-answer outcome", () => {

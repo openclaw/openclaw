@@ -133,9 +133,25 @@ export function stripHeartbeatToken(
   }
 
   const rest = picked.text.trim();
+  const acknowledgementPunctuation = /^[.!?:;,，。！？、*`~_\-—…“”‘’]+$/u;
+  if (mode === "message") {
+    const lines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    if (lines.length === 2) {
+      const punctuationLine = lines.find(
+        (line) => !line.includes(HEARTBEAT_TOKEN) && acknowledgementPunctuation.test(line),
+      );
+      const tokenLine = lines.find((line) => line.includes(HEARTBEAT_TOKEN));
+      if (punctuationLine && tokenLine && stripHeartbeatToken(tokenLine, { mode }).shouldSkip) {
+        return { shouldSkip: false, text: punctuationLine, didStrip: true };
+      }
+    }
+  }
   const shouldSkip =
     !rest ||
-    /^[.!?:;,，。！？、*`~_\-—…“”‘’]+$/u.test(rest) ||
+    acknowledgementPunctuation.test(rest) ||
     (mode === "heartbeat" && rest.length <= maxAckChars);
   return { shouldSkip, text: shouldSkip ? "" : rest, didStrip: true };
 }

@@ -646,6 +646,7 @@ export function buildCliRunResult(params: {
       replyExpectation,
       inputProvenance: runParams.inputProvenance,
       trigger: runParams.trigger,
+      explicitCommandTurn: runParams.explicitCommandTurn,
     }) &&
     (isHeartbeatOnlyReplyText(rawFinalText ?? rawText) ||
       isHeartbeatOnlyReplyText(preparedReply.text) ||

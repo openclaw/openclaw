@@ -43,9 +43,11 @@ export function isExternalGroupHeartbeatSilenceEligible(params: {
   replyExpectation: ReplyExpectation;
   inputProvenance?: InputProvenance;
   trigger?: EmbeddedRunTrigger;
+  explicitCommandTurn?: boolean;
 }): boolean {
   const chatType = normalizeChatType(params.chatType);
   return (
+    params.explicitCommandTurn !== true &&
     (chatType === "group" || chatType === "channel") &&
     params.replyExpectation === "required" &&
     (params.inputProvenance === undefined || params.inputProvenance.kind === "external_user") &&
