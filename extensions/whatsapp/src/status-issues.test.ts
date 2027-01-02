@@ -7,9 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { collectWhatsAppStatusIssues } from "./status-issues.js";
 
 const relink =
-  "Run: openclaw channels login --channel whatsapp --account work (scan QR on the gateway host).";
-const relinkOtherName =
-  "Run: openclaw channels login (scan QR on the gateway host). To choose this account, add --channel whatsapp --account with its name, quoted for your shell.";
+  "Run: openclaw channels login (scan QR on the gateway host). With several channels or accounts, add --channel whatsapp --account=<id>, using the ID from channels status.";
 const repair =
   "Run: openclaw doctor (or restart the gateway). If it persists, relink via channels login and check logs.";
 const issue = (kind: ChannelStatusIssue["kind"], message: string, fix = repair) => ({
@@ -55,7 +53,7 @@ it.each([
     lastError,
     ...(linked ? { reconnectAttempts: 2 } : {}),
   };
-  check({ ...buildRuntimeAccountStatusSnapshot({ runtime }), accountId: "work" }, expected);
+  check({ ...buildRuntimeAccountStatusSnapshot({ runtime }), accountId: "default" }, expected);
 });
 
 it("reports unstable auth alongside reconnection", () => {
@@ -72,8 +70,8 @@ it("reports unstable auth alongside reconnection", () => {
 
 it("reports unlinked auth alongside a stopped runtime", () => {
   check(
-    { ...closed, accountId: "$(id)", linked: false, reconnectAttempts: 1, healthState: "stopped" },
-    issue("auth", "Not linked (no WhatsApp Web session).", relinkOtherName),
+    { ...closed, linked: false, reconnectAttempts: 1, healthState: "stopped" },
+    issue("auth", "Not linked (no WhatsApp Web session).", relink),
     issue("runtime", "stopped (reconnectAttempts=1): socket closed"),
   );
 });

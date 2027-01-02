@@ -54,10 +54,7 @@ export function collectWhatsAppStatusIssues(
       const addIssue = (kind: ChannelStatusIssue["kind"], message: string, fix: string) => {
         issues.push({ channel: "whatsapp", accountId, kind, message, fix });
       };
-      // Account names are free text. Only plain ones go into the command, where no shell or flag parser changes them.
-      const plainName = /^\w[\w.-]*$/.test(accountId);
-      const login = `openclaw channels login${plainName ? ` --channel whatsapp --account ${accountId}` : ""}`;
-      const relink = `Run: ${formatCliCommand(login)} (scan QR on the gateway host).${plainName ? "" : " To choose this account, add --channel whatsapp --account with its name, quoted for your shell."}`;
+      const relink = `Run: ${formatCliCommand("openclaw channels login")} (scan QR on the gateway host). With several channels or accounts, add --channel whatsapp --account=<id>, using the ID from channels status.`;
       const repair =
         linked &&
         isWhatsApp5xx(lastDisconnect?.status) &&
