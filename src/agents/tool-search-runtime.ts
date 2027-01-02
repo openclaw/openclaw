@@ -73,7 +73,11 @@ import type {
   UnknownToolErrorOptions,
 } from "./tool-search-protocol.js";
 import { scoreLexical, tokenizeQuery } from "./tool-search-ranking.js";
-import { completedCatalogReadResults } from "./tool-search-read-receipts.js";
+import {
+  completedCatalogReadResults,
+  completedDispatchReads,
+  isDispatchRead,
+} from "./tool-search-read-receipts.js";
 import { createCatalogInputError, formatCatalogOutputError } from "./tool-search-recovery.js";
 import { readToolSearchLimit } from "./tool-search-request.js";
 import { runScheduledToolSearchCall } from "./tool-search-scheduling.js";
@@ -698,11 +702,11 @@ export class ToolSearchRuntime {
     });
     const signal = options?.signal ?? this.ctx.abortSignal;
     const pluginMeta = entry.source === "openclaw" ? getPluginToolMeta(entry.tool) : undefined;
+    const nativeTool =
+      entry.source === "openclaw" && !pluginMeta && !getChannelAgentToolMeta(entry.tool as never);
     const replaySafe = pluginMeta
       ? !pluginMeta.mcp && pluginMeta.replaySafe === true && pluginMeta.sideEffecting !== true
-      : entry.source === "openclaw" &&
-        !getChannelAgentToolMeta(entry.tool as never) &&
-        isAgentToolReplaySafe(entry.tool);
+      : nativeTool && isAgentToolReplaySafe(entry.tool);
     const invocation = Object.freeze({
       tool: executionTool,
       toolId: entry.id,
@@ -781,11 +785,9 @@ export class ToolSearchRuntime {
           this.gatewaySubagentNotice = notice;
         }
       }
-      if (
-        result === acceptedResult &&
-        completedCatalogReadResults.get(invocation) === acceptedResult &&
-        isAgentToolReplaySafe(entry.tool)
-      ) {
+      const completedRead =
+        result === acceptedResult && completedCatalogReadResults.get(invocation) === acceptedResult;
+      if (completedRead && replaySafe && isAgentToolReplaySafe(entry.tool)) {
         this.completedReadCalls++;
       }
       if (options?.parentToolCallId) {
@@ -809,7 +811,7 @@ export class ToolSearchRuntime {
       } else {
         frameDelivery?.(parentToolCallId, acceptedResult.content);
       }
-      return {
+      const envelope = {
         tool: compactToolSearchCatalogEntry(entry),
         result: acceptedResult,
         ...(delivery === "value" ? { input: executedInput ?? normalizedInput } : {}),
@@ -817,6 +819,18 @@ export class ToolSearchRuntime {
           ? { sideEffectPluginId: pluginMeta.pluginId }
           : {}),
       };
+      if (
+        delivery === "dispatch" &&
+        completedRead &&
+        nativeTool &&
+        entry.sourceName === "core" &&
+        isDispatchRead(entry.name, normalizedInput) &&
+        !acceptedResult.terminate &&
+        !signal?.aborted
+      ) {
+        completedDispatchReads.add(envelope);
+      }
+      return envelope;
     } finally {
       if (pendingRecording) {
         settleReadAudioMarker(pendingRecording);
