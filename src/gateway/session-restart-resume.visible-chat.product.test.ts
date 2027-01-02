@@ -7,6 +7,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { generateStoredDeviceIdentity } from "../infra/device-identity-store.js";
 import { publicKeyRawBase64UrlFromPem } from "../infra/device-identity.js";
@@ -190,9 +191,7 @@ it.for([
           expect(fixture.errors).toEqual([]);
         },
         () => fixture.close(),
-        () => {
-          subagentRuns.delete(oldRun);
-        },
+        () => resetSubagentRegistryForTests({ persist: false }),
       );
     }),
 );
