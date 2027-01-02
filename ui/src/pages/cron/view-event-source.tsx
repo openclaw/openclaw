@@ -3,6 +3,7 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { formatUiExternalText } from "../../lib/format-error.ts";
 import { formatMs } from "../../lib/format.ts";
 import { t } from "../../lib/reactive/i18n.ts";
+import { describeRoutingFailure } from "./event-source.ts";
 import { errorIdForField, CronSelect, FieldRow } from "./view-fields.tsx";
 import type { CronProps } from "./view-types.ts";
 
@@ -130,24 +131,39 @@ export function EventSourceFields(props: CronProps) {
                     ? t("cron.events.pending")
                     : undefined}
               <For each={props.editingJob.enabled ? (props.eventSource?.subscriptions ?? []) : []}>
-                {(subscription) => (
-                  <>
-                    <span>{subscription.status}</span>
-                    {subscription.lastError ? (
-                      <span class="cron-error-banner">
-                        {formatUiExternalText(subscription.lastError)}
-                      </span>
-                    ) : undefined}
-                    {subscription.truncated ? (
-                      <span class="cron-error-banner">{t("cron.events.gap")}</span>
-                    ) : undefined}
-                    {subscription.nextAttemptAt ? (
-                      <span>
-                        {t("cron.events.retryAt", { at: formatMs(subscription.nextAttemptAt) })}
-                      </span>
-                    ) : undefined}
-                  </>
-                )}
+                {(subscription) => {
+                  const failure = () => describeRoutingFailure(subscription.lastErrorDetail);
+                  return (
+                    <>
+                      <span>{subscription.status}</span>
+                      {subscription.lastError ? (
+                        <span class="cron-error-banner">
+                          {formatUiExternalText(subscription.lastError)}
+                        </span>
+                      ) : undefined}
+                      {failure() ? (
+                        <span class="cron-error-banner" data-test-id="cron-event-routing-failure">
+                          {formatUiExternalText(failure()?.message ?? "")}
+                          {failure()?.header
+                            ? " " +
+                              t("cron.events.routingHeader", {
+                                header: formatUiExternalText(failure()?.header ?? ""),
+                              })
+                            : ""}{" "}
+                          {failure()?.action}
+                        </span>
+                      ) : undefined}
+                      {subscription.truncated ? (
+                        <span class="cron-error-banner">{t("cron.events.gap")}</span>
+                      ) : undefined}
+                      {subscription.nextAttemptAt ? (
+                        <span>
+                          {t("cron.events.retryAt", { at: formatMs(subscription.nextAttemptAt) })}
+                        </span>
+                      ) : undefined}
+                    </>
+                  );
+                }}
               </For>
             </div>
           ) : undefined}

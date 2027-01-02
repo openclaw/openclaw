@@ -24,7 +24,59 @@ import {
 } from "./state.js";
 import type { EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 
+/** JSON-RPC code SEP-3415 assigns to HeaderMismatch. */
+const HEADER_MISMATCH_CODE = -32020;
+
+function readRoutingFailure(error: unknown): SubscriptionBinding["lastErrorDetail"] {
+  const failure = record(error);
+  if (failure?.kind !== "invalid_routing_argument" && failure?.kind !== "invalid_routing_schema") {
+    return undefined;
+  }
+  const detail: NonNullable<SubscriptionBinding["lastErrorDetail"]> = { reason: failure.kind };
+  if (typeof failure.argument === "string") {
+    detail.argument = failure.argument.slice(0, 128);
+  }
+  if (typeof failure.header === "string") {
+    detail.header = failure.header.slice(0, 64);
+  }
+  return detail;
+}
+
+/** Raised when the event type a binding names is hidden because its annotation is invalid. */
+class RoutingSchemaError extends Error {
+  readonly kind = "invalid_routing_schema";
+  constructor(
+    readonly argument: string,
+    readonly header: string | undefined,
+  ) {
+    super("MCP event type has an invalid x-mcp-header annotation");
+  }
+}
+
+/** The entry the request owner adds to `events/list` for an event type it left out, if it names `name`. */
+function readExcludedEventType(
+  list: unknown,
+  name: string,
+): { argument: string; header?: string } | undefined {
+  const entries = record(list)?.excludedEventTypes;
+  if (!Array.isArray(entries)) {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const excluded = record(entry);
+    if (excluded?.name === name && typeof excluded.argument === "string") {
+      return {
+        argument: excluded.argument.slice(0, 128),
+        ...(typeof excluded.header === "string" ? { header: excluded.header.slice(0, 64) } : {}),
+      };
+    }
+  }
+  return undefined;
+}
+
 type LiveBinding = SourceBinding & {
+  /** Set after HeaderMismatch so the next attempt re-reads the event type before it subscribes. */
+  staleDefinition?: boolean;
   renewOnRestore?: boolean;
   pending?: Promise<void>;
   writes: Promise<void>;
@@ -297,11 +349,12 @@ export class McpEventsService {
   ) {
     let cursor: string | undefined;
     const seen = new Set<string>();
+    let excluded: ReturnType<typeof readExcludedEventType>;
     for (let page = 0; page < 100; page++) {
-      const catalog = parseEventCatalog(
-        await source.request("events/list", cursor ? { cursor } : {}, this.signal),
-      );
+      const list = await source.request("events/list", cursor ? { cursor } : {}, this.signal);
+      const catalog = parseEventCatalog(list);
       source.assertCurrent();
+      excluded ??= readExcludedEventType(list, name);
       const definition = catalog.events.find((event) => event.name === name);
       if (definition) {
         if (validateJsonSchemaValue({ schema: definition.inputSchema, value: args }).ok) {
@@ -317,6 +370,11 @@ export class McpEventsService {
       }
       seen.add(catalog.nextCursor);
       cursor = catalog.nextCursor;
+    }
+    if (excluded) {
+      // The server's event type is present but its x-mcp-header annotation breaks the transport
+      // rules, so the catalog left it out. Say which annotation to correct, never a value.
+      throw new RoutingSchemaError(excluded.argument, excluded.header);
     }
     throw new Error("MCP event or subscription arguments are unavailable");
   }
@@ -401,7 +459,8 @@ export class McpEventsService {
       await this.authority.refresh(binding);
       const source = binding.source!;
       const guard = this.authority.guard(binding);
-      if (binding.facts.status === "active") {
+      if (binding.facts.status === "active" || binding.staleDefinition) {
+        const rotate = binding.facts.status === "active";
         const definition = await this.readDefinition(
           source,
           binding.facts.definition.name,
@@ -409,10 +468,11 @@ export class McpEventsService {
         );
         await this.mutate(binding, (facts) => {
           facts.definition = definition;
-          if (!earlyRenewal) {
+          if (rotate && !earlyRenewal) {
             facts.pendingSecret ??= createSigningSecret();
           }
         });
+        binding.staleDefinition = false;
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;
       const cursorRevision = binding.facts.cursorRevision;
@@ -427,6 +487,7 @@ export class McpEventsService {
           ttlMs: REQUEST_TTL_MS,
         },
         this.signal,
+        binding.facts.definition.inputSchema,
       );
       guard();
       const result = parseSubscriptionResult(response, this.now);
@@ -443,6 +504,7 @@ export class McpEventsService {
         facts.truncated ||= result.truncated;
         facts.failures = 0;
         delete facts.lastError;
+        delete facts.lastErrorDetail;
         const refreshAt =
           this.now + Math.max(1, Math.floor((result.refreshBefore - this.now) * 0.8));
         facts.nextAttemptAt = earlyRenewal ? Math.min(facts.nextAttemptAt, refreshAt) : refreshAt;
@@ -450,6 +512,11 @@ export class McpEventsService {
     } catch (error) {
       if (!binding.live || this.signal.aborted) {
         return;
+      }
+      // SEP-3415: after HeaderMismatch the server's event type may have changed, so re-list it.
+      const routingFailure = readRoutingFailure(error);
+      if (record(error)?.code === HEADER_MISMATCH_CODE || routingFailure) {
+        binding.staleDefinition = true;
       }
       if (error instanceof SourceRevokedError) {
         await this.revoke(binding, "source_unavailable");
@@ -477,6 +544,11 @@ export class McpEventsService {
         (facts) => {
           facts.failures++;
           facts.lastError = "subscribe_failed";
+          if (routingFailure) {
+            facts.lastErrorDetail = routingFailure;
+          } else {
+            delete facts.lastErrorDetail;
+          }
           facts.nextAttemptAt = nextAttemptAt;
         },
         assertBindingCurrent,
@@ -506,8 +578,10 @@ export class McpEventsService {
           facts.failures = 0;
           if (reason === undefined) {
             delete facts.lastError;
+            delete facts.lastErrorDetail;
           } else {
             facts.lastError = reason;
+            delete facts.lastErrorDetail;
           }
           facts.nextAttemptAt = this.now;
         },
@@ -586,12 +660,13 @@ export class McpEventsService {
         if (!binding.source) {
           throw new Error("Original account authority unavailable after restart");
         }
-        await binding.source.unsubscribe(this.signal);
+        await binding.source.unsubscribe(this.signal, binding.facts.definition.inputSchema);
         await this.mutate(
           binding,
           (facts) => {
             facts.cleanupPending = false;
             delete facts.lastError;
+            delete facts.lastErrorDetail;
           },
           this.assertService,
         );
@@ -604,6 +679,7 @@ export class McpEventsService {
           binding,
           (facts) => {
             facts.lastError = "cleanup_failed";
+            delete facts.lastErrorDetail;
             facts.failures++;
             facts.nextAttemptAt = retryAt;
           },

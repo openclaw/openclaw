@@ -426,6 +426,7 @@ export function createPluginServiceMcpEvents(params: {
           method: Parameters<typeof requestMcpEvent>[0]["method"],
           originalParams: Record<string, unknown>,
           signal: AbortSignal,
+          inputSchema?: unknown,
         ) => {
           const cleanupOnly = method === "events/unsubscribe";
           const previous = pending;
@@ -438,6 +439,10 @@ export function createPluginServiceMcpEvents(params: {
             }
           }
           const requestParams = structuredClone(originalParams);
+          // The schema decides the routing headers, so it is snapshotted with the arguments at the
+          // call boundary: a caller that edits its cached schema afterwards cannot change them.
+          const schemaSnapshot =
+            inputSchema === undefined ? undefined : structuredClone(inputSchema);
           const admitted = current;
           const context = params.resolveGatewayContext?.();
           const cron = params.getCron();
@@ -542,6 +547,7 @@ export function createPluginServiceMcpEvents(params: {
                 serverName: input.serverName,
                 method,
                 params: wireParams,
+                inputSchema: schemaSnapshot,
                 signal,
                 assertCurrent: connection.assertCurrent,
               });
@@ -588,13 +594,14 @@ export function createPluginServiceMcpEvents(params: {
             assertCurrent,
             revalidate,
             dispose,
-            request: async (method, requestParams, signal) => {
+            request: async (method, requestParams, signal, inputSchema) => {
               if (!["server/discover", "events/list", "events/subscribe"].includes(method)) {
                 throw new Error("Unsupported MCP Events method.");
               }
-              return await execute(method, requestParams, signal);
+              return await execute(method, requestParams, signal, inputSchema);
             },
-            unsubscribe: (signal) => execute("events/unsubscribe", {}, signal),
+            unsubscribe: (signal, inputSchema) =>
+              execute("events/unsubscribe", {}, signal, inputSchema),
           };
         } catch (error) {
           dispose();

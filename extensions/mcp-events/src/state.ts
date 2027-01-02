@@ -26,6 +26,12 @@ export type SubscriptionBinding = {
   cleanupPending: boolean;
   retiredAt?: number;
   lastError?: "subscribe_failed" | "cleanup_failed" | "source_unavailable" | "state_unavailable";
+  /** Why a subscribe failed locally. Names the argument path and routing header, never the value. */
+  lastErrorDetail?: {
+    reason: "invalid_routing_argument" | "invalid_routing_schema";
+    argument?: string;
+    header?: string;
+  };
   updatedAt: number;
 };
 
