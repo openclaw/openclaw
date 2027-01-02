@@ -181,6 +181,7 @@ export const SessionRowSchema = Type.Object(
     sidebarRoot: Type.Optional(Type.Boolean()),
     sidebarParentHidden: Type.Optional(Type.Boolean()),
     sidebarParentKey: Type.Optional(Type.String()),
+    reportsToParent: Type.Optional(Type.Literal(true)),
     pinnedAt: Type.Optional(Type.Number()),
     snoozedUntil: Type.Optional(Type.Number()),
     queuePausedAt: Type.Optional(Type.Number()),

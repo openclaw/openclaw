@@ -46,6 +46,7 @@ export const SESSION_DASHBOARD_ROW_FIELDS: ReadonlySet<string> = new Set([
   "sidebarRoot",
   "sidebarParentHidden",
   "sidebarParentKey",
+  "reportsToParent",
   "spawnedBy",
   "controlOwnerSessionKey",
   "parentSessionKey",

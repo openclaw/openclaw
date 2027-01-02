@@ -628,9 +628,8 @@ export async function executeSessionsSend(
         const reportsHere =
           targetSessionEntry?.$reportsToParent === true &&
           targetSessionEntry.$sidebarParentKey === requesterSession.canonicalKey;
-        const ownChild =
-          targetSessionEntry?.spawnedBy === requesterSession.canonicalKey || reportsHere;
-        const nativeChild = (targetIsSubagent || reportsHere) && !targetAcpMeta;
+        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
@@ -809,7 +808,7 @@ export async function executeSessionsSend(
             ownChild,
             persistentChildAccess,
             nativeChild,
-            reportsHere,
+            reportsHere: reportsHere && !targetAcpMeta,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,

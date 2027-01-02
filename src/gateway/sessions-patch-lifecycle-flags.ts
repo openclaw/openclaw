@@ -82,6 +82,9 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  if (patch.reportsToParent && patch.sidebarParentKey === undefined) {
+    return invalid("Choose the chat to hand this one over to.").error;
+  }
   if (patch.sidebarParentKey !== undefined) {
     const parent = patch.sidebarParentKey.trim();
     if (
@@ -91,7 +94,7 @@ export function applySessionPatchLifecycleFlags(params: {
       parent === storeKey ||
       patch.sidebarRoot !== undefined ||
       patch.archived !== undefined ||
-      next.category?.trim() ||
+      (next.category?.trim() && !patch.reportsToParent) ||
       patch.category !== undefined
     ) {
       return invalid(
@@ -102,6 +105,7 @@ export function applySessionPatchLifecycleFlags(params: {
     delete next.sidebarRoot;
     if (patch.reportsToParent) {
       next.$reportsToParent = true;
+      delete next.category;
     } else {
       delete next.$reportsToParent;
     }

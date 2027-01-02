@@ -1,3 +1,4 @@
+import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { EDITOR_IDS, type EditorId } from "../lib/editor-links.ts";
@@ -6,7 +7,14 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
-import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import {
+  canArchiveSessionRow,
+  canToggleSessionPin,
+  isSubagentSessionKey,
+  resolveUiConfiguredMainKey,
+  resolveUiSessionRowAgentId,
+} from "../lib/sessions/session-key.ts";
+import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
@@ -70,6 +78,7 @@ export type SessionManagementAction =
   | { kind: "set-color"; color: string | null }
   | { kind: "assign-owner"; owner: Pick<SessionOwnerOption, "type" | "id"> }
   | { kind: "move-to-group"; category: string | null }
+  | { kind: "hand-over"; parentKey: string }
   | { kind: "snooze"; snoozedUntil: number; rememberCustom?: boolean }
   | { kind: "wake" };
 
@@ -129,6 +138,41 @@ export class SessionMenuActions {
     return (
       this.gateway?.read().snapshot.hello?.policy?.hasMultipleSessionSharingIdentities === true
     );
+  }
+
+  private sessionRow(key: string | undefined): GatewaySessionRow | undefined {
+    return this.context?.sessions.state.result?.sessions.find((row) => row.key === key);
+  }
+
+  get handedOver(): boolean {
+    return this.sessionRow(this.readState().session.target?.key)?.reportsToParent === true;
+  }
+
+  handOverTargets(): GatewaySessionRow[] {
+    const source = this.sessionRow(this.readState().session.target?.key);
+    const mainKey = resolveUiConfiguredMainKey({
+      agentsList: this.context?.agents.state.agentsList,
+      hello: this.gateway?.read().snapshot.hello,
+    });
+    const eligible = (row: GatewaySessionRow) =>
+      canArchiveSessionRow(row, mainKey) &&
+      !row.archived &&
+      !row.incognito &&
+      !isSubagentSessionKey(row.key) &&
+      !isCronSessionDisplayKey(row.key);
+    const isBelowSource = (row?: GatewaySessionRow, depth = 0): boolean =>
+      row !== undefined &&
+      depth < 256 &&
+      (row === source ||
+        isBelowSource(this.sessionRow(resolveUiSessionPlacementParentKey(row)), depth + 1));
+    return source && eligible(source)
+      ? this.context!.sessions.state.result!.sessions.filter(
+          (row) =>
+            eligible(row) &&
+            resolveUiSessionRowAgentId(row, "") === resolveUiSessionRowAgentId(source, "") &&
+            !isBelowSource(row),
+        )
+      : [];
   }
 
   readonly loadOwners = () => {
@@ -192,6 +236,8 @@ export class SessionMenuActions {
         return false;
       case "move-to-top-level":
         return batch || !session.isChild;
+      case "hand-over":
+        return batch || session.isChild === true;
       case "toggle-archived":
         return session.archiving === true || (!batch && !session.archived && !state.archiveAllowed);
       case "delete":
@@ -268,6 +314,11 @@ export class SessionMenuActions {
         kind: "move-to-group",
         category: encodedCategory ? decodeURIComponent(encodedCategory) : null,
       });
+      return true;
+    }
+    if (value.startsWith("hand-over:")) {
+      const parentKey = decodeURIComponent(value.slice("hand-over:".length));
+      this.runAction({ kind: "hand-over", parentKey });
       return true;
     }
     const [action, type, encodedId] = value.split(":");

@@ -439,6 +439,7 @@ export function materializeSessionRow(
     pinned: pinnedAt !== undefined,
     sidebarRoot: entry?.sidebarRoot === true,
     ...definedSessionRowField("sidebarParentKey", entry?.$sidebarParentKey),
+    ...definedSessionRowField("reportsToParent", entry?.$reportsToParent),
     ...definedSessionRowField("pinnedAt", pinnedAt),
     ...definedSessionRowField("snoozedUntil", entry?.snoozedUntil),
     ...definedSessionRowField(
