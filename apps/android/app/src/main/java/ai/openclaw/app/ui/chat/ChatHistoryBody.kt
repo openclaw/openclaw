@@ -189,11 +189,11 @@ internal fun ChatMessageList(
   onResolveQuestion: (ChatQuestionPrompt, Map<String, List<String>>) -> Unit,
   onQuestionDraftChanged: (ChatQuestionPrompt, (ChatQuestionDraft) -> ChatQuestionDraft) -> Unit,
   onSkipQuestion: (ChatQuestionPrompt) -> Unit,
+  onOpenDesktop: (ChatQuestionPrompt) -> Unit,
+  modifier: Modifier = Modifier,
   repliedEntryIds: Set<String> = emptySet(),
   canAddAnswer: (String) -> Boolean = { true },
   onChooseAnswer: ((ChatReplyTarget, String) -> Unit)? = null,
-  onOpenDesktop: (ChatQuestionPrompt) -> Unit,
-  modifier: Modifier = Modifier,
   photoHealthState: ChatController.PhotoHealthState =
     if (healthOk) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   newChat: @Composable (Modifier) -> Unit = {},
