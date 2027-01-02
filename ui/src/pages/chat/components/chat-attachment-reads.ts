@@ -25,6 +25,81 @@ registerChatComposerEnglish();
 
 const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
 
+type FinishAttachmentWorker<Reason> = (file?: File | null, reason?: Reason) => void;
+
+type AttachmentWorkerJob<Request, Response, Reason> = {
+  signal: AbortSignal;
+  createWorker: () => Worker;
+  request: Request;
+  once?: boolean;
+  onMessage: (data: Response, finish: FinishAttachmentWorker<Reason>) => void;
+  failure: (reason?: Reason) => Error;
+  beforePost?: (fail: () => void) => void;
+  onFinish?: () => void;
+};
+
+export function createChatAttachmentWorkerQueue<Request, Response, Reason = never>() {
+  let queue = Promise.resolve();
+  return (job: AttachmentWorkerJob<Request, Response, Reason>): Promise<File> => {
+    const result = queue.then(() => {
+      job.signal.throwIfAborted();
+      return new Promise<File>((resolve, reject) => {
+        const worker = job.createWorker();
+        const listeners = new AbortController();
+        const listenerOptions = { signal: listeners.signal, once: job.once };
+        let settled = false;
+        const finish: FinishAttachmentWorker<Reason> = (file, reason) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          job.onFinish?.();
+          listeners.abort();
+          worker.terminate();
+          if (file && !job.signal.aborted) {
+            resolve(file);
+          } else {
+            reject(job.failure(reason));
+          }
+        };
+        const fail = () => finish();
+        listen(job.signal, "abort", fail, { ...listenerOptions, once: true });
+        listen(
+          worker,
+          "message",
+          ({ data }: MessageEvent<Response>) => {
+            if (!settled) {
+              job.onMessage(data, finish);
+            }
+          },
+          listenerOptions,
+        );
+        listen(
+          worker,
+          "error",
+          (event) => {
+            event.preventDefault();
+            fail();
+          },
+          listenerOptions,
+        );
+        listen(worker, "messageerror", fail, listenerOptions);
+        job.beforePost?.(fail);
+        try {
+          worker.postMessage(job.request, []);
+        } catch {
+          fail();
+        }
+      });
+    });
+    queue = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  };
+}
+
 async function loadOptionalAttachmentModule<T>(load: () => Promise<T>): Promise<T> {
   try {
     return await trackForegroundActivity(load());

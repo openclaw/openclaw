@@ -1,5 +1,5 @@
-import { listen } from "../../../lib/reactive/listener.ts";
 import type { ChatAttachmentImageRequest } from "./chat-attachment-image.ts";
+import { createChatAttachmentWorkerQueue } from "./chat-attachment-reads.ts";
 
 async function checkResizeSource(file: File, signal: AbortSignal): Promise<void> {
   const header = new DataView(await file.slice(0, 33).arrayBuffer());
@@ -38,7 +38,7 @@ async function checkResizeSource(file: File, signal: AbortSignal): Promise<void>
   throw new Error("PNG image data is missing");
 }
 
-let preparationQueue = Promise.resolve();
+const enqueueResize = createChatAttachmentWorkerQueue<ChatAttachmentImageRequest, File | null>();
 
 export async function resizeChatAttachmentImage(
   file: File,
@@ -50,61 +50,20 @@ export async function resizeChatAttachmentImage(
   onProcessingChange(true);
   await checkResizeSource(file, signal);
   onProcessingChange(false);
-  const prepared = preparationQueue.then(() => {
-    signal.throwIfAborted();
-    onProcessingChange(true);
-    return new Promise<File>((resolve, reject) => {
-      const worker = new Worker(new URL("./chat-attachment-image.worker.ts", import.meta.url), {
+  return enqueueResize({
+    signal,
+    request: { file, maxBytes },
+    createWorker: () => {
+      onProcessingChange(true);
+      return new Worker(new URL("./chat-attachment-image.worker.ts", import.meta.url), {
         type: "module",
       });
-      const listeners = new AbortController();
-      const listenerOptions = { once: true, signal: listeners.signal };
-      let settled = false;
-      const finish = (result: File | null) => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        listeners.abort();
-        worker.terminate();
-        if (result && !signal.aborted) {
-          resolve(result);
-        } else {
-          reject(
-            signal.aborted
-              ? new DOMException("Image preparation aborted", "AbortError")
-              : new Error("Image preparation failed"),
-          );
-        }
-      };
-      const abort = () => finish(null);
-      listen(signal, "abort", abort, listenerOptions);
-      listen(
-        worker,
-        "message",
-        ({ data }: MessageEvent<File | null>) => finish(data),
-        listenerOptions,
-      );
-      listen(
-        worker,
-        "error",
-        (event) => {
-          event.preventDefault();
-          finish(null);
-        },
-        listenerOptions,
-      );
-      listen(worker, "messageerror", () => finish(null), listenerOptions);
-      try {
-        worker.postMessage({ file, maxBytes } satisfies ChatAttachmentImageRequest, []);
-      } catch {
-        finish(null);
-      }
-    });
+    },
+    once: true,
+    onMessage: (data, finish) => finish(data),
+    failure: () =>
+      signal.aborted
+        ? new DOMException("Image preparation aborted", "AbortError")
+        : new Error("Image preparation failed"),
   });
-  preparationQueue = prepared.then(
-    () => {},
-    () => {},
-  );
-  return prepared;
 }
