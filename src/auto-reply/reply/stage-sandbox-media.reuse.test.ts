@@ -7,6 +7,7 @@ import { detectAndLoadPromptImages } from "../../agents/embedded-agent-runner/ru
 import * as workerAuthority from "../../infra/worker-mutation-authority.js";
 import type { MediaFact } from "../../media/media-facts.js";
 import { getMediaDir } from "../../media/store.js";
+import { withGroupThreadTurn } from "../group-thread-context.js";
 import {
   createSandboxMediaContexts,
   withSandboxMediaTempHome,
@@ -99,6 +100,25 @@ it.for<Partial<MsgContext>>([
   await fs.writeFile(second, "edited in the second turn");
   expect(await read(first)).toBe(CLIP);
   expect(await workspace.deliver()).toBe(first);
+});
+
+it("reuses an upload only within its group thread round", async ({ workspace }) => {
+  const media = [await workspace.receive(CLIP)];
+  const stageRound = (round: number) => {
+    const messageId = round === 1 ? "100" : `group-thread:100:main:${round}`;
+    const message = { MessageSid: messageId, MessageSidFull: "100" };
+    return withGroupThreadTurn(
+      { turn: { agentId: "main", name: "Main", round, messageId }, recordReply: vi.fn() },
+      async () => (await workspace.stage(media, message)).paths[0]!,
+    );
+  };
+  const first = await stageRound(1);
+  const second = await stageRound(2);
+  expect(second).not.toBe(first);
+  expect(await stageRound(2)).toBe(second);
+  await fs.writeFile(second, "edited in round two");
+  expect(await read(first)).toBe(CLIP);
+  expect(await stageRound(1)).toBe(first);
 });
 
 it("copies every delivery of a message without an id", async ({ workspace }) => {

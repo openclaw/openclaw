@@ -43,6 +43,7 @@ import { allocateHostInputRoot, getMediaDir, saveMediaBuffer } from "../../media
 import { runCommandWithTimeout } from "../../process/exec.js";
 import type { SkillSnapshot } from "../../skills/types.js";
 import { CONFIG_DIR } from "../../utils.js";
+import { getGroupThreadTurn } from "../group-thread-context.js";
 import type { RuntimeMsgContext as MsgContext, TemplateContext } from "../templating.js";
 
 const SCP_STDERR_TAIL_CHARS = 16_384;
@@ -212,6 +213,7 @@ async function stageSandboxMediaIntoWorkspace(
 
   const messageId =
     normalizeOptionalString(ctx.MessageSidFull) ?? normalizeOptionalString(ctx.MessageSid);
+  const groupTurn = getGroupThreadTurn();
   const reuseScope =
     messageId && !remoteBridge && (sandbox || effectiveWorkspaceDir === workspaceDir)
       ? [
@@ -222,6 +224,7 @@ async function stageSandboxMediaIntoWorkspace(
           ctx.MessageThreadId,
           ctx.SenderId ?? ctx.From,
           messageId,
+          ...(groupTurn && groupTurn.round > 1 ? [groupTurn.messageId] : []),
         ]
       : undefined;
   const inputDirectory = stagedInputDirectory(crypto.randomUUID());
