@@ -73,7 +73,7 @@ it("supplies unchecked document labels only when an owner cannot retrieve record
   expect(index.appendSystemContext).not.toContain(room);
   const hint = async (lookup: boolean) => {
     const results = await Promise.all(
-      f.hookList.before_prompt_build!.map((hook) =>
+      (f.hookList.before_prompt_build ?? []).map((hook) =>
         hook(event, {
           ...context,
           toolAuthority: {

@@ -176,8 +176,8 @@ was saved.
 
 The Knowledge Index lists these claims by ID. The agent uses `knowledge_record`
 when available. It can also check claims with `knowledge_lookup` or
-`knowledge_grep`. If an owner’s private chat has no way to retrieve the record,
-the agent gets the saved title labeled as an unchecked snapshot.
+`knowledge_grep`. If an owner’s private chat has no way to retrieve records,
+the agent gets the saved titles of listed document claims as unchecked snapshots.
 General memory search and the attribution line of a saved
 record identify the quote as an unchecked snapshot.
 `knowledge_records`, `knowledge_timeline` and `knowledge_evidence_read` show saved

@@ -160,8 +160,9 @@ export async function retainRememberDocument(
     },
     passage: passage.excerptTruncated ? undefined : passage.excerpt,
   });
+  const match = matchSavedPassage(quote);
   const read = (evidence: Parameters<typeof evidencePassageReader>[0]) =>
-    evidencePassageReader(evidence, REMEMBER_EXCERPT_MAX_BYTES, undefined, matchSavedPassage(quote));
+    evidencePassageReader(evidence, REMEMBER_EXCERPT_MAX_BYTES, undefined, match);
   if ("source" in document) {
     const original = expandEvidence(document, (file) => readSourceDescriptor(root, file));
     return result(original, withEvidenceFile(root, original.path, read({ ...original, quote })));
