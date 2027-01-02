@@ -1,5 +1,6 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { chunkText } from "../../../packages/markdown-core/src/chunk-text.js";
+import { isCodeHeavySpeechText, normalizeSpeechText } from "../../../src/tts/speech-text.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { speechPlaybackBlob } from "./speech-playback.runtime.ts";
 import type { SpeechSegment } from "./speech-playback.ts";
@@ -48,7 +49,10 @@ export async function synthesizeAndPlay(params: {
         return undefined;
       }
       for (const part of chunkText(next.value.text, maxTextLength)) {
-        chunks.push({ text: part, signal: next.value.signal });
+        const spokenAsCue = method === "talk.speak" && isCodeHeavySpeechText(part);
+        if (spokenAsCue || normalizeSpeechText(part)) {
+          chunks.push({ text: part, signal: next.value.signal });
+        }
       }
     }
     return undefined;
