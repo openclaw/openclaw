@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -816,10 +816,10 @@ describe("chat pane retained presentation lifecycle", () => {
 
   it.each(["disconnected", "storage readiness", "account change"] as const)(
     "retains the submitted text and file through %s",
-    async (scenario, test) => {
+    async (scenario) => {
       installOutboxBrowserStorage();
       vi.stubGlobal("sessionStorage", createStorageMock());
-      test.onTestFinished(() => {
+      onTestFinished(() => {
         vi.restoreAllMocks();
       });
       const target = "agent:main:new-chat";
