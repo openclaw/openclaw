@@ -116,7 +116,7 @@ fails with `UNAVAILABLE`.
 | Method                                                                          | Use                                                                                                          |
 | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `wake`                                                                          | Send text to the agent now or with the next heartbeat.                                                       |
-| `cron.get`, `cron.list`, `cron.status`                                          | Read scheduled jobs.                                                                                         |
+| `cron.get`, `cron.list`, `cron.status`                                          | Read scheduled jobs. Advertise `cron-disabled-by` to have `cron.status` say why scheduling is off.           |
 | `cron.add`, `cron.update`, `cron.remove`                                        | Change scheduled jobs. `cron.add` can omit `name`; the Gateway then derives one from the prompt.             |
 | `cron.run`                                                                      | Start a job now.                                                                                             |
 | `cron.runs`                                                                     | Read run history. Filter with `runId`.                                                                       |

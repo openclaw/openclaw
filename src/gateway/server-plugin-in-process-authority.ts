@@ -607,6 +607,8 @@ export function resolveInProcessGatewayDispatch(
   });
   if (method === "chat.history") {
     baseSyntheticClient.connect.caps = [GATEWAY_CLIENT_CAPS.CHAT_HISTORY_QUEUE_OBSERVATION];
+  } else if (method === "cron.status") {
+    baseSyntheticClient.connect.caps = [GATEWAY_CLIENT_CAPS.CRON_DISABLED_BY];
   }
   const scopedStreamClient = options?.nodeInvokeStream ? scope?.client : undefined;
   const syntheticClient = projectPluginRuntimeClientExecution({

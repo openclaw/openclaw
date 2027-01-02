@@ -459,6 +459,37 @@ function expectIsolatedRunFields(fields: Record<string, unknown>) {
 }
 
 describe("buildGatewayCronService", () => {
+  it.each([
+    { enabled: undefined, skip: undefined, disabledBy: undefined },
+    { enabled: true, skip: "0", disabledBy: undefined },
+    { enabled: false, skip: undefined, disabledBy: ["cron.enabled"] },
+    { enabled: undefined, skip: "1", disabledBy: ["OPENCLAW_SKIP_CRON"] },
+    { enabled: true, skip: "1", disabledBy: ["OPENCLAW_SKIP_CRON"] },
+    { enabled: false, skip: "1", disabledBy: ["cron.enabled", "OPENCLAW_SKIP_CRON"] },
+  ])(
+    "reports what turned scheduling off: config=$enabled env=$skip",
+    async ({ enabled, skip, disabledBy }) => {
+      const cfg = createCronConfig("disabled-by");
+      const env = { ...process.env, OPENCLAW_SKIP_CRON: skip };
+      const lazy = createLazyGatewayCronState({
+        cfg: { ...cfg, cron: { ...cfg.cron, enabled } },
+        deps: {} as CliDeps,
+        broadcast: () => {},
+        storePath: resolveDefaultCronStorePath(env),
+        env,
+        scheduler: createTestGatewayScheduler(),
+      });
+      try {
+        const status = await lazy.cron.status();
+        expect(status.enabled).toBe(!disabledBy);
+        expect(status.disabledBy).toEqual(disabledBy);
+        expect(lazy.cronEnabled).toBe(status.enabled);
+      } finally {
+        await lazy.cron.stopAndDrain?.();
+      }
+    },
+  );
+
   beforeEach(() => {
     resetActiveCronTaskRunsForTests();
     for (const mock of Object.values(mocks)) {

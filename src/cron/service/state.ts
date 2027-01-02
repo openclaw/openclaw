@@ -16,6 +16,7 @@ import type { CronAgentAvailability } from "../agent-availability.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
+import type { CronDisabledBy } from "../disabled-by.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
@@ -122,6 +123,7 @@ export type CronServiceDeps = {
   log: Logger;
   storePath: string;
   cronEnabled: boolean;
+  cronDisabledBy?: readonly CronDisabledBy[];
   cronConfig?: CronConfig;
   hostExecutionDisabled?: boolean;
   resolveUserTimezone?: () => string | undefined;
@@ -617,6 +619,7 @@ export type CronWakeMode = "now" | "next-heartbeat";
 
 export type CronStatusSummary = {
   enabled: boolean;
+  disabledBy?: readonly CronDisabledBy[];
   triggersEnabled: boolean;
   /** @deprecated Alias for `sqlitePath`. */
   storePath: string;

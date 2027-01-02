@@ -8,6 +8,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { CronDisabledBy } from "../../cron/disabled-by.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import { CronService } from "../../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../../cron/service.test-harness.js";
@@ -70,12 +71,13 @@ const history = {
   ],
 };
 
-function createCronService(storePath: string) {
+function createCronService(storePath: string, cronDisabledBy: CronDisabledBy[] = []) {
   return new CronService({
     scheduler: createTestGatewayScheduler(),
     nowMs: () => Date.now(),
     storePath,
-    cronEnabled: true,
+    cronEnabled: cronDisabledBy.length === 0,
+    cronDisabledBy,
     defaultAgentId: "main",
     sessionStorePath: path.join(path.dirname(storePath), "sessions.json"),
     log: createNoopLogger(),
@@ -270,6 +272,20 @@ describe("automations output contract", () => {
       expect(Value.Errors(outputSchema, result.details), args.action).toEqual([]);
     }
     expect(gatewayCall).toHaveBeenCalledTimes(4);
+  });
+
+  it("accepts the reason scheduling is off", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = createCronService(storePath, ["cron.enabled", "OPENCLAW_SKIP_CRON"]);
+    onTestFinished(() => cron.stop());
+    mockGateway(vi.fn().mockResolvedValue(await cron.status()));
+    const tool = createCronTool();
+    const result = await tool.execute("scheduling-off", { action: "status" });
+    expect(result.details).toMatchObject({
+      enabled: false,
+      disabledBy: ["cron.enabled", "OPENCLAW_SKIP_CRON"],
+    });
+    expectOutput(tool, result.details);
   });
 
   it("keeps due as the default and explains how to run a future job manually", async () => {

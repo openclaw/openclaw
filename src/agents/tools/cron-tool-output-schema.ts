@@ -103,6 +103,9 @@ const CronListOutputSchema = closedObject({
 
 const CronStatusOutputSchema = closedObject({
   enabled: Type.Boolean(),
+  disabledBy: Type.Optional(
+    Type.Array(Type.Union([Type.Literal("cron.enabled"), Type.Literal("OPENCLAW_SKIP_CRON")])),
+  ),
   triggersEnabled: Type.Optional(Type.Boolean()),
   storePath: Type.Optional(Type.String()),
   storage: Type.Optional(Type.Literal("sqlite")),
