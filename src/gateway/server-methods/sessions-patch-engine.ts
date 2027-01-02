@@ -15,6 +15,8 @@ import { isSessionPermissionSelectionTarget } from "../../config/sessions/permis
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
+import { SqliteSessionMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-error.js";
 import { resolveMissingAgentHarnessSessionError } from "../../sessions/agent-harness-session-key.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
@@ -329,7 +331,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
         run: async () => {
           timing?.mark();
           try {
-            const runPatchGroup = async (group: PreparedPatchTarget[]): Promise<void> => {
+            const runPatchGroup = async (
+              group: PreparedPatchTarget[],
+              options?: patchGroups.SessionPatchGroupOptions,
+            ): Promise<void> => {
               const first = group[0]!;
               const storage = preparation.storage.get(first.index);
               const groupTiming = params.diagnostics?.scope("snapshot");
@@ -347,6 +352,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 }
               };
               let groupCommitted = false;
+              let commitGuardRejected = false;
               let isolateRetry = false;
               try {
                 const selectedSessionKeys = group.flatMap((target) => [
@@ -360,12 +366,17 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
                 const assertCommitAllowed = () => {
-                  assertSessionPatchCommitAllowed({
-                    personalModelSelection,
-                    guards: commitGuards.size ? commitGuards : originalGuards,
-                    archiveTransitions: archiveTransitions.values(),
-                  });
-                  storage?.assertCurrent();
+                  try {
+                    assertSessionPatchCommitAllowed({
+                      personalModelSelection,
+                      guards: commitGuards.size ? commitGuards : originalGuards,
+                      archiveTransitions: archiveTransitions.values(),
+                    });
+                    storage?.assertCurrent();
+                  } catch (error) {
+                    commitGuardRejected = true;
+                    throw error;
+                  }
                 };
                 const projectGroup = async (
                   entries: SqliteLifecycleTargetSnapshot,
@@ -755,6 +766,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                   commitGuards.clear();
                   archiveTransitions.clear();
+                  commitGuardRejected = false;
                   groupTiming?.mark();
                   const catalog = await catalogs.prepare(first.targetAgentId);
                   result = await applyGroup(catalog);
@@ -783,15 +795,11 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                 }
               } catch (error) {
-                if (
+                const confirmedRollback =
                   !groupCommitted &&
-                  group.length > 1 &&
-                  group.some(
-                    (target) =>
-                      target.fullPatch.archived === true &&
-                      target.fullPatch.expectedSidebarAncestors !== undefined,
-                  )
-                ) {
+                  !hasSqliteWorkerOutcomeUnknown(error) &&
+                  (commitGuardRejected || error instanceof SqliteSessionMutationConflictError);
+                if (options?.isolateOnPreCommitFailure && group.length > 1 && confirmedRollback) {
                   for (const target of group) {
                     target.permissionChange?.finish();
                     target.permissionChange = undefined;

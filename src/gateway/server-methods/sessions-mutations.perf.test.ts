@@ -17,6 +17,7 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import * as replacementProjection from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import * as sessionWrite from "../../config/sessions/session-accessor.sqlite-scope.js";
 import * as childEntriesRead from "../../config/sessions/session-entry-children-read.js";
 import { prepareSessionEntrySourceAssertions } from "../../config/sessions/session-entry-source-authority.js";
@@ -28,6 +29,7 @@ import {
 } from "../../config/sessions/session-transcript-worker-resources.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "../../config/sessions/store-maintenance-preserve.js";
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -41,6 +43,7 @@ import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as patchProjection from "../sessions-patch.js";
+import type { WorkerSessionPlacementRecord } from "../worker-environments/placement-record.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
 import { createSessionMutationContext } from "./sessions-mutations.native-consent.test-support.js";
 import { createSessionMutationTestClient } from "./sessions-mutations.owner.test-support.js";
@@ -60,6 +63,35 @@ const normalizeSql = (sql: string) => sql.toLowerCase().replaceAll(/\s+/g, " ").
 const sessionScope = (sessionKey: string) => ({ agentId: "main", sessionKey });
 const seedSession = (key: string, sessionId: string, entry: Partial<SessionEntry>) =>
   upsertSessionEntryCore(sessionScope(key), { sessionId, ...entry });
+const treeRootTarget = (node: { key: string; sessionId: string }) => ({
+  key: node.key,
+  expectedSessionId: node.sessionId,
+  expectedSidebarParentKey: null,
+  expectedSidebarRoot: false,
+  expectedCategory: null,
+  expectedArchived: false,
+});
+const treeChildTarget = (
+  child: { key: string; sessionId: string },
+  parent: { key: string; sessionId: string },
+) => ({
+  key: child.key,
+  expectedSessionId: child.sessionId,
+  expectedSidebarParentKey: parent.key,
+  expectedSidebarRoot: false,
+  expectedCategory: null,
+  expectedArchived: false,
+  expectedSidebarAncestors: [
+    {
+      key: parent.key,
+      agentId: "main",
+      expectedSessionId: parent.sessionId,
+      expectedSidebarParentKey: null,
+      expectedSidebarRoot: false,
+      expectedCategory: null,
+    },
+  ],
+});
 
 test.for([
   { patch: { unread: false }, count: 1, stale: false, noop: false },
@@ -635,32 +667,8 @@ test("sessions.patchMany batches nested sidebar tree archive by depth and archiv
     });
 
     const targets = [
-      ...children.map((child) => ({
-        key: child.key,
-        expectedSessionId: child.sessionId,
-        expectedSidebarParentKey: child.parent.key,
-        expectedSidebarRoot: false,
-        expectedCategory: null,
-        expectedArchived: false,
-        expectedSidebarAncestors: [
-          {
-            key: child.parent.key,
-            agentId: "main",
-            expectedSessionId: child.parent.sessionId,
-            expectedSidebarParentKey: null,
-            expectedSidebarRoot: false,
-            expectedCategory: null,
-          },
-        ],
-      })),
-      ...parents.map((parent) => ({
-        key: parent.key,
-        expectedSessionId: parent.sessionId,
-        expectedSidebarParentKey: null,
-        expectedSidebarRoot: false,
-        expectedCategory: null,
-        expectedArchived: false,
-      })),
+      ...children.map((child) => treeChildTarget(child, child.parent)),
+      ...parents.map(treeRootTarget),
     ];
 
     const respond = vi.fn();
@@ -718,44 +726,7 @@ test("sessions.patchMany isolates a late tree-ancestor conflict and archives the
         return originalProject(params);
       });
 
-    const targets = [
-      {
-        key: childA.key,
-        expectedSessionId: childA.sessionId,
-        expectedSidebarParentKey: parentA.key,
-        expectedSidebarRoot: false,
-        expectedCategory: null,
-        expectedArchived: false,
-        expectedSidebarAncestors: [
-          {
-            key: parentA.key,
-            agentId: "main",
-            expectedSessionId: parentA.sessionId,
-            expectedSidebarParentKey: null,
-            expectedSidebarRoot: false,
-            expectedCategory: null,
-          },
-        ],
-      },
-      {
-        key: childB.key,
-        expectedSessionId: childB.sessionId,
-        expectedSidebarParentKey: parentB.key,
-        expectedSidebarRoot: false,
-        expectedCategory: null,
-        expectedArchived: false,
-        expectedSidebarAncestors: [
-          {
-            key: parentB.key,
-            agentId: "main",
-            expectedSessionId: parentB.sessionId,
-            expectedSidebarParentKey: null,
-            expectedSidebarRoot: false,
-            expectedCategory: null,
-          },
-        ],
-      },
-    ];
+    const targets = [treeChildTarget(childA, parentA), treeChildTarget(childB, parentB)];
 
     const respond = vi.fn();
     await sessionMutationHandlers["sessions.patchMany"]!({
@@ -773,6 +744,154 @@ test("sessions.patchMany isolates a late tree-ancestor conflict and archives the
     ]);
     expect(loadSessionEntry(sessionScope(childA.key))?.archivedAt).toBeUndefined();
     expect(loadSessionEntry(sessionScope(childB.key))?.archivedAt).toEqual(expect.any(Number));
+  });
+});
+
+test("sessions.patchMany isolates a late placement refusal in the root wave of a tree archive", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const rootA = { key: "agent:main:root-wave-a", sessionId: "session-root-wave-a" };
+    const rootB = { key: "agent:main:root-wave-b", sessionId: "session-root-wave-b" };
+    const childA = { key: "agent:main:root-wave-child-a", sessionId: "session-root-wave-child-a" };
+    await seedSession(rootA.key, rootA.sessionId, { updatedAt: 1 });
+    await seedSession(rootB.key, rootB.sessionId, { updatedAt: 2 });
+    await seedSession(childA.key, childA.sessionId, {
+      updatedAt: 3,
+      parentSessionKey: rootA.key,
+      $sidebarParentKey: rootA.key,
+    });
+
+    const placements = new Map<string, WorkerSessionPlacementRecord>();
+    let mutated = false;
+    const originalProject = patchProjection.projectSessionsPatchEntry;
+    using _ = vi
+      .spyOn(patchProjection, "projectSessionsPatchEntry")
+      .mockImplementation((params) => {
+        if (!mutated && params.storeKey === rootB.key) {
+          mutated = true;
+          placements.set(rootA.sessionId, {
+            sessionId: rootA.sessionId,
+            agentId: "main",
+            sessionKey: rootA.key,
+            state: "requested",
+            generation: 1,
+            executionMode: "worker-turn",
+            turnClaim: null,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            stateChangedAtMs: 1,
+            environmentId: null,
+            activeOwnerEpoch: null,
+            workspaceBaseManifestRef: null,
+            remoteWorkspaceDir: null,
+            workerBundleHash: null,
+            lastTranscriptAckCursor: null,
+            lastLiveEventAckCursor: null,
+            terminalReason: null,
+            terminalAtMs: null,
+            recoveryError: null,
+          });
+        }
+        return originalProject(params);
+      });
+
+    const context = {
+      ...createSessionMutationContext(),
+      workerSessionPlacementService: {
+        getMany: (sessionIds: readonly string[]) => {
+          const found = new Map<string, WorkerSessionPlacementRecord>();
+          for (const sessionId of sessionIds) {
+            const record = placements.get(sessionId);
+            if (record) {
+              found.set(sessionId, record);
+            }
+          }
+          return found;
+        },
+        getManyAsync: async (sessionIds: readonly string[]) => {
+          const found = new Map<string, WorkerSessionPlacementRecord>();
+          for (const sessionId of sessionIds) {
+            const record = placements.get(sessionId);
+            if (record) {
+              found.set(sessionId, record);
+            }
+          }
+          return found;
+        },
+      },
+    };
+
+    const respond = vi.fn();
+    await sessionMutationHandlers["sessions.patchMany"]!({
+      req: { type: "req", id: "archive-root-wave-isolate", method: "sessions.patchMany" },
+      params: {
+        targets: [treeChildTarget(childA, rootA), treeRootTarget(rootA), treeRootTarget(rootB)],
+        patch: { archived: true },
+      },
+      respond,
+      context,
+      client: humanClient(),
+    } as never);
+
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1].outcomes).toMatchObject([
+      { key: childA.key, ok: true },
+      { key: rootA.key, ok: false },
+      { key: rootB.key, ok: true },
+    ]);
+    expect(loadSessionEntry(sessionScope(childA.key))?.archivedAt).toEqual(expect.any(Number));
+    expect(loadSessionEntry(sessionScope(rootA.key))?.archivedAt).toBeUndefined();
+    expect(loadSessionEntry(sessionScope(rootB.key))?.archivedAt).toEqual(expect.any(Number));
+  });
+});
+
+test("sessions.patchMany does not retry a tree archive wave after an outcome-unknown write failure", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await captureRuntimeConfigAsyncReader()();
+    const parentA = { key: "agent:main:unk-parent-a", sessionId: "session-unk-parent-a" };
+    const parentB = { key: "agent:main:unk-parent-b", sessionId: "session-unk-parent-b" };
+    const childA = { key: "agent:main:unk-child-a", sessionId: "session-unk-child-a" };
+    const childB = { key: "agent:main:unk-child-b", sessionId: "session-unk-child-b" };
+    await seedSession(parentA.key, parentA.sessionId, { updatedAt: 1 });
+    await seedSession(parentB.key, parentB.sessionId, { updatedAt: 2 });
+    await seedSession(childA.key, childA.sessionId, {
+      updatedAt: 3,
+      parentSessionKey: parentA.key,
+      $sidebarParentKey: parentA.key,
+    });
+    await seedSession(childB.key, childB.sessionId, {
+      updatedAt: 4,
+      parentSessionKey: parentB.key,
+      $sidebarParentKey: parentB.key,
+    });
+
+    let writeAttempts = 0;
+    using _ = vi
+      .spyOn(replacementProjection, "applySessionEntryCanonicalReplacements")
+      .mockImplementation(async (params) => {
+        writeAttempts++;
+        params.assertCommitAllowed?.();
+        throw new SqliteWorkerError("Accepted write outcome is unknown", "outcome-unknown");
+      });
+
+    const respond = vi.fn();
+    await sessionMutationHandlers["sessions.patchMany"]!({
+      req: { type: "req", id: "archive-tree-outcome-unknown", method: "sessions.patchMany" },
+      params: {
+        targets: [treeChildTarget(childA, parentA), treeChildTarget(childB, parentB)],
+        patch: { archived: true },
+      },
+      respond,
+      context: createSessionMutationContext(),
+      client: humanClient(),
+    } as never);
+
+    expect(writeAttempts).toBe(1);
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(respond.mock.calls[0]?.[1].outcomes).toMatchObject([
+      { key: childA.key, ok: false },
+      { key: childB.key, ok: false },
+    ]);
   });
 });
 

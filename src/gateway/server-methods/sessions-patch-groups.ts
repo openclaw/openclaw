@@ -30,9 +30,13 @@ function groupByPhysicalStore(targets: readonly PreparedPatchTarget[]) {
   return groupRecords(targets, (target) => target.storePath + "\0" + target.targetAgentId);
 }
 
+export type SessionPatchGroupOptions = {
+  isolateOnPreCommitFailure?: boolean;
+};
+
 export async function runSessionPatchGroups(
   targets: readonly PreparedPatchTarget[],
-  apply: (group: PreparedPatchTarget[]) => Promise<void>,
+  apply: (group: PreparedPatchTarget[], options?: SessionPatchGroupOptions) => Promise<void>,
 ): Promise<void> {
   const ready = targets.filter(
     (target) => target.fullPatch.archived !== true || target.archivePreparation !== undefined,
@@ -83,12 +87,16 @@ export async function runSessionPatchGroups(
           }
           break;
         }
-        await Promise.all(Array.from(groupByPhysicalStore(wave).values(), apply));
+        await Promise.all(
+          Array.from(groupByPhysicalStore(wave).values(), (group) =>
+            apply(group, { isolateOnPreCommitFailure: group.length > 1 }),
+          ),
+        );
         remaining = deferred;
       }
     }
     return;
   }
   const groups = groupByPhysicalStore(ready);
-  await Promise.all(Array.from(groups.values(), apply));
+  await Promise.all(Array.from(groups.values(), (group) => apply(group)));
 }
