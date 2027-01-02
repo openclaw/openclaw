@@ -242,6 +242,7 @@ export async function sendGatewayHello(
           : []),
         GATEWAY_SERVER_CAPS.CHAT_INPUT_CUSTODY,
         GATEWAY_SERVER_CAPS.CHAT_SEND_REQUIRE_IDLE,
+        GATEWAY_SERVER_CAPS.CHAT_SEND_REPLACES_QUEUED,
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
@@ -316,6 +317,7 @@ export async function sendGatewayHello(
           ? [GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS]
           : []),
         GATEWAY_SERVER_CAPS.SESSION_ABORT_KEEPS_QUEUE,
+        GATEWAY_SERVER_CAPS.SESSION_QUEUE_CONTROL,
         GATEWAY_SERVER_CAPS.SESSION_APPROVAL_RECIPIENTS,
         GATEWAY_SERVER_CAPS.SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
         ...(role === "operator" ? [GATEWAY_SERVER_CAPS.SESSION_MESSAGE_ORDER] : []),

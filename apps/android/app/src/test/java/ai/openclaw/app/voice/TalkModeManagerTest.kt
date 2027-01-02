@@ -1246,12 +1246,19 @@ class TalkModeManagerTest {
 
         val notice = checkNotNull(proof.manager.failureNotice.value) { "The failed reply must stay noticed while Talk listens again" }
         assertEquals("Speak failed: synthesis failed", notice.text)
+        assertEquals("Synthetic native reply", notice.unspokenReply)
         proof.manager.acknowledgeFailure(notice)
         assertNull(proof.manager.failureNotice.value)
         assertEquals(
           "Listening — Native Talk: Gateway did not advertise GPT-Live relay support; using device speech recognition and configured Talk voice.",
           proof.manager.statusText.value,
         )
+
+        val conversation = proof.manager.conversation
+        assertEquals(listOf("Speak this reply", "Synthetic native reply"), conversation.value.map { it.text })
+        proof.manager.setEnabled(false)
+        proof.manager.setEnabled(true)
+        assertTrue("A new conversation must not open on earlier words", conversation.value.isEmpty())
       }
     }
 

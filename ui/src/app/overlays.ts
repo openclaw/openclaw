@@ -74,6 +74,7 @@ export function createApplicationOverlays(
     accessGeneration: number;
     grantGeneration: number;
     id: string;
+    recorded?: import("./approval-records.ts").ApprovalOutcome;
   } | null = null;
   let readback: ReturnType<typeof import("./overlays-readback.ts").createOverlayReadback> | null =
     null;
@@ -392,6 +393,10 @@ export function createApplicationOverlays(
       }
       const previousCount = promptState.execApprovalQueue.length;
       for (const event of events) {
+        if (approvalDecision?.id === event.approval.id) {
+          approvalDecision.recorded = event.approval;
+        }
+        readback?.record(event.approval.id, event.approval);
         clearResolvedExecApprovalPrompt(promptState, event.approval.id);
       }
       if (promptState.execApprovalQueue.length !== previousCount) {
@@ -419,7 +424,7 @@ export function createApplicationOverlays(
       }
       promptState.execApprovalBusy = true;
       promptState.execApprovalErrors.delete(active.id);
-      const operation = {
+      const operation: NonNullable<typeof approvalDecision> = {
         client,
         epoch: connectedEpoch,
         accessGeneration: approvalAccessGeneration,
@@ -454,7 +459,7 @@ export function createApplicationOverlays(
             return;
           }
         }
-        const outcome = await readback.send(client, active, decision);
+        const outcome = operation.recorded ?? (await readback.send(client, active, decision));
         if (!isCurrentOperation()) {
           return;
         }
@@ -466,7 +471,10 @@ export function createApplicationOverlays(
           operation.accessGeneration === approvalAccessGeneration &&
           operation.grantGeneration === approvalGrantGeneration
         ) {
-          if (readback) {
+          if (readback && operation.recorded) {
+            readback.present({ approval: active }, operation.recorded);
+            publish();
+          } else if (readback) {
             readBack = readback.track(active, error);
           } else {
             promptState.execApprovalErrors.set(active.id, formatUiError(error));

@@ -515,6 +515,7 @@ export async function admitChatSend(
           acpMeta,
         );
         const idleForInput =
+          !p.replacesQueued &&
           (localInput || params.sessionCreate === true || p.requireIdle === true) &&
           replyTargets.expectedActiveReplyOperation === undefined &&
           !(admittedRunAbort.entry && hasEarlierTurnInput(admittedRunAbort.entry.input)) &&
@@ -523,7 +524,7 @@ export async function admitChatSend(
             sessionId: admittedSessionId,
             sessionKeys: [sessionKey],
           }) === undefined &&
-          !isRestoredInputPaused(clientRunId, latestEntry?.queuePausedAt) &&
+          !isRestoredInputPaused(clientRunId, latestEntry) &&
           !isChatSendSessionAwaitingResult(session, latestEntry);
         if (p.requireIdle && !idleForInput) {
           throw new Error(CHAT_SESSION_BUSY);

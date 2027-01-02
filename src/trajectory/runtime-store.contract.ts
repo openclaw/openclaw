@@ -31,6 +31,7 @@ export type SqliteTrajectoryRuntimeAppend = Pick<
   SqliteTrajectoryRuntimeScope,
   "sessionId" | "maxRuntimeBytes" | "maxGlobalRuntimeBytes"
 > & {
+  postgresSessionKey?: readonly string[];
   events: readonly SerializedTrajectoryEvent[];
   windowFacts?: TrajectoryRuntimeWindowFacts;
   discardPrevious?: boolean;

@@ -11,6 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isPathInside } from "@openclaw/fs-safe/path";
+import { SANDBOX_NODE_ARCHIVE, SANDBOX_NODE_ASSETS } from "../src/shared/sandbox-node-runtime.ts";
 import { ensureKyselyTypes } from "./generate-kysely-types.mts";
 import { BUNDLED_PLUGIN_BUILD_ENV_NAMES } from "./lib/bundled-plugin-build-entries.mjs";
 import { BUNDLED_PLUGIN_PATH_PREFIX } from "./lib/bundled-plugin-paths.mjs";
@@ -266,6 +267,12 @@ function listExistingGeneratedDeclarationOutputPaths(
 
 function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, fsImpl: typeof fs) {
   const protectedPaths = new Set([path.resolve(cwd, "dist/control-ui")]);
+  const sandboxArchive = path.resolve(cwd, SANDBOX_NODE_ASSETS, SANDBOX_NODE_ARCHIVE);
+  try {
+    if (fsImpl.lstatSync(sandboxArchive).isFile()) {
+      protectedPaths.add(sandboxArchive);
+    }
+  } catch {}
   const pendingDirectories = [path.join(cwd, "dist")];
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop()!;
