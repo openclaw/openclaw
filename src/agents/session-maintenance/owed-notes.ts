@@ -1,4 +1,4 @@
-import { getRuntimeConfig } from "../../config/config.js";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
@@ -55,7 +55,7 @@ export function scheduleOwedNotes(
     if (!sessionEntry || !readOwedNotesSource(sessionEntry)) {
       return;
     }
-    const cfg = getRuntimeConfig();
+    const cfg = getRuntimeConfigSnapshot() ?? config;
     const request = await prepareSessionMaintenanceRequest({
       prepared: { cfg, sessionKey, storePath, timeoutMs, runtimePolicySessionKey },
       followupRun: createSessionMaintenanceFollowup({

@@ -478,8 +478,9 @@ export function createRequestBoundaryCompaction(params: {
         return undefined;
       }
       const endedAt = Date.now();
+      const fits = leavesReplyRoom();
       const lifetimeMs =
-        replaced || !leavesReplyRoom()
+        replaced || !fits
           ? undefined
           : resolveReplayCacheLifetimeMs({
               model,
@@ -494,6 +495,7 @@ export function createRequestBoundaryCompaction(params: {
           expiresAt: endedAt + (lifetimeMs ?? 0),
           endedAt,
           ...idle,
+          ...(fits ? {} : { expiresAt: endedAt }),
           source,
           result,
           notesDue: true,
