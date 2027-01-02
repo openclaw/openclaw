@@ -295,7 +295,7 @@ function bindChannelNamesWhenSeen(
     }
     const current =
       mode === "fresh" ? info : await resolveChannelName(channelId, eventScope, "fresh");
-    if (!current.name) {
+    if (!current.name || !ctx.isRuntimePolicyCurrent()) {
       return info;
     }
     const keys = keysFor(current);
@@ -303,9 +303,7 @@ function bindChannelNamesWhenSeen(
       keys.forEach((key) => bindings.set(key, channelId));
       ctx.channelsConfig = mergeSlackBoundChannelEntries(ctx.channelsConfig, bindings);
       ctx.channelsConfigKeys = Object.keys(ctx.channelsConfig ?? {});
-      if (ctx.isRuntimePolicyCurrent()) {
-        setSlackChannelPolicyBindings(ctx.accountId, bindings);
-      }
+      setSlackChannelPolicyBindings(ctx.accountId, bindings);
     }
     return current;
   };

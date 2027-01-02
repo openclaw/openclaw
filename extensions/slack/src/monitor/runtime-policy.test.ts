@@ -1,6 +1,10 @@
 import type { App } from "@slack/bolt";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveSlackGroupToolPolicy } from "../group-policy.js";
 import { resolveSlackChannelConfig } from "./channel-config.js";
 import { createMonitorTestContext } from "./monitor-context.test-support.js";
@@ -51,6 +55,8 @@ async function setup(
 }
 
 describe("Slack channel settings by name", () => {
+  afterEach(() => clearRuntimeConfigSnapshot());
+
   it.each([
     ["failed", () => Promise.reject(new Error("internal_error"))],
     ["did not list the channel", async () => [{ input: "#ops", resolved: false }]],
@@ -109,5 +115,27 @@ describe("Slack channel settings by name", () => {
     });
     expect(await seenName("C0AAAAAAAAA")).toBe("ops");
     expect(await see("C0AAAAAAAAA")).toEqual({ allowed: false, tools: undefined });
+  });
+
+  it("don't apply to a request that was waiting for Slack when the entry was removed", async () => {
+    lookup.mockImplementation(() => Promise.reject(new Error("internal_error")));
+    const channels = { "#ops": {}, C0123456789: {} };
+    const use = (entries: Record<string, object>) => {
+      const cfg = {
+        channels: { slack: { groupPolicy: "allowlist", channels: entries } },
+      } as OpenClawConfig;
+      setRuntimeConfigSnapshot(cfg, cfg);
+    };
+    use(channels);
+    const { see } = await setup(
+      {
+        get C0AAAAAAAAA() {
+          use({ C0123456789: {} });
+          return "ops";
+        },
+      },
+      channels,
+    );
+    expect((await see("C0AAAAAAAAA")).allowed).toBe(false);
   });
 });
