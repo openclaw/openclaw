@@ -41,6 +41,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     ),
     doctorDatabaseBloat: runtimeProcessEntrypoint("commands/doctor-db-bloat.worker"),
     backupDatabaseDiscovery: runtimeProcessEntrypoint("infra/backup-database-discovery.worker"),
+    backupScratchProbe: runtimeProcessEntrypoint("infra/backup-scratch-probe.worker"),
     sqliteHeaderProbe: runtimeProcessEntrypoint("infra/sqlite-header-probe.worker"),
     databaseBackup: runtimeProcessEntrypoint("snapshot/database-backup.worker"),
     backupGzip: runtimeProcessEntrypoint("infra/backup-gzip.worker"),
@@ -124,6 +125,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
     authProfileInlineUsage: runtimeProcessEntrypoint("agents/auth-profiles/inline-usage.worker"),
     pluginModelCatalogRead: runtimeProcessEntrypoint("agents/plugin-model-catalog-read.worker"),
     pluginModelCatalogCredentials: runtimeProcessEntrypoint("agents/plugin-model-catalog.worker"),
+    pluginBrowserCompiler: runtimeProcessEntrypoint("plugins/runtime-compiler-host"),
     pluginCaptureNativeResource: runtimeProcessEntrypoint("plugins/plugin-capture-native-resource"),
     pluginMetadataReaders: runtimeProcessEntrypoint(
       "plugins/plugin-metadata-readers.runtime",
@@ -161,6 +163,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "agents/harness/context-engine-turn-outbox.worker",
     ),
     sqliteStore: runtimeProcessEntrypoint("infra/sqlite-store.worker"),
+    sqliteWalTick: runtimeProcessEntrypoint("infra/sqlite-wal-tick.worker"),
     sqliteWriterAdmission: runtimeProcessEntrypoint("infra/sqlite-writer-admission.worker"),
     agentSchemaInspection: runtimeProcessEntrypoint(
       "state/openclaw-agent-schema-inspection.worker",

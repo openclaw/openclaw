@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import {
@@ -9,6 +9,7 @@ import {
   releasePendingReconnectReply,
 } from "../../app/connection-bootstrap.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { GatewayBoardProvider } from "./gateway-provider.ts";
 import { BoardMcpAppViewCache } from "./mcp-app-view-cache.ts";
 import {
@@ -105,11 +106,7 @@ function acquire(
   onTestFinished(() => lease.release());
   return lease;
 }
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 describe("board leases", () => {
   it.each(["hidden", "before render", "explicit", "visible sibling", "retired"] as const)(
     "observes a second foreground hold on a warm board: %s",
@@ -725,6 +722,52 @@ describe("board snapshots and refreshes", () => {
       if (ticket) {
         expect(f.p.widgetFrameUrl("alpha", 1)).toBe("/fresh");
       }
+    },
+  );
+  it.each([false, true])(
+    "keeps a named refresh across a superseded read failure (permanent: %s)",
+    async (permanent) => {
+      vi.useFakeTimers();
+      const original = widget({
+        contentKind: "plugin",
+        pluginKind: "session:report",
+        instanceId: "report-instance",
+        props: { blocks: [{ type: "text", text: "Before" }] },
+      });
+      const initial = snapshot(1, { widgets: [original] });
+      const mutation = snapshot(2, {
+        tabs: [{ ...mainTab, title: "Saved" }],
+        widgets: [original],
+      });
+      const refreshed = {
+        ...mutation,
+        widgets: [{ ...original, props: { blocks: [{ type: "text", text: "After" }] } }],
+      };
+      const f = fixture(initial);
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = createDeferred<BoardSnapshot>();
+      f.request
+        .mockReturnValueOnce(pending.promise)
+        .mockImplementation(async (method) => (method === "board.update" ? mutation : refreshed));
+      const reading = f.p.refreshWidgetFrame(original.name);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.request).toHaveBeenCalledTimes(2);
+      await f.p.applyOps([{ kind: "tab_update", tabId: "main", title: "Saved" }]);
+      pending.reject(
+        permanent
+          ? new GatewayProtocolRequestError({
+              code: "INVALID_REQUEST",
+              message: "Old read failed",
+              retryable: false,
+            })
+          : new Error("Old read failed"),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.p.loadError$.value).toBeNull();
+      expect(f.p.snapshot$.value).toEqual(refreshed);
+      expect(f.p.snapshot$.value.widgets[0]?.props).toEqual(refreshed.widgets[0]?.props);
+      await reading;
+      expect(f.request).toHaveBeenCalledTimes(4);
     },
   );
   it("uses replacement-generation tickets and renews only the current generation", async () => {

@@ -1,7 +1,6 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
-import { bindCacheTtlProjectionPrefixes } from "../../config/sessions/session-cache-ttl-prefix.js";
 import {
   isIndexedSessionEntry,
   partitionSessionFileEntries,
@@ -99,13 +98,51 @@ export function ownSessionTranscriptEntries(
   return detached;
 }
 
+export function bindCacheTtlProjectionPrefixes(
+  bounded: Pick<
+    SessionManagerBoundedView,
+    "cacheTtlProjectionPrefixes" | "activeLeafEntryId" | "parents" | "opaqueParents"
+  >,
+  view: {
+    getBranch(): readonly { id: string }[];
+    getEntry(id: string): { id: string } | undefined;
+  },
+): SessionManagerBoundedView["cacheTtlProjectionPrefixes"] {
+  const prefixes = bounded.cacheTtlProjectionPrefixes;
+  if (!prefixes?.length) {
+    return prefixes;
+  }
+  let visible: Set<string> | undefined;
+  return prefixes.flatMap((prefix) => {
+    if (prefix.anchorIds.some((id) => view.getEntry(id) !== undefined)) {
+      return [prefix];
+    }
+    visible ??= new Set(view.getBranch().map((entry) => entry.id));
+    const seen = new Set<string>();
+    let id = bounded.activeLeafEntryId;
+    let anchorId: string | undefined;
+    while (id && !seen.has(id)) {
+      if (visible.has(id)) {
+        anchorId = id;
+      }
+      if (prefix.anchorIds.includes(id)) {
+        return [{ ...prefix, anchorIds: anchorId ? [anchorId] : [] }];
+      }
+      seen.add(id);
+      const parentId = bounded.parents.get(id);
+      id = parentId === undefined ? (bounded.opaqueParents.get(id) ?? null) : parentId;
+    }
+    return [];
+  });
+}
+
 export function prepareSessionManagerBoundedIndexes(
   bounded: SessionManagerBoundedView,
   entriesByOriginalIndex: readonly (FileEntry | undefined)[],
   readBranch: () => readonly SessionEntry[],
   byId: ReadonlyMap<string, SessionEntry>,
 ) {
-  const boundedFirstKeptById = new Map<string, string>();
+  const boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   for (const [boundaryId, range] of bounded.firstKeptRanges) {
     let firstKeptEntryId = boundaryId;
     for (let index = range.startIndex; index < range.endIndex; index++) {
@@ -115,7 +152,10 @@ export function prepareSessionManagerBoundedIndexes(
         break;
       }
     }
-    boundedFirstKeptById.set(boundaryId, firstKeptEntryId);
+    boundedFirstKeptById.set(boundaryId, {
+      entryId: firstKeptEntryId,
+      truncated: range.truncated === true,
+    });
   }
   const cacheTtlProjectionPrefixes = bindCacheTtlProjectionPrefixes(bounded, {
     getBranch: readBranch,
@@ -338,6 +378,7 @@ export function projectSessionModelContextEntries(
 export function reuseResidentSessionEntryStrings(
   entries: readonly FileEntry[],
   residentEntries: ReadonlyMap<string, SessionEntry>,
+  pending?: PendingWritableTranscriptEntries,
 ): void {
   const samePayload = <T>(left: T, right: unknown): right is T => {
     if (Object.is(left, right)) {
@@ -382,6 +423,10 @@ export function reuseResidentSessionEntryStrings(
     const residentMessage: unknown = Object.getOwnPropertyDescriptor(resident, "message")?.value;
     if (entry.message === residentMessage) {
       continue;
+    }
+    if (Object.isFrozen(entry.message) && pending?.has(entry)) {
+      // The message is replaced below, so its decoded source is unused and would stay in memory.
+      pending.set(entry, undefined);
     }
     if (
       isOwnedTranscriptPayload(entry.message) &&

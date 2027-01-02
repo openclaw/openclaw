@@ -213,6 +213,8 @@ export function recordPostgresSchema(
   return schemaHash;
 }
 
+export class PostgresSchemaSealRequiredError extends Error {}
+
 export function verifyPostgresSchema(
   db: PostgresSqlConnection,
   namespace: string,
@@ -245,7 +247,9 @@ export function verifyPostgresSchema(
     return metadata.ddl_hash;
   }
   if (requireSeal) {
-    throw new Error(`Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`);
+    throw new PostgresSchemaSealRequiredError(
+      `Read-only PostgreSQL admission requires a matching schema seal. ${recovery}`,
+    );
   }
   if (preserveSeal) {
     db.runTransaction(() => verifyPostgresSchemaDefinition(db, namespace, schema, snapshot));

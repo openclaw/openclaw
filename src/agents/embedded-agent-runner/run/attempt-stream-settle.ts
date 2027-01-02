@@ -1,4 +1,5 @@
 import {
+  acceptsAudioBlocks,
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
@@ -11,11 +12,13 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
+import type { Model } from "../../../llm/types.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
-import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
+import { turnInputRecorders } from "../../../sessions/reply-operation-steered-input.js";
+import { readRecordingDestination } from "../../../sessions/user-turn-transcript-admission.js";
 import {
   toolGrantNames,
   readToolGrant,
@@ -57,6 +60,7 @@ import {
   resolveExplicitSettingsTransport,
   resolvePreparedExtraParams,
 } from "../extra-params.js";
+import { resolveManagedGoogleCacheRetention } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import { createAttemptModelRequestTransformer } from "../model-request-hook.js";
 import type { PromptCacheRequestObservation } from "../prompt-cache-request-observer.js";
@@ -118,8 +122,6 @@ export async function settleEmbeddedAttemptStream(input: {
     timedOutDuringCompaction: boolean;
   };
   markTimedOutDuringCompaction: () => void;
-  getRunAbortDeadlineAtMs: () => number | undefined;
-  onRunAbortDeadlineChanged: (listener: () => void) => () => void;
   runAbortSignal: AbortSignal;
   isProbeSession: boolean;
   onBlockReplyFlush?: (payload: {
@@ -499,18 +501,22 @@ export async function prepareEmbeddedAttemptTransport(input: {
     input.assertCronRootCurrent?.();
     assertAccessCurrent?.();
   };
-  for (const recording of readUnsentTurnRecordings(
+  for (const recorder of turnInputRecorders(
     attempt.replyOperation,
     attempt.userTurnTranscriptRecorder,
   )) {
-    if (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId)) {
+    const recording = readRecordingDestination(recorder);
+    if (!recording || (await recordingMatchesAttempt(recording, attempt, input.sessionAgentId))) {
       continue;
     }
-    const { excludeUnsentRecording } =
-      await import("../../../sessions/user-turn-transcript-updates.js");
-    await excludeUnsentRecording(recording.recorder, recording.revision, assertRunCurrent);
-    const message =
-      "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
+    if (!recording.submitted) {
+      const { excludeUnsentRecording } =
+        await import("../../../sessions/user-turn-transcript-updates.js");
+      await excludeUnsentRecording(recorder, recording.revision, assertRunCurrent);
+    }
+    const message = recording.submitted
+      ? "The recording destination changed. Your clip was not resent. Restore the original selection or record again."
+      : "The recording destination changed. Your clip was not sent. Restore the original selection or record again.";
     const error = new AgentHarnessPreflightError(message, { userMessage: message });
     recordModelFallbackStop(error);
     throw error;
@@ -546,7 +552,23 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
-  const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
+  const admitted = runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog;
+  const privateOutcomes =
+    profileId &&
+    credential &&
+    selectedCredential?.source === "profile" &&
+    selectedCredential.requirement === "subscription" &&
+    acceptsAudioBlocks(attempt.model.api)
+      ? runtime?.accountCatalog?.readPublishedOutcomes(profileId, credential)
+      : undefined;
+  const providerInput = resolveAttemptProviderInput(
+    attempt.model,
+    attempt.config,
+    admitted,
+    runtime?.metadataSnapshot?.manifestRegistry,
+    profileId,
+    privateOutcomes,
+  );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
@@ -595,6 +617,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        inputTransforms: providerTextTransforms?.input,
+        preserveAudioHistory: attempt.thinkLevel === "persistent",
+        readAudioOwner:
+          attempt.config?.gateway?.controlUi?.experimental?.audioRecordings === true
+            ? input.abortSignal
+            : undefined,
         supportsNativeAudio,
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
@@ -650,6 +678,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     );
   };
   const sessionFork = attempt.sessionForkRequest;
+  let forkSearchAdmitted = false;
   const settledRequest =
     attempt.operation === "settled-tool-finalization" ? readSettledTurnRequest(attempt) : undefined;
   session.agent.streamFn = wrapStreamFnWithProviderPromptState({
@@ -657,19 +686,24 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ...input.providerPromptState,
     persistent: attempt.thinkLevel === "persistent",
     readBranch: () => session.sessionManager[sessionManagerReadTranscriptBranch](),
-    transformPayload: createAttemptModelRequestTransformer(attempt, input.sessionAgentId),
+    transformPayload: createAttemptModelRequestTransformer(
+      attempt,
+      input.sessionAgentId,
+      input.providerPromptState.state,
+    ),
     ...(sessionFork
       ? {
-          finalizePayload: (payload: Record<string, unknown>) =>
+          finalizePayload: (payload: Record<string, unknown>, payloadModel: Model) =>
             applySessionForkRequest(payload, sessionFork, {
-              api: attempt.model.api,
+              api: payloadModel.api,
               allowedTools: attempt.toolExecutionAllow ?? [],
+              nativeWebSearchAllowedByToolPolicy: forkSearchAdmitted,
             }),
         }
       : settledRequest
         ? {
-            finalizePayload: (payload: Record<string, unknown>) =>
-              applySettledTurnRequest(payload, settledRequest, attempt.model.api),
+            finalizePayload: (payload: Record<string, unknown>, payloadModel: Model) =>
+              applySettledTurnRequest(payload, settledRequest, payloadModel.api),
           }
         : {}),
   });
@@ -743,6 +777,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
+  const cachePreference = attempt.runtimePlan?.transport?.resolveCachePreference?.({
+    provider: attempt.provider,
+    modelId: attempt.modelId,
+    model: policyModel,
+  });
   const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
@@ -759,11 +798,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       {
         resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
-        cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
-          provider: attempt.provider,
-          modelId: attempt.modelId,
-          model: policyModel,
-        }),
+        cachePreference,
         transportConfig: attempt.transportConfig,
         modelCallUrgency: resolveModelCallUrgency(attempt),
         fallbackActive: attempt.fallbackActive,
@@ -773,6 +808,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     ),
   );
   const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
+  forkSearchAdmitted = nativeWebSearchAllowedByToolPolicy === true;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,
@@ -795,14 +831,21 @@ export async function prepareEmbeddedAttemptTransport(input: {
             : {}),
         }
       : undefined;
-  const effectivePromptCacheRetention = resolveCacheRetention(
-    effectiveExtraParams,
-    attempt.provider,
-    attempt.model.api,
-    attempt.modelId,
-    promptCacheCompat,
-    attempt.model.baseUrl,
-  );
+  const effectivePromptCacheRetention =
+    resolveCacheRetention(
+      effectiveExtraParams,
+      attempt.provider,
+      attempt.model.api,
+      attempt.modelId,
+      promptCacheCompat,
+      attempt.model.baseUrl,
+    ) ??
+    resolveManagedGoogleCacheRetention(
+      effectiveExtraParams,
+      attempt.model.api,
+      attempt.modelId,
+      cachePreference,
+    );
   const agentTransportOverride = resolveAgentTransportOverride({
     settingsManager: input.settingsManager,
     effectiveExtraParams,
@@ -810,13 +853,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const effectiveAgentTransport = agentTransportOverride ?? session.agent.transport;
   session.agent.transport = effectiveAgentTransport;
   const contextPruning = attempt.config?.agents?.defaults?.contextPruning;
-  const serverToolClearingEnabled =
+  const skipsClientPruning =
     contextPruning?.mode === "cache-ttl" &&
     isAnthropicServerToolClearingEnabled(attempt.model, transportApiKey);
-  if (serverToolClearingEnabled) {
+  if (skipsClientPruning && contextPruning.anthropicToolClearing) {
     const baseStreamFn = session.agent.streamFn;
     session.agent.streamFn = (model, context, options) => {
-      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning?.tools } };
+      const requestOptions = { ...options, cacheTtlPruning: { tools: contextPruning.tools } };
       return baseStreamFn(model, context, requestOptions);
     };
   }
@@ -829,7 +872,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
   });
   return {
     supportsNativeAudio,
-    serverToolClearingEnabled,
+    skipsClientPruning,
     effectiveAgentTransport,
     effectiveExtraParams,
     effectivePromptCacheRetention,

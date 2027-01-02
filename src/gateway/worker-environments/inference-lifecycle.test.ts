@@ -45,16 +45,48 @@ import {
 const CANCELLED = { ok: true, result: { status: "cancelled" } };
 const cancel = (instance: Manager) => instance.cancel({ identity: IDENTITY, request: CANCEL });
 
-async function pendingInference(store = createMemoryStore()) {
+async function launchWithSink(instance: Manager, sink = createSink()) {
+  const result = await startInference(instance, { sink: sink.sink });
+  if (!result.ok) {
+    throw new Error(`start failed: ${result.reason}`);
+  }
+  result.launch();
+  return sink;
+}
+
+async function pendingInference(store = createMemoryStore(), onAbort?: (manager: Manager) => void) {
   const provider = createDeferred<WorkerInferenceTerminalOutcome>();
-  const entered = createDeferred<Parameters<WorkerInferenceExecutor>[0]>();
-  const instance = makeManager(async (params) => {
-    entered.resolve(params);
+  const entered = createDeferred<AbortSignal>();
+  const instance: Manager = makeManager(async ({ signal }) => {
+    if (onAbort) {
+      signal.addEventListener("abort", () => onAbort(instance), { once: true });
+    }
+    entered.resolve(signal);
     return await provider.promise;
   }, store);
+  const sink = await launchWithSink(instance);
+  return { provider, signal: await entered.promise, instance, sink };
+}
+
+function registerAbortableWorker(onEntry: (signal: AbortSignal) => void) {
+  const instance = makeManager(({ signal }) => {
+    onEntry(signal);
+    return new Promise((resolve) => {
+      signal.addEventListener("abort", () => resolve(ERROR), { once: true });
+    });
+  });
+  const workerService = {};
+  registerWorkerInferenceSessionControl(workerService, instance);
+  return { instance, workerService, sink: createSink() };
+}
+
+function startPendingBegin(store: ReturnType<typeof createMemoryStore>) {
+  const complete = vi.spyOn(store, "complete");
+  const execute = vi.fn<WorkerInferenceExecutor>(async () => DONE);
+  const instance = makeManager(execute, store);
   const sink = createSink();
-  await accept(instance, { sink: sink.sink });
-  return { provider, ...(await entered.promise), instance, sink };
+  const started = startInference(instance, { sink: sink.sink });
+  return { complete, execute, instance, sink, started };
 }
 
 function expectRejected(result: PromiseSettledResult<unknown>, failure: Error) {
@@ -125,9 +157,8 @@ describe("worker inference manager", () => {
           assertCurrent?.();
           return input.outcome;
         });
-      const sink = createSink();
       const instance = makeManager(async () => outcome, store);
-      await accept(instance, { sink: sink.sink });
+      const sink = await launchWithSink(instance);
       await gate.entered;
       const drain = instance.reserveSessionDrain(REQUEST.sessionId);
       const joined =
@@ -236,18 +267,14 @@ describe("worker inference manager", () => {
             },
           );
           const signals: AbortSignal[] = [];
-          const instance = makeManager(({ signal }) => {
-            signals.push(signal);
-            return new Promise((resolve) => {
-              signal.addEventListener("abort", () => resolve(ERROR), { once: true });
-            });
-          });
-          const workerService = {};
-          registerWorkerInferenceSessionControl(workerService, instance);
-          const original = createSink();
+          const {
+            instance,
+            workerService,
+            sink: original,
+          } = registerAbortableWorker((signal) => signals.push(signal));
           const successor = createSink("successor");
           let successorStart: Promise<unknown> | undefined;
-          await accept(instance, { sink: original.sink });
+          await launchWithSink(instance, original);
           let current = true;
           const parent = createActiveRun(explicit ? "agent:main:other" : key, {
             sessionId: REQUEST.sessionId,
@@ -339,15 +366,7 @@ describe("worker inference manager", () => {
         { sessionId: REQUEST.sessionId, updatedAt: 1 },
       );
       const entered = createDeferred<AbortSignal>();
-      const instance = makeManager(({ signal }) => {
-        entered.resolve(signal);
-        return new Promise((resolve) => {
-          signal.addEventListener("abort", () => resolve(ERROR), { once: true });
-        });
-      });
-      const workerService = {};
-      registerWorkerInferenceSessionControl(workerService, instance);
-      const sink = createSink();
+      const { instance, workerService, sink } = registerAbortableWorker(entered.resolve);
       const identity = {
         runId: REQUEST.runId,
         sessionKey,
@@ -356,7 +375,7 @@ describe("worker inference manager", () => {
         ownerConnId: "worker-owner",
       };
       try {
-        await accept(instance, { sink: sink.sink });
+        await launchWithSink(instance, sink);
         const workerSignal = await entered.promise;
         await withExecRequestTurn({ identity }, async () => {
           const owners = expectDefined(captureExecRequestOwners(identity), "command owners");
@@ -384,7 +403,6 @@ describe("worker inference manager", () => {
   });
 
   it("cancels the provider idempotently", async () => {
-    const store = createMemoryStore();
     const signals: AbortSignal[] = [];
     const pending = [
       createDeferred<WorkerInferenceTerminalOutcome>(),
@@ -398,9 +416,8 @@ describe("worker inference manager", () => {
       }
       signal.addEventListener("abort", () => execution.resolve(ERROR), { once: true });
       return execution.promise;
-    }, store);
-    const sink = createSink();
-    await accept(instance, { sink: sink.sink });
+    });
+    await accept(instance);
     await waitForFast(() => expect(signals).toHaveLength(1));
     for (let index = 0; index < 2; index += 1) {
       expect(await cancel(instance)).toEqual(CANCELLED);
@@ -476,7 +493,7 @@ describe("worker inference manager", () => {
     }, store);
     const sink = createSink();
     try {
-      await accept(instance, { sink: sink.sink });
+      await launchWithSink(instance, sink);
       const accepted = await entered.promise;
       const drained = Promise.allSettled([accepted.drained]);
       expect(await sink.terminal).toMatchObject({ payload: { outcome: { reason: "cancelled" } } });
@@ -664,14 +681,10 @@ describe("worker inference manager", () => {
     const stopping = instance.stop();
     const stopped = Promise.allSettled([stopping]);
     let stopSettled = false;
-    void stopping.then(
-      () => {
-        stopSettled = true;
-      },
-      () => {
-        stopSettled = true;
-      },
-    );
+    const markStopped = () => {
+      stopSettled = true;
+    };
+    void stopping.then(markStopped, markStopped);
     try {
       expect(otherSignal.aborted).toBe(true);
       expect((await otherSink.terminal).payload.outcome).toMatchObject({
@@ -709,28 +722,15 @@ describe("worker inference manager", () => {
   });
 
   it("shares shutdown ownership with reentrant and later protocol cancellation", async () => {
-    const entered = createDeferred();
-    const provider = createDeferred<WorkerInferenceTerminalOutcome>();
     const store = createMemoryStore();
     const complete = vi.spyOn(store, "complete");
     const cancelPending = vi.spyOn(store, "cancelPending");
     let reentrantStop: Promise<void> | undefined;
     let reentrantCancel: ReturnType<Manager["cancel"]> | undefined;
-    const instance: Manager = makeManager(async ({ signal }) => {
-      signal.addEventListener(
-        "abort",
-        () => {
-          reentrantStop = instance.stop();
-          reentrantCancel = cancel(instance);
-        },
-        { once: true },
-      );
-      entered.resolve();
-      return await provider.promise;
-    }, store);
-    const sink = createSink();
-    await accept(instance, { sink: sink.sink });
-    await entered.promise;
+    const { instance, provider, sink } = await pendingInference(store, (manager) => {
+      reentrantStop = manager.stop();
+      reentrantCancel = cancel(manager);
+    });
     const stopping = instance.stop();
     try {
       expect(reentrantStop).toBe(stopping);
@@ -767,11 +767,7 @@ describe("worker inference manager", () => {
         await gate.hold();
         return originalBegin(input, assertCurrent);
       });
-      const complete = vi.spyOn(store, "complete");
-      const execute = vi.fn<WorkerInferenceExecutor>(async () => DONE);
-      const instance = makeManager(execute, store);
-      const sink = createSink();
-      const started = startInference(instance, { sink: sink.sink });
+      const { complete, execute, instance, sink, started } = startPendingBegin(store);
       await gate.entered;
       const drain = instance.reserveSessionDrain(REQUEST.sessionId);
       const stopping = stopBeforeStart ? instance.stop() : undefined;
@@ -814,11 +810,7 @@ describe("worker inference manager", () => {
       await gate.hold();
       return { kind: "claimed" };
     };
-    const complete = vi.spyOn(store, "complete");
-    const execute = vi.fn<WorkerInferenceExecutor>(async () => DONE);
-    const instance = makeManager(execute, store);
-    const sink = createSink();
-    const started = startInference(instance, { sink: sink.sink });
+    const { complete, execute, instance, sink, started } = startPendingBegin(store);
     await gate.entered;
     const captured = instance.captureSessionCancellation(REQUEST.sessionId);
     expect(captured.runIds).toEqual([REQUEST.runId]);

@@ -3,8 +3,12 @@ import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.defe
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
+import { sessionSandboxToolOptions } from "../../agents/openclaw-tools.plugin-context.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
-import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
+import {
+  isOwnerWebChatTurn,
+  resolveRequesterToolPolicies,
+} from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
@@ -27,6 +31,7 @@ import {
   type CronCreatorToolAllowlistEntry,
 } from "../../agents/tools/cron-tool.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
@@ -102,8 +107,9 @@ export async function resolveSkillDispatchTools(params: {
       sessionKey: params.sessionKey,
       subagentSessionKey: params.sessionKey,
       agentId: resolvedAgentId,
-      spawnedBy: params.sessionEntry?.spawnedBy,
+      spawnedBy: resolveSessionLimitSource(params.sessionEntry).sessionKey,
       requesterOrigin: params.requesterOrigin,
+      requesterIsOwner: isOwnerWebChatTurn(params),
     }),
   );
   const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
@@ -179,7 +185,7 @@ export async function resolveSkillDispatchTools(params: {
     config: params.cfg,
     sessionConfigSource: "runtime",
     allowGatewaySubagentBinding: true,
-    sandboxed: sandboxRuntime.sandboxed,
+    ...sessionSandboxToolOptions(sandboxRuntime, "session"),
     requesterAgentIdOverride: params.agentId,
     requesterSenderId: params.senderId,
     senderIsOwner: params.senderIsOwner,

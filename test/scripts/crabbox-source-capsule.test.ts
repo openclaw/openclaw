@@ -88,8 +88,12 @@ function fixture(extraFiles: Record<string, string> = {}) {
     "deleted.txt": "deleted bytes\n",
     ...extraFiles,
   })) {
-    mkdirSync(dirname(join(repository, path)), { recursive: true });
-    writeFileSync(join(repository, path), content);
+    const file = join(repository, path);
+    const parent = dirname(file);
+    if (parent !== repository) {
+      mkdirSync(parent, { recursive: true });
+    }
+    writeFileSync(file, content);
   }
   git(repository, "add", "-A");
   git(repository, "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");

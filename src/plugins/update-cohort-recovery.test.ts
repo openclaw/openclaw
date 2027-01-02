@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,7 +7,6 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { pluginCohortPublicationContext } from "../infra/update-plugin-cohort-context.js";
 import type { PluginCohortRecovery } from "../infra/update-plugin-cohort-schema.js";
 import { createUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
-import type { UpdateRecoveryRecord } from "../infra/update-run-recovery-schema.js";
 import * as recoveryStore from "../infra/update-run-recovery-store.js";
 import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
@@ -48,9 +46,17 @@ import {
   recordPluginCohortRetentionMarker,
   settleUpdatePluginCohort,
 } from "./update-cohort-recovery.js";
+import {
+  config,
+  fence,
+  generation,
+  type Generation,
+  recoveryReservation,
+  stagedArtifact,
+  syntheticSnapshots,
+} from "./update-cohort-recovery.test-support.js";
 
 afterEach(() => vi.restoreAllMocks());
-import { config, fence, generation, packageName } from "./update-cohort-recovery.test-support.js";
 
 function updateVersions(state: OpenClawTestState) {
   return {
@@ -91,22 +97,7 @@ async function fixture(state: OpenClawTestState) {
   const current = { fixture: latest.record, later };
   await seedInstalledPluginIndex(current, { config, env: state.env });
   const { runId } = createUpdateRun({ trigger: "cli" }, { env: state.env });
-  const reservation: UpdateRecoveryRecord = {
-    runId,
-    transactionId: randomUUID(),
-    revision: 0,
-    claimId: randomUUID(),
-    claimKind: "initial",
-    handoff: null,
-    source: { stateDir: state.stateDir, configPath: state.configPath },
-    ...updateVersions(state),
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    effects: [],
-    restore: null,
-    verification: null,
-    primaryFailure: null,
-  };
+  const reservation = recoveryReservation(state, runId, updateVersions(state));
   const cohort: PluginCohortRecovery = {
     runId,
     transactionId: reservation.transactionId,
@@ -121,14 +112,7 @@ async function fixture(state: OpenClawTestState) {
       markerBefore: null,
       markerAfter: null,
     })),
-    artifacts: [middle, latest].map((artifact) => ({
-      pluginId: "fixture",
-      packageName,
-      targetNpmRoot: artifact.npmRoot,
-      targetPackageDir: artifact.packageDir,
-      stagedIdentity: artifact.identity,
-      identity: artifact.identity,
-    })),
+    artifacts: [middle, latest].map((artifact) => stagedArtifact("fixture", artifact)),
     publications: [
       {
         kind: "records",
@@ -274,33 +258,12 @@ it.each(["records", "same-record", "successor"] as const)(
       { label: "cohort-source-snapshots", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
         const f = await fixture(state);
-        const digests = { contentDigest: "c".repeat(64), dependencyClosureDigest: "d".repeat(64) };
+        const { digests, descriptor } = syntheticSnapshots(state, "fixture");
         const recordHash = (record: PluginInstallRecord) =>
           hashJson(normalizeInstallRecordMap({ fixture: record }).fixture);
         for (const installed of [f.original, f.middle, f.latest]) {
           installed.record.sourceSnapshotDigests = { fixture: digests };
         }
-        const descriptor = (
-          installed: typeof f.original,
-          installedRevision: number,
-        ): PluginSourceSnapshotDescriptor => ({
-          formatVersion: 1,
-          generation: installed.record.version!,
-          installedRevision,
-          installRecordHash: recordHash(installed.record),
-          ...digests,
-          buildResolutionDigest: "b".repeat(64),
-          platform: process.platform,
-          arch: process.arch,
-          abi: process.versions.modules,
-          artifact: {
-            path: state.statePath("snapshot", String(installedRevision)),
-            identity: "identity",
-            manifestIdentity: "manifest",
-            manifestDigest: "f".repeat(64),
-            tokenIdentity: "token-identity",
-          },
-        });
         const current = await refreshPersistedInstalledPluginIndexWithReceipt({
           reason: "source-changed",
           env: state.env,
@@ -346,7 +309,7 @@ it.each(["records", "same-record", "successor"] as const)(
           }
         }
         const metadata = (
-          installed: typeof f.original,
+          installed: Generation,
           sourceSnapshot: PluginSourceSnapshotDescriptor,
         ) => ({
           installOwner: "fixture",
@@ -355,48 +318,31 @@ it.each(["records", "same-record", "successor"] as const)(
           sourceSnapshot,
         });
         const middleDescriptor = descriptor(f.middle, 2);
+        const publication = (
+          before: Generation,
+          beforeSnapshot: PluginSourceSnapshotDescriptor,
+          after: Generation,
+          afterSnapshot: PluginSourceSnapshotDescriptor,
+        ) => ({
+          kind: "records" as const,
+          records:
+            before === after
+              ? []
+              : [{ pluginId: "fixture", before: before.record, after: after.record }],
+          sourceSnapshots: [
+            {
+              pluginId: "fixture",
+              before: metadata(before, beforeSnapshot),
+              after: metadata(after, afterSnapshot),
+            },
+          ],
+        });
         f.cohort.publications =
           mode === "same-record"
-            ? [
-                {
-                  kind: "records",
-                  records: [],
-                  sourceSnapshots: [
-                    {
-                      pluginId: "fixture",
-                      before: metadata(f.latest, originalDescriptor),
-                      after: metadata(f.latest, latestDescriptor),
-                    },
-                  ],
-                },
-              ]
+            ? [publication(f.latest, originalDescriptor, f.latest, latestDescriptor)]
             : [
-                {
-                  kind: "records",
-                  records: [
-                    { pluginId: "fixture", before: f.original.record, after: f.middle.record },
-                  ],
-                  sourceSnapshots: [
-                    {
-                      pluginId: "fixture",
-                      before: metadata(f.original, originalDescriptor),
-                      after: metadata(f.middle, middleDescriptor),
-                    },
-                  ],
-                },
-                {
-                  kind: "records",
-                  records: [
-                    { pluginId: "fixture", before: f.middle.record, after: f.latest.record },
-                  ],
-                  sourceSnapshots: [
-                    {
-                      pluginId: "fixture",
-                      before: metadata(f.middle, middleDescriptor),
-                      after: metadata(f.latest, latestDescriptor),
-                    },
-                  ],
-                },
+                publication(f.original, originalDescriptor, f.middle, middleDescriptor),
+                publication(f.middle, middleDescriptor, f.latest, latestDescriptor),
               ];
         f.begin();
         if (mode === "records") {
@@ -716,12 +662,7 @@ it.each(["replacement-active", "database-restored", "later-payload"] as const)(
             ...pair.cohort,
             artifacts: [
               {
-                pluginId: "fixture",
-                packageName,
-                targetNpmRoot: repaired.npmRoot,
-                targetPackageDir: repaired.packageDir,
-                stagedIdentity: repaired.identity,
-                identity: repaired.identity,
+                ...stagedArtifact("fixture", repaired),
                 markerAfter: fs.readFileSync(markerPath, "utf8"),
               },
             ],
@@ -792,16 +733,7 @@ it("keeps a damaged npm payload without package.json as its rollback baseline", 
         pair,
         {
           ...pair.cohort,
-          artifacts: [
-            {
-              pluginId: "fixture",
-              packageName,
-              targetNpmRoot: repaired.npmRoot,
-              targetPackageDir: repaired.packageDir,
-              stagedIdentity: repaired.identity,
-              identity: repaired.identity,
-            },
-          ],
+          artifacts: [stagedArtifact("fixture", repaired)],
           publications: [
             {
               kind: "records",

@@ -141,6 +141,7 @@ describe("GPT-Live Gateway direct transport", () => {
         }
         emitSideband(adopted, { type: "session.started", session: {} });
         await connecting;
+        expect(bridge.pacesInputAudio).toBe(true);
         expect(onReady).toHaveBeenCalledOnce();
         expect(capturedByAttempt).toEqual([[], [Buffer.concat(frames.slice(0, 4))]]);
         capture(frames[4]!);
@@ -178,6 +179,7 @@ describe("GPT-Live Gateway direct transport", () => {
       bridge.sendAudio(Buffer.alloc(16_000, 0x80));
       emitSideband(connectedSocket, { type: "session.started", session: {} });
       await connection;
+      expect(bridge.pacesInputAudio).toBe(false);
       expect(Buffer.concat(readAudio(connectedSocket)).length).toBeGreaterThan(95_000);
       connectedSocket.emit("error", new Error("synthetic transport failure"));
       const closing = bridge.close();
@@ -194,9 +196,14 @@ describe("GPT-Live Gateway direct transport", () => {
     }
   });
 
-  it.each(["gpt-live-1", "gpt-live-1.2"])(
-    "keeps a public %s provider error authoritative through reentrant transcript cleanup",
-    async (model) => {
+  it.each([
+    ["gpt-live-1", "connection_lost", "error"],
+    ["gpt-live-1.2", "connection_lost", "error"],
+    ["gpt-live-1", "expired", "completed"],
+    ["gpt-live-1", "remote_hangup", "completed"],
+  ] as const)(
+    "preserves the %s close reason %s through reentrant transcript cleanup",
+    async (model, reason, expected) => {
       const { bridge, start, webSocketFactory, onClose, logger } = createHarness({
         model,
         voice: "alloy",
@@ -224,8 +231,9 @@ describe("GPT-Live Gateway direct transport", () => {
         emitSideband(socket!, { type: "session.started", session: {} });
         await connection;
         transcript(socket, "Received before disconnection.", 0, 1_000);
-        closeReceipt(socket, "connection_lost");
-        expect(onClose).toHaveBeenCalledExactlyOnceWith("error");
+        closeReceipt(socket, reason);
+        expect(onClose).toHaveBeenCalledExactlyOnceWith(expected);
+        expect(bridge.expired).toBe(reason === "expired");
         expect(socket?.closed).toBe(true);
         expect(parseSent(socket!).some((event) => event.type === "session.close")).toBe(false);
         expect(logger.warn).not.toHaveBeenCalled();
@@ -339,6 +347,7 @@ describe("GPT-Live Gateway direct transport", () => {
       );
       await vi.advanceTimersByTimeAsync(1_000);
       expect(onClose).toHaveBeenCalledExactlyOnceWith("completed");
+      expect(bridge.expired).toBe(true);
     } finally {
       vi.useRealTimers();
       await bridge.close();

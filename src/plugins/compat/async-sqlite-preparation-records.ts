@@ -1,7 +1,7 @@
 import type { PluginCompatRecord } from "./types.js";
 
 const PREPARATION = {
-  status: "deprecated",
+  status: "removal-pending",
   owner: "sdk",
   deprecated: "2026-10-13",
   warningStarts: "2026-10-13",
@@ -16,7 +16,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "provider-model-capabilities-sync-read",
     replacement:
-      "Await loadOpenRouterModelCapabilities(modelId), then read getLoadedOpenRouterModelCapabilities(modelId). The synchronous getter remains compatible through 2026-12-31; removal ships in the first January 2027 stable release.",
+      "Await loadOpenRouterModelCapabilities(modelId), then read getLoadedOpenRouterModelCapabilities(modelId). The synchronous getter remains compatible through 2026-12-31; removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/sqlite-async",
     surfaces: [
       "openclaw/plugin-sdk/provider-stream.getOpenRouterModelCapabilities",
@@ -27,7 +27,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "session-store-sync-readers",
     replacement:
-      "Await getSessionEntryAsync, getConversationSessionAsync, readAmbientTranscriptWatermarkAsync, and loadTranscriptEvents. Synchronous readers retain their results during the stable deprecation period. Current entry lookup is not a substitute for historical transcript-key resolution.",
+      "Await getSessionEntryAsync, getConversationSessionAsync, readAmbientTranscriptWatermarkAsync, and loadTranscriptEvents. Synchronous readers retain their results during the stable deprecation period. Current entry lookup is not a substitute for historical transcript-key resolution. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-session-and-transcript-readers",
     surfaces: [
       "openclaw/plugin-sdk/session-store-runtime.getSessionEntry",
@@ -42,7 +42,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "transcript-session-key-sync-resolution",
     replacement:
-      "Await resolveTranscriptSessionKeyBySessionIdAsync from session-store-runtime. It preserves exact historical session-window resolution, including session IDs no longer selected by the current entry.",
+      "Await resolveTranscriptSessionKeyBySessionIdAsync from session-store-runtime. It preserves exact historical session-window resolution, including session IDs no longer selected by the current entry. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/async-transcript-and-tts",
     surfaces: ["openclaw/plugin-sdk/session-store-runtime.resolveTranscriptSessionKeyBySessionId"],
   },
@@ -50,7 +50,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "pending-input-sync-completion",
     replacement:
-      "Await SessionPendingInputReceipt.completeAsync or UserTurnTranscriptRecorder.completeProcessingAsync before publishing completion. Await waitForPendingInputSettlement when supplied before releasing session admission. Bundled plugins target the current host and use the async companions directly; do not retry async failures synchronously.",
+      "Await SessionPendingInputReceipt.completeAsync or UserTurnTranscriptRecorder.completeProcessingAsync before publishing completion. Await waitForPendingInputSettlement when supplied before releasing session admission. Bundled plugins target the current host and use the async companions directly; do not retry async failures synchronously. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-session-transcript-persistence",
     surfaces: [
       "SessionPendingInputReceipt.complete",
@@ -61,7 +61,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "session-catalog-sync-preparation",
     replacement:
-      "Await readSessionTranscriptCatalogTitleAsync, prepareSessionCatalogSourceActorProjector, and prepareSessionCatalogGitHubLinker from session-transcript-runtime. Project the prepared facts synchronously and retain current disclosure authority at publication.",
+      "Await readSessionTranscriptCatalogTitleAsync, prepareSessionCatalogSourceActorProjector, and prepareSessionCatalogGitHubLinker from session-transcript-runtime. Project the prepared facts synchronously and retain current disclosure authority at publication. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#prepare-session-catalog-identities",
     surfaces: [
       "openclaw/plugin-sdk/session-transcript-runtime.readSessionTranscriptCatalogTitle",
@@ -73,7 +73,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "channel-policy-sync-preparation",
     replacement:
-      "Await resolveCommandAuthorizationAsync, resolveStoredModelOverrideAsync, resolveCommandArgMenuAsync, inspectConversationBindingAsync, and loadExecApprovalsReadOnlyAsync. Prepared results never replace live authorization at command execution or external side effects.",
+      "Await resolveCommandAuthorizationAsync, resolveStoredModelOverrideAsync, resolveCommandArgMenuAsync, inspectConversationBindingAsync, and loadExecApprovalsReadOnlyAsync. Prepared results never replace live authorization at command execution or external side effects. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath:
       "/plugins/sdk-migration/how-to-migrate#migrate-inspection-authorization-and-approval-factories",
     surfaces: [
@@ -88,7 +88,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "approval-routing-sync-preparation",
     replacement:
-      "Use the Async-suffixed approval factories and resolvers, then await their returned eligibility and routing callbacks. Reuse resolveApprovalRequestSessionDeliveryAsync facts for one route decision. Factories remain synchronous; Async names describe their awaited callbacks. Keep live approval and delivery authority at the effect boundary.",
+      "Use the Async-suffixed approval factories and resolvers, then await their returned eligibility and routing callbacks. Reuse resolveApprovalRequestSessionDeliveryAsync facts for one route decision. Factories remain synchronous; Async names describe their awaited callbacks. Keep live approval and delivery authority at the effect boundary. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath:
       "/plugins/sdk-migration/how-to-migrate#migrate-inspection-authorization-and-approval-factories",
     surfaces: [
@@ -114,7 +114,7 @@ export const ASYNC_SQLITE_PREPARATION_COMPAT_RECORDS = [
     ...PREPARATION,
     code: "debug-proxy-sync-capture",
     replacement:
-      "Acquire acquireDebugProxyCaptureStoreAsync, await store operations, and await lease.release in finally. Use createDebugProxyCaptureReaderAsync and await reads. Use initializeDebugProxyCaptureAsync, captureHttpExchangeAsync, captureWsEventAsync, and finalizeDebugProxyCaptureAsync, including the context captureWsEventAsync companion. Do not fire and forget persistence or fall back after an async failure.",
+      "Acquire acquireDebugProxyCaptureStoreAsync, await store operations, and await lease.release in finally. Use createDebugProxyCaptureReaderAsync and await reads. Use initializeDebugProxyCaptureAsync, captureHttpExchangeAsync, captureWsEventAsync, and finalizeDebugProxyCaptureAsync, including the context captureWsEventAsync companion. Do not fire and forget persistence or fall back after an async failure. Removal is pending until a published-plugin artifact sweep confirms migration.",
     docsPath: "/plugins/sdk-migration/how-to-migrate#await-debug-proxy-capture",
     surfaces: [
       "openclaw/plugin-sdk/proxy-capture.DebugProxyCaptureReader",

@@ -13,6 +13,13 @@ export type SessionEntryWithForkRequesterInput = InternalSessionEntryCore & {
   forkRequesterUserEntryId?: string;
 };
 
+export function readHandoverSupervisor(
+  entry: Pick<SessionEntry, "$reportsToParent" | "$sidebarParentKey"> | undefined,
+): string | undefined {
+  const supervisor = entry?.$reportsToParent;
+  return supervisor === entry?.$sidebarParentKey ? supervisor : undefined;
+}
+
 export function sessionEntryForkedFromParent(
   entry: Pick<SessionEntry, "forkedFromParent" | "forkSource"> | undefined,
 ): boolean {
@@ -68,6 +75,7 @@ type InheritedSessionToolPolicy = Pick<
   | "inheritedTelegramPostingRestrictions"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
+  | "inheritedToolPolicyScope"
   | "delegatedOperatorSource"
   | "inheritedToolAllow"
   | "inheritedToolDeny"
@@ -101,6 +109,9 @@ export function preserveSessionInheritedToolPolicy(
       : {}),
     ...(entry?.inheritedToolPolicySource
       ? { inheritedToolPolicySource: entry.inheritedToolPolicySource }
+      : {}),
+    ...(entry?.inheritedToolPolicyScope
+      ? { inheritedToolPolicyScope: entry.inheritedToolPolicyScope }
       : {}),
     ...(entry?.delegatedOperatorSource
       ? { delegatedOperatorSource: structuredClone(entry.delegatedOperatorSource) }

@@ -1545,10 +1545,8 @@ describe.runIf(process.platform === "darwin")("Mac runtime portability inventory
     expect(missingHelperPath.status).not.toBe(0);
     expect(missingHelperPath.stderr).toContain("openclaw-mlx-tts");
     expect(missingHelperPath.stderr).toContain("@rpath/libswiftCompatibilitySpan.dylib");
-    const repair = packager.slice(
-      packager.indexOf("  /usr/bin/install_name_tool -change"),
-      packager.indexOf("\nfi\n\nSPARKLE_FRAMEWORK_PRIMARY="),
-    );
+    const repairStart = packager.indexOf("  /usr/bin/install_name_tool -change");
+    const repair = packager.slice(repairStart, packager.indexOf("\nfi\n", repairStart));
     const repairResult = await mac.run("/bin/bash", ["-c", repair], {
       encoding: "utf8",
       env: {

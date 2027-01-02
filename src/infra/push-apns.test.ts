@@ -685,6 +685,41 @@ describe("push-apns.relay", () => {
       },
     );
 
+    it("does not return a late relay rejection to a replaced send owner", async () => {
+      let current = true;
+      const send = vi.fn<typeof fetch>(async () => {
+        current = false;
+        return Response.json({ ok: false, status: 410, reason: "Unregistered" });
+      });
+      vi.stubGlobal("fetch", send);
+
+      await expect(sendRelayPush({ isCurrent: async () => current })).rejects.toThrow(
+        "APNs send invalidated",
+      );
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { status: 503, reason: "ServiceUnavailable" },
+      { status: 410, reason: "Gone" },
+      { status: 410, reason: "Unregistered", environment: "sandbox" },
+    ])(
+      "does not reclassify other relay failures ($status $reason $environment)",
+      async (failure) => {
+        let current = true;
+        const send = vi.fn<typeof fetch>(async () => {
+          current = false;
+          return Response.json({ ok: false, ...failure });
+        });
+        vi.stubGlobal("fetch", send);
+        await expect(sendRelayPush({ isCurrent: async () => current })).resolves.toMatchObject({
+          ok: false,
+          ...failure,
+        });
+        expect(send).toHaveBeenCalledOnce();
+      },
+    );
+
     it("signs relay payloads in the HTTP request", async () => {
       vi.spyOn(Date, "now").mockReturnValue(123_456_789);
       const timeout = vi.spyOn(AbortSignal, "timeout");

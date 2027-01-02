@@ -10,6 +10,7 @@ import {
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { prepareCliDatabaseEngine } from "./database-engine-selection.js";
+import * as installation from "./install-completeness.js";
 
 beforeEach(() => {
   resetDatabaseEngineSelectionForTest();
@@ -65,6 +66,7 @@ describe("one-shot CLI engine selection", () => {
     ["tui", "--local"],
     ["chat"],
     ["terminal"],
+    ["triage", "--non-interactive"],
   ])("selects the config-directed target for %j without opening a database", async (...args) => {
     await withState(
       async (state) => {
@@ -151,16 +153,17 @@ describe("one-shot CLI engine selection", () => {
     });
   });
 
-  it.each(recoveryOwnerCommands.map((args) => ({ args })))(
-    "keeps malformed source diagnostics with the $args owner",
-    async ({ args }) => {
-      await withState(async (state) => {
-        await fs.writeFile(state.configPath, '{"database":{"engine":"postgres"}, broken');
-        expect(await prepare(...args)).toBe(false);
-        await expectUnselected(state);
-      });
-    },
-  );
+  it.each(
+    recoveryOwnerCommands
+      .concat(commands("triage|triage --non-interactive|triage --json|triage --agent codex"))
+      .map((args) => ({ args })),
+  )("keeps malformed source diagnostics with the $args owner", async ({ args }) => {
+    await withState(async (state) => {
+      await fs.writeFile(state.configPath, '{"database":{"engine":"postgres"}, broken');
+      expect(await prepare(...args)).toBe(false);
+      await expectUnselected(state);
+    });
+  });
 
   it.each(
     commands(
@@ -211,11 +214,19 @@ describe("one-shot CLI engine selection", () => {
   );
 
   it.each([
-    { args: ["--non-interactive"], offersFix: true },
-    { args: ["--fix", "--non-interactive"], offersFix: false },
-  ])("tells Doctor $args how to leave an unparseable config", async ({ args, offersFix }) => {
+    { source: "root", fix: false },
+    { source: "root", fix: true },
+    { source: "include", fix: false },
+  ])("guides Doctor recovery for a broken $source (fix=$fix)", async ({ source, fix }) => {
     await withState(async (state) => {
-      const raw = '{\n  "gateway": { "port": 18789 }\n';
+      const args = fix ? ["--fix", "--non-interactive"] : ["--non-interactive"];
+      const broken = '{"gateway":{"mode":"local" "port":18789}}';
+      const raw = source === "include" ? '// settings\n{"$include":"broken.json"}' : broken;
+      if (source === "include") {
+        await fs.writeFile(state.statePath("broken.json"), broken);
+      } else {
+        await fs.writeFile(`${state.configPath}.bak`, '{"gateway":{"mode":"local","port":18789}}');
+      }
       await fs.writeFile(state.configPath, raw);
       const writes: string[] = [];
       vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
@@ -235,8 +246,9 @@ describe("one-shot CLI engine selection", () => {
         .join("")
         .replaceAll(/[│◇├└┌╮╯─]/gu, " ")
         .replaceAll(/\s+/gu, " ");
-      expect(output.includes("doctor --fix")).toBe(offersFix);
-      if (!offersFix) {
+      expect(output).not.toContain("doctor --fix");
+      expect(output).toContain(source === "include" ? "broken.json" : ".bak");
+      if (fix) {
         expect(output).toContain("Doctor cannot repair this file automatically");
         expect(output).toContain("openclaw onboard");
       }
@@ -263,6 +275,38 @@ describe("one-shot CLI engine selection", () => {
       expect(await prepare("doctor", "--client-credentials", "--repair", "--non-interactive")).toBe(
         false,
       );
+      expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
+      await expectUnselected(state);
+    });
+  });
+
+  it("preserves recoverable config when npx cannot run Doctor repair", async () => {
+    await withState(async (state) => {
+      const raw = 'synthetic warning\n{"plugins":{"enabled":false}}\n';
+      await fs.writeFile(state.configPath, raw);
+      const hint = [
+        "Reuse the original --cache setting.",
+        "  npm cache npx rm 3f9c1a2b4d5e6789",
+        "Then rerun your original npx command.",
+      ].join("\n");
+      vi.spyOn(installation, "npxSetupHint").mockResolvedValue(hint);
+      const output: string[] = [];
+      vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        output.push(String(chunk));
+        return true;
+      });
+      const previous = process.exitCode;
+      try {
+        expect(await prepare("doctor", "--fix", "--non-interactive")).toBe(true);
+        expect(process.exitCode).toBe(2);
+      } finally {
+        process.exitCode = previous;
+      }
+      const message = output.join("").replaceAll(/[│◇├└┌╮╯─\s]+/gu, " ");
+      expect(message).toContain(
+        `Doctor left the config file unchanged. ${hint.replaceAll(/\s+/gu, " ")}`,
+      );
+      expect(message).not.toContain("doctor --fix");
       expect(await fs.readFile(state.configPath, "utf8")).toBe(raw);
       await expectUnselected(state);
     });

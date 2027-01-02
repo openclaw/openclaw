@@ -48,7 +48,15 @@ export type QuestionClientResolutionOwner = {
 
 const questionLists = new WeakMap<QuestionClient, Promise<unknown>>();
 
-export function invalidateQuestionList(client: QuestionClient): void {
+const lastInvalidation = new WeakMap<QuestionClient, object>();
+
+export function invalidateQuestionList(client: QuestionClient, event?: object): void {
+  if (event && lastInvalidation.get(client) === event) {
+    return;
+  }
+  if (event) {
+    lastInvalidation.set(client, event);
+  }
   questionLists.delete(client);
 }
 

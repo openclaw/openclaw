@@ -8,7 +8,7 @@ import {
   openAiPluginPersonalityConfig,
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { describe, expect, it } from "vitest";
-import { resolveGpt5SystemPromptContribution } from "./gpt5-prompt-overlay.js";
+import { resolveGpt5SystemPromptContribution } from "./model-profiles/openai-personality.js";
 
 describe("GPT-5 prompt overlay runtime contract", () => {
   it("adds the behavior contract and friendly style to OpenAI-family GPT-5 models by default", () => {

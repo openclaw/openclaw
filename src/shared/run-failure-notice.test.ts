@@ -12,11 +12,24 @@ it("keeps only a bounded model, an applicable deadline and allowlisted access co
     "api_key_rejected",
     "api_key_expired",
     "free_tier_client_restricted",
+    "gateway_credential_missing",
+    "gateway_provider_not_in_session",
   ]) {
     const cause = readRunFailureCause({ provider: "fixture", providerErrorCode: code });
     expect(cause).toEqual({ provider: "fixture", code });
     expect(readRunFailureCause(cause)).toEqual(cause);
   }
+  const expired = { provider: "fixture", code: "api_key_expired" };
+  for (const [provider, name] of [
+    ["Fixture", "Fixture"],
+    [undefined, "your model provider"],
+  ]) {
+    expect(readProviderRunFailurePresentation(expired, { names: { provider } })?.description).toBe(
+      `Create a new key with ${name} and replace the one OpenClaw uses.`,
+    );
+  }
+  const mixed = { provider: "p", code: "api_key_expired", providerErrorCode: "api_key_rejected" };
+  expect(readRunFailureCause(mixed)?.code).toBe("api_key_rejected");
   expect(
     readRunFailureCause({
       provider: "fixture",
@@ -226,10 +239,37 @@ describe("provider notice presentation", () => {
       },
     ],
     [
+      { code: "gateway_provider_not_in_session", failoverReason: "auth" },
+      {
+        title: "Provider outside this session",
+        description:
+          "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+        recoveries: ["retry"],
+      },
+    ],
+    [
+      { code: "gateway_credential_missing", failoverReason: "auth" },
+      {
+        title: "Credentials not found",
+        description:
+          "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+        recoveries: ["retry"],
+      },
+    ],
+    [
+      { code: "invalid_provider_content_type" },
+      {
+        title: "The provider didn't return a model response.",
+        description:
+          "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end. If you can't change it, choose another model or ask whoever manages OpenClaw.",
+        recoveries: ["retry", "choose_model"],
+      },
+    ],
+    [
       { code: "api_key_expired", failoverReason: "auth" },
       {
         title: "API key expired",
-        description: "Create a new key with your model provider and replace the one OpenClaw uses.",
+        description: "Create a new key with Example Router and replace the one OpenClaw uses.",
         recoveries: ["open_models"],
       },
     ],

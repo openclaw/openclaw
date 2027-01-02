@@ -93,7 +93,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     document.body.appendChild(document.createElement("button")).click();
     traceChatReply("run-1", "sent");
     const send = traceGatewayRequest("chat.send");
-    const probe = traceGatewayRequest("health");
+    const probe = traceGatewayRequest("health.ping");
     const history = traceGatewayRequest("chat.history");
     vi.advanceTimersByTime(40);
     settle(send, true);
@@ -281,7 +281,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
   const [, resend] = named("gateway.rpc chat.send");
   expect(resend).toMatchObject({ parentSpanId: timedOut!.spanId });
 
-  const [aborted] = named("gateway.rpc health");
+  const [aborted] = named("gateway.rpc health.ping");
   expect(aborted).toMatchObject({ attributes: { "rpc.outcome": "aborted" } });
   expect(aborted!.status?.code ?? 0).toBe(0);
   expect(aborted!.attributes["rpc.error_code"]).toBeUndefined();

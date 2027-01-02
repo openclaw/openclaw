@@ -1,4 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { formatOfflinePluginUpdateHint } from "../plugins/offline-plugin-update-hint.js";
 import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureCause,
@@ -68,33 +70,56 @@ const NOISE_LINE =
   /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:|error:)/iu;
 
 export function createPluginMaintenanceRetry(
-  action: "update" | "reload",
+  action: "update" | "reload" | "load",
   ids: readonly unknown[],
   consent = false,
 ) {
-  const prefix = `openclaw plugins ${action}`;
-  const reload = action === "reload";
-  const format = (command: string, plugins: string) =>
-    consent
-      ? `${plugins} new permissions: run \`${command}\` to review and approve.`
-      : `Run \`${command}\` to retry${reload ? " activation" : ""}.`;
   const safeIds = ids.filter(
     (id): id is string =>
       typeof id === "string" &&
       /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(id),
   );
-  let command = ids.length > 0 && safeIds.length === ids.length ? `${prefix} ${ids.join(" ")}` : "";
-  let message = format(
-    command,
-    `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`,
-  );
-  if (!command || message.length > 200) {
-    command = `${prefix} ${reload ? "--help" : "--all"}`;
-    message = reload
-      ? `Run \`${command}\` for reload options.`
-      : format(command, "Some plugins want");
+  const named = ids.length > 0 && safeIds.length === ids.length;
+  let message = "";
+  if (action === "load") {
+    const doctor = `Run \`${formatCliCommand("openclaw plugins doctor")}\` to see why`;
+    const next = "After fixing it, restart the Gateway.";
+    message = named ? `${doctor} ${ids.join(", ")} didn't load. ${next}` : "";
+    if (!message || message.length > 200) {
+      message = `${doctor}. ${next}`;
+    }
+  } else if (action === "reload") {
+    const command = formatCliCommand(`openclaw plugins reload ${ids.join(" ")}`);
+    message = named ? `Run \`${command}\` to retry activation.` : "";
+    if (!message || message.length > 200) {
+      message = `Run \`${formatCliCommand("openclaw plugins reload --help")}\` for reload options.`;
+    }
+  } else {
+    const purpose = consent ? "to review and approve" : "to retry";
+    const withConsent = (plugins: string, hint: string) =>
+      consent ? `${plugins} new permissions. ${hint}` : hint;
+    if (named) {
+      const plugins = `${new Intl.ListFormat("en", { type: "conjunction" }).format(safeIds)} ${safeIds.length === 1 ? "wants" : "want"}`;
+      message =
+        [
+          withConsent(plugins, formatOfflinePluginUpdateHint(safeIds, { purpose })),
+          formatOfflinePluginUpdateHint(safeIds, {
+            purpose: consent ? "to review and approve new permissions" : purpose,
+          }),
+          `${consent ? "New permissions needed. " : ""}Stop the Gateway, run \`${formatCliCommand(`openclaw plugins update ${safeIds.join(" ")}`)}\`, then start it again either way.`,
+        ].find((candidate) => candidate.length <= 200) ?? "";
+    }
+    if (!message) {
+      const count = `${ids.length} ${ids.length === 1 ? "plugin" : "plugins"} ${consent ? `${ids.length === 1 ? "needs" : "need"} approval` : "failed"}. `;
+      const prefix = ids.length > 0 ? count : "";
+      message = `${prefix}${formatOfflinePluginUpdateHint(["--all"], { purpose })}`;
+      if (message.length > 200) {
+        // A long profile name must not push out the restart step.
+        message = `${prefix}Stop the Gateway, run \`${formatCliCommand("openclaw plugins update --all")}\`, then start it again either way.`;
+      }
+    }
   }
-  return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
+  return { fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
 export function renderUpdateRunSummary(

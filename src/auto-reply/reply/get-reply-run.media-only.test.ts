@@ -4,7 +4,9 @@ import {
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
 import "./get-reply-run.runtime-mocks.test-support.js";
+import * as preparedQueue from "./get-reply-run-queue.js";
 
+vi.mock("./get-reply-run-queue.js", { spy: true });
 vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
   prepareReplyRunToolAuthority: () => ({
@@ -48,7 +50,10 @@ import {
   beginSessionEffect,
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
-import { reserveSessionControllerSource } from "../../sessions/session-controller.mailbox.js";
+import {
+  holdSessionControllerSourceWithdrawal,
+  reserveSessionControllerSource,
+} from "../../sessions/session-controller.mailbox.js";
 import * as sessionNativeRuntime from "../../sessions/session-controller.native-runtime.js";
 import * as sessionQueries from "../../sessions/session-controller.queries.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
@@ -89,10 +94,13 @@ import {
   preparedTarget,
   resetPreparedReplySessionStore,
 } from "./get-reply-run.test-support.js";
+import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { buildSourceConversationContexts } from "./groups.js";
+import { CURRENT_MESSAGE_MARKER } from "./history.js";
 import {
   buildInboundMetaSystemPrompt,
   buildInboundUserContext,
+  refreshQueuedThreadStarter,
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
@@ -1077,6 +1085,7 @@ describe("runPreparedReply media-only handling", () => {
       false,
     ],
     ["Use the draft version", "Use the final version", "", "A lighthouse", true],
+    ["Reply with Thursday", "Reply with Friday", "", "A lighthouse", true, true],
     ["Use the draft version", "", "", "A lighthouse", true],
     [
       "See https://example.com/page",
@@ -1086,16 +1095,18 @@ describe("runPreparedReply media-only handling", () => {
       true,
     ],
   ] as const)(
-    "refreshes a queued Telegram media caption from '%s' to '%s'",
-    async (initial, latest, page, description, audio) => {
+    "refreshes a queued media caption from '%s' to '%s'",
+    async (initial, latest, page, description, audio, queuedMessage?: boolean) => {
       resetFollowupTurnTestState();
-      const key = "agent:default:telegram:direct:123";
+      const channel = queuedMessage ? "discord" : "telegram";
+      const key = `agent:default:${channel}:direct:123`;
       const media = [
         { path: "/tmp/input.png", contentType: "image/png" },
         ...(audio
           ? [
               { path: "/tmp/current.ogg", contentType: "audio/ogg" },
               { path: "/tmp/quoted.ogg", contentType: "audio/ogg", source: "quote" as const },
+              ...(queuedMessage ? [{ path: "/tmp/too-short.ogg", contentType: "audio/ogg" }] : []),
             ]
           : []),
       ];
@@ -1106,20 +1117,26 @@ describe("runPreparedReply media-only handling", () => {
         : description
           ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
           : withPage(latest);
+      const audioCount = queuedMessage ? 3 : 2;
       const modelText = audio
         ? withPage(
             [
               latest ? `User text:\n${latest}` : "",
               "[Image]\nDescription:\nA lighthouse",
-              "[Audio 1/2]\nTranscript:\nCurrent speech",
-              "[Audio 2/2]\nTranscript:\nQuoted reference budget is 42",
+              `[Audio 1/${audioCount}]\nTranscript:\nCurrent speech`,
+              `[Audio 2/${audioCount}]\nTranscript:\nQuoted reference budget is 42`,
+              ...(queuedMessage
+                ? [
+                    "[Audio 3/3]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]",
+                  ]
+                : []),
             ]
               .filter(Boolean)
               .join("\n\n"),
           )
         : saved;
       const input = turn(withPage(initial), {
-        ...createProviderSurface("telegram"),
+        ...createProviderSurface(channel),
         ChatType: "direct",
         RawBody: initial,
         CommandBody: initial,
@@ -1141,6 +1158,21 @@ describe("runPreparedReply media-only handling", () => {
                   ? [
                       { attachmentIndex: 1, attempts: [] },
                       { attachmentIndex: 2, attempts: [] },
+                      ...(queuedMessage
+                        ? [
+                            {
+                              attachmentIndex: 3,
+                              attempts: [
+                                {
+                                  type: "provider" as const,
+                                  provider: "test",
+                                  outcome: "skipped" as const,
+                                  reason: "tooSmall: audio below the size limit",
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
             },
@@ -1178,7 +1210,12 @@ describe("runPreparedReply media-only handling", () => {
         } finally {
           runCapability.mockRestore();
         }
-        expect(input.ctx.RawBody).toBe(initial || "[Telegram Ada]");
+        expect(input.ctx.Body).toContain("[Telegram Ada]");
+        expect(input.ctx).toMatchObject({
+          RawBody: initial,
+          CommandBody: initial,
+          BodyForCommands: initial,
+        });
         expect(input.ctx.agentText).toContain(description);
         if (audio && page) {
           input.ctx.agentText = withPage(input.ctx.agentText ?? "");
@@ -1195,7 +1232,9 @@ describe("runPreparedReply media-only handling", () => {
         opts: {
           turnAdoptionLifecycle: {
             admission: "exclusive",
-            readQueuedEdit: async () => caption,
+            ...(queuedMessage
+              ? { queuedMessage: { original: initial, read: async () => caption } }
+              : { readQueuedEdit: async () => caption }),
             onAdopted: () => {},
           },
         },
@@ -1231,11 +1270,11 @@ describe("runPreparedReply media-only handling", () => {
           ),
         }),
       );
-      const persistedMedia = media.map(({ path, contentType }) =>
+      const persistedMedia = media.map(({ path, contentType }, index) =>
         expect.objectContaining({
           path,
           contentType,
-          ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
+          ...(contentType === "audio/ogg" && index < 3 ? { transcribed: true } : {}),
         }),
       );
       expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
@@ -1304,15 +1343,33 @@ describe("runPreparedReply media-only handling", () => {
   ] as const)(
     "selects thread context for %s at prompt admission",
     async (_turn, isNewSession, resetTriggered, reduced, expected) => {
-      const params = baseParams({
-        isNewSession,
-        resetTriggered,
-        ...turn("continue", {
-          OriginatingChannel: "slack",
-          OriginatingTo: "D123",
-          ChatType: "direct",
-        }),
+      vi.mocked(buildInboundUserContext).mockReturnValue({
+        text: "Conversation info",
+        hasHistory: false,
       });
+      const starter = {
+        body: reduced,
+        history: true,
+        read: async () => ({ body: "edited reply" }),
+      };
+      const params = {
+        ...baseParams({
+          isNewSession,
+          resetTriggered,
+          ...turn("continue", {
+            OriginatingChannel: "slack",
+            OriginatingTo: "D123",
+            ChatType: "direct",
+          }),
+        }),
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive" as const,
+            onAdopted: () => {},
+            queuedThreadStarter: starter,
+          },
+        },
+      };
       for (const context of [params.ctx, params.sessionCtx]) {
         context.ThreadHistoryBody = "prior reply and unseen reply";
         context.ThreadStarterBody = "out-of-window root";
@@ -1339,6 +1396,17 @@ describe("runPreparedReply media-only handling", () => {
       expect(authorizationKey).toContain("continue");
       expect(authorizationKey).not.toContain("unseen reply");
       expect(authorizationKey).not.toContain("prior reply");
+      const context = expectDefined(followupRun.currentInboundContext, "inbound context");
+      const admitted = structuredClone(context);
+      await refreshQueuedThreadStarter(context, starter, new AbortController().signal);
+      if (isNewSession) {
+        expect(context).toEqual(admitted);
+      } else {
+        const note = "[Thread history - for context]\nedited reply";
+        const layout = ["Conversation info", note, CURRENT_MESSAGE_MARKER];
+        expect(context.fragments?.map((fragment) => fragment.text)).toEqual(layout);
+        expect(context.text).toBe(layout.join("\n\n"));
+      }
     },
   );
 
@@ -1739,6 +1807,82 @@ describe("runPreparedReply media-only handling", () => {
     activeRun.complete();
   });
 
+  it.each(
+    (["interrupt", "reset"] as const).flatMap((kind) =>
+      (["before", "during"] as const).flatMap((start) =>
+        (["accepted", "refused"] as const).map((removal) => ({ kind, start, removal })),
+      ),
+    ),
+  )(
+    "keeps the running answer while Stop removes a newer $kind message, from $start preparation: $removal",
+    async ({ kind, start, removal }) => {
+      await useQueueMode(kind === "interrupt" ? "interrupt" : "followup");
+      const sessionId = "session-held-interrupt";
+      const storePath = "/tmp/openclaw-session-store.json";
+      const target = captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: "session-key",
+        incarnation: sessionId,
+        agentId: "default",
+      });
+      const activeRun = createOperation(sessionId, { target });
+      activeRun.setPhase("running");
+      const cancel = vi.fn(() => activeRun.complete());
+      activeRun.attachBackend({ kind: "embedded", cancel });
+      const input = reserveSessionControllerSource("session-key", {
+        policy: { mode: "followup" },
+        target,
+      });
+      let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
+      const beginRemoval = () => {
+        hold ??= holdSessionControllerSourceWithdrawal(input);
+      };
+      if (start === "before") {
+        beginRemoval();
+      }
+      const queueWait = vi.mocked(preparedQueue.waitForPreparedReplyQueue);
+      vi.mocked(runReplyAgent).mockClear();
+      queueWait.mockClear();
+      const reply = Promise.allSettled([
+        runPrepared({
+          resetTriggered: kind === "reset",
+          isNewSession: false,
+          sessionId,
+          sessionEntry: { sessionId, updatedAt: 1 },
+          storePath,
+          opts: bindReplySourceInput(
+            {
+              onSessionPrepared: start === "during" ? beginRemoval : undefined,
+            } as InternalGetReplyOptions,
+            input,
+          ),
+        }),
+      ]);
+      try {
+        await vi.waitFor(() =>
+          expect(
+            vi.mocked(runReplyAgent).mock.calls.length + queueWait.mock.calls.length,
+          ).toBeGreaterThan(0),
+        );
+        if (removal === "accepted") {
+          hold!.commit(new Error("removed"));
+        }
+        hold?.release();
+        expect(cancel).not.toHaveBeenCalled();
+        activeRun.complete();
+        const [result] = await reply;
+        if (removal === "refused") {
+          expect(result).toEqual({ status: "fulfilled", value: { text: "ok" } });
+          expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+        }
+      } finally {
+        hold?.release();
+        activeRun.complete();
+        await reply;
+      }
+    },
+  );
+
   it.each([false, true])(
     "interrupts other operations but preserves its own reset admission (owned: %s)",
     async (owned) => {
@@ -1986,6 +2130,28 @@ describe("runPreparedReply media-only handling", () => {
     expect(call?.followupRun.currentInboundContext?.text).toContain("quoted status body");
   });
 
+  it("persists the external reply label separately from the inbound text and transport target", async () => {
+    const externalReply = { channelLabel: "Nextcloud", messageId: "41" };
+    await runPrepared({
+      ...turn("My reply", {
+        ...createProviderSurface("nextcloud-talk"),
+        OriginatingChannel: "nextcloud-talk",
+        MessageSid: "42",
+        ChatType: "group",
+        ExternalReply: externalReply,
+      }),
+    });
+    const { userTurnTranscriptRecorder } = requireRunReplyAgentCall(-1).followupRun;
+    const message = userTurnTranscriptRecorder?.message;
+    expect(message).toMatchObject({
+      role: "user",
+      content: "My reply",
+      __openclaw: { externalReply, transport: { channel: "nextcloud-talk", messageId: "42" } },
+    });
+    expect(message).not.toHaveProperty("__openclaw.replyToId");
+    expect(message).not.toHaveProperty("__openclaw.transport.replyToId");
+  });
+
   it("runs room events as contextual events instead of direct user prompts", async () => {
     mockInboundUserContext(
       [
@@ -2182,6 +2348,109 @@ describe("runPreparedReply media-only handling", () => {
       expect(requireRunReplyAgentCall(-1).followupRun.run.terminalReplyExpectation).toBe(expected);
     },
   );
+
+  it.each([
+    ["a waiting Control UI message", "control-ui", { replayed: true }, ["inline-widgets"]],
+    ["an interrupted Control UI turn", "control-ui", { interrupted: true }, undefined],
+    ["a waiting message from another client", "internal", { replayed: true }, undefined],
+    ["a turn that is neither", "control-ui", {}, undefined],
+    [
+      "a waiting Control UI message in a chat last used from the terminal",
+      "control-ui",
+      { replayed: true, caps: ["tool-events"] },
+      ["inline-widgets"],
+    ],
+    [
+      "a connected client",
+      "control-ui",
+      { replayed: true, client: ["tool-events"] },
+      ["tool-events"],
+    ],
+  ] as const)(
+    "keeps inline widgets after a restart for %s",
+    async (_name, ingress, turnFacts, caps) => {
+      const facts: {
+        replayed?: boolean;
+        interrupted?: boolean;
+        caps?: readonly string[];
+        client?: readonly string[];
+      } = turnFacts;
+      const scopes = ["operator.read", "operator.write"];
+      await runPrepared({
+        isNewSession: false,
+        sessionEntry: {
+          sessionId: "chart-session",
+          updatedAt: 1,
+          clientCapabilities: [...(facts.caps ?? ["inline-widgets", "ui-commands"])],
+        },
+        opts: {
+          operatorAuthority: runFixtures.createTestOperatorAuthority({
+            profileId: "chart-person",
+            scopes,
+            recoverySnapshot: {
+              profileId: "chart-person",
+              assignedRole: null,
+              githubLogin: null,
+              grant: null,
+              aliasBindingIds: [],
+              scopes,
+              authPolicy: {
+                generation: "",
+                grantGeneration: "chart",
+                role: "operator",
+                authMethod: "token",
+              },
+              controlUiAdmin: false,
+              localOperator: false,
+              sourceIngress: ingress,
+            },
+          }),
+          ...(facts.interrupted
+            ? {
+                internalEventExecution: {
+                  pinnedWidgetAuthoring: true,
+                  onStarted: vi.fn(),
+                  onTerminal: vi.fn(),
+                },
+              }
+            : {}),
+        },
+        ...turn("Draw a chart.", {
+          ...createProviderSurface("webchat"),
+          ReplayedUserInput: facts.replayed,
+          GatewayClientCaps: facts.client && [...facts.client],
+        }),
+      });
+      expect(requireRunReplyAgentCall(-1).followupRun.run.clientCaps).toEqual(caps);
+    },
+  );
+
+  it.each([
+    ["discord", "work", "Anna"],
+    ["discord", "home", undefined],
+    ["slack", "work", undefined],
+  ])("applies a saved sender on %s/%s only where it signed in", async (channel, account, name) => {
+    await runPrepared({
+      opts: {
+        internalEventExecution: {
+          turnSender: { messageProvider: "discord", accountId: "work", senderName: "Anna" },
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        },
+      },
+      ...turn("The build is done.", {
+        ...createProviderSurface(channel),
+        InternalTurnSource: "event",
+        ChatType: "group",
+        OriginatingChannel: channel,
+        OriginatingTo: "group:1",
+        AccountId: account,
+      }),
+    });
+    const { requesterOrigin } = requireRunReplyAgentCall(-1).followupRun.run;
+    expect(requesterOrigin?.senderName).toBe(name);
+    expect(requesterOrigin).toMatchObject({ messageProvider: channel, accountId: account });
+  });
 
   it.each(["background-task", "exec-event"])(
     "keeps event metadata private and preserves %s provenance",

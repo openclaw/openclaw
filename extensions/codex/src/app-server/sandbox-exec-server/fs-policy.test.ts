@@ -34,6 +34,66 @@ function expectFastMatch(pattern: string, target: string, expected: boolean) {
   expect(Date.now() - started).toBeLessThan(250);
 }
 
+function createRestrictedPolicy(
+  entries: Array<{ access: "read" | "write" | "none" | "deny"; path: unknown }>,
+) {
+  return resolveFsSandboxPolicy(
+    { sandbox: { containerWorkdir: "/workspace" } } as never,
+    {
+      sandbox: {
+        permissions: {
+          type: "managed",
+          file_system: { type: "restricted", entries },
+        },
+        cwd: "file:///workspace",
+      },
+    } as never,
+  );
+}
+
+it("does not let a deeper path allow override a matching deny glob", () => {
+  const policy = createRestrictedPolicy([
+    { access: "write", path: { type: "special", value: { kind: "project_roots" } } },
+    { access: "none", path: { type: "glob_pattern", pattern: "/workspace/**/*.pem" } },
+    { access: "write", path: { type: "path", path: "file:///workspace/src" } },
+  ]);
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/src/key.pem", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [
+      { path: "/workspace/src/nested/prod.pem", access: "write" },
+    ]),
+  ).toThrow("Codex fs sandbox denied write access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/other/key.pem", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+  assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/src/notes.txt", access: "write" }]);
+});
+
+it("denies root-level deny globs over path allows", () => {
+  const policy = createRestrictedPolicy([
+    { access: "write", path: { type: "path", path: "file:///workspace" } },
+    { access: "none", path: { type: "glob_pattern", pattern: "/**/*.pem" } },
+  ]);
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/deep/key.pem", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+});
+
+it("keeps a matching deny glob decisive over an explicit target path rule", () => {
+  const policy = createRestrictedPolicy([
+    { access: "none", path: { type: "glob_pattern", pattern: "/workspace/**/*.pem" } },
+    { access: "read", path: { type: "path", path: "file:///workspace/src/key.pem" } },
+  ]);
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/src/key.pem", access: "read" }]),
+  ).toThrow("Codex fs sandbox denied read access");
+  expect(() =>
+    assertResolvedFsSandboxAccess(policy, [{ path: "/workspace/src/key.pem", access: "write" }]),
+  ).toThrow("Codex fs sandbox denied write access");
+});
+
 function legacyCompileSandboxGlobPattern(pattern: string): RegExp {
   const sources: Record<string, string> = {
     "**/": "(?:.*/)?",

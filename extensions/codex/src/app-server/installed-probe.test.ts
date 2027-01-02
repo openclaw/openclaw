@@ -7,6 +7,7 @@ import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../../../test-support/command-result.test-support.js";
 import { probeCodexAppServerHandshake } from "./installed-probe.js";
+import { InstalledCodexProbeError } from "./managed-binary.js";
 
 const fixture = vi.hoisted(() => ({ blockedPath: "" }));
 const originalPlatform = process.platform;
@@ -53,8 +54,27 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", { value: originalPlatform });
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
+
+it.skipIf(originalPlatform === "win32")(
+  "uses host Node for the standalone installation handshake",
+  async () => {
+    await withTempDir("openclaw-installed-probe-", async (root) => {
+      vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+      const launcher = path.join(root, "codex.js");
+      await writeFile(
+        launcher,
+        `process.stdin.once("data", () => {
+  const userAgent = process.versions.bun || process.env.BUN_BE_BUN ? "wrong-runtime" : "codex-cli/0.162.1";
+  console.log(JSON.stringify({ id: 1, result: { userAgent } }));
+});`,
+      );
+      await expect(probeCodexAppServerHandshake(launcher)).resolves.toBe("0.162.1");
+    });
+  },
+);
 
 it.each([portablePlatform, ...(originalPlatform === "win32" ? [] : ["darwin"])])(
   "isolates environment and system-configured SQLite state during the %s handshake",
@@ -121,9 +141,35 @@ it.each([
           },
     );
   }
-  await expect(probeCodexAppServerHandshake(process.execPath)).rejects.toThrow(
+  const error: unknown = await probeCodexAppServerHandshake(process.execPath).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof Error ? error.message : undefined).toBe(
     platform === "darwin"
-      ? "managed Codex preferences cannot be excluded from the selection probe"
+      ? "cannot read managed Codex preferences for an isolated selection probe"
       : "managed Codex configuration prevents an isolated selection probe",
   );
+  expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(
+    platform === "darwin" ? undefined : "managed-requirements",
+  );
+});
+
+it.each([
+  ["darwin", "timeout", "timed-out"],
+  ["darwin", "unexpected output", undefined],
+  ["win32", "timeout", "timed-out"],
+  ["win32", "unexpected output", undefined],
+])("classifies a %s host check %s as %s", async (platform, failure, reason) => {
+  setPlatform(platform)?.mockResolvedValue(
+    failure === "timeout"
+      ? commandResult({ code: null, termination: "timeout" })
+      : commandResult({ code: 2, stderr: "Error: unexpected" }),
+  );
+
+  const error: unknown = await probeCodexAppServerHandshake(process.execPath).catch(
+    (caught: unknown) => caught,
+  );
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof InstalledCodexProbeError ? error.reason : undefined).toBe(reason);
 });

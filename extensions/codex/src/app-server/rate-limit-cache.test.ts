@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { CodexAppServerClient } from "./client.js";
 import {
   mergeCodexRateLimitsUpdate,
+  readCodexRateLimitsObservedAt,
   readCodexRateLimitsRevision,
   readRecentCodexRateLimits,
   rememberCodexRateLimitsRead,
@@ -60,6 +61,7 @@ it("shares snapshots across module copies while isolating clients and expiring o
 
 it("merges sparse rolling updates without clearing account metadata", () => {
   const client = clientIdentity();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
   const codexSnapshot = {
     ...snapshot("codex", 10),
     ...account,
@@ -78,15 +80,17 @@ it("merges sparse rolling updates without clearing account metadata", () => {
     rateLimitsByLimitId: { codex: codexSnapshot, codex_other: otherSnapshot },
   });
 
-  for (const [limitId, usedPercent] of [
-    [null, 90],
-    ["codex_other", 75],
+  for (const [limitId, usedPercent, at] of [
+    [null, 90, 2_000],
+    ["codex_other", 75, 3_000],
   ] as const) {
+    clock.mockReturnValue(at);
     mergeCodexRateLimitsUpdate(client, {
       rateLimits: snapshot(limitId, usedPercent),
     });
   }
   expect(readCodexRateLimitsRevision(client)).toBe(2);
+  expect(readCodexRateLimitsObservedAt(client)).toBe(2_000);
 
   const mergedCodexSnapshot = { ...snapshot("codex", 90), ...account };
   expect(readRecentCodexRateLimits(client)).toEqual({

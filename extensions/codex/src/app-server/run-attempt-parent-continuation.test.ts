@@ -80,9 +80,6 @@ function createParentHarness() {
         threadStatus: "active",
       });
     }
-    if (method === "thread/turns/list") {
-      return { data: [], nextCursor: null };
-    }
     if (method === "turn/start") {
       return turnStartResult(`turn-${++turns}`);
     }

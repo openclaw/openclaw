@@ -78,6 +78,7 @@ export function appendChatThread(
   });
   pane.append(thread);
   vi.spyOn(pane.transcript, "scrollElement", "get").mockReturnValue(thread);
+  vi.spyOn(pane.transcript, "startDistance", "get").mockImplementation(() => thread.scrollTop);
   return thread;
 }
 

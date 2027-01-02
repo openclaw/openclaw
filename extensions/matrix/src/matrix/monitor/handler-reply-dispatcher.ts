@@ -1,3 +1,4 @@
+import { formatReasoningMessage } from "openclaw/plugin-sdk/agent-runtime";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -30,7 +31,7 @@ import { getMatrixRuntime } from "../../runtime.js";
 import type { CoreConfig, MatrixStreamingMode, ReplyToMode } from "../../types.js";
 import type { MatrixClient } from "../sdk.js";
 import { sendMessageMatrix } from "../send.js";
-import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY, type MatrixSendResult } from "../send/types.js";
+import { MATRIX_OPENCLAW_FINALIZED_PREVIEW_KEY } from "../send/types.js";
 import type {
   createMatrixDraftController,
   MatrixReplyDispatchInfo,
@@ -112,6 +113,7 @@ export function createMatrixReplyDispatcher(config: {
   replyToEventId?: string;
   accountId: string;
   mediaLocalRoots: readonly string[];
+  reasoningPayloadsEnabled?: boolean;
   logVerboseMessage: (message: string) => void;
 }) {
   const {
@@ -130,6 +132,7 @@ export function createMatrixReplyDispatcher(config: {
     replyToEventId,
     accountId,
     mediaLocalRoots,
+    reasoningPayloadsEnabled,
     logVerboseMessage,
   } = config;
   const quietDraftStreaming = streaming === "quiet" || streaming === "progress";
@@ -202,8 +205,7 @@ export function createMatrixReplyDispatcher(config: {
       return accepted.result();
     }
     const { replyToId: replyToIdForReply, fallbackReplyToId } = resolveReplyTargets(reply);
-    const onDeliveryResult = (result: MatrixSendResult) => {
-      accepted.add({ receipt: result.receipt }, result.content);
+    const onDeliveryResult = () => {
       if (replyToIdForReply) {
         hasReplied = true;
       }
@@ -212,7 +214,7 @@ export function createMatrixReplyDispatcher(config: {
     const targets = mediaUrls.length > 0 ? mediaUrls : [undefined];
     try {
       for (const [index, mediaUrl] of targets.entries()) {
-        await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
+        const result = await sendMessageMatrix(roomId, index === 0 ? (visibleText ?? "") : "", {
           client,
           cfg,
           ...(mediaUrl !== undefined
@@ -230,6 +232,9 @@ export function createMatrixReplyDispatcher(config: {
           extraContent: index === 0 ? extraContent : undefined,
           onDeliveryResult,
         });
+        if (result.receipt.parts.length > 0) {
+          accepted.add({ receipt: result.receipt }, result.content);
+        }
       }
     } catch (error: unknown) {
       throw toMatrixPartialDeliveryError(error, [accepted.result()]);
@@ -257,6 +262,10 @@ export function createMatrixReplyDispatcher(config: {
       onIdle: typingCallbacks.onIdle,
     },
     deliverReply: async (payload: ReplyPayload, info: MatrixReplyDispatchInfo) => {
+      if (payload.isReasoning === true && reasoningPayloadsEnabled) {
+        const text = formatReasoningMessage(payload.text ?? "");
+        return await deliverPayload({ ...payload, text, isReasoning: undefined });
+      }
       const createDraftReceipt = (id: string): MessageReceipt =>
         createPreviewMessageReceipt({
           id,

@@ -77,6 +77,7 @@ type TuiCommandRow = readonly [
 
 const TUI_COMMAND_ROWS = [
   ["help", "Show slash command help", "/help"],
+  ["attach", "Attach a local image file to the next message", "/attach <path>"],
   [
     "browser-setup",
     "Set up Chrome on the TUI process host (not the Gateway)",

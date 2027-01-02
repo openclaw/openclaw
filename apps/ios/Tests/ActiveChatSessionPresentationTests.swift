@@ -32,7 +32,6 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         }
         for revision in 1...4 {
             withObservationTracking {
-                // The previous native readers looked up these facts directly in the roster.
                 _ = model.currentSessionEntry()
                 _ = model.currentSessionReasoningVisible
                 _ = model.activeSessionEntry()
@@ -54,7 +53,7 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         let before = rosterInvalidations.withLock { $0 }
         let after = presentationInvalidations.withLock { $0 }
         print("Active chat metadata invalidations for four admitted B revisions: roster=\(before) projection=\(after)")
-        XCTAssertEqual(before, 4)
+        XCTAssertEqual(before, 0)
         XCTAssertEqual(after, 0)
         XCTAssertEqual(owner.activeSessionPresentation?.header?.title, "Active")
 
@@ -71,6 +70,11 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         XCTAssertEqual(owner.activeSessionPresentation?.header?.project, "project")
         XCTAssertNotNil(owner.activeSessionPresentation?.checkout)
         XCTAssertNil(owner.activeSessionPresentation?.checkout?.branch)
+        XCTAssertEqual(owner.activeSessionPresentation?.checkout?.hasActiveRun, false)
+        model.sessions[0].hasActiveRun = true
+        try await self.waitUntil { owner.activeSessionPresentation?.checkout?.hasActiveRun == true }
+        model.sessions[0].hasActiveRun = false
+        try await self.waitUntil { owner.activeSessionPresentation?.checkout?.hasActiveRun == false }
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

@@ -1,6 +1,7 @@
 import { resolveHumanDelayConfig } from "openclaw/plugin-sdk/agent-runtime";
-import { logTypingFailure } from "openclaw/plugin-sdk/channel-feedback";
+import { logTypingFailure, resolveAckReaction } from "openclaw/plugin-sdk/channel-feedback";
 import {
+  hasVisibleInboundReplyDispatch,
   readAgentRunTerminalOutcome,
   runChannelInboundEvent,
   type ChannelInboundTurnPlan,
@@ -9,11 +10,12 @@ import {
   createChannelMessageReplyPipeline,
   resolveChannelStreamingPreviewToolProgress,
 } from "openclaw/plugin-sdk/channel-outbound";
+import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { isFastModeAutoProgressPayload } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
 import { resolveTelegramBotLoopProtection } from "./bot-loop-protection.js";
-import { sendPayload } from "./bot-message-dispatch-delivery.js";
+import { deliverQueuedNotice, sendPayload } from "./bot-message-dispatch-delivery.js";
 import {
   beginDraftQueuedFollowup,
   cleanupDrafts,
@@ -40,6 +42,7 @@ import {
   pushToolProgress,
 } from "./bot-message-dispatch-progress.js";
 import {
+  adoptProgressDraft,
   deliverReply,
   deliverPreparedReply,
   handleReplyError,
@@ -47,12 +50,22 @@ import {
   resetReasoningStepState,
 } from "./bot-message-dispatch-reply.js";
 import type { TelegramDispatchTurn as Turn } from "./bot-message-dispatch.types.js";
+import { buildTypingThreadParams } from "./bot/helpers.js";
 import { TELEGRAM_CHAT_ACTION_INTERVAL_MS } from "./chat-action-timing.js";
 import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
+import { holdTelegramQueuedNotice } from "./queued-notice.js";
+import { resolveTelegramReactionLevel } from "./reaction-level.js";
 
 const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
-export async function runTelegramDispatchTurn(turn: Turn) {
+export async function runTelegramDispatchTurn(
+  turn: Turn,
+  topic?: {
+    afterRecord: () => Promise<void>;
+    onSessionPrepared: NonNullable<DispatchReplyOptions["onSessionPrepared"]>;
+    onMediaTitleSource: (source: string) => void;
+  },
+) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
   const isRoomEvent = context.ctxPayload.InboundEventKind === "room_event";
@@ -69,7 +82,18 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       },
       { inboundEventKind: context.ctxPayload.InboundEventKind },
     );
+  const titles =
+    topic &&
+    resolveGlobalSingleton(
+      Symbol.for("openclaw.inboundMediaTitles"),
+      () => new WeakMap<object, (source: string) => void>(),
+    );
   const endDeliveryCorrelation = beginDeliveryCorrelation();
+  const queueWait = { ended: false, release: () => {} };
+  const endQueueWait = () => {
+    queueWait.ended = true;
+    queueWait.release();
+  };
 
   try {
     const { onModelSelected, ...replyPipeline } = createChannelMessageReplyPipeline({
@@ -80,6 +104,12 @@ export async function runTelegramDispatchTurn(turn: Turn) {
       typing: {
         start: context.sendTyping,
         keepaliveIntervalMs: TELEGRAM_CHAT_ACTION_INTERVAL_MS,
+        resolveNextKeepaliveDelayMs: () =>
+          context.sendChatActionHandler.getNextAllowedDelayMs?.(
+            context.chatId,
+            "typing",
+            buildTypingThreadParams(context.replyThreadId),
+          ),
         maxDurationMs: 0,
         maxConsecutiveFailures: TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES,
         onStartError: (err) => {
@@ -92,6 +122,9 @@ export async function runTelegramDispatchTurn(turn: Turn) {
         },
       },
     });
+    if (topic) {
+      titles?.set(context.ctxPayload, topic.onMediaTitleSource);
+    }
     const turnResult = await runChannelInboundEvent({
       channel: "telegram",
       accountId: context.route.accountId,
@@ -118,6 +151,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
           },
           ctxPayload: context.ctxPayload,
           record: context.turn.record,
+          afterRecord: topic?.afterRecord,
           botLoopProtection: resolveTelegramBotLoopProtection({
             cfg: turn.cfg,
             accountId: context.route.accountId,
@@ -147,6 +181,7 @@ export async function runTelegramDispatchTurn(turn: Turn) {
             ...replyPipeline,
             humanDelay: resolveHumanDelayConfig(turn.cfg, context.route.agentId),
             beforeDeliver: async (payload) => payload,
+            handlesFinalDeliveryFailure: true,
             onBeforeDeliverCancelled: (payload, info) =>
               info.kind === "block"
                 ? enqueueDraftEvent(turn, async () => {
@@ -155,13 +190,17 @@ export async function runTelegramDispatchTurn(turn: Turn) {
                 : undefined,
             onSkip: (payload, info) => handleReplySkip(turn, payload, info),
           },
-          replyOptions: createTelegramDispatchReplyOptions(turn, {
-            hasRepliedRef,
-            isRoomEvent,
-            toolProgressEnabled,
-            beginDeliveryCorrelation,
-            onModelSelected,
-          }),
+          replyOptions: {
+            onSessionPrepared: topic?.onSessionPrepared,
+            ...createTelegramDispatchReplyOptions(turn, {
+              hasRepliedRef,
+              isRoomEvent,
+              toolProgressEnabled,
+              beginDeliveryCorrelation,
+              onModelSelected,
+              endQueueWait,
+            }),
+          },
         }),
       },
     });
@@ -190,10 +229,58 @@ export async function runTelegramDispatchTurn(turn: Turn) {
     if (turnResult.dispatchResult.deliberateSilentTerminalReply) {
       turn.previewLifecycle.observeSuppression();
     }
+    turn.deferredToActiveRun = turnResult.dispatchResult.deferredToActiveRun;
+    const canShowSign =
+      !isRoomEvent &&
+      !turn.sendPolicyDenied &&
+      turnResult.dispatchResult.sourceReplyDeliveryMode !== "message_tool_only";
+    if (canShowSign && turn.deferredToActiveRun === "steer") {
+      void showJoinedReaction(turn);
+    } else if (
+      canShowSign &&
+      turn.deferredToActiveRun === "followup" &&
+      turn.turnAdoptionLifecycle &&
+      !queueWait.ended &&
+      !hasVisibleInboundReplyDispatch(turnResult.dispatchResult)
+    ) {
+      queueWait.release = holdQueuedNotice(turn);
+    }
     return true;
   } finally {
+    titles?.delete(context.ctxPayload);
     endDeliveryCorrelation();
   }
+}
+
+async function showJoinedReaction(turn: Turn): Promise<void> {
+  const { cfg, context } = turn;
+  const { accountId, agentId } = context.route;
+  const ackScope = cfg.messages?.ackReactionScope ?? "group-mentions";
+  if (
+    context.statusReactionController ||
+    ackScope !== "group-mentions" ||
+    !resolveAckReaction(cfg, agentId, { channel: "telegram", accountId }) ||
+    resolveTelegramReactionLevel({ cfg, accountId }).level === "off" ||
+    (await context.ackReactionPromise)
+  ) {
+    return;
+  }
+  try {
+    await turn.bot.api.setMessageReaction(context.chatId, context.msg.message_id, [
+      { type: "emoji", emoji: "👍" },
+    ]);
+  } catch (err) {
+    logVerbose(`telegram: joined reaction failed for chat ${context.chatId}: ${String(err)}`);
+  }
+}
+
+function holdQueuedNotice(turn: Turn): () => void {
+  const { chatId, route, threadSpec } = turn.context;
+  return holdTelegramQueuedNotice({
+    key: `${route.accountId}:${chatId}:${threadSpec.id ?? ""}`,
+    send: () => deliverQueuedNotice(turn, "Queued. I'll start when the current task ends."),
+    remove: (messageId) => turn.bot.api.deleteMessage(chatId, Number(messageId)),
+  });
 }
 
 type DispatchReplyOptions = NonNullable<
@@ -208,10 +295,12 @@ function createTelegramDispatchReplyOptions(
     toolProgressEnabled,
     beginDeliveryCorrelation,
     onModelSelected,
+    endQueueWait,
   }: {
     hasRepliedRef: { value: boolean };
     isRoomEvent: boolean;
     toolProgressEnabled: boolean;
+    endQueueWait: () => void;
     beginDeliveryCorrelation: () => () => void;
     onModelSelected: DispatchReplyOptions["onModelSelected"];
   },
@@ -241,6 +330,14 @@ function createTelegramDispatchReplyOptions(
       ? {
           ...turn.turnAdoptionLifecycle,
           admission: turn.turnAdoptionLifecycle.admission ?? "exclusive",
+          onAdopted: async () => {
+            await turn.turnAdoptionLifecycle?.onAdopted();
+            endQueueWait();
+          },
+          onSettled: async () => {
+            endQueueWait();
+            await turn.turnAdoptionLifecycle?.onSettled?.();
+          },
         }
       : undefined,
     sourceReplyDeliveryMode: isRoomEvent ? "message_tool_only" : undefined,
@@ -261,7 +358,9 @@ function createTelegramDispatchReplyOptions(
             });
             return queued.then(async () => {
               const answerStream = turn.answerLane.stream;
-              await answerStream?.waitForInFlight();
+              if (answerStream && answerStream.messageId() === undefined) {
+                await answerStream.waitForInFlight();
+              }
               const providerMessageId = answerStream?.messageId();
               return typeof providerMessageId === "number" && Number.isFinite(providerMessageId);
             });
@@ -294,30 +393,32 @@ function createTelegramDispatchReplyOptions(
             await pushThinkingTokenProgress(turn, payload.progressTokens);
           })
       : undefined,
-    onAssistantMessageStart: turn.answerLane.stream
-      ? () =>
-          queueDraftProgress(async () => {
-            resetReasoningStepState(turn);
-            const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
-            turn.previewLifecycle.reset();
-            turn.finalDispatchClaimed = false;
-            turn.progressCompositor.beginAssistantMessage();
-            if (turn.answerLane.finalized) {
-              await rotateLaneForNewMessage(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (previousAnswerDelivered) {
-              turn.answerLane.stream?.forceNewMessage();
-              resetLaneState(turn, turn.answerLane);
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
-            } else if (
-              turn.answerLane.hasStreamedMessage &&
-              !turn.activeAnswerDraftIsToolProgressOnly &&
-              (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
-            ) {
-              turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
-            }
-          })
-      : undefined,
+    onAssistantMessageStart: () =>
+      queueDraftProgress(async () => {
+        turn.pendingQuestionContext = undefined;
+        if (!turn.answerLane.stream) {
+          return;
+        }
+        resetReasoningStepState(turn);
+        const previousAnswerDelivered = turn.previewLifecycle.finalDelivered;
+        turn.previewLifecycle.reset();
+        turn.finalDispatchClaimed = false;
+        turn.progressCompositor.beginAssistantMessage();
+        if (turn.answerLane.finalized) {
+          await rotateLaneForNewMessage(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (previousAnswerDelivered) {
+          turn.answerLane.stream.forceNewMessage();
+          resetLaneState(turn, turn.answerLane);
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = false;
+        } else if (
+          turn.answerLane.hasStreamedMessage &&
+          !turn.activeAnswerDraftIsToolProgressOnly &&
+          (turn.activeAnswerBlockDelivery || turn.queuedAnswerBlockRotations.length > 0)
+        ) {
+          turn.rotateAnswerLaneWhenQueuedBlocksSettle = true;
+        }
+      }),
     onReasoningEnd: turn.reasoningLane.stream
       ? () =>
           queueDraftProgress(async () => {
@@ -327,11 +428,18 @@ function createTelegramDispatchReplyOptions(
       : () => false,
     onQueuedFollowupAdmitted: () => {
       hasRepliedRef.value = false;
+      turn.pendingQuestionContext = undefined;
       beginDraftQueuedFollowup(turn);
       turn.previewLifecycle.reset();
       turn.finalDispatchClaimed = false;
       turn.progressCompositor.beginNewTurn({ force: true });
     },
+    adoptQueuedFollowupProgressDraft: (payload, adopt) =>
+      adoptProgressDraft(turn, payload, { kind: "final", adoptProgressDraft: adopt }),
+    adoptContinuationProgressDraft: async (adopt) =>
+      (await enqueueDraftEvent(turn, () =>
+        adoptProgressDraft(turn, undefined, { kind: "final", adoptProgressDraft: adopt }),
+      )) === true,
     onQueuedFollowupSettled: async () => {
       turn.progressCompositor.cancel();
       await turn.draftEventQueue;
@@ -348,7 +456,7 @@ function createTelegramDispatchReplyOptions(
     },
     commentaryProgressEnabled:
       turn.streamMode === "progress" ? turn.commentaryProgressEnabled : undefined,
-    progressPreambleEnabled: turn.progressPreambleEnabled,
+    progressPreambleEnabled: true,
     commentaryPayloadsEnabled: turn.progressPreambleEnabled,
     shouldDeliverCommentaryPayloads:
       turn.progressPreambleEnabled === true ? () => false : undefined,

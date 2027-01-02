@@ -401,6 +401,7 @@ export function canUseUsageCostRollupForPartial(params: {
   }
   if (checkpoint.kind === "jsonl") {
     return (
+      params.file.kind === "jsonl" &&
       checkpoint.parsedOffset <= params.file.size &&
       checkpoint.device === params.file.device &&
       checkpoint.inode === params.file.inode

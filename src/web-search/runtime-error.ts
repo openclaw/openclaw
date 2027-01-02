@@ -36,6 +36,7 @@ export class WebSearchProviderError extends Error {
     const oauthFailure = classifyOAuthRefreshFailureError(this.cause);
     const status = diagnosticHttpStatusCode(this.cause);
     let message: string;
+    let retryable = false;
     if (oauthFailure) {
       const signIn = oauthFailure.provider ? `${oauthFailure.provider} sign-in` : "sign-in";
       const state = oauthFailure.reason
@@ -50,6 +51,7 @@ export class WebSearchProviderError extends Error {
         `or by running \`${buildOAuthRefreshFailureLoginCommand(oauthFailure.provider)}\`. ` +
         "Other routes, such as web_fetch, may still work.";
     } else if (!status && isSignalTimeoutReason(this.cause)) {
+      retryable = true;
       const timeoutMs: unknown =
         this.cause instanceof Error
           ? Object.getOwnPropertyDescriptor(this.cause, "timeoutMs")?.value
@@ -60,6 +62,7 @@ export class WebSearchProviderError extends Error {
           : "";
       message = `Search timed out${bound}. Try again later or choose another provider.`;
     } else {
+      retryable = status === "408" || status === "429" || /^5\d\d$/.test(status ?? "");
       const hint =
         status === "401" || status === "403"
           ? "Check this search provider's credentials and access, or choose another provider."
@@ -70,6 +73,7 @@ export class WebSearchProviderError extends Error {
     }
     return {
       provider: this.provider,
+      ...(retryable ? { retryable: true } : {}),
       result: {
         error: "provider_error",
         message,
