@@ -414,7 +414,7 @@ jobs:
             apps/linux/scripts/tauri-appimage-tools.sh
             apps/linux/scripts/tauri-appimage-tools-x86_64.tsv
             apps/linux/scripts/finalize-appimage.sh
-            apps/linux/tests/packaged_runtime_smoke.py
+            apps/linux/tests/packaged-runtime-smoke.mjs
             apps/linux/tests/first_run.py
           sparse-checkout-cone-mode: false
 
@@ -493,20 +493,29 @@ jobs:
           version="${RELEASE_TAG#v}"
           # Historical tags install the CLI separately; the selected resource
           # contract determines whether the current checker must require Bun.
-          runtime_mode="$(python3 - <<'PYTHON'
-          import json
-          from pathlib import Path
-          resources = json.loads(Path("apps/linux/src-tauri/tauri.conf.json").read_text())["bundle"]["resources"]
-          destinations = [destination.rstrip("/") for destination in resources.values()]
-          print("bundled" if any(destination == "desktop-runtime" or destination.startswith("desktop-runtime/") for destination in destinations) else "legacy")
-          PYTHON
+          runtime_mode="$(node --input-type=module - <<'NODE'
+          import { readFileSync } from "node:fs";
+          const resources = JSON.parse(readFileSync("apps/linux/src-tauri/tauri.conf.json", "utf8")).bundle.resources;
+          if (!resources || typeof resources !== "object" || Array.isArray(resources)) {
+            throw new Error("bundle.resources must be an object");
+          }
+          const destinations = Object.values(resources).map((destination) => {
+            if (typeof destination !== "string") {
+              throw new Error("bundle.resources destinations must be strings");
+            }
+            return destination.replace(/\/+$/, "");
+          });
+          console.log(destinations.some((destination) =>
+            destination === "desktop-runtime" || destination.startsWith("desktop-runtime/"),
+          ) ? "bundled" : "legacy");
+          NODE
           )"
           runtime_args=()
           if [[ "$runtime_mode" == legacy ]]; then
             runtime_args+=(--allow-legacy-runtime)
           fi
           xvfb-run -a -s '-screen 0 1280x1024x24' dbus-run-session -- \
-            /usr/bin/python3 .release-tooling/apps/linux/tests/packaged_runtime_smoke.py \
+            node .release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs \
             "dist/linux-app/unsigned/OpenClaw-${version}-amd64.AppImage" \
             --output "${RUNNER_TEMP}/linux-packaged-runtime" \
             --require-fuse \

@@ -8918,7 +8918,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     "apps/linux/scripts/tauri-appimage-tools.sh",
     "apps/linux/scripts/tauri-appimage-tools-x86_64.tsv",
     "apps/linux/scripts/finalize-appimage.sh",
-    "apps/linux/tests/packaged_runtime_smoke.py",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
     "apps/linux/tests/first_run.py",
   ];
   expect(String(trustedToolingOptions?.["sparse-checkout"]).trim().split("\n")).toEqual(
@@ -9839,12 +9839,80 @@ int main(int argc, char **argv) {
   for (const helper of [
     "apps/linux/scripts/stage-appimage-gstreamer.sh",
     "apps/linux/scripts/finalize-appimage.sh",
-    "apps/linux/tests/packaged_runtime_smoke.py",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
   ]) {
     expect(linuxBuildBodies).toContain(`.release-tooling/${helper}`);
     expect(linuxBuildBodies).not.toMatch(new RegExp(`(^|\\s)${helper.replaceAll(".", "\\.")}`));
   }
 });
+
+it.skipIf(process.platform !== "linux")(
+  "checks runtime mode from the selected tag using the trusted AppImage smoke",
+  () => {
+    const release = readWorkflow(".github/workflows/linux-app-release.yml");
+    const steps = release.jobs.build_linux.steps as WorkflowStep[];
+    const step = requiredWorkflowStep(steps, "Test packaged AppImage runtime");
+    const cwd = tempDirs.make("openclaw-linux-runtime-mode-");
+    const config = path.join(cwd, "apps/linux/src-tauri/tauri.conf.json");
+    mkdirSync(path.dirname(config), { recursive: true });
+    const checker = ".release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs";
+    const trusted = path.join(cwd, checker);
+    mkdirSync(path.dirname(trusted), { recursive: true });
+    copyFileSync("apps/linux/tests/packaged-runtime-smoke.mjs", trusted);
+    expectProcessExit(spawnSync(testNodeExecPath, [trusted, "--help"], { cwd, encoding: "utf8" }));
+    writeExecutable(path.join(cwd, "xvfb-run"), ["#!/bin/sh", 'printf "%s\\n" "$@"']);
+    const run = (resources: unknown) => {
+      writeFileSync(config, JSON.stringify({ bundle: { resources } }));
+      return spawnSync(
+        "bash",
+        [
+          "--noprofile",
+          "--norc",
+          "-eo",
+          "pipefail",
+          "-c",
+          expectDefined(step.run, "runtime smoke script"),
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            PATH: [cwd, path.dirname(testNodeExecPath), "/usr/bin", "/bin"].join(path.delimiter),
+            RUNNER_TEMP: cwd,
+            RELEASE_TAG: "v2026.8.2",
+          },
+        },
+      );
+    };
+    for (const [destination, legacy] of [
+      ["desktop-runtime", false],
+      ["desktop-runtime///", false],
+      ["desktop-runtime/bin/bun", false],
+      ["desktop-runtime-old", true],
+      ["assets/", true],
+    ] as const) {
+      const result = expectProcessExit(run({ other: "assets", bundle: destination }));
+      const args = result.stdout.trim().split("\n");
+      expect(args.slice(args.indexOf("--") + 1)).toEqual([
+        "node",
+        checker,
+        "dist/linux-app/unsigned/OpenClaw-2026.8.2-amd64.AppImage",
+        "--output",
+        path.join(cwd, "linux-packaged-runtime"),
+        "--require-fuse",
+        ...(legacy ? ["--allow-legacy-runtime"] : []),
+        "--shell-container",
+        expect.stringMatching(/^archlinux@sha256:[a-f0-9]{64}$/u),
+      ]);
+    }
+    for (const resources of [null, [], { valid: "desktop-runtime", invalid: 42 }]) {
+      const result = run(resources);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("bundle.resources");
+      expect(result.stdout).toBe("");
+    }
+  },
+);
 
 it("pins trusted Performance Git owners before checkout", () => {
   const source = readFileSync(".github/workflows/openclaw-performance.yml", "utf8");
