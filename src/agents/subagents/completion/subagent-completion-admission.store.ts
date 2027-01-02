@@ -70,7 +70,6 @@ import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
 } from "../registry/subagent-run-generation.js";
-import { retiredCancellationEndedAt } from "./subagent-completion-mutation.kernel.js";
 import type {
   RequesterWakeCommittedWrite,
   RequesterWakeMutation,
@@ -78,6 +77,7 @@ import type {
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
 } from "./subagent-completion-mutation.types.js";
+import { retiredCancellationEndedAt } from "./subagent-completion-record.js";
 import { resolveSubagentCompletionResultText } from "./subagent-completion-result.js";
 
 export class SubagentCompletionSourceChangedError extends SubagentRegistryMutationRejectedError {}

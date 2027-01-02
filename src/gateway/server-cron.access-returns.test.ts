@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDefaultDeps } from "../cli/deps.js";
@@ -10,6 +11,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as isolatedAgent from "../cron/isolated-agent.js";
 import { CronService } from "../cron/service.js";
+import type { CronAddOptions } from "../cron/service/state.js";
 import { makeCronStreamSandboxTarget } from "../cron/stream-sandbox.test-support.js";
 import { cronStreamScheduleKey } from "../cron/stream-schedule.js";
 import type { CronJobCreate, CronStoredJob } from "../cron/types.js";
@@ -139,7 +141,12 @@ afterEach(() => {
 
 const kinds = ["command", "watched command", "stream", "sandbox stream"] as const;
 const watched = ["watched command", "stream", "sandbox stream"] as const;
-const causes = ["role-denies", "requester-access-ended", "agent-not-in-role"] as const;
+const causes = [
+  "role-denies",
+  "requester-access-ended",
+  "agent-not-in-role",
+  "sign-in-ended",
+] as const;
 type Kind = (typeof kinds)[number];
 type Access = "allowed" | (typeof causes)[number];
 
@@ -184,7 +191,8 @@ async function withAutomations(
     marker: string;
     allow: (access: Access) => void;
     add: (
-      job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert">,
+      job: Pick<CronJobCreate, "schedule" | "payload" | "delivery" | "failureAlert"> &
+        Pick<CronAddOptions, "sourceConversation">,
     ) => Promise<string>;
     pause: (id: string) => Promise<unknown>;
     resume: (id: string, state?: CronStoredJob["state"]) => Promise<unknown>;
@@ -205,6 +213,14 @@ async function withAutomations(
       const owner = ensureProfileForEmail("alice@example.test");
       let cfg: OpenClawConfig = {};
       const allow = (access: Access) => {
+        if (access === "sign-in-ended") {
+          runOpenClawStateWriteTransaction(({ db }) => {
+            db.prepare(
+              "INSERT OR IGNORE INTO user_profile_identities (provider, subject, profile_id, created_at) VALUES ('openclaw.id', 'acct', ?, 1)",
+            ).run(owner.id);
+            publishUserProfilesChange(db, owner.id);
+          });
+        }
         cfg = {
           agents: {
             defaults: {
@@ -229,7 +245,9 @@ async function withAutomations(
               trustedProxy: {
                 userHeader: "x-forwarded-user",
                 allowUsers: [
-                  access === "requester-access-ended" ? "bob@example.test" : "alice@example.test",
+                  access === "requester-access-ended" || access === "sign-in-ended"
+                    ? "bob@example.test"
+                    : "alice@example.test",
                 ],
               },
             },
@@ -306,7 +324,7 @@ async function withAutomations(
           ownerId: owner.id,
           marker: state.path("ran"),
           allow,
-          add: async (job) => {
+          add: async ({ sourceConversation, ...job }) => {
             const { id } = await cron.add(
               {
                 name: "Garden",
@@ -319,7 +337,11 @@ async function withAutomations(
                 deleteAfterRun: false,
                 ...job,
               },
-              { saver: { profileId: owner.id }, ...(sandboxed ? { streamSandbox: target } : {}) },
+              {
+                saver: { profileId: owner.id },
+                sourceConversation,
+                ...(sandboxed ? { streamSandbox: target } : {}),
+              },
             );
             if (job.schedule.kind === "every" || job.schedule.kind === "at") {
               timed.push(id);
@@ -971,42 +993,82 @@ it.each(causes)(
   },
 );
 
-it.each(["command", "agent task"] as const)(
-  "a one-time %s waits when it is refused at its time and runs once afterwards",
-  { timeout: 120_000 },
-  async (kind) => {
-    await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
-      allow("role-denies");
-      const id = await add({
-        schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
-        payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
-      });
-      await pass(20);
-      const waiting = await read(id);
-      expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
-      expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
-      expect(waitingCause(waiting)).toBe("role-denies");
-      expect(observed.alerts).toHaveLength(1);
-      expect(existsSync(marker)).toBe(false);
-
-      const runTurn = vi
-        .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
-        .mockResolvedValue({ status: "ok" });
-      try {
-        allow("allowed");
-        await until(async () =>
-          expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
-        );
-        await pass(30);
-        expect((await read(id)).state.nextRunAtMs).toBeUndefined();
-        expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
-        if (kind === "command") {
-          expect(readFileSync(marker, "utf8")).toBe("ran\n");
+it.each([
+  { kind: "command", cause: "role-denies" },
+  { kind: "command", cause: "sign-in-ended" },
+  { kind: "agent task", cause: "role-denies" },
+  { kind: "agent task", cause: "sign-in-ended" },
+  { kind: "agent task in a worktree chat", cause: "role-denies" },
+] as const)(
+  "a one-time $kind waits during $cause and runs once afterwards",
+  { timeout: 180_000 },
+  async ({ kind, cause }) => {
+    await withAutomations(
+      async ({ ownerId, marker, allow, add, pause, read, now, pass, until }) => {
+        allow(cause);
+        const worktreeChat = "agent:main:worktree-chat";
+        if (kind === "agent task in a worktree chat") {
+          replaceSessionEntrySync(
+            { agentId: "main", sessionKey: worktreeChat },
+            {
+              sessionId: "worktree-chat",
+              createdActor: { type: "human", id: ownerId, source: "profile" },
+              updatedAt: 1,
+              spawnedCwd: path.dirname(marker),
+              worktree: { id: "workspace-1", branch: "garden", repoRoot: path.dirname(marker) },
+            },
+          );
         }
-        expect(observed.alerts).toHaveLength(1);
-      } finally {
-        runTurn.mockRestore();
-      }
-    });
+        const addDue = () =>
+          add({
+            schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
+            payload:
+              kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
+            ...(kind === "agent task in a worktree chat"
+              ? { sourceConversation: { sessionKey: worktreeChat, sessionId: "worktree-chat" } }
+              : {}),
+          });
+        const waits = (job: string) =>
+          vi.waitFor(
+            async () => {
+              await pass(1);
+              expect(waitingCause(await read(job))).toBe(cause);
+            },
+            { timeout: 120_000 },
+          );
+        const warmUp = await addDue();
+        await waits(warmUp);
+        await pause(warmUp);
+        observed.alerts.length = 0;
+        const id = await addDue();
+        await waits(id);
+        await pass(20);
+        const waiting = await read(id);
+        expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
+        expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+        expect(waitingCause(waiting)).toBe(cause);
+        expect(observed.alerts).toEqual([expect.stringMatching(/access|role/u)]);
+        expect(existsSync(marker)).toBe(false);
+
+        const runTurn = vi
+          .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+          .mockResolvedValue({ status: "ok" });
+        try {
+          allow("allowed");
+          await until(async () =>
+            expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
+          );
+          await pass(30);
+          expect((await read(id)).state.nextRunAtMs).toBeUndefined();
+          expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
+          if (kind === "command") {
+            expect(readFileSync(marker, "utf8")).toBe("ran\n");
+          }
+          expect(observed.alerts).toEqual([expect.stringMatching(/access|role/u)]);
+        } finally {
+          runTurn.mockRestore();
+        }
+      },
+    );
   },
 );

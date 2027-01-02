@@ -43,7 +43,8 @@ For unattended setup, supply `RADIUS_API_KEY` through your environment or secret
 manager and run:
 
 ```bash
-openclaw onboard --auth-choice radius-api-key
+openclaw onboard --non-interactive --accept-risk --skip-health \
+  --auth-choice radius-api-key
 ```
 
 Both methods use the selected organization's credits, budgets, and model

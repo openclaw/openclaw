@@ -86,6 +86,18 @@ describe("skills workshop cli", () => {
     },
   );
 
+  it.each([
+    ["--version", ""],
+    ["--file", "  "],
+  ])("rejects blank show %s before reading the default skill file", async (flag, value) => {
+    await expect(runCli(["skills", "workshop", "show", "iris", flag, value])).rejects.toThrow(
+      "__exit__:1",
+    );
+
+    expect(mocks.routeSkillsCliRequest).not.toHaveBeenCalled();
+    expect(mocks.defaultRuntime.error.mock.calls[0]?.[0]).toContain(`${flag} must not be blank`);
+  });
+
   it("rejects an explicitly blank --version instead of restoring the newest version", async () => {
     await expect(
       runCli(["skills", "workshop", "restore", "release-notes", "--version", ""]),

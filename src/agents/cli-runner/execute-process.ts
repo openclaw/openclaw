@@ -4,6 +4,7 @@ import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../../auto-reply/reply/session-event-handoff.js";
+import { matchesCliSessionBinding } from "../../config/sessions/cli-session-binding.js";
 import { shouldLogVerbose } from "../../globals.js";
 import { emitAgentEventForRunContext } from "../../infra/agent-events.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -29,6 +30,7 @@ import { truncateUtf8Suffix } from "../../utils/utf8-truncate.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
   CliNativeReplyCallbacks,
+  CliNativeToolResultCheckpoint,
   CliOutput,
   CliTerminalInterruption,
 } from "../cli-output-contracts.js";
@@ -39,6 +41,7 @@ import {
 } from "../cli-output-records.js";
 import { transformCliResultText } from "../cli-output-results.js";
 import { CLI_STREAM_JSON_OUTPUT_LIMITS } from "../cli-output-stream-limits.js";
+import { CLI_STREAM_JSON_MISSING_RESULT_ERROR } from "../cli-output-stream-output.js";
 import { createCliJsonlStreamingParser } from "../cli-output-stream.js";
 import { formatCliOutputError, parseCliOutput } from "../cli-output.js";
 import { EMBEDDED_RUN_LANE_TIMEOUT_GRACE_MS } from "../embedded-agent-runner/run/lane-runtime.js";
@@ -46,6 +49,7 @@ import type { FailoverError } from "../failover-error.js";
 import { classifyFailoverReason } from "../failover/classify.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
+import { isErrorFromAgentRunStop } from "../run-termination.js";
 import { cliInterimAssistantItemId, cliNativeReplyKey } from "./assistant-identity.js";
 import { createCliContextPublisher } from "./context-usage.js";
 import type { CliEventHandlers } from "./execute-events.js";
@@ -54,6 +58,7 @@ import { executePluginOwnedProcess } from "./execute-plugin.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
 import { attachCliReplyBackend } from "./execution-target.js";
 import {
+  attachStoppedCliToolSession,
   createCliExitFailoverError,
   createCliFailoverError,
   createCliStreamRefusalError,
@@ -198,6 +203,11 @@ export async function executeCliProcess(params: {
     : undefined;
   let reusedLiveProcess = false;
   let sawNativeReply = false;
+  const freshToolSessionId =
+    runParams.persistStoppedFirstCliSession && !params.cliSessionIdToUse
+      ? params.resolvedSessionId
+      : undefined;
+  let toolResultCheckpoint: CliNativeToolResultCheckpoint | undefined;
   const eventDelivery =
     runParams.sourceReplyDeliveryMode === "message_tool_only" ||
     getAgentRunContext(runParams.runId)?.sessionEventDelivery === false
@@ -290,6 +300,11 @@ export async function executeCliProcess(params: {
           params.events.emitParsedToolUseStart(tool);
         },
         onToolInputDelta: params.events.emitCliToolInputDelta,
+        onNativeToolResultCheckpoint: freshToolSessionId
+          ? (checkpoint) => {
+              toolResultCheckpoint = { sessionId: freshToolSessionId, ...checkpoint };
+            }
+          : undefined,
         onToolResult: (tool) => {
           if (webSearch) {
             searchReceipts += 1;
@@ -550,6 +565,23 @@ export async function executeCliProcess(params: {
         },
         onInterrupted: (reason) => {
           const partialOutput = interruptedOutput();
+          if (
+            toolResultCheckpoint &&
+            partialOutput &&
+            matchesCliSessionBinding(toolResultCheckpoint, partialOutput.sessionId) &&
+            params.events.activeParsedToolCount() === 0 &&
+            !partialOutput.text.trim() &&
+            !streamingParser?.getErrorText() &&
+            partialOutput.errorText === CLI_STREAM_JSON_MISSING_RESULT_ERROR &&
+            !partialOutput.terminalFailure &&
+            isErrorFromAgentRunStop(runParams.abortSignal?.reason, runParams.abortSignal)
+          ) {
+            throw attachStoppedCliToolSession(
+              createCliAbortError(runParams.abortSignal),
+              toolResultCheckpoint,
+              params.prompt,
+            );
+          }
           if (
             !partialOutput?.text.trim() ||
             partialOutput.errorText ||

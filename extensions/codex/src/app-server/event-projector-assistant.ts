@@ -395,8 +395,8 @@ export class CodexAssistantProjection {
         : (this.assistantTimestampByItem.get(itemId) ?? message.timestamp);
       const saved = { itemId: segment.itemId, message };
       this.savedMessages.push(saved);
-      const release = () => {
-        const released = segment.release();
+      const release = (omitted = false) => {
+        const released = segment.release(omitted);
         if (released) {
           this.savedMessages.splice(this.savedMessages.indexOf(saved), 1);
         }

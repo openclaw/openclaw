@@ -719,6 +719,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     },
     ownerSettlement: ownerSettlement.promise,
     retainExecution: executionCustody.retain,
+    tryRetainExecution: executionCustody.tryRetain,
     complete: () => complete(),
     completeThen(afterClear) {
       runAfterReplyOperationClear(operation, afterClear);
