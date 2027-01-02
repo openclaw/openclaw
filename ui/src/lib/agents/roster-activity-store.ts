@@ -65,10 +65,11 @@ class RosterActivityStore {
   private current = emptySnapshot;
   private readonly listeners = new Set<() => void>();
   private readonly observation: ReturnType<typeof createGatewaySetSyncLifecycle>;
-  private binding: RosterBinding | null = null;
+  binding: RosterBinding | null = null;
   private involvingMe = false;
   private client: RosterContext["gateway"]["snapshot"]["client"];
   private presentationKey: number;
+  private detached?: { connection: SessionConnectionScope; result: SessionsListResult };
 
   constructor(private readonly context: RosterContext) {
     this.client = context.gateway.snapshot.client;
@@ -91,7 +92,12 @@ class RosterActivityStore {
       onDetach: () => {
         cleanups.forEach((stop) => stop());
         cleanups = [];
+        const connection = this.binding?.connection;
+        const { result } = this.current;
         this.retire();
+        if (connection && result) {
+          this.detached = { connection, result };
+        }
         this.publish({ ...emptySnapshot, involvingMe: this.involvingMe });
       },
     });
@@ -166,12 +172,13 @@ class RosterActivityStore {
   }
 
   private retire() {
+    this.detached = undefined;
     const previous = this.binding;
     this.binding = null;
     previous?.observation?.dispose();
   }
 
-  private synchronize() {
+  synchronize() {
     if (this.listeners.size === 0) {
       return;
     }
@@ -198,6 +205,11 @@ class RosterActivityStore {
       return;
     }
     if (!this.binding) {
+      const previous = this.detached;
+      this.detached = undefined;
+      if (previous && this.context.sessions.isConnectionScopeCurrent(previous.connection)) {
+        this.current = { ...this.current, result: previous.result };
+      }
       const binding: RosterBinding = {
         connection,
         query: {
@@ -250,8 +262,13 @@ class RosterActivityStore {
     }
   }
 
+  /** Set by an app badge, which needs this list even when its window is behind another app. */
+  background = false;
+
   private visible() {
-    return typeof document === "undefined" || document.visibilityState !== "hidden";
+    return (
+      this.background || typeof document === "undefined" || document.visibilityState !== "hidden"
+    );
   }
 
   refresh(): Promise<void> {

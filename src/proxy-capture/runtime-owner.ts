@@ -425,7 +425,7 @@ export function resolveCaptureOwnerForTransport(
   }
 }
 
-/** @deprecated Use finalizeDebugProxyCaptureAsync to drain asynchronous capture work. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use finalizeDebugProxyCaptureAsync to drain asynchronous capture work. Removal is pending until published plugins have migrated. */
 export function finalizeDebugProxyCapture(
   resolved?: DebugProxySettings,
   deps: DebugProxyCaptureRuntimeDeps = {},

@@ -1,11 +1,7 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import type {
-  SessionEventOptions,
-  SessionEventTarget as HostTarget,
-} from "../../auto-reply/reply/session-event-contract.js";
+import type { SessionEventTarget as HostTarget } from "../../auto-reply/reply/session-event-contract.js";
 import type { enqueueSessionEventForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import type { SessionEventInteraction } from "../../auto-reply/reply/session-event-target.js";
-import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -121,11 +117,12 @@ function enqueueSessionEvent(
     groupSpace?: string;
     groupParentId?: string;
     groupChannel?: string;
+    groupPolicyChannel?: string;
     abortSignal?: AbortSignal;
     expectedTarget?: SessionEventTarget;
     createIfMissing?: true;
     presentation?: "internal";
-    /** Run ID of a completed owner assignment to review in its original coordinator chat. */
+    /** @deprecated Ignored. The trusted coordinator can always message its workers as the owner. */
     workerRevisionAsUser?: string;
   },
   enqueueForHost: typeof enqueueSessionEventForHost,
@@ -164,38 +161,6 @@ function enqueueSessionEvent(
       "Internal plugin events require a captured existing session and idempotency key, without a delivery override",
     );
   }
-  let workerReview: SessionEventOptions["workerReview"];
-  const resultId = options.workerRevisionAsUser;
-  if (internal && expectedTarget && typeof resultId === "string" && resultId) {
-    const gateway = scope?.resolveGatewayContext?.();
-    const agentKey = `agent:${resultId}`;
-    const key = gateway?.dedupe.has(agentKey) ? agentKey : `chat:${resultId}`;
-    const receipt = gateway?.dedupe.get(key);
-    const assignment = receipt?.workerResult;
-    if (
-      gateway &&
-      receipt &&
-      assignment &&
-      gateway.isSessionOrchestrator?.(assignment.source.agentId) &&
-      assignment.source.agentId === options.agentId &&
-      assignment.source.sessionKey === options.sessionKey &&
-      captureSessionEntryView(assignment.source, ["sessionId", "lifecycleRevision"]).matches(
-        expectedTarget,
-      )
-    ) {
-      workerReview = {
-        resultId,
-        assignment,
-        consume: () => {
-          if (gateway.dedupe.get(key) !== receipt || receipt.workerResult !== assignment) {
-            return false;
-          }
-          delete receipt.workerResult;
-          return true;
-        },
-      };
-    }
-  }
   return enqueueForHost(text, {
     agentId: options.agentId,
     sessionKey: options.sessionKey,
@@ -203,13 +168,13 @@ function enqueueSessionEvent(
     ...(internal
       ? { internalPluginId: scope?.pluginId, deliver: false, replyExpectation: "optional" }
       : {}),
-    ...(workerReview ? { workerReview } : {}),
     ...(sourceTurnId ? { sourceTurnId } : {}),
     contextKey: options.contextKey,
     deliveryContext: options.deliveryContext,
     groupSpace: options.groupSpace,
     groupParentId: options.groupParentId,
     groupChannel: options.groupChannel,
+    groupPolicyChannel: options.groupPolicyChannel,
     abortSignal: options.abortSignal,
     expectedTarget,
     createIfMissing: options.createIfMissing,

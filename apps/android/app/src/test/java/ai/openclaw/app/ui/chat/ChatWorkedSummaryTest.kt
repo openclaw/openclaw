@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.chat.ChatAgentActivity
+import ai.openclaw.app.chat.ChatDeliveryMirror
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageProvenance
@@ -33,7 +34,6 @@ class ChatWorkedSummaryTest {
     assertEquals(2, timeline.readAnchorIndex)
     val summary = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
     assertEquals("Worked for 2m 19s", workedSummaryLabel(summary.durationMs))
-    assertFalse(summary.expanded)
   }
 
   @Test fun mainConversationCollapsesCompletedWork() {
@@ -70,7 +70,7 @@ class ChatWorkedSummaryTest {
         )
       val history = prepareChatHistory(messages.take(2) + call + result + messages.last(), "main", "main")
       for (expanded in listOf(emptySet(), setOf("final"))) {
-        val timeline = history.buildTimeline(0, emptyList(), null, expandedWorkKeys = expanded)
+        val timeline = history.buildTimeline(0, emptyList(), null).let { if (expanded.isEmpty()) it else it.withWork() }
         assertEquals(
           "prepared=$prepared expanded=$expanded",
           expected,
@@ -111,7 +111,7 @@ class ChatWorkedSummaryTest {
   }
 
   @Test fun expandingRestoresOriginalOrderWithoutHidingFinalAnswer() {
-    val timeline = prepareChatHistory(messages, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("final"))
+    val timeline = prepareChatHistory(messages, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null).withWork()
     assertEquals(listOf("message:final", "tools:user", "message:commentary", "worked:final", "message:user"), timeline.items.map(::chatTimelineItemKey))
   }
 
@@ -128,7 +128,7 @@ class ChatWorkedSummaryTest {
     val collapsed = prepared.buildTimeline(0, emptyList(), null)
     assertEquals(listOf("message:final", "worked:final", "message:user"), collapsed.items.map(::chatTimelineItemKey))
 
-    val expanded = prepared.buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("final"))
+    val expanded = prepared.buildTimeline(0, emptyList(), null).withWork()
     assertEquals(
       original.items.map(::chatTimelineItemKey),
       expanded.items.filterNot { it is ChatTimelineItem.WorkedSummary }.map(::chatTimelineItemKey),
@@ -219,7 +219,7 @@ class ChatWorkedSummaryTest {
     for (expanded in listOf(emptySet(), setOf("final"))) {
       val history = messages + forwarded
       val timeline =
-        prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null, expandedWorkKeys = expanded)
+        prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null).let { if (expanded.isEmpty()) it else it.withWork() }
       assertEquals("message:forwarded", chatTimelineItemKey(timeline.items.first()))
       assertTrue(timeline.items.any { it is ChatTimelineItem.Message && it.message.id == "final" })
       assertEquals(listOf("final"), timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().map { it.key })
@@ -307,14 +307,8 @@ class ChatWorkedSummaryTest {
   @Test fun expandedIdentitySurvivesOlderHistoryPrepend() {
     val answer = messages.last().copy(entryId = "answer-entry")
     val history = listOf(message("older", "assistant", 500)) + messages.dropLast(1) + answer
-    val timeline = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("answer-entry"))
+    val timeline = prepareChatHistory(history, "main", "main").buildTimeline(0, emptyList(), null).withWork()
     assertEquals(listOf("message:final", "tools:user", "message:commentary", "worked:answer-entry", "message:user", "message:older"), timeline.items.map(::chatTimelineItemKey))
-    assertTrue(
-      timeline.items
-        .filterIsInstance<ChatTimelineItem.WorkedSummary>()
-        .single()
-        .expanded,
-    )
   }
 
   @Test fun systemBoundaryAndPrecedingCommentaryStayVisible() {
@@ -374,7 +368,6 @@ class ChatWorkedSummaryTest {
       val timeline = prepareChatHistory(history, "agent:main:dashboard:test", mainSessionKey = "agent:main:main").buildTimeline(0, tools, stream)
       val summary = timeline.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
       assertEquals("steer", summary.key)
-      assertFalse(summary.expanded)
       assertEquals(
         listOf("final", "continued", "steer", "user"),
         timeline.items.filterIsInstance<ChatTimelineItem.Message>().map { it.message.id },
@@ -417,14 +410,105 @@ class ChatWorkedSummaryTest {
       val collapsed = prepared.buildTimeline(0, emptyList(), null)
       assertEquals(listOf("message:error", "message:final", "message:media", "worked:final", "message:user"), collapsed.items.map(::chatTimelineItemKey))
       assertEquals(collapsed.items.lastIndex, collapsed.readAnchorIndex)
-      val expanded = prepared.buildTimeline(0, emptyList(), null, expandedWorkKeys = setOf("final"))
+      val expanded = prepared.buildTimeline(0, emptyList(), null).withWork()
       assertEquals(listOf("message:error", "message:final", "message:media", "tools:user", "message:commentary", "worked:final", "message:user"), expanded.items.map(::chatTimelineItemKey))
       assertEquals(expanded.items.lastIndex, expanded.readAnchorIndex)
       val active = prepared.buildTimeline(0, emptyList(), null, activeRunId = "run-a")
       assertEquals(originalKeys, active.items.map(::chatTimelineItemKey))
       val streaming = prepared.buildTimeline(1, listOf(ChatPendingToolCall("pending-$index", "read", startedAtMs = 7000)), "Live $index")
-      assertEquals(listOf("stream", "thinking") + originalKeys, streaming.items.map(::chatTimelineItemKey))
+      assertEquals(listOf("stream") + originalKeys, streaming.items.map(::chatTimelineItemKey))
       assertEquals(streaming.items.lastIndex, streaming.readAnchorIndex)
     }
   }
+
+  @Test fun modelFallbackNoticeRendersAsSystemNoticeAndDoesNotCollapseFinalAnswer() {
+    val history =
+      listOf(
+        message("user", "user", 1000).copy(runId = "run-1"),
+        ChatMessage(
+          "call",
+          "assistant",
+          listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("c1", "exec", "ls", "ok", false))),
+          2000,
+          runId = "run-1",
+        ),
+        message("final", "assistant", 56000).copy(runId = "run-1"),
+        ChatMessage(
+          id = "fallback",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "Model switched from google/gemini-4-neon to acp-antigravity/gemini-4-neon (rate_limit).")),
+          timestampMs = 56100,
+          runId = "run-1",
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "model-fallback"),
+        ),
+      )
+
+    val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    assertEquals(
+      listOf("system-notice:model-fallback:56100:3", "message:final", "worked:final", "message:user"),
+      timeline.items.map(::chatTimelineItemKey),
+    )
+    val notice = timeline.items.first() as ChatTimelineItem.SystemNotice
+    assertEquals("Model switched from google/gemini-4-neon to acp-antigravity/gemini-4-neon (rate_limit).", notice.body)
+    assertEquals(
+      "Worked for 55s",
+      workedSummaryLabel(
+        timeline.items
+          .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+          .single()
+          .durationMs,
+      ),
+    )
+  }
+
+  @Test fun channelFinalDeliveryMirrorRemainsVisibleAssistantMessageAndBlankModelFallbackIsOmitted() {
+    val history =
+      listOf(
+        message("user", "user", 1000),
+        ChatMessage(
+          id = "mirrored",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "Delivered reply")),
+          timestampMs = 2000,
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "channel-final"),
+        ),
+        ChatMessage(
+          id = "blank-fallback",
+          role = "assistant",
+          content = listOf(ChatMessageContent(text = "   ")),
+          timestampMs = 2100,
+          provider = "openclaw",
+          model = "delivery-mirror",
+          deliveryMirror = ChatDeliveryMirror(kind = "model-fallback"),
+        ),
+      )
+
+    val timeline = prepareChatHistory(history, "agent:main:dashboard:test", "agent:main:main").buildTimeline(0, emptyList(), null)
+    assertEquals(listOf("message:mirrored", "message:user"), timeline.items.map(::chatTimelineItemKey))
+  }
 }
+
+/** Lays the steps behind each summary back into the transcript, newest first like the list. */
+internal fun ChatTimeline.withWork(): ChatTimeline =
+  items.flatMap { if (it is ChatTimelineItem.WorkedSummary) it.work.asReversed() + it else listOf(it) }.let { rows ->
+    val groups = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().groupBy { it.disclosureKey }
+    val seen = mutableSetOf<String>()
+    val expanded =
+      copy(
+        items =
+          rows.mapNotNull { row ->
+            if (row !is ChatTimelineItem.ToolActivity) {
+              row
+            } else if (seen.add(row.disclosureKey)) {
+              row.copy(tools = groups.getValue(row.disclosureKey).asReversed().flatMap { it.tools })
+            } else {
+              null
+            }
+          },
+      )
+    expanded.copy(readAnchorIndex = expanded.items.indexOfFirst { it is ChatTimelineItem.Message && it.message.id == latestUserMessageId }.takeIf { it >= 0 })
+  }

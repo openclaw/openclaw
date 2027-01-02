@@ -175,7 +175,6 @@ export type SidebarRecentSession = Readonly<{
   channelSession?: boolean;
   channelPresentation?: SessionChannelPresentation;
   workSession?: boolean;
-  acpSession?: boolean;
   worktreeId?: string;
   workspaceKind?: "worktree" | "checkout";
   execNode?: string;
@@ -218,6 +217,7 @@ export type SidebarRecentSession = Readonly<{
   parentSessionKey?: string;
   spawnedBy?: string;
   forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
+  isSideChat?: boolean;
   status?: SessionRunStatus;
   lastRunError?: string;
   createdAt?: number;
@@ -272,6 +272,35 @@ export function childShowsParentWorking(
     (child.isRunVisuallyActive ?? child.hasActiveRun) ||
     (child.subagentRunState === "paused" && (child.backgroundProcessCount ?? 0) > 0)
   );
+}
+
+export function summarizeTeamSessionSlots(
+  rows: readonly SidebarRecentSession[],
+  includeChildren: boolean,
+) {
+  const attention = summarizeSidebarSessionAttention(
+    rows.flatMap((row) =>
+      includeChildren
+        ? [row.attention]
+        : [
+            row.ownAttention ?? row.attention,
+            ...(row.subagentSummary ? [row.subagentSummary.attention] : []),
+          ],
+    ),
+  );
+  let active = 0;
+  let queued = 0;
+  let unread = 0;
+  let failed = false;
+  for (const row of rows) {
+    const children = includeChildren ? row : row.subagentSummary;
+    const visuallyActive = row.isRunVisuallyActive ?? row.hasActiveRun;
+    active += Number(childShowsParentWorking(row)) + (children?.runningChildCount ?? 0);
+    queued += Number(visuallyActive && row.status === "queued") + (children?.queuedChildCount ?? 0);
+    unread += Number(row.unread) + (children?.unreadChildCount ?? 0);
+    failed ||= row.status === "failed" || row.status === "timeout";
+  }
+  return { attention, active, queued, unread, failed };
 }
 
 export const enum RowVisibilityReason {
@@ -370,6 +399,7 @@ export type SidebarSessionPatch = Pick<
   | "pinned"
   | "sidebarRoot"
   | "sidebarParentKey"
+  | "reportsToParent"
   | "snoozedUntil"
   | "unread"
   | "label"

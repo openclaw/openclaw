@@ -17,7 +17,8 @@ Learned skills are for recurring tasks. Facts about people or the world belong i
 [memory](/concepts/memory). Knowledge about one codebase belongs in that repository's docs or
 `AGENTS.md`.
 
-Learned skills belong to one agent. Skill allowlists do not hide them. To hide one, archive it.
+Learned skills belong to one agent. Skill allowlists and the per-session
+**Skills** switches do not hide them. To hide one, archive it.
 
 Skill Workshop is a bundled plugin and is on by default. To turn it off, set
 `plugins.entries.skill-workshop.enabled: false`. Learned skills then stop loading. A `plugins.allow`
@@ -67,6 +68,9 @@ openclaw skills workshop restore deploy-staging --version <version-id>
 Restoring saves the current copy first, so you can undo an undo. A new skill has no earlier version,
 so archive it instead.
 
+OpenClaw skips `node_modules` directories when restoring a skill. If the scripts use npm packages,
+reinstall them from the restored `package.json` before running the scripts.
+
 ## Drafts
 
 To review background learning before it applies, set
@@ -77,7 +81,10 @@ not load them.
 Review drafts in either place:
 
 - **Control UI:** the **Drafts** list on **Plugins → Skill workshop**. **Apply** saves the change, and
-  you can undo it. **Discard** deletes the draft.
+  you can undo it. If the skill instructions have changed since the draft was made, **Apply** keeps
+  the current instructions and leaves the draft for review. Ask your agent to compare the changes
+  and save a new draft. Older drafts without a starting version still apply as before.
+  **Discard** deletes the draft.
 - **Chat:** `/learn drafts` has the agent compare the drafts with your skills, propose which to keep,
   and ask before it saves. `/learn drafts <skill>` covers one skill. You can add a focus, for example
   `/learn drafts deploy-staging keep only the rollback step`.
@@ -92,8 +99,27 @@ Each agent can have 50 waiting drafts. After that, reviews save nothing new.
 In `auto` mode, OpenClaw archives a learned skill that was not read, viewed, or changed for 30 days.
 You can restore it any time.
 
-Cleanup works only for agents on OpenClaw's own runtime. It is off for Codex agents, because OpenClaw
-cannot see which skills they read.
+A recorded read is a `read` or `skills_read` call, or a successful shell command
+that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
+`exec` or the Codex app-server shell. A skill you select for a Codex turn also
+counts as a use; reading it later in the same turn does not count again.
+
+On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
+`Get-Content`, `gc`, `type` or `cat` with one plain path on the Gateway, and
+`type` on a Windows node, which runs commands through `cmd.exe`. Codex reports
+its own reads, including PowerShell `Get-Content`. Commands with variables,
+pipes, wildcards or several statements are not counted.
+
+Cleanup runs for agents on the embedded OpenClaw harness and on Codex
+app-server. It is off for sandboxed agents and other harnesses, whose skill
+reads OpenClaw does not fully observe.
+
+Cleanup only trusts days it observed. Each agent has a start of continuous
+observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
+with usage tracking on. Any other turn, such as one on another harness or in a
+sandbox, restarts it. Nothing is archived until 30 days after that start, so
+after an upgrade or a switch back from another harness, skills get a full 30
+observed days before they can be archived.
 
 ## Skill diet
 
@@ -155,9 +181,14 @@ A write is refused when it breaks one of these rules:
 
 - Names use 1-63 lowercase letters, digits, or hyphens and start with a letter or digit.
 - `SKILL.md` needs a `name` that matches its directory and a `description` of 1-1024 bytes (aim for
-  about 160). Its size limit is `plugins.entries.skill-workshop.config.maxSkillBytes`.
+  about 160). Its size limit is `plugins.entries.skill-workshop.config.maxSkillBytes`, and total
+  markdown across a skill's files stays within `max(maxSkillBytes, 48000)` bytes.
 - Support files go under `references/`, `templates/`, `scripts/`, or `assets/`, up to 256 KiB each.
   Absolute paths, traversal, and symlinks are refused.
+- Internal harness wrapper names (host-prefixed or runtime-scoped tool wrappers) are refused in
+  markdown files; name the portable tool or CLI command instead.
+- Subagent, scheduled cron, and hook runs can read learned skills with `list` and `view`, while
+  edits require a live primary or ACP session (or a Workshop-owned background review).
 - The security scanner must not find a critical problem, such as a literal secret.
 
 `Advisory (not blocking)` lines in a result are style suggestions. The write succeeded.

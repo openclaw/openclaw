@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { resolveChangedNodeTestTargets } from "../../scripts/lib/ci-changed-node-test-plan.mts";
+import { resolveChangedTestTargetPlan } from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createFixtureGit, writeFiles } from "./ci-changed-node-test-plan.test-support.js";
 
@@ -321,4 +322,13 @@ it.each([
   } else {
     expect(selected).toContain(unrelated);
   }
+});
+
+it("runs the nightly planner test, not the every-file config, when a change edits that config", () => {
+  const config = "test/vitest/vitest.every-file.config.ts";
+  const owner = "test/scripts/ci-scheduled-coverage.test.ts";
+  expect(resolveChangedTestTargetPlan([config]).targets).toEqual([owner]);
+  const selected = resolveChangedNodeTestTargets([config]);
+  expect(selected).toContain(owner);
+  expect(selected).not.toContain(config);
 });

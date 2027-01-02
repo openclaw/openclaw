@@ -50,6 +50,8 @@ const SessionsPatchMutationProperties = {
         "Epoch ms wake time that hides the session from active lists until then; null wakes it.",
     }),
   ),
+  queuePausedAt: Type.Optional(Type.Null()),
+  queueOrder: Type.Optional(Type.Array(NonEmptyString, { minItems: 1, maxItems: 100 })),
   unread: Type.Optional(
     Type.Boolean({ description: "Set true to mark unread; false records the session as read." }),
   ),
@@ -131,6 +133,7 @@ export const SessionPermissionNarrowingPatchFields = [
 
 export const SessionsPatchParamsSchema = closedObject({
   sidebarParentKey: Type.Optional(NonEmptyString),
+  reportsToParent: Type.Optional(Type.Literal(true)),
   key: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   archiveUndoToken: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
@@ -181,7 +184,30 @@ const SessionsPatchManyOutcomeIdentitySchema = {
   agentId: Type.Optional(NonEmptyString),
 };
 
+const count = Type.Integer({ minimum: 0 });
+export const AutomationPauseSchema = Type.Union([
+  closedObject({ status: Type.Literal("skipped"), reason: Type.Literal("requires-admin") }),
+  closedObject({ status: Type.Literal("failed"), reason: Type.Literal("list") }),
+  closedObject({ status: Type.Literal("completed"), retired: Type.Optional(count), paused: count }),
+  closedObject({
+    status: Type.Literal("skipped"),
+    reason: Type.Literal("changed"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+  }),
+  closedObject({
+    status: Type.Literal("failed"),
+    reason: Type.Literal("update"),
+    retired: Type.Optional(count),
+    paused: count,
+    skipped: count,
+    failures: closedObject({ enabled: count, disabled: count, unknown: count }),
+  }),
+]);
+
 export const SessionsPatchManyResultSchema = closedObject({
+  automationPause: Type.Optional(AutomationPauseSchema),
   outcomes: Type.Array(
     Type.Union([
       closedObject({

@@ -5,6 +5,7 @@ import {
   CONTEXT_OVERFLOW_ERROR_TITLE,
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
+  GATEWAY_CREDENTIAL_COPY,
 } from "./assistant-error-format.js";
 import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import bundledProviderNames from "./provider-names.generated.js";
@@ -102,6 +103,11 @@ export function describeRunFailureRecovery(presentation: RunFailurePresentation 
 
 const SIGN_IN_GUIDANCE =
   "Sign in again under Models in the OpenClaw app or run `openclaw configure`.";
+const INTERRUPTED_REQUEST_RECOVERY = {
+  description: "Check the conversation for completed work.",
+  legacyDescription: "Check the conversation for any completed work before trying again.",
+  recoveries: ["retry"],
+} satisfies Omit<RequestFailureCopy, "title">;
 const FORMAT_REJECTION_COPY = {
   title: "Request not accepted",
   description: "The AI service rejected the format of this request.",
@@ -112,6 +118,10 @@ const FORMAT_REJECTION_COPY = {
 } satisfies RequestFailureCopy;
 
 /** Keep the legacy channel string and the desktop presentation with the same classified cause. */
+const API_KEY_EXPIRED_TITLE = "Your API key has expired.";
+const apiKeyExpiredDescription = (provider = "your model provider") =>
+  `Create a new key with ${provider} and replace the one OpenClaw uses.`;
+
 const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   auth: {
     title: "Couldn't sign in to the AI service.",
@@ -152,13 +162,15 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   connection: {
     title: "Couldn't connect to the AI service.",
-    description: "Check the conversation for any completed work before trying again.",
-    recoveries: ["retry"],
+    ...INTERRUPTED_REQUEST_RECOVERY,
   },
   timeout: {
     title: "The request took too long.",
-    description: "Check the conversation for any completed work before trying again.",
-    recoveries: ["retry"],
+    ...INTERRUPTED_REQUEST_RECOVERY,
+  },
+  interrupted: {
+    title: "The request was interrupted.",
+    ...INTERRUPTED_REQUEST_RECOVERY,
   },
   tls_certificate: {
     title: TLS_CERTIFICATE_INLINE_TITLE,
@@ -195,8 +207,8 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   [API_KEY_EXPIRED_ERROR_CODE]: {
     title: PROVIDER_MODELS_TITLES[API_KEY_EXPIRED_ERROR_CODE],
-    description: "Create a new key with your model provider and replace the one OpenClaw uses.",
-    legacyTitle: "Your API key has expired.",
+    description: apiKeyExpiredDescription(),
+    legacyTitle: API_KEY_EXPIRED_TITLE,
   },
   api_key_rejected: {
     title: PROVIDER_MODELS_TITLES.api_key_rejected,
@@ -205,6 +217,26 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   free_tier_client_restricted: {
     title: FREE_TIER_INLINE_TITLE,
+  },
+  gateway_credential_missing: {
+    title: "Credentials not found",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_credential_missing,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  gateway_provider_not_in_session: {
+    title: "Provider outside this session",
+    description: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyTitle: GATEWAY_CREDENTIAL_COPY.gateway_provider_not_in_session,
+    legacyDescription: "",
+    recoveries: ["retry"],
+  },
+  invalid_provider_content_type: {
+    title: "The provider didn't return a model response.",
+    description:
+      "Its address returned something else, such as a web page. Check the provider's base URL. OpenAI-compatible servers usually need /v1 at the end. If you can't change it, choose another model or ask whoever manages OpenClaw.",
+    recoveries: ["retry", "choose_model"],
   },
   persistent_chain_lost: {
     title: "Persistent lost the response chain",
@@ -231,10 +263,10 @@ function formatLegacyRequestFailureText(copy: RequestFailureCopy): string {
 
 export const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
   formatLegacyRequestFailureText(FORMAT_REJECTION_COPY);
-export const API_KEY_EXPIRED_USER_TEXT = formatLegacyRequestFailureText(
-  REQUEST_FAILURE_COPY[API_KEY_EXPIRED_ERROR_CODE],
-);
+export const formatApiKeyExpiredText = (provider?: string) =>
+  `⚠️ ${API_KEY_EXPIRED_TITLE} ${apiKeyExpiredDescription(provider)}`;
 export const ITEM_CONFLICT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.item_conflict)}`;
+export const REQUEST_TIMEOUT_USER_TEXT = `⚠️ ${formatLegacyRequestFailureText(REQUEST_FAILURE_COPY.timeout)}`;
 export const ASSISTANT_REQUEST_FAILURE_COPY = REQUEST_REASONS.map((id) =>
   formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]),
 );
@@ -256,6 +288,9 @@ function readRequestFailureId({
     reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
     code,
   );
+  if (id === "timeout" && providerRuntimeFailureKind === "interrupted" && status === undefined) {
+    return "interrupted";
+  }
   return id === "timeout" &&
     (providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns")
     ? "connection"
@@ -375,6 +410,9 @@ export function readProviderRunFailurePresentation(
     legacyDescription: _legacyDescription,
     ...presentation
   } = REQUEST_FAILURE_COPY[id];
+  if (id === API_KEY_EXPIRED_ERROR_CODE && options?.names?.provider) {
+    presentation.description = apiKeyExpiredDescription(options.names.provider);
+  }
   return modelsTitle && presentation.description
     ? { ...presentation, recoveries: openModels }
     : presentation;

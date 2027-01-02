@@ -9,7 +9,10 @@ import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { patchSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
@@ -192,10 +195,14 @@ it.each([true, false])("sends only enabled forwarding surfaces: %s", async (enab
 });
 
 it("seeds a fresh isolated runtime with prior work without replaying it after restart", async () => {
+  const processRole = Reflect.get(globalThis, Symbol.for("openclaw.databaseProcessRole"));
+  expect(processRole).toBeTypeOf("object");
+  Reflect.set(processRole, "role", "gateway");
   await withPersistenceFixture(
     "history-native-session",
     async (client) => {
       const { params } = client;
+      setRuntimeConfigSnapshot({ session: { transcriptStorage: "v2" } });
       const recorder = await prepareHistoryHandoff(params);
       client.create.mockRestore();
       const requests: unknown[] = [];
@@ -243,6 +250,7 @@ it("seeds a fresh isolated runtime with prior work without replaying it after re
       expect(requests).toHaveLength(1);
     },
     () => ({
+      session: { transcriptStorage: "v2" },
       plugins: {
         entries: {
           agentsapi: { config: { forwarding: { gatewayTools: false, mcpServers: false } } },
@@ -490,6 +498,8 @@ it("reports unsupported tool restrictions without replacing the bound native ses
       const restricted = harness.runAttempt({
         ...params,
         runId: "restricted-run",
+        trigger: "user",
+        jobId: "fixture-job",
         pluginHarnessToolPolicyRestricted: true,
       });
       await expect(restricted).rejects.toBeInstanceOf(AgentHarnessPreflightError);
@@ -504,6 +514,60 @@ it("reports unsupported tool restrictions without replacing the bound native ses
       await run({ runId: "allowed-following-run" });
       expect(create).toHaveBeenCalledTimes(1);
       expect(message.mock.calls.map(([id]) => id)).toEqual(Array(2).fill("retained-session"));
+    },
+  );
+});
+
+it.each([
+  { trigger: "cron", toolsAllow: [] },
+  { trigger: "event", toolsAllow: ["message"] },
+  { trigger: "cron", toolsAllow: ["*"], pluginHarnessToolPolicyRestricted: true },
+] satisfies Partial<AgentHarnessAttemptParamsV2>[])(
+  "explains automation recovery for $trigger with cap $toolsAllow",
+  async (overrides) => {
+    await withPersistenceFixture(
+      "scheduled-fixture",
+      async ({ params, harness, create, message }) => {
+        await expect(
+          harness.runAttempt({ ...params, jobId: "scheduled-fixture", ...overrides }),
+        ).rejects.toMatchObject({
+          scope: "harness",
+          userMessage: expect.stringContaining("tool restrictions for this automation"),
+        });
+        expect(create).not.toHaveBeenCalled();
+        expect(message).not.toHaveBeenCalled();
+      },
+    );
+  },
+);
+
+it("refuses a Gateway execution target before touching a native session", async () => {
+  await withPersistenceFixture(
+    "scheduled-fixture",
+    async ({ params, harness, create, message, session, run }) => {
+      await run({
+        jobId: "scheduled-fixture",
+        toolsAllow: ["*"],
+        scheduledToolPolicy: { version: 1, mode: "trusted" },
+      });
+      expect(create).toHaveBeenCalledOnce();
+      create.mockClear();
+      message.mockClear();
+      session.mockClear();
+      await expect(
+        harness.runAttempt({
+          ...params,
+          jobId: "scheduled-fixture",
+          toolsAllow: ["*"],
+          scheduledToolPolicy: { version: 1, mode: "trusted", execTarget: { host: "gateway" } },
+        }),
+      ).rejects.toMatchObject({
+        scope: "harness",
+        message: expect.stringContaining("commands to run on the Gateway"),
+      });
+      expect(session).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      expect(message).not.toHaveBeenCalled();
     },
   );
 });

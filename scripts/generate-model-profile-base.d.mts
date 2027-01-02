@@ -6,7 +6,11 @@ export type ProfileSource = readonly [
   exportStem: string,
   source: string,
   binding?:
-    | { selector: { classId: string } | { canonicalModelId: string | readonly string[] } }
+    | { selector: { classId: string } }
+    | {
+        selector: { canonicalModelId: string };
+        route: { provider: string | readonly string[]; wireModelId: string };
+      }
     | { provider: string; model: string | readonly string[]; scope?: "catalog" }
     | {
         provider: string;
@@ -14,7 +18,6 @@ export type ProfileSource = readonly [
         runtime?: "muse";
         canonicalModelId?: string | readonly string[];
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
-        pluginOnly?: true;
       }
     | {
         provider: string | readonly string[];
@@ -22,13 +25,14 @@ export type ProfileSource = readonly [
         defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
         fallback: "defaultThinkingLevel";
         classId?: never;
-        pluginOnly?: never;
       }
     | {
         provider: string;
         classId: string;
         fallback: "cacheRetention" | "defaultThinkingLevel";
-        pluginOnly?: true;
+      }
+    | {
+        consumer: "anthropic-claude-bootstrap" | "mantle-claude-transport";
       }
     | {
         provider: string;
@@ -77,6 +81,41 @@ export type ProfileSource = readonly [
       },
 ];
 
+type OpenAIProfileRoute = Readonly<{
+  profileName: `openai-gpt-${string}`;
+  parentProfileId: `openclaw/${string}`;
+  classId: `openclaw:${string}`;
+}>;
+
+type AnthropicOpusProfileRoutes =
+  typeof import("../extensions/anthropic/model-profile-routes.ts").ANTHROPIC_OPUS_PROFILE_ROUTES;
+
+export type ProfileRegistration =
+  | ProfileSource
+  | readonly [
+      exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",
+      source: Readonly<{ reasoningProfile: "anthropic-claude-5" }>,
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "ANTHROPIC_OPUS_56" | "ANTHROPIC_OPUS_5",
+      source: AnthropicOpusProfileRoutes[keyof AnthropicOpusProfileRoutes] & {
+        wireModelIds?: never;
+      },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: string,
+      source: OpenAIProfileRoute & { wireModelIds?: never },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "OPENAI_GPT6_ASTRA",
+      source: OpenAIProfileRoute & { readonly wireModelIds?: readonly string[] },
+      binding?: never,
+    ];
+
 export function generateModelProfileModules(
-  sources?: readonly ProfileSource[],
+  sources?: readonly ProfileRegistration[],
+  options?: { compileHostRegistry?: boolean },
 ): Promise<Map<string, string>>;

@@ -34,8 +34,10 @@ Commands and their replies are part of the history. Login, pairing, and sensitiv
 `/side` are not saved. Editing or deleting a message in the channel does not change
 the saved history.
 
-A chat session without a name gets a topic title in the background. Names you set
-yourself are kept.
+OpenClaw names new chats in the background. If you send only links, or fewer than
+four words without a link, it waits for the first turn to finish and uses the start
+of the reply for context. Text with a link starts naming immediately. A name you set
+yourself always wins.
 
 ## DM isolation
 
@@ -138,6 +140,7 @@ On the Codex runtime, the Codex app-server still writes each message you submit 
 Incognito does not make everything private:
 
 - The agent's tools work as usual. A tool that writes a file, or a request to save something, still leaves data behind.
+- Long tool results are shortened without saving the full text, so the agent cannot open the rest later.
 - Your model provider still processes your messages.
 - The person who runs the Gateway can still see live sessions. Other users cannot, unless they have admin scope.
 - Message content stays out of ordinary logs. OpenClaw still records audit metadata without content.
@@ -166,7 +169,9 @@ A session continues until you reset it or a reset policy does:
 - **Manual reset**: send `/new` or `/reset`. `/new <model>` also switches the model, and `/new default` clears a pinned model.
 
 If both daily and idle resets are configured, the first one to expire wins. The message
-that triggers a reset continues in the new conversation.
+that triggers a reset continues in the new conversation. If the Control UI lost its
+connection while a chat was open, for example because the computer slept, the first
+message after it reconnects continues that chat instead of triggering a reset.
 
 ```json5
 {

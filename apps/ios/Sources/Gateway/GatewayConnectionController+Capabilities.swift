@@ -160,7 +160,7 @@ extension GatewayConnectionController {
             deviceName: UIDevice.current.name,
             interfaceIdiom: UIDevice.current.userInterfaceIdiom)
         let existing = existingRaw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if existing.isEmpty || NodeDisplayName.isGeneric(existing) {
+        if existing.isEmpty || NodeDisplayName.isGeneric(existing), resolved != existingRaw {
             defaults.set(resolved, forKey: key)
         }
         return resolved

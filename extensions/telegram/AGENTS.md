@@ -40,4 +40,4 @@
 ## Review Standard
 
 - Follow the [source-comment rule](../../AGENTS.md#design). Preserve Bot API payloads used as test fixtures.
-- Spool, drain, retry, ack or offset changes need crash-window or restart-replay proof. Follow [test-audit](../../.agents/skills/test-audit/SKILL.md) for ownership, independent outcomes and negative controls.
+- Spool, drain, retry, ack or offset changes need crash-window or restart-replay proof. Check independent outcomes and negative controls at the [owning boundary](../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary).

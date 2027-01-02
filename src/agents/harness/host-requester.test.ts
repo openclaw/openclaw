@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildHarnessHostRequester } from "./host-requester.js";
+import {
+  buildHarnessHostRequester,
+  captureHarnessToolConstructionFacts,
+} from "./host-requester.js";
 
 describe("buildHarnessHostRequester", () => {
   it("carries the verified requester device beside the sender facts", () => {
@@ -18,6 +21,27 @@ describe("buildHarnessHostRequester", () => {
     });
     expect(buildHarnessHostRequester({ senderId: "openclaw-ios" })).toEqual({
       senderId: "openclaw-ios",
+    });
+  });
+
+  it("captures admitted run trigger and scheduled-run flags for plugin tool construction", () => {
+    expect(
+      captureHarnessToolConstructionFacts({
+        trigger: "event",
+        bootstrapContextRunKind: "cron",
+      }),
+    ).toMatchObject({
+      runTrigger: "event",
+      scheduledRun: true,
+    });
+    expect(
+      captureHarnessToolConstructionFacts({
+        trigger: "user",
+        bootstrapContextRunKind: "default",
+      }),
+    ).toMatchObject({
+      runTrigger: "user",
+      scheduledRun: undefined,
     });
   });
 });

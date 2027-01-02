@@ -15,7 +15,7 @@ For provider, channel, hook, service, or mixed-capability plugins, start with [B
 
 ## Requirements
 
-- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+ on 24.x or Node 26.15.1+ is strongly recommended.
+- A [supported Node version](/install/node). Node 26 is recommended.
 - TypeScript ESM package output.
 - `typebox` in `dependencies`, not only `devDependencies`: the built plugin imports it at runtime.
 - `openclaw >=2026.5.17`, the first version that exports `openclaw/plugin-sdk/tool-plugin`.
@@ -156,6 +156,8 @@ tool({
 
 A factory may return a core `AgentTool`, an array of them, or `null` or `undefined` to opt out. You still declare a fixed tool name. Use `definePluginEntry` when names are dynamic or the plugin also adds hooks, services, providers, or commands.
 
+With `api.registerTool`, node-only tools can declare `nodeToolOffer: { commands: ["example.read"], platform: "macos" }` (platform is optional). The host can leave the tool out of a normal embedded turn when its existing local catalog rules out a node advertising all the declared commands. Known compatible offline nodes, unknown catalogs, and cached replays keep their offers. This does not grant node access or replace invocation checks.
+
 <Warning>
 A tool returned by a factory uses `execute(toolCallId, params, signal?, onUpdate?)`. The tool call ID comes first, unlike the declarative `execute(params, config, context)`.
 </Warning>
@@ -186,7 +188,7 @@ Context fields are facts for your plugin's policy, not authority. Never take the
 | `requesterProfile?.id`               | On a personal Control UI turn, the person who started it. `requesterSenderId` remains the transport sender.                                                                                                                                                               |
 | `senderIsOwner`                      | Whether the sender is the owner. Use it for availability, not as the final check before an effect.                                                                                                                                                                        |
 
-A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. A wake is never an owner turn.
+A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. Turns covering several runs omit `runId`. A wake is never an owner turn.
 
 On Claude CLI, another participant can steer an owner's active turn. Once that happens, tool factories stop reporting a direct user origin and `before_tool_call` hooks stop attesting owner authorship. A run ID alone does not prove the owner asked for a later action.
 
@@ -428,6 +430,8 @@ Keep `typebox` in `dependencies`, reinstall, rebuild, and rerun validation.
 
 ### Tool does not appear after install
 
+When [Tool Search](/tools/tool-search) is on (the default for OpenClaw embedded and Copilot runs), a plugin tool is still available but the model reaches it through `tool_search`, `tool_describe`, and `dispatch_action` instead of seeing its schema in the direct tool list. Ask the agent to search for the tool, or set `tools.toolSearch: false` to send all schemas directly, before treating the plugin as broken.
+
 Check these in order:
 
 1. `openclaw plugins inspect <plugin-id> --runtime`
@@ -436,7 +440,9 @@ Check these in order:
 4. `package.json` has `openclaw.extensions: ["./dist/index.js"]`.
 5. Installation reported successful runtime application; after source edits or a repaired activation failure, run `openclaw plugins reload <plugin-id>`.
 
-## See also
+<a id="see-also" />
+
+## Related
 
 - [Building plugins](/plugins/building-plugins)
 - [Plugin SDK overview](/plugins/sdk-overview)

@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Locator, Page } from "playwright";
+import { expect as expectBrowser } from "playwright/test";
 import { expect, it } from "vitest";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type { DesktopClient } from "../components/desktop/desktop-client.ts";
@@ -14,13 +15,23 @@ import {
   installMockGateway,
   type ControlUiMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
-import { chatSessionListResponse } from "./chat-flow.test-support.ts";
+import { readMiddleTruncation } from "../test-helpers/middle-truncation.ts";
+import {
+  chatSessionListResponse,
+  copiedViaExec,
+  installPlainHttpClipboardCapture,
+} from "./chat-flow.test-support.ts";
 import {
   activateChatHeaderPanelAction,
   openChatSidePanelType,
 } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
-import { createRfbRawFrame, installScriptedRfbServer } from "./desktop-rfb-test-support.ts";
+import {
+  createRfbClipboardProvide,
+  createRfbRawFrame,
+  installScriptedRfbServer,
+} from "./desktop-rfb-test-support.ts";
+import { canvasPixel } from "./panel-fixtures.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "desktop document mode",
@@ -158,7 +169,6 @@ async function startDesktopDocument(page: Page, route: string, options: DesktopO
   const panel = page.locator("openclaw-desktop-panel");
   await panel.waitFor({ state: "attached" });
   const inventoryRequest = await gateway.waitForRequest(inventoryMethod);
-  await installDesktopClientFake(panel);
   return { gateway, panel, inventoryMethod, inventoryRequest };
 }
 
@@ -168,6 +178,7 @@ async function openDesktopDocument(
   { environments = [gatewayEnvironment], ...options }: DesktopOptions = {},
 ) {
   const document = await startDesktopDocument(page, route, options);
+  await installDesktopClientFake(document.panel);
   await document.gateway.setMethodResponse("environments.list", { environments });
   if (document.inventoryMethod === "environments.status") {
     const params = document.inventoryRequest.params;
@@ -600,35 +611,27 @@ suite.define(() => {
       });
       const rows = panel.locator(".desktop-environment");
       await rows.nth(4).waitFor();
-      // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered line break between name and ID.
-      expect(await rows.nth(0).locator(".desktop-environment__id").innerText()).toBe(
+      expect(await rows.nth(0).locator(".desktop-environment__id").textContent()).toBe(
         "This computer",
       );
-      for (const [index, device] of devices.entries()) {
-        const row = rows.nth(index + 1);
-        const name = row.locator(".desktop-environment__id");
-        const expected =
-          index < 2 ? [device.label, device.id].join("\n") : (device.label ?? device.id);
-        // oxlint-disable-next-line unicorn/prefer-dom-node-text-content -- innerText proves the rendered line break between name and ID.
-        expect(await name.innerText()).toBe(expected);
-        expect(await row.getByRole("button").getAttribute("aria-describedby")).toBe(
-          await name.getAttribute("id"),
-        );
-        const identifier = row.locator(
-          index < 2 ? ".desktop-environment__qualifier" : ".desktop-environment__label",
-        );
-        expect(await identifier.getAttribute("title")).toBe(index < 2 ? device.id : expected);
-        const visibleEnd = await identifier.evaluate((element) => {
-          const text = element.querySelector("bdi")!.firstChild as Text;
-          const range = document.createRange();
-          range.selectNodeContents(text);
-          const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
-          range.setStart(text, text.length - 1);
-          const end = range.getBoundingClientRect();
-          const box = element.getBoundingClientRect();
-          return lines.size === 1 && end.left >= box.left - 1 && end.right <= box.right + 1;
-        });
-        expect(visibleEnd).toBe(true);
+      for (const direction of ["ltr", "rtl"]) {
+        await page.evaluate((dir) => (document.documentElement.dir = dir), direction);
+        for (const [index, device] of devices.entries()) {
+          const row = rows.nth(index + 1);
+          const texts = index < 2 ? [device.label!, device.id] : [device.label ?? device.id];
+          const lines = row.locator(".desktop-environment__id > *");
+          expect(await lines.allTextContents()).toEqual(texts);
+          await expectBrowser(row.getByRole("button")).toHaveAccessibleDescription(texts.join(" "));
+          const name = lines.last();
+          expect(await name.evaluate((element) => getComputedStyle(element).direction)).toBe("ltr");
+          expect(await name.evaluate(readMiddleTruncation)).toMatchObject({
+            title: texts.at(-1),
+            clipped: index !== 2,
+            oneLine: true,
+            ending: `…${texts.at(-1)!.slice(-12)}`,
+            endingFits: true,
+          });
+        }
       }
       await rows.nth(2).getByRole("button").press("Enter");
       await expectObserve(gateway, devices[1]!.id);
@@ -867,6 +870,7 @@ suite.define(() => {
               : undefined,
           },
         );
+        await installDesktopClientFake(panel);
         await gateway.rejectDeferred("environments.status", {
           code: "UNAVAILABLE",
           message: "desktop inventory is temporarily unavailable",
@@ -894,6 +898,7 @@ suite.define(() => {
         page,
         "focus/desktop/source/" + encodeURIComponent(target),
       );
+      await installDesktopClientFake(panel);
       expect((await gateway.waitForRequest("environments.status")).params).toEqual({
         environmentId: target,
       });
@@ -1212,18 +1217,51 @@ suite.define(() => {
     },
   );
 
-  it("applies the optional control segment as the initial control request", async () => {
-    for (const [route, expected] of [
-      ["focus/desktop/source/gateway", false],
-      ["focus/desktop/control/source/gateway", true],
-    ] as const) {
+  it.each([
+    { route: "focus/desktop/source/gateway", control: false, formats: ["text"] },
+    {
+      route: "focus/desktop/control/source/gateway",
+      control: true,
+      formats: ["unsupported", "text"],
+    },
+  ] as const)(
+    "honors initial control=$control and renders the next frame after clipboard updates",
+    async ({ route, control, formats }) => {
       await suite.withPage(desktopContextOptions, async ({ page }) => {
-        const { gateway } = await openDesktopDocument(page, route, {
-          desktopObserve: observe(`control-${String(expected)}`, expected),
+        await installPlainHttpClipboardCapture(page);
+        const { gateway, panel } = await startDesktopDocument(page, route, {
+          desktopObserve: observe("clipboard", control),
         });
-        const request = await gateway.waitForRequest("desktop.observe");
-        expect(request.params).toEqual({ source: { kind: "host" }, control: expected });
+        const peer = await installScriptedRfbServer(page);
+        await gateway.resolveDeferred("environments.status", gatewayEnvironment);
+        await expectObserve(gateway, "gateway", control);
+        const canvas = panel.locator(".desktop-surface canvas");
+        await expect.poll(() => canvasPixel(canvas)).toEqual([3, 5, 7, 255]);
+        const copy = button(panel, "Copy to my computer");
+        let red = 24;
+        for (const format of formats) {
+          for (const fragmented of [false, true]) {
+            // Distinct text and pixels prevent the previous delivery from satisfying either check.
+            const text = fragmented ? "Café Ω fragmented" : "Café Ω coalesced";
+            const provide = createRfbClipboardProvide(format, text);
+            const frame = createRfbRawFrame();
+            red += 1;
+            frame[16] = red;
+            await peer.send(
+              fragmented ? [...provide.map((byte) => [byte]), frame] : [[...provide, ...frame]],
+            );
+            await expect.poll(() => canvasPixel(canvas)).toEqual([red, 180, 160, 255]);
+            if (control && format === "text") {
+              await copy.click();
+              expect((await copiedViaExec(page)).at(-1)).toBe(text);
+            } else {
+              expect(await copy.count()).toBe(0);
+            }
+          }
+        }
+        expect(await peer.events()).toEqual(["authenticated:1"]);
+        await expectRequests(gateway, { "desktop.observe": 1 });
       });
-    }
-  });
+    },
+  );
 });

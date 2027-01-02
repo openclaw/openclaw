@@ -1,7 +1,10 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentWorkspaceDir, resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { resolveReplyCompletion } from "../../agents/reply-completion.js";
-import { throwAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import {
+  isAgentRunResetAbortReason,
+  throwAgentRunRestartAbortReason,
+} from "../../agents/run-termination.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import {
@@ -11,9 +14,7 @@ import {
 import { prepareSessionPendingInputDedupeRecovery } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { logVerbose } from "../../globals.js";
 import { toPluginConversationBinding } from "../../plugins/conversation-binding.js";
-import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { createExactToolMatcher } from "../../shared/tool-grant.js";
-import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   isExplicitCommandTurnContext,
   resolveDetectedCommandTurnContext,
@@ -22,7 +23,11 @@ import { isActiveRunSafeCommandTurn } from "../commands-registry.js";
 import { waitForReplyDispatcherSettlement } from "../dispatch-dispatcher.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { capturePendingConversationTurnReply } from "./conversation-turn-capture.js";
-import { resolveSessionStoreLookup } from "./dispatch-from-config.context.js";
+import { throwIfDispatchInterrupted } from "./dispatch-from-config.abort.js";
+import {
+  resolveDispatchSendPolicy,
+  resolveSessionStoreLookup,
+} from "./dispatch-from-config.context.js";
 import type { PluginBindingTranscriptOwner } from "./dispatch-from-config.events.js";
 import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defaults.js";
 import type { PrepareDispatchDeliveryReadyState } from "./dispatch-from-config.prepare-delivery.js";
@@ -162,18 +167,13 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     return blockedOwner(lastOwner?.expectedSessionId);
   };
 
-  const sendPolicy = resolveSendPolicy({
+  const sendPolicy = resolveDispatchSendPolicy({
     cfg,
-    entry: sessionStoreEntry.entry,
-    sessionKey: sessionStoreEntry.sessionKey ?? sessionKey,
-    channel:
-      (state.shouldRouteToOriginating ? state.routeReplyChannel : undefined) ??
-      sessionDeliveryChannel(sessionStoreEntry.entry) ??
-      replyRoute.channel ??
-      ctx.Surface ??
-      ctx.Provider ??
-      undefined,
-    chatType: sessionStoreEntry.entry?.chatType,
+    ctx,
+    stored: sessionStoreEntry,
+    sessionKey,
+    channel: state.shouldRouteToOriginating ? state.routeReplyChannel : undefined,
+    fallbackChannel: replyRoute.channel,
   });
   const chatType = normalizeChatType(ctx.ChatType);
   state.replyOperationRunState.replyCompletion = resolveReplyCompletion(
@@ -451,13 +451,22 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
     recordProcessed("skipped", { reason: "reply_operation_aborted" });
     markIdle("message_completed");
     state.completeDispatchReplyOperation();
-    throwAgentRunRestartAbortReason(state.getDispatchAbortSignal()?.reason);
+    const reason = state.getDispatchAbortSignal()?.reason;
+    if (operation) {
+      throwAgentRunRestartAbortReason(reason);
+    } else {
+      throwIfDispatchInterrupted(reason);
+    }
     const result = attachSourceReplyDeliveryMode({
       ...baseDispatchResult(queuedFinal),
       ...(state.turnLedger.hasObservedDelivery() ? { observedReplyDelivery: true } : {}),
     });
     const agentRunOutcome = state.getAgentRunTerminalOutcome();
-    if (agentRunOutcome) {
+    if (
+      agentRunOutcome ||
+      (isAgentRunResetAbortReason(reason) &&
+        state.turnLedger.resolveTerminalDelivery() === "missing")
+    ) {
       recordAgentRunTerminalOutcome(
         result,
         combineAgentRunTerminalOutcomes(

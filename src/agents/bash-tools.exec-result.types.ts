@@ -17,7 +17,6 @@ export type ExecToolApprovalReview = Omit<ToolApprovalReview, "userAuthorization
 export type ExecToolDetails = {
   host?: ExecHost;
   permissionMissing?: NodePermissionRequest;
-  approvalNote?: { decision: ExecApprovalDecision; text: string };
   approvalReviews?: readonly ExecToolApprovalReview[];
   approvalReviewOutcome?: "approved" | "denied" | "reviewing";
 } & (
@@ -39,7 +38,12 @@ export type ExecToolDetails = {
       failureKind?: string;
       code?: string;
       message?: string;
-      reason?: "not-dispatched" | "outcome-unknown" | "policy-denied" | "permission-missing";
+      reason?:
+        | "not-dispatched"
+        | "outcome-unknown"
+        | "policy-denied"
+        | "approval-read-failed"
+        | "permission-missing";
       nodeInvokeFailure?: {
         failureCode?: string;
         message: string;

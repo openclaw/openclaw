@@ -12,6 +12,7 @@ import {
 } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as cleanupBaselineModule from "./cleanup-baseline.js";
 import * as libraryModule from "./library.js";
 import { undoWorkshopReview, workshopReviewRunId } from "./review-undo.js";
 import { getWorkshopRuntime, setWorkshopRuntime } from "./runtime.js";
@@ -29,6 +30,7 @@ const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
 const { archiveUnusedWorkshopSkills } = scoped(unusedArchiveModule);
+const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
 let ctx: libraryModule.WorkshopMutationContext;
@@ -408,6 +410,42 @@ it("never lists or reads a symlinked saved version", async () => {
   await refuses(view(undefined, id), /has no version/);
 });
 
+it("restores an executable script and its manifest without installed dependencies", async () => {
+  await create("Run the script.");
+  await write("scripts/package.json", "{}");
+  const scripts = skillPath(liveSkillName, "scripts");
+  const script = path.join(scripts, "report.sh");
+  await fs.writeFile(script, "#!/bin/sh\necho ready\n");
+  await fs.chmod(script, 0o644);
+  const older = await archive();
+  await restore();
+  await fs.chmod(script, 0o750);
+  const { versionId = "" } = await archive();
+  const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
+  await fs.mkdir(installed, { recursive: true });
+  await fs.writeFile(path.join(installed, "package.json"), "{}");
+
+  const restored = await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+  expect((await fs.readdir(scripts)).toSorted()).toEqual(["package.json", "report.sh"]);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(script)).mode & 0o777).toBe(0o750);
+    expect((await fs.stat(path.join(scripts, "package.json"))).mode & 0o111).toBe(0);
+    const undo = (undoRestoreChangeId: string) =>
+      lib.archiveWorkshopSkill(ctx, { name: liveSkillName, undoRestoreChangeId });
+    await fs.chmod(script, 0o644);
+    await recordWorkshopChange({ ...restored, id: "legacy-restore" });
+    expect((await undo("legacy-restore")).versionId).toBe(versionId);
+    const selected = await lib.restoreWorkshopSkill(ctx, {
+      name: liveSkillName,
+      versionId: older.versionId,
+    });
+    await fs.chmod(script, 0o750);
+    await refuses(undo(selected.id), /live files no longer match/);
+    await fs.chmod(script, 0o644);
+    expect((await undo(selected.id)).versionId).toBe(older.versionId);
+  }
+});
+
 it("refuses to restore a tampered saved version and leaves the live skill untouched", async () => {
   await create("step 1");
   const { versionId = "" } = await patch("step 1", "step 2");
@@ -507,6 +545,82 @@ it("keeps the archive receipt and its Undo when plugin keyed storage is unavaila
   }
 });
 
+it("refuses internal harness wrapper IDs and oversized total markdown across a skill", async () => {
+  await refuses(
+    create("1. Run openclaw_direct__node_exec to sign remotely."),
+    'internal harness wrapper "openclaw_direct__node_exec"',
+  );
+
+  await create("1. Run `git commit -S`.");
+  await refuses(
+    write("references/remote.md", "Call functions.exec with base64.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+
+  await write("references/part-a.md", `${"a".repeat(25_000)}\n`);
+  await refuses(
+    write("references/part-b.md", `${"b".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/part-c.markdown", `${"c".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/wrapper.markdown", "Call functions.exec here.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+  await create("1. Check nm.", "nm-budget");
+  await refuses(
+    lib.writeWorkshopSkillFile(ctx, {
+      name: "nm-budget",
+      filePath: "references/node_modules/a.md",
+      content: `${"n".repeat(25_000)}\n`,
+    }),
+    "node_modules is not a skill support directory",
+  );
+  const installedNm = skillPath("nm-budget", "scripts", "node_modules", "pkg", "README.md");
+  await fs.mkdir(path.dirname(installedNm), { recursive: true });
+  await fs.writeFile(installedNm, `${"n".repeat(49_000)}\n`);
+  await lib.patchWorkshopSkill(ctx, {
+    name: "nm-budget",
+    oldText: "1. Check nm.",
+    newText: "1. Check nm.\n2. Verify output.",
+  });
+  await write("scripts/helper.sh", `#!/usr/bin/env bash\n# ${"x".repeat(30_000)}\n`);
+
+  await fs.writeFile(skillPath("deploy", "references", "legacy.md"), `${"l".repeat(30_000)}\n`);
+  await refuses(
+    write("references/legacy.md", `${"l".repeat(30_001)}\n`),
+    "markdown files would total",
+  );
+  await write("references/legacy.md", `${"m".repeat(30_000)}\n`);
+  await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
+
+  await seed(
+    "legacy-wrapper",
+    skill(
+      "legacy-wrapper",
+      "1. Run openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    ),
+  );
+  await lib.archiveWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  await lib.restoreWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  expect(await readLive("legacy-wrapper")).toContain("openclaw_direct__node_exec");
+
+  await patch(
+    "1. Run openclaw_direct__node_exec.",
+    "1. Run `git commit -S`.",
+    ctx,
+    "legacy-wrapper",
+  );
+  expect(await readLive("legacy-wrapper")).toContain("1. Run `git commit -S`.");
+  await refuses(
+    patch("2. Retry openclaw_direct__node_exec.", "2. Call functions.exec.", ctx, "legacy-wrapper"),
+    'internal harness wrapper "functions.exec"',
+  );
+});
+
 describe("archiveUnusedWorkshopSkills", () => {
   const DAY_MS = 24 * 60 * 60_000;
   function agentConfig(runtime = "openclaw", sandbox?: "non-main"): OpenClawConfig {
@@ -524,7 +638,15 @@ describe("archiveUnusedWorkshopSkills", () => {
   const archiveUnused = (cfg = config, now = Date.now() + 31 * DAY_MS) =>
     archiveUnusedWorkshopSkills(cfg, "main", now);
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
-  beforeEach(() => {
+  const baselineStore = () =>
+    run(() =>
+      getWorkshopRuntime().state.openKeyedStoreV2<{ sinceMs: number }>({
+        namespace: "unused-archive-baseline",
+        retention: "retained",
+      }),
+    );
+  beforeEach(async () => {
+    await baselineStore().register("main", { sinceMs: 0 });
     ctx = { config, agentId: "main", actor: "agent" };
     liveConfig = config;
     usageTracked = true;
@@ -694,12 +816,25 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(changes.map(({ skillName }) => skillName)).toEqual([liveSkillName]);
   });
 
+  it("archives old unused skills and preserves used ones on the Codex runtime", async () => {
+    const createdAtMs = Date.now();
+    await createNamed("stale");
+    await createNamed("used");
+    usage.set(canonicalizePath(skillPath("used", "SKILL.md")), {
+      useCount: 1,
+      lastUsedAtMs: createdAtMs + 20 * DAY_MS,
+    });
+    const archived = await archiveUnused(agentConfig("codex"), createdAtMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    expect(await liveNames()).toEqual(["used"]);
+  });
+
   it.each(["runtime", "sandbox", "tracking", "learning"] as const)(
     "fails closed at the %s guard",
     async (guard) => {
       await createNamed("stale");
       const cfg = agentConfig(
-        guard === "runtime" ? "codex" : "openclaw",
+        guard === "runtime" ? "claude-cli" : "openclaw",
         guard === "sandbox" ? "non-main" : undefined,
       );
       if (guard === "tracking") {
@@ -712,4 +847,148 @@ describe("archiveUnusedWorkshopSkills", () => {
       expect(await liveNames()).toEqual(["stale"]);
     },
   );
+
+  it("keeps existing skills for 30 days after cleanup first runs for the agent", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const firstPassMs = Date.now() + 60 * DAY_MS;
+    expect(await archiveUnused(config, firstPassMs)).toEqual([]);
+    expect(await archiveUnused(config, firstPassMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(config, firstPassMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each([
+    { label: "another harness", turn: { agentHarnessId: "claude-cli" } },
+    { label: "an unlabeled harness", turn: {} },
+    { label: "a sandboxed Codex turn", turn: { agentHarnessId: "codex", sandboxed: true } },
+  ])("restarts the observation window after $label", async ({ turn }) => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const codex = agentConfig("codex");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs);
+    expect(await archiveUnused(codex, startMs)).toEqual([]);
+    const gapMs = startMs + 45 * DAY_MS;
+    await noteUnusedArchiveTurn("main", turn, gapMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, gapMs + DAY_MS);
+    expect(await archiveUnused(codex, gapMs + DAY_MS)).toEqual([]);
+    expect(await archiveUnused(codex, gapMs + 29 * DAY_MS)).toEqual([]);
+    const archived = await archiveUnused(codex, gapMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it("counts a case-insensitive replacement once when lstat matches an existing file", async () => {
+    const skillDir = path.join(resolveWorkshopSkillsDir({}, "main"), "case-skill");
+    await lib.createWorkshopSkill(ctx, {
+      name: "case-skill",
+      content: skill("case-skill", "steps"),
+    });
+    await lib.writeWorkshopSkillFile(ctx, {
+      name: "case-skill",
+      filePath: "references/Guide.md",
+      content: `${"g".repeat(26_000)}\n`,
+    });
+    const canonicalPath = path.join(skillDir, "references", "Guide.md");
+    const aliasPath = path.join(skillDir, "references", "guide.md");
+    const canonicalStat = await fs.lstat(canonicalPath);
+    const origLstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        return canonicalStat;
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    const missingSpy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).rejects.toThrow("markdown files would total");
+    } finally {
+      missingSpy.mockRestore();
+    }
+  });
+
+  it("keeps the observation window across observed turns", async () => {
+    await baselineStore().delete("main");
+    await createNamed("stale");
+    const startMs = Date.now() + 60 * DAY_MS;
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "openclaw" }, startMs);
+    await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, startMs + 20 * DAY_MS);
+    const archived = await archiveUnused(config, startMs + 31 * DAY_MS);
+    expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+  });
+
+  it.each(["maintenance", "observed turn"])(
+    "restarts a failed gap reset on recovery through %s",
+    async (recovery) => {
+      await createNamed("stale");
+      const codex = agentConfig("codex");
+      const gapMs = Date.now() + 60 * DAY_MS;
+      const recoveredMs = gapMs + 45 * DAY_MS;
+      const runtime = run(() => getWorkshopRuntime());
+      const outage = vi.spyOn(runtime.state, "openKeyedStoreV2").mockImplementation(() => {
+        throw new Error("baseline unavailable");
+      });
+      try {
+        await expect(
+          noteUnusedArchiveTurn("main", { agentHarnessId: "claude-cli" }, gapMs),
+        ).rejects.toThrow("baseline unavailable");
+        expect(await archiveUnused(codex, gapMs)).toEqual([]);
+      } finally {
+        outage.mockRestore();
+      }
+      if (recovery === "observed turn") {
+        await noteUnusedArchiveTurn("main", { agentHarnessId: "codex" }, recoveredMs);
+      }
+      expect(await archiveUnused(codex, recoveredMs)).toEqual([]);
+      expect(await archiveUnused(codex, recoveredMs + 29 * DAY_MS)).toEqual([]);
+      const archived = await archiveUnused(codex, recoveredMs + 31 * DAY_MS);
+      expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
+    },
+  );
+
+  it("archives nothing when the cleanup baseline cannot be stored", async () => {
+    await createNamed("stale");
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        state: {
+          ...runtime.state,
+          openKeyedStoreV2: () => {
+            throw new Error("Plugin keyed storage is unavailable.");
+          },
+        },
+      }),
+    );
+    try {
+      expect(await archiveUnused()).toEqual([]);
+      expect(await liveNames()).toEqual(["stale"]);
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
+  });
 });

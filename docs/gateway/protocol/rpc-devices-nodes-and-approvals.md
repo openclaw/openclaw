@@ -55,6 +55,7 @@ returns `{ completion }`, `{ deliveryUncertain }`, or neither when there is no r
 | `node.pair.list`, `node.pair.approve`, `node.pair.reject`, `node.pair.remove` | Manage approval of node capabilities. The Gateway creates a request when a node connects. |
 | `node.list`, `node.describe`                                                  | Show known and connected nodes.                                                           |
 | `node.rename`                                                                 | Change a node's label.                                                                    |
+| `node.update`                                                                 | Ask a connected node to update itself now. `node.list` reports its progress.              |
 | `node.invoke`                                                                 | Run a command on a connected node.                                                        |
 | `node.invoke.result`                                                          | Node side: return the result.                                                             |
 | `node.event`                                                                  | Node side: send an event to the Gateway.                                                  |

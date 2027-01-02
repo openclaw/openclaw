@@ -5,12 +5,14 @@ import {
   formatMediaUnderstandingBody,
 } from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
-import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveEmbeddedFullAccessState } from "../../agents/embedded-agent-runner/sandbox-info.js";
 import { resolveRequestGitCoauthorPrompt } from "../../agents/git-coauthor-prompt.js";
 import { resolveAgentIdentity } from "../../agents/identity.js";
-import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
+import {
+  appendCurrentInboundContext,
+  type CurrentInboundPromptContext,
+  type RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { buildPrAttributionPrompt, preparePrAttribution } from "../../agents/pr-attribution.js";
 import {
   isSyntheticSourceReplyTurn,
@@ -20,7 +22,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawn
 import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
-import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
+import { isSideChatEntry } from "../../config/sessions/session-entry-provenance.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
@@ -81,7 +83,10 @@ import {
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
-import { prepareReplyConversation } from "./prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -99,6 +104,13 @@ import { resolveTypingMode } from "./typing-mode.js";
 import { resolveRunTypingPolicy } from "./typing-policy.js";
 
 const ROOM_EVENT_PROMPT = "[OpenClaw room event]";
+
+function withThreadContextSlot(
+  context: CurrentInboundPromptContext | undefined,
+  threadContextSlot: CurrentInboundPromptContext["threadContextSlot"],
+): CurrentInboundPromptContext | undefined {
+  return context && threadContextSlot ? { ...context, threadContextSlot } : context;
+}
 const RESUMABLE_ROOM_CONTEXT_OMITTED_PREFIXES = [
   "Conversation context (chronological, selected for current message):",
   "Chat history since last reply:",
@@ -169,8 +181,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   // An internal turn carries its producer's route. The session-stable prompt describes the
   // session's recorded conversation, so every turn in the session renders the same bytes;
   // the event's own route still decides delivery.
-  const storedConversation =
-    isSyntheticTurn &&
+  const recordedConversation =
+    (isSyntheticTurn || isInternalPromptChannel) &&
     sessionEntry &&
     (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
       ? prepareReplyConversation({
@@ -182,7 +194,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           },
         })
       : undefined;
-  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const recorded = recordedConversation?.fields.ChatType ? recordedConversation : undefined;
+  const stored = isSyntheticTurn ? recorded : undefined;
   const stableConversationCtx = stored
     ? {
         ...promptSessionCtx,
@@ -262,15 +275,21 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     sessionEntry?.suppressErrorNotice &&
     (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
     matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
+  const sourceReplyExpectation = recoveredUnansweredExec
+    ? "result-required"
+    : resolveSourceReplyExpectation({
+        ctx: promptSessionCtx,
+        cfg,
+        scheduledAutomation: opts?.scheduledAutomation !== undefined,
+      });
   const terminalReplyExpectation =
-    opts?.replyExpectation ??
-    (recoveredUnansweredExec
-      ? "result-required"
-      : resolveSourceReplyExpectation({
-          ctx: promptSessionCtx,
-          cfg,
-          scheduledAutomation: opts?.scheduledAutomation !== undefined,
-        }));
+    opts?.replyExpectation === "optional"
+      ? "optional"
+      : opts?.replyExpectation === "allow-silence" &&
+          sourceReplyExpectation === "result-required" &&
+          !isSubagentSessionKey(sessionKey)
+        ? "required"
+        : sourceReplyExpectation;
   const isStableGroupChat =
     stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
   const stableGroup = !isStableGroupChat
@@ -301,7 +320,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
-  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
+  const groupSystemPrompt =
+    resolveConversationSystemPrompt({
+      cfg,
+      conversation: recorded ?? conversation,
+      recorded: isSyntheticTurn || isInternalPromptChannel,
+      messagePrompt: promptSessionCtx.GroupSystemPrompt,
+    }) ?? "";
   const inboundMetaPrompt = buildInboundMetaSystemPrompt(
     isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
     cfg,
@@ -322,7 +347,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
-    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+    sessionEntry?.forkSource && isSideChatEntry(sessionEntry)
       ? [
           "## Side chat",
           `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
@@ -432,20 +457,6 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     opts.replyOperation?.abortSignal.throwIfAborted();
     opts.internalEventExecution?.assertCurrent?.();
     opts.scheduledAutomation.assertCurrent();
-    if (!sessionKey) {
-      throw new Error("A scheduled session turn requires its admitted session key");
-    }
-    const ownershipError = resolveCronSessionWorkspaceOwnershipError({
-      cfg,
-      agentId,
-      sessionKey,
-      admissionSource: opts.scheduledAutomation.admissionSource,
-      ownerSessionKey: opts.scheduledAutomation.job.owner?.sessionKey,
-      hasWorkspaceBinding: Boolean(sessionWorkspaceOverride || sessionEntry?.worktree),
-    });
-    if (ownershipError) {
-      throw new Error(ownershipError);
-    }
   }
   const workspaceDir = sessionWorkspaceOverride ?? configuredWorkspaceDir;
   const bareResetPromptState =
@@ -572,10 +583,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           context.MediaUnderstanding?.some((output) => output.kind === "audio.transcription") &&
           baseBodyFinal === context.agentText,
       );
+    const authoredText = (context: typeof ctx) => {
+      const text = normalizeOptionalString(context.commandText);
+      return text && (normalizeOptionalString(readChannelCommandSource(context)?.text) ?? text);
+    };
     return (
       (hasCompletedAudioBody ? baseBodyFinal : undefined) ??
-      normalizeOptionalString(ctx.commandText) ??
-      normalizeOptionalString(sessionCtx.commandText) ??
+      authoredText(ctx) ??
+      authoredText(sessionCtx) ??
       (hasUserBody ? baseBodyFinal.trim() : undefined) ??
       MEDIA_ONLY_USER_TEXT
     );
@@ -681,6 +696,11 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
         ),
       };
     }
+    if (params.workspaceNotice) {
+      currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
+        { kind: "runtime-instruction", text: params.workspaceNotice },
+      ]);
+    }
     if (requestGitCredit) {
       currentInboundContext = appendCurrentInboundContext(currentInboundContext, [
         { kind: "runtime-instruction", text: requestGitCredit },
@@ -714,19 +734,38 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     ]
       .filter((text): text is string => Boolean(text?.trim()))
       .map((text) => ({ kind: "conversation-data", text }));
-    if (
+    const currentMessageMarker =
+      terminalReplyExpectation === "optional"
+        ? OPTIONAL_CURRENT_MESSAGE_MARKER
+        : CURRENT_MESSAGE_MARKER;
+    const marked =
       inboundEventKind !== "room_event" &&
-      (additions.threadContextNote?.trim() ||
-        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "))
-    ) {
-      sourceContext.push({
-        kind: "runtime-instruction",
-        text:
-          terminalReplyExpectation === "optional"
-            ? OPTIONAL_CURRENT_MESSAGE_MARKER
-            : CURRENT_MESSAGE_MARKER,
-      });
+      Boolean(
+        additions.threadContextNote?.trim() ||
+        (!isBareSessionReset && hasInboundHistory && inboundUserContextPromptJoiner !== " "),
+      );
+    if (marked) {
+      sourceContext.push({ kind: "runtime-instruction", text: currentMessageMarker });
     }
+    const baseFragmentCount =
+      base.currentInboundContext?.fragments?.length ?? (base.currentInboundContext?.text ? 1 : 0);
+    const threadContextSlot =
+      opts?.turnAdoptionLifecycle?.queuedThreadStarter?.history &&
+      !additions.threadContextNote?.trim() &&
+      inboundEventKind !== "room_event" &&
+      inboundUserContextPromptJoiner !== " "
+        ? {
+            at: baseFragmentCount,
+            ...(marked
+              ? {}
+              : {
+                  marker: {
+                    at: baseFragmentCount + sourceContext.length,
+                    text: currentMessageMarker,
+                  },
+                }),
+          }
+        : undefined;
     const annotateBody = (body: string) =>
       annotateInterSessionPromptText(prependMediaNote(body), sessionCtx.InputProvenance);
     const queuedBody = annotateBody(base.effectiveBaseBody);
@@ -845,9 +884,12 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           : prependMediaNote(base.transcriptBody),
       transcriptBody: base.transcriptBody,
       pendingGroupHistory,
-      currentInboundContext: sourceContext.length
-        ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
-        : base.currentInboundContext,
+      currentInboundContext: withThreadContextSlot(
+        sourceContext.length
+          ? appendCurrentInboundContext(base.currentInboundContext, sourceContext)
+          : base.currentInboundContext,
+        threadContextSlot,
+      ),
     };
   };
 

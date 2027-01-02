@@ -59,6 +59,7 @@ export type QueuedAgentRunParams = {
   extraSystemPromptTurnContext?: { start: number; text: string };
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
+  typedInChatWindow?: true;
   suppressNextUserMessagePersistence?: boolean;
   toolBindings?: Readonly<Record<string, unknown>>;
   conversationRoutePeerId?: string;
@@ -66,6 +67,7 @@ export type QueuedAgentRunParams = {
   memberRoleIds?: string[];
   permissionMode?: SessionEntry["permissionMode"];
   sessionRoot?: string;
+  permissionCeiling?: SessionEntry["permissionMode"];
   blindPrompt?: SessionEntry["blindPrompt"];
   modelSelectionLocked?: boolean;
   authProfileIdSource?: "auto" | "user";

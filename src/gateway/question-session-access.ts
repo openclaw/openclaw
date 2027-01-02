@@ -5,6 +5,7 @@ import {
   type QuestionRecord,
 } from "../../packages/gateway-protocol/src/index.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { withSessionEntriesFromStoresInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { PreparedSessionEntryWorkerRead } from "../config/sessions/session-entry-read-runtime.types.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
@@ -211,7 +212,7 @@ export async function withPreparedQuestionSessions<T>(
               }
               read.assertCurrent();
               const identity = read.result.databaseIdentity;
-              if (identity) {
+              if (identity && !isIncognitoSessionKey(selection.sessionKey)) {
                 assertExistingDatabaseIdentity(read.database.path, `file:${identity.identity}`);
               }
               const currentCfg = options.context.getRuntimeConfig();
@@ -656,10 +657,21 @@ export function prepareQuestionRequester(
     return undefined;
   }
   const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
+  const { agentId, sessionKey } = observation.record;
+  const asker =
+    agentId && sessionKey
+      ? getSessionRowProjection(context)?.sharingTargetState({ key: sessionKey, agentId })
+      : undefined;
+  const supervisor =
+    asker?.status === "ready" ? readHandoverSupervisor(asker.target.entry) : undefined;
   const route =
-    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
+    (source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester) ||
+    (agentId && supervisor ? { agentId, sessionKey: supervisor } : undefined);
   if (!route) {
     return undefined;
+  }
+  if (observation.keepInRunSession) {
+    return () => null;
   }
   return (viewer) => {
     try {

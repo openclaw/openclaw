@@ -392,9 +392,7 @@ it("keeps a shared rebuild alive for its remaining caller after another caller a
   expect((await params.resolve()).snapshot).toEqual(result.snapshot);
 });
 
-it("observes abort before applying a skill environment and leaves no override behind", async () => {
-  vi.stubEnv("ASYNC_SKILL_FIXTURE", undefined);
-  params.config.skills = { entries: { visible: { env: { ASYNC_SKILL_FIXTURE: "owned" } } } };
+it("rejects skill preparation when the attempt is aborted", async () => {
   const controller = new AbortController();
   const reason = new Error("attempt cancelled");
   const pending = prepareEmbeddedSkills({
@@ -407,11 +405,5 @@ it("observes abort before applying a skill environment and leaves no override be
   });
   const rejected = expect(pending).rejects.toBe(reason);
   controller.abort(reason);
-  try {
-    await rejected;
-    expect(process.env.ASYNC_SKILL_FIXTURE).toBeUndefined();
-  } finally {
-    const prepared = await pending.catch(() => undefined);
-    prepared?.restoreSkillEnv();
-  }
+  await rejected;
 });

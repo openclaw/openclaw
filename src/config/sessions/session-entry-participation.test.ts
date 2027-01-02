@@ -25,6 +25,7 @@ test("retains delegated source bindings through stale replacements, reset, and c
 }) => {
   store.replace({
     inheritedToolPolicyVersion: 1,
+    inheritedToolPolicyScope: "restricted-conversation",
     inheritedToolAllow: ["read", "exec"],
     inheritedTelegramPostingRestrictions: telegramPostingRestrictions,
     delegatedOperatorSource,
@@ -37,9 +38,10 @@ test("retains delegated source bindings through stale replacements, reset, and c
   expect(projectExecutionSessionEntry(initial).delegatedOperatorSource).toEqual(
     delegatedOperatorSource,
   );
-  expect(
-    captureSessionExecutionPolicy(projectSessionSharingEntry(initial))?.delegatedOperatorSource,
-  ).toEqual(delegatedOperatorSource);
+  expect(captureSessionExecutionPolicy(projectSessionSharingEntry(initial))).toMatchObject({
+    delegatedOperatorSource,
+    inheritedToolPolicyScope: "restricted-conversation",
+  });
   expect(preserveSessionLineage(initial).delegatedOperatorSource).toEqual(delegatedOperatorSource);
 
   for (const next of [

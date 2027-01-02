@@ -53,7 +53,7 @@ const MEMORY_CORE_BRIDGES = [
     .map((name) => `openclaw-runtime-${name}`),
   ...(
     "search-deadline-control session-entry-render session-memory-authority " +
-    "session-reset-recall-read.worker session-transcript-corpus.worker session-transcript-stats-read"
+    "session-transcript-corpus.worker session-transcript-stats-read"
   ).split(" "),
 ].map((name) => `packages/memory-host-sdk/src/host/${name}.ts`);
 
