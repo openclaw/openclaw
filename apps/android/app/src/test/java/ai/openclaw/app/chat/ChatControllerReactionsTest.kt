@@ -270,6 +270,34 @@ class ChatControllerReactionsTest {
     }
 
   @Test
+  fun aNewReactionReplacesTheViewersOthersOnlyAfterItIsSaved() =
+    runTest {
+      val gateway = gateway()
+      val saved = linkedSetOf("👍")
+      var refused = true
+      gateway.respond("session.reactions.set") { params ->
+        check(!refused) { "Refused" }
+        val request = chatControllerTestJson.parseToJsonElement(requireNotNull(params)).jsonObject
+        val emoji = request.getValue("emoji").jsonPrimitive.content
+        if (request["remove"] == JsonPrimitive(true)) saved -= emoji else saved += emoji
+        """{"messageId":"prompt","reactions":[${saved.joinToString(",") { """{"emoji":"$it","count":1,"identities":[{"id":"riley"}]}""" }}]}"""
+      }
+      val controller = controller(gateway, writer.copy(viewerId = "riley"))
+      controller.load("main")
+      runCurrent()
+
+      controller.setMessageReaction("prompt", "🚀", false)
+      runCurrent()
+      assertEquals(setOf("👍"), saved)
+
+      refused = false
+      controller.setMessageReaction("prompt", "🚀", false)
+      controller.setMessageReaction("prompt", "🎉", false)
+      runCurrent()
+      assertEquals(setOf("🎉"), saved)
+    }
+
+  @Test
   fun refreshedListOutranksAnInflightSetResponse() =
     runTest {
       val gateway = gateway()

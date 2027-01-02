@@ -2,7 +2,9 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.AndroidScreenshotFixture
 import ai.openclaw.app.AndroidScreenshotScene
+import ai.openclaw.app.GatewayDevicePairingAction
 import ai.openclaw.app.GatewayDevicePairingCapabilities
+import ai.openclaw.app.GatewayDevicePairingMutation
 import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPairedDeviceSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
@@ -105,8 +107,16 @@ class DevicePairingConfirmationIdentityTest {
       composeRule.onNodeWithText("Cancel").performClick()
       composeRule.onNodeWithText("Verify identity").assertExists()
 
-      composeRule.runOnIdle { summary.value = GatewayNodesDevicesSummary(emptyList(), emptyList(), emptyList()) }
+      composeRule.onNodeWithText("Approve").performClick()
+      val runtime = requireNotNull((RuntimeEnvironment.getApplication() as NodeApp).peekRuntime())
+      val confirmed = ReflectionHelpers.getField<MutableStateFlow<GatewayDevicePairingMutation?>>(runtime, "_confirmedDevicePairing")
+      composeRule.runOnIdle {
+        confirmed.value = GatewayDevicePairingMutation(GatewayDevicePairingAction.Approve, "another-request")
+        summary.value = GatewayNodesDevicesSummary(emptyList(), emptyList(), emptyList())
+      }
       composeRule.onNodeWithText("No pairing request").assertIsDisplayed()
+      composeRule.onNodeWithText("Pairing approved").assertDoesNotExist()
+      composeRule.runOnIdle { confirmed.value = GatewayDevicePairingMutation(GatewayDevicePairingAction.Reject, pending.requestId) }
       composeRule.onNodeWithText("Pairing approved").assertDoesNotExist()
     }
   }

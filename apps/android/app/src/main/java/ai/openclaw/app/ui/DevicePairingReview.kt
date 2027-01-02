@@ -1,5 +1,7 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayDevicePairingAction
+import ai.openclaw.app.GatewayDevicePairingMutation
 import ai.openclaw.app.GatewayPendingDeviceSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
@@ -36,12 +38,11 @@ internal fun DevicePairingReview(
   val isConnected by viewModel.isConnected.collectAsState()
   val gatewayName = rememberActiveGatewayName(viewModel)
   var rejecting by rememberSaveable { mutableStateOf(false) }
-  // The verified change, waiting for the refreshed list that proves it.
   var submitted by rememberSaveable { mutableStateOf<DevicePairingResult?>(null) }
   var finished by rememberSaveable { mutableStateOf<DevicePairingResult?>(null) }
   val device = summary.pendingDevices.firstOrNull { it.requestId == requestId }
 
-  DevicePairingOutcome(viewModel, targetGone = device == null, submitted = submitted) {
+  DevicePairingOutcome(viewModel, requestId, targetGone = device == null, submitted = submitted) {
     finished = it
     onResult(it)
   }
@@ -77,7 +78,7 @@ internal fun DevicePairingReview(
         busy = mutation != null,
         onRetry = viewModel::refreshNodesDevices,
         onConfirm = {
-          submitted = DevicePairingResult(nativeString("Pairing rejected"), name)
+          submitted = DevicePairingResult(GatewayDevicePairingAction.Reject, nativeString("Pairing rejected"), name)
           viewModel.rejectDevicePairing(device.requestId)
         },
         onBack = { rejecting = false },
@@ -98,7 +99,7 @@ internal fun DevicePairingReview(
             ClawPrimaryButton(
               text = nativeString("Approve"),
               onClick = {
-                submitted = DevicePairingResult(nativeString("Pairing approved"), pairingDeviceName(device.displayName, device.deviceId))
+                submitted = DevicePairingResult(GatewayDevicePairingAction.Approve, nativeString("Pairing approved"), pairingDeviceName(device.displayName, device.deviceId))
                 viewModel.approveDevicePairing(device.requestId, device.deviceId)
               },
               enabled = mutation == null,
@@ -147,7 +148,7 @@ internal fun RemovePairedDevicePage(
   var finished by rememberSaveable { mutableStateOf<DevicePairingResult?>(null) }
   val device = summary.pairedDevices.firstOrNull { it.deviceId == deviceId }
 
-  DevicePairingOutcome(viewModel, targetGone = device == null, submitted = submitted) {
+  DevicePairingOutcome(viewModel, deviceId, targetGone = device == null, submitted = submitted) {
     finished = it
     onResult(it)
   }
@@ -182,7 +183,7 @@ internal fun RemovePairedDevicePage(
         busy = mutation != null,
         onRetry = viewModel::refreshNodesDevices,
         onConfirm = {
-          submitted = DevicePairingResult(nativeString("\$name removed", name), null)
+          submitted = DevicePairingResult(GatewayDevicePairingAction.Remove, nativeString("\$name removed", name), null)
           viewModel.removePairedDevice(device.deviceId)
         },
         onBack = onBack,
@@ -195,13 +196,16 @@ internal fun RemovePairedDevicePage(
 @Composable
 private fun DevicePairingOutcome(
   viewModel: MainViewModel,
+  targetId: String,
   targetGone: Boolean,
   submitted: DevicePairingResult?,
   onConfirmed: (DevicePairingResult) -> Unit,
 ) {
-  val confirmation by viewModel.nodesDevicesNoticeText.collectAsState()
-  LaunchedEffect(confirmation, targetGone, submitted) {
-    if (submitted != null && targetGone && confirmation != null) onConfirmed(submitted)
+  val confirmation by viewModel.confirmedDevicePairing.collectAsState()
+  LaunchedEffect(confirmation, targetId, targetGone, submitted) {
+    if (submitted != null && targetGone && confirmation == GatewayDevicePairingMutation(submitted.action, targetId)) {
+      onConfirmed(submitted)
+    }
   }
 }
 

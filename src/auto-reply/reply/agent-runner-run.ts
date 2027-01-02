@@ -666,6 +666,9 @@ export async function runReplyAgent(
         config: cfg,
         resolveVisibleReplyDelivery,
         userTurnAccepted: followupRun.userTurnTranscriptRecorder?.hasPersisted() === true,
+        ...(followupRun.run.sourceReplyDeliveryMode === "message_tool_only"
+          ? {}
+          : { onObservedReplyDelivery: runOpts.onObservedReplyDelivery }),
         replyExpectation,
         replyOperation,
         resolvedVerboseLevel,

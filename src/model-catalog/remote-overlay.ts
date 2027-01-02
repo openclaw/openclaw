@@ -155,13 +155,19 @@ export async function readRemoteModelCatalogUpdate(
     : undefined;
 }
 
+function readOwnProviderEntry<T>(
+  record: Readonly<Record<string, T>> | undefined,
+  providerId: string,
+): T | undefined {
+  return record && Object.hasOwn(record, providerId) ? record[providerId] : undefined;
+}
+
 export async function readRemoteModelCatalogProviderRecommendations(
   config: OpenClawConfig,
   provider: string,
 ): Promise<readonly string[] | undefined> {
-  return (await readStoredRemoteModelCatalog(config))?.snapshot.recommendations[
-    normalizeProviderId(provider)
-  ];
+  const stored = await readStoredRemoteModelCatalog(config);
+  return readOwnProviderEntry(stored?.snapshot.recommendations, normalizeProviderId(provider));
 }
 
 export function publishRemoteModelCatalogSnapshot(
@@ -192,7 +198,9 @@ export function getRemoteModelCatalogProviderOverlay(
   provider: string,
 ): ModelCatalogProvider | undefined {
   const providerId = normalizeProviderId(provider);
-  return providerId ? getActiveRemoteModelCatalog(config)?.providers[providerId] : undefined;
+  return providerId
+    ? readOwnProviderEntry(getActiveRemoteModelCatalog(config)?.providers, providerId)
+    : undefined;
 }
 
 export function getRemoteModelCatalogProviderRecommendations(
@@ -200,5 +208,7 @@ export function getRemoteModelCatalogProviderRecommendations(
   provider: string,
 ): readonly string[] | undefined {
   const providerId = normalizeProviderId(provider);
-  return providerId ? getActiveRemoteModelCatalog(config)?.recommendations[providerId] : undefined;
+  return providerId
+    ? readOwnProviderEntry(getActiveRemoteModelCatalog(config)?.recommendations, providerId)
+    : undefined;
 }

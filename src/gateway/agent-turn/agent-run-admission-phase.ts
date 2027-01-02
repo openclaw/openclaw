@@ -361,6 +361,9 @@ export async function prepareAgentRunDispatch(
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
+        ...(controlUiVisible && params.subagentCompletions?.length
+          ? { subagentCompletionRunIds: params.subagentCompletions.map(({ runId }) => runId) }
+          : {}),
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
         privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
         ...(privateConversationWork

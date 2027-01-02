@@ -61,8 +61,10 @@ it("fails queued attachment retry visibly after policy changes without discardin
       },
     },
   });
+  host.connected = false;
   await handleSendChat(host, undefined, { followUpMode: "queue" });
   expect(host.chatQueue).toHaveLength(1);
+  host.connected = true;
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => Response.json({ uploadsEnabled: false })),

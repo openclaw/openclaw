@@ -15,7 +15,10 @@ OpenClaw reads env vars from the parent process plus:
 - `.env` from the current working directory (if present)
 - `~/.openclaw/.env` (global fallback)
 
-Neither file overrides existing env vars. You can also set inline env vars in config:
+Neither file overrides existing env vars. The working-directory `.env` cannot set `TAR_OPTIONS`,
+because workspace-controlled tar options could affect host-side archive operations. If an
+operator needs this setting, set it in the trusted process environment or
+`~/.openclaw/.env` instead. You can also set inline env vars in config:
 
 ```json5
 {

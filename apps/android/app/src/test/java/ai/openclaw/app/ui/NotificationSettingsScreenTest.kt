@@ -29,6 +29,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.filter
 import androidx.compose.ui.test.hasClickAction
@@ -228,6 +229,7 @@ class NotificationSettingsScreenTest {
     composeRule.runOnIdle { assertNull("leaving without Done keeps the saved destination", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
 
     openDestinations()
+    composeRule.onNodeWithText("Main session").assertIsSelected()
     composeRule.onNodeWithText("Android QA").performScrollTo().performClick()
     composeRule.onNodeWithText("Done").performClick()
     composeRule.runOnIdle { assertEquals("discord:android", prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }

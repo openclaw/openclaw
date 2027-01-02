@@ -10,6 +10,10 @@ export const enUpdateToast = {
         "Check this branch’s update source. OpenClaw skipped the update because it couldn’t use a Git source.",
       notGitInstall: "Use the original install method to update OpenClaw.",
       notOpenclawRoot: "Ask the maintainer to locate OpenClaw on the Gateway host.",
+      installationUnclassified:
+        "OpenClaw couldn’t tell which copy is running. Check the link to the current version. If it’s missing, restore it and retry. Find its location in Settings → Updates → Show details → Error output.",
+      prefixNotWritable:
+        "Check that the drive isn’t read-only. Give the account running OpenClaw write access to the folder listed in Settings → Updates → Show details → Error output, then retry.",
       depsInstallFailed: "Couldn’t install dependencies. Fix the install error and retry.",
       buildFailed: "Couldn’t build the update. Fix the build error and retry.",
       buildDirty: "Git reported changes after the build.",
@@ -45,7 +49,7 @@ export const enUpdateToast = {
         "No safe Gateway restart path was confirmed. Ask whoever manages this installation how to update it.",
       doctorFailed: "The Doctor step failed. Run `openclaw doctor --non-interactive`, then retry.",
       managedServiceHandoffFailed:
-        "Update outcome unconfirmed. Ask whoever manages this Gateway to check its update status before retrying.",
+        "The result of this update is unknown. Check its status before trying again.",
       managedServiceHandoffSpawnFailed:
         "The update command didn’t start. Ask whoever manages this Gateway to check this installation’s update logs.",
       managedServiceHandoffParentTimeout:

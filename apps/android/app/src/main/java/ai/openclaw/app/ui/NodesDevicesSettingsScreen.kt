@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.GatewayDevicePairingAction
 import ai.openclaw.app.GatewayNodeCapabilityApproval
 import ai.openclaw.app.GatewayNodeSummary
 import ai.openclaw.app.GatewayNodesDevicesSummary
@@ -42,6 +43,7 @@ private data class DeviceTarget(
 
 /** A finished pairing change, named after the device it affected. */
 internal data class DevicePairingResult(
+  val action: GatewayDevicePairingAction,
   val title: String,
   val deviceName: String?,
 ) : Serializable
@@ -61,9 +63,13 @@ internal fun NodesDevicesSettingsScreen(
   key(activeGatewayStableId) {
     var target by rememberSaveable(activeGatewayStableId) { mutableStateOf<DeviceTarget?>(null) }
     var result by rememberSaveable(activeGatewayStableId) { mutableStateOf<DevicePairingResult?>(null) }
-    val closePage = { target = null }
+    val pageState = rememberSaveableStateHolder()
+    val closePage = {
+      target?.let { pageState.removeState(it.toString()) }
+      target = null
+    }
     BackHandler(enabled = target != null, onBack = closePage)
-    rememberSaveableStateHolder().SaveableStateProvider(target?.toString() ?: "home") {
+    pageState.SaveableStateProvider(target?.toString() ?: "home") {
       val open = target
       when (open?.page) {
         null -> {
@@ -184,7 +190,7 @@ private fun NodesDevicesHomePage(
                   detail = listOfNotNull(nativeString("This phone").takeIf { isThisPhone }, deviceRoleLabel(device.roles, device.scopes)).joinToString(" · ").ifEmpty { null },
                   value = pairedDeviceStatus(device),
                   onClick =
-                    if (!isThisPhone && canListDevices && pairingCapabilities.canRemove) {
+                    if (canListDevices && pairingCapabilities.canRemove) {
                       { onOpen(DeviceTarget(DevicePage.RemoveDevice, device.deviceId)) }
                     } else {
                       null
