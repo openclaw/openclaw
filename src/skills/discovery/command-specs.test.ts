@@ -5,8 +5,12 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import { createPluginManifestRecordFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
+import type { SkillEntry } from "../types.js";
 
 const bundleCommandState = vi.hoisted<{ plugins: PluginManifestRecord[] }>(() => ({ plugins: [] }));
+const preparedEntriesState = vi.hoisted<{ entries: SkillEntry[] }>(() => ({ entries: [] }));
+const canonicalizePathSpy = vi.hoisted(() => vi.fn());
+const canonicalizePathAsyncSpy = vi.hoisted(() => vi.fn());
 
 const skillsLoggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -32,14 +36,37 @@ vi.mock("../../plugins/plugin-registry-contributions.js", async (importOriginal)
   }),
 }));
 
+vi.mock("../../agents/utils/paths.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../agents/utils/paths.js")>();
+  return {
+    ...actual,
+    canonicalizePath: (filePath: string) => {
+      canonicalizePathSpy(filePath);
+      return actual.canonicalizePath(filePath);
+    },
+    canonicalizePathAsync: (filePath: string) => {
+      canonicalizePathAsyncSpy(filePath);
+      return actual.canonicalizePathAsync(filePath);
+    },
+  };
+});
+
+vi.mock("../loading/workspace-skill-loader.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../loading/workspace-skill-loader.js")>()),
+  prepareWorkspaceSkills: async () => preparedEntriesState.entries,
+}));
+
 const tempDirs = createTempDirTracker();
 let buildWorkspaceSkillCommandSpecs: typeof import("./command-specs.js").buildWorkspaceSkillCommandSpecs;
+let prepareWorkspaceSkillCommandSpecs: typeof import("./command-specs.js").prepareWorkspaceSkillCommandSpecs;
 
 beforeEach(async () => {
   vi.resetModules();
   bundleCommandState.plugins = [];
+  preparedEntriesState.entries = [];
   vi.clearAllMocks();
-  ({ buildWorkspaceSkillCommandSpecs } = await import("./command-specs.js"));
+  ({ buildWorkspaceSkillCommandSpecs, prepareWorkspaceSkillCommandSpecs } =
+    await import("./command-specs.js"));
 });
 
 afterEach(() => tempDirs.cleanup());
@@ -134,5 +161,68 @@ describe("buildWorkspaceSkillCommandSpecs", () => {
 
     buildWorkspaceSkillCommandSpecs("/workspace", { entries: [entries[0]!] });
     expect(skillsLoggerMock.trace).toHaveBeenCalledTimes(1026);
+  });
+});
+
+describe("prepareWorkspaceSkillCommandSpecs", () => {
+  it("resolves skill files asynchronously without synchronous realpath", async () => {
+    const workspaceDir = tempDirs.make("openclaw-command-specs-async-");
+    const targetDir = path.join(workspaceDir, "real-skill");
+    const targetFile = path.join(targetDir, "SKILL.md");
+    const linkDir = path.join(workspaceDir, "linked-skill");
+    await fs.mkdir(targetDir, { recursive: true });
+    await fs.writeFile(targetFile, "# Linked skill\n");
+    await fs.symlink(targetDir, linkDir, "junction");
+    const linkedFile = path.join(linkDir, "SKILL.md");
+    const missingFile = path.join(workspaceDir, "missing", "SKILL.md");
+    // Case-alias spelling of the on-disk "real-skill" directory. On a
+    // case-insensitive filesystem this resolves to the same file, and the
+    // async result must keep the synchronous builder's spelling rather than
+    // the native realpath on-disk casing; on case-sensitive filesystems both
+    // fall back to the input path.
+    const caseAliasFile = path.join(workspaceDir, "REAL-SKILL", "SKILL.md");
+
+    const linked = createFixtureSkillEntry("linked-skill");
+    linked.skill.filePath = linkedFile;
+    const linkedDuplicate = createFixtureSkillEntry("linked-skill-copy");
+    linkedDuplicate.skill.filePath = linkedFile;
+    const missing = createFixtureSkillEntry("missing-skill");
+    missing.skill.filePath = missingFile;
+    const caseAlias = createFixtureSkillEntry("case-alias-skill");
+    caseAlias.skill.filePath = caseAliasFile;
+    const hidden = createFixtureSkillEntry("hidden-skill", {
+      invocation: { userInvocable: false, disableModelInvocation: false },
+    });
+    hidden.skill.filePath = path.join(workspaceDir, "hidden", "SKILL.md");
+    preparedEntriesState.entries = [linked, linkedDuplicate, missing, caseAlias, hidden];
+
+    const specs = await prepareWorkspaceSkillCommandSpecs(workspaceDir, { eligibility: {} });
+
+    expect(canonicalizePathSpy).not.toHaveBeenCalled();
+    expect(canonicalizePathAsyncSpy.mock.calls).toEqual([
+      [linkedFile],
+      [missingFile],
+      [caseAliasFile],
+    ]);
+    // Expected values come from the synchronous canonicalizePath (the
+    // identity the sync builder and usage accounting already use), not from
+    // the native async realpath under test.
+    const { canonicalizePath: syncCanonicalizePath } = await vi.importActual<
+      typeof import("../../agents/utils/paths.js")
+    >("../../agents/utils/paths.js");
+    expect(specs.map((spec) => [spec.skillName, spec.skillFile])).toEqual([
+      ["linked-skill", syncCanonicalizePath(linkedFile)],
+      ["linked-skill-copy", syncCanonicalizePath(linkedFile)],
+      ["missing-skill", syncCanonicalizePath(missingFile)],
+      ["case-alias-skill", syncCanonicalizePath(caseAliasFile)],
+    ]);
+    // Catalog parity: the async prepare path emits the same skill-file
+    // identities as the synchronous builder for the same entries.
+    const syncSpecs = buildWorkspaceSkillCommandSpecs(workspaceDir, {
+      entries: preparedEntriesState.entries,
+    });
+    expect(specs.map((spec) => [spec.skillName, spec.skillFile])).toEqual(
+      syncSpecs.map((spec) => [spec.skillName, spec.skillFile]),
+    );
   });
 });
