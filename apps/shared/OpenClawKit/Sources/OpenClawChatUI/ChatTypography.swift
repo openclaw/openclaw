@@ -158,7 +158,7 @@ public enum OpenClawChatTypography {
             return switch level {
             case 1: HeadingSpec(size: 28 * scale, weight: .heavy, relativeTo: .title2, isDisplay: true)
             case 2: HeadingSpec(size: 22 * scale, weight: .bold, relativeTo: .title3, isDisplay: true)
-            case 3: HeadingSpec(size: 17 * scale, weight: .semibold, relativeTo: .headline, isDisplay: true)
+            case 3: HeadingSpec(size: 17, weight: .semibold, relativeTo: .headline, isDisplay: true)
             default: HeadingSpec(size: self.transcriptBodySize, weight: .semibold, relativeTo: .body, isDisplay: false)
             }
         }

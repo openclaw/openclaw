@@ -871,9 +871,13 @@ struct OpenClawChatComposer: View {
             {
                 // Listening with nothing heard yet: the field says so where the words will appear.
                 let listening = self.isDictatingInComposer && self.dictationControl?.phase == .listening
+                let listeningText = listening ? String(localized: "Listening…") : nil
                 ChatComposerPlaceholder(
-                    text: listening ? String(localized: "Listening…") : self.placeholderText,
-                    compactText: listening ? String(localized: "Listening…") : self.compactMessagePlaceholder)
+                    text: listeningText ?? self.placeholderText,
+                    compactText: listeningText ?? self.compactMessagePlaceholder)
+                    .accessibilityRepresentation {
+                        if let listeningText { Text(listeningText) }
+                    }
                     .padding(.horizontal, self.cleanFieldTextInset)
                     .padding(.vertical, self.composerChrome == .clean ? 0 : 4)
             }
@@ -925,6 +929,7 @@ struct OpenClawChatComposer: View {
                     if model.composerMentionPicks != picks { model.sessionPresence.mentionPicks = picks }
                 },
                 provisionalText: self.dictationProvisionalText,
+                placeholder: self.placeholderText,
                 focusRequested: self.isFocused,
                 isEnabled: self.canEditDraft,
                 // Clean: as tall as its lines, so it centers like the placeholder; the editor frame sets the target.

@@ -16,6 +16,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// Dictated words not yet in the draft. They follow it in a secondary color; typing waits until they land.
     var provisionalText: String = ""
+    var placeholder: String = ""
     var focusRequested: Bool
     var isEnabled: Bool
     var minHeight: CGFloat
@@ -62,6 +63,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         let restyle = retypeset || !self.mentionPicks.isEmpty && (previous.colorScheme != self.colorScheme ||
             previous.dynamicTypeSize != self.dynamicTypeSize || previous.userAccent != self.userAccent)
         self.panels?.editor = textView
+        textView.accessibilityLabel = self.placeholder
         context.coordinator.parent = self
         context.coordinator.scheduleInteractionUpdate(textView)
 

@@ -341,6 +341,9 @@ struct ChatMarkdownRenderer: View {
                 .tint(self.linkColor)
                 .textSelection(.enabled)
                 .lineSpacing(self.headingLineSpacing)
+                #if os(iOS)
+                .fixedSize(horizontal: false, vertical: self.context == .assistant && self.typography == .response)
+                #endif
                 .modifier(ChatInlineMathAccessibilityModifier(label: prose.inlineAccessibilityText))
                 .accessibilityAddTraits(.isHeader)
         case let .image(item):
