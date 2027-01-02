@@ -52,6 +52,7 @@ type NotificationDeliveryOutcome = "delivered" | "unavailable" | "failed";
 
 const CLAUDE_PERMISSION_REPLY_RE = /^(yes|no)\s+([a-km-z]{5})$/i;
 const QUEUE_LIMIT = 1_000;
+const PENDING_CLAUDE_PERMISSION_LIMIT = QUEUE_LIMIT;
 const PENDING_CLAUDE_PERMISSION_TTL_MS = 60 * 60 * 1_000;
 const PENDING_APPROVAL_DEFAULT_TTL_MS = 30 * 60 * 1_000;
 const PENDING_SWEEP_INTERVAL_MS = 5 * 60 * 1_000;
@@ -84,6 +85,7 @@ export class OpenClawChannelBridge {
   private readonly pendingWaiters = new Set<PendingWaiter>();
   private readonly pendingClaudePermissions = new Map<string, number>();
   private readonly pendingApprovals = new Map<string, PendingApprovalEntry>();
+  private pendingPermissionLimitWarned = false;
   private pendingSweepInterval: NodeJS.Timeout | null = null;
   private server: McpServer | null = null;
   private cursor = 0;
@@ -414,6 +416,26 @@ export class OpenClawChannelBridge {
     if (this.closed) {
       return;
     }
+    if (this.pendingClaudePermissions.size < PENDING_CLAUDE_PERMISSION_LIMIT) {
+      this.pendingPermissionLimitWarned = false;
+    }
+    if (!this.pendingClaudePermissions.has(params.requestId)) {
+      if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
+        this.sweepExpiredClaudePermissions();
+      }
+      if (this.pendingClaudePermissions.size < PENDING_CLAUDE_PERMISSION_LIMIT) {
+        this.pendingPermissionLimitWarned = false;
+      }
+      if (this.pendingClaudePermissions.size >= PENDING_CLAUDE_PERMISSION_LIMIT) {
+        if (!this.pendingPermissionLimitWarned && !process.stderr.writableNeedDrain) {
+          this.pendingPermissionLimitWarned = true;
+          process.stderr.write(
+            `openclaw mcp: not forwarding Claude permission requests to chat: ${PENDING_CLAUDE_PERMISSION_LIMIT} already pending; answer them in Claude's local terminal prompt\n`,
+          );
+        }
+        return;
+      }
+    }
     this.pendingClaudePermissions.set(params.requestId, Date.now());
     this.ensurePendingSweeper();
     this.enqueue({
@@ -530,12 +552,16 @@ export class OpenClawChannelBridge {
     this.pendingSweepInterval.unref();
   }
 
-  private sweepPendingExpired(now: number = Date.now()): void {
+  private sweepExpiredClaudePermissions(now: number = Date.now()): void {
     for (const [id, createdAtMs] of this.pendingClaudePermissions) {
       if (now - createdAtMs >= PENDING_CLAUDE_PERMISSION_TTL_MS) {
         this.pendingClaudePermissions.delete(id);
       }
     }
+  }
+
+  private sweepPendingExpired(now: number = Date.now()): void {
+    this.sweepExpiredClaudePermissions(now);
     for (const [id, entry] of this.pendingApprovals) {
       const expiry =
         entry.approval.expiresAtMs ?? entry.trackedAtMs + PENDING_APPROVAL_DEFAULT_TTL_MS;

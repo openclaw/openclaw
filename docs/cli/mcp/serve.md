@@ -91,7 +91,9 @@ default (`auto` is the same as `on`). Other clients can ignore it or set
 - New user messages arrive as `notifications/claude/channel`.
 - When Claude asks for permission, the command owner can answer in the linked
   conversation with `yes <id>` or `no <id>`. The answer arrives as
-  `notifications/claude/channel/permission`.
+  `notifications/claude/channel/permission`. At most 1,000 permission requests
+  stay pending for chat answers; past that, new requests are not forwarded and
+  must be answered in Claude's local terminal prompt.
 
 Notifications work only while the client is connected.
 
