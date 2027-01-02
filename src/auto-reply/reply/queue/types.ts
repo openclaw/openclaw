@@ -6,6 +6,7 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type {
   GetReplyOptions,
   GroupHistorySnapshot,
@@ -126,6 +127,7 @@ export type InternalFollowupRun = FollowupRun & {
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;
+  recoveryRoute?: DeliveryContext;
   groupParticipation?: {
     agentName?: string;
     replyToText?: string;

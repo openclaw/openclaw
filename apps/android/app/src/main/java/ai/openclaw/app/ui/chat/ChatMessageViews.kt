@@ -157,6 +157,7 @@ fun ChatOutboxBubble(
   item: ChatOutboxItem,
   retryEnabled: Boolean = true,
   loadImagePreview: suspend (ChatOutboxAttachment) -> ByteArray? = { null },
+  reference: @Composable () -> Unit = {},
   onRetry: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -204,6 +205,7 @@ fun ChatOutboxBubble(
     user = true,
     speaker = nativeString("You"),
   ) {
+    reference()
     // Same shape as the sent bubble: photo, the author's text (no "See attached."), voice row.
     val parts = remember(item.text, item.attachments) { chatOutboxBubbleParts(item.text, item.attachments) }
     // Page queued photos like the sent bubble so only one window of stored previews is decoded at once.
@@ -354,9 +356,11 @@ internal fun ChatMessageAttachmentGroup(
   loadImage: suspend (String) -> GatewayLoadedImage?,
   loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   photoSlots: Semaphore,
+  modifier: Modifier = Modifier,
 ) {
   val runs = remember(parts) { chatAttachmentRuns(parts) }
   Column(
+    modifier = modifier,
     horizontalAlignment = if (user) Alignment.End else Alignment.Start,
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {

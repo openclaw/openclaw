@@ -1,6 +1,7 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.chat.ChatAttachmentSource
@@ -196,6 +197,28 @@ class MainViewModelTest {
         owner = captured.copy(gatewayStableId = "another-gateway", agentId = "another-agent"),
         mainSessionKey = "agent:another-agent:main",
       ),
+    )
+  }
+
+  @Test
+  fun assistantEntryKeepsWaitingShareAndQuestions() {
+    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/pdf" })
+    val uri = Uri.parse("content://share/waiting")
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "First question", autoSend = false))
+    assertTrue(viewModel.handleShareLaunchIntent(shareIntent(uri, "Shared caption")))
+    assertTrue(waitUntil { viewModel.chatShareDrafts.value.size == 1 })
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "Second question", autoSend = false))
+
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "assist", prompt = null, autoSend = false))
+
+    assertEquals("First question\n\nSecond question", viewModel.chatDraft.value?.text)
+    assertEquals(
+      uri,
+      viewModel.chatShareDrafts.value
+        .single()
+        .attachments
+        .single()
+        .uri,
     )
   }
 
@@ -467,12 +490,12 @@ class MainViewModelTest {
       ),
     )
     val owner = requireNotNull(viewModel.chatDraft.value?.owner)
+    val target = ChatReplyTarget("OpenClaw", "An answer", "entry")
 
-    viewModel.setChatReplyDraft("quoted", owner)
-    assertEquals("quoted", viewModel.chatDraft.value?.text)
-
-    viewModel.setChatReplyDraft("stale", owner.copy(sessionKey = "agent:main:another"))
-    assertEquals("quoted", viewModel.chatDraft.value?.text)
+    assertTrue(viewModel.setChatReply(target, owner))
+    assertFalse(viewModel.setChatReply(target, owner.copy(sessionKey = "agent:main:another")))
+    assertEquals(mapOf(owner to target), viewModel.chatComposerState.replies.targets.value)
+    assertEquals("initial", viewModel.chatDraft.value?.text)
   }
 
   private fun assertNodeServiceStopRequested() {

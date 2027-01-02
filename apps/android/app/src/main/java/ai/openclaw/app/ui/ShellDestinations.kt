@@ -1,10 +1,13 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.ChatOfflineNoticeKind
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.window.layout.DisplayFeature
@@ -13,6 +16,8 @@ import androidx.window.layout.DisplayFeature
 internal fun ShellDestination(
   viewModel: MainViewModel,
   nav: ShellNavigation,
+  sessionActions: SessionActions,
+  onOpenSession: (ChatSessionEntry) -> Unit,
   offlineNotice: ChatOfflineNoticeKind,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
@@ -21,6 +26,7 @@ internal fun ShellDestination(
   onOpenSidebar: () -> Unit,
   onOpenCommand: () -> Unit,
 ) {
+  val gatewayId = viewModel.activeGatewayStableId.collectAsState().value
   val pageStates = rememberSaveableStateHolder()
   val exits =
     remember(nav) {
@@ -38,7 +44,9 @@ internal fun ShellDestination(
           viewModel = viewModel,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
-          onSelectTab = nav::selectTab,
+          onOpenTab = nav::openDetailTab,
+          onOpenSessions = nav::openSessions,
+          onOpenSession = onOpenSession,
           onOpenSettingsRoute = nav::openSettingsRoute,
           onOpenCommand = onOpenCommand,
         )
@@ -52,11 +60,17 @@ internal fun ShellDestination(
           features = features,
           showSidebarButton = showSidebarButton,
           onOpenSidebar = onOpenSidebar,
+          chatInfoOpen = nav.chatInfoOpen,
+          onOpenChatInfo = nav::openChatInfo,
+          onCloseChatInfo = nav::closeChatInfo,
           onOpenDashboard = nav::openSessionDashboard,
+          onOpenAutomation = { id -> nav.openAutomation(id, gatewayId) },
           onOpenGatewaySettings = { nav.openSettingsRoute(SettingsRoute.GatewayConnection) },
           onOpenProvidersModels = { nav.openDetailTab(Tab.ProvidersModels) },
           onOpenSessions = { nav.openDetailTab(Tab.Sessions) },
           chatUnobscured = chatUnobscured(),
+          sessionActions = sessionActions,
+          onOpenAgents = { nav.openSettingsRoute(SettingsRoute.Agents) },
         )
       }
 
@@ -78,13 +92,16 @@ internal fun ShellDestination(
             onFilterChange = { nav.sessionFilter = it },
             showSidebarButton = showSidebarButton,
             onOpenSidebar = onOpenSidebar,
-            onOpenChat = { nav.openDetailTab(Tab.Chat) },
+            sessionActions = sessionActions,
+            boardOpen = nav.sessionBoard,
+            onBoardOpenChange = { nav.sessionBoard = it },
+            onOpenSession = onOpenSession,
             onNewChat = {
-              viewModel.startNewChat(worktree = false)
-              nav.openDetailTab(Tab.Chat)
+              if (viewModel.startNewChat()) nav.openDetailTab(Tab.Chat)
             },
             onOpenSearch = onOpenCommand,
             onOpenAutomations = { nav.openSettingsRoute(SettingsRoute.CronJobs) },
+            onOpenGateway = { nav.openSettingsRoute(SettingsRoute.Gateway) },
           )
         }
       }
@@ -124,16 +141,25 @@ internal fun ShellDestination(
       }
 
       Tab.Settings -> {
-        SettingsShellScreen(
-          viewModel = viewModel,
-          route = nav.settingsRoute,
-          showSidebarButton = showSidebarButton,
-          onOpenSidebar = onOpenSidebar,
-          onRouteChange = nav::openNestedSettingsRoute,
-          onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
-          onBack = nav::back,
-          onOpenCommand = onOpenCommand,
-        )
+        if (!nav.automationMatchesGateway(gatewayId)) {
+          LaunchedEffect(nav, gatewayId) { if (!nav.automationMatchesGateway(viewModel.activeGatewayStableId.value)) nav.back() }
+          return@CompositionLocalProvider
+        }
+        val automationJobId = nav.automationJobId
+        if (automationJobId != null) {
+          CronJobDetailSettingsScreen(viewModel = viewModel, jobId = automationJobId, jobName = null, onBack = nav::back)
+        } else {
+          SettingsShellScreen(
+            viewModel = viewModel,
+            route = nav.settingsRoute,
+            showSidebarButton = showSidebarButton,
+            onOpenSidebar = onOpenSidebar,
+            onRouteChange = nav::openNestedSettingsRoute,
+            onOpenTab = { tab -> if (tab == Tab.Dashboard) nav.openDashboardPages() else nav.openDetailTab(tab) },
+            onBack = nav::back,
+            onOpenCommand = onOpenCommand,
+          )
+        }
       }
     }
   }

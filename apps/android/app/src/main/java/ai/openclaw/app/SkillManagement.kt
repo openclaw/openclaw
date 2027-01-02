@@ -13,6 +13,23 @@ internal const val CLAWHUB_SKILL_GATEWAY_UNAVAILABLE = "Update the Gateway to se
 internal val CLAWHUB_SKILL_GATEWAY_METHODS = setOf("skills.search", "skills.detail", "skills.install")
 internal const val CLAWHUB_UNSCANNED_TRUST_STATE = "not-scanned-by-clawhub"
 
+data class GatewaySkillRequirements(
+  val programs: List<String> = emptyList(),
+  val anyPrograms: List<String> = emptyList(),
+  val environment: List<String> = emptyList(),
+  val settings: List<String> = emptyList(),
+  val platforms: List<String> = emptyList(),
+)
+
+internal enum class GatewaySkillAvailability {
+  Ready,
+  Off,
+  NeedsSetup,
+  WrongPlatform,
+  AgentRestricted,
+  GatewayRestricted,
+}
+
 data class GatewaySkillSummary(
   val skillKey: String,
   val name: String,
@@ -24,15 +41,25 @@ data class GatewaySkillSummary(
   val blockedByAllowlist: Boolean,
   val blockedByAgentFilter: Boolean,
   val bundled: Boolean,
-  val missingCount: Int,
-  val installCount: Int,
+  val missing: GatewaySkillRequirements = GatewaySkillRequirements(),
   val clawHubSlug: String? = null,
   val clawHubValid: Boolean = false,
   /** Exact reference this skill was installed from; an install-only source keeps its identity. */
   val clawHubRequestedReference: String? = null,
   val clawHubOwnerHandle: String? = null,
   val clawHubInstalledVersion: String? = null,
-)
+) {
+  internal val availability: GatewaySkillAvailability
+    get() =
+      when {
+        blockedByAllowlist -> GatewaySkillAvailability.GatewayRestricted
+        blockedByAgentFilter -> GatewaySkillAvailability.AgentRestricted
+        missing.platforms.isNotEmpty() -> GatewaySkillAvailability.WrongPlatform
+        disabled -> GatewaySkillAvailability.Off
+        !eligible || missing != GatewaySkillRequirements() -> GatewaySkillAvailability.NeedsSetup
+        else -> GatewaySkillAvailability.Ready
+      }
+}
 
 internal fun parseSkillSummaries(skills: JsonArray?): List<GatewaySkillSummary> =
   skills
@@ -51,8 +78,14 @@ internal fun parseSkillSummaries(skills: JsonArray?): List<GatewaySkillSummary> 
         blockedByAllowlist = obj.boolean("blockedByAllowlist"),
         blockedByAgentFilter = obj.boolean("blockedByAgentFilter"),
         bundled = obj.boolean("bundled"),
-        missingCount = skillMissingCount(missing),
-        installCount = (obj["install"] as? JsonArray)?.size ?: 0,
+        missing =
+          GatewaySkillRequirements(
+            programs = missing.names("bins"),
+            anyPrograms = missing.names("anyBins"),
+            environment = missing.names("env"),
+            settings = missing.names("config"),
+            platforms = missing.names("os"),
+          ),
         clawHubSlug =
           clawHub.nonBlankString("slug"),
         clawHubValid = clawHub.boolean("valid"),
@@ -65,7 +98,31 @@ internal fun parseSkillSummaries(skills: JsonArray?): List<GatewaySkillSummary> 
       )
     }
 
-private fun skillMissingCount(missing: JsonObject?): Int = listOf("bins", "env", "config", "os").sumOf { key -> (missing?.get(key) as? JsonArray)?.size ?: 0 }
+private fun JsonObject?.names(key: String): List<String> =
+  (this?.get(key) as? JsonArray)
+    ?.mapNotNull { it.asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty) }
+    .orEmpty()
+
+internal fun skillsStatusParams(agentId: String?): String =
+  buildJsonObject {
+    agentId?.trim()?.takeIf(String::isNotEmpty)?.let { put("agentId", JsonPrimitive(it)) }
+  }.toString()
+
+/** Reads the host system from the Gateway's own presence row; phones and nodes never stand in for it. */
+internal fun parseGatewayHostPlatform(presence: JsonArray?): String? =
+  presence
+    .mapObjects { row -> row.nonBlankString("platform").takeIf { row.nonBlankString("mode") == "gateway" && row.nonBlankString("reason") == "self" } }
+    .firstOrNull()
+    ?.substringBefore(' ')
+    ?.let(::skillPlatformName)
+
+internal fun skillPlatformName(platform: String): String =
+  when (platform.lowercase()) {
+    "darwin", "macos" -> "macOS"
+    "linux" -> "Linux"
+    "win32", "windows" -> "Windows"
+    else -> platform
+  }
 
 data class GatewayClawHubSkillSearchState(
   val query: String = "",

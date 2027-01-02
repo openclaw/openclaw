@@ -10,7 +10,7 @@ import ai.openclaw.app.ui.design.sessionColor
 import ai.openclaw.app.ui.design.sessionColorStripe
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,34 +20,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -55,8 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
-import kotlin.math.abs
 
 private val sidebarRowShape = RoundedCornerShape(26.dp)
 private val sidebarChildIndent = 16.dp
@@ -210,8 +198,7 @@ internal fun SidebarSessionRow(
   session: ChatSessionEntry,
   selected: Boolean,
   onClick: () -> Unit,
-  onDragCommit: ((Int) -> Unit)? = null,
-  onDragActiveChange: (Boolean) -> Unit = {},
+  onOpenActions: () -> Unit,
   request: SidebarAttention? = null,
   needsDecision: Boolean = request != null,
   depth: Int = 0,
@@ -223,9 +210,7 @@ internal fun SidebarSessionRow(
     onClick = onClick,
     state = request?.status ?: signal?.let(::sessionSignalLabel),
     stripeColor = ClawTheme.colors.sessionColor(session.color),
-    dragKey = session.key,
-    onDragCommit = onDragCommit,
-    onDragActiveChange = onDragActiveChange,
+    onLongClick = onOpenActions,
     depth = depth,
   ) {
     SidebarRowTitle(
@@ -262,119 +247,30 @@ internal fun SidebarRow(
   state: String? = null,
   enabled: Boolean = true,
   stripeColor: Color? = null,
-  dragKey: Any? = null,
-  onDragCommit: ((Int) -> Unit)? = null,
-  onDragActiveChange: (Boolean) -> Unit = {},
+  onLongClick: (() -> Unit)? = null,
   depth: Int = 0,
   content: @Composable RowScope.() -> Unit,
 ) {
-  SidebarRowDrag(
-    dragKey = dragKey,
-    enabled = enabled,
-    onDragCommit = onDragCommit,
-    onDragActiveChange = onDragActiveChange,
-  ) { dragging, dragModifier ->
-    val fill =
-      when {
-        selected == true -> ClawTheme.colors.accentSoft
-        dragging -> ClawTheme.colors.surfacePressed
-        else -> Color.Transparent
-      }
-    val action =
-      if (selected == null) {
-        Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-      } else {
-        Modifier.selectable(selected = selected, enabled = enabled, role = Role.Button, onClick = onClick)
-      }
-    Row(
-      modifier =
-        Modifier
-          .fillMaxWidth()
-          .heightIn(min = ClawTheme.spacing.touchTarget)
-          .clip(sidebarRowShape)
-          .background(fill)
-          .sessionColorStripe(stripeColor)
-          .then(action)
-          .then(if (state == null) Modifier else Modifier.semantics { stateDescription = state })
-          .then(dragModifier)
-          .padding(start = 16.dp + sidebarChildIndent * depth, end = 16.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(14.dp),
-      content = content,
-    )
-  }
-}
-
-@Composable
-private fun SidebarRowDrag(
-  dragKey: Any?,
-  enabled: Boolean = true,
-  onDragCommit: ((Int) -> Unit)?,
-  onDragActiveChange: (Boolean) -> Unit,
-  content: @Composable (visualDragging: Boolean, dragModifier: Modifier) -> Unit,
-) {
-  val dragThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
-  val haptic = LocalHapticFeedback.current
-  val currentOnDragCommit by rememberUpdatedState(onDragCommit)
-  val currentOnDragActiveChange by rememberUpdatedState(onDragActiveChange)
-  var dragOffset by remember(dragKey) { mutableFloatStateOf(0f) }
-  var dragging by remember(dragKey) { mutableStateOf(false) }
-  val cancelDrag = {
-    dragOffset = 0f
-    if (dragging) {
-      dragging = false
-      currentOnDragActiveChange(false)
-    }
-  }
-  val finishDrag = {
-    val commit = currentOnDragCommit
-    if (commit != null && abs(dragOffset) >= dragThresholdPx) {
-      commit(if (dragOffset < 0f) -1 else 1)
-    }
-    cancelDrag()
-  }
-  val dragModifier =
-    if (!enabled || onDragCommit == null) {
-      Modifier
-    } else {
-      Modifier.pointerInput(dragKey, dragThresholdPx) {
-        // Compose owns pointer cancellation; a fold during a held drag is best effort.
-        detectDragGesturesAfterLongPress(
-          onDragStart = {
-            dragOffset = 0f
-            dragging = true
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            currentOnDragActiveChange(true)
-          },
-          onDragEnd = finishDrag,
-          onDragCancel = cancelDrag,
-        ) { change, dragAmount ->
-          change.consume()
-          dragOffset += dragAmount.y
-        }
-      }
-    }
-
-  val visualDragging = dragging
-  Box(
+  Row(
     modifier =
       Modifier
         .fillMaxWidth()
-        .zIndex(if (visualDragging) 1f else 0f)
-        .graphicsLayer {
-          translationY = if (visualDragging) dragOffset else 0f
-          scaleX = if (visualDragging) 1.015f else 1f
-          scaleY = if (visualDragging) 1.015f else 1f
-          shadowElevation = if (visualDragging) 10.dp.toPx() else 0f
-        },
-  ) {
-    content(visualDragging, dragModifier)
-    if (visualDragging) {
-      HorizontalDivider(
-        color = ClawTheme.colors.primary,
-        thickness = 2.dp,
-        modifier = Modifier.align(if (dragOffset < 0f) Alignment.TopCenter else Alignment.BottomCenter),
-      )
-    }
-  }
+        .heightIn(min = ClawTheme.spacing.touchTarget)
+        .clip(sidebarRowShape)
+        .background(if (selected == true) ClawTheme.colors.accentSoft else Color.Transparent)
+        .sessionColorStripe(stripeColor)
+        .combinedClickable(
+          enabled = enabled,
+          role = Role.Button,
+          onLongClickLabel = onLongClick?.let { nativeString("Session actions") },
+          onLongClick = onLongClick,
+          onClick = onClick,
+        ).semantics {
+          if (selected != null) this.selected = selected
+          if (state != null) stateDescription = state
+        }.padding(start = 16.dp + sidebarChildIndent * depth, end = 16.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(14.dp),
+    content = content,
+  )
 }

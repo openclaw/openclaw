@@ -66,6 +66,8 @@ class SessionsScreenDeletionTest {
     val mounted = mutableStateOf(true)
     val originalScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     val deletes = ConcurrentLinkedQueue<JsonObject>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val answered = kotlinx.coroutines.CompletableDeferred<Unit>()
     try {
       drainWithMainLooper { runtime.chat.sessions.first { it.isNotEmpty() } }
       val original = ReflectionHelpers.getField<suspend (String, String?) -> String>(runtime.chat, "requestGateway")
@@ -77,6 +79,8 @@ class SessionsScreenDeletionTest {
 
           method == "sessions.delete" -> {
             deletes.add(Json.parseToJsonElement(requireNotNull(params)).jsonObject)
+            release.await()
+            answered.complete(Unit)
             """{"deleted":true}"""
           }
 
@@ -105,7 +109,7 @@ class SessionsScreenDeletionTest {
 
       fun openConfirmation() {
         composeRule.onNodeWithText("Research notes").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-        composeRule.onNodeWithText("Delete…").performClick()
+        composeRule.onNodeWithText("Delete").performClick()
         composeRule.onNodeWithText("Delete chat?").assertIsDisplayed()
       }
       openConfirmation()
@@ -129,6 +133,11 @@ class SessionsScreenDeletionTest {
       composeRule.onNodeWithText("Research notes").assertIsDisplayed()
       openConfirmation()
       composeRule.onNodeWithText("Delete").performClick()
+      composeRule.waitUntil(10_000) { deletes.isNotEmpty() }
+      composeRule.onNode(isDialog()).assertDoesNotExist()
+      composeRule.waitForIdle()
+      release.complete(Unit)
+      composeRule.waitUntil(10_000) { answered.isCompleted }
       composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived sessions").fetchSemanticsNodes().isNotEmpty() }
       assertTrue(model.chatSessions.value.any { it.key == AndroidScreenshotFixture.mainSessionKey })
       composeRule.onNodeWithText("Research notes").assertDoesNotExist()

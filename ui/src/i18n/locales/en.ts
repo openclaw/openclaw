@@ -1444,6 +1444,7 @@ const startupEnglish = {
       retrying: "Retrying",
       retryingIn: "Retrying in {seconds}s",
       offline: "Waiting for network",
+      silent: "Waiting for the AI service. Still trying.",
       tryingFallback: "Trying fallback model",
       failedTitle: "Couldn’t finish this reply",
       credentialsRejected: "{provider} didn’t accept the saved credentials",

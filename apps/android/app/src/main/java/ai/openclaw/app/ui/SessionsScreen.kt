@@ -1,14 +1,13 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.SIDEBAR_SESSION_ROSTER_LIMIT
 import ai.openclaw.app.chat.SessionSnooze
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.operatorScopesAllowWrite
 import ai.openclaw.app.ui.design.ClawEmptyState
 import ai.openclaw.app.ui.design.ClawLoadingState
 import ai.openclaw.app.ui.design.ClawPageTitle
@@ -19,10 +18,12 @@ import ai.openclaw.app.ui.design.ClawStatus
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
 import android.text.format.DateFormat
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -38,7 +39,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.filled.Search
@@ -89,10 +90,14 @@ internal fun SessionsScreen(
   onFilterChange: (SessionFilter) -> Unit,
   showSidebarButton: Boolean,
   onOpenSidebar: () -> Unit,
-  onOpenChat: () -> Unit,
+  sessionActions: SessionActions,
+  boardOpen: Boolean,
+  onBoardOpenChange: (Boolean) -> Unit,
+  onOpenSession: (ChatSessionEntry) -> Unit,
   onNewChat: () -> Unit,
   onOpenSearch: () -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenGateway: () -> Unit,
 ) {
   val sessions by viewModel.chatSessions.collectAsState()
   val chatSessionKey by viewModel.chatSessionKey.collectAsState()
@@ -100,6 +105,7 @@ internal fun SessionsScreen(
   val connection by viewModel.gatewayConnectionDisplay.collectAsState()
   val isConnected = connection.isConnected
   val sessionCreating by viewModel.chatSessionCreating.collectAsState()
+  val rosterRead by viewModel.sessionRosterRead.collectAsState()
   val coroutineScope = rememberCoroutineScope()
   var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
   var expandedSessionKeys by
@@ -111,12 +117,6 @@ internal fun SessionsScreen(
       mutableStateOf<Set<String>>(emptySet())
     }
   var filterMenuExpanded by remember { mutableStateOf(false) }
-  var renameSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
-  var groupSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
-  var deleteSessionTarget by
-    rememberSaveable(stateSaver = SessionActionTargetSaver) { mutableStateOf<SessionActionTarget?>(null) }
   var renameGroupTarget by key("rename-group-owner") {
     rememberSaveable(stateSaver = SessionGroupActionTargetSaver) { mutableStateOf<SessionGroupActionTarget?>(null) }
   }
@@ -172,18 +172,12 @@ internal fun SessionsScreen(
     } else {
       listOf(SessionTreeSection(title = null, entries = visibleSessions.map { SessionTreeEntry(it, depth = 0, hasChildren = false) }))
     }
-  // Stored group names stay offered as move targets even while they have no members.
-  val categories =
-    ((sessions + browser.entries).mapNotNull { it.category?.trim()?.takeIf(String::isNotEmpty) } + storedGroups)
-      .distinctBy { it.lowercase() }
-      .sortedWith(String.CASE_INSENSITIVE_ORDER)
+  val operatorScopes by viewModel.operatorScopes.collectAsState()
+  val canWake = filter == SessionFilter.Snoozed && isConnected && operatorScopesAllowWrite(operatorScopes)
   val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
   val listState = rememberSaveable(filter, activeGatewayStableId, saver = LazyListState.Saver) { LazyListState() }
 
   LaunchedEffect(activeGatewayStableId) {
-    renameSessionTarget = renameSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
-    groupSessionTarget = groupSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
-    deleteSessionTarget = deleteSessionTarget?.takeIf { it.matchesGateway(activeGatewayStableId) }
     renameGroupTarget = renameGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
     deleteGroupTarget = deleteGroupTarget?.takeIf { it.gatewayStableId == activeGatewayStableId }
   }
@@ -208,7 +202,13 @@ internal fun SessionsScreen(
     }
   }
 
-  Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+  BoxWithConstraints(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    val boardFits = maxWidth >= sessionBoardMinWidth
+    if (boardOpen && boardFits) {
+      BackHandler { onBoardOpenChange(false) }
+      SessionBoard(visibleSessions, requests, needsDecision, onBack = { onBoardOpenChange(false) }, onOpenSession = onOpenSession)
+      return@BoxWithConstraints
+    }
     LazyColumn(
       modifier =
         Modifier
@@ -219,21 +219,26 @@ internal fun SessionsScreen(
       state = listState,
       contentPadding = PaddingValues(top = sessionListTop, bottom = sessionListBottom),
     ) {
-      if (!isConnected) item(key = "connection") { SessionsConnectionStrip(connection, viewModel::refreshGatewayConnection) }
+      if (!isConnected) item(key = "connection") { GatewayConnectionStrip(connection, viewModel::refreshGatewayConnection, onOpenGateway) }
       if (visibleSessions.isEmpty()) {
         item(key = "empty") {
           Box(Modifier.fillParentMaxHeight(0.7f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             when {
-              browser.loading -> {
+              browser.loading || (isConnected && filter != SessionFilter.Archived && rosterRead == null) -> {
                 ClawLoadingState(title = nativeString("Loading sessions"))
               }
 
-              browser.unavailable || (!isConnected && sessions.isEmpty()) -> {
+              browser.unavailable || (sessions.isEmpty() && (!isConnected || rosterRead == false)) -> {
                 ClawEmptyState(
                   title = nativeString("Couldn’t load sessions"),
                   icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
                   status = ClawStatus.Danger,
-                  action = { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) },
+                  action =
+                    if (gatewayDeniesAccess(connection)) {
+                      null
+                    } else {
+                      { ClawSecondaryButton(text = nativeString("Try again"), onClick = viewModel::refreshCurrentChatSessionWindow) }
+                    },
                 )
               }
 
@@ -261,17 +266,16 @@ internal fun SessionsScreen(
             ClawSectionLabel(nativeString("Recent"), Modifier.padding(start = 20.dp, top = 14.dp, end = 20.dp, bottom = 4.dp))
           }
         }
-        items(section.entries, key = { it.session.key }) { treeEntry ->
+        itemsIndexed(section.entries, key = { _, entry -> entry.session.key }) { index, treeEntry ->
           val session = treeEntry.session
           SessionRow(
+            endsFamily = (section.entries.getOrNull(index + 1)?.depth ?: 0) == 0,
             entry = treeEntry,
             request = requests.of(session),
             needsDecision = needsDecision(session),
             snoozed = filter == SessionFilter.Snoozed,
             nowMs = nowMs,
             use24Hour = use24Hour,
-            pinAccess = if (isConnected) pinAccess else PersonalSessionPinAccess.ReadOnly,
-            categories = categories,
             expanded = session.key in expandedKeys,
             onToggleExpanded = {
               if (session.key in expandedKeys) {
@@ -282,12 +286,9 @@ internal fun SessionsScreen(
                 collapsedDecisionKeys = collapsedDecisionKeys - session.key
               }
             },
-            viewModel = viewModel,
-            coroutineScope = coroutineScope,
-            onOpenChat = onOpenChat,
-            onRename = { renameSessionTarget = session.toActionTarget(activeGatewayStableId) },
-            onNewGroup = { groupSessionTarget = session.toActionTarget(activeGatewayStableId) },
-            onDelete = { deleteSessionTarget = session.toActionTarget(activeGatewayStableId) },
+            onClick = { onOpenSession(session) },
+            onOpenActions = { sessionActions.openMenu(session) },
+            onWake = { sessionActions.wake(session) }.takeIf { canWake },
           )
         }
       }
@@ -306,6 +307,11 @@ internal fun SessionsScreen(
         onDismiss = { filterMenuExpanded = false },
         onFilterChange = onFilterChange,
         onOpenAutomations = onOpenAutomations,
+        onOpenBoard =
+          {
+            onFilterChange(SessionFilter.Recent)
+            onBoardOpenChange(true)
+          }.takeIf { boardFits },
       )
     }
     SessionsBottomBar(
@@ -316,59 +322,12 @@ internal fun SessionsScreen(
     )
   }
 
-  renameSessionTarget?.let { session ->
-    SessionTextDialog(
-      title = nativeString("Rename chat"),
-      stateKey = session.stateKey,
-      initialValue = session.label ?: session.displayName.orEmpty(),
-      confirmLabel = nativeString("Rename"),
-      allowEmpty = true,
-      onDismiss = { renameSessionTarget = null },
-      onConfirm = { value ->
-        renameSessionTarget = null
-        if (!session.matchesGateway(activeGatewayStableId)) return@SessionTextDialog
-        val label = value.trim()
-        coroutineScope.launch {
-          viewModel.patchChatSession(
-            ChatSessionPatch(
-              key = session.key,
-              ownerAgentId = session.ownerAgentId,
-              label = label.takeIf(String::isNotEmpty),
-              clearLabel = label.isEmpty(),
-            ),
-          )
-        }
-      },
-    )
-  }
-
-  groupSessionTarget?.let { session ->
-    SessionTextDialog(
-      title = nativeString("New group"),
-      stateKey = session.stateKey,
-      initialValue = "",
-      confirmLabel = nativeString("Create"),
-      allowEmpty = false,
-      onDismiss = { groupSessionTarget = null },
-      onConfirm = { value ->
-        groupSessionTarget = null
-        if (!session.matchesGateway(activeGatewayStableId)) return@SessionTextDialog
-        // Remember the name so the group survives locally even if the patch later empties it.
-        viewModel.addChatSessionGroup(value)
-        coroutineScope.launch {
-          viewModel.patchChatSession(ChatSessionPatch(key = session.key, ownerAgentId = session.ownerAgentId, category = value.trim()))
-        }
-      },
-    )
-  }
-
   renameGroupTarget?.let { target ->
     SessionTextDialog(
       title = nativeString("Rename group"),
       stateKey = "group-rename:${target.gatewayStableId}:${target.name}",
       initialValue = target.name,
       confirmLabel = nativeString("Rename"),
-      allowEmpty = false,
       onDismiss = { renameGroupTarget = null },
       onConfirm = { value ->
         renameGroupTarget = null
@@ -389,7 +348,6 @@ internal fun SessionsScreen(
       stateKey = "group-new",
       initialValue = "",
       confirmLabel = nativeString("Create"),
-      allowEmpty = false,
       onDismiss = { newGroupDialogVisible = false },
       onConfirm = { value ->
         newGroupDialogVisible = false
@@ -411,39 +369,6 @@ internal fun SessionsScreen(
           viewModel.deleteChatSessionGroup(group, expectedGatewayStableId = target.gatewayStableId)
         }
       },
-    )
-  }
-
-  deleteSessionTarget?.let { session ->
-    SessionDeleteDialog(
-      title = nativeString("Delete chat?"),
-      text = nativeString("A copy of this chat is kept."),
-      onDismiss = { deleteSessionTarget = null },
-      onConfirm = {
-        deleteSessionTarget = null
-        if (session.matchesGateway(activeGatewayStableId)) {
-          coroutineScope.launch { viewModel.deleteChatSession(session.key, session.ownerAgentId) }
-        }
-      },
-    )
-  }
-}
-
-@Composable
-private fun SessionsConnectionStrip(
-  connection: GatewayConnectionDisplay,
-  onRetry: () -> Unit,
-) {
-  val modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-  if (connection.statusText.contains("connecting", ignoreCase = true)) {
-    ClawStatusStrip(nativeString("Reconnecting"), modifier)
-  } else {
-    ClawStatusStrip(
-      text = nativeString("Offline"),
-      modifier = modifier,
-      icon = ImageVector.vectorResource(R.drawable.ic_symbol_cloud_off),
-      actionLabel = nativeString("Retry"),
-      onAction = onRetry,
     )
   }
 }
@@ -519,6 +444,7 @@ private fun SessionFilterMenu(
   onDismiss: () -> Unit,
   onFilterChange: (SessionFilter) -> Unit,
   onOpenAutomations: () -> Unit,
+  onOpenBoard: (() -> Unit)?,
 ) {
   AppDropdownMenu(
     expanded = expanded,
@@ -536,6 +462,12 @@ private fun SessionFilterMenu(
     SessionFilterRow(nativeString("Automations"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
       onDismiss()
       onOpenAutomations()
+    }
+    onOpenBoard?.let { openBoard ->
+      SessionFilterRow(nativeString("Session board"), selected = false, icon = R.drawable.ic_symbol_arrow_forward) {
+        onDismiss()
+        openBoard()
+      }
     }
   }
 }
@@ -601,9 +533,8 @@ private fun SessionDeleteDialog(
 ) {
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
-    text = { Text(text, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) },
+    title = { Text(title) },
+    text = { Text(text) },
     confirmButton = {
       TextButton(onClick = onConfirm) {
         Text(nativeString("Delete"), color = ClawTheme.colors.danger)
@@ -621,26 +552,23 @@ private fun SessionTextDialog(
   stateKey: String,
   initialValue: String,
   confirmLabel: String,
-  allowEmpty: Boolean,
   onDismiss: () -> Unit,
   onConfirm: (String) -> Unit,
 ) {
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
-  val canConfirm = allowEmpty || value.isNotBlank()
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
+    title = { Text(title) },
     text = {
       OutlinedTextField(
         value = value,
         onValueChange = { value = it },
         singleLine = true,
-        label = { Text(if (allowEmpty) nativeString("Name") else nativeString("Group name")) },
+        label = { Text(nativeString("Group name")) },
       )
     },
     confirmButton = {
-      TextButton(onClick = { onConfirm(value) }, enabled = canConfirm) {
+      TextButton(onClick = { onConfirm(value) }, enabled = value.isNotBlank()) {
         Text(confirmLabel)
       }
     },
@@ -714,19 +642,6 @@ private val SessionKeysSaver =
     restore = { keys -> keys.toSet() },
   )
 
-/** Immutable row identity retained while a destructive or mutating dialog is open. */
-internal data class SessionActionTarget(
-  val gatewayStableId: String?,
-  val key: String,
-  val ownerAgentId: String?,
-  val label: String?,
-  val displayName: String?,
-) {
-  val stateKey: String = "${gatewayStableId.orEmpty()}:${ownerAgentId.orEmpty()}:$key"
-
-  fun matchesGateway(activeGatewayStableId: String?): Boolean = gatewayStableId == activeGatewayStableId
-}
-
 private data class SessionGroupActionTarget(
   val gatewayStableId: String?,
   val name: String,
@@ -738,47 +653,6 @@ private val SessionGroupActionTargetSaver =
     restore = { values ->
       if (values.size == 2) SessionGroupActionTarget(values[0].ifEmpty { null }, values[1]) else null
     },
-  )
-
-private const val SESSION_ACTION_TARGET_STATE_FIELDS = 9
-
-private val SessionActionTargetSaver =
-  Saver<SessionActionTarget?, ArrayList<String>>(
-    save = { target -> target?.toSavedState() ?: arrayListOf() },
-    restore = ::sessionActionTargetFromSavedState,
-  )
-
-internal fun SessionActionTarget.toSavedState(): ArrayList<String> =
-  arrayListOf(
-    if (gatewayStableId == null) "0" else "1",
-    gatewayStableId.orEmpty(),
-    key,
-    if (ownerAgentId == null) "0" else "1",
-    ownerAgentId.orEmpty(),
-    if (label == null) "0" else "1",
-    label.orEmpty(),
-    if (displayName == null) "0" else "1",
-    displayName.orEmpty(),
-  )
-
-internal fun sessionActionTargetFromSavedState(values: List<String>): SessionActionTarget? {
-  if (values.size != SESSION_ACTION_TARGET_STATE_FIELDS || values[2].isEmpty()) return null
-  return SessionActionTarget(
-    gatewayStableId = values[1].takeIf { values[0] == "1" },
-    key = values[2],
-    ownerAgentId = values[4].takeIf { values[3] == "1" },
-    label = values[6].takeIf { values[5] == "1" },
-    displayName = values[8].takeIf { values[7] == "1" },
-  )
-}
-
-internal fun ChatSessionEntry.toActionTarget(gatewayStableId: String?): SessionActionTarget =
-  SessionActionTarget(
-    gatewayStableId = gatewayStableId,
-    key = key,
-    ownerAgentId = ownerAgentId,
-    label = label,
-    displayName = displayName,
   )
 
 private fun emptySessionTitle(filter: SessionFilter): String =
