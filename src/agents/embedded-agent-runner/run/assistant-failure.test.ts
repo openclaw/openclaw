@@ -350,13 +350,16 @@ describe("handleEmbeddedAssistantFailure", () => {
     ["tier without fallback", "unsupported_service_tier", false, false],
     ["untagged tier", undefined, true, false],
     ["schema", "invalid_schema", true, false],
+    ["request allowance", "user_budget_exceeded", true, false],
   ] as const)(
     "handles a rejected %s without same-model retries or credential cooldown",
     async (kind, errorCode, fallbackConfigured, shouldFallback) => {
       const errorMessage =
-        kind === "schema"
-          ? "Tool schema is invalid."
-          : "gpt-test does not support Ultrafast. Choose a supported speed.";
+        kind === "request allowance"
+          ? "402 Payment Required"
+          : kind === "schema"
+            ? "Tool schema is invalid."
+            : "gpt-test does not support Ultrafast. Choose a supported speed.";
       const input = makeAssistantFailureInput(
         {
           provider: "openai",
@@ -364,10 +367,16 @@ describe("handleEmbeddedAssistantFailure", () => {
           content: [],
           errorMessage,
           errorCode,
-          errorType: "invalid_request_error",
+          errorType: kind === "request allowance" ? "usage_limit_reached" : "invalid_request_error",
         },
         { fallbackConfigured, profileId: "openai:primary" },
       );
+      if (kind === "request allowance") {
+        input.providerOwner = {
+          id: "openai",
+          matchesRequestScopedPaymentError: ({ code }) => code === "user_budget_exceeded",
+        };
+      }
       input.failover.resolveAuthProfileFailureReason = (failoverReason, options) =>
         resolveAuthProfileFailureReason({ failoverReason, ...options });
       input.failover.advanceAuthProfile = vi.fn(async () => true);
@@ -418,9 +427,11 @@ describe("handleEmbeddedAssistantFailure", () => {
           },
         ).text,
       ).toBe(
-        kind === "schema"
-          ? String.raw`LLM request rejected: Tool schema is invalid\.`
-          : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
+        kind === "request allowance"
+          ? "This request exceeds your usage allowance. Check how much you have left before trying again. You don’t need to sign in again."
+          : kind === "schema"
+            ? String.raw`LLM request rejected: Tool schema is invalid\.`
+            : String.raw`LLM request rejected: gpt\-test does not support Ultrafast\. Choose a supported speed\.`,
       );
     },
   );
