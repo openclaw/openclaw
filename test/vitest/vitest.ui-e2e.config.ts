@@ -93,6 +93,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/control-ui-tracing.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-duration-save.real-gateway.e2e.test.ts",
   "ui/src/e2e/cron-human-owner.real-gateway.e2e.test.ts",
+  "ui/src/e2e/config-patch-reconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts",
   "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
   "ui/src/e2e/device-platform-family.real-gateway.e2e.test.ts",

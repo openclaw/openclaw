@@ -133,13 +133,14 @@ export function createConfigWriteCoordinator({
     autoSaveDraftConnection !== null &&
     autoSaveDraftConnection.client === state.client &&
     autoSaveDraftConnection.epoch === currentConfigConnectionEpoch(state);
+  const refreshSnapshot = () =>
+    run(() => loadConfig(state, { background: true, draftWrites: writes }), "config");
   const reconciliation = createConfigWriteReconciliation({
     state,
     getFlight: () => inFlight,
     invalidateConfigLoad: () => invalidateConfigLoad(),
     refreshConnectionState,
-    refreshSnapshot: () =>
-      run(() => loadConfig(state, { background: true, draftWrites: writes }), "config"),
+    refreshSnapshot,
     isDisposed,
     canSave: () => canCallConfigMethod("config.set"),
     pauseAutoSaveDraftConnection,
@@ -557,6 +558,14 @@ export function createConfigWriteCoordinator({
   const patches = createConfigPatchCoordinator({
     state,
     reconcileDraft: reconcileAutoSaveDraftConnection,
+    readAfterReconnect: async () => {
+      do {
+        await (state.connected || connectionWake.promise);
+        if (state.connected && !(await refreshSnapshot())) {
+          await currentConfigRead(state)?.settled;
+        }
+      } while (!state.connected && !isDisposed());
+    },
     dispatch: (task) =>
       afterPendingWritesSettled(task, () => false, {
         flushScheduledDraft: true,

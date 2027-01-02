@@ -613,4 +613,53 @@ describe("config patch recovery", () => {
     });
     expectFeedback(state, "saved", null);
   });
+
+  it.each([
+    { lost: "answer", raw: { enabled: false }, saved: true },
+    { lost: "answer", raw: { count: null }, saved: true },
+    { lost: "request", raw: { enabled: false }, saved: false },
+    { lost: "request", raw: { count: null }, saved: false },
+  ])("settles $raw from the stored config after losing the $lost", async ({ lost, raw, saved }) => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      if (method !== "config.patch") {
+        return server.request(method, params);
+      }
+      if (lost === "answer") {
+        await server.request(method, params);
+      }
+      return dropped.promise;
+    });
+    const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+    const settled = vi.fn();
+    const result = runtimeConfig.patchFromSnapshot(() => ({ options: { raw, note: "Edit" } }));
+    void result.then(settled);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(client, false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).not.toHaveBeenCalled();
+    publish(client, true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toHaveBeenCalledWith(saved);
+    expectCalls(request, "config.patch", 1);
+  });
+  it("does not confirm a lost change on a replacement client", async () => {
+    const server = createPatchServer();
+    const dropped = deferred<unknown>();
+    const request = vi.fn(async (method: string, params?: unknown) => {
+      const response = await server.request(method, params);
+      return method === "config.patch" ? dropped.promise : response;
+    });
+    const { client, runtimeConfig, publish } = await createRecoveryCapability(request);
+    const result = runtimeConfig.patch(disableFeature);
+    await vi.advanceTimersByTimeAsync(0);
+    publish(client, false);
+    dropped.reject(new Error("socket closed"));
+    await vi.advanceTimersByTimeAsync(0);
+    publish({ ...client } as GatewayBrowserClient, true);
+    await expect(result).resolves.toBe(false);
+    expectCalls(request, "config.patch", 1);
+  });
 });

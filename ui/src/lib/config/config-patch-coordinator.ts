@@ -1,4 +1,5 @@
 import type { AppliedConfigRefresh } from "./applied-refresh.ts";
+import { configIncludesPatch } from "./config-draft-replay.ts";
 import {
   patchConfig,
   type ConfigPatchBuildResult,
@@ -7,6 +8,7 @@ import {
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
+  resolveEditableSnapshotConfig,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 
@@ -15,6 +17,7 @@ export function createConfigPatchCoordinator(options: {
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
   appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
+  readAfterReconnect: () => Promise<void>;
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
@@ -24,6 +27,7 @@ export function createConfigPatchCoordinator(options: {
     onFailureReported?: () => void,
   ): Promise<boolean> => {
     options.appliedRefresh.cancel();
+    let confirmLost: (() => Promise<boolean>) | undefined;
     return options
       .dispatch(async (onSubmitted) => {
         options.appliedRefresh.cancel();
@@ -52,13 +56,21 @@ export function createConfigPatchCoordinator(options: {
             } else if (outcome === "reported-failure") {
               onFailureReported?.();
             }
+          } else {
+            const patch: unknown = JSON.parse(JSON.stringify(resolved.options.raw));
+            confirmLost = async () => {
+              await options.readAfterReconnect();
+              const config = resolveEditableSnapshotConfig(state.configSnapshot);
+              return state.client === client && configIncludesPatch(config, patch);
+            };
           }
           return patched;
         } finally {
           options.appliedRefresh.reconcile();
         }
       })
-      .finally(options.scheduleAutoSave);
+      .finally(options.scheduleAutoSave)
+      .then((patched) => confirmLost?.() ?? patched);
   };
   return {
     queue,
