@@ -404,7 +404,7 @@ struct ChatProTab: View {
                     on: self.appModel.operatorSession,
                     gatewayID: self.appModel.chatTranscriptCacheGatewayID,
                     of: owner)
-                return self.sideChatOwner == owner ? route : nil
+                return self.sideChatOwner == owner && self.sideChatDraft?.opening === opening ? route : nil
             }
             do {
                 return try await opening.open(turn) {
@@ -425,10 +425,13 @@ struct ChatProTab: View {
                     }
                     return false
                 } send: { request in
-                    guard let route = await route() else { throw OpenClawChatTransportSendError.notDispatched }
+                    guard let gateway = self.appModel.chatTranscriptCacheGatewayID,
+                          let supported = await ChatSideChat.supportedRoute(
+                              on: self.appModel.operatorSession, gatewayID: gateway),
+                          await route() == supported else { throw OpenClawChatTransportSendError.notDispatched }
                     return try await self.appModel.operatorSession.request(
                         request,
-                        ifCurrentRoute: route,
+                        ifCurrentRoute: supported,
                         distinguishPreDispatchRouteChange: true,
                         reportSocketLoss: true)
                 }

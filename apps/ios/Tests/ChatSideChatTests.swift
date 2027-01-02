@@ -531,24 +531,26 @@ struct ChatSideChatTests {
         let elsewhere = await ChatSideChat.route(on: gateway, gatewayID: "other", of: ana)
         await gateway.disconnect()
         #expect((forAna != nil) == (account == "ana"))
-        #expect((forUnknown != nil) == (account == nil))
+        #expect(forUnknown != nil)
         #expect(elsewhere == nil)
     }
 
     @Test @MainActor func `a refused repeat is settled only by what the Gateway knows of the side chat`() async {
         let created = Data(#"{"ok":true,"key":"agent:main:dashboard:side","runStarted":true,"runId":"r1"}"#.utf8)
-        let refusal = Result<Data, any Error>.failure(GatewayResponseError(
-            method: "sessions.create", code: "FORBIDDEN", message: "no", details: nil))
-        let outcomes: [(exists: Result<Bool, any Error>, opens: Bool, next: String)] = [
-            (.success(true), true, "second"),
-            (.success(false), false, "second"),
-            (.failure(URLError(.timedOut)), false, "first"),
+        let refusal = GatewayResponseError(method: "sessions.create", code: "FORBIDDEN", message: "no", details: nil)
+        let unsent = OpenClawChatTransportSendError.notDispatched
+        let outcomes: [(error: any Error, exists: Result<Bool, any Error>, opens: Bool, next: String)] = [
+            (refusal, .success(true), true, "second"),
+            (refusal, .success(false), false, "second"),
+            (refusal, .failure(URLError(.timedOut)), false, "first"),
+            (unsent, .success(true), true, "second"),
+            (unsent, .success(false), false, "first"),
         ]
         for outcome in outcomes {
             let opening = ChatSideChatOpening(key: "agent:main:dashboard:side")
             let refused = await self.openSideChat(
                 opening, turnID: "first", exists: outcome.exists, reconnects: true,
-                answers: [.failure(GatewayRequestSocketLost()), refusal])
+                answers: [.failure(GatewayRequestSocketLost()), .failure(outcome.error)])
             #expect(refused.sent == ["first", "first"])
             #expect(refused.lookups == 1)
             #expect(throws: (any Error).self) { try refused.result.get() }

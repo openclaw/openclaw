@@ -33,7 +33,7 @@ enum ChatSideChat {
     {
         guard let gatewayID, let route = await gateway.currentRoute(ifGatewayID: gatewayID),
               let access = await gateway.currentReactionAccess(ifCurrentRoute: route),
-              access.userID == owner.profileID else { return nil }
+              owner.profileID == nil || access.userID == owner.profileID else { return nil }
         return route
     }
 
@@ -330,11 +330,12 @@ final class ChatSideChatOpening {
             // repeated again; the Gateway refusing it (the key named no session) settles it, so the current draft
             // goes out as a new create next.
             self.unconfirmed = replay != nil || Self.reachedGateway(error) ? (request, sent, since) : nil
-            if replay != nil, Self.refusedForGood(error) {
+            let isRefused = Self.refusedForGood(error)
+            if replay != nil, isRefused || Self.isNotDispatched(error) {
                 do { try await self.openIfCreated(exists) } catch let created as OpenClawChatOpeningTurnRejected {
                     throw created
                 } catch _ { throw error }
-                self.unconfirmed = nil
+                if isRefused { self.unconfirmed = nil }
             }
             let deadline = since.advanced(by: self.replayWindow)
             guard error is GatewayRequestSocketLost, await reconnected(deadline), deadline > .now else { throw error }
@@ -363,9 +364,12 @@ final class ChatSideChatOpening {
 
     /// The request may have created the side chat: anything but a Gateway refusal or a send that never left.
     private static func reachedGateway(_ error: Error) -> Bool {
-        if error is GatewayResponseError || error is GatewayNodeSessionRequestError { return false }
-        if case .notDispatched? = error as? OpenClawChatTransportSendError { return false }
-        return true
+        !(error is GatewayResponseError || error is GatewayNodeSessionRequestError || self.isNotDispatched(error))
+    }
+
+    private static func isNotDispatched(_ error: Error) -> Bool {
+        if case .notDispatched? = error as? OpenClawChatTransportSendError { return true }
+        return false
     }
 
     private static func sameContent(_ lhs: OpenClawChatOpeningTurn, _ rhs: OpenClawChatOpeningTurn) -> Bool {
