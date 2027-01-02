@@ -594,6 +594,61 @@ describe("cron standing grant consumption", () => {
     });
   });
 
+  it("retires only the replaced login for readers that still use the original key", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions);
+    const job = { databaseOptions, jobConfigRevision: revision };
+    const binding = (mode: string, cwd: string, loginOperation?: string) =>
+      buildCronExecOperationBinding({
+        command: "/bin/bash -lc pwd",
+        env: { REPORT_MODE: mode },
+        cwd,
+        loginOperation,
+      });
+    const daily = binding("daily", "/reports");
+    const weekly = binding("weekly", "/reports");
+    const sibling = binding("daily", "/reports ", "a".repeat(64));
+    const reviewed = binding("daily", "/reports", "b".repeat(64));
+    const use = (operationBinding: string) =>
+      consume({ databaseOptions, revision, operationBinding });
+    await mintGrant({ ...job, approvalId: "daily", operationBinding: daily });
+    await mintGrant({ ...job, approvalId: "weekly", operationBinding: weekly });
+    await mintGrant({ ...job, approvalId: "sibling", operationBinding: sibling });
+    expect((await use(binding("daily", "/reports", "a".repeat(64)))).outcome).toBe("no-grant");
+    expect(
+      await consumeInWorker(databaseOptions, {
+        ...grantInput({ databaseOptions, revision, operationBinding: reviewed }),
+        legacyLoginBindings: [daily],
+        recordUse: true,
+      }),
+    ).toMatchObject({ outcome: "consumed", grant: { mintedByApprovalId: "daily", useCount: 1 } });
+    await mintGrant({ ...job, approvalId: "reviewed", operationBinding: reviewed });
+    const current = await use(reviewed);
+    if (current.outcome !== "consumed") {
+      throw new Error(current.outcome);
+    }
+    await revokeCronStandingGrant({
+      databaseOptions,
+      grantId: current.grant.grantId,
+      revokedBy: "owner",
+    });
+    await closeOpenClawStateDatabaseAsync();
+    expect((await use(daily)).outcome).toBe("revoked");
+    expect(await use(weekly)).toMatchObject({
+      outcome: "consumed",
+      grant: { mintedByApprovalId: "weekly", useCount: 1 },
+    });
+    expect(await use(sibling)).toMatchObject({
+      outcome: "consumed",
+      grant: { mintedByApprovalId: "sibling", useCount: 1 },
+    });
+    const grants = await listCronStandingGrants({ databaseOptions });
+    expect(grants.find((grant) => grant.mintedByApprovalId === "daily")).toMatchObject({
+      useCount: 1,
+      revokedAtMs: NOW_MS + 1_000,
+    });
+  });
+
   it("never reuses the old login after a stronger grant expires or its script changes", async () => {
     const databaseOptions = createDatabaseOptions();
     const revision = seedCronJob(databaseOptions);
@@ -631,6 +686,9 @@ describe("cron standing grant consumption", () => {
       expiresAtMs: NOW_MS + 5_000,
     });
     expect((await use(current)).outcome).toBe("expired");
+    expect((await consume({ databaseOptions, revision, operationBinding: original })).outcome).toBe(
+      "revoked",
+    );
     expect((await use(operation("b".repeat(64)))).outcome).toBe("no-grant");
     expect(
       readGrantRows(databaseOptions)
@@ -640,18 +698,46 @@ describe("cron standing grant consumption", () => {
     await mintGrant({ ...job, approvalId: "unrelated", nowMs: NOW_MS + 10_000 });
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();
-    for (const [binding, expected] of [
-      [current, "expired"],
-      [operation("b".repeat(64)), "no-grant"],
-    ] as const) {
+    for (const binding of [current, operation("b".repeat(64))]) {
       const preview = await validateCronStandingGrant({ databaseOptions, ...lookup(binding) });
-      expect(preview.outcome).toBe(expected);
-      expect((await use(binding)).outcome).toBe(expected);
+      expect(preview.outcome).toBe("revoked");
+      expect((await use(binding)).outcome).toBe("revoked");
     }
     const afterCleanup = readGrantRows(databaseOptions);
+    expect(afterCleanup?.some((row) => row.minted_by_approval_id === "reviewed")).toBe(false);
     expect(afterCleanup?.some((row) => row.minted_by_approval_id === "other")).toBe(false);
     expect(afterCleanup?.find((row) => row.operation_binding === original)?.use_count).toBe(1);
     expect((await consume({ databaseOptions, revision })).outcome).toBe("consumed");
+  });
+
+  it("does not restore a legacy login already stored alongside an expired review", async () => {
+    const databaseOptions = createDatabaseOptions();
+    const revision = seedCronJob(databaseOptions);
+    const job = { databaseOptions, jobConfigRevision: revision };
+    const request = { command: "bash -lc ./report.sh", cwd: "/work", env: undefined };
+    const legacy = buildCronExecOperationBinding(request);
+    const reviewed = (loginOperation: string) =>
+      buildCronExecOperationBinding({ ...request, command: request.command + " ", loginOperation });
+    await mintGrant({
+      ...job,
+      operationBinding: reviewed("a".repeat(64)),
+      expiresAtMs: NOW_MS + 5_000,
+    });
+    await mintGrant({ ...job, approvalId: "legacy", operationBinding: legacy });
+    await mintGrant({ ...job, approvalId: "cleanup", nowMs: NOW_MS + 10_000 });
+    const lookup = {
+      ...grantInput({ databaseOptions, revision, operationBinding: reviewed("b".repeat(64)) }),
+      legacyLoginBindings: [legacy],
+    };
+    expect((await validateCronStandingGrant({ databaseOptions, ...lookup })).outcome).toBe(
+      "no-grant",
+    );
+    expect((await consumeInWorker(databaseOptions, { ...lookup, recordUse: true })).outcome).toBe(
+      "no-grant",
+    );
+    expect(
+      readGrantRows(databaseOptions)?.find((row) => row.operation_binding === legacy)?.use_count,
+    ).toBe(0);
   });
 
   it("serializes concurrent consumes and records each committed use", async () => {

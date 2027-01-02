@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "@openclaw/normalization-core";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expressionBuilder, type Expression, type Selectable } from "kysely";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import type { Expression, Selectable } from "kysely";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
@@ -13,6 +13,7 @@ import {
 } from "../cron/store/row-codec.js";
 import { readCronRunReceiptCurrentFactsInDatabase } from "../cron/store/run-receipt-read.js";
 import { jsonExtractText, jsonValid } from "../infra/database-engine/json-values.js";
+import { trimShellBoundaryWhitespace } from "../infra/exec-control-command-guard.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -91,12 +92,13 @@ function decodeDefinitionGeneration(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 ? value : null;
 }
 
-function legacyLoginCommand(db: EngineConnection, binding: Expression<string | null>) {
-  const eb = expressionBuilder();
-  return eb.fn<string | null>(isPostgresSqlConnection(db) ? "btrim" : "trim", [
-    jsonExtractText(db, binding, "command"),
-    eb.val(" \t\n"),
-  ]);
+function replacedLoginBinding(binding: string) {
+  const saved = safeParseJsonRecord(binding);
+  if (!saved?.loginOperation || typeof saved.command !== "string") {
+    return undefined;
+  }
+  const { loginOperation: _, ...invocation } = saved;
+  return stableStringify({ ...invocation, command: trimShellBoundaryWhitespace(saved.command) });
 }
 
 export function mintCronStandingGrantLocked(
@@ -120,7 +122,10 @@ export function mintCronStandingGrantLocked(
           const valid = eb.case().when(jsonValid(database.db, value)).then(value).end();
           return {
             login: jsonExtractText(database.db, valid, "loginOperation"),
-            command: legacyLoginCommand(database.db, valid),
+            command: eb.fn<string | null>(isPostgresSqlConnection(database.db) ? "btrim" : "trim", [
+              jsonExtractText(database.db, valid, "command"),
+              eb.val(" \t\n"),
+            ]),
             cwd: eb.fn.coalesce(jsonExtractText(database.db, valid, "cwd"), eb.val("")),
           };
         };
@@ -168,9 +173,10 @@ export function mintCronStandingGrantLocked(
   ) {
     return;
   }
+  const saved = readJobWithSavedLogin(jobRow);
   const grantDefinitionRevision = resolveCronJobGrantDefinitionRevision(
     job,
-    readJobWithSavedLogin(jobRow) && jobRow.job_json,
+    saved && jobRow.job_json,
   );
   let jobDefinitionGeneration = decodeDefinitionGeneration(jobRow.grant_definition_generation);
   const projectionStale =
@@ -199,6 +205,39 @@ export function mintCronStandingGrantLocked(
         .where("store_key", "=", jobRow.store_key)
         .where("job_id", "=", jobRow.job_id),
     );
+  }
+  const legacy = replacedLoginBinding(params.operationBinding);
+  if (legacy) {
+    const retired = executeSqliteQuerySync(
+      database.db,
+      stateDb
+        .updateTable(STANDING_GRANT_TABLE)
+        .set({ revoked_at_ms: params.nowMs, revoked_by: "cron-grant-replaced" })
+        .where("agent_id", "=", params.agentId)
+        .where("cron_job_id", "=", params.cronJobId)
+        .where("operation_binding", "=", legacy)
+        .where("revoked_at_ms", "is", null)
+        .where(
+          "job_config_revision",
+          "in",
+          saved ? [params.jobConfigRevision, hashCronJobConfig(saved)] : [params.jobConfigRevision],
+        )
+        .where((eb) =>
+          eb.exists(
+            eb
+              .selectFrom(STANDING_GRANT_GENERATION_TABLE)
+              .select("grant_id")
+              .whereRef(
+                "operator_approval_standing_grant_generations.grant_id",
+                "=",
+                "operator_approval_standing_grants.grant_id",
+              )
+              .where("job_definition_generation", "=", jobDefinitionGeneration),
+          ),
+        )
+        .returningAll(),
+    );
+    operatorStandingGrantPublication.stagePostimages(database.db, retired.rows);
   }
   const replaced = executeSqliteQuerySync(
     database.db,
@@ -279,20 +318,11 @@ export function lookupCronStandingGrantInDatabase(
         }
       }
       if (grant) {
-        const bindings = executeSqliteQuerySync(
-          db,
-          jobGrants.select((eb) => [
-            "operation_binding",
-            legacyLoginCommand(db, eb.ref("operation_binding")).as("command"),
-          ]),
-        ).rows;
+        const bindings = executeSqliteQuerySync(db, jobGrants.select("operation_binding")).rows;
         for (const row of bindings) {
-          const saved: unknown = JSON.parse(row.operation_binding);
-          if (isRecord(saved) && "loginOperation" in saved) {
-            const { loginOperation: _, ...invocation } = saved;
-            if (legacy.includes(stableStringify({ ...invocation, command: row.command }))) {
-              return { outcome: "no-grant" };
-            }
+          const replaced = replacedLoginBinding(row.operation_binding);
+          if (replaced && legacy.includes(replaced)) {
+            return { outcome: "no-grant" };
           }
         }
       }

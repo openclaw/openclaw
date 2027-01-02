@@ -11,7 +11,7 @@ export function buildCronExecOperationBinding(params: {
     v: 1,
     ...(params.loginOperation ? { loginOperation: params.loginOperation } : {}),
     command: params.loginOperation ? params.command : params.command.trim(),
-    cwd: params.cwd?.trim() || null,
+    cwd: params.loginOperation ? (params.cwd ?? null) : params.cwd?.trim() || null,
     envHash: buildSystemRunApprovalEnvBinding(params.env).envHash,
   });
 }
