@@ -115,7 +115,7 @@ Example roster for a personal-assistant workspace. These are third-party skills;
 
 - Prefer the `openclaw` CLI for scripting; the desktop app handles permissions.
 - Run installs from the Skills tab. The install button is hidden when the required binary is already present.
-- Keep heartbeats enabled so the assistant can schedule reminders, monitor inboxes, and trigger camera captures.
+- For recurring checks, you can enable a periodic automation job so the assistant can monitor inboxes and trigger camera captures. It is optional: one-time reminders can be scheduled without it — see [Automation jobs](/automation/cron-jobs).
 - For browser work, use the `openclaw browser` CLI with the OpenClaw-managed browser profile. Take a `snapshot` first: actions such as `click` and `type` need a `ref` from it, not a CSS selector. Use `evaluate` for `document.querySelector`-style targeting. Add `--json` for machine-readable output. Run `openclaw browser --help` for all commands.
 
 ## Related

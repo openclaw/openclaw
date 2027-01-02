@@ -38,18 +38,19 @@ For system setup and repair, open **Settings → Ask OpenClaw**.
 ## What flows into the main session
 
 - **New sessions.** Home gets a short notice when you create another session, and sees
-  it on its next turn or heartbeat. Incognito, draft, and cron sessions are not
+  it on your next message in Home. Incognito, draft, and cron sessions are not
   included. Set `session.notifyOnCreate: false` to turn this off.
 - **Group activity.** Groups have their own sessions
   (`session.groupScope: "per-group"`, the default), but Home gets short notices about
-  activity in them. It sees these on your next message or a heartbeat, not right away.
+  activity in them. It sees these on your next message in Home, not right away.
   It can read more with [session tools](/concepts/session-tool), which reach every
   session by default (`tools.sessions.visibility: "all"`). `tools.agentToAgent` controls
   access to other agents and is also on by default.
 - **Background work.** Sub-agents report to the session that started them, so work
   started from Home reports back to Home.
-- **Heartbeats.** [Heartbeats](/gateway/heartbeat) run in the main session, so the
-  agent can act on notices even when you have not written.
+- **Scheduled jobs.** [Automation jobs](/automation/cron-jobs) can also run in the
+  main session, on their own schedule. A scheduled run does not pick up notices
+  queued for Home; those wait for your next message there.
 
 ## Memory across resets and conversations
 

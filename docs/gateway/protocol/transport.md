@@ -146,8 +146,8 @@ The Gateway sends WebSocket pings. Answer with a normal pong within 25 seconds; 
 browsers get 90 seconds. Sending other messages does not count as a pong. A proxy can answer
 with an empty pong.
 
-[Agent heartbeats](/gateway/heartbeat) are a different feature. Turning them off does not
-turn off keepalives.
+[Periodic check-ins](/gateway/heartbeat) are ordinary automation jobs, not
+keepalives. Turning them off does not turn off keepalives.
 
 ## Gateway-controlled WebRTC Talk
 

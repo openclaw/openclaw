@@ -25,7 +25,7 @@ confirm only after writing the note.
 
 - **`USER.md`**: write stable preferences as current instructions, without dates. When a preference changes, replace the old one. See [User model](/concepts/user-model).
 - **`MEMORY.md`**: keep it short. Store lasting facts, standing decisions, and short summaries, not transcripts or daily logs.
-- **`memory/YYYY-MM-DD.md`**: put details and raw context here. Ask the agent to move anything lasting into `MEMORY.md`. The default heartbeat does not do this for you.
+- **`memory/YYYY-MM-DD.md`**: put details and raw context here. Ask the agent to move anything lasting into `MEMORY.md`. The default proactive check does not do this for you.
 
 If `MEMORY.md` is larger than the bootstrap file budget, the file stays complete on disk but the agent sees a shortened copy. Move details into `memory/*.md`, or raise the bootstrap limits. `/context list`, `/context detail`, and `openclaw doctor` show the full and loaded sizes.
 

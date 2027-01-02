@@ -200,9 +200,11 @@ If a reply hits its output token limit before any visible answer, OpenClaw repor
 
 For [Claude CLI](/gateway/cli-backends) agent turns that run on the Gateway host, OpenClaw passes `--thinking-display summarized`, so models with adaptive thinking return summarized thinking text instead of empty thinking blocks. Paired-node turns and `/compact` do not get it. A `--thinking-display` that a CLI backend plugin already puts in `args` is kept.
 
-## Heartbeats
+<a id="heartbeats" />
 
-Directives in a [heartbeat](/gateway/heartbeat) prompt apply as usual. Avoid changing session defaults from a heartbeat. A heartbeat that produces only reasoning sends no alert.
+## Scheduled jobs
+
+An isolated job resolves its thinking level from the job's own settings, not from directives in its prompt: `/think high` inside the job message is prompt text and does not raise the level. Set a per-job override with `--thinking high` when creating or editing the job, and add `--include-reasoning` when the job's result should carry a meaningful reasoning summary. Avoid changing session defaults from a scheduled job. A scheduled job that produces only reasoning sends no alert.
 
 ## Web chat UI
 

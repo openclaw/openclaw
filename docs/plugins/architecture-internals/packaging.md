@@ -29,7 +29,7 @@ one `approvalCapability` contract. See [Channel plugins](/plugins/sdk-channel-pl
 
 Runtime and config helpers live under matching focused `*-runtime` subpaths
 (`approval-runtime`, `agent-runtime`, `lazy-runtime`, `directory-runtime`,
-`text-utility-runtime`, `runtime-store`, `system-event-runtime`, `heartbeat-runtime`,
+`text-utility-runtime`, `runtime-store`, `system-event-runtime`,
 `channel-activity-runtime`, etc.). For config, use `config-contracts`,
 `plugin-config-runtime`, `runtime-config-snapshot`, and `config-mutation`.
 
