@@ -200,6 +200,7 @@ public final class OpenClawChatViewModel {
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
     public internal(set) var sessionAccessRevision: UInt64 = 0
+    public internal(set) var sessionSharingRevision: UInt64 = 0
 
     #if os(iOS)
     private struct MediaAccess: Equatable {

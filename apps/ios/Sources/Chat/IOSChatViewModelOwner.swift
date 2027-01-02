@@ -92,12 +92,15 @@ final class IOSChatViewModelOwner {
             gatewayID: visit.catalogGatewayID)
         let revision = visit.model.sessionAccessRevision
         let allowsSaved = visit.model.allowsSavedSessionMedia
+        var previous: ChatInfoCatalog?
         if let index = self.infoCatalogs.firstIndex(where: { $0.scope == scope }) {
             let existing = self.infoCatalogs[index]
             if existing.accessRevision == revision, existing.allowsSavedThumbnails == allowsSaved { return existing }
             self.infoCatalogs.remove(at: index)
+            if existing.accessRevision >= visit.model.sessionSharingRevision { previous = existing }
         }
         let catalog = ChatInfoCatalog(scope: scope, accessRevision: revision, allowsSavedThumbnails: allowsSaved)
+        if let previous { catalog.keepContents(of: previous) }
         if self.infoCatalogs.count == 8 { self.infoCatalogs.removeFirst() }
         self.infoCatalogs.append(catalog)
         return catalog

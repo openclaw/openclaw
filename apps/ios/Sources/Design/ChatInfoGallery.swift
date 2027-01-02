@@ -48,6 +48,7 @@ struct ChatInfoGallery: View {
             case .failed:
                 self.visit.mediaDiscovery(.failed) {
                     self.catalog.media = .loading
+                    self.catalog.mediaAuthority = nil
                     self.attempt = UUID()
                 }.padding(.horizontal, 16)
             }
@@ -69,7 +70,7 @@ struct ChatInfoGallery: View {
             attempt: self.attempt,
             authority: self.app.operatorAuthorityGeneration))
         {
-            if case .loading = self.catalog.media {
+            if self.catalog.mediaAuthority != self.app.operatorAuthorityGeneration {
                 await self.catalog.refreshMedia(for: self.visit, in: self.app)
             }
         }
