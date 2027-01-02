@@ -352,7 +352,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     runInput: {
       runParams: {
         runId: "run:transport-drop",
-        onAgentEvent,
+        onAgentEvent: (event: EmbeddedAgentEvent): void => onAgentEvent(event),
         config: scenario.config,
         timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
