@@ -287,9 +287,11 @@ use `sessions_yield` when the result should resume the parent in a later turn.
 response.
 
 `message` is optional private context for the resumed turn; it is not sent to another
-session. `acknowledgment` sends its text as a waiting reply. If a person steered the
-turn and has no reply yet, yield can return `acknowledgment_required`. Reply with the
-message tool, or yield again with a short `acknowledgment`.
+session. `acknowledgment` sends its text as a waiting reply. Before waiting for a child,
+yield can return `acknowledgment_required` once for an unanswered initial request from
+a messaging channel. Webchat already shows the wait. An unanswered message sent
+mid-turn can trigger the prompt on either surface. Yield again with a short
+`acknowledgment` if you still need to wait. Otherwise, reply normally.
 
 ### Waiting for an external message
 

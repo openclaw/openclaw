@@ -1034,6 +1034,40 @@ describe("requester yield ownership", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the child acknowledgment decision when a command can wake the run (child: %s)",
+    async (child) => {
+      const sessionKey = "agent:main:main";
+      if (child) {
+        await seedRequiredChild(sessionKey);
+      }
+      backgroundProcess(sessionKey).agentId = "main";
+      const onYield = vi.fn();
+      const tool = createSessionsYieldTool({
+        sessionId: "requester-session",
+        claimYield: createRequesterYieldCallback({
+          requesterSessionKey: sessionKey,
+          requesterAgentId: "main",
+          requesterTurnRunId: "run-requester",
+        }),
+        claimAcknowledgmentGate: (waitingForChild = false) =>
+          waitingForChild ? "required" : undefined,
+        onYield,
+      });
+      await expectYield(tool, child ? "acknowledgment_required" : "yielded");
+      if (child) {
+        expect(onYield).not.toHaveBeenCalled();
+        await expectYield(tool, "yielded", { acknowledgment: "Checking both results." });
+      }
+      expect(onYield).toHaveBeenCalledExactlyOnceWith(
+        "Turn yielded.",
+        child ? "Checking both results." : undefined,
+        undefined,
+        { execWakeArmed: true },
+      );
+    },
+  );
+
   it.each([
     { requesterSessionKey: "agent:main:main", accepted: true },
     { requesterSessionKey: "agent:main:cron:nightly:run:one", accepted: false },

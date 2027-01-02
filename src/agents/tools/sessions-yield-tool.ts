@@ -21,7 +21,7 @@ const QUESTION_REGISTERED_NOTE =
   "Your requester gets the acknowledgment as your question. Your commands keep running; the answer or the next command or child result resumes you, whichever comes first. Do not ask again if a result comes first.";
 
 const ACKNOWLEDGMENT_REQUIRED_NOTE =
-  "A user message arrived during this turn and has no visible reply yet. This call did not end your turn. Send the user a short reply with the message tool, or call sessions_yield again with a brief acknowledgment.";
+  "The user is still waiting for a visible reply. This call did not end your turn. If you still need to wait, call sessions_yield again with a brief acknowledgment. Otherwise, reply to the user now.";
 
 const EXEC_EXITED_MESSAGE =
   "Your background command already exited. This call did not end your turn. Use the results and continue. If you still need to wait for a child or another command, call sessions_yield again.";
@@ -33,7 +33,7 @@ export type SessionsYieldClaimResult =
   | SessionsYieldRuntimeClaim
   | { schedulerOwned: true }
   | { resumesInPlace: true }
-  | { execWakeArmed: true; questionRegistered?: true }
+  | { execWakeArmed: true; childCompletionClaimed?: true; questionRegistered?: true }
   | { messageWaitRegistered: boolean }
   | {
       exitedExecs: readonly { text: string; details: object; acknowledge: () => void }[];
@@ -146,7 +146,9 @@ export function createSessionsYieldTool(opts?: {
   claimYield?: (
     intent?: SessionsYieldIntent,
   ) => SessionsYieldClaimResult | Promise<SessionsYieldClaimResult>;
-  claimAcknowledgmentGate?: () => "required" | "already_requested" | undefined;
+  claimAcknowledgmentGate?: (
+    waitingForChild: boolean,
+  ) => "required" | "already_requested" | undefined;
   onYield?: SessionsYieldCallback;
 }): AnyAgentTool {
   const tool: AnyAgentTool = {
@@ -217,7 +219,9 @@ export function createSessionsYieldTool(opts?: {
       const resumingPendingChild = pendingChildren && hasResumingPendingChild(pendingChildren);
       const acknowledgmentGate =
         !acknowledgment && (!pendingChildren || resumingPendingChild)
-          ? opts.claimAcknowledgmentGate?.()
+          ? opts.claimAcknowledgmentGate?.(
+              claim === true || ("execWakeArmed" in claim && claim.childCompletionClaimed === true),
+            )
           : undefined;
       if (acknowledgmentGate === "required") {
         return jsonResult({

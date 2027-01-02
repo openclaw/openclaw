@@ -2,6 +2,16 @@ import { randomUUID } from "node:crypto";
 import { assert, expect, it, onTestFinished, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
+import {
+  deliveredMessageTextKey,
+  progressPostKey,
+} from "../../agents/embedded-agent-helpers/messaging-dedupe.js";
+import {
+  projectEmbeddedMessageDeliveryFact,
+  readDeliveredMessageText,
+  recordSourceReplySettlement,
+} from "../../agents/embedded-agent-message-delivery.js";
+import { applyProgressPostMutation } from "../../agents/embedded-agent-messaging-evidence.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import { hasPendingGeneratedMediaTaskForSessionKey } from "../../agents/media-generation-activity.js";
@@ -9,6 +19,10 @@ import {
   admitMediaHandle,
   resetGeneratedMediaTaskActivityForTests,
 } from "../../agents/media-generation-activity.test-support.js";
+import {
+  createRequesterAcknowledgmentGate,
+  createRequesterYieldCallback,
+} from "../../agents/openclaw-tools.requester-yield.js";
 import { createSubagentRunParams } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import {
   markRequesterTurnYielded,
@@ -17,11 +31,17 @@ import {
 } from "../../agents/subagents/registry/subagent-registry.test-helpers.js";
 import type { MediaGenerationTaskHandle } from "../../agents/tools/media-generate-background-completion.js";
 import { createMediaGenerationTaskLifecycle } from "../../agents/tools/media-generate-background-shared.js";
+import {
+  createSessionsYieldTool,
+  type SessionsYieldCallback,
+} from "../../agents/tools/sessions-yield-tool.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   noteReplyOperationSourceReply,
   noteReplyOperationSteeredUserInput,
 } from "../../sessions/reply-operation-steered-input.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../reply-payload.js";
@@ -29,6 +49,8 @@ import type { ReplyPayload } from "../types.js";
 import { createBlockReplySource, setBlockReplyDelivery } from "./block-reply-delivery.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import * as pendingToolTaskDrain from "./pending-tool-task-drain.js";
+import type { InternalFollowupRun } from "./queue/types.js";
+import { prepareReplySourceInput } from "./reply-source-binding.js";
 
 type WaitingStatusFixture = {
   createMinimalRun: (params?: {
@@ -38,6 +60,7 @@ type WaitingStatusFixture = {
     sessionCtx?: { Provider: string; Surface: string };
     runOverrides?: { messageProvider: string };
   }) => {
+    followupRun: InternalFollowupRun;
     run: () => Promise<ReplyPayload | ReplyPayload[] | undefined>;
   };
   runEmbeddedAgentMock: Pick<Mock, "mockImplementationOnce">;
@@ -86,6 +109,177 @@ export function registerWaitingStatusCases({
   createMinimalRun,
   runEmbeddedAgentMock,
 }: WaitingStatusFixture): void {
+  it.each([
+    { scenario: "a waiting reply", acknowledgment: "I’ll reply when the review is done." },
+    { scenario: "a second yield without a reply" },
+    {
+      scenario: "a webchat-only reply with a Telegram origin",
+      recoveryChannel: "webchat",
+      visible: true,
+    },
+    { scenario: "progress already sent", progress: "sent", visible: true },
+    { scenario: "only partial progress delivery", progress: "partial" },
+    { scenario: "the only progress post deleted", deletion: "confirmed" },
+    { scenario: "a visible progress card", progress: "card", visible: true },
+    { scenario: "the only progress card deleted", progress: "card", deletion: "confirmed" },
+    { scenario: "a visible Discord file", progress: "file", visible: true },
+    { scenario: "the only Discord file deleted", progress: "file", deletion: "confirmed" },
+    { scenario: "another progress post still visible", deletion: "one of two", visible: true },
+    { scenario: "an unconfirmed deletion", deletion: "unconfirmed", visible: true },
+  ])("handles the original user request with $scenario", async (testCase) => {
+    const { acknowledgment, progress, deletion, visible } = testCase;
+    const hasPost = deletion || progress === "card" || progress === "file";
+    const channel = progress === "file" ? "discord" : hasPost ? "slack" : "telegram";
+    const { options } = await prepareReplySourceInput(
+      {
+        SessionKey: "main",
+        Provider: channel,
+        SenderId: "sender-42",
+        InboundEventKind: "user_request",
+      },
+      {},
+      { runId: randomUUID() },
+    );
+    const onYield = vi.fn<SessionsYieldCallback>();
+    let first: unknown;
+    await mockAcceptedWaitingStatusRun(runEmbeddedAgentMock, async (params) => {
+      const operation = findSessionControllerOperationByRunId(params.runId);
+      assert(operation);
+      const posts = readSourceReplyProgress(operation);
+      const route =
+        channel === "discord"
+          ? { channelId: "222", accountId: "work" }
+          : { channelId: "C1", teamId: "T1" };
+      const send = (messageId: string) => {
+        const sendResult =
+          channel === "discord"
+            ? ({
+                channel,
+                to: "channel:222",
+                via: "direct",
+                mediaUrl: "file:///tmp/report.pdf",
+                deliveryStatus: "sent",
+                mediaDelivered: 1,
+                result: {
+                  channel,
+                  messageId,
+                  target: { kind: "channel", id: route.channelId },
+                  receipt: createMessageReceiptFromOutboundResults({
+                    results: [{ channel, channelId: route.channelId, messageId }],
+                    kind: "media",
+                  }),
+                },
+              } as const)
+            : undefined;
+        const payload = { ok: true, messageId, sentBeforeError: progress === "partial" };
+        const result = {
+          kind: "send",
+          action: "send",
+          channel,
+          handledBy: sendResult ? "core" : "plugin",
+          to: sendResult?.to ?? "chat",
+          accountId: route.accountId,
+          dryRun: false,
+          payload: sendResult ?? payload,
+          sendResult,
+          toolResult:
+            channel === "slack"
+              ? {
+                  content: [],
+                  details: payload,
+                  [Symbol.for("openclaw.messageAction.sentPost")]: {
+                    ...route,
+                    messageIds: [messageId],
+                    text: progress === "card" ? "" : "Checking.",
+                  },
+                }
+              : undefined,
+        } satisfies Parameters<typeof projectEmbeddedMessageDeliveryFact>[0];
+        const delivery = projectEmbeddedMessageDeliveryFact(result, true);
+        assert(
+          delivery?.status === "settled" && delivery.partialDelivery === (progress === "partial"),
+        );
+        recordSourceReplySettlement({
+          result,
+          delivery,
+          operation,
+          progress: hasPost ? posts : undefined,
+          currentSourceReply: true,
+          final: false,
+        });
+        if (sendResult) {
+          expect(
+            readDeliveredMessageText({ details: { messageDelivery: delivery } }),
+          ).toBeUndefined();
+          expect(deliveredMessageTextKey in delivery).toBe(false);
+          expect(progressPostKey in delivery).toBe(false);
+        }
+      };
+      if (progress || deletion) {
+        send("1");
+        if (deletion) {
+          assert(posts);
+          if (deletion === "one of two") {
+            send("2");
+          }
+          applyProgressPostMutation(posts, "delete", channel, undefined, {
+            content: [],
+            details: { ok: true },
+            ...(deletion === "unconfirmed"
+              ? {}
+              : {
+                  [Symbol.for("openclaw.messageAction.appliedMutation")]: {
+                    ...route,
+                    messageId: "1",
+                  },
+                }),
+          });
+        }
+        expect(operation.sourceReplyDelivered).toBe(false);
+      }
+      const requester = {
+        requesterSessionKey: params.sessionKey,
+        requesterAgentId: "main",
+        requesterTurnRunId: params.runId,
+      };
+      const tool = createSessionsYieldTool({
+        sessionId: params.sessionId,
+        claimYield: createRequesterYieldCallback(requester),
+        claimAcknowledgmentGate: createRequesterAcknowledgmentGate(requester),
+        onYield,
+      });
+      const response = await tool.execute("wait", { message: "private handoff" });
+      expect(JSON.stringify(response)).not.toContain("private handoff");
+      first = response.details;
+      if (!onYield.mock.calls.length) {
+        const retry = await tool.execute("retry", { acknowledgment });
+        expect(retry.details).toMatchObject({ status: "yielded" });
+      }
+      return {
+        payloads: [],
+        meta: { durationMs: 0, yielded: true, yieldAcknowledgment: onYield.mock.calls[0]?.[1] },
+      };
+    });
+    const { followupRun, run } = createMinimalRun({
+      opts: options,
+      sessionCtx: { Provider: channel, Surface: channel },
+      runOverrides: { messageProvider: channel },
+    });
+    if (testCase.recoveryChannel) {
+      followupRun.recoveryRoute = { channel: testCase.recoveryChannel };
+    }
+    const result = await run();
+    expect(first).toMatchObject({
+      status: visible ? "yielded" : "acknowledgment_required",
+    });
+    expect(onYield).toHaveBeenCalledOnce();
+    if (acknowledgment) {
+      expect(result).toMatchObject({ text: acknowledgment, replyToId: "msg" });
+    } else {
+      expect(result).toBeUndefined();
+    }
+  });
+
   it("retains pending media ownership for an explicit external NO_REPLY turn", async () => {
     onTestFinished(resetGeneratedMediaTaskActivityForTests);
     let handle: MediaGenerationTaskHandle | undefined;

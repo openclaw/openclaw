@@ -1,12 +1,18 @@
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
 import { captureExecRequestOwners, matchesExecRequestTurn } from "../infra/exec-request-context.js";
-import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
+import {
+  claimInitialUserInputAcknowledgmentGate,
+  claimSteeredUserInputAcknowledgmentGate,
+} from "../sessions/reply-operation-steered-input.js";
+import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
   isCronRunSessionKey,
   isCronSessionKey,
   isSubagentSessionKey,
 } from "../sessions/session-key-utils.js";
+import { isInternalMessageChannel } from "../utils/message-channel.js";
 import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import {
   listRunningSessions,
@@ -36,12 +42,21 @@ export function isSchedulerOwnedRequesterYield(params: {
   );
 }
 
+function needsInitialChannelReply(source: InternalFollowupRun | undefined): boolean {
+  return (
+    source?.run.terminalReplyExpectation === "required" &&
+    !isInternalMessageChannel(
+      source.recoveryRoute?.channel ?? source.originatingChannel ?? source.run.messageProvider,
+    )
+  );
+}
+
 export function createRequesterAcknowledgmentGate(params: {
   requesterSessionKey?: string;
   requesterTurnRunId?: string;
   swarmCollector?: boolean;
   scheduledToolTargets?: Pick<ScheduledToolTargets, "placement">;
-}): (() => ReturnType<typeof claimSteeredUserInputAcknowledgmentGate>) | undefined {
+}) {
   const runId = params.requesterTurnRunId;
   if (
     !runId ||
@@ -51,8 +66,21 @@ export function createRequesterAcknowledgmentGate(params: {
   ) {
     return undefined;
   }
-  return () =>
-    claimSteeredUserInputAcknowledgmentGate(findSessionControllerOperationByRunId(runId));
+  return (waitingForChild: boolean) => {
+    const operation = findSessionControllerOperationByRunId(runId);
+    const steered = claimSteeredUserInputAcknowledgmentGate(operation);
+    if (steered || !operation || !waitingForChild) {
+      return steered;
+    }
+    const turn = getSessionControllerEntryForOperation(operation).mailbox?.claim;
+    if (
+      turn?.operation === operation &&
+      turn.inputs.some((input) => input.fromPerson && needsInitialChannelReply(input.source))
+    ) {
+      return claimInitialUserInputAcknowledgmentGate(operation);
+    }
+    return undefined;
+  };
 }
 
 type YieldCompletionClaim = (
@@ -211,7 +239,9 @@ export function createRequesterYieldCallback(params: {
           return { execWakeArmed: true, questionRegistered: true };
         }
       }
-      return { execWakeArmed: true };
+      return completionClaimed
+        ? { execWakeArmed: true, childCompletionClaimed: true }
+        : { execWakeArmed: true };
     }
     if (completionClaimed) {
       return true;

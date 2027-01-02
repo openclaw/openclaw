@@ -1,5 +1,6 @@
 import { matchTranscriptRun } from "../config/sessions/transcript-message-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { readSourceReplyProgress, type ReplyOperation } from "./session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
 import { readUnsentRecording } from "./user-turn-transcript-admission.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
@@ -12,6 +13,8 @@ type SteeredInputState = {
   steeredAtSourceReplies?: number;
   joinedAtSourceReplies?: number;
   gatedSteers?: number;
+  initialWaitPrompted?: true;
+  progressWithoutPost?: true;
 };
 
 const steeredInputByOperation = resolveGlobalSingleton(
@@ -127,6 +130,25 @@ export function noteReplyOperationJoinedChannelInput(operation: object): void {
 export function owesJoinedChannelReply(operation: object | undefined): boolean {
   const state = operation ? steeredInputByOperation.get(operation) : undefined;
   return state !== undefined && state.joinedAtSourceReplies === state.sourceReplies;
+}
+
+export function noteReplyOperationProgressWithoutPost(operation: object): void {
+  readState(operation).progressWithoutPost = true;
+}
+
+export function claimInitialUserInputAcknowledgmentGate(operation: ReplyOperation) {
+  const state = readState(operation);
+  if (
+    state.steers ||
+    state.sourceReplies ||
+    state.initialWaitPrompted ||
+    state.progressWithoutPost ||
+    readSourceReplyProgress(operation)?.some((post) => post.sendEvidence)
+  ) {
+    return undefined;
+  }
+  state.initialWaitPrompted = true;
+  return "required" as const;
 }
 
 export function claimSteeredUserInputAcknowledgmentGate(

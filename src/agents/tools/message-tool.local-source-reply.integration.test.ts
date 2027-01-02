@@ -8,6 +8,7 @@ import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads
 import { filterMessagingToolReplyPayload } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { FinalizedMsgContext } from "../../auto-reply/templating.js";
 import { mergeSessionTranscriptContext } from "../../channels/inbound-event/session-transcript-context.runtime.js";
+import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -33,6 +34,7 @@ import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
 import { loadWebMedia } from "../../media/web-media.js";
 import { createNoisyPngBuffer } from "../../plugin-sdk/test-helpers/image-fixtures.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
+import { claimInitialUserInputAcknowledgmentGate } from "../../sessions/reply-operation-steered-input.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
@@ -83,6 +85,7 @@ import {
   registerMessageChannel,
   stubMessageSecrets,
 } from "./message-tool-execution.test-support.js";
+import { createSessionsYieldTool } from "./sessions-yield-tool.js";
 
 const sessionKey = "agent:main:discord:channel:12345";
 const sessionId = "local-source-session";
@@ -157,8 +160,9 @@ async function withLocalSource(
       const sendDiscord = createDiscordSender();
       const sendPayload = discordPlugin.outbound?.sendPayload;
       const sendText = discordPlugin.outbound?.sendText;
+      const sendMedia = discordPlugin.outbound?.sendMedia;
       const prepareSendPayload = discordPlugin.actions?.prepareSendPayload;
-      if (!sendPayload || !sendText || !prepareSendPayload) {
+      if (!sendPayload || !sendText || !sendMedia || !prepareSendPayload) {
         throw new Error("Missing shipped Discord preparation or outbound adapter");
       }
       registerMessageChannel({
@@ -205,6 +209,7 @@ async function withLocalSource(
                 deliveryMode: "direct",
                 sendPayload: (ctx) => sendPayload({ ...ctx, deps: { sendDiscord } }),
                 sendText: (ctx) => sendText({ ...ctx, deps: { sendDiscord } }),
+                sendMedia: (ctx) => sendMedia({ ...ctx, deps: { sendDiscord } }),
               }
             : {
                 deliveryMode: "direct",
@@ -765,6 +770,64 @@ it("keeps the contents of two parallel sends of one path apart", async () => {
       expect(digests[1]).toBe(`15:${sha256("second version\n")}`);
     },
     { prepared: true, coreMedia: true },
+  );
+});
+
+it.each([
+  { deleted: ["posted-2"], status: "yielded" },
+  { deleted: ["posted-2", "posted-1"], status: "acknowledgment_required" },
+])("waits after deleting $deleted from one two-file send", async ({ deleted, status }) => {
+  const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+  operation.attachBackend({ kind: "embedded", runId, cancel() {} });
+  onTestFinished(() => operation.complete());
+  await withLocalSource(
+    "automatic",
+    async ({ tool, workspaceDir, sendDiscord, handleAction }) => {
+      const channel = "discord";
+      const channelId = "12345";
+      const route = { channel, target: "channel:12345" };
+      const mediaUrls = ["a.txt", "b.txt"].map((file) => path.join(workspaceDir, file));
+      await fs.mkdir(workspaceDir, { recursive: true });
+      for (const [index, file] of mediaUrls.entries()) {
+        await fs.writeFile(file, file);
+        const messageId = "posted-" + (index + 1);
+        sendDiscord.mockImplementationOnce(async () => ({
+          channelId,
+          messageId,
+          receipt: createMessageReceiptFromOutboundResults({
+            results: [{ channel, channelId, messageId }],
+            kind: "media",
+          }),
+        }));
+      }
+      const sent = await tool.execute("files", {
+        ...route,
+        action: "send",
+        mediaUrls,
+        final: false,
+      });
+      expect(sendDiscord).toHaveBeenCalledTimes(2);
+      expect(sent.details).toMatchObject({
+        messageDelivery: { status: "settled", primaryPlatformMessageId: "posted-2" },
+      });
+      expect(JSON.stringify(sent)).not.toContain("posted-1");
+      for (const messageId of deleted) {
+        handleAction.mockResolvedValueOnce(
+          Object.assign(jsonResult({ ok: true }), {
+            [Symbol.for("openclaw.messageAction.appliedMutation")]: { channelId, messageId },
+          }),
+        );
+        await tool.execute("delete-" + messageId, { ...route, action: "delete", messageId });
+      }
+      const wait = createSessionsYieldTool({
+        sessionId,
+        claimYield: () => true,
+        claimAcknowledgmentGate: () => claimInitialUserInputAcknowledgmentGate(operation),
+        onYield: vi.fn(),
+      });
+      expect((await wait.execute("wait", {})).details).toMatchObject({ status });
+    },
+    { prepared: true },
   );
 });
 

@@ -56,10 +56,22 @@ export function applyProgressPostMutation(
       post.teamId === mutation.teamId &&
       post.messageIds.includes(mutation.messageId)
     ) {
+      if (action === "edit" && post.sendEvidence === "visibility-only") {
+        continue;
+      }
       const replacement =
         action === "edit" && post.messageIds.length === 1 ? mutation.text : undefined;
       Object.assign(post, visibleMessageText(typeof replacement === "string" ? replacement : ""));
-      if (typeof replacement !== "string") {
+      if (typeof replacement === "string") {
+        continue;
+      }
+      const messageIds =
+        action === "delete"
+          ? post.messageIds.filter((id) => id !== mutation.messageId)
+          : post.messageIds;
+      if (post.sendEvidence && messageIds.length) {
+        posts[i] = { ...post, sendEvidence: "visibility-only", messageIds };
+      } else {
         posts.splice(i, 1);
       }
     }
