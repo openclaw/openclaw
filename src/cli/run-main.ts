@@ -11,6 +11,7 @@ import { resolveGatewayPort } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isLoopbackHost, isSecureWebSocketUrl } from "../gateway/net.js";
 import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
+import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
@@ -19,6 +20,7 @@ import {
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
 import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
+import { tryParseLogLevel } from "../logging/levels.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -29,6 +31,7 @@ import {
 } from "./argv-invocation.js";
 import {
   getCommandPositionalsWithRootOptions,
+  getFlagValue,
   hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
@@ -41,6 +44,7 @@ import {
 import { resolveCliStartupPolicy as resolveCliStartupPolicyForArgv } from "./command-startup-policy.js";
 import { maybeRunCliInContainer, parseCliContainerArgs } from "./container-target.js";
 import { tryRunGatewayServiceUpdateCapabilityProbe } from "./daemon-cli/update-capability.js";
+import { warnAboutUtf16DotEnvFiles } from "./dotenv-utf16-warning.js";
 import { withCliFailureContext } from "./failure-context.js";
 import { shouldStartLocalOnboarding } from "./fresh-install-config.js";
 import { tryRunWindowsGatewayTaskSupervisor } from "./gateway-cli/task-supervisor.js";
@@ -513,6 +517,37 @@ async function resolveCliCommandSurfaceOwner(params: {
   }
 }
 
+function resolveDotEnvWarningLogLevel(argv: string[]) {
+  const normalized = normalizeRootLogLevelArgv(argv, {
+    shouldPreserveLogLevel: ({ remainingArgs, logLevelIndex }) => {
+      const previous = remainingArgs[logLevelIndex - 1];
+      return Boolean(
+        previous?.startsWith("-") &&
+        !previous.includes("=") &&
+        !consumeRootOptionToken(remainingArgs, logLevelIndex - 1) &&
+        ![
+          "--json",
+          "--plain",
+          "--dry-run",
+          "--check",
+          "--probe",
+          "--deliver",
+          "--screen-reader",
+        ].includes(previous),
+      );
+    },
+  });
+  let end = 2;
+  while (end < normalized.length) {
+    const consumed = consumeRootOptionToken(normalized, end);
+    if (!consumed) {
+      break;
+    }
+    end += consumed;
+  }
+  return tryParseLogLevel(getFlagValue(normalized.slice(0, end), "--log-level") ?? undefined);
+}
+
 function resolveUnownedCliPrimaryCandidate(argv: string[]): string | null {
   const invocation = resolveCliArgvInvocation(rewriteUpdateFlagArgv(argv));
   const { primary } = invocation;
@@ -759,6 +794,8 @@ async function runCliWithPreparedOutputMode(
     normalizeRootHelpTargetArgv(normalizeRootNoColorArgv(parsedProfile.argv)),
   );
   const normalizedInvocation = resolveCliArgvInvocation(normalizedArgv);
+  const warnAboutStartupDotEnv = () =>
+    warnAboutUtf16DotEnvFiles(resolveDotEnvWarningLogLevel(normalizedArgv));
   const isHelpOrVersionInvocation = normalizedInvocation.hasHelpOrVersion || isBarePromosHelp;
   const isGatewayRunInvocation = isGatewayRunInvocationArgv(normalizedArgv);
   const isDatabaseInvocation = normalizedInvocation.commandPath[0] === "database";
@@ -832,11 +869,17 @@ async function runCliWithPreparedOutputMode(
       }
     }
     const db = await import("./database-engine-selection.js");
-    if (
-      await startupTrace.measure("database-engine-selection", () =>
+    let handled: boolean | undefined;
+    try {
+      handled = await startupTrace.measure("database-engine-selection", () =>
         db.prepareCliDatabaseEngine(normalizedArgv),
-      )
-    ) {
+      );
+    } finally {
+      if (handled !== false) {
+        await warnAboutStartupDotEnv().catch(() => undefined);
+      }
+    }
+    if (handled) {
       return;
     }
   }
@@ -917,6 +960,7 @@ async function runCliWithPreparedOutputMode(
           configIo.readBestEffortConfigSnapshot(readOptions),
         );
         if (snapshot.configDiagnostics) {
+          await warnAboutStartupDotEnv();
           const { path: configPath, issues } = snapshot.configDiagnostics;
           throw createInvalidConfigError(configPath, formatInvalidConfigDetails(issues));
         }
@@ -1064,6 +1108,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(formatTuiRequiresTty())) {
         return;
       }
+      await warnAboutStartupDotEnv();
       const { runTuiCliAction } = await import("./tui-cli.js");
       await runTuiCliAction(bareSessionInvocation.target, bareSessionInvocation.options);
       return;
@@ -1091,6 +1136,7 @@ async function runCliWithPreparedOutputMode(
       if (!requireInteractiveTty(launchPolicy.ttyMessage)) {
         return;
       }
+      await warnAboutStartupDotEnv();
       if (launchPolicy.startProxy) {
         const config = await withConsoleLogsRoutedToStderr(readBestEffortCliConfig);
         await replaceStartedProxy(config?.proxy ?? undefined);
@@ -1153,6 +1199,7 @@ async function runCliWithPreparedOutputMode(
     }
 
     if (gatewayFastPath) {
+      await warnAboutStartupDotEnv();
       return await runGatewayRunFastPath(normalizedArgv, startupTrace);
     }
 

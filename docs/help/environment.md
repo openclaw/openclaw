@@ -19,6 +19,17 @@ OpenClaw reads environment variables from several sources. A source never overri
 
 On Ubuntu with the default state directory, OpenClaw also reads `~/.config/openclaw/gateway.env` after the global `.env`. If the two disagree, it keeps `~/.openclaw/.env` and prints a warning.
 
+Save the global `.env` as UTF-8. Windows PowerShell 5.1 writes UTF-16 with `>` and `>>`, which OpenClaw cannot read. These examples use the default state directory. For another profile or state directory, use the path in the warning instead.
+
+Use `Set-Content` only for a new file or to deliberately replace all entries. Use `Add-Content` to append to an existing UTF-8 file.
+
+```powershell
+Set-Content -Encoding UTF8 $HOME\.openclaw\.env 'OPENAI_API_KEY=...'
+Add-Content -Encoding UTF8 $HOME\.openclaw\.env 'ANTHROPIC_API_KEY=...'
+```
+
+If OpenClaw warns about UTF-16, rename the affected file as a backup. Create a UTF-8 file at the original path, copy the readable entries, and retype any garbled ones.
+
 ## Supported operator-facing variables
 
 These variables are supported. Other `OPENCLAW_*` variables are internal and may disappear without notice.

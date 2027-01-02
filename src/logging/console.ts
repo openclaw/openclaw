@@ -45,7 +45,7 @@ function normalizeConsoleStyle(style?: string): ConsoleStyle {
   return "pretty";
 }
 
-function resolveConsoleSettings(): ConsoleSettings {
+export function resolveConsoleSettings(): ConsoleSettings {
   const envLevel = resolveEnvLogLevelOverride();
   if (
     process.env.VITEST === "true" &&
