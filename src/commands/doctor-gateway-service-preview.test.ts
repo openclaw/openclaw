@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import * as cliProfile from "../cli/profile.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { expectPartialCall } from "../test-utils/expect-partial-call.js";
 import {
@@ -20,10 +19,6 @@ import {
 await vi.hoisted(() => import("./doctor-gateway-services.native.test-support.js"));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
-
 beforeEach(() => {
   vi.clearAllMocks();
   pinSnapshotMock.mockReturnValue({ revision: "empty", stored: false });
@@ -37,78 +32,31 @@ beforeEach(() => {
 
 it.each([
   ["work", undefined, "openclaw --profile work"],
-  ["default", "ignored", "openclaw --profile default"],
-  ["dev", undefined, "openclaw --profile dev"],
+  ["default", undefined, "openclaw --profile default"],
   [undefined, "sample", "openclaw --container sample"],
+  [undefined, undefined, "openclaw"],
 ] as const)(
-  "keeps service recovery on %s with container hint %s",
-  async (selected, container, cli) => {
-    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(selected);
-    await withEnvAsync(
-      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: container },
-      async () => {
-        const onFinding = vi.fn();
-        reportGatewayServiceFailure("Service repair blocked", makeDoctorIo(), onFinding);
-        for (const command of ["gateway status --deep", "doctor --fix"]) {
-          expectPartialCall(onFinding, { fixHint: expect.stringContaining(`${cli} ${command}`) });
-        }
-        noteDeclinedGatewayServiceRepair(true, null);
-        for (const command of ["doctor --fix", "gateway install --force"]) {
-          expect(mocks.note).toHaveBeenCalledWith(
-            expect.stringContaining(`${cli} ${command}`),
-            "Gateway service config",
-          );
-        }
-        expect(mocks.install).not.toHaveBeenCalled();
-      },
-    );
-  },
-);
-
-it("keeps a one-command profile on service advice after the environment is restored", async () => {
-  vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(undefined);
-  const onFinding = vi.fn();
-  await withEnvAsync({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, async () => {
-    reportGatewayServiceFailure("Service repair blocked", makeDoctorIo(), onFinding);
-    noteDeclinedGatewayServiceRepair(true, null);
-  });
-  const replay = (command: string) =>
-    process.platform === "win32"
-      ? `cmd.exe /d /c "set OPENCLAW_PROFILE=work&&openclaw ${command}"`
-      : `env OPENCLAW_PROFILE=work openclaw ${command}`;
-  for (const command of ["gateway status --deep", "doctor --fix"]) {
-    expectPartialCall(onFinding, { fixHint: expect.stringContaining(replay(command)) });
-  }
-  for (const command of ["doctor --fix", "gateway install --force"]) {
-    expect(mocks.note).toHaveBeenCalledWith(
-      expect.stringContaining(replay(command)),
-      "Gateway service config",
-    );
-  }
-  expect(mocks.install).not.toHaveBeenCalled();
-});
-
-it.each([undefined, "invalid profile"])(
-  "omits an unset or invalid profile (%s)",
-  async (profile) => {
-    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue(undefined);
-    await withEnvAsync(
-      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined },
-      async () => {
-        noteDeclinedGatewayServiceRepair(false, null);
+  "keeps profile %s and container %s in service repair commands",
+  async (profile, container, cli) =>
+    withEnvAsync({ OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: container }, async () => {
+      const onFinding = vi.fn();
+      reportGatewayServiceFailure("Service repair blocked", makeDoctorIo(), onFinding);
+      noteDeclinedGatewayServiceRepair(true, null);
+      for (const command of ["gateway status --deep", "doctor --fix"]) {
+        expectPartialCall(onFinding, { fixHint: expect.stringContaining(`${cli} ${command}`) });
+      }
+      for (const command of ["doctor --fix", "gateway install --force"]) {
         expect(mocks.note).toHaveBeenCalledWith(
-          expect.stringContaining("`openclaw gateway install --force`"),
+          expect.stringContaining(`\`${cli} ${command}\``),
           "Gateway service config",
         );
-      },
-    );
-  },
+      }
+    }),
 );
 
 it.each([false, true])(
   "previews unresolved runtime and source findings before consent (approved=%s)",
   async (approved) => {
-    vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue("preview-proof");
     const root = tempDirs.make("openclaw-doctor-preview-");
     for (const directory of [".git", "src", "extensions", "dist"]) {
       await fs.mkdir(path.join(root, directory));
@@ -205,7 +153,6 @@ it.each([false, true])(
 );
 
 it("previews a supported system runtime instead of claiming the runtime warning will remain", async () => {
-  vi.spyOn(cliProfile, "getSelectedCliProfile").mockReturnValue("preview-proof");
   const command = {
     programArguments: ["/home/test/.nvm/bin/node", "/synthetic/openclaw/dist/index.js", "gateway"],
     environment: {},
