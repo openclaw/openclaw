@@ -5,6 +5,7 @@ import type {
 } from "../config/sessions/activity-summary-source.types.js";
 import { readSessionActorCompleteTranscriptFromReplica } from "../config/sessions/session-actor-replica.js";
 import { hasTranscriptMessage } from "../config/sessions/session-transcript-projection-append.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { isSubagentCoordinationHistoryInput } from "./chat-display-projection.history.js";
 import {
   ACTIVITY_SUMMARY_MAX_BYTES,
@@ -45,8 +46,11 @@ export function readActivitySummaryBatchFromReplica(
     serializedBytes > ACTIVITY_SUMMARY_MAX_BYTES && isConversation(event);
   const messageAt = (position: number) => {
     const row = messages[position];
-    return !row || isOversized(row) ? undefined : { event: row.event, seq: position + 1 };
+    return !row || isOversized(row)
+      ? undefined
+      : { event: row.event, seq: position + 1, rawSeq: row.rawSeq };
   };
+  const rawSeqAt = (messageIndex: number) => messages[messageIndex]?.rawSeq;
   return structuredClone(
     selectActivitySummaryBatch({
       previous: params.previous,
@@ -56,13 +60,15 @@ export function readActivitySummaryBatchFromReplica(
         snapshot: { generation: current.snapshot.transcript.version.generation ?? undefined },
       },
       watermark: current.snapshot.transcript.watermark,
+      rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(scope),
+      rawSeqAt,
       isOnActivePath: (entryId) =>
         current.rows.some(
           ({ event }) => isRecord(event) && event.type !== "session" && event.id === entryId,
         ),
       messageById: (id) =>
         messageAt(messages.findIndex(({ event }) => isRecord(event) && event.id === id)),
-      *recoveryRows(start, end) {
+      *recoveryRows(start, end, onByteLimit) {
         let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
         for (let i = start; i < end; i++) {
           const { event, serializedBytes } = messages[i]!;
@@ -70,10 +76,11 @@ export function readActivitySummaryBatchFromReplica(
             continue;
           }
           if (serializedBytes > remaining) {
+            onByteLimit(messages[i]!.rawSeq);
             break;
           }
           remaining -= serializedBytes;
-          yield { event, seq: i + 1 };
+          yield { event, seq: i + 1, rawSeq: messages[i]!.rawSeq };
         }
       },
       readPage: (start, count, includeEarlier = false) => {
@@ -81,12 +88,12 @@ export function readActivitySummaryBatchFromReplica(
         const hasOversizedMessages = messages
           .slice(includeEarlier ? 0 : start, end)
           .some(isOversized);
-        const events: { event: unknown; seq: number }[] = [];
+        const events: { event: unknown; seq: number; rawSeq: number }[] = [];
         let bytes = 0;
         for (let index = end - 1; index >= start; index -= 1) {
           const row = messages[index]!;
           if (bytes + row.serializedBytes <= ACTIVITY_SUMMARY_MAX_BYTES) {
-            events.push({ event: row.event, seq: index + 1 });
+            events.push({ event: row.event, seq: index + 1, rawSeq: row.rawSeq });
             bytes += row.serializedBytes;
           }
         }

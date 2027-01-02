@@ -70,24 +70,33 @@ export function preservesTranscriptSearchRows(
   );
 }
 
+export function readCommittedTranscriptRewrite(change: SessionRowChange) {
+  const committed = readFinalTranscriptAuthority(change);
+  if (!committed?.unchangedPrefix || !committed.generation) {
+    return undefined;
+  }
+  const { identity } = readPreparedSessionEntryPublicationSource(change);
+  if (!identity) {
+    return undefined;
+  }
+  const { sessionId, generation, unchangedPrefix, rawSeq } = committed;
+  return { sessionId, generation, unchangedPrefix, rawSeq, identity };
+}
+
 export function readCommittedTranscriptPrefix(
   change: SessionRowChange,
   source: Pick<TranscriptEntryAnchor, "sessionId" | "generation" | "rawSeq">,
   databaseIdentity: SessionTranscriptAuthorityReceipt["source"]["identity"],
 ): { generation: string; rawSeq: number | null } | undefined {
-  const committed = readFinalTranscriptAuthority(change);
-  if (!committed) {
-    return undefined;
-  }
-  const { sessionId, generation, unchangedPrefix, rawSeq } = committed;
+  const committed = readCommittedTranscriptRewrite(change);
   if (
-    generation &&
-    sessionId === source.sessionId &&
-    unchangedPrefix?.previousGeneration === source.generation &&
-    unchangedPrefix.firstChangedSeq > source.rawSeq &&
-    readPreparedSessionEntryPublicationSource(change).identity === databaseIdentity
+    committed &&
+    committed.identity === databaseIdentity &&
+    committed.sessionId === source.sessionId &&
+    committed.unchangedPrefix.previousGeneration === source.generation &&
+    committed.unchangedPrefix.firstChangedSeq > source.rawSeq
   ) {
-    return { generation, rawSeq };
+    return { generation: committed.generation, rawSeq: committed.rawSeq };
   }
   return undefined;
 }

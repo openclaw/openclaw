@@ -13,10 +13,12 @@ import {
   type SessionTranscriptMessageEvent,
 } from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import {
+  iterateVisibleMessageMetadata,
   selectVisibleMessageRanges,
   resolveVisibleMessagePositions,
 } from "../config/sessions/session-accessor.sqlite-reset-window.js";
 import { isOnActivePathInProjection } from "../config/sessions/session-accessor.sqlite-transcript-anchor.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
 import { assertTranscriptNavigationValid } from "../config/sessions/transcript-predicate-fields.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
@@ -32,6 +34,7 @@ function readVisibleConversationPrefix(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  onByteLimit: (rawSeq: number) => void,
 ): SessionTranscriptMessageEvent[] {
   const { database, resolved } = projection;
   const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
@@ -45,6 +48,7 @@ function readVisibleConversationPrefix(
     for (const row of iterateSqliteQuerySync(database.db, query)) {
       assertTranscriptNavigationValid(row.navigation_valid);
       if (row.serialized_bytes > remaining) {
+        onByteLimit(row.event_seq);
         break ranges;
       }
       remaining -= row.serialized_bytes;
@@ -93,6 +97,16 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
             ? (sources ??= resolveGatewaySessionStoreReadSources(discovery).sources)
             : undefined,
       );
+      const rawSeqAt = (messageIndex: number) => {
+        for (const row of iterateVisibleMessageMetadata(
+          projection,
+          messageIndex,
+          messageIndex + 1,
+        )) {
+          return row.event_seq;
+        }
+        return undefined;
+      };
       return selectActivitySummaryBatch({
         previous: params.previous,
         snapshot,
@@ -100,10 +114,12 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
           generation: projection.version.generation,
           maxSeq: projection.version.rawSeq,
         },
+        rewriteHops: params.rewriteHops ?? readTranscriptRewriteHops(params.scope),
+        rawSeqAt,
         isOnActivePath: (entryId) => isOnActivePathInProjection(projection, entryId),
         subagentCoordination,
-        recoveryRows: (start, end) =>
-          historyRows(readVisibleConversationPrefix(projection, start, end)),
+        recoveryRows: (start, end, onByteLimit) =>
+          historyRows(readVisibleConversationPrefix(projection, start, end, onByteLimit)),
         messageById: (id) =>
           readSessionTranscriptHistoryEventByIdFromProjection(projection, id, {
             currentOnly: true,

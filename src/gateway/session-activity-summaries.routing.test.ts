@@ -133,6 +133,7 @@ it("shares utility routing across the terminal recap queue and its authority che
       page: { events: [], scannedMessages: 0 },
       notes: [],
       omitted: false,
+      verifiedRawSeq: 1,
     };
   });
   const sessions = agentIds.flatMap((agentId) =>

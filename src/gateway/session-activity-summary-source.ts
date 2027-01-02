@@ -9,6 +9,7 @@ import {
 } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { resolveSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { startSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
+import { readTranscriptRewriteHops } from "../config/sessions/session-transcript-rewrite-continuity.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { readActivitySummaryBatchFromReplica } from "./session-activity-summary-replica.js";
@@ -28,8 +29,10 @@ export async function readActivitySummarySource(
     storePath: resolveOpenClawAgentSqlitePath(options),
   };
   const admission = resolveSessionTranscriptReadFence(resolved);
+  const rewriteHops = params.rewriteHops ?? readTranscriptRewriteHops(scope);
   const resident =
-    !admission && readActivitySummaryBatchFromReplica({ scope, previous: params.previous });
+    !admission &&
+    readActivitySummaryBatchFromReplica({ scope, previous: params.previous, rewriteHops });
   if (resident) {
     return resident;
   }
@@ -65,6 +68,7 @@ export async function readActivitySummarySource(
         },
         scope,
         previous: params.previous,
+        rewriteHops,
         admission,
       });
       assertCurrent();

@@ -17,6 +17,7 @@ const ActivitySummarySchema = z.object({
   coveredMessages: z.number().int().nonnegative(),
   totalMessages: z.number().int().nonnegative(),
   omittedContent: z.boolean(),
+  verifiedRawSeq: z.number().int().nonnegative().optional(),
 });
 export type SessionActivitySummary = z.infer<typeof ActivitySummarySchema>;
 

@@ -6,6 +6,10 @@ import type {
   SessionActivitySummaryBatchResult,
 } from "../config/sessions/activity-summary-source.types.js";
 import { ACTIVITY_SUMMARY_FORMAT_REVISION } from "../config/sessions/activity-summary.js";
+import {
+  transcriptRewritePreservesCoveredPrefix,
+  type TranscriptRewriteHop,
+} from "../config/sessions/session-transcript-rewrite-continuity.js";
 import { projectAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import {
   extractAssistantTextForPhase,
@@ -33,7 +37,12 @@ import { projectTranscriptEntryMessage } from "./session-transcript-entry-messag
 import type { SubagentCoordinationDisplayResolver } from "./session-transcript-read.types.js";
 
 type Batch = NonNullable<SessionActivitySummaryBatchResult>;
-type Row = { event: unknown; seq: number };
+type Row = { event: unknown; seq: number; eventSeq?: number; rawSeq?: number };
+
+function rowRawSeq(row: Row | undefined): number | undefined {
+  const seq = row?.eventSeq ?? row?.rawSeq;
+  return typeof seq === "number" && Number.isSafeInteger(seq) ? seq : undefined;
+}
 
 export const ACTIVITY_SUMMARY_MAX_BYTES = 128 * 1024;
 
@@ -72,10 +81,16 @@ export function selectActivitySummaryBatch(params: {
   previous: SessionActivitySummaryBatchInput["previous"];
   snapshot: Batch["snapshot"];
   watermark: Batch["watermark"];
+  rewriteHops?: readonly TranscriptRewriteHop[];
+  rawSeqAt?: (messageIndex: number) => number | undefined;
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
   messageById: (id: string) => Row | undefined;
-  recoveryRows: (start: number, end: number) => Iterable<Row>;
+  recoveryRows: (
+    start: number,
+    end: number,
+    onByteLimit: (rawSeq: number) => void,
+  ) => Iterable<Row>;
   readPage: (
     start: number,
     count: number,
@@ -84,9 +99,16 @@ export function selectActivitySummaryBatch(params: {
 }): Batch {
   const { snapshot, watermark } = params;
   let previous = params.previous;
+  const previousBoundary = previous?.verifiedRawSeq ?? previous?.maxSeq ?? undefined;
   if (
     previous &&
-    (previous.generation !== (snapshot.snapshot.generation ?? null) ||
+    ((previous.generation !== (snapshot.snapshot.generation ?? null) &&
+      !transcriptRewritePreservesCoveredPrefix({
+        hops: params.rewriteHops ?? [],
+        previousGeneration: previous.generation,
+        currentGeneration: snapshot.snapshot.generation ?? null,
+        coveredRawSeq: previousBoundary,
+      })) ||
       previous.coveredMessages > snapshot.totalMessages ||
       (previous.leafEntryId && !params.isOnActivePath(previous.leafEntryId)))
   ) {
@@ -136,13 +158,29 @@ export function selectActivitySummaryBatch(params: {
   const recovery = createChatHistoryRecoveryProjection(display);
   recovery.append(page.events.flatMap(projectRow));
   const next = covered + page.scannedMessages;
+  let verifiedRawSeq = Math.max(
+    previous ? (previousBoundary ?? 0) : 0,
+    (next > 0 ? params.rawSeqAt?.(next - 1) : 0) ??
+      page.events.reduce((max, row) => Math.max(max, rowRawSeq(row) ?? 0), 0),
+  );
   if (recovery.pending && next < snapshot.totalMessages) {
     const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
-    for (const row of params.recoveryRows(next, end)) {
+    let blockedRawSeq: number | undefined;
+    const rows = params.recoveryRows(next, end, (rawSeq) => {
+      blockedRawSeq = rawSeq;
+    });
+    for (const row of rows) {
+      verifiedRawSeq = Math.max(verifiedRawSeq, rowRawSeq(row) ?? 0);
       recovery.append(projectRow(row));
       if (!recovery.pending) {
         break;
       }
+    }
+    if (recovery.pending) {
+      verifiedRawSeq = Math.max(
+        verifiedRawSeq,
+        blockedRawSeq ?? params.rawSeqAt?.(end - 1) ?? watermark.maxSeq ?? Number.MAX_SAFE_INTEGER,
+      );
     }
   }
   const firstSeq = page.events[0]?.seq ?? 0;
@@ -200,5 +238,6 @@ export function selectActivitySummaryBatch(params: {
     page: { ...page, events: page.events.map(({ event }) => ({ event })) },
     notes,
     omitted: earlierOmission === true || page.hasOversizedMessages === true,
+    verifiedRawSeq,
   };
 }

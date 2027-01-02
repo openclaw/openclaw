@@ -394,7 +394,8 @@ export function createSessionActivitySummaries(deps: {
         state.dirty = true;
         return;
       }
-      const { previous, snapshot, watermark, covered, page, omitted, notes } = source;
+      const { previous, snapshot, watermark, covered, page, omitted, notes, verifiedRawSeq } =
+        source;
       const restyle =
         previous && (previous.formatRevision ?? 1) < ACTIVITY_SUMMARY_TEXT_FORMAT_REVISION;
       if (
@@ -526,6 +527,7 @@ export function createSessionActivitySummaries(deps: {
         coveredMessages: covered + page.scannedMessages,
         totalMessages: snapshot.totalMessages,
         omittedContent: omitted,
+        verifiedRawSeq,
       };
       assertCurrent();
       const committed =

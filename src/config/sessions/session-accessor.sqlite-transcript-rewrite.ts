@@ -30,6 +30,7 @@ import {
   shouldRebuildSessionTranscriptIndexSynchronously,
 } from "./session-transcript-index.js";
 import { reconcileRewrittenTranscriptIndex } from "./session-transcript-reconcile.js";
+import "./session-transcript-rewrite-continuity.js";
 import {
   isRecordingConfirmation,
   transcriptRewritePreservesActivePath,
