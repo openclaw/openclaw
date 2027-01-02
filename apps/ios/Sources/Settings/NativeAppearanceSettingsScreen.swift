@@ -1,41 +1,53 @@
-import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
-/// Settings › Appearance. Light and dark belong to this device; `AppearanceChoices` owns the theme and the accent,
-/// which belong to the person.
 struct NativeAppearanceSettingsScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(AppAppearanceModel.self) private var appearanceModel
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var textScale = 1.0
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var choices = AppearanceChoices()
+    @State private var preview: AppearanceChoices.Theme?
     /// The color picker's own value until it is saved.
     @State private var customColor: Color?
 
     private static let textMargin: CGFloat = 36
 
     var body: some View {
-        VStack(spacing: 0) {
-            self.stage
+        ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    self.colorModePicker
                     self.notice
                     self.themeSection
                     self.accentSection
+                    self.deviceSection
                 }
-                .padding(.top, 16)
+                .frame(maxWidth: 680)
                 .padding(.bottom, 24)
+            }
+            .onChange(of: self.choices.failed) { _, failed in
+                guard let failed else { return }
+                scroll.scrollTo(failed)
+                AccessibilityNotification.Announcement(String(localized: Self.failureText(failed))).post()
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(item: self.$preview) { theme in
+            AppearanceThemePreview(choices: self.choices, selectedID: theme.id) { id in
+                self.preview = nil
+                self.choices.save(.theme(id), to: self.appModel)
+            }
+        }
         .task(id: [
             AnyHashable(self.appModel.operatorAuthorityGeneration),
             AnyHashable(self.appModel.isOperatorGatewayConnected),
-        ]) { await self.choices.load(from: self.appModel) }
+        ]) {
+            self.preview = nil
+            await self.choices.load(from: self.appModel)
+        }
         .onChange(of: self.choices.selection.themeID) { _, id in
             // Imported in the Control UI while this screen was open.
             if !self.choices.themes.contains(where: { $0.id == id }) {
@@ -43,68 +55,7 @@ struct NativeAppearanceSettingsScreen: View {
             }
         }
         .onChange(of: self.choices.shown.accent, initial: true) { self.choices.rememberCustomAccent() }
-        .onChange(of: self.choices.failed) { _, failed in
-            guard let failed else { return }
-            AccessibilityNotification.Announcement(String(localized: Self.failureText(failed))).post()
-        }
     }
-
-    // MARK: - Preview
-
-    private var stage: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        return OpenClawChatAppearanceSample(
-            agentName: self.appModel.activeAgentName, userAccent: OpenClawBrand.accent)
-            .containerRelativeFrame(.vertical) { height, _ in min(332, height * 0.5) }
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
-            .padding(.horizontal, OpenClawProMetric.pagePadding)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text(verbatim: String(
-                format: String(localized: "Preview of %@"), self.choices.shown.displayName)))
-            .accessibilityAddTraits(.isImage)
-    }
-
-    // MARK: - Light and dark
-
-    private var colorModePicker: some View {
-        let onlyMode = OpenClawAppearanceStore.shared.appearance.palette.onlyMode
-        return ZStack {
-            Picker(selection: Binding(
-                get: { self.appearanceModel.preference },
-                set: { self.appearanceModel.select($0) }))
-            {
-                Text("System").tag(AppAppearancePreference.system)
-                Text("Light").tag(AppAppearancePreference.light)
-                Text("Dark").tag(AppAppearancePreference.dark)
-            } label: {
-                Text("Color mode").font(SettingsType.label)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityIdentifier("Appearance.ColorMode")
-            // Keeps its space, so nothing moves between themes.
-            .opacity(onlyMode == nil ? 1 : 0)
-            .accessibilityHidden(onlyMode != nil)
-            .disabled(onlyMode != nil)
-            if let onlyMode {
-                Text(onlyMode == .dark
-                    ? "This theme only has a dark version"
-                    : "This theme only has a light version")
-                    .font(OpenClawType.subhead)
-                    .foregroundStyle(SettingsInk.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .tertiarySystemFill), in: .rect(cornerRadius: 18, style: .continuous))
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.horizontal, OpenClawProMetric.pagePadding)
-    }
-
-    // MARK: - Connection
 
     @ViewBuilder private var notice: some View {
         switch self.choices.access {
@@ -137,7 +88,9 @@ struct NativeAppearanceSettingsScreen: View {
     }
 
     /// The failure sits beside the title of the choice that did not save, or under it in large text.
-    private func sectionHeader(_ title: LocalizedStringKey, failed: AppearanceChoices.Change?) -> some View {
+    private func sectionHeader(
+        _ title: LocalizedStringKey, failed: AppearanceChoices.Change?, top: CGFloat = 16) -> some View
+    {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 self.sectionTitle(title)
@@ -150,8 +103,8 @@ struct NativeAppearanceSettingsScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.top, 22)
-        .padding(.bottom, 9 - ChoiceRing.reach)
+        .padding(.top, top)
+        .padding(.bottom, 9)
         .padding(.horizontal, Self.textMargin)
     }
 
@@ -166,6 +119,7 @@ struct NativeAppearanceSettingsScreen: View {
             Text(Self.failureText(failed))
                 .font(SettingsType.footnote)
                 .accessibilityIdentifier("Appearance.Failure")
+                .id(failed)
         }
     }
 
@@ -173,91 +127,97 @@ struct NativeAppearanceSettingsScreen: View {
         failed.isTheme ? "Couldn’t save your theme. Try again." : "Couldn’t save your accent. Try again."
     }
 
-    // MARK: - Theme
-
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            self.sectionHeader("Theme", failed: self.choices.failed.flatMap { $0.isTheme ? $0 : nil })
-            ScrollViewReader { rail in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 10) {
-                        ForEach(self.choices.themes) { self.themeCard($0) }
+        let count = self.typeSize >= .xxLarge ? 2 : 3
+        return VStack(alignment: .leading, spacing: 0) {
+            self.sectionHeader("Theme", failed: self.choices.failed.flatMap { $0.isTheme ? $0 : nil }, top: 8)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: count), spacing: 10) {
+                ForEach(self.choices.themes) { theme in
+                    let status = self.choices.status(of: .theme(theme.id))
+                    Button { self.preview = theme } label: {
+                        ThemeCard(
+                            theme: theme,
+                            colors: theme.appearance?.palette.colors(dark: self.colorScheme == .dark),
+                            accent: theme.id == self.choices.shown.themeID ? Self.rgb(self.choices.shown.accent) : nil,
+                            status: status,
+                            scale: self.textScale)
                     }
-                    .padding(.horizontal, OpenClawProMetric.pagePadding)
-                    .padding(.vertical, ChoiceRing.reach)
-                }
-                .scrollIndicators(.hidden)
-                .onChange(of: self.choices.themes.map(\.id), initial: true) {
-                    rail.scrollTo(self.choices.shown.themeID, anchor: .center)
-                }
-                .onChange(of: self.choices.shown.themeID) { _, id in
-                    withAnimation { rail.scrollTo(id, anchor: .center) }
+                    .modifier(ChoiceButton(label: Text(verbatim: theme.name), status: status))
+                    .accessibilityIdentifier("Appearance.Theme.\(theme.id)")
                 }
             }
-            .disabled(self.choices.access != .full)
+            .padding(.horizontal, OpenClawProMetric.pagePadding)
         }
     }
-
-    private func themeCard(_ theme: AppearanceChoices.Theme) -> some View {
-        let status = self.choices.status(of: .theme(theme.id))
-        return Button {
-            self.choices.save(.theme(theme.id), to: self.appModel)
-        } label: {
-            ThemeCard(
-                name: theme.name,
-                colors: theme.appearance?.palette.colors(dark: self.colorScheme == .dark),
-                face: theme.appearance?.typography.chatDisplay,
-                accent: theme.id == self.choices.shown.themeID ? Self.rgb(self.choices.shown.accent) : nil,
-                status: status,
-                textScale: self.textScale)
-        }
-        .modifier(ChoiceButton(label: Text(verbatim: theme.name), status: status))
-        .accessibilityIdentifier("Appearance.Theme.\(theme.id)")
-        .id(theme.id)
-    }
-
-    // MARK: - Accent
 
     private var accentSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let columns = self.typeSize >= .xxLarge ? 4 : 6
+        let presets = AppearanceChoices.accentPresets
+        let firstRowCount = columns - 2
+        return VStack(alignment: .leading, spacing: 0) {
             self.sectionHeader("Accent", failed: self.choices.failed.flatMap { $0.isTheme ? nil : $0 })
-            HStack(spacing: 0) {
-                ScrollView(.horizontal) {
+            VStack(spacing: 3) {
+                HStack(spacing: 0) {
+                    self.accentButton("Default", hex: nil)
+                        .frame(width: columns == 6 ? 112 : 156)
+                    ForEach(presets.prefix(firstRowCount), id: \.hex) { preset in
+                        self.accentButton(preset.name, hex: preset.hex)
+                    }
+                }
+                ForEach(Array(stride(from: firstRowCount, to: presets.count, by: columns)), id: \.self) { start in
                     HStack(spacing: 0) {
-                        self.accentButton("Theme", hex: nil)
-                        ForEach(AppearanceChoices.accentPresets, id: \.hex) { preset in
+                        ForEach(presets.dropFirst(start).prefix(columns), id: \.hex) { preset in
                             self.accentButton(preset.name, hex: preset.hex)
                         }
-                        if let customAccent = self.choices.customAccent {
-                            self.accentButton("Custom", hex: customAccent)
+                        if start + columns >= presets.count {
+                            if let custom = self.choices.customAccent, self.choices.shown.accent != custom {
+                                self.accentButton("Custom", hex: custom)
+                            }
+                            self.customPicker
                         }
                     }
-                    .padding(.leading, OpenClawProMetric.pagePadding - ChoiceRing.reach)
-                    .padding(.trailing, 20)
                 }
-                .scrollIndicators(.hidden)
-                .mask {
-                    HStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: 26)
-                    }
-                }
-                ColorPicker("Custom color", selection: self.customColorBinding, supportsOpacity: false)
-                    .labelsHidden()
-                    .frame(minWidth: 44, minHeight: 44)
-                    .padding(.trailing, OpenClawProMetric.pagePadding - ChoiceRing.reach)
-                    .task(id: self.customColor) { await self.saveCustomColor() }
-                    .accessibilityIdentifier("Appearance.Accent.custom")
             }
+            .padding(8)
+            .appearanceCard()
             .disabled(self.choices.access != .full)
             if self.choices.access == .full {
                 SettingsFootnote("Your theme and accent also apply in the Control UI.")
                     .foregroundStyle(SettingsInk.secondary)
-                    .padding(.top, 12 - ChoiceRing.reach)
+                    .padding(.top, 9)
                     .padding(.horizontal, Self.textMargin)
             }
         }
+    }
+
+    private var customPicker: some View {
+        let status = self.choices.customAccent.flatMap { self.choices.status(of: .accent($0)) }
+        let center = status == nil ? nil : Self.rgb(self.choices.customAccent)
+        return ColorPicker("Custom color", selection: self.customColorBinding, supportsOpacity: false)
+            .labelsHidden()
+            .scaleEffect(1.25)
+            .frame(width: 36, height: 36)
+            .overlay {
+                Circle()
+                    .fill(self.customColor ?? center.map { Color(appearanceRGB: $0) }
+                        ?? Color(uiColor: .secondarySystemGroupedBackground))
+                    .frame(width: 27, height: 27)
+                    .overlay {
+                        if status == .saving {
+                            ProgressView().controlSize(.small)
+                        } else if status == .selected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(OpenClawBrand.accentFillForeground)
+                        }
+                    }
+                    .allowsHitTesting(false)
+            }
+            .modifier(ChoiceRing(cornerRadius: 18, selected: status == .selected))
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .accessibilityAddTraits(status == .selected ? .isSelected : [])
+            .task(id: self.customColor) { await self.saveCustomColor() }
+            .accessibilityIdentifier("Appearance.Accent.custom")
     }
 
     private func accentButton(_ name: LocalizedStringResource, hex: String?) -> some View {
@@ -265,14 +225,75 @@ struct NativeAppearanceSettingsScreen: View {
         return Button {
             self.choices.save(.accent(hex), to: self.appModel)
         } label: {
-            AccentSwatch(
-                title: hex == nil ? name : nil,
-                rgb: Self.rgb(hex) ?? self.themeAccent,
-                status: status,
-                textScale: self.textScale)
+            AccentSwatch(title: hex == nil ? name : nil, rgb: Self.rgb(hex) ?? self.themeAccent, status: status)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .contentShape(Rectangle())
         }
         .modifier(ChoiceButton(label: Text(name), status: status))
         .accessibilityIdentifier("Appearance.Accent.\(hex ?? "theme")")
+    }
+
+    private var deviceSection: some View {
+        @Bindable var appearance = ControlUIAppearance.shared
+        return VStack(alignment: .leading, spacing: 0) {
+            self.sectionHeader(UIDevice.current.userInterfaceIdiom == .pad ? "This iPad" : "This iPhone", failed: nil)
+            VStack(spacing: 0) {
+                Toggle(isOn: $appearance.useThemeFonts) {
+                    Text("Use theme fonts").font(SettingsType.label)
+                }
+                .tint(OpenClawBrand.switchOn)
+                .accessibilityIdentifier("Appearance.UseThemeFonts")
+                .appearanceRow()
+                Divider().padding(.leading, 16)
+                self.modeRow
+            }
+            .appearanceCard()
+        }
+    }
+
+    @ViewBuilder private var modeRow: some View {
+        if let only = OpenClawAppearanceStore.shared.appearance.palette.onlyMode {
+            HStack {
+                Text("Mode").font(SettingsType.label)
+                Spacer()
+                Text(only == .dark ? "Dark only" : "Light only")
+                    .font(SettingsType.value)
+                    .foregroundStyle(SettingsInk.secondary)
+            }
+            .appearanceRow()
+            .accessibilityElement(children: .combine)
+        } else {
+            Menu {
+                Picker(selection: Binding(
+                    get: { self.appearanceModel.preference },
+                    set: { self.appearanceModel.select($0) }))
+                {
+                    ForEach(AppAppearancePreference.allCases) { mode in
+                        Text(mode.title).font(SettingsType.label).tag(mode)
+                    }
+                } label: {
+                    Text("Mode").font(SettingsType.label)
+                }
+                .pickerStyle(.inline)
+            } label: {
+                HStack {
+                    Text("Mode").font(SettingsType.label)
+                    Spacer()
+                    Text(self.appearanceModel.preference.title)
+                        .font(SettingsType.value)
+                        .foregroundStyle(SettingsInk.secondary)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(OpenClawType.captionSemiBold)
+                        .foregroundStyle(.tertiary)
+                }
+                .appearanceRow()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(Text("Mode"))
+            .accessibilityValue(Text(self.appearanceModel.preference.title))
+            .accessibilityIdentifier("Appearance.ColorMode")
+        }
     }
 
     private var themeAccent: UInt32 {
@@ -281,7 +302,7 @@ struct NativeAppearanceSettingsScreen: View {
 
     private var customColorBinding: Binding<Color> {
         Binding(
-            get: { self.customColor ?? Color(rgb: Self.rgb(self.choices.shown.accent) ?? self.themeAccent) },
+            get: { self.customColor ?? Color(appearanceRGB: Self.rgb(self.choices.shown.accent) ?? self.themeAccent) },
             set: { self.customColor = $0 })
     }
 
@@ -319,7 +340,6 @@ private struct ChoiceButton: ViewModifier {
 private struct ChoiceRing: ViewModifier {
     static let reach: CGFloat = 5
 
-    @Environment(\.colorSchemeContrast) private var contrast
     let cornerRadius: CGFloat
     let selected: Bool
 
@@ -328,99 +348,125 @@ private struct ChoiceRing: ViewModifier {
             RoundedRectangle(cornerRadius: self.cornerRadius + Self.reach, style: .continuous)
                 .strokeBorder(Color(uiColor: .label), lineWidth: 2)
                 .padding(-Self.reach)
-                .opacity(self.selected ? (self.contrast == .increased ? 1 : 0.55) : 0)
+                .opacity(self.selected ? 1 : 0)
         }
     }
 }
 
-/// A theme as its name in its own typeface, on its own canvas, with its accent.
-private struct ThemeCard: View {
-    let name: String
-    /// Nil until the theme's definition arrives.
-    let colors: OpenClawThemeColors?
-    let face: OpenClawFontFace?
-    let accent: UInt32?
-    let status: AppearanceChoices.Status?
-    let textScale: CGFloat
-
-    var body: some View {
-        let scale = min(self.textScale, 1.8)
-        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        let face = self.face ?? OpenClawThemeTypography.native.chatDisplay
-        let nameSize = 17 * self.textScale
-        let nameFont = OpenClawType.themeNameUIFont(in: face, size: nameSize)
-        let nameWidth = (self.name as NSString).size(withAttributes: [.font: nameFont]).width.rounded(.up)
-        let ink = self.colors.map { Color(rgb: $0.strongText) } ?? .primary
-        Text(verbatim: self.name)
-            .font(OpenClawType.themeName(in: face, size: nameSize))
-            .foregroundStyle(ink)
-            .lineLimit(2)
-            .minimumScaleFactor(0.7)
-            .multilineTextAlignment(.leading)
-            .padding(EdgeInsets(top: 30 * scale, leading: 13, bottom: 11, trailing: 14))
-            .frame(
-                width: min(max(nameWidth + 28, 128 * scale), 176 * scale),
-                height: 88 * scale,
-                alignment: .bottomLeading)
-            .background(self.colors.map { Color(rgb: $0.canvas) } ?? Color(uiColor: .tertiarySystemFill), in: shape)
-            .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
-            .overlay(alignment: .topTrailing) {
-                Group {
-                    if self.status == .saving {
-                        ProgressView().controlSize(.small).tint(ink)
-                    } else if let colors {
-                        Circle().fill(Color(rgb: self.accent ?? colors.accentFill))
-                    }
-                }
-                .frame(width: 18 * scale, height: 18 * scale)
-                .padding(10)
-            }
-            .contentShape(shape)
-            .modifier(ChoiceRing(cornerRadius: 18, selected: self.status == .selected))
+extension AppAppearancePreference {
+    fileprivate var title: LocalizedStringResource {
+        switch self {
+        case .system: LocalizedStringResource("System")
+        case .light: LocalizedStringResource("Light")
+        case .dark: LocalizedStringResource("Dark")
+        }
     }
 }
 
-/// An accent as a circle, or the theme's own as a labeled pill.
+extension View {
+    fileprivate func appearanceCard() -> some View {
+        self.background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 24))
+            .padding(.horizontal, OpenClawProMetric.pagePadding)
+    }
+
+    fileprivate func appearanceRow() -> some View {
+        self.padding(.horizontal, 16).padding(.vertical, 9).frame(minHeight: 52)
+    }
+}
+
+private struct ThemeCard: View {
+    let theme: AppearanceChoices.Theme
+    let colors: OpenClawThemeColors?
+    let accent: UInt32?
+    let status: AppearanceChoices.Status?
+    let scale: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let face = self.theme.appearance?.typography.chatDisplay ?? OpenClawThemeTypography.native.chatDisplay
+        let ink = self.colors.map { Color(appearanceRGB: $0.strongText) } ?? .primary
+        let canvas = self.colors.map { Color(appearanceRGB: $0.canvas) } ?? Color(uiColor: .tertiarySystemFill)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 0) {
+                if self.status == .saving {
+                    ProgressView().controlSize(.small).tint(ink)
+                } else if self.status == .selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(canvas)
+                        .frame(width: 18, height: 18)
+                        .background(ink, in: .circle)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 18)
+            .overlay(alignment: .trailing) {
+                if let colors {
+                    GeometryReader { proxy in
+                        Capsule().fill(Color(appearanceRGB: self.accent ?? colors.accent).opacity(0.15))
+                            .frame(width: proxy.size.width * 0.48, height: 15)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(alignment: .bottom, spacing: 4) {
+                Text(verbatim: self.theme.name)
+                    .font(OpenClawType.themeName(in: face, size: 15 * self.scale))
+                    .foregroundStyle(ink)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let colors {
+                    Circle().fill(Color(appearanceRGB: self.accent ?? colors.accentFill))
+                        .frame(width: 14, height: 14).padding(.bottom, 1)
+                }
+            }
+        }
+        .padding(EdgeInsets(top: 8, leading: 11, bottom: 9, trailing: 10))
+        .frame(height: 70 * max(1, self.scale))
+        .background(canvas, in: shape)
+        .overlay { shape.strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
+        .contentShape(shape)
+        .modifier(ChoiceRing(cornerRadius: 16, selected: self.status == .selected))
+    }
+}
+
 private struct AccentSwatch: View {
     let title: LocalizedStringResource?
     let rgb: UInt32
     let status: AppearanceChoices.Status?
-    let textScale: CGFloat
 
     var body: some View {
-        let size = 34 * min(self.textScale, 1.8)
-        Group {
-            if let title {
-                Text(title)
-                    .font(OpenClawType.subheadSemiBold)
-                    .foregroundStyle(self.ink(contrast: 4.5))
-                    .opacity(self.status == .saving ? 0 : 1)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: size)
-            } else {
-                Color.clear.frame(width: size, height: size)
-            }
-        }
-        .background(Color(rgb: self.rgb), in: .capsule)
-        .overlay {
+        HStack(spacing: 4) {
             if self.status == .saving {
-                ProgressView().controlSize(.small).tint(self.ink(contrast: 3))
+                ProgressView().controlSize(.small).tint(self.ink)
+            } else if self.status == .selected {
+                Image(systemName: "checkmark").font(.system(size: self.title == nil ? 16 : 12, weight: .bold))
+            }
+            if let title {
+                Text(title).font(OpenClawType.subheadSemiBold).minimumScaleFactor(0.75)
             }
         }
-        .modifier(ChoiceRing(cornerRadius: size / 2, selected: self.status == .selected))
-        .padding(ChoiceRing.reach)
-        .contentShape(Rectangle())
+        .foregroundStyle(self.ink)
+        .padding(.horizontal, self.title == nil ? 0 : 5)
+        .frame(width: self.title == nil ? 36 : nil)
+        .frame(maxWidth: self.title == nil ? 36 : .infinity, minHeight: 36)
+        .background(Color(appearanceRGB: self.rgb), in: .capsule)
+        .modifier(ChoiceRing(cornerRadius: 18, selected: self.status == .selected))
+        .padding(.horizontal, self.title == nil ? 0 : 8)
     }
 
-    private func ink(contrast: Double) -> Color {
+    private var ink: Color {
         var colors = OpenClawThemePalette.native.light
         colors.accentFill = self.rgb
-        return Color(rgb: colors.accentFillInk(contrast: contrast))
+        return Color(appearanceRGB: colors.accentFillInk(contrast: self.title == nil ? 3 : 4.5))
     }
 }
 
 extension Color {
-    fileprivate init(rgb: UInt32) {
+    init(appearanceRGB rgb: UInt32) {
         self.init(
             red: Double(rgb >> 16 & 0xFF) / 255,
             green: Double(rgb >> 8 & 0xFF) / 255,

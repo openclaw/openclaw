@@ -4,7 +4,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as boundaryFileRead from "../infra/boundary-file-read.js";
@@ -88,6 +98,7 @@ writeFileSync(localIconPath, PNG_BYTES);
 const ACTIVITY_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M2 2h20v20H2z"/></svg>';
 const activityIconPath = path.join(iconFixtureDir, "activity.svg");
+writeFileSync(activityIconPath, ACTIVITY_SVG);
 const ACTIVITY_ROUTE = {
   label: "activity",
   pathname: "/__openclaw__/plugin-activity-icon/firecrawl",
@@ -160,27 +171,15 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.fetchWithSsrFGuard.mockReset();
   mocks.fetchWithSsrFGuard.mockRejectedValue(new Error("page unavailable"));
-  writeFileSync(localIconPath, PNG_BYTES);
-  writeFileSync(activityIconPath, ACTIVITY_SVG);
   mocks.resolveActivityIconSource.mockReset();
-  mocks.resolveActivityIconSource.mockResolvedValue({
-    kind: "file",
-    path: activityIconPath,
-    rootPath: iconFixtureDir,
-  });
+  mocks.resolveActivityIconSource.mockResolvedValue(fileIcon(activityIconPath));
   configForRequest = () => testConfig;
   mocks.authorize.mockReset();
   mocks.authorize.mockReturnValue({
     authMethod: "token",
     operatorScopes: ["operator.admin", "operator.read"],
   });
-  mocks.resolveIconSource.mockResolvedValue([
-    {
-      kind: "file",
-      path: localIconPath,
-      rootPath: iconFixtureDir,
-    },
-  ]);
+  mocks.resolveIconSource.mockResolvedValue([fileIcon(localIconPath)]);
   mocks.resolveCatalogIconUrl.mockImplementation(({ iconUrl }) => iconUrl);
   mocks.readImageMetadata.mockReturnValue({ width: 1, height: 1 });
   mocks.encodeImage.mockResolvedValue({ data: NORMALIZED_PNG_BYTES });
@@ -189,6 +188,16 @@ beforeEach(() => {
     contentType: "image/png",
   });
 });
+
+function fileIcon(iconPath: string, rootPath = iconFixtureDir) {
+  return { kind: "file", path: iconPath, rootPath };
+}
+
+function expectNoIconLookup() {
+  expect(mocks.resolveIconSource).not.toHaveBeenCalled();
+  expect(mocks.resolveActivityIconSource).not.toHaveBeenCalled();
+  expect(mocks.resolveCatalogIconUrl).not.toHaveBeenCalled();
+}
 
 function request(
   pathname: string,
@@ -319,6 +328,7 @@ describe("Control UI plugin and catalog icon routes", () => {
     "normalizes APNG $label bytes declared as $contentType to PNG",
     async ({ label, pathname, contentType }) => {
       if (label === "plugin") {
+        onTestFinished(() => writeFileSync(localIconPath, PNG_BYTES));
         writeFileSync(localIconPath, APNG_BYTES);
       } else {
         mocks.readRemoteMediaBuffer.mockResolvedValueOnce({ buffer: APNG_BYTES, contentType });
@@ -489,9 +499,7 @@ describe("Control UI plugin and catalog icon routes", () => {
       expect(response.status).toBe(404);
       await expect(response.text()).resolves.toBe("Not Found");
       expect(mocks.authorize).toHaveBeenCalledOnce();
-      expect(mocks.resolveIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveActivityIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveCatalogIconUrl).not.toHaveBeenCalled();
+      expectNoIconLookup();
       expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
     },
   );
@@ -520,9 +528,7 @@ describe("Control UI plugin and catalog icon routes", () => {
       });
 
       expect(response.status).toBe(401);
-      expect(mocks.resolveIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveActivityIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveCatalogIconUrl).not.toHaveBeenCalled();
+      expectNoIconLookup();
       expect(mocks.readRemoteMediaBuffer).not.toHaveBeenCalled();
     },
   );
@@ -607,13 +613,7 @@ describe("Control UI plugin and catalog icon routes", () => {
   });
 
   it("serves a portable package icon without making a remote request", async () => {
-    mocks.resolveIconSource.mockResolvedValueOnce([
-      {
-        kind: "file",
-        path: localIconPath,
-        rootPath: iconFixtureDir,
-      },
-    ]);
+    mocks.resolveIconSource.mockResolvedValueOnce([fileIcon(localIconPath)]);
 
     const response = await request("/__openclaw__/plugin-icon/local-plugin");
 
@@ -633,6 +633,7 @@ describe("Control UI plugin and catalog icon routes", () => {
   });
 
   it("closes the descriptor when rejecting an empty package icon", async () => {
+    onTestFinished(() => writeFileSync(localIconPath, PNG_BYTES));
     writeFileSync(localIconPath, "");
     let tracked: { fd: number; closed: boolean } | undefined;
     const openRootFile = boundaryFileRead.openRootFile;
@@ -679,13 +680,7 @@ describe("Control UI plugin and catalog icon routes", () => {
     writeFileSync(path.join(outsidePath, "icon.png"), PNG_BYTES);
     renameSync(assetsPath, displacedAssetsPath);
     symlinkSync(outsidePath, assetsPath, "dir");
-    mocks.resolveIconSource.mockResolvedValueOnce([
-      {
-        kind: "file",
-        path: iconPath,
-        rootPath: packageRoot,
-      },
-    ]);
+    mocks.resolveIconSource.mockResolvedValueOnce([fileIcon(iconPath, packageRoot)]);
 
     const response = await request("/__openclaw__/plugin-icon/swapped-package");
 
@@ -699,13 +694,7 @@ describe("Control UI plugin and catalog icon routes", () => {
       const fixtureRoot = tempDirs.make("openclaw-plugin-icon-fifo-");
       const iconPath = path.join(fixtureRoot, "icon.png");
       execFileSync("mkfifo", [iconPath]);
-      mocks.resolveIconSource.mockResolvedValueOnce([
-        {
-          kind: "file",
-          path: iconPath,
-          rootPath: fixtureRoot,
-        },
-      ]);
+      mocks.resolveIconSource.mockResolvedValueOnce([fileIcon(iconPath, fixtureRoot)]);
       const delayedWriter = setTimeout(() => writeFileSync(iconPath, PNG_BYTES), 250);
       const startedAt = performance.now();
 
@@ -879,9 +868,7 @@ describe("Control UI plugin and catalog icon routes", () => {
 
       expect(response.status).toBe(405);
       expect(response.headers.get("allow")).toBe("GET, HEAD");
-      expect(mocks.resolveIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveActivityIconSource).not.toHaveBeenCalled();
-      expect(mocks.resolveCatalogIconUrl).not.toHaveBeenCalled();
+      expectNoIconLookup();
     },
   );
 
@@ -978,6 +965,7 @@ describe("compact plugin activity icons", () => {
     ["entity declaration", Buffer.from('<!DOCTYPE svg [<!ENTITY x "secret">]>' + ACTIVITY_SVG)],
     ["empty file", Buffer.alloc(0)],
   ])("rejects %s without rasterizing", async (_label, bytes) => {
+    onTestFinished(() => writeFileSync(activityIconPath, ACTIVITY_SVG));
     writeFileSync(activityIconPath, bytes);
     const response = await request(ACTIVITY_ROUTE.pathname);
     expect(response.status).toBe(404);
@@ -991,11 +979,9 @@ describe("compact plugin activity icons", () => {
     const root = tempDirs.make("activity-icon-package-");
     const linked = path.join(root, "assets");
     symlinkSync(outside, linked, "dir");
-    mocks.resolveActivityIconSource.mockResolvedValue({
-      kind: "file",
-      path: path.join(linked, "activity.svg"),
-      rootPath: root,
-    });
+    mocks.resolveActivityIconSource.mockResolvedValue(
+      fileIcon(path.join(linked, "activity.svg"), root),
+    );
     expect((await request(ACTIVITY_ROUTE.pathname)).status).toBe(404);
     expect(mocks.encodeImage).not.toHaveBeenCalled();
   });
@@ -1028,9 +1014,7 @@ describe("hard-linked bundled plugin icons", () => {
 
   it("serves a hard-linked bundled plugin icon", async () => {
     const linked = hardlinkFixture(localIconPath, "hardlinked-bundled-icon.png");
-    mocks.resolveIconSource.mockResolvedValue([
-      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: false },
-    ]);
+    mocks.resolveIconSource.mockResolvedValue([{ ...fileIcon(linked), rejectHardlinks: false }]);
 
     const response = await request("/__openclaw__/plugin-icon/local-plugin");
 
@@ -1042,18 +1026,14 @@ describe("hard-linked bundled plugin icons", () => {
 
   it("still rejects hard-linked icons from non-bundled plugin roots", async () => {
     const linked = hardlinkFixture(localIconPath, "hardlinked-global-icon.png");
-    mocks.resolveIconSource.mockResolvedValue([
-      { kind: "file", path: linked, rootPath: iconFixtureDir, rejectHardlinks: true },
-    ]);
+    mocks.resolveIconSource.mockResolvedValue([{ ...fileIcon(linked), rejectHardlinks: true }]);
 
     expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
   });
 
   it("keeps rejecting hard links when the source omits the policy flag", async () => {
     const linked = hardlinkFixture(localIconPath, "hardlinked-unflagged-icon.png");
-    mocks.resolveIconSource.mockResolvedValue([
-      { kind: "file", path: linked, rootPath: iconFixtureDir },
-    ]);
+    mocks.resolveIconSource.mockResolvedValue([fileIcon(linked)]);
 
     expect((await request("/__openclaw__/plugin-icon/local-plugin")).status).toBe(404);
   });
@@ -1061,9 +1041,7 @@ describe("hard-linked bundled plugin icons", () => {
   it("serves a hard-linked bundled activity icon", async () => {
     const linked = hardlinkFixture(activityIconPath, "hardlinked-bundled-activity.svg");
     mocks.resolveActivityIconSource.mockResolvedValue({
-      kind: "file",
-      path: linked,
-      rootPath: iconFixtureDir,
+      ...fileIcon(linked),
       rejectHardlinks: false,
     });
 
@@ -1077,9 +1055,7 @@ describe("hard-linked bundled plugin icons", () => {
   it("still rejects hard-linked activity icons from non-bundled plugin roots", async () => {
     const linked = hardlinkFixture(activityIconPath, "hardlinked-global-activity.svg");
     mocks.resolveActivityIconSource.mockResolvedValue({
-      kind: "file",
-      path: linked,
-      rootPath: iconFixtureDir,
+      ...fileIcon(linked),
       rejectHardlinks: true,
     });
 

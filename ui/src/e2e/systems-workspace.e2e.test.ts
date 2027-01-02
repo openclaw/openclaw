@@ -50,8 +50,10 @@ function installSystemsGateway(
   page: Page,
   additionalWorkers = 20,
   methodResponses: Record<string, unknown> = {},
+  deferredMethods: string[] = [],
 ) {
   return installMockGateway(page, {
+    deferredMethods,
     sessions: Array.from({ length: 30 }, (_, index) =>
       createControlUiSessionRow(`agent:main:task-${index}`, `Task ${index + 1}`, 30 - index),
     ),
@@ -415,16 +417,22 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
         async ({ page }) => {
-          const gateway = await installSystemsGateway(page, 0, {
-            "system.info": {
-              ...systemInfo,
-              disks: Array.from({ length: diskCount }, (_, index) => ({
-                path: `/volume-${index}`,
-                totalBytes: 1024 ** 4,
-                availableBytes: (diskCount - index) * 1024 ** 3,
-              })),
+          const gateway = await installSystemsGateway(
+            page,
+            0,
+            {
+              "system.info": {
+                ...systemInfo,
+                loadAverage: diskCount === 1 ? undefined : systemInfo.loadAverage,
+                disks: Array.from({ length: diskCount }, (_, index) => ({
+                  path: `/volume-${index}`,
+                  totalBytes: 1024 ** 4,
+                  availableBytes: (diskCount - index) * 1024 ** 3,
+                })),
+              },
             },
-          });
+            ["system.info"],
+          );
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
           const inventoryRead = { includeDesktopSetup: true };
@@ -454,7 +462,10 @@ suite.define(() => {
               .evaluate((element) => element.getBoundingClientRect().y);
           const initialY = await position();
           const skeletonTop = await fleetTop();
-          const skeletonCardTop = await firstCardTop();
+          const skeletonCardTop = await skeleton
+            .locator(".systems-cards")
+            .evaluate((element) => element.getBoundingClientRect().y);
+          expect(await skeleton.locator(".systems-card").count()).toBe(0);
           await expect
             .poll(() =>
               page.evaluate(() =>
@@ -471,6 +482,10 @@ suite.define(() => {
           await gateway.resolveDeferred("environments.list");
           await workspace.locator("button.systems-card").first().waitFor();
           expect(await skeleton.count()).toBe(0);
+          expect(await firstCardTop()).toBe(skeletonCardTop);
+          await gateway.waitForRequest("system.info");
+          await gateway.resolveDeferred("system.info");
+          await workspace.locator(".systems-card__percent").first().waitFor();
           await expect.poll(position).toBe(initialY);
           expect(await fleetTop(), "the fleet replaces its skeleton in place").toBe(skeletonTop);
           expect(

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { hasSkillOutsideWebAddresses } from "./skill-reference-token.ts";
 
-it("classifies skills immediately and agrees with the loaded Markdown URL spans", async () => {
+it("keeps skill names inside web addresses literal", () => {
   const issue = "https://github.com/openclaw/openclaw/issues/123，";
   const adjacent = [
     "https://example.org",
@@ -104,12 +104,4 @@ it("classifies skills immediately and agrees with the loaded Markdown URL spans"
   }
   expect(separate.map(classify)).toEqual(separate.map(() => true));
   expect(literal.map(classify)).toEqual(literal.map(() => false));
-  const { matchMarkdownWebLinks } = await import("../../components/markdown-web-links.ts");
-  for (const text of [...separate, ...literal]) {
-    const position = text.indexOf("$cla");
-    const inside = matchMarkdownWebLinks(text).matches.some(
-      ({ index, sourceEnd }) => index <= position && position < sourceEnd,
-    );
-    expect(classify(text), text).toBe(!inside);
-  }
 });

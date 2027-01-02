@@ -12,12 +12,14 @@ import {
   requireRegisteredProvider,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
+import { createProviderDynamicModelContext } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
 
 const glmId = "accounts/fireworks/routers/glm-5p3-fast";
 const kimiId = "accounts/fireworks/routers/kimi-k2.6-synthetic-test";
 const proxy = "https://proxy.example/v1";
+const customId = "accounts/fireworks/routers/custom";
 
 function usage(read: number, state: "available" | "unavailable"): Usage {
   return {
@@ -60,50 +62,128 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
-it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?]>([
+it.each([
+  "https://api.fireworks.ai:8443/inference/v1",
+  "http://api.fireworks.ai/inference/v1",
+  "https://api.fireworks.ai/inference/v1/other",
+  "https://api.fireworks.ai/inference/v1?route=other",
+  "not a URL",
+])("does not apply native capabilities to %s", async (baseUrl) => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const model = createModel({ id: glmId, baseUrl });
+  expect(
+    provider.normalizeResolvedModel?.({ provider: model.provider, modelId: model.id, model }),
+  ).toBe(model);
+  expect(wrapModel(model)).toBeUndefined();
+});
+
+it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, boolean?]>([
   ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
+  [
+    "native router with an explicit default HTTPS port",
+    {},
+    { baseUrl: "https://api.fireworks.ai:443/inference/v1" },
+    "synthetic-session",
+  ],
   ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
+  ["synthesized router", {}, { id: customId }, "synthetic-session"],
+  ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
+  [
+    "inherited router cache opt-out",
+    {},
+    { id: customId, compat: { supportsPromptCacheKey: false, supportsLongCacheRetention: true } },
+  ],
+  ["templated proxy", {}, { id: customId, baseUrl: proxy, compat: {} }],
+  [
+    "router independent of its template's opt-out",
+    {},
+    { id: customId, compat: {} },
+    "synthetic-session",
+    true,
+  ],
+  [
+    "stream usage opt-out",
+    {},
+    { compat: { supportsUsageInStreaming: false } },
+    "synthetic-session",
+  ],
+  ["non-streaming request", {}, { params: { streaming: false } }, "synthetic-session"],
   ["disabled cache affinity", { cacheRetention: "none" }, {}],
   ["no synthetic affinity without a session", { sessionId: undefined }, {}],
   ["explicit capability opt-out", {}, { compat: { supportsPromptCacheKey: false } }],
   ["no Fireworks affinity for a custom proxy", {}, { baseUrl: proxy }],
-])("sends %s in the provider request", async (_name, options, overrides, affinity) => {
-  const provider = await registerSingleProviderPlugin(plugin);
-  const originalModel = createModel({ id: glmId, ...overrides });
-  const model =
-    provider.normalizeResolvedModel?.({
-      provider: originalModel.provider,
-      modelId: originalModel.id,
-      model: originalModel,
-    }) ?? originalModel;
-  if (overrides.baseUrl === proxy || overrides.compat?.supportsPromptCacheKey === false) {
-    expect(model).not.toHaveProperty("promptCacheKeyScope");
-  } else {
-    expect(model).toHaveProperty("promptCacheKeyScope", "session");
-  }
-  let serializedPayload = "";
-  const stream = await (wrapModel(model, streamSimple) ?? streamSimple)(
-    model,
-    { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
-    {
-      sessionId: "synthetic-session",
-      ...options,
-      apiKey: "synthetic-unused-key",
-      onPayload(value) {
-        serializedPayload = JSON.stringify(value);
-        throw new Error("captured before request");
+])(
+  "sends %s in the provider request",
+  async (_name, options, overrides, affinity, templateOptOut) => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const originalModel =
+      overrides.id === customId
+        ? provider.resolveDynamicModel?.(
+            createProviderDynamicModelContext({
+              provider: "fireworks",
+              modelId: customId,
+              models: overrides.compat
+                ? [
+                    createModel({
+                      ...overrides,
+                      id: glmId,
+                      compat: templateOptOut
+                        ? { supportsUsageInStreaming: false }
+                        : overrides.compat,
+                    }),
+                  ]
+                : [],
+            }),
+          )
+        : createModel({ id: glmId, ...overrides });
+    assert(originalModel);
+    const model =
+      provider.normalizeResolvedModel?.({
+        provider: originalModel.provider,
+        modelId: originalModel.id,
+        model: originalModel,
+      }) ?? originalModel;
+    if (overrides.baseUrl === proxy || overrides.compat?.supportsPromptCacheKey === false) {
+      expect(model).not.toHaveProperty("promptCacheKeyScope");
+    } else {
+      expect(model).toHaveProperty("promptCacheKeyScope", "session");
+    }
+    if (overrides.compat?.supportsLongCacheRetention) {
+      expect(model.compat?.supportsLongCacheRetention).toBe(true);
+    }
+    let serializedPayload = "";
+    const stream = await (wrapModel(model, streamSimple) ?? streamSimple)(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 1 }] },
+      {
+        sessionId: "synthetic-session",
+        ...options,
+        apiKey: "synthetic-unused-key",
+        onPayload(value) {
+          serializedPayload = JSON.stringify(value);
+          throw new Error("captured before request");
+        },
       },
-    },
-  );
-  expect((await stream.result()).errorMessage).toBe("captured before request");
-  const payload: unknown = JSON.parse(serializedPayload);
-  if (affinity === undefined) {
-    expect(payload).not.toHaveProperty("prompt_cache_key");
-  } else {
-    expect(payload).toHaveProperty("prompt_cache_key", affinity);
-  }
-  expect(payload).not.toHaveProperty("prompt_cache_retention");
-});
+    );
+    expect((await stream.result()).errorMessage).toBe("captured before request");
+    const payload: unknown = JSON.parse(serializedPayload);
+    if (affinity === undefined) {
+      expect(payload).not.toHaveProperty("prompt_cache_key");
+    } else {
+      expect(payload).toHaveProperty("prompt_cache_key", affinity);
+    }
+    expect(payload).not.toHaveProperty("prompt_cache_retention");
+    if (
+      overrides.baseUrl === proxy ||
+      overrides.compat?.supportsUsageInStreaming === false ||
+      overrides.params?.streaming === false
+    ) {
+      expect(payload).not.toHaveProperty("stream_options");
+    } else {
+      expect(payload).toHaveProperty("stream_options.include_usage", true);
+    }
+  },
+);
 
 it.each<[string, string[], number, boolean, number, boolean?, Model["api"]?]>([
   ["header-only hit", ["100", "80"], 0, false, 80, true],

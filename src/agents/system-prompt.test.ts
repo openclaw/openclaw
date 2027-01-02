@@ -12,6 +12,11 @@ import * as contextFiles from "./system-prompt-context-files.js";
 import { buildSystemPromptToolLines } from "./system-prompt-tool-list.js";
 import { buildAgentSystemPrompt, buildAgentSystemPromptParts } from "./system-prompt.js";
 
+vi.mock("../version.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../version.js")>()),
+  resolveRuntimeServiceBuildProvenance: () => null,
+}));
+
 type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
   "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";

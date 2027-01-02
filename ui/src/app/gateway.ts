@@ -50,6 +50,7 @@ export type ApplicationGatewaySnapshot = {
   lastErrorPairing?: ReturnType<typeof readPairingConnectErrorDetails>;
   selfUser?: AuthenticatedUser | null;
   selfProfileFailed?: boolean;
+  selfProfileRetrying?: boolean;
 };
 
 export type ApplicationGatewayConnection = {

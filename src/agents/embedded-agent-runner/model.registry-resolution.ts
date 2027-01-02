@@ -41,7 +41,10 @@ type ExplicitModelResolution =
   | { kind: "suppressed" | "unavailable"; error?: string };
 
 export function normalizeConfiguredProviderModel(
-  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & { agentDir?: string },
+  params: Parameters<typeof applyConfiguredProviderOverrides>[0] & {
+    agentDir?: string;
+    selectedInlineModel?: InlineModelEntry;
+  },
 ): Model | undefined {
   const prepared =
     !params.runtimeHooks || params.runtimeHooks === resolveRuntimeHooks()
@@ -56,11 +59,19 @@ export function normalizeConfiguredProviderModel(
           },
         }
       : params;
-  const model = applyConfiguredProviderOverrides(prepared);
+  let configuredCompat = params.selectedInlineModel?.compat;
+  const model = applyConfiguredProviderOverrides({
+    ...prepared,
+    onSelectedModel: (row) => {
+      if (!params.selectedInlineModel) {
+        configuredCompat = row.compat;
+      }
+    },
+  });
   if (!model) {
     return undefined;
   }
-  const resolved = normalizeResolvedModel({ ...prepared, model });
+  const resolved = normalizeResolvedModel({ ...prepared, model, configuredCompat });
   const servingWindow = effectiveModelServingContextWindow(resolved);
   return servingWindow !== undefined &&
     resolved.maxTokens !== undefined &&
@@ -127,6 +138,7 @@ export function resolveExplicitModelWithRegistry(params: {
     providerConfig,
     providerMetadataOwners,
     preferDiscoveredTransport: Boolean(inlineModel),
+    selectedInlineModel: inlineModel,
     inlineRegistryModel,
     staticCatalogModel,
   });

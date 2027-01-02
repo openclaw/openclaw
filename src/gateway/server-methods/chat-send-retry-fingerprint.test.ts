@@ -34,13 +34,13 @@ async function expectStarted(fixture: Fixture, runId?: string) {
   );
 }
 
-async function expectConflict(fixture: Fixture, code?: string) {
+async function expectConflict(fixture: Fixture, code?: string, reason = "chat-request-conflict") {
   expect(await fixture.send()).toHaveBeenCalledWith(
     false,
     undefined,
     expect.objectContaining({
       ...(code ? { code } : {}),
-      details: { reason: "chat-request-conflict" },
+      details: expect.objectContaining({ reason }),
     }),
   );
 }
@@ -56,6 +56,65 @@ async function expectUnchanged(
 }
 
 describe("chat.send persisted request identity", () => {
+  it.each([
+    { resend: "adds the session name", first: undefined, second: "same", accepted: true },
+    { resend: "drops the session name", first: "same", second: undefined, accepted: false },
+    {
+      resend: "names a different session",
+      first: "same",
+      second: "other",
+      accepted: false,
+      reason: "session-incarnation-changed",
+    },
+    {
+      resend: "adds the session name to different text",
+      first: undefined,
+      second: "same",
+      text: "Something else",
+      accepted: false,
+    },
+  ] as const)("answers an accepted message once when its resend $resend", async (row) => {
+    await using fixture = await createFixture({ preserveContent: true });
+    const name = (session: "same" | "other" | undefined) => {
+      fixture.params.expectedSessionId =
+        session === "other" ? "another-session" : session && fixture.scope.sessionId;
+    };
+    name(row.first);
+    await expectStarted(fixture);
+    const recorder = await fixture.dispatchedRecorder;
+    expect((await recorder.persistApproved())?.appended).toBe(true);
+    name(row.second);
+    if (row.text) {
+      fixture.params.message = row.text;
+    }
+    for (const state of ["running", "remembered", "forgotten"] as const) {
+      if (state === "remembered") {
+        await fixture.finishDispatch();
+      } else if (state === "forgotten") {
+        fixture.context.dedupe.clear();
+      }
+      const transcript = fixture.readTranscript();
+      const receipts = await listSessionPendingInputs(fixture.scope);
+      dispatchInboundMessageMock.mockClear();
+      if (row.accepted) {
+        expect((await fixture.send()).mock.calls, state).toEqual([
+          [
+            true,
+            expect.objectContaining({
+              runId: fixture.params.idempotencyKey,
+              status: state === "running" ? "in_flight" : "ok",
+            }),
+            undefined,
+            expect.objectContaining({ cached: true }),
+          ],
+        ]);
+      } else {
+        await expectConflict(fixture, undefined, row.reason);
+      }
+      await expectUnchanged(fixture, transcript, receipts);
+    }
+  });
+
   it.each([{ mode: "steer", queueMode: "steer" as const, state: "missing" }])(
     "refuses a $state physical session for $mode input",
     async ({ queueMode }) => {

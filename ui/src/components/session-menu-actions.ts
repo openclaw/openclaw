@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
@@ -5,7 +6,7 @@ import { EDITOR_IDS, type EditorId } from "../lib/editor-links.ts";
 import { resolveAsciiShortcutKey } from "../lib/keyboard-shortcuts.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
-import { projectSource } from "../lib/reactive/projection.ts";
+import { projectSessionList } from "../lib/reactive/domain-capabilities.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import {
@@ -13,6 +14,7 @@ import {
   canToggleSessionPin,
   isSubagentSessionKey,
   resolveUiConfiguredMainKey,
+  resolveUiSessionRowAgentId,
 } from "../lib/sessions/session-key.ts";
 import { canMoveSidebarSession, canNestSidebarSession } from "../lib/sessions/sidebar-move.ts";
 import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
@@ -110,13 +112,13 @@ export type SessionMenuActionsState = {
 export class SessionMenuActions {
   private readonly context = useOptionalApplication();
   private readonly gateway = this.context ? projectGateway(this.context.gateway) : undefined;
-  private readonly chats =
+  private readonly agentChats =
     this.context &&
-    projectSource(this.context.sessions, {
-      read: (sessions) => sessions.state,
-      subscribe: (sessions, notify) => sessions.subscribeList({}, notify),
-      equality: "revision",
-    });
+    projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } });
+  private readonly foundChats =
+    this.context &&
+    projectSessionList({ sessions: this.context.sessions, scope: { includeGlobal: false } });
+  readonly handOverSearch = createSignal("");
   readonly advanced;
   openCustomSnooze?: () => void;
   customSnoozeKeydown?: (event: KeyboardEvent) => boolean;
@@ -176,10 +178,41 @@ export class SessionMenuActions {
     return row !== undefined && !isCronSessionDisplayKey(row.key) && this.canMove(row);
   }
 
+  get hasMoreChats(): boolean {
+    return this.agentChats?.read().pagination?.hasMore === true;
+  }
+
+  get handOverList() {
+    return (this.handOverSearch[0]() ? this.foundChats : this.agentChats)?.read();
+  }
+
+  loadHandOverTargets(query = this.handOverSearch[0]()): void {
+    this.handOverSearch[1](query);
+    const search = query.split(/\s+/u).reduce((a, b) => (b.length > a.length ? b : a));
+    const source = this.sourceRow();
+    if (!this.context || !source) {
+      return;
+    }
+    const { sessions } = this.context;
+    const scope = {
+      agentId: resolveUiSessionRowAgentId(source, "") || undefined,
+      includeGlobal: false,
+      includeDerivedTitles: true,
+      rowMode: "sidebar",
+      ...(search ? { search, searchTitlesOnly: true } : {}),
+    } as const;
+    (search ? this.foundChats : this.agentChats)?.replaceSource({ sessions, scope });
+    void sessions.refreshList(scope);
+  }
+
   handOverTargets(): GatewaySessionRow[] {
     const source = this.sourceRow();
-    const rows = this.chats?.read().result?.sessions ?? [];
-    const byKey = new Map(rows.map((row) => [row.key, row]));
+    const byKey = new Map(
+      [this.context?.sessions.state, this.agentChats?.read(), this.handOverList].flatMap((list) =>
+        (list?.result?.sessions ?? []).map((row) => [row.key, row] as const),
+      ),
+    );
+    const rows = [...byKey.values()];
     const isBelowSource = (target: GatewaySessionRow) => {
       const visited = new Set<string>();
       let key = resolveUiSessionPlacementParentKey(target);
@@ -336,6 +369,10 @@ export class SessionMenuActions {
         kind: "move-to-group",
         category: encodedCategory ? decodeURIComponent(encodedCategory) : null,
       });
+      return true;
+    }
+    if (value === "chats-retry") {
+      this.loadHandOverTargets();
       return true;
     }
     if (value.startsWith("hand-over:")) {

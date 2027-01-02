@@ -4,6 +4,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { unwrapToolCallForDisplay } from "../agents/tool-display-call.js";
 import { readTranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import { isDashboardSessionKey } from "../sessions/session-key-utils.js";
+import { extractTextFromChatContent } from "./chat-content.js";
 
 export type SubagentCompletion = {
   runId: string;
@@ -54,6 +55,13 @@ export function readSubagentCompletions(value: unknown): SubagentCompletion[] {
       ? [{ runId, sessionKey, ...(label ? { label } : {}), ...(outcome ? { outcome } : {}) }]
       : [];
   });
+}
+
+export function isWaitingSubagentNotice(message: unknown): boolean {
+  const notice = asOptionalRecord(message);
+  const text = extractTextFromChatContent(notice?.content) ?? "";
+  const waiting = asOptionalRecord(notice?.details)?.waiting;
+  return Boolean(waiting ?? / needs? your input\. (?:Its|Their) /u.test(text));
 }
 
 export function isSubagentCompletionMessage(message: unknown): message is Record<string, unknown> {

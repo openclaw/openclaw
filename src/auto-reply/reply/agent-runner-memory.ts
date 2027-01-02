@@ -1,5 +1,4 @@
 import crypto from "node:crypto";
-import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolveDefaultAgentId } from "../../agents/agent-scope-config.js";
 import { MemoryFlushToolsUnavailableError } from "../../agents/agent-tools.memory-flush.js";
@@ -44,6 +43,7 @@ import {
   buildRunEntryThinking,
   resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
+import { resolveMemoryFlushCycle } from "./memory-flush-cycle.js";
 import {
   buildVisibleMemoryFlushFailure,
   resolveVisibleMemoryFlushErrorPayloads,
@@ -110,16 +110,7 @@ export async function runMemoryFlushIfNeeded(
   };
   let compactionCount = entry?.compactionCount ?? 0;
   const resolveCycle = async () => {
-    const { contextBoundary } = await readSessionLogSnapshot({
-      ...transcriptSource,
-      includeByteSize: false,
-      includeContextBoundary: true,
-      includeUsage: false,
-    });
-    if (contextBoundary) {
-      const cycle = sha256HexPrefixCore(`${contextBoundary}\0${compactionCount}`, 12);
-      compactionCount = 2 ** 48 + Number.parseInt(cycle, 16);
-    }
+    compactionCount = await resolveMemoryFlushCycle(transcriptSource, compactionCount);
   };
   const recordFailure = (error: unknown) =>
     recordMemoryFlushFailure(error, params, compactionCount, entry);
