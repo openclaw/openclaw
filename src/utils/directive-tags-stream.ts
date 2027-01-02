@@ -78,7 +78,7 @@ export function findDirectiveCodePrefix(
 
 const APPEND_SAFE_DELTA = /^[^[`~]*$/u;
 
-const AUDIO_DIRECTIVE = /\[\[\s*(?:audio_as_voice|literal_example)\s*\]\]/iu;
+const AUDIO_DIRECTIVE = /\[\[\s*audio_as_voice\s*\]\]/iu;
 
 function hasUnsettledDirectiveMarker(source: string): boolean {
   const marker = source.lastIndexOf("[[");

@@ -1,15 +1,20 @@
 import { expect, it, vi } from "vitest";
 import { resolveDeferredLifecycleTerminal } from "../../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { isSilentAssistantTranscriptMessage } from "../../../shared/chat-message-content.js";
 import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import {
-  LITERAL_TOOL_CALL_EXAMPLE_TAG,
   stripInlineDirectiveTagsForDelivery,
   stripInlineDirectiveTagsForDisplay,
 } from "../../../utils/directive-tags-batch.js";
 import { renderStorageFailureSummary } from "../../failover/assistant-request-failure-copy.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
+import {
+  DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG,
+  DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG,
+  wrapDeliveredTextToolCallTranscriptPreparer,
+} from "./incomplete-turn-recovery.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   assistantAttempt,
@@ -153,8 +158,11 @@ it("keeps a delivered real answer on webchat without starting text-call recovery
 });
 
 it.each([
-  { label: "bare directive", reply: LITERAL_TOOL_CALL_EXAMPLE_TAG },
-  { label: "final-tagged directive", reply: `<final>${LITERAL_TOOL_CALL_EXAMPLE_TAG}</final>` },
+  { label: "bare directive", reply: DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG },
+  {
+    label: "final-tagged directive",
+    reply: `<final>${DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG}</final>`,
+  },
 ])(
   "preserves a delivered webchat literal example silently when continuation confirms with $label",
   async ({ reply }) => {
@@ -163,7 +171,13 @@ it.each([
 
     await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
     expect(first.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
-      expect.stringContaining(LITERAL_TOOL_CALL_EXAMPLE_TAG),
+      expect.stringContaining("Only call the tool natively"),
+    );
+    expect(first.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+      expect.stringContaining(DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG),
+    );
+    expect(first.sessionPromptState.activateInternalPrompt).toHaveBeenCalledWith(
+      expect.stringContaining(DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG),
     );
     expect(first.retryState.textToolCallAttempts).toBe(1);
     expect(first.retryState.pendingTextToolCallName).toBe("write");
@@ -176,7 +190,7 @@ it.each([
         textToolCallAttempt: false,
         toolMetas: [],
       },
-      payloadsWithToolMedia: [],
+      payloadsWithToolMedia: [{ text: reply }],
       replyDeliveryState: "missing",
       runParams: { messageChannel: "webchat", terminalReplyExpectation: "required" },
       retryState: { ...first.retryState },
@@ -186,24 +200,54 @@ it.each([
     expectComplete(resolved);
     expect(resolved.result.meta.error).toBeUndefined();
     expect(resolved.result.payloads).toBeUndefined();
+    expect(resolved.result.meta.finalAssistantVisibleText).toBeUndefined();
     expect(resolved.result.meta.terminalReply).toEqual({ disposition: "silent" });
     expect(second.retryState.pendingTextToolCallName).toBeUndefined();
     expect(second.retryState.allowLiteralTextToolCallConfirmation).toBeUndefined();
-    expect(stripInlineDirectiveTagsForDisplay(LITERAL_TOOL_CALL_EXAMPLE_TAG).text).toBe("");
-    expect(stripInlineDirectiveTagsForDelivery(LITERAL_TOOL_CALL_EXAMPLE_TAG).text).toBe("");
-    expect(
-      isSilentAssistantTranscriptMessage({
-        role: "assistant",
-        content: [{ type: "text", text: reply }],
-      }),
-    ).toBe(true);
+
+    const preparer = wrapDeliveredTextToolCallTranscriptPreparer();
+    const persisted = preparer(textAssistant(reply, { stopReason: "stop" }), reply);
+    expect(persisted).toMatchObject({ display: false });
+    expect(isSilentAssistantTranscriptMessage(persisted)).toBe(true);
   },
 );
+
+it("keeps ordinary wiki-link text and pre-upgrade transcripts untouched outside corrective attempts", () => {
+  const wikiLinkText = `See ${DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG} for details.`;
+  expect(stripInlineDirectiveTagsForDisplay(wikiLinkText).text).toBe(wikiLinkText);
+  expect(stripInlineDirectiveTagsForDelivery(wikiLinkText).text).toBe(wikiLinkText);
+
+  const ordinaryMessage = textAssistant(wikiLinkText, { stopReason: "stop" });
+  const preparedOrdinary = applyAssistantDeliveryDirectives(ordinaryMessage);
+  expect(preparedOrdinary.content).toEqual([{ type: "text", text: wikiLinkText }]);
+  expect(isSilentAssistantTranscriptMessage(preparedOrdinary)).toBe(false);
+
+  const preUpgradeBareMessage = textAssistant(DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG, {
+    stopReason: "stop",
+  });
+  expect(isSilentAssistantTranscriptMessage(preUpgradeBareMessage)).toBe(false);
+
+  const preparer = wrapDeliveredTextToolCallTranscriptPreparer();
+  expect(
+    preparer(textAssistant(wikiLinkText, { stopReason: "stop" }), wikiLinkText),
+  ).not.toHaveProperty("display", false);
+  expect(
+    preparer(
+      textAssistant(DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG, { stopReason: "stop" }),
+      DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG,
+    ),
+  ).toMatchObject({ display: false });
+});
 
 it.each([
   {
     name: "only NO_REPLY (silence never clears a pending failure)",
     reply: "NO_REPLY",
+    toolMetas: [] as Array<{ toolName: string; isError: boolean; replaySafe: boolean }>,
+  },
+  {
+    name: "tool-free no_tool_needed outcome on a closing turn",
+    reply: DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG,
     toolMetas: [] as Array<{ toolName: string; isError: boolean; replaySafe: boolean }>,
   },
   {
@@ -213,7 +257,7 @@ it.each([
   },
   {
     name: "literal directive mixed with extra prose",
-    reply: `${LITERAL_TOOL_CALL_EXAMPLE_TAG} here is the example`,
+    reply: `${DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG} here is the example`,
     toolMetas: [] as Array<{ toolName: string; isError: boolean; replaySafe: boolean }>,
   },
   {
@@ -223,7 +267,7 @@ it.each([
   },
   {
     name: "literal directive after running an unrelated tool",
-    reply: LITERAL_TOOL_CALL_EXAMPLE_TAG,
+    reply: DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG,
     toolMetas: [{ toolName: "read", isError: false, replaySafe: true }],
   },
 ])("still fails a delivered webchat continuation on $name", async ({ reply, toolMetas }) => {
@@ -250,42 +294,43 @@ it.each([
   expect(resolved.result.payloads?.[0]?.text).toContain("No tool ran for that call");
 });
 
-it.each(["NO_REPLY", LITERAL_TOOL_CALL_EXAMPLE_TAG])(
-  "never lets %s settle a scheduled cron run",
-  async (reply) => {
-    const first = makeTextCallInput();
-    first.prepared.replyDeliveryState = "delivered";
-    first.runParams.trigger = "cron";
-    first.runParams.terminalReplyExpectation = "optional";
-    await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
-    expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalledWith(
-      expect.stringContaining(LITERAL_TOOL_CALL_EXAMPLE_TAG),
-    );
-    expect(first.retryState.allowLiteralTextToolCallConfirmation).toBeUndefined();
+it.each([
+  "NO_REPLY",
+  DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG,
+  DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG,
+])("never lets %s settle a scheduled cron run", async (reply) => {
+  const first = makeTextCallInput();
+  first.prepared.replyDeliveryState = "delivered";
+  first.runParams.trigger = "cron";
+  first.runParams.terminalReplyExpectation = "optional";
+  await expect(resolveEmbeddedRunTerminal(first)).resolves.toEqual({ action: "retry" });
+  expect(first.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalledWith(
+    expect.stringContaining(DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG),
+  );
+  expect(first.retryState.allowLiteralTextToolCallConfirmation).toBeUndefined();
 
-    const second = makeTerminalInput({
-      assistant: textAssistant(reply, { stopReason: "stop" }),
-      attemptOverrides: {
-        assistantTexts: [reply],
-        textToolCallAttempt: false,
-        toolMetas: [],
-      },
-      payloadsWithToolMedia: [],
-      replyDeliveryState: "delivered",
-      runParams: {
-        messageChannel: "webchat",
-        trigger: "cron",
-        terminalReplyExpectation: "optional",
-      },
-      retryState: { ...first.retryState },
-    });
+  const second = makeTerminalInput({
+    assistant: textAssistant(reply, { stopReason: "stop" }),
+    attemptOverrides: {
+      assistantTexts: [reply],
+      textToolCallAttempt: false,
+      toolMetas: [],
+    },
+    payloadsWithToolMedia: [],
+    replyDeliveryState: "delivered",
+    runParams: {
+      messageChannel: "webchat",
+      trigger: "cron",
+      terminalReplyExpectation: "optional",
+    },
+    retryState: { ...first.retryState },
+  });
 
-    const resolved = await resolveEmbeddedRunTerminal(second);
-    expectComplete(resolved);
-    expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
-    expect(resolved.result.payloads?.[0]?.text).toContain("No tool ran for that call");
-  },
-);
+  const resolved = await resolveEmbeddedRunTerminal(second);
+  expectComplete(resolved);
+  expect(resolved.result.meta.error).toMatchObject({ kind: "incomplete_turn" });
+  expect(resolved.result.payloads?.[0]?.text).toContain("No tool ran for that call");
+});
 
 it("preserves a structured provider refusal when the corrective attempt refuses", async () => {
   const first = makeTextCallInput();

@@ -31,25 +31,10 @@ type InlineDirectiveParseOptions = {
 
 const AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/gi;
 const DELIVERY_AUDIO_TAG_RE = /\[\[\s*audio_as_voice\s*\]\]/iuy;
-export const LITERAL_TOOL_CALL_EXAMPLE_TAG = "[[literal_example]]";
-const LITERAL_EXAMPLE_TAG_RE = /\[\[\s*literal_example\s*\]\]/gi;
-const DELIVERY_LITERAL_EXAMPLE_TAG_RE = /\[\[\s*literal_example\s*\]\]/iuy;
-const EXACT_LITERAL_EXAMPLE_TAG_RE = /^\s*\[\[\s*literal_example\s*\]\]\s*$/i;
-
-export function isLiteralToolCallExampleTag(text?: string): boolean {
-  return Boolean(text && EXACT_LITERAL_EXAMPLE_TAG_RE.test(text));
-}
 
 export function matchDeliveryAudioDirectiveEnd(text: string, start: number): number | undefined {
   DELIVERY_AUDIO_TAG_RE.lastIndex = start;
   return DELIVERY_AUDIO_TAG_RE.test(text) ? DELIVERY_AUDIO_TAG_RE.lastIndex : undefined;
-}
-
-function matchDeliveryLiteralExampleDirectiveEnd(text: string, start: number): number | undefined {
-  DELIVERY_LITERAL_EXAMPLE_TAG_RE.lastIndex = start;
-  return DELIVERY_LITERAL_EXAMPLE_TAG_RE.test(text)
-    ? DELIVERY_LITERAL_EXAMPLE_TAG_RE.lastIndex
-    : undefined;
 }
 const MAX_REPLY_DIRECTIVE_ID_LENGTH = 256;
 const UNSAFE_REPLY_DIRECTIVE_CHARS_RE = /[\p{Cc}[\]]/gu;
@@ -342,12 +327,7 @@ export function stripInlineDirectiveTagsForDisplay(text: string): StripInlineDir
     return { text, changed: false };
   }
   const withoutAudio = replaceOutsideCodeRegions(text, AUDIO_TAG_RE, () => "");
-  const withoutLiteralExample = replaceOutsideCodeRegions(
-    withoutAudio,
-    LITERAL_EXAMPLE_TAG_RE,
-    () => "",
-  );
-  const stripped = replaceReplyTagsOutsideCodeRegions(withoutLiteralExample, () => "");
+  const stripped = replaceReplyTagsOutsideCodeRegions(withoutAudio, () => "");
   return {
     text: stripped,
     changed: stripped !== text,
@@ -387,9 +367,7 @@ function collectDeliveryDirectiveEdits(text: string): NativeTextEdit[] {
     while (start > previousMatchEnd && /\s/u.test(text.charAt(start - 1))) {
       start -= 1;
     }
-    const audioEnd =
-      matchDeliveryAudioDirectiveEnd(text, marker) ??
-      matchDeliveryLiteralExampleDirectiveEnd(text, marker);
+    const audioEnd = matchDeliveryAudioDirectiveEnd(text, marker);
     const reply = audioEnd !== undefined ? null : readReply(marker, true);
     if (audioEnd === undefined && !reply) {
       searchFrom = marker + 1;

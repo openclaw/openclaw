@@ -10,7 +10,6 @@ import {
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
 } from "../../../auto-reply/reply-payload.js";
-import { unwrapTaggedReplyEnvelope } from "../../../auto-reply/reply/tagged-reply-control.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
@@ -22,7 +21,6 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
-import { isLiteralToolCallExampleTag } from "../../../utils/directive-tags-batch.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
   classifyAgentRunTerminalOutcome,
@@ -80,6 +78,7 @@ import {
   DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT,
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
   hasRecordedCollectorResult,
+  isDeliveredTextToolCallLiteralExampleTag,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
   resolveSettledToolBatchEvidence,
@@ -176,10 +175,8 @@ export async function resolveEmbeddedRunTerminal(input: {
     !attempt.lastToolError &&
     attempt.toolMetas.length === 0 &&
     !attempt.clientToolCalls?.length &&
-    isLiteralToolCallExampleTag(
-      unwrapTaggedReplyEnvelope(
-        input.prepared.finalAssistantRawText ?? attempt.assistantTexts.join("\n"),
-      ),
+    isDeliveredTextToolCallLiteralExampleTag(
+      input.prepared.finalAssistantRawText ?? attempt.assistantTexts.join("\n"),
     ),
   );
   if (
@@ -464,6 +461,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
+    literalToolCallConfirmed,
     intentionalTerminalCompletion: intentionalTerminalCompletion
       ? terminalPendingYield && !quietSettleWake
         ? "pending-yield"
@@ -479,6 +477,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
+    literalToolCallConfirmed?: boolean;
     intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
@@ -770,10 +769,13 @@ async function completeEmbeddedRun(
         finalPromptText: input.attempt.finalPromptText,
         finalAssistantVisibleText:
           sourceFinal?.text ??
-          (isMissingReplyNotice ? undefined : input.prepared.finalAssistantVisibleText),
-        finalAssistantRawText: isMissingReplyNotice
-          ? undefined
-          : input.prepared.finalAssistantRawText,
+          (isMissingReplyNotice || input.literalToolCallConfirmed
+            ? undefined
+            : input.prepared.finalAssistantVisibleText),
+        finalAssistantRawText:
+          isMissingReplyNotice || input.literalToolCallConfirmed
+            ? undefined
+            : input.prepared.finalAssistantRawText,
         replayInvalid,
         ...(input.replayState.hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
         livenessState,

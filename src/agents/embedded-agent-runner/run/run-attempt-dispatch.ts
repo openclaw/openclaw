@@ -60,6 +60,10 @@ import { runEmbeddedAttemptWithBackend } from "./backend.js";
 import type { PreparedEmbeddedAttemptDispatchInput } from "./execution-context.js";
 import { resolveEmbeddedAttemptBasePrompt } from "./helpers.js";
 import { buildPromptImageFailureNotice, formatPromptImageHydrationError } from "./images.js";
+import {
+  isDeliveredTextToolCallControlTag,
+  wrapDeliveredTextToolCallTranscriptPreparer,
+} from "./incomplete-turn-recovery.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { preparePlacementReplyMedia } from "./placement-reply-media.js";
 import { prepareEmbeddedAttemptPromptExecution } from "./prompt-image-preparation.js";
@@ -684,7 +688,16 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onPartialReply: params.onPartialReply,
     onAssistantMessageStart: params.onAssistantMessageStart,
     onCommentaryText: params.onCommentaryText,
-    onBlockReply: params.onBlockReply,
+    onBlockReply:
+      terminalRetryState.allowLiteralTextToolCallConfirmation && params.onBlockReply
+        ? (payload, context) => {
+            const hasMedia = Boolean(payload.mediaUrls?.some((url) => url.trim()));
+            if (!hasMedia && isDeliveredTextToolCallControlTag(payload.text)) {
+              return undefined;
+            }
+            return params.onBlockReply?.(payload, context);
+          }
+        : params.onBlockReply,
     onBlockReplyFlush: params.onBlockReplyFlush,
     blockReplyBreak: params.blockReplyBreak,
     blockReplyChunking: params.blockReplyChunking,
@@ -731,7 +744,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     ownerNumbers: params.ownerNumbers,
     enforceFinalTag: params.enforceFinalTag,
     silentExpected: params.silentExpected,
-    suppressLiveStreamOutput: params.suppressLiveStreamOutput,
+    suppressLiveStreamOutput:
+      params.suppressLiveStreamOutput ||
+      Boolean(terminalRetryState.allowLiteralTextToolCallConfirmation),
     bootstrapContextMode: params.bootstrapContextMode,
     bootstrapContextRunKind: params.bootstrapContextRunKind,
     jobId: params.jobId,
@@ -780,7 +795,9 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     onUserMessagePersistenceInvalidated: () => {
       sessionPromptState.activePrompt.persisted = false;
     },
-    prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
+    prepareAssistantTranscriptMessage: terminalRetryState.allowLiteralTextToolCallConfirmation
+      ? wrapDeliveredTextToolCallTranscriptPreparer(params.prepareAssistantTranscriptMessage)
+      : params.prepareAssistantTranscriptMessage,
     privateCompletion: params.privateCompletion,
     ...continuationRetryCount.capability,
   } satisfies Omit<

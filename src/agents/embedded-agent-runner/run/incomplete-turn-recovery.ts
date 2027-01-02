@@ -9,6 +9,8 @@ import {
   createToolCallOccurrenceQueue,
   isSyntheticMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { findReplyEnvelopeStart } from "../../../auto-reply/reply/tagged-reply-control.js";
+import type { PrepareAssistantTranscriptMessage } from "../../../config/sessions/transcript-assistant-delivery.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE,
@@ -21,8 +23,8 @@ import {
   hasUnansweredSteeredUserInput,
   isSteeredInputForRun,
 } from "../../../sessions/reply-operation-steered-input.js";
+import { extractAssistantPhaseText } from "../../../shared/chat-message-content.js";
 import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js";
-import { LITERAL_TOOL_CALL_EXAMPLE_TAG } from "../../../utils/directive-tags-batch.js";
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
@@ -82,7 +84,64 @@ const REQUIRED_RESULT_RETRY_INSTRUCTION =
   "Your turn ended without a final result. Continue from the current state and produce the required result now. NO_REPLY is not allowed. Do not restart from scratch.";
 const TEXT_TOOL_CALL_RETRY_INSTRUCTION =
   "You wrote a tool call as text, so nothing ran for that call. Continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
-const DELIVERED_TEXT_TOOL_CALL_RETRY_INSTRUCTION = `You wrote a tool call as text, so nothing ran for that call. If the conversation shows the user explicitly asked for the tool call as literal text or an example without executing it, do not call the tool and reply with ONLY ${LITERAL_TOOL_CALL_EXAMPLE_TAG}. Otherwise, call the tool natively through the tool interface instead of printing tool-call JSON or markup.`;
+export const DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG = "[[literal_example]]";
+export const DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG = "[[no_tool_needed]]";
+const EXACT_LITERAL_EXAMPLE_TAG_RE = /^\s*\[\[\s*literal_example\s*\]\]\s*$/i;
+const EXACT_NO_TOOL_NEEDED_TAG_RE = /^\s*\[\[\s*no_tool_needed\s*\]\]\s*$/i;
+
+function unwrapDeliveredTextToolCallControlEnvelope(text: string): string {
+  const end = /<\/final>\s*$/i.exec(text)?.index;
+  if (end === undefined) {
+    return text;
+  }
+  const start = findReplyEnvelopeStart(text);
+  return start === undefined || start > end ? text : text.slice(start, end);
+}
+
+export function isDeliveredTextToolCallLiteralExampleTag(text?: string): boolean {
+  return Boolean(
+    text && EXACT_LITERAL_EXAMPLE_TAG_RE.test(unwrapDeliveredTextToolCallControlEnvelope(text)),
+  );
+}
+
+export function isDeliveredTextToolCallControlTag(text?: string): boolean {
+  if (!text) {
+    return false;
+  }
+  const unwrapped = unwrapDeliveredTextToolCallControlEnvelope(text);
+  return (
+    EXACT_LITERAL_EXAMPLE_TAG_RE.test(unwrapped) || EXACT_NO_TOOL_NEEDED_TAG_RE.test(unwrapped)
+  );
+}
+
+export function wrapDeliveredTextToolCallTranscriptPreparer(
+  base?: PrepareAssistantTranscriptMessage,
+): PrepareAssistantTranscriptMessage {
+  return (message, sourceText) => {
+    const prepared = base ? base(message, sourceText) : message;
+    const hasToolCall =
+      Array.isArray(prepared.content) &&
+      prepared.content.some(
+        (block) =>
+          typeof block === "object" &&
+          block !== null &&
+          (block as { type?: unknown }).type === "toolCall",
+      );
+    if (
+      !hasToolCall &&
+      isDeliveredTextToolCallControlTag(sourceText ?? extractAssistantPhaseText(prepared))
+    ) {
+      return { ...prepared, display: false };
+    }
+    return prepared;
+  };
+}
+
+const DELIVERED_TEXT_TOOL_CALL_RETRY_INSTRUCTION =
+  `You wrote a tool call as text, so nothing ran for that call. ` +
+  `Only call the tool natively through the tool interface if the conversation clearly shows the user asked you to perform that action. ` +
+  `If the user asked for the tool call as literal text or an example without executing it, do not call any tools and reply with ONLY ${DELIVERED_TEXT_TOOL_CALL_LITERAL_EXAMPLE_TAG}. ` +
+  `If the conversation does not ask to run a tool (for example, the user is closing the conversation or intent is unclear), do not call any tools and reply with ONLY ${DELIVERED_TEXT_TOOL_CALL_NO_TOOL_NEEDED_TAG}.`;
 const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state: call the tool you need through the tool interface instead of writing the call as text, or produce the visible answer now. Do not restart from scratch.";
 const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
