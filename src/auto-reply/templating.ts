@@ -276,6 +276,7 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   BotUsername?: string;
   WasMentioned?: boolean;
   GroupRequireMention?: boolean;
+  AudioTranscriptEchoEnabled?: boolean;
   ExplicitlyMentionedBot?: boolean;
   MentionedUserIds?: string[];
   MentionedSubteamIds?: string[];

@@ -94,6 +94,7 @@ export type TelegramTopicConfig = Omit<CommonChannelGroupConfig, "tools" | "tool
   ingest?: boolean;
   groupPolicy?: GroupPolicy;
   disableAudioPreflight?: boolean;
+  echoTranscript?: boolean;
   agentId?: string;
   errorPolicy?: "always" | "once" | "silent";
 };
@@ -112,7 +113,10 @@ export type AutoTopicLabelConfig =
 
 export type TelegramDirectConfig = Omit<CommonChannelGroupConfig, "requireMention"> & {
   dmPolicy?: DmPolicy;
-  topics?: Record<string, Omit<TelegramTopicConfig, "requireMentionInBotThreads">>;
+  topics?: Record<
+    string,
+    Omit<TelegramTopicConfig, "requireMentionInBotThreads" | "echoTranscript">
+  >;
   requireTopic?: boolean;
   errorPolicy?: "always" | "once" | "silent";
   autoTopicLabel?: AutoTopicLabelConfig;

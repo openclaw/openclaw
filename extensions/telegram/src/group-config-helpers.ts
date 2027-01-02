@@ -27,9 +27,13 @@ export function resolveTelegramScopedGroupConfig(
   messageThreadId?: number,
 ) {
   const chatIdStr = String(chatId);
-  const scopedConfigs = chatIdStr.startsWith("-") ? telegramCfg.groups : telegramCfg.direct;
+  const isGroup = chatIdStr.startsWith("-");
+  const scopedConfigs = isGroup ? telegramCfg.groups : telegramCfg.direct;
   const groupKey = [chatIdStr, "*"].find((key) => Object.hasOwn(scopedConfigs ?? {}, key));
-  const groupConfig = groupKey ? scopedConfigs?.[groupKey] : undefined;
+  const selected = groupKey ? scopedConfigs?.[groupKey] : undefined;
+  const echoTranscript = isGroup ? telegramCfg.groups?.["*"]?.echoTranscript : undefined;
+  const groupConfig =
+    selected && echoTranscript !== undefined ? { echoTranscript, ...selected } : selected;
   const topics = messageThreadId == null ? undefined : groupConfig?.topics;
   const defaultConfig = topics?.["*"];
   const exactConfig = topics?.[String(messageThreadId)];

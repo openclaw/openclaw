@@ -534,6 +534,49 @@ it("preserves named-account DM topic voice echo routing without a group mention"
   );
 });
 
+it.each([
+  { group: { requireMention: true, echoTranscript: false }, expected: false },
+  {
+    group: {
+      requireMention: true,
+      echoTranscript: false,
+      topics: { "99": { echoTranscript: true } },
+    },
+    expected: true,
+  },
+  {
+    group: {
+      requireMention: true,
+      echoTranscript: true,
+      topics: { "99": { echoTranscript: false } },
+    },
+    expected: false,
+  },
+  { group: { requireMention: true }, expected: undefined },
+])(
+  "passes chat and topic echo policy to preflight and agent context: $expected",
+  async ({ group, expected }) => {
+    const cfg = audioConfig(config(group));
+    transcribe.mockResolvedValue("assistant please help");
+    mentionConfig(["assistant"], cfg);
+    await receive(await inputBot(cfg), voiceMessage());
+    expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBe(expected);
+    expect(agentInput()?.AudioTranscriptEchoEnabled).toBe(expected);
+    expect(agentInput()?.BodyForAgent).toContain("assistant please help");
+  },
+);
+
+it("inherits wildcard echo suppression when an exact group only sets requireMention", async () => {
+  const cfg = audioConfig(config({ requireMention: true, echoTranscript: false }));
+  cfg.channels!.telegram!.groups!["-10042001"] = { requireMention: true };
+  transcribe.mockResolvedValue("assistant please help");
+  mentionConfig(["assistant"], cfg);
+  await receive(await inputBot(cfg), voiceMessage());
+  expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBe(false);
+  expect(agentInput()?.AudioTranscriptEchoEnabled).toBe(false);
+  expect(agentInput()?.BodyForAgent).toContain("assistant please help");
+});
+
 it("inherits disabled group audio preflight when the topic leaves it unset", async () => {
   const cfg = config({
     requireMention: true,

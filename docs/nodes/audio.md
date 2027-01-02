@@ -215,6 +215,32 @@ Do not set `models.providers.openai.apiKey` only for transcription if you use Ch
 }
 ```
 
+To keep transcripts out of one Telegram group, leave the global setting on and turn echo off for that group. The agent still uses the transcript. This example also turns echo back on for one topic:
+
+```json5
+{
+  channels: {
+    telegram: {
+      groups: {
+        "-1001234567890": {
+          echoTranscript: false,
+          topics: { "99": { echoTranscript: true } },
+        },
+      },
+    },
+  },
+}
+```
+
+A group without its own `echoTranscript` uses the value from `groups."*"`. No group or topic can turn echo on while the global setting is off.
+
+`groups` is also the list of allowed groups:
+
+- If you already list groups there, add `echoTranscript` to the existing entry. Don't add `"*"`, because it admits every group.
+- If you don't have `groups` yet, the first ID you add makes the bot stop answering in all other groups. Add `"*": {}` only if it should keep answering there.
+
+See [Telegram group access](/channels/telegram/access-control).
+
 ## Notes and limits
 
 | Limit or setting               | Default                                       |

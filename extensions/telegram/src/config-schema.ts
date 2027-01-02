@@ -87,6 +87,7 @@ const TelegramTopicSchema = z
     requireMentionInBotThreads: z.boolean().optional(),
     ingest: z.boolean().optional(),
     disableAudioPreflight: z.boolean().optional(),
+    echoTranscript: z.boolean().optional(),
     groupPolicy: GroupPolicySchema.optional(),
     skills: z.array(z.string()).optional(),
     enabled: z.boolean().optional(),
@@ -101,6 +102,7 @@ const TelegramGroupSchema = buildGroupEntrySchema({
   requireMentionInBotThreads: z.boolean().optional(),
   ingest: z.boolean().optional(),
   disableAudioPreflight: z.boolean().optional(),
+  echoTranscript: z.boolean().optional(),
   groupPolicy: GroupPolicySchema.optional(),
   topics: z.record(z.string(), TelegramTopicSchema.optional()).optional(),
   errorPolicy: TelegramErrorPolicySchema,
@@ -135,7 +137,13 @@ const TelegramDirectSchema = z
     allowFrom: z.array(z.union([z.string(), z.number()])).optional(),
     systemPrompt: z.string().optional(),
     topics: z
-      .record(z.string(), TelegramTopicSchema.omit({ requireMentionInBotThreads: true }).optional())
+      .record(
+        z.string(),
+        TelegramTopicSchema.omit({
+          requireMentionInBotThreads: true,
+          echoTranscript: true,
+        }).optional(),
+      )
       .optional(),
     errorPolicy: TelegramErrorPolicySchema,
     requireTopic: z.boolean().optional(),

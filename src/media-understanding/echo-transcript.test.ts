@@ -50,6 +50,18 @@ describe("sendTranscriptEcho", () => {
     );
   });
 
+  it.each([
+    { enabled: false, deliveries: 0 },
+    { enabled: true, deliveries: 1 },
+  ])("applies the channel echo policy for the turn: $enabled", async ({ enabled, deliveries }) => {
+    await sendTranscriptEcho({
+      ctx: createCtx({ AudioTranscriptEchoEnabled: enabled }),
+      cfg: EMPTY_CONFIG,
+      transcript: "voice note",
+    });
+    expect(mockDeliverOutboundPayloads).toHaveBeenCalledTimes(deliveries);
+  });
+
   it("skips non-deliverable channels", async () => {
     await sendTranscriptEcho({
       ctx: createCtx({ Provider: "internal-system", From: "some-source" }),

@@ -59,6 +59,20 @@ describe("Telegram direct config precedence", () => {
     expect(resolveTelegramDirectToolPolicy({ directConfig: exact })).toBeUndefined();
   });
 
+  it("inherits only the group echo default from the wildcard entry", () => {
+    const groups = {
+      "*": { echoTranscript: false, tools: { deny: ["write"] } },
+      "-42": { requireMention: true },
+      "-43": { echoTranscript: true },
+    };
+    const resolve = (chatId: number) =>
+      resolveTelegramScopedGroupConfig({ groups, direct: { "42": {} } }, chatId).groupConfig;
+    expect(resolve(-42)).toEqual({ echoTranscript: false, requireMention: true });
+    expect(resolve(-43)).toEqual({ echoTranscript: true });
+    expect(resolve(42)).toEqual({});
+    expect(groups["-42"]).toEqual({ requireMention: true });
+  });
+
   it("inherits root direct config only when the account omits direct", () => {
     const rootDirect = { "*": { tools: { deny: ["write"] } } };
     const base = {
