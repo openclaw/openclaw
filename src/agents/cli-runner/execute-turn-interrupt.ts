@@ -74,7 +74,7 @@ export function createCliYieldTurnEnd(
     suppressesAssistantOutput: () =>
       completedNatively ||
       ((yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported()),
-    completeNatively() {
+    completeNatively(this: void) {
       completedNatively ||= yielded || pendingAfterSourceReply;
       return completedNatively;
     },
