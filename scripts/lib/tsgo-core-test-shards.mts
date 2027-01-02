@@ -123,6 +123,11 @@ export const TSGO_CORE_TEST_SHARDS = [
     group: "ui",
     config: "test/tsconfig/tsconfig.core.test.ui-e2e-chat.json",
   },
+  {
+    name: "agents-embedded-root",
+    group: "src",
+    config: "test/tsconfig/tsconfig.core.test.agents-embedded-root.json",
+  },
 ] as const;
 
 export const TSGO_ROOT_TEST_SHARDS = [
