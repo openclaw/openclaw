@@ -131,7 +131,7 @@ internal fun prepareCompletedWorkSpans(
 
   fun isCompletedReply(item: ChatTimelineItem): Boolean = item is ChatTimelineItem.Message && isOutput(item) && hasReplyContent(item.message) && item.message.phase != "commentary" && !hasUnresolvedWork(item)
 
-  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && (item !is ChatTimelineItem.Message || (!hasMedia(item.message) && item.message.phase != "final_answer"))
+  fun isWork(item: ChatTimelineItem): Boolean = isOutput(item) && (item !is ChatTimelineItem.Message || (!hasMedia(item.message) && item.message.phase != "final_answer" && !item.message.asksQuestion))
   // Steering messages continue an existing run; they are not completed-turn boundaries.
   val runTurns = mutableMapOf<String, Int>()
   val continuations = mutableMapOf<Int, Int>()
