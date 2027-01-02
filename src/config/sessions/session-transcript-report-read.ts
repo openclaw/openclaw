@@ -285,20 +285,18 @@ export function readIndexedCustomBranchSequences(
       }
     }
   }
+  // The prefix check proves sequence order matches active order. Keep SQLite on the
+  // custom identity index before fetching payloads, even with stale table statistics.
   const rows = iterateSqliteQuerySync(
     database.db,
     db
       .selectFrom("transcript_event_identities as identity")
-      .innerJoin("session_transcript_active_events as active", (join) =>
-        join
-          .onRef("active.session_id", "=", "identity.session_id")
-          .onRef("active.event_seq", "=", "identity.seq"),
-      )
-      .innerJoin("transcript_events as event", (join) =>
-        join
-          .onRef("event.session_id", "=", "identity.session_id")
-          .onRef("event.seq", "=", "identity.seq"),
-      )
+      .crossJoin("session_transcript_active_events as active")
+      .crossJoin("transcript_events as event")
+      .whereRef("active.session_id", "=", "identity.session_id")
+      .whereRef("active.event_seq", "=", "identity.seq")
+      .whereRef("event.session_id", "=", "identity.session_id")
+      .whereRef("event.seq", "=", "identity.seq")
       .select(["identity.seq", "identity.event_id", "event.event_json"])
       .select((eb) => [
         jsonExtractText(database.db, eb.ref("event.navigation_json"), "report").as("report_json"),
@@ -309,10 +307,8 @@ export function readIndexedCustomBranchSequences(
       .where("identity.session_id", "=", sessionId)
       .where("identity.event_type", "=", "custom")
       .where("active.active_position", "<=", leaf.active_position)
-      .$if(beforeEventSeq !== undefined, (query) =>
-        query.where("identity.seq", "<", beforeEventSeq!),
-      )
-      .orderBy("active.active_position", "asc"),
+      .where("identity.seq", "<=", leaf.seq)
+      .orderBy("identity.seq", "asc"),
   );
   const sequences: number[] = [];
   for (const row of rows) {
