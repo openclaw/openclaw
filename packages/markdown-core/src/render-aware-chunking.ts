@@ -147,6 +147,23 @@ function findFittingPrefixLength(
   let low = fittingLength;
   let high = starts[overflowing] ?? text.length;
   let bestFitting = fittingLength;
+  if (chunk.links.length > 0) {
+    const linkEnds = chunk.links
+      .map((link) => link.end)
+      .filter((end) => end > bestFitting && end < high)
+      .toSorted((left, right) => right - left);
+    for (const end of linkEnds) {
+      const candidate = findEnd(0, end);
+      if (candidate <= bestFitting) {
+        break;
+      }
+      if (measureAt(candidate) <= renderedLimit) {
+        bestFitting = candidate;
+        low = Math.max(low, end);
+        break;
+      }
+    }
+  }
   while (high - low > 1) {
     const mid = low + Math.floor((high - low) / 2);
     const candidate = findEnd(0, mid);

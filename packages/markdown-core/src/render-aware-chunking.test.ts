@@ -69,10 +69,28 @@ it("splits at exact rendered budgets while retaining source and formatting", () 
     [markdownToIR("abc"), Number.NaN, ["a", "b", "c"]],
     [markdownToIR(unbounded), Infinity, [unbounded]],
     [
-      plainIR(`${"a".repeat(20)}foo.ts1${"b".repeat(10)}`),
+      plainIR(`<${"a".repeat(17)}foo.ts1${"b".repeat(10)}`),
       28,
-      [`${"a".repeat(20)}foo.ts1b`, "b".repeat(9)],
-      ({ text }) => (text.endsWith("foo.ts") ? `${text}<code></code>` : text),
+      [`<${"a".repeat(17)}foo.ts1`, "b".repeat(10)],
+      ({ text }) => {
+        const escaped = text.replaceAll("<", "&lt;");
+        return escaped.endsWith("foo.ts") ? `${escaped}<code></code>` : escaped;
+      },
+    ],
+    [
+      markdownToIR(
+        `[https://example.com/${"a".repeat(30)}](https://example.com/${"a".repeat(30)})[yz](https://example.net)`,
+      ),
+      52,
+      [`https://example.com/${"a".repeat(30)}`, "yz"],
+      (source) =>
+        renderMarkdownWithAttributedRanges(source, {
+          styleMap: {},
+          renderLink: (span) => {
+            const label = source.text.slice(span.start, span.end).trim();
+            return label === span.href ? "" : ` (${span.href})`;
+          },
+        }).text,
     ],
     [
       plainIR(`<ab>${"汉".repeat(80)}`),
