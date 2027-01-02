@@ -30,7 +30,6 @@ import {
   preparePaneStagedAttachments,
   restorePaneStagedAttachments,
 } from "./chat-pane-attachment-handoff.ts";
-import { sendDraftSessionHandoff } from "./chat-pane-handoff.runtime.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
 import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
@@ -803,7 +802,7 @@ describe("chat pane retained presentation lifecycle", () => {
     preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
       attachments: [],
       draft: "continue from the catalog",
-      send: sendDraftSessionHandoff(pane.sessionKey, "continue from the catalog"),
+      send: true,
     });
 
     pane.presented = false;
@@ -935,7 +934,7 @@ describe("chat pane retained presentation lifecycle", () => {
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
         attachments: [],
         draft: "continue from the catalog",
-        send: sendDraftSessionHandoff(pane.sessionKey, "continue from the catalog"),
+        send: true,
       });
       pane.presented = false;
       pane.presented = true;

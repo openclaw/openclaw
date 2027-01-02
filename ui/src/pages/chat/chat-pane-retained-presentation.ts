@@ -6,6 +6,7 @@ import type { SessionProgressCardRefreshAction } from "../../components/session-
 import { t } from "../../i18n/index.ts";
 import { boardProviderCacheKey } from "../../lib/board/provider.ts";
 import { focusComposerInput, selectComposerInput } from "../../lib/composer-input.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { runSessionNavigationIntent } from "../../lib/sessions/navigation-handoff.ts";
@@ -13,6 +14,7 @@ import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts"
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { storeChatComposerMemoryFallback } from "./chat-composer-memory-fallback.ts";
+import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   createDetailsOutputsBinding,
   projectDetailsOutputs,
@@ -23,6 +25,8 @@ import {
   chatHistoryRequests,
   getAcceptedChatHistorySession,
   getChatHistoryLoadState,
+  isInitialChatHistoryUnavailable,
+  setChatError,
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
@@ -742,8 +746,59 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
         }
       });
     }
-    if (handoff.send) {
-      void handoff.send(state, this);
+    if (handoff.sendCaptured) {
+      void handoff.sendCaptured(state);
+    } else if (handoff.send) {
+      const composer = getChatComposerState(this.presentationId);
+      const editRevision = composer.editRevision;
+      queueMicrotask(() => {
+        if (this.state !== state || state.sessionKey !== sessionKey) {
+          return;
+        }
+        const connectionIsCurrent = captureChatConnectionOwner(state);
+        const sessions = state.sessions;
+        const attachments = state.chatAttachments;
+        const mentions = state.chatMentions;
+        const goalMode = state.chatGoalDraftMode;
+        const replyTarget = state.chatReplyTarget;
+        const presentationOwner = this.headerOutcomeOwner;
+        const isCurrent = () =>
+          this.state === state &&
+          state.sessionKey === sessionKey &&
+          connectionIsCurrent() &&
+          state.sessions === sessions &&
+          this.isConnected &&
+          this.active &&
+          this.ownsHeaderOutcome(presentationOwner) &&
+          composer.editRevision === editRevision &&
+          state.chatMessage === handoff.draft &&
+          state.chatAttachments === attachments &&
+          state.chatMentions === mentions &&
+          state.chatGoalDraftMode === goalMode &&
+          state.chatReplyTarget === replyTarget;
+        if (!isCurrent()) {
+          return;
+        }
+        const load = getChatHistoryLoadState(state);
+        const ready =
+          load.phase === "in-flight"
+            ? load.promise
+            : load.phase === "idle" && isInitialChatHistoryUnavailable(state)
+              ? loadChatHistory(state, { startup: true, deferBranches: true })
+              : Promise.resolve();
+        void ready
+          .then(() => {
+            if (isCurrent() && !isInitialChatHistoryUnavailable(state)) {
+              return state.handleSendChat();
+            }
+            return undefined;
+          })
+          .catch((error: unknown) => {
+            if (isCurrent()) {
+              setChatError(state, formatUiError(error));
+            }
+          });
+      });
     }
   }
 }

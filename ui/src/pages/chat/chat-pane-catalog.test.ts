@@ -474,7 +474,7 @@ describe("chat pane catalog", () => {
       consumePaneSessionHandoff(pane.context, pane.paneId, "agent:main:continued"),
     ).toMatchObject({
       draft: "Continue the original catalog conversation",
-      send: expect.any(Function),
+      send: true,
     });
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });
@@ -572,7 +572,7 @@ describe("chat pane catalog", () => {
       expect(consumePaneSessionHandoff(pane.context, pane.paneId, destination)).toEqual({
         attachments: attachmentOnly ? [expect.objectContaining(attachment)] : [],
         draft: attachmentOnly ? expect.any(String) : "Continue the original catalog conversation",
-        send: expect.any(Function),
+        send: true,
       });
       expect(pane.onPaneSessionChange).toHaveBeenCalledWith("single", destination);
       expect(state.sessionKey).not.toBe(destination);
@@ -708,7 +708,7 @@ describe("chat pane catalog", () => {
     ).toEqual({
       attachments: [],
       draft: "Only send the latest catalog draft",
-      send: expect.any(Function),
+      send: true,
     });
     expect(state.handleSendChat).not.toHaveBeenCalled();
   });

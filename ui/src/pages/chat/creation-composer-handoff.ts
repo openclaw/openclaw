@@ -282,7 +282,9 @@ async function performCreatedComposerAdmission(
         owner.change(host, item.id, (entry) =>
           entry.sendState === "submitting" ? { ...entry, sendState: "held" } : entry,
         );
-        owner.admissions.release(item.id);
+        if (owner.locate(host, item.id)?.item.sendState !== "failed") {
+          owner.admissions.release(item.id);
+        }
       }
     }
   }

@@ -23,7 +23,6 @@ import {
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { PaneSessionHandoff } from "./chat-pane-handoff-lifecycle.ts";
-import { sendDraftSessionHandoff } from "./chat-pane-handoff.runtime.ts";
 import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -87,7 +86,7 @@ function captureChatSessionSubmission(
   targetSessionKey: string,
   text: string,
   attachments: readonly ChatAttachment[],
-): NonNullable<PaneSessionHandoff["send"]> {
+): NonNullable<PaneSessionHandoff["sendCaptured"]> {
   const ownsConnection = capturePlacementStartupConnection(gateway, {
     gatewayUrl: gateway.connection.gatewayUrl,
     recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
@@ -381,8 +380,8 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
-  const send = newCommandText
-    ? capturedSend
+  const sendCaptured =
+    newCommandText && capturedSend
       ? captureChatSessionSubmission(
           context.gateway,
           nextSessionKey,
@@ -392,8 +391,7 @@ export async function createCapturedChatSession({
             ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
           ]),
         )
-      : sendDraftSessionHandoff(nextSessionKey, newCommandText)
-    : undefined;
+      : undefined;
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
       ...state.chatAttachments.filter(
@@ -409,7 +407,8 @@ export async function createCapturedChatSession({
       : {}),
     ...(state.chatGoalDraftMode ? { goalMode: state.chatGoalDraftMode } : {}),
     ...(state.chatReplyTarget ? { replyTarget: state.chatReplyTarget } : {}),
-    ...(send ? { send } : {}),
+    ...(newCommandText ? { send: true } : {}),
+    ...(sendCaptured ? { sendCaptured } : {}),
   });
   return true;
 }

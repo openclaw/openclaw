@@ -129,12 +129,7 @@ describe("chat composer steering queue", () => {
         waitingForInjection: true,
         ...(sendState ? { sendState } : {}),
       });
-      const { container } = renderQueue({
-        queue: [message],
-        onQueueRemove: vi.fn(),
-        onQueueRetry: vi.fn(),
-      });
-      expect(find(container, "retry")).toBeNull();
+      const { container } = renderQueue({ queue: [message], onQueueRemove: vi.fn() });
       return [text(container, "text"), Boolean(find(container, "remove"))];
     };
     expect(row("submitting")).toEqual(["later", false]);

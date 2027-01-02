@@ -267,14 +267,7 @@ function deliverHandoff(context: ApplicationContext) {
     },
   });
   onTestFinished(chatOutboxOwner(destination).subscribe(destination));
-  const delivery = expectDefined(handoff.send, "captured sender")(destination, {
-    state: undefined,
-    presentationId: "captured-handoff",
-    active: false,
-    isConnected: false,
-    headerOutcomeOwner: "",
-    ownsHeaderOutcome: () => false,
-  });
+  const delivery = expectDefined(handoff.sendCaptured, "captured sender")(destination);
   return { destination, delivery };
 }
 

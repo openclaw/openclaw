@@ -17,6 +17,7 @@ import { getFreePort } from "../../../src/test-utils/ports.ts";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ChatPaneElement } from "../pages/chat/chat-pane.tsx";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
@@ -153,6 +154,45 @@ async function holdSessionResponse(
       }
     },
   };
+}
+
+async function rejectOutboxWrites(page: Page) {
+  return page.evaluateHandle(() => {
+    const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "add");
+    const add: unknown = descriptor?.value;
+    if (!descriptor || typeof add !== "function") {
+      throw new Error("IndexedDB add is unavailable");
+    }
+    let failing = true;
+    let rejected = 0;
+    const failed = Promise.withResolvers<void>();
+    IDBObjectStore.prototype.add = function (
+      this: IDBObjectStore,
+      value: unknown,
+      key?: IDBValidKey,
+    ) {
+      if (failing && this.name === "outboxPayloads") {
+        rejected++;
+        this.transaction.addEventListener("complete", () => failed.resolve(), { once: true });
+        throw new DOMException("Synthetic IndexedDB quota", "QuotaExceededError");
+      }
+      const result: unknown = Reflect.apply(add, this, key === undefined ? [value] : [value, key]);
+      if (!(result instanceof IDBRequest)) {
+        throw new Error("IndexedDB did not return a request");
+      }
+      return result;
+    };
+    return {
+      count: () => rejected,
+      failed: failed.promise,
+      allow: () => {
+        failing = false;
+      },
+      restore: () => {
+        Object.defineProperty(IDBObjectStore.prototype, "add", descriptor);
+      },
+    };
+  });
 }
 
 async function holdOutboxPayloads(page: Page) {
@@ -359,7 +399,14 @@ suite.define(() => {
     180_000,
   );
 
-  for (const scenario of ["follow-up", "steer", "interrupt"] as const) {
+  for (const [mode, recovery] of [
+    ["follow-up", undefined],
+    ["steer", undefined],
+    ["interrupt", undefined],
+    ["steer", "retry"],
+    ["interrupt", "discard"],
+  ] as const) {
+    const scenario = recovery ? `${mode}-failed-${recovery}` : mode;
     it(
       `keeps the submitted first message recoverable and ordered: ${scenario}`,
       (test) =>
@@ -374,15 +421,15 @@ suite.define(() => {
                 agentId: "main",
                 label: `Creation reliability ${scenario}`,
               });
-              if (scenario === "interrupt") {
+              if (mode === "interrupt") {
                 const current = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
                 const messages = asOptionalRecord(asOptionalRecord(current?.config)?.messages);
-                const mode = asOptionalRecord(messages?.queue)?.mode ?? null;
+                const previousMode = asOptionalRecord(messages?.queue)?.mode ?? null;
                 test.onTestFinished(async () => {
                   const latest = safeParseJsonRecord(await callGateway(instance, "config.get", {}));
                   await callGateway(instance, "config.patch", {
                     baseHash: latest?.hash,
-                    raw: JSON.stringify({ messages: { queue: { mode } } }),
+                    raw: JSON.stringify({ messages: { queue: { mode: previousMode } } }),
                   });
                 });
                 await callGateway(instance, "config.patch", {
@@ -391,11 +438,11 @@ suite.define(() => {
                 });
               }
               await pairFixture(page, instance);
-              if (scenario !== "follow-up") {
+              if (mode !== "follow-up") {
                 await page.goto(new URL("settings/appearance", suite.server.baseUrl).href);
                 await page
                   .locator("[data-settings-follow-up-mode]")
-                  .selectOption(scenario === "steer" ? "steer" : "server");
+                  .selectOption(mode === "steer" ? "steer" : "server");
               }
               await page.goto(controlUiSessionUrl(suite.server.baseUrl, sourceKey));
               await waitForControlUiGatewayReady(page);
@@ -410,6 +457,7 @@ suite.define(() => {
                     .toSorted((a, b) => turn.text.indexOf(a) - turn.text.indexOf(b)),
                 );
               const payloads = await holdOutboxPayloads(page);
+              const fault = recovery ? await rejectOutboxWrites(page) : undefined;
               try {
                 await pane.locator(".agent-chat__file-input").setInputFiles({
                   name: "first-message.png",
@@ -422,11 +470,38 @@ suite.define(() => {
                 (await gate.response)();
                 await page.waitForURL((url) => url.pathname !== source);
                 await gate.history;
+                if (fault) {
+                  await payloads.evaluate((release) => release());
+                  await fault.evaluate((control) => control.failed);
+                  expect(await fault.evaluate((control) => control.count())).toBeGreaterThan(0);
+                }
                 await composer.fill(creationFollowup);
                 await send.click();
                 await expect.poll(() => composer.inputValue()).toBe("");
                 await payloads.evaluate((release) => release());
                 gate.release();
+                if (fault) {
+                  await expect
+                    .poll(() =>
+                      pane.evaluate((element: ChatPaneElement) => element.transcriptReady),
+                    )
+                    .toBe(true);
+                  const action = pane
+                    .locator(
+                      '.chat-send-status[data-send-state="failed"], .chat-queue__item--failed',
+                    )
+                    .getByRole("button", {
+                      name:
+                        recovery === "retry"
+                          ? /^Retry queued message/
+                          : /^(Discard|Remove queued message)$/,
+                    });
+                  await action.waitFor();
+                  await screenshot(page, `new-first-${scenario}-awaiting-recovery`);
+                  expect(gate.sends).toHaveLength(0);
+                  await fault.evaluate((control) => control.allow());
+                  await action.click();
+                }
                 await pane
                   .locator(".chat-bubble")
                   .getByText("Follow-up received.", { exact: true })
@@ -434,22 +509,26 @@ suite.define(() => {
                   .waitFor({ timeout: 30_000 });
                 await expect
                   .poll(order, { timeout: 30_000 })
-                  .toEqual([creationFirst, creationFollowup]);
+                  .toEqual(
+                    recovery === "discard" ? [creationFollowup] : [creationFirst, creationFollowup],
+                  );
                 expect(
                   (agentTurns.slice(turnsStart).at(-1) ?? []).some(
                     (turn) => turn.text.includes(creationFirst) && turn.hasImage,
                   ),
-                ).toBe(true);
+                ).toBe(recovery !== "discard");
                 expect(
                   gate.sends.filter(
                     (item) =>
                       item.sessionKey === gate.target() &&
                       String(item.message).includes(creationFirst),
                   ),
-                ).toHaveLength(1);
+                ).toHaveLength(recovery === "discard" ? 0 : 1);
                 await stop.waitFor({ state: "hidden" });
                 await screenshot(page, `new-first-${scenario}-delivered`);
               } finally {
+                await fault?.evaluate((control) => control.restore());
+                await fault?.dispose();
                 await payloads.evaluate((release) => release());
                 await payloads.dispose();
                 gate.release();
