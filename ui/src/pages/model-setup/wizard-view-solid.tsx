@@ -22,7 +22,7 @@ import {
 import { LinkedText } from "../../components/config-error.tsx";
 import { tabbableElements } from "../../components/focus-navigation.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
-import { IconButton } from "../../components/solid/icon-button.tsx";
+import { IconButton, iconButtonClass } from "../../components/solid/icon-button.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { ModelSetupSignIn } from "../../components/wizard-sign-in.tsx";
@@ -179,7 +179,7 @@ export function ModelSetupWizard(props: WizardViewProps): JSX.Element {
             <Show when={signInStep()}>
               <button
                 type="button"
-                class="model-setup-wizard__close"
+                class={[iconButtonClass({ size: 28 }), "oc-dialog__close"]}
                 aria-label={t("modelSetup.wizard.cancelSignIn")}
                 title={t("modelSetup.wizard.cancelSignIn")}
                 onClick={() => props.onCancel()}

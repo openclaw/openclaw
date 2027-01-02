@@ -19,8 +19,7 @@
   --openclaw-modal-max-height: min(800px, calc(100dvh - 48px));
 }
 
-.model-provider-flow--step .oc-dialog__close,
-.model-provider-flow--step .model-setup-wizard__close {
+.model-provider-flow--step .oc-dialog__close {
   display: none;
 }
 
@@ -72,7 +71,6 @@
 
 .model-provider-catalog .model-provider-catalog__option .plugin-card-title-row h3 {
   overflow: visible;
-  text-overflow: clip;
   white-space: normal;
 }
 
@@ -182,6 +180,8 @@
   gap: var(--space-1);
 }
 
+.model-pull-search__note,
+.model-providers__profile-account-actions,
 .model-providers__profiles-heading-actions,
 .model-providers__card-actions,
 .model-providers__form-actions,
@@ -248,11 +248,7 @@
 }
 
 .model-providers__profile-account-actions {
-  display: flex;
   grid-column: 1 / -1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
   padding-block-end: var(--space-2);
 }
 
@@ -377,11 +373,7 @@
 }
 
 .model-pull-search__note {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
   min-block-size: 2.25rem;
-  gap: var(--space-2);
   font-size: var(--control-ui-text-sm);
 }
 
