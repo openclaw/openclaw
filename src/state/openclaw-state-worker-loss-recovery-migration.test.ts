@@ -19,6 +19,7 @@ import { withExistingOpenClawStateSchema } from "./openclaw-state-db-schema-poli
 import { readStateSchemaContentVersion } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
+import { inspectStateDatabaseSchema } from "./openclaw-state-schema-preflight.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { withStateMigrationBackupForTest } from "./openclaw-state-schema.test-support.js";
 import { SCHEMA_MIGRATION_BACKUP_TABLES } from "./schema-migration-backup-tables.js";
@@ -204,6 +205,19 @@ it("takes a database at the withdrawn v43 back to v42 on a normal or managed nod
     before = rows(db);
     const withdrawn = markers(db);
     expect(withdrawn).toEqual({ user: 43, meta: 43, content: 43, index: undefined });
+    const inspectTarget = (supportedVersion: number) =>
+      inspectStateDatabaseSchema(db, {
+        pathname,
+        supportedVersion,
+        purpose: "maintenance",
+        scope: "state",
+      }).schemas;
+    expect(inspectTarget(42)).toEqual({ incompatible: [], indeterminate: [] });
+    expect(inspectTarget(41)).toMatchObject({
+      incompatible: [{ kind: "state", foundVersion: 43, supportedVersion: 41 }],
+      indeterminate: [],
+    });
+    expect(markers(db)).toEqual(withdrawn);
     assertOpenClawStateDatabaseForMaintenance(db, { pathname });
     const refused = new Error("v43 withdrawal commit refused");
     const withCommit = () => {
