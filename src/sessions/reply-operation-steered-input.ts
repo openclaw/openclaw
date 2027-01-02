@@ -11,6 +11,7 @@ type SteeredInputState = {
   sourceReplies: number;
   steers: number;
   steeredAtSourceReplies?: number;
+  joinedAtSourceReplies?: number;
   gatedSteers?: number;
   initialWaitPrompted?: true;
   progressWithoutPost?: true;
@@ -119,6 +120,16 @@ export function hasUnansweredSteeredUserInput(operation: object | undefined): bo
     state?.steeredAtSourceReplies !== undefined &&
     state.sourceReplies === state.steeredAtSourceReplies
   );
+}
+
+export function noteReplyOperationJoinedChannelInput(operation: object): void {
+  const state = readState(operation);
+  state.joinedAtSourceReplies = state.sourceReplies;
+}
+
+export function owesJoinedChannelReply(operation: object | undefined): boolean {
+  const state = operation ? steeredInputByOperation.get(operation) : undefined;
+  return state !== undefined && state.joinedAtSourceReplies === state.sourceReplies;
 }
 
 export function noteReplyOperationProgressWithoutPost(operation: object): void {

@@ -102,11 +102,11 @@ describe("profile generation defaults", () => {
       });
       expect(() =>
         resolveBuiltInModelProfile(
-          { ...route, providerId: "clawrouter" },
+          { ...route, providerId: "clawrouter", classes: [profileId.replace("/", ":")] },
           { agent: profileId },
           policy,
         ),
-      ).toThrow("Explicit profile does not apply");
+      ).toThrow(expect.objectContaining({ issues: [profileId + ":mismatch:providerId"] }));
     }
   });
 

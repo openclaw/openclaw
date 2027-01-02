@@ -218,6 +218,14 @@ export async function prepareMessageRoute(params: {
   ) {
     accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
   }
+  if (action === "send" && channel === "signal" && !explicitAccountId && !input.defaultAccountId) {
+    await validateExplicitMessageAccountSelection({
+      cfg,
+      channel,
+      accountId,
+      plugin: channelPlugin,
+    });
+  }
   let telegramPostingRestrictions: PreparedMessageRoute["telegramPostingRestrictions"];
   if (
     channel === "telegram" &&

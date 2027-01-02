@@ -1718,7 +1718,7 @@ function loadProfileSource([exportStem, input, binding]) {
   const { profileName, parentProfileId, classId } = input;
   return {
     exportStem,
-    source: "extensions/openai/model-route-contract.ts",
+    source: "extensions/openai/model-profile-routes.json",
     binding: { selector: { classId } },
     association: undefined,
     profile: parseAgentProfileV2Yaml(
