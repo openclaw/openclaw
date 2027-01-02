@@ -1,19 +1,17 @@
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, lazy, Show } from "solid-js";
 import "./chat-attribution.css";
-import { pathForRoute } from "../../../app-route-paths.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
-import { watchCronJobDefinition } from "../../../lib/cron/watch-job-definition.ts";
-import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { createSentState } from "./chat-sent-state.ts";
 
 registerChatMessageMetadataEnglish();
@@ -78,59 +76,34 @@ function forwardedSource(group: ForwardedGroup, opts: ForwardedAttributionOption
 
 type ForwardedSource = ReturnType<typeof forwardedSource>;
 
+const AutomationLink = lazy(() => import("./chat-forwarded-automation.tsx"), {
+  export: "ForwardedAutomationLink",
+});
+
 function ForwardedLink(props: { source: ForwardedSource; basePath?: string }) {
-  const gateway = useOptionalApplication()?.gateway;
-  const [automation, setAutomation] = createSignal<{ id: string; name: string }>();
-  onSettled(() => {
-    const id = props.source.cronJobId;
-    if (!gateway || !id || props.source.cronRunSessionId) {
-      return undefined;
-    }
-    const observer = watchCronJobDefinition(
-      gateway,
-      id,
-      ({ job }) =>
-        setAutomation(job ? { id: job.id, name: job.displayName ?? job.name } : undefined),
-      { reuseForChat: true },
-    );
-    return () => observer.dispose();
-  });
-  const initialLabel = createMemo(
-    () =>
-      (automation()?.id === props.source.cronJobId ? automation()?.name : undefined) ??
-      props.source.sourceLabel ??
-      props.source.linkableSourceKey ??
-      "",
+  const label = () => props.source.sourceLabel ?? props.source.linkableSourceKey ?? "";
+  const session = () => (
+    <SessionLink
+      sessionKey={props.source.linkableSourceKey}
+      label={label()}
+      titled={Boolean(props.source.sourceLabel)}
+      agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
+      display={props.source.display}
+    />
   );
   return (
-    <Show
-      when={props.source.cronJobId && props.source.cronRunSessionId}
-      fallback={
-        <Show when={props.source.linkableSourceKey} keyed>
-          {(_sessionKey) => (
-            <SessionLink
-              sessionKey={props.source.linkableSourceKey}
-              label={initialLabel()}
-              titled={Boolean(props.source.sourceLabel)}
-              agent={Boolean(props.source.sourceIsOtherAgent && props.source.sourceIsMainSession)}
-              display={props.source.display}
-            />
-          )}
-        </Show>
-      }
-    >
-      <a
-        class="markdown-session-link markdown-session-link--titled markdown-session-link--automation"
-        role="link"
-        tabindex="0"
-        href={`${pathForRoute("cron", props.basePath)}?${new URLSearchParams({ job: props.source.cronJobId!, run: props.source.cronRunSessionId! })}`}
-        data-cron-run-link=""
-      >
-        <span class="session-link-icon" aria-hidden="true">
-          <Icon name="clock" />
-        </span>
-        <span class="session-label" textContent={initialLabel()} />
-      </a>
+    <Show when={props.source.cronJobId} keyed fallback={session()}>
+      {(id) => (
+        <ChatLazyBoundary hideError fallback={props.source.cronRunSessionId ? label() : session()}>
+          <AutomationLink
+            jobId={id}
+            runId={props.source.cronRunSessionId}
+            sessionKey={props.source.linkableSourceKey}
+            label={label()}
+            basePath={props.basePath}
+          />
+        </ChatLazyBoundary>
+      )}
     </Show>
   );
 }
@@ -140,9 +113,6 @@ export function ForwardedAttribution(props: {
   options: ForwardedAttributionOptions;
 }) {
   const source = createMemo(() => forwardedSource(props.group, props.options));
-  const initialPlainLabel = createMemo(
-    () => source().sourceLabel ?? source().sourceSessionKey ?? "",
-  );
   const avatarAgentId = () =>
     source().sourceIsOtherAgent &&
     !props.options.sourceOnly &&
@@ -158,6 +128,7 @@ export function ForwardedAttribution(props: {
     );
   };
   const message = () => props.group.messages?.[0]?.message;
+  const link = () => <ForwardedLink source={source()} basePath={props.options.basePath} />;
   const sent = createMemo(() => readSentTo(message()));
   const live = createSentState(sent, message);
   const from = () =>
@@ -217,7 +188,10 @@ export function ForwardedAttribution(props: {
               <>
                 <span>{from()}</span>{" "}
                 <span class={{ "markdown-session-link--titled": Boolean(source().sourceLabel) }}>
-                  <span class="session-label" textContent={initialPlainLabel()} />
+                  <span
+                    class="session-label"
+                    textContent={source().sourceLabel ?? source().sourceSessionKey}
+                  />
                 </span>
               </>
             )}
@@ -225,27 +199,20 @@ export function ForwardedAttribution(props: {
         }
       >
         <span title={live()?.title()}>{from()}</span>{" "}
-        <Show
-          when={source().sourceIsOtherAgent}
-          fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
-        >
+        <Show when={source().sourceIsOtherAgent} fallback={link()}>
           <span class="chat-reply-attribution__agent">
             <Show when={hasAvatar()}>
               <span class="chat-reply-attribution__agent-avatar" aria-hidden="true">
                 <ForwardedAvatar agentId={avatarAgentId()} options={props.options} />
               </span>
             </Show>
-            <Show
-              when={source().sourceAgentPrefix}
-              fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
-            >
+            <Show when={source().sourceAgentPrefix} fallback={link()}>
               {(prefix) => <span>{prefix()}</span>}
             </Show>
           </span>
           <Show when={source().sourceAgentPrefix}>
             {" "}
-            <span aria-hidden="true">·</span>{" "}
-            <ForwardedLink source={source()} basePath={props.options.basePath} />
+            <span aria-hidden="true">·</span> {link()}
           </Show>
         </Show>
       </Show>
