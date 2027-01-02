@@ -11,7 +11,7 @@ export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?: "connection" | "dns";
+  providerRuntimeFailureKind?: "connection" | "dns" | "interrupted";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
@@ -66,6 +66,16 @@ export const HISTORY_SUMMARY_FAILED_PRESENTATION = {
 
 export const HISTORY_SUMMARY_FAILED_MESSAGE = formatRunFailurePresentationText(
   HISTORY_SUMMARY_FAILED_PRESENTATION,
+);
+
+const MODEL_SETTINGS_CHANGED_PRESENTATION = {
+  title: "Model settings changed during this reply.",
+  description: "Check what finished before retrying.",
+  recoveries: ["retry"],
+} satisfies RunFailurePresentation;
+
+export const MODEL_SETTINGS_CHANGED_FAILURE_TEXT = formatRunFailurePresentationText(
+  MODEL_SETTINGS_CHANGED_PRESENTATION,
 );
 
 export const STATE_CONTENTION_PRESENTATION = {
@@ -148,7 +158,8 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
       : undefined;
   const providerRuntimeFailureKind =
     source?.providerRuntimeFailureKind === "connection" ||
-    source?.providerRuntimeFailureKind === "dns"
+    source?.providerRuntimeFailureKind === "dns" ||
+    source?.providerRuntimeFailureKind === "interrupted"
       ? source.providerRuntimeFailureKind
       : undefined;
   const code =
@@ -202,7 +213,11 @@ export function readRunFailureNotice(
   const summary = desktop
     ? (desktopSummary ?? plainTextProviderRejection(notice.summary))
     : notice.summary;
-  const presentation = readRunFailurePresentation(notice.presentation);
+  const presentation =
+    readRunFailurePresentation(notice.presentation) ??
+    (notice.summary === `⚠️ ${MODEL_SETTINGS_CHANGED_FAILURE_TEXT}`
+      ? MODEL_SETTINGS_CHANGED_PRESENTATION
+      : undefined);
   return {
     runId: notice.runId,
     summary,

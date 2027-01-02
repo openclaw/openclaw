@@ -3,6 +3,7 @@ import type { EmbeddedAgentMeta } from "../types.js";
 import type {
   EmbeddedContextAccountingEvent,
   ReadOverflowSystemPrompt,
+  RejectedPrompt,
   SummaryFallback,
   SummaryHandOff,
 } from "./internal-params.js";
@@ -31,6 +32,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
   let settledToolEffects = initialSettledToolEffects;
   let summaryHandOff: SummaryHandOff | undefined;
   let summaryFallbackSpent = false;
+  let rejectedPrompt: RejectedPrompt | undefined;
   const state = {
     autoCompactionCount: 0,
     // SAFETY: No budget exists until the active physical attempt supplies prepared foreground facts.
@@ -38,6 +40,12 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     // SAFETY: Only the active attempt's budget callback can supply its route-checked reader.
     readOverflowSystemPrompt: undefined as ReadOverflowSystemPrompt | undefined,
     lastCompactionTokensAfter: undefined as number | undefined,
+    get rejectedPrompt() {
+      return rejectedPrompt;
+    },
+    set rejectedPrompt(rejected: RejectedPrompt | undefined) {
+      rejectedPrompt = rejected;
+    },
     // SAFETY: The snapshot starts absent; typed accounting events supply its later values.
     currentContextSnapshot: undefined as { tokens: number | undefined } | undefined,
     lastContextBudgetStatus: undefined as EmbeddedAgentMeta["contextBudgetStatus"],
@@ -71,6 +79,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       if (event.kind === "compaction") {
         state.autoCompactionCount += 1;
         state.lastCompactionTokensAfter = tokens;
+        rejectedPrompt = undefined;
       } else if (event.kind === "model" && event.successful) {
         state.overflowRecoveryAttempted = false;
         state.requestTooLargeRecoveryAttempted = false;

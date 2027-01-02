@@ -1,4 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
@@ -6,7 +8,7 @@ import {
   createBoundaryAwareStreamFnForModel,
   resolveWrappedOutputReservation,
 } from "@openclaw/ai/transports";
-import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
+import type { Context, Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -31,6 +33,7 @@ import * as transcriptAnchors from "../../../config/sessions/session-transcript-
 import { runWithSessionTranscriptReadFence } from "../../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
+import { encodePngRgb } from "../../../media/png-encode.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -74,6 +77,7 @@ import {
   promptCacheKeepWarmCandidateKey,
   promptCacheKeepWarmState,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   appendHistory,
@@ -94,6 +98,7 @@ import {
   estimateJsonPayloadTokenPressure,
   SAFETY_MARGIN,
 } from "../../sessions/context-token-pressure.js";
+import { countImageBytes } from "../../sessions/image-omission.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
@@ -112,6 +117,7 @@ import {
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { buildPromptImageFailureNotice, hydratePromptMediaMessages } from "./images.js";
 import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
   createEngineRequestedCompactionBoundary,
@@ -411,6 +417,7 @@ async function fixture(
     boundary?: boolean;
     initialHistoryGuard?: boolean;
     sessionKey?: string;
+    rejectedPrompt?: Parameters<typeof createRequestBoundaryCompaction>[0]["rejectedPrompt"];
     toolSafe?: boolean;
     isToolBoundarySafe?: () => boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
@@ -444,6 +451,7 @@ async function fixture(
     modelSwitch?: Parameters<typeof createRequestBoundaryCompaction>[0]["modelSwitch"];
     projectedHistory?: true;
     shortenedHistory?: true;
+    attachedMedia?: { imageSessionKey: string; workspaceDir: string };
     onFallbackRequested?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
@@ -520,6 +528,7 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          rejectedPrompt: options.rejectedPrompt,
           maxOutputTokens: options.maxOutputTokens,
           resolveOutputTokens:
             options.resolveOutputTokens ??
@@ -531,6 +540,7 @@ async function fixture(
           modelSwitch: options.modelSwitch,
           shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
+          imageSessionKey: options.attachedMedia?.imageSessionKey,
           timeoutMs: options.timeoutMs ?? 30_000,
           createLateSummaryWriter: options.createLateSummaryWriter,
           assertActive: () => {},
@@ -587,6 +597,7 @@ async function fixture(
           : promptSession();
       },
     });
+  let lastRequest: Context | undefined;
   const prepareRequest = async (
     contextTokens?: number,
     streamOptions: Parameters<StreamFn>[2] = {},
@@ -595,11 +606,22 @@ async function fixture(
     if (!boundary) {
       throw new Error("Expected a request boundary");
     }
-    const messages = await session.agent.convertToLlm(session.messages);
+    const messages = await session.agent.convertToLlm(
+      options.attachedMedia
+        ? await hydratePromptMediaMessages(session.messages, {
+            ...options.attachedMedia,
+            model: activeModel,
+            workspaceOnly: true,
+            onCurrentTurnImageFailure: () => {},
+          })
+        : session.messages,
+    );
+    const context = { systemPrompt, messages, tools: session.agent.state.tools };
+    lastRequest = context;
     return boundary(
       providerStream,
       activeModel,
-      { systemPrompt, messages, tools: session.agent.state.tools },
+      context,
       streamOptions,
       contextTokens === undefined
         ? undefined
@@ -620,6 +642,7 @@ async function fixture(
     onHistoryOmitted,
     submit,
     prepareRequest,
+    lastRequest: () => lastRequest,
   };
 }
 
@@ -957,6 +980,47 @@ describe("history guard compaction at the request boundary", () => {
     ]);
   });
 
+  it("saves no image omissions while it shortens a rejected request", async () => {
+    const limits = { maxBytes: 524_288, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope, writer } = await stored();
+    for (let turn = 0; turn < 20; turn++) {
+      await writer.appendMessageAsync({
+        role: "user",
+        content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
+        timestamp: turn * 2,
+      });
+      await writer.appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    await writer.appendMessageAsync({ role: "user", content: "Go on", timestamp: 1_000 });
+    const savedOmissions = async (rejectedPrompt?: { tokens: number; contextWindow: number }) => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        rejectedPrompt,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      if (rejectedPrompt) {
+        expect(JSON.stringify(await f.prepareRequest(100))).toContain("Go on");
+      } else {
+        await expect(f.prepareRequest(100)).rejects.toMatchObject({
+          name: "RequestBoundaryCompactedSignal",
+        });
+      }
+      f.session.dispose();
+      const entries = (await open(scope, limits)).getEntries();
+      return entries.filter(
+        (entry) => entry.type === "custom" && entry.customType === IMAGE_OMISSION_CUSTOM_TYPE,
+      ).length;
+    };
+    expect(await savedOmissions({ tokens: 256_000, contextWindow: 128_000 })).toBe(0);
+    expect(await savedOmissions()).toBe(1);
+  });
+
   it("leaves room for more results after a compaction for stored size", async () => {
     const limits = { maxBytes: 524_288, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
@@ -1001,6 +1065,80 @@ describe("history guard compaction at the request boundary", () => {
     expect(compactedAt.length).toBeGreaterThan(1);
     const stepsBetween = compactedAt.slice(1).map((step, index) => step - compactedAt[index]!);
     expect(Math.min(...stepsBetween)).toBeGreaterThanOrEqual(6);
+  });
+
+  it("leaves earlier attached photos out before the request gets too large", async () => {
+    const limits = { maxBytes: 65_536, maxEvents: 1_000 };
+    const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
+    const { scope } = await stored();
+    const workspaceDir = dirs.make();
+    const attachedMedia = { imageSessionKey: scope.storePath, workspaceDir };
+    const prepare = async () => {
+      const history = await open(scope, limits);
+      const f = await fixture({
+        history,
+        initialHistoryGuard: true,
+        model: imageModel,
+        contextTokenBudget: 128_000,
+        settingsManager: settings(),
+        attachedMedia,
+      });
+      f.session.agent.state.messages = history.buildSessionContext().messages;
+      let sent: AgentMessage[] = [];
+      const outcome = await f.prepareRequest(100).then(
+        (request) => {
+          sent = (request ?? f.lastRequest())?.messages as AgentMessage[];
+          return "sent";
+        },
+        (error: unknown) => (error instanceof Error ? error.name : String(error)),
+      );
+      expect(completedCompactions(f.events)).toEqual([]);
+      f.session.dispose();
+      return { outcome, sent };
+    };
+    const cutAt: number[] = [];
+    let earlier: string[] = [];
+    for (let turn = 0; turn < 14; turn++) {
+      const file = path.join(workspaceDir, `photo-${turn}.png`);
+      await fs.writeFile(file, encodePngRgb(randomBytes(100 * 100 * 3), 100, 100));
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(
+        Object.assign(
+          { role: "user" as const, content: `Photo number ${turn}`, timestamp: 10 + turn },
+          { __openclaw: { media: [{ path: file, contentType: "image/png" }] } },
+        ),
+      );
+      let prepared = await prepare();
+      const cut = prepared.outcome === "RequestBoundaryCompactedSignal";
+      if (cut) {
+        cutAt.push(turn);
+        prepared = await prepare();
+      }
+      expect(prepared.outcome).toBe("sent");
+      const sent = prepared.sent.map((message) => JSON.stringify(message));
+      const photos = prepared.sent.reduce((bytes, message) => bytes + countImageBytes(message), 0);
+      expect({
+        fits: photos < limits.maxBytes * 4 * 0.8,
+        newestPhoto: countImageBytes(prepared.sent.at(-1)!) > 0,
+        oldestText: sent[0]!.includes("Photo number 0"),
+        samePrefix: cut || earlier.every((message, index) => message === sent[index]),
+        reportsFailure: sent.join("\n").includes(buildPromptImageFailureNotice(1)),
+      }).toEqual({
+        fits: true,
+        newestPhoto: true,
+        oldestText: true,
+        samePrefix: true,
+        reportsFailure: false,
+      });
+      earlier = sent;
+      await (
+        await open(scope, limits)
+      ).appendMessageAsync(createAssistant(imageModel, "seen", "stop", 100));
+    }
+    expect(requests).toEqual([]);
+    expect(cutAt.length).toBeGreaterThan(1);
+    expect(earlier[0]).toContain("[image omitted");
   });
 
   it("leaves earlier photos out instead of summarizing a chat that still fits", async () => {
@@ -3818,7 +3956,7 @@ describe("idle summary held by keep-warm", () => {
 
   it.each([
     { name: "an ordinary chat", key: "agent:main:main", config: idleOn, noted: 1 },
-    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 0 },
+    { name: "a subagent", key: "agent:main:subagent:near", config: idleOn, noted: 1 },
     {
       name: "a chat with background summaries off",
       key: "agent:main:main",

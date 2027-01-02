@@ -18,6 +18,7 @@ import {
   type PersistedPluginModelCatalog,
   type PluginModelCatalogMigrationIssue,
 } from "../agents/plugin-model-catalog.js";
+import { formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
@@ -299,7 +300,9 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
         details.push(...describeRootProviderCopies(agent.agentDir, agent.rootCopies));
       }
     }
-    details.push("Run openclaw doctor --fix to verify and repair these catalogs.");
+    details.push(
+      `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to verify and repair these catalogs.`,
+    );
     note(details.join("\n"), "Plugin model catalogs");
   }
   const shouldRepair =
@@ -321,8 +324,7 @@ export async function maybeMigrateLegacyPluginModelCatalogs(params: {
           severity: "warning",
           category: "fix-now",
           message: `${detected} generated provider catalog repair${detected === 1 ? "" : "s"} remain pending.`,
-          fixHint:
-            "Run openclaw doctor --fix to verify legacy catalog imports and repair model transport metadata. Keep the original catalogs and recovery copies until verification completes.",
+          fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix", params.env)} to verify legacy catalog imports and repair model transport metadata. Keep the original catalogs and recovery copies until verification completes.`,
           docsUrl: "https://docs.openclaw.ai/cli/doctor/running#auth-migration-recovery",
         },
       ]);

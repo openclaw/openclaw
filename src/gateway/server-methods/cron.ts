@@ -20,15 +20,19 @@ import {
 } from "../../cron/config-revision.js";
 import { usesLastCronChannel } from "../../cron/delivery-plan.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
-import { clearCronOwnerAccountPins, cronRunsHostCommand } from "../../cron/human-owner.js";
+import { cronRunsHostCommand } from "../../cron/human-owner.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
-import { cronTaskChanged } from "../../cron/service/jobs-tool-policy.js";
+import {
+  cronTaskChanged,
+  reconcileToolsAllowAuthority,
+} from "../../cron/service/jobs-tool-policy.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
+import { cronJobUsesToolRuntime } from "../../cron/tools-allow.js";
 import type { CronDeliveryPreview, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { validateScheduleTimestamp } from "../../cron/validate-timestamp.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -439,12 +443,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob: jobToUpdate,
         patch: definitionPatch,
         lastChannel: origin?.channel,
+        sourceConversation,
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
-      if (jobToUpdate.ownerProfileId !== nextJob.ownerProfileId) {
-        clearCronOwnerAccountPins(nextJob);
-      }
       await assertHumanCronTargetAccess(
         client,
         human,
@@ -477,10 +479,13 @@ export const cronHandlers: GatewayRequestHandlers = {
         throw new TypeError(refusal);
       }
       if (!personalEdit && toolOptions) {
-        applyJobPatch(nextJob, definitionPatch, {
+        reconcileToolsAllowAuthority({
+          job: nextJob,
+          previouslyUsedToolRuntime: cronJobUsesToolRuntime(jobToUpdate),
+          explicitlyMutatesToolsAllow:
+            definitionPatch.payload !== undefined &&
+            Object.hasOwn(definitionPatch.payload, "toolsAllow"),
           ...toolOptions,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-          cronConfig: cfg.cron,
         });
       }
       return nextJob;
@@ -672,16 +677,17 @@ export const cronHandlers: GatewayRequestHandlers = {
               return {
                 async readDelivery(onChannelResolved) {
                   const nextJob = await validateUpdate(lockedJob);
-                  if (updateOptions.sourceConversation) {
-                    nextJob.sourceConversation = updateOptions.sourceConversation;
-                  }
                   deliveryPreview = await resolveCronDeliveryFailurePreview({
                     cfg,
                     defaultAgentId: context.cron.getDefaultAgentId(),
                     job: nextJob,
                     onChannelResolved,
                   });
-                  return origin?.channel;
+                  return {
+                    lastChannel: origin?.channel,
+                    failureDestination: nextJob.delivery?.failureDestination,
+                    failureDeliveryIntent: nextJob.failureDeliveryIntent,
+                  };
                 },
               };
             },

@@ -47,7 +47,7 @@ class AppearanceThemeSelectionTest {
     try {
       composeRule.setContent {
         ClawDesignTheme {
-          SettingsDetailScreen(viewModel, SettingsRoute.Appearance, onBack = {})
+          SettingsDetailScreen(viewModel, SettingsRoute.ThemeFamily, onBack = {})
         }
       }
       val claw = composeRule.onNode(hasText("Claw") and hasClickAction())

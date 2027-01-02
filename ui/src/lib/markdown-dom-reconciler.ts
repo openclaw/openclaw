@@ -57,6 +57,15 @@ function createRange(parent: ParentNode, before: Node | null = null): DomRange {
 }
 
 function clearRange(range: DomRange): void {
+  const parent = range.start.parentNode;
+  if (
+    parent instanceof Element &&
+    range.start.previousSibling === null &&
+    range.end.nextSibling === null
+  ) {
+    parent.replaceChildren(range.start, range.end);
+    return;
+  }
   for (let node = range.start.nextSibling; node && node !== range.end;) {
     const next = node.nextSibling;
     node.remove();
@@ -294,6 +303,21 @@ function patchAttributes(
   }
 }
 
+function collectPreCodeElements(root: Node): HTMLElement[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+  const elements: HTMLElement[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (
+      node instanceof HTMLElement &&
+      node.localName === "code" &&
+      node.parentElement?.localName === "pre"
+    ) {
+      elements.push(node);
+    }
+  }
+  return elements;
+}
+
 export class MarkdownDomReconciler {
   readonly #range: DomRange;
   #fragments: Fragment[] = [];
@@ -305,6 +329,8 @@ export class MarkdownDomReconciler {
   #connected = true;
   readonly #mediaSlots = new Map<number, { element: HTMLElement; root?: MarkdownMediaRoot }>();
   #usedSlots = new Set<number>();
+  #releaseTitles?: () => void;
+  #fragmentKey?: unknown;
 
   readonly #registerSessionTitle?: MarkdownSessionTitleRegistration;
   readonly #sessionTitleSelector: string;
@@ -345,7 +371,12 @@ export class MarkdownDomReconciler {
       return true;
     }
     const preview = this.#findPreviewText(this.#tail.children);
-    return Boolean(preview && this.#source.endsWith(preview.node.data));
+    const rows = preview?.node.parentElement?.closest("table")?.rows;
+    return Boolean(
+      preview &&
+      this.#source.endsWith(preview.node.data) &&
+      (!rows || rows[rows.length - 1]!.contains(preview.node)),
+    );
   }
 
   #findPreviewPath(nodes: RenderedNode[]): RenderedNode[] | undefined {
@@ -483,6 +514,50 @@ export class MarkdownDomReconciler {
     this.#renderFragments(media);
   }
 
+  replaceFragment(fragment: DocumentFragment, key?: unknown): void {
+    if (key !== undefined && key === this.#fragmentKey) {
+      const parent = this.#range.start.parentNode;
+      if (parent) {
+        const current = collectPreCodeElements(parent);
+        const next = collectPreCodeElements(fragment);
+        if (current.length === next.length) {
+          for (let index = 0; index < current.length; index++) {
+            current[index]!.className = next[index]!.className;
+            current[index]!.replaceChildren(...next[index]!.childNodes);
+          }
+          return;
+        }
+      }
+    }
+    this.#releaseMedia();
+    this.#reset();
+    this.#fragmentKey = key;
+    this.#releaseTitles = this.#mountWithSessionTitles(fragment, this.#range.end);
+  }
+
+  #mountWithSessionTitles(
+    content: Element | DocumentFragment,
+    before: Comment,
+  ): (() => void) | undefined {
+    const registerSessionTitle = this.#registerSessionTitle;
+    const targets = registerSessionTitle
+      ? [
+          ...(content instanceof HTMLElement && content.matches(this.#sessionTitleSelector)
+            ? [content]
+            : []),
+          ...content.querySelectorAll<HTMLElement>(this.#sessionTitleSelector),
+        ]
+      : [];
+    before.before(content);
+    if (!registerSessionTitle || !targets.length) {
+      return undefined;
+    }
+    const releases = targets.map((target) =>
+      registerSessionTitle(target, document.createElement("span")),
+    );
+    return () => releases.forEach((release) => release());
+  }
+
   dispose(): void {
     this.#releaseMedia();
     this.#reset();
@@ -491,6 +566,9 @@ export class MarkdownDomReconciler {
 
   #reset(): void {
     this.#clearPreview();
+    this.#releaseTitles?.();
+    this.#releaseTitles = undefined;
+    this.#fragmentKey = undefined;
     for (const fragment of this.#fragments) {
       releaseSessionTitles(fragment);
     }
@@ -702,22 +780,7 @@ export class MarkdownDomReconciler {
             .replaceAll("\r", "&#13;");
           content = template.content;
         }
-        const registerSessionTitle = this.#registerSessionTitle;
-        const targets = registerSessionTitle
-          ? [
-              ...(content instanceof HTMLElement && content.matches(this.#sessionTitleSelector)
-                ? [content]
-                : []),
-              ...content.querySelectorAll<HTMLElement>(this.#sessionTitleSelector),
-            ]
-          : [];
-        node.end.before(content);
-        if (registerSessionTitle && targets.length) {
-          const releases = targets.map((target) =>
-            registerSessionTitle(target, document.createElement("span")),
-          );
-          node.releaseSessionTitles = () => releases.forEach((release) => release());
-        }
+        node.releaseSessionTitles = this.#mountWithSessionTitles(content, node.end);
       }
       node.element = undefined;
       node.content = undefined;

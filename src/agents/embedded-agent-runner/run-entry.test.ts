@@ -451,7 +451,6 @@ describe("runEmbeddedAgentEntry", () => {
       {
         error: { kind: "retry_limit", message: "provider failed" },
         stopReason: "error",
-        modelFallbackStopReason: "idle_timeout_circuit_breaker",
       },
     ],
   ] as const)("does not finalize a %s candidate", async (_label, status, meta) => {

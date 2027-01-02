@@ -43,6 +43,7 @@ import {
   encodeRecordEvidence,
   readSourceDescriptor,
   recordSourceDependencies,
+  resolveCitation,
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
 import type { StorageTables } from "./storage-tables.js";
@@ -329,8 +330,10 @@ export class StoragePublication extends StorageJournal {
     }
     if (input.attachments?.length) {
       metadata.evidence = [...(metadata.evidence ?? [])];
-      for (const attachment of input.attachments) {
-        inspectEvidence(path.join(this.config.root, scope), attachment);
+      const root = path.join(this.config.root, scope);
+      for (const cited of input.attachments) {
+        const attachment = resolveCitation(root, cited);
+        inspectEvidence(root, attachment);
         if (!metadata.evidence.some((e) => canonical(e) === canonical(attachment))) {
           metadata.evidence.push(attachment);
         }
