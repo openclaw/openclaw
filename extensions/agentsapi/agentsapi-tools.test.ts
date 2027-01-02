@@ -138,7 +138,7 @@ it.each(["returned", "thrown"])(
 
         expect(result.success).toBe(false);
         expect(JSON.stringify(result).length).toBeLessThanOrEqual(2_200);
-        const transcript = vi.mocked(recordAgentsApiToolTranscript).mock.calls[0]?.[2];
+        const transcript = vi.mocked(recordAgentsApiToolTranscript).mock.calls[0]?.[3];
         expect(JSON.stringify(transcript?.content).length).toBeLessThanOrEqual(2_200);
         expect(JSON.stringify(afterToolCall.mock.calls[0]?.[0])).toContain(long);
       },
@@ -455,6 +455,7 @@ async function withSurface(
           ...attempt,
           hostCapabilities: { ...host.capabilities, createToolSurfaceAsync: construction },
         },
+        { append: async () => [], user: async () => {} },
         controller.signal,
         host.capabilities.assertActive,
         (cleanup) => cleanups.push(cleanup),

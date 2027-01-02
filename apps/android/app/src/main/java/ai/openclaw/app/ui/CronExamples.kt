@@ -66,7 +66,7 @@ internal enum class CronExample(
     instructions = nativeText("Check this page for broken links and report any failures."),
     repeat = CronRepeat.Hourly,
     hour = 9,
-    requiredTool = Regex("web|browser|fetch", RegexOption.IGNORE_CASE),
+    requiredTool = Regex("browser|fetch", RegexOption.IGNORE_CASE),
     needsAddress = true,
   ),
   ;

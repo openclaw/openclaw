@@ -68,7 +68,6 @@ const savers: Array<[string, Save, refusal?: string]> = [
         sessionKey: "agent:main:dashboard:saved-copy",
         entry,
         authority,
-        originatingChannel: "webchat",
       })?.resumeAfterRestart.admittedSource,
   ],
   [

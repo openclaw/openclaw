@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -69,7 +70,7 @@ internal fun CronCreateScreen(
   var edited by rememberSaveable { mutableStateOf(false) }
   val creating = (actionState as? GatewayCronActionState.Running)?.id == NEW_CRON_JOB_ID
   val notice = (actionState as? GatewayCronActionState.Notice)?.takeIf { it.id == NEW_CRON_JOB_ID }
-  val invalid = job.invalidFields()
+  var invalid by remember(job) { mutableStateOf(job.invalidFields()) }
 
   fun change(value: CronNewJob) {
     job = value
@@ -100,7 +101,10 @@ internal fun CronCreateScreen(
         label = nativeString("Create"),
         enabled = connected && canCreate && invalid.isEmpty() && actionState !is GatewayCronActionState.Running,
         loading = creating,
-        onCommit = { onCreate(job) },
+        onCommit = {
+          invalid = job.invalidFields()
+          if (invalid.isEmpty()) onCreate(job)
+        },
       )
     },
   ) {

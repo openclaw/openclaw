@@ -176,6 +176,7 @@ class CronJobManagementTest {
     assertEquals("90001" to CronIntervalUnit.Milliseconds, unusual.amount to unusual.unit)
     assertEquals(90_001L, unusual.everyMs)
     assertEquals(1_772_953_265_123L, anchor.instantMs(zone))
+    assertEquals(1_772_953_265_123L + 86_400_000L, anchor.copy(value = anchor.value.plusDays(1)).instantMs(zone))
     assertNull(unusual.copy(amount = Long.MAX_VALUE.toString(), unit = CronIntervalUnit.Days).everyMs)
 
     val skippedHour = anchor.copy(value = LocalDateTime.of(2027, 3, 14, 2, 30))
@@ -370,6 +371,9 @@ class CronJobManagementTest {
       )
     val generic = conflict.copy(details = conflict.details?.copy(code = "OTHER"))
 
+    val invalidSchedule = GatewayRequestRejected(generic.copy(message = "invalid cron.update params: CronPattern: Value out of range (99)"))
+    val rejectedSave = cronActionFailureNotice("job", GatewayCronAction.Save, invalidSchedule)
+    assertEquals(nativeText("Check the schedule expression and try again."), rejectedSave.message)
     assertTrue(isCronJobRevisionConflict(GatewayRequestRejected(conflict)))
     assertFalse(isCronJobRevisionConflict(GatewayRequestRejected(generic)))
     assertTrue(cronActionFailureNotice("job", GatewayCronAction.Run, GatewayRequestRejected(generic)).runNotStarted)

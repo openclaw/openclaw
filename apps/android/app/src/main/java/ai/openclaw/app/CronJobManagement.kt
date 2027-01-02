@@ -130,6 +130,7 @@ sealed interface GatewayCronActionState {
     val kind: GatewayCronNoticeKind,
     val deleted: Boolean = false,
     val runNotStarted: Boolean = false,
+    val action: GatewayCronAction? = null,
   ) : GatewayCronActionState
 }
 
@@ -312,6 +313,17 @@ internal fun cronActionFailureNotice(
         id = jobId,
         message = nativeText("This automation changed on the gateway. Review the latest version and try again."),
         kind = GatewayCronNoticeKind.Warning,
+      )
+    }
+
+    action == GatewayCronAction.Save &&
+      error is GatewayRequestRejected &&
+      error.gatewayError.code == "INVALID_REQUEST" &&
+      error.gatewayError.message.contains("CronPattern:") -> {
+      GatewayCronActionState.Notice(
+        id = jobId,
+        message = nativeText("Check the schedule expression and try again."),
+        kind = GatewayCronNoticeKind.Error,
       )
     }
 

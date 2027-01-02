@@ -1,6 +1,13 @@
 import { createEffect, createMemo, createSignal, onSettled, type Accessor } from "solid-js";
+import { inferControlUiPublicAssetPath } from "../../app/public-assets.ts";
 import { recordAvatarImageError, retainAvatarImageUrl } from "../../lib/identity-avatar-loader.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { createMediaQuery } from "../../lib/reactive/platform.ts";
+
+export function createClawAvatarSource() {
+  const reducedMotion = createMediaQuery("(prefers-reduced-motion: reduce)", "current");
+  return () => inferControlUiPublicAssetPath(reducedMotion() ? "favicon-still.svg" : "favicon.svg");
+}
 
 type IdentityAvatarImageProps = {
   view: { imageUrl: string | Promise<string | null> | null };

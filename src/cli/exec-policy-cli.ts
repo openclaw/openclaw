@@ -40,6 +40,7 @@ import { rethrowExpectedCliError } from "./failure-output.js";
 import { addGatewayClientOptions, resolveGatewayRpcOptionsWithLocalPort } from "./gateway-rpc.js";
 import { formatDocsHelp } from "./help-format.js";
 import { runWithLocalStateOwner } from "./local-state-owner.js";
+import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
 type ExecPolicyPresetName = "yolo" | "cautious" | "deny-all";
 
@@ -372,6 +373,7 @@ export function registerExecPolicyCli(program: Command) {
     .command("exec-policy")
     .description("Show or synchronize requested exec policy with host approvals")
     .addHelpText("after", () => formatDocsHelp("/cli/approvals"));
+  applyParentDefaultHelpAction(execPolicy.helpCommand(true));
 
   addGatewayClientOptions(
     execPolicy

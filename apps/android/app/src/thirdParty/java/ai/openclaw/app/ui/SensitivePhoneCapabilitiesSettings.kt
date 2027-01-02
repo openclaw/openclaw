@@ -1,78 +1,101 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.accessibility.AccessibilityComponentController
+import ai.openclaw.app.accessibility.OpenClawAccessibilityService
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.ui.design.ClawSecondaryButton
+import ai.openclaw.app.ui.design.ClawTextButton
+import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ScreenShare
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.vectorResource
+
+/** Offering the service is not permission to use it: "On" appears only after Android connects it. */
+@Composable
+internal fun FlavorAppControlRow(
+  viewModel: MainViewModel,
+  onClick: () -> Unit,
+) {
+  val offered by viewModel.accessibilityControlEnabled.collectAsState()
+  val allowed by OpenClawAccessibilityService.isConnected.collectAsState()
+  SettingsRow(
+    title = nativeString("App control"),
+    icon = ImageVector.vectorResource(R.drawable.ic_symbol_screen_share),
+    value =
+      when {
+        !offered -> nativeString("Off")
+        allowed -> nativeString("On")
+        else -> nativeString("Not allowed")
+      },
+    onClick = onClick,
+  )
+}
 
 @Composable
-internal fun FlavorPhoneCapabilitiesSettings(viewModel: MainViewModel) {
+internal fun FlavorAppControlPage(
+  viewModel: MainViewModel,
+  onBack: () -> Unit,
+) {
   val context = LocalContext.current
-  val enabled by viewModel.accessibilityControlEnabled.collectAsState()
-  var showDisclosure by rememberSaveable { mutableStateOf(false) }
+  val offered by viewModel.accessibilityControlEnabled.collectAsState()
+  val allowed by OpenClawAccessibilityService.isConnected.collectAsState()
 
-  fun setControlEnabled(checked: Boolean) {
-    if (checked) {
-      showDisclosure = true
-      return
-    }
-    viewModel.setAccessibilityControlEnabled(false)
-    AccessibilityComponentController(context).setEnabled(false)
+  fun offerControl(enabled: Boolean) {
+    viewModel.setAccessibilityControlEnabled(enabled)
+    AccessibilityComponentController(context).setEnabled(enabled)
   }
 
-  SettingsTogglePanel(
-    rows =
-      listOf(
-        SettingsToggleRow(
+  SettingsPage(
+    title = nativeString("App control"),
+    onBack = onBack,
+    footer = {
+      if (offered) {
+        ClawSecondaryButton(text = nativeString("Done"), onClick = onBack)
+      } else {
+        ClawTextButton(text = nativeString("Cancel"), onClick = onBack)
+        ClawSecondaryButton(
+          text = nativeString("Open accessibility settings"),
+          onClick = {
+            offerControl(true)
+            openAccessibilitySettings(context)
+          },
+        )
+      }
+    },
+  ) {
+    if (offered) {
+      SettingsGroup {
+        SettingsSwitchRow(
           title = nativeString("Control other apps"),
-          subtitle =
-            if (enabled) {
-              nativeString("Shown in Android Accessibility settings.")
-            } else {
-              nativeString("Other apps stay untouched.")
-            },
-          icon = Icons.AutoMirrored.Filled.ScreenShare,
-          checked = enabled,
-          onCheckedChange = ::setControlEnabled,
-        ),
-      ),
-  )
-
-  if (showDisclosure) {
-    AppConfirmationDialog(
-      onDismiss = { showDisclosure = false },
-      title = nativeString("Allow control of other apps?"),
-      confirmLabel = nativeString("Enable and Open Settings"),
-      dismissLabel = nativeString("Not Now"),
-      onConfirm = {
-        showDisclosure = false
-        viewModel.setAccessibilityControlEnabled(true)
-        AccessibilityComponentController(context).setEnabled(true)
-        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-      },
-      text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-          Text(
-            nativeString(
-              "Enabling lets OpenClaw observe and control other apps' screens when armed. Android accessibility access is required.",
-            ),
-          )
-        }
-      },
-    )
+          checked = true,
+          onCheckedChange = { offerControl(false) },
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_screen_share),
+          detail = nativeString("Shown in Android accessibility settings."),
+        )
+        SettingsRow(
+          title = nativeString("Accessibility access"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_verified_user),
+          value = if (allowed) nativeString("Granted") else nativeString("Off"),
+          onClick = { openAccessibilitySettings(context) },
+        )
+      }
+    } else {
+      SettingsPrompt(
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_screen_share),
+        title = nativeString("Allow control of other apps?"),
+        text = nativeString("OpenClaw can see and control other apps’ screens only after you grant accessibility access in Android."),
+      )
+    }
   }
+}
+
+private fun openAccessibilitySettings(context: Context) {
+  context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
