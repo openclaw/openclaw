@@ -546,19 +546,33 @@ describe("openclaw channel mcp server", () => {
 
     await receive();
     await mcp.call("permissions_list_open");
-    const refreshing = createDeferredCore();
-    const lookup = createDeferredCore<typeof details>();
-    gatewayRequest.mockImplementationOnce(() => {
-      refreshing.resolve();
-      return lookup.promise;
-    });
+    const holdLookup = () => {
+      const started = createDeferredCore();
+      const lookup = createDeferredCore<typeof details>();
+      gatewayRequest.mockImplementationOnce(() => {
+        started.resolve();
+        return lookup.promise;
+      });
+      return { started: started.promise, release: () => lookup.resolve({ ...details }) };
+    };
+    const listing = holdLookup();
     const refresh = mcp.call("permissions_list_open");
-    await refreshing.promise;
+    await listing.started;
     gatewayRequest.mockRejectedValueOnce(timeout("exec.approval.get"));
     await expectReadOnlyFailure();
-    const approved = await respond();
-    lookup.resolve({ ...details });
+    const checking = holdLookup();
+    const retry = respond();
+    await checking.started;
+    const duringLookup = await mcp.call("permissions_list_open");
+    const duplicate = await respond();
+    checking.release();
+    const approved = await retry;
+    listing.release();
     expect((await refresh).isError).not.toBe(true);
+    expect(duringLookup.structuredContent).toMatchObject({
+      approvals: [{ id, request: { allowedDecisions: ["deny"] } }],
+    });
+    expect(duplicate.isError).toBe(true);
     expect(approved.structuredContent).toEqual({ result: { ok: true } });
     expect((await respond()).isError).toBe(true);
 
