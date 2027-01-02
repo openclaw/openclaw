@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { isSessionRouteId } from "../app-route-paths.ts";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
 import {
   presenceViewerActivity,
@@ -10,7 +11,9 @@ import { t } from "../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
+import { areUiSessionKeysEquivalent } from "../lib/sessions/session-key.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
+import { renderSidebarNavLink as SidebarNavLink } from "./app-sidebar-nav-menus.tsx";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import {
   renderPersonalSessionEmpty,
@@ -26,6 +29,7 @@ import { renderChildSessionLoadError } from "./app-sidebar-session-row-render.ts
 import { renderSessionSection as SessionSection } from "./app-sidebar-session-section-render.tsx";
 import { sidebarPinnedSessionRows } from "./app-sidebar-session-types.ts";
 import { areSessionCatalogsSettled } from "./session-data-catalog.ts";
+import { Icon } from "./solid/icon.tsx";
 
 function RosterLoadMore(props: {
   host: SidebarSessionListHost;
@@ -245,12 +249,48 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
     };
   });
   return (
-    <Show when={section()}>
-      {(pinned) => (
-        <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
-          <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
-        </div>
-      )}
+    <>
+      <HomeSessionLink host={params.host} pinned={section()} />
+      <Show when={section()}>
+        {(pinned) => (
+          <div class="sidebar-recent-sessions sidebar-recent-sessions--pinned">
+            <SessionSection host={params.host} section={pinned()} personHeaders={undefined} />
+          </div>
+        )}
+      </Show>
+    </>
+  );
+}
+
+function HomeSessionLink(props: {
+  host: SidebarSessionListHost;
+  pinned: RenderableSessionSection | undefined;
+}) {
+  const agentId = createMemo(() => props.host.expandedAgentId());
+  const mainKey = createMemo(() => props.host.selectedAgentMainSessionKey(agentId()));
+  const pinShown = createMemo(
+    () =>
+      props.pinned?.rows
+        .slice(0, props.pinned.visibleRowCount)
+        .some((row) => areUiSessionKeysEquivalent(row.key, mainKey())) === true,
+  );
+  return (
+    <Show when={props.host.sidebarAgentsMode === "chip" && !pinShown()}>
+      <div class="sidebar-home-link">
+        <SidebarNavLink
+          href={props.host.mainSessionHref(agentId())}
+          icon={<Icon name="home" />}
+          label={t("assistantPanel.home")}
+          active={
+            isSessionRouteId(props.host.activeRouteId) &&
+            areUiSessionKeysEquivalent(props.host.getRouteSessionKey(), mainKey())
+          }
+          onNavigate={() => {
+            props.host.clearSessionSelection();
+            props.host.selectSession(mainKey(), agentId());
+          }}
+        />
+      </div>
     </Show>
   );
 }

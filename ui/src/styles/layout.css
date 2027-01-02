@@ -1172,6 +1172,10 @@ div.shell.shell--onboarding {
   cursor: var(--cursor-action);
 }
 
+.sidebar-home-link {
+  margin-inline: -8px;
+}
+
 .sidebar-recent-sessions--pinned {
   margin-block-end: var(--sidebar-group-gap);
 }
