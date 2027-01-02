@@ -42,8 +42,7 @@ extension OpenClawChatViewModel {
             target.canonicalSessionKey,
             target.agentID ?? "",
             target.sessionRoutingContract ?? "",
-            sessionID ?? "",
-            self.isLocalComposerDraft ? "draft" : "session",
+            self.isLocalComposerDraft ? "" : sessionID ?? "",
         ].joined(separator: "\u{1f}")
     }
 
@@ -341,15 +340,35 @@ extension OpenClawChatViewModel {
         self.composerCapabilitySwitches.connectorEnabled(connector)
     }
 
+    /// Add lists what this chat can use, so opening it reads again what an earlier chat loaded.
+    func loadComposerCapabilitiesForAdd() async {
+        if self.composerCapabilityState.reusesLastRead, self.composerCapabilityOwnerMatches,
+           self.composerCapabilityState.phase == .loaded
+        {
+            self.composerCapabilityState.missedChanges = true
+        }
+        let force = !self.composerCapabilityOwnerMatches || self.composerCapabilityErrorMessage != nil
+        // Closing the sheet cancels its task. The read must still finish, or it counts as failed.
+        await Task { await self.loadComposerCapabilities(force: force) }.value
+    }
+
     func loadComposerCapabilities(force: Bool = false) async {
         guard self.supportsComposerCapabilities, !self.isAwaitingSessionOpen else { return }
         let ownerID = self.composerCapabilityOwnerID
         if !force,
            self.composerCapabilityState.ownerID == ownerID,
+           !self.composerCapabilityState.missedChanges,
            self.composerCapabilityState.phase == .loaded || self.composerCapabilityState.phase == .loading
         {
             return
         }
+        if !force,
+           let inFlight = self.composerCapabilityState.inFlightLoad,
+           inFlight.ownerID == ownerID
+        {
+            return
+        }
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
         self.composerCapabilityState.loadGeneration &+= 1
         let loadGeneration = self.composerCapabilityState.loadGeneration
         if !self.composerCapabilityOwnerMatches {
@@ -358,30 +377,57 @@ extension OpenClawChatViewModel {
             self.composerCapabilityState.catalog = OpenClawChatComposerCapabilityCatalog()
         }
         self.composerCapabilityState.ownerID = ownerID
-        if !self.composerCapabilityState.missedChanges { self.composerCapabilityState.phase = .loading }
         self.composerCapabilityState.notice = nil
         self.composerCapabilityState.errorMessage = nil
         let target = self.currentModelPatchTarget()
-        let catalog = await self.transport.loadComposerCapabilityCatalog(
-            sessionKey: target.canonicalSessionKey,
-            agentID: target.agentID,
-            isLocalDraft: self.isLocalComposerDraft)
-        guard self.composerCapabilityState.loadGeneration == loadGeneration,
-              self.composerCapabilityOwnerID == ownerID,
-              self.currentModelPatchTarget() == target
-        else { return }
-        self.composerCapabilityState.missedChanges = false
-        self.composerCapabilityState.catalog = catalog
-        self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
-        self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
-            catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
-            ? .loaded
-            : .failed
-        if self.composerCapabilityState.phase == .failed {
-            self.composerCapabilityState.errorMessage = String(localized: "Composer capabilities are unavailable.")
-        } else {
-            self.composerCapabilityState.errorMessage = catalog.loadFailureMessage
+        let agentID = target.agentID ?? OpenClawChatSessionKey.agentID(from: target.canonicalSessionKey)
+        if !force, !self.composerCapabilityState.missedChanges,
+           let lastRead = self.composerCapabilityState.lastRead, lastRead.agentID == agentID
+        {
+            self.composerCapabilityState.reusesLastRead = true
+            self.composerCapabilityState.catalog = lastRead.catalog
+            self.composerCapabilityState.addRows = ChatComposerAddRows(lastRead.catalog)
+            self.composerCapabilityState.phase = .loaded
+            return
         }
+        if !self.composerCapabilityState.missedChanges { self.composerCapabilityState.phase = .loading }
+        self.composerCapabilityState.reusesLastRead = false
+        self.composerCapabilityState.lastRead = nil
+        let isLocalDraft = self.isLocalComposerDraft
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.composerCapabilityState.inFlightLoad?.generation == loadGeneration {
+                    self.composerCapabilityState.inFlightLoad = nil
+                }
+            }
+            let catalog = await self.transport.loadComposerCapabilityCatalog(
+                sessionKey: target.canonicalSessionKey,
+                agentID: target.agentID,
+                isLocalDraft: isLocalDraft)
+            guard !Task.isCancelled,
+                  self.composerCapabilityState.loadGeneration == loadGeneration,
+                  self.composerCapabilityOwnerID == ownerID,
+                  self.currentModelPatchTarget() == target
+            else { return }
+            self.composerCapabilityState.missedChanges = false
+            self.composerCapabilityState.catalog = catalog
+            self.composerCapabilityState.addRows = ChatComposerAddRows(catalog)
+            self.composerCapabilityState.phase = catalog.permissionMutationAvailable ||
+                catalog.skillsAvailable || catalog.connectorsAvailable || catalog.toolAccessAvailable
+                ? .loaded
+                : .failed
+            if self.composerCapabilityState.phase == .failed {
+                self.composerCapabilityState.errorMessage = String(localized: "Composer capabilities are unavailable.")
+            } else {
+                self.composerCapabilityState.errorMessage = catalog.loadFailureMessage
+                if let agentID, !isLocalDraft, catalog.loadFailureMessage == nil {
+                    self.composerCapabilityState.lastRead = (agentID, catalog)
+                }
+            }
+        }
+        self.composerCapabilityState.inFlightLoad = (loadGeneration, ownerID, task)
+        await task.value
     }
 
     /// Health recovery retries a snapshot that never loaded on a healthy route: one loaded before the
@@ -394,11 +440,14 @@ extension OpenClawChatViewModel {
         Task { [weak self] in
             // The recovery pass reloads capabilities after its transcript settles.
             guard let self, self.pendingTransportRecoveryID == nil else { return }
-            await self.loadComposerCapabilities(force: true)
+            await self.loadComposerCapabilities(force: self.composerCapabilityState.lastRead == nil)
         }
     }
 
-    func invalidateComposerCapabilities(keepingCatalog: Bool = false) {
+    func invalidateComposerCapabilities(keepingCatalog: Bool = false, switchingChat: Bool = false) {
+        self.composerCapabilityState.inFlightLoad?.task.cancel()
+        self.composerCapabilityState.inFlightLoad = nil
+        if !switchingChat { self.composerCapabilityState.lastRead = nil }
         self.capabilityPatchFailureRevisionsByTarget.removeAll()
         self.capabilityPatchFailureMessagesByTarget.removeAll()
         self.confirmedCapabilityToolOverridesByTarget.removeAll()

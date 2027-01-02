@@ -872,6 +872,12 @@ it.each([
 const stream = { kind: "stream" as const, command: ["watch"] };
 it.each([
   { cause: refusal("requester-access-ended"), job: {}, says: "continues by itself when they have" },
+  { cause: refusal("sign-in-ended"), job: {}, says: "continues by itself when they have" },
+  {
+    cause: refusal("channel-access-ended"),
+    job: {},
+    says: "continues by itself when they can again",
+  },
   { cause: refusal("role-denies"), job: {}, says: "Alex’s role no longer allows" },
   {
     cause: refusal("requester-access-ended"),

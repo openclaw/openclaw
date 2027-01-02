@@ -88,10 +88,10 @@ describe("QA maturity taxonomy", () => {
       const identity = qaMaturityTaxonomyIdentity(taxonomy);
       const surface = scores.surfaces[0]!;
       const category = surface.categories[0]!;
-      surface.scores.quality.decision = decision(70);
-      surface.scores.completeness.decision = decision(79);
-      category.quality.decision = decision(69);
-      category.completeness.decision = decision(80);
+      surface.scores!.quality.decision = decision(70);
+      surface.scores!.completeness.decision = decision(79);
+      category.quality!.decision = decision(69);
+      category.completeness!.decision = decision(80);
       category.lts.decision = decision(true);
       taxonomy.surfaces[0]!.level_decision = decision("stable");
       const result = read();
@@ -105,10 +105,45 @@ describe("QA maturity taxonomy", () => {
     });
   });
 
+  it("keeps unscored and directory entries in the inventory but out of the averages", async () => {
+    await withDecisionFixture(({ scores, taxonomy, read }) => {
+      const source = taxonomy.surfaces[0]!;
+      const scored = scores.surfaces[0]!;
+      const directory = structuredClone(scored);
+      directory.id = "directory";
+      directory.scores!.quality = qaMaturityScoreObjectForScore(20);
+      directory.categories[0]!.quality = qaMaturityScoreObjectForScore(20);
+      taxonomy.surfaces.push({
+        ...structuredClone(source),
+        id: directory.id,
+        ranking: "directory",
+      });
+      scores.surfaces.push(directory);
+      source.categories.push({ ...source.categories[0]!, id: "new", name: "New" });
+      scored.categories.push({
+        name: "New",
+        quality: null,
+        completeness: null,
+        lts: { supported: false, human_override: false },
+      });
+      scored.lts.total_categories++;
+      scores.counts = { active_surfaces: 2, category_scores: 3 };
+      expect(read().scores).toEqual(scores);
+      scored.categories[1]!.quality = qaMaturityScoreObjectForScore(10);
+      expect(read).toThrow("supply both scores");
+      scored.categories[1]!.quality = null;
+      scored.categories[1]!.lts.supported = true;
+      expect(read).toThrow("lts.supported must match");
+      scored.categories[1]!.lts.supported = false;
+      scored.scores = null;
+      expect(read).toThrow("ranked surfaces require scores");
+    });
+  });
+
   it.each(["score label mismatch", "undeclared level decision"])("rejects %s", async (fault) => {
     await withDecisionFixture(({ scores, taxonomy, read }) => {
       if (fault === "score label mismatch") {
-        Object.assign(scores.surfaces[0]!.scores.quality, {
+        Object.assign(scores.surfaces[0]!.scores!.quality, {
           label: "Stable",
           decision: decision(70),
         });

@@ -268,7 +268,7 @@ describe("sessionsTailCommand", () => {
     [
       "missing session before following",
       { sessionKey: "agent:main:missing", follow: true },
-      "Session not found: agent:main:missing. Run openclaw sessions list --all-agents --json to choose a valid key.",
+      "Session not found: agent:main:missing. Run openclaw sessions list --all-agents --limit all --status-only --json to choose a valid key.",
     ],
     [
       "blank session key",

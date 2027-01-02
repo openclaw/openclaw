@@ -236,6 +236,21 @@ const cases: TopicCase[] = [
     expected: { to: b, threadId: 77 },
   },
   {
+    name: "move with job alerts disabled, then enable them",
+    initial: { delivery: nested, failureAlert: false },
+    patch: move,
+    followUp: { mode: "announce", patch: { failureAlert: { after: 1 } } },
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "move with global alerts disabled, then enable the job alert",
+    initial: { delivery: nested },
+    config: { failureAlert: { enabled: false } },
+    patch: move,
+    followUp: { mode: "announce", patch: { failureAlert: { after: 1 } } },
+    expected: { to: b, threadId: 77 },
+  },
+  {
     name: "thread-only destination with explicit replacement",
     initial: { delivery: nested },
     patch: { delivery: { ...move.delivery, failureDestination: { threadId: 88 } } },
@@ -1026,7 +1041,7 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       Object.assign(cronConfig, scenario.followUp.config);
       expect.soft(stored.delivery?.mode).toBe(scenario.followUp.mode);
       expect
-        .soft(stored.failureAlert && stored.failureAlert.threadId)
+        .soft(stored.failureAlert ? stored.failureAlert.threadId : undefined)
         .toBe(scenario.followUp.threadId);
       stored = await update(stored, scenario.followUp.patch);
     }

@@ -61,6 +61,13 @@ export type ChatSelectionAnnotation = ChatSelectionSource & {
   destinationSessionKey?: string;
 };
 
+export type RecordingSendTarget = {
+  sessionKey: string;
+  sessionId: string;
+  leaf: string | null;
+  activeRunId?: string | null;
+};
+
 export type RecordingTarget = {
   runId: string;
   sessionId: string;
@@ -224,14 +231,15 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
-  offlineTarget?: "captured" | "guarded";
+  offlineTarget?: "captured";
   waitingForInjection?: true;
+  paused?: true;
   sendAttempts?: number;
+  admissionPending?: true;
   sendError?: string;
   sendRunId?: string;
-  retryAbortedAttempt?: string;
-  retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
+  replacesQueued?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;

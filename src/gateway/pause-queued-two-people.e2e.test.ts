@@ -190,14 +190,19 @@ it(
       return { ...clients, close };
     };
     type Client = Awaited<ReturnType<typeof start>>["anna"];
-    const send = (client: Client, sessionKey: string, message: string) =>
-      client.request("chat.send", {
+    const runIds = new Map<string, string>();
+    const send = (client: Client, sessionKey: string, message: string, replaces?: string) => {
+      const runId = randomUUID();
+      runIds.set(message, runId);
+      return client.request("chat.send", {
         sessionKey,
         message,
-        idempotencyKey: randomUUID(),
+        idempotencyKey: runId,
         deliver: false,
         queueMode: "followup",
+        ...(replaces ? { replacesQueued: runIds.get(replaces) } : {}),
       });
+    };
     const ran = () => asked.filter((marker) => waitingMarkers.includes(marker)).toSorted();
     const pausedRows = async (client: Client) => {
       const { sessions } = await client.request<{
@@ -224,6 +229,9 @@ it(
     await send(first.ben, restartedChat, "BEN_LATER");
     await send(first.anna, mixedChat, "ANNA_WAITS");
     await send(first.ben, mixedChat, "BEN_WAITS");
+    await expect(send(first.anna, mixedChat, "ANNA_EDITS_BEN", "BEN_WAITS")).rejects.toThrow(
+      "Only the person who sent this message",
+    );
     await send(first.anna, annaChat, "ANNA_TASK");
     await expect.poll(() => steerResult, { timeout: 60_000 }).toContain("steered");
     expect(ran()).toEqual([]);

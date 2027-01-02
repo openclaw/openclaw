@@ -212,16 +212,15 @@ export function renderSanitizedMarkdown(
     returnFragment,
   );
   const body = renderMarkdownBody(renderInput, renderOptions, blockArt, renderTokens, sanitizer);
-  if ("fragment" in body) {
-    const template = document.createElement("template");
-    template.content.append(body.fragment);
-    return { html: template.innerHTML, fragment: template.content };
-  }
-  if (!returnFragment) {
+  if (!("fragment" in body) && !returnFragment) {
     return sanitizer.sanitize(body.rendered);
   }
   const template = document.createElement("template");
-  template.content.append(sanitizer.sanitize(body.rendered, { RETURN_DOM_FRAGMENT: true }));
+  template.content.append(
+    "fragment" in body
+      ? body.fragment
+      : sanitizer.sanitize(body.rendered, { RETURN_DOM_FRAGMENT: true }),
+  );
   return { html: template.innerHTML, fragment: template.content };
 }
 
@@ -309,7 +308,8 @@ function prepareSanitizedMarkdown(
     );
   }
   const cacheKey = `${markdownRenderKey(renderOptions)}\0${renderInput}`;
-  let cached = markdownCache.get(cacheKey);
+  const previous = markdownCache.get(cacheKey);
+  let cached = previous;
   if (
     !cached ||
     (cached.highlighting !== undefined && cached.highlighting !== markdownHighlightingReady())
@@ -319,7 +319,6 @@ function prepareSanitizedMarkdown(
       cached.highlighting = markdownHighlightingReady();
     }
   }
-  const previous = markdownCache.get(cacheKey);
   if (previous) {
     markdownCacheChars -= cacheKey.length + previous.html.length;
     markdownCache.delete(cacheKey);
@@ -338,7 +337,26 @@ function prepareSanitizedMarkdown(
 }
 
 export function markdownRenderKey(options: MarkdownRenderEnv): string {
-  return `${i18n.getLocale()}\0${currentControlUiBasePath()}\0${options.assistantTranscriptRoleHeaders}\0${options.codeBlockChrome}\0${options.codeBlockInteraction}\0${options.fileLinks}\0${options.documentFileLinks}\0${options.interactiveImages}\0${options.linkFavicons}\0${options.progressBars}\0${options.relativeLinks}\0${options.mode}\0${options.remoteImages}\0${options.sessionLinks}\0${options.tableInteractions}\0${JSON.stringify(options.humanMentionTokens ?? [])}\0${JSON.stringify(options.skillReferences)}`;
+  return JSON.stringify([
+    i18n.getLocale(),
+    currentControlUiBasePath(),
+    options.assistantTranscriptRoleHeaders,
+    options.codeBlockChrome,
+    options.codeBlockInteraction,
+    options.fileLinks,
+    options.documentFileLinks,
+    options.hexPalette === "stream",
+    options.interactiveImages,
+    options.linkFavicons,
+    options.progressBars,
+    options.relativeLinks,
+    options.mode,
+    options.remoteImages,
+    options.sessionLinks,
+    options.tableInteractions,
+    options.humanMentionTokens ?? [],
+    options.skillReferences,
+  ]);
 }
 
 function toPlainTextElement(value: string, options: MarkdownRenderEnv): HTMLDivElement {

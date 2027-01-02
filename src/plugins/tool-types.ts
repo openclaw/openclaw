@@ -98,6 +98,8 @@ type OpenClawPluginToolContextBase = {
   sandbox?: OpenClawPluginToolSandbox;
   modelExecution?: OpenClawPluginToolModelExecution;
   oneShotCliRun?: boolean;
+  runTrigger?: string;
+  scheduledRun?: boolean;
 };
 
 export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version extends 2

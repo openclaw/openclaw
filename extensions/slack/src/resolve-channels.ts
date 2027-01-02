@@ -1,5 +1,6 @@
 import type { WebClient } from "@slack/web-api";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { parseSlackChannelMention } from "./channel-policy-state.js";
 import { createSlackLookupClient } from "./client.js";
 import { collectSlackCursorPages, fetchSlackChannelListPage } from "./cursor-pages.js";
 import { resolveWorkspaceQualifiedSlackTarget } from "./target-parsing.js";
@@ -18,22 +19,6 @@ export type SlackChannelResolution = {
   name?: string;
   archived?: boolean;
 };
-
-export function parseSlackChannelMention(raw: string): { id?: string; name?: string } {
-  const trimmed = raw.trim();
-  const mention = trimmed.match(/^<#([A-Z0-9]+)(?:\|([^>]+))?>$/i);
-  if (mention) {
-    const id = mention[1]?.toUpperCase();
-    const name = mention[2]?.trim();
-    return { id, name };
-  }
-  const prefixed = trimmed.replace(/^(slack:|channel:)/i, "");
-  if (/^[CG][A-Z0-9]{8,}$/i.test(prefixed)) {
-    return { id: prefixed.toUpperCase() };
-  }
-  const name = normalizeLowercaseStringOrEmpty(prefixed.replace(/^#/, ""));
-  return name ? { name } : {};
-}
 
 async function listSlackChannels(client: WebClient): Promise<SlackChannelLookup[]> {
   return collectSlackCursorPages({

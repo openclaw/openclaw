@@ -64,7 +64,10 @@ defineDiscordVoiceTests((h) => {
         GuildCreate: new h.listenersModule.DiscordVoiceGuildCreateListener(manager),
       };
       const reconcile = () =>
-        listeners[event].handle({ id: "g1", unavailable: false } as never, client as never);
+        listeners[event].handle(
+          { id: "g1", unavailable: false, channels: [] } as never,
+          client as never,
+        );
       await reconcile();
       expect(listener).toHaveBeenCalledExactlyOnceWith({ occupied: true });
       cache.clear();
@@ -92,7 +95,7 @@ defineDiscordVoiceTests((h) => {
         await h.startTranscripts(manager, vi.fn(), sessionId, "1001", "primary"),
       ).toMatchObject({ ok: true, session: { title: "Planning room" } });
       if (sessionId === "first") {
-        expect(client.fetchChannel).toHaveBeenCalledExactlyOnceWith("1001");
+        expect(client.fetchChannel.mock.calls).toEqual([["1001"], ["1001"]]);
       }
       await h.stopTranscripts(sessionId, "1001", "primary");
     }

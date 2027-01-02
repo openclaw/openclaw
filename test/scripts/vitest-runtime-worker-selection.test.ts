@@ -233,7 +233,7 @@ it.each([
   {
     name: "DeepSeek catalog defaults",
     targets: ["test/scripts/deepseek-profile-defaults.test.ts"],
-    config: "test/vitest/vitest.tooling.config.ts",
+    config: "test/vitest/vitest.unit-fast.config.ts",
     preset: "tooling",
   },
   { name: "GitHub publication target", targets: [githubReadTarget], config: gatewayAggregate },

@@ -85,7 +85,7 @@ import {
   runWithSessionSourceScope,
   type SessionSourceAssertion,
 } from "./session-source-authority.js";
-import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
+import type { RecordingLeaf, TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -102,7 +102,7 @@ export function bindPendingChatRecovery(
 ): void {
   const owner = receiptOwners.get(receipt);
   if (owner) {
-    owner.deferredChatRecovery = marker?.admittedSource?.kind === "gateway" ? marker : undefined;
+    owner.deferredChatRecovery = marker?.admittedSource ? marker : undefined;
   }
 }
 
@@ -285,7 +285,7 @@ export function bindSessionPendingInputSources(
 }
 
 type PendingInputStageOptions = PendingInputRequest & {
-  recordingLeaf?: string | null;
+  recordingLeaf?: RecordingLeaf;
   lifecycleAdmission?: SessionInputLifecycleAdmission;
   inputAlreadyAccepted?: boolean;
   onCommitted?: (receipt: SessionPendingInputReceipt) => void;
@@ -300,6 +300,7 @@ type PendingInputStageOptions = PendingInputRequest & {
   awaitsCommittedReply?: boolean;
   retryCancelled?: boolean;
   reattachInputId?: string;
+  replacesIdempotencyKey?: string;
   reattachMedia?: SessionPendingInputOwner["redeliveredMedia"];
   reclaimCancelledSourceTurn?: boolean;
   voiceRedelivery?: VoiceTranscriptRedelivery;
@@ -362,7 +363,15 @@ export function stageSessionPendingInput(
       return inputActor ? accept() : store.withAdmission(accept, admission !== undefined);
     };
     return admission
-      ? runOpenClawAgentWriteAdmission(toDatabaseOptions(admission), stage)
+      ? runOpenClawAgentWriteAdmission(
+          {
+            ...toDatabaseOptions(admission),
+            admissionScope: {
+              chatKeys: [resolveSqliteSessionKey(captured.sessionKey, captured.agentId)],
+            },
+          },
+          stage,
+        )
       : stage();
   });
 }
@@ -884,10 +893,12 @@ async function stagePreparedPendingInput(
             trackCompletion: options.trackCompletion === true,
             inputId,
             messageJson,
+            replacesIdempotencyKey: options.replacesIdempotencyKey,
             originSourceJson:
               existing?.origin_source_json ??
               (options.scriptWakeOrigin ? JSON.stringify(options.scriptWakeOrigin) : undefined) ??
-              (options.recoverySource && options.recoverySource.kind !== "unavailable"
+              (options.recoverySource &&
+              (options.recoverySource.kind !== "unavailable" || options.recoverySource.ownerRelay)
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },

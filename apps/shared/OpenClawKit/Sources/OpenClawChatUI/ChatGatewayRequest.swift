@@ -299,6 +299,7 @@ public enum OpenClawChatGatewayRequests {
         parentSessionKey: String?,
         worktree: Bool?,
         worktreeBaseRef: String? = nil,
+        projectId: String? = nil,
         category: String? = nil,
         cwd: String? = nil) -> OpenClawChatGatewayRequest
     {
@@ -308,6 +309,7 @@ public enum OpenClawChatGatewayRequests {
         self.add(agentID, to: &params, key: "agentId")
         self.add(label, to: &params, key: "label", trim: false)
         self.add(parentSessionKey, to: &params, key: "parentSessionKey", trim: false)
+        self.add(projectId, to: &params, key: "projectId")
         params["worktree"] = worktree.map(AnyCodable.init)
         self.add(worktreeBaseRef, to: &params, key: "worktreeBaseRef")
         return OpenClawChatGatewayRequest(
@@ -748,6 +750,7 @@ public enum OpenClawChatGatewayRequests {
         fallbackAgentID: String?) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
+            "provider": AnyCodable("webchat"),
             "scope": AnyCodable("text"),
             "includeArgs": AnyCodable(true),
         ]
@@ -776,6 +779,7 @@ public enum OpenClawChatGatewayRequests {
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
         replyToId: String? = nil,
+        expectedSessionID: String? = nil,
         mentions: [OpenClawChatHumanMention] = []) -> OpenClawChatGatewayRequest
     {
         var params: [String: AnyCodable] = [
@@ -799,6 +803,7 @@ public enum OpenClawChatGatewayRequests {
         }
         params["timeoutMs"] = runTimeoutMs.map(AnyCodable.init)
         self.add(replyToId, to: &params, key: "replyToId")
+        self.add(expectedSessionID, to: &params, key: "expectedSessionId")
         self.addTurnContent(mentions: mentions, attachments: attachments, to: &params)
         return OpenClawChatGatewayRequest(
             method: "chat.send",

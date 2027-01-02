@@ -31,9 +31,17 @@ describe("memory search staleness", () => {
     expect(staleness(status, "support")).toMatchObject({
       stale: true,
       warning: expect.stringContaining("pending updates"),
-      action:
-        "Retry after background indexing, or run: openclaw memory status --index --agent support. If this Gateway is running, it must be stopped first and started again afterward. Rebuilding uses keyword indexing only and does not call an embedding provider.",
+      action: "Retry the search after background indexing completes.",
     });
+  });
+
+  it("shows the restart trigger only when the index scope alone changed", () => {
+    const scope = mismatch("index scope changed", "scope", "configuration");
+    const pending = staleness(withIdentity({ ...scope, scopeOnly: true }));
+    expect(pending?.warning).toContain(
+      "After a Gateway restart, the next memory search triggers it.",
+    );
+    expect(staleness(withIdentity(scope))?.warning).not.toContain("next memory search");
   });
 
   it("reports the latest automatic sync failure", () => {

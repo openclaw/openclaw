@@ -232,6 +232,7 @@ export async function sendGatewayHello(
         ? events
         : events.filter((event) => !event.startsWith("openclawId.")),
       capabilities: [
+        GATEWAY_SERVER_CAPS.AGENT_RESEND_REPLY,
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
@@ -242,6 +243,7 @@ export async function sendGatewayHello(
           : []),
         GATEWAY_SERVER_CAPS.CHAT_INPUT_CUSTODY,
         GATEWAY_SERVER_CAPS.CHAT_SEND_REQUIRE_IDLE,
+        GATEWAY_SERVER_CAPS.CHAT_SEND_REPLACES_QUEUED,
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false

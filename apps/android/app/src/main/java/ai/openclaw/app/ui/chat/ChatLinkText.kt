@@ -5,6 +5,7 @@ import ai.openclaw.app.ui.copyTextWithConfirmation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -31,8 +32,9 @@ internal fun ChatLinkText(
   color: Color,
   modifier: Modifier = Modifier,
   textAlign: TextAlign? = null,
+  inlineContent: Map<String, InlineTextContent>,
+  onTextLayout: (TextLayoutResult) -> Unit,
 ) {
-  val anchor = rememberChatReaderAnchor()
   val context = LocalContext.current
   val haptics = LocalHapticFeedback.current
   val layout = remember { arrayOfNulls<TextLayoutResult>(1) }
@@ -61,13 +63,14 @@ internal fun ChatLinkText(
     }
   Text(
     text = text,
-    modifier = (anchor?.modifier ?: Modifier).then(modifier).then(holdLink),
+    modifier = modifier.then(holdLink),
     color = color,
     style = style,
     textAlign = textAlign,
+    inlineContent = inlineContent,
     onTextLayout = {
       layout[0] = it
-      anchor?.onTextLayout?.invoke(it)
+      onTextLayout(it)
     },
   )
 }

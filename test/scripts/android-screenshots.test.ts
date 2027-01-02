@@ -125,9 +125,9 @@ it("captures the visible phone diagram after rendering when the latest reply pro
           *) echo '<node text="" content-desc="Mermaid diagram" bounds="[98,175][1342,1492]" />' ;;
         esac
         ;;
-      settings) echo '<node text="Device name and identity" />' ;;
-      gateway) echo '<node text="Connection between this phone and OpenClaw." />' ;;
-      voice-wake) echo '<node text="Wake listener" />' ;;
+      settings) echo '<node text="Device profile" />' ;;
+      gateway) echo '<node text="Add Gateway" />' ;;
+      voice-wake) echo '<node text="Voice Wake" />' ;;
     esac
     ;;
   '-s emulator-5554 exec-out screencap -p')

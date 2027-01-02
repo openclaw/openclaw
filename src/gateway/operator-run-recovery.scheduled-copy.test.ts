@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecSource } from "../agents/bash-tools.exec-notify.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
@@ -9,7 +9,7 @@ import {
 } from "../config/runtime-snapshot.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
-import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import {
   guardBrowserChannel,
   setOpenClawIdTunnelPrincipalLookup,
@@ -28,12 +28,6 @@ import {
 import { withRecovery, type RecoveryFixture } from "./operator-run-recovery.test-support.js";
 import { recordSessionOperatorSource } from "./session-operator-sources.js";
 import { captureSessionRestartSource } from "./session-restart-requester-source.js";
-
-// The restart saver reads a live run's restrictions; this run has none.
-vi.mock("../sessions/session-controller.message-injection.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../sessions/session-controller.message-injection.js")>()),
-  readReplyOperationPermissionCeiling: () => undefined,
-}));
 
 type Save = (
   authority: AdmittedRunOperatorAuthority,
@@ -55,10 +49,22 @@ const savers: Array<[string, Save, refusal?: string]> = [
   ],
   [
     "session restart",
-    (operatorAuthority) =>
-      captureSessionRestartSource({
-        personalToolParticipants: { resolve: () => ({ operatorAuthority }) },
-      } as unknown as ReplyOperation)?.operatorSource,
+    (operatorAuthority) => {
+      const operation = createReplyOperation({
+        sessionKey: "agent:main:dashboard:restart-copy",
+        sessionId: "restart-copy",
+        resetTriggered: false,
+      });
+      try {
+        return captureSessionRestartSource(
+          Object.defineProperty(operation, "personalToolParticipants", {
+            value: { resolve: () => ({ operatorAuthority }) },
+          }),
+        )?.operatorSource;
+      } finally {
+        operation.complete();
+      }
+    },
   ],
   [
     "chat restart marker",
@@ -68,7 +74,6 @@ const savers: Array<[string, Save, refusal?: string]> = [
         sessionKey: "agent:main:dashboard:saved-copy",
         entry,
         authority,
-        originatingChannel: "webchat",
       })?.resumeAfterRestart.admittedSource,
   ],
   [

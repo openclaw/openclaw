@@ -29,8 +29,10 @@ import {
   mutateChatPendingInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { isActiveLocalSteeringItem } from "./chat-unread-steers.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 import { selectChatInputDisplay } from "./history-merge.ts";
 
@@ -240,6 +242,44 @@ describe("chat composer steering queue", () => {
     });
     await host.steerQueuedChatMessage(`pending-input:${input.id}`);
     expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatError).toBe(t("chat.pendingInputs.steerUnconfirmed"));
+
+    Object.defineProperty(host.client, "connected", { value: true, configurable: true });
+    await host.steerQueuedChatMessage(`pending-input:${input.id}`);
+    expect(view.queuedInputs).toEqual([queued]);
+    expect(host.chatError).toContain("refused");
+    expect(view.steerErrors?.get(input.id)).toContain("refused");
+    const rows = buildPendingInputQueueItems(
+      view.queuedInputs,
+      view.cancelling,
+      true,
+      view.steerErrors,
+    );
+    expect(rows[0]?.sendError).toContain("refused");
+  });
+
+  it("promotes a local queued message straight to active steering on click and returns it with Retry on refusal", async () => {
+    const host = makeChatPageHost({
+      chatRunId: "run-active",
+      currentSessionId: sessionId,
+      sessionKey,
+      requestHandlers: { "chat.send": () => Promise.reject(new Error("refused")) },
+    });
+    const local = enqueueChatMessage(host, "Check the route");
+    expect(local).not.toBeNull();
+    const pending = host.steerQueuedChatMessage(local!.id);
+    expect(host.chatQueue[0]).toMatchObject({
+      id: local!.id,
+      queueMode: "steer",
+      waitingForInjection: true,
+    });
+    expect(host.chatQueue[0]?.sendRunId).toBeTruthy();
+    expect(isActiveLocalSteeringItem(host.chatQueue[0]!)).toBe(true);
+    await pending;
+    expect(isActiveLocalSteeringItem(host.chatQueue[0]!)).toBe(false);
+    expect(host.chatQueue[0]?.waitingForInjection).toBeUndefined();
+    const mounted = renderQueue({ queue: host.chatQueue, connected: true, onQueueRetry: vi.fn() });
+    expect(mounted.container.querySelector(".chat-queue")).not.toBeNull();
   });
 
   it("moves the original input out of the queue when Steer needs its own turn", async () => {
@@ -441,6 +481,56 @@ describe("chat composer queue reordering", () => {
       container.querySelector<HTMLButtonElement>(".chat-queue__edit-submit")!.click();
       expect(submit).toHaveBeenCalledOnce();
     }
+  });
+
+  it("keeps a blocked correction visible, cancellable and editable again after recovery", () => {
+    const source = waiting("failed", 1, { sendState: "failed", sendSubmittedAtMs: 1 });
+    const cancel = vi.fn();
+    const submit = vi.fn();
+    const draft = "Send the notes on Friday";
+    const props = {
+      queue: [source],
+      onQueueRemove: vi.fn(),
+      queuedEdit: { source, editingId: source.id, editingText: draft, onCancel: cancel },
+    };
+    const enabled = {
+      ...props,
+      queuedEdit: { ...props.queuedEdit, onEditChange: vi.fn(), onEditSubmit: submit },
+    };
+    const mounted = renderQueue(enabled);
+    const { container } = mounted;
+    const editor = container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!;
+    const send = find(container, "edit-submit")!;
+    const blocked = (providerPaused: boolean) => {
+      const disabledReason = providerPaused
+        ? null
+        : "You need permission to send messages in this session.";
+      mounted.update({
+        ...props,
+        availability: { canSend: false, connected: true, providerPaused, disabledReason },
+      });
+      const reason = disabledReason ?? "Review the provider’s findings to resume";
+      expect(editor.disabled).toBe(true);
+      expect(send.hasAttribute("disabled")).toBe(true);
+      expect(text(container, "error")).toBe(reason);
+      expect(editor.title).toBe(reason);
+      expect(send.title).toBe(reason);
+      expect(editor.value).toBe(draft);
+      expect(find(container, "edit-cancel")?.hasAttribute("disabled")).toBe(false);
+      send.click();
+      expect(submit).not.toHaveBeenCalled();
+    };
+    blocked(true);
+    blocked(false);
+    find(container, "edit-cancel")!.click();
+    expect(cancel).toHaveBeenCalledOnce();
+    mounted.update(enabled);
+    expect(find(container, "edit-input")).toBe(editor);
+    expect(editor.disabled).toBe(false);
+    expect(editor.value).toBe(draft);
+    expect(find(container, "error")).toBeNull();
+    send.click();
+    expect(submit).toHaveBeenCalledOnce();
   });
 
   it("leaves queue editor shortcuts to IME confirmation until keyup", () => {

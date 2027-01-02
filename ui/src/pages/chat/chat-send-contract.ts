@@ -4,6 +4,7 @@ import type { ApplicationChatSubmissions } from "../../app/chat-submissions.ts";
 import type { CommandClientPresentationAction } from "../../app/command-client-presentation.ts";
 import type { UiSettings } from "../../app/settings.ts";
 import type {
+  RecordingSendTarget,
   ChatAttachment,
   ChatGoalDraftMode,
   ChatQueueItem,
@@ -22,6 +23,7 @@ export type ChatComposerRecoveryOwner = {
 };
 
 export type ChatSendSubmitOptions = {
+  recordingSend?: RecordingSendTarget;
   recoveryRunId?: string;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
@@ -34,6 +36,19 @@ export type ChatSendSubmitOptions = {
   onOutboxAdmitted?: (run: { sessionKey: string; runId: string }) => void;
   followUpMode?: ControlUiFollowUpMode;
   resumeQueuedMessageEditId?: string;
+  replacesQueued?: string;
+};
+
+export type ChatQueueControlHost = ChatHost & {
+  handleSendChat: (
+    messageOverride?: string,
+    options?: ChatSendSubmitOptions,
+    submissionAction?: Event,
+  ) => Promise<boolean | void>;
+  editQueuedChatMessage: (id: string, source?: "transcript") => void;
+  updateQueuedChatMessageEdit: (draftText: string, mentions?: readonly HumanMention[]) => void;
+  submitQueuedChatMessageEdit: () => void;
+  cancelQueuedChatMessageEdit: () => void;
 };
 
 export type ChatHost = ToolStreamHost &

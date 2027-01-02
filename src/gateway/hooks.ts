@@ -21,7 +21,7 @@ import {
 import type { HookSessionMode } from "../config/types.hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { setGatewayCredentialEnvKeys } from "../infra/host-env-security.js";
-import { DEFAULT_WEBHOOK_MAX_BODY_BYTES, readJsonBodyWithLimit } from "../infra/http-body.js";
+import { DEFAULT_WEBHOOK_MAX_BODY_BYTES } from "../infra/http-body.js";
 import {
   normalizeAgentId,
   normalizeAgentIdStrict,
@@ -212,29 +212,6 @@ export function extractHookToken(req: IncomingMessage): string | undefined {
     }
   }
   return normalizeOptionalString(req.headers["x-openclaw-token"]);
-}
-
-export async function readJsonBody(
-  req: IncomingMessage,
-  maxBytes: number,
-  timeoutMs?: number,
-): Promise<Result<unknown, string>> {
-  const result = await readJsonBodyWithLimit(req, {
-    maxBytes,
-    timeoutMs,
-    emptyObjectOnEmpty: true,
-    destroyOnLimit: false,
-  });
-  if (result.ok) {
-    return result;
-  }
-  if (result.code === "PAYLOAD_TOO_LARGE") {
-    return { ok: false, error: "payload too large" };
-  }
-  if (result.code === "REQUEST_BODY_TIMEOUT") {
-    return { ok: false, error: "request body timeout" };
-  }
-  return { ok: false, error: result.error };
 }
 
 export function normalizeHookHeaders(req: IncomingMessage) {

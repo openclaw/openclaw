@@ -95,6 +95,7 @@ struct ToastLayer: View {
             .offset(y: self.drag)
             .simultaneousGesture(self.swipe(entry))
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                guard self.presenter.current?.id == entry.id else { return }
                 self.onInteractiveFrameChange(frame)
             }
             .accessibilityElement(children: .contain)

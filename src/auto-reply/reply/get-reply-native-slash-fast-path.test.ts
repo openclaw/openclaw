@@ -6,6 +6,7 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import * as preparedModelCatalog from "../../agents/prepared-model-catalog.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import {
+  deleteSessionEntryLifecycle,
   loadExactSessionEntry,
   loadSessionEntry,
   replaceSessionEntry,
@@ -27,11 +28,29 @@ import {
 import { buildTestCtx } from "./test-ctx.js";
 import type { TypingController } from "./typing.js";
 
-const { handleCommandsMock, buildStatusReplyMock } = vi.hoisted(() => ({
-  handleCommandsMock: vi.fn(),
-  buildStatusReplyMock: vi.fn(),
-}));
+const { afterPersist, beforePersist, handleCommandsMock, buildStatusReplyMock } = vi.hoisted(
+  () => ({
+    afterPersist: vi.fn(async () => {}),
+    beforePersist: vi.fn(async () => {}),
+    handleCommandsMock: vi.fn(),
+    buildStatusReplyMock: vi.fn(),
+  }),
+);
 
+vi.mock("./session-entry-persistence.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./session-entry-persistence.js")>();
+  return {
+    ...actual,
+    persistReplySessionEntry: async (
+      params: Parameters<typeof actual.persistReplySessionEntry>[0],
+    ) => {
+      await beforePersist();
+      const result = await actual.persistReplySessionEntry(params);
+      await afterPersist();
+      return result;
+    },
+  };
+});
 vi.mock("../../agents/model-runtime-choice.js", () => ({
   preparePublishedModelRuntimeChoice: vi.fn<
     typeof import("../../agents/model-runtime-choice.js").preparePublishedModelRuntimeChoice
@@ -831,6 +850,111 @@ describe("maybeResolveNativeSlashCommandFastReply", () => {
     expect(getReplyPayloadMetadata(result.reply)?.deliverDespiteSourceReplySuppression).toBe(true);
     expect(handleCommandsMock).not.toHaveBeenCalled();
     expect(loadExactSessionEntry({ sessionKey, storePath })?.entry).toEqual(persistedArchivedEntry);
+  });
+
+  it.each(["empty", "existing"])(
+    "starts the command once in the chat that replaced an %s one",
+    async (before) => {
+      const storePath = path.join(tempDirs.make("openclaw-native-slash-race-"), "sessions.json");
+      const sessionKey = "agent:main:main";
+      const save = (sessionId: string) =>
+        replaceSessionEntry({ sessionKey, storePath }, { sessionId, updatedAt: 1 });
+      if (before === "existing") {
+        await save("first");
+      }
+      beforePersist.mockImplementationOnce(async () => {
+        await save("current");
+      });
+      handleCommandsMock.mockResolvedValueOnce({ shouldContinue: false, reply: { text: "ok" } });
+
+      const result = await runTestNativeSlashFastReply({
+        ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: sessionKey }),
+        cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+      });
+
+      expect(result).toMatchObject({ handled: true, reply: { text: "ok" } });
+      expect(handleCommandsMock).toHaveBeenCalledTimes(1);
+      expect(handleCommandsMock.mock.calls[0]?.[0]).toMatchObject({
+        sessionEntry: { sessionId: "current" },
+      });
+      expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe("current");
+    },
+  );
+
+  it.each(["first", "replacement"])("doesn't recreate a deleted %s chat", async (deleted) => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-gone-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:discord:channel:1", storePath };
+    await replaceSessionEntry(scope, { sessionId: "first", updatedAt: 1 });
+    const remove = async () => {
+      await deleteSessionEntryLifecycle({
+        storePath,
+        target: { canonicalKey: scope.sessionKey, storeKeys: [scope.sessionKey] },
+        archiveTranscript: false,
+      });
+    };
+    if (deleted === "replacement") {
+      beforePersist.mockImplementationOnce(() =>
+        replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 }).then(() => {}),
+      );
+      afterPersist.mockImplementationOnce(remove);
+    } else {
+      beforePersist.mockImplementationOnce(remove);
+    }
+
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+      cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+    });
+
+    expect(result).toMatchObject({ reply: { text: expect.stringContaining("was deleted") } });
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)).toBeUndefined();
+  });
+
+  it("leaves the replacement chat alone when the command was canceled", async () => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-cancel-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:main", storePath };
+    const abort = new AbortController();
+    beforePersist.mockImplementationOnce(async () => {
+      await replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 });
+      abort.abort();
+    });
+
+    await expect(
+      runTestNativeSlashFastReply({
+        ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+        cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+        opts: { abortSignal: abort.signal },
+      }),
+    ).rejects.toThrow();
+
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)?.entry).toMatchObject({
+      sessionId: "replacement",
+      updatedAt: 1,
+    });
+  });
+
+  it("doesn't move a command bound to one chat into its replacement", async () => {
+    const storePath = path.join(tempDirs.make("openclaw-native-slash-bound-"), "sessions.json");
+    const scope = { sessionKey: "agent:main:main", storePath };
+    await replaceSessionEntry(scope, { sessionId: "bound", updatedAt: 1 });
+    beforePersist.mockImplementationOnce(async () => {
+      await replaceSessionEntry(scope, { sessionId: "replacement", updatedAt: 1 });
+    });
+
+    const result = await runTestNativeSlashFastReply({
+      ctx: buildNativeCommandCtx("/compact", { CommandTargetSessionKey: scope.sessionKey }),
+      cfg: markCompleteReplyConfig({ session: { store: storePath } } as OpenClawConfig),
+      opts: { expectedExistingSessionId: "bound" },
+    });
+
+    expect(result).toMatchObject({ reply: { text: expect.stringContaining("session replaced") } });
+    expect(handleCommandsMock).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(scope)?.entry).toMatchObject({
+      sessionId: "replacement",
+      updatedAt: 1,
+    });
   });
 
   it("persists fast-path session initialization before command mutation", async () => {

@@ -105,3 +105,4 @@ export default {
   "xiaomi-token-plan": "Xiaomi MiMo Token Plan",
   zai: "Z.AI",
 };
+export const discoveryOnlyModelRefs: readonly string[] = ["xai/grok-5-beta"];

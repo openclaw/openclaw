@@ -44,11 +44,15 @@ afterEach(() => {
 
 it("lists every automation, past the first page of the inventory", async () => {
   const gateway = createGatewayHarness({} as GatewayBrowserClient);
-  gateway.publish({ hello: gatewayHelloForMethods(["cron.list"]) });
+  gateway.publish({ phase: "connecting" });
   const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
   const { sidebar } = await mountSidebarContext(context);
-  Object.assign(sidebar, { connected: true, navigationView: "automations" });
+  Object.assign(sidebar, { navigationView: "automations" });
   await sidebar.updateComplete;
+  await waitForSolid(() => expect(sidebar.querySelector(".sidebar-automations")).not.toBeNull());
+  expect(sectionListsItems("automations")).toBe(true);
+  gateway.publish({ phase: "connected", hello: gatewayHelloForMethods(["cron.list"]) });
+  sidebar.connected = true;
   await waitForSolid(() =>
     expect(sidebar.querySelectorAll(".sidebar-automations a[href*='?job=']")).toHaveLength(250),
   );

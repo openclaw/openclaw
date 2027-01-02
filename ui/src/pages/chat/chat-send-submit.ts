@@ -12,6 +12,7 @@ import {
   getControlUiSendTiming,
   registerControlUiSendTiming,
 } from "../../app/interaction-timing.ts";
+import { sessionParticipationBlocked } from "../../app/operator-access.ts";
 import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
@@ -22,6 +23,7 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
+import { offlineQueueMode } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { recordingTarget, saveRecording } from "../../lib/chat/recording-target.ts";
@@ -49,6 +51,7 @@ import {
 } from "./chat-goals.ts";
 import {
   getChatRefreshSendTarget,
+  isChatSessionProvenAbsent,
   isInitialChatHistoryUnavailable,
   setChatError,
 } from "./chat-history-state.ts";
@@ -57,6 +60,7 @@ import { chatOutboxItemWaits } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import {
   captureChatCommandComposerRecovery,
   cancelChatDelivery,
@@ -91,6 +95,7 @@ import {
   prependReplyQuote,
   annotationMessageContext,
 } from "./chat-send-support.ts";
+import { readChatComposeScope } from "./chat-session-action-access.ts";
 import { getPendingChatPickerPatch } from "./chat-settings-patches.ts";
 import {
   withChatSubmitGuard,
@@ -98,6 +103,7 @@ import {
   type ChatSubmitGuard,
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
+import { isIncognitoComposerScope } from "./composer-persistence-state.ts";
 import { activeChatInputRecall, recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
@@ -251,14 +257,27 @@ async function submitChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
-  const submittedLeaf = host.chatDisplayedLeafEntryId;
+  const click = opts.recordingSend;
+  if (
+    click &&
+    (click.sessionKey !== submittedSessionKey || click.sessionId !== submittedSessionId)
+  ) {
+    return false;
+  }
+  const submittedLeaf = click ? click.leaf : host.chatDisplayedLeafEntryId;
+  const recordingRunId =
+    host.connected && recordingTarget(attachmentsToSend)
+      ? click
+        ? click.activeRunId
+        : recordingRunAtClick(host)
+      : null;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId =
     recoveryRunId ?? chatFailureRunId(host.chatRunError, review, host.chatMessages);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
-  let expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+  let expectedLeafEntryId = click ? click.leaf : resolveDisplayedLeafEntryId(host);
   const submittedStoredScope = resolveStoredUiConversationIdentity(host, submittedSessionKey);
   const submitGuardOptions = {
     attachments: fromComposer ? attachmentsToSend : [],
@@ -312,9 +331,21 @@ async function submitChat(
     return undefined;
   }
   const editRevision = inlineEdit?.revision;
-  const editIsCurrent = () =>
-    !inlineEdit ||
-    (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
+  const editIsCurrent = () => {
+    if (!inlineEdit) {
+      return true;
+    }
+    const session = chatProviderReviewRow(host);
+    return (
+      activeQueuedMessageEdit(host) === inlineEdit &&
+      inlineEdit.revision === editRevision &&
+      !session?.providerReview &&
+      !(session && sessionParticipationBlocked(session)) &&
+      ((!host.connected && !host.hello) ||
+        readChatComposeScope(host.hello, session, !session && isChatSessionProvenAbsent(host))
+          .allowed)
+    );
+  };
   if (userMessage !== rawMessage) {
     rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   }
@@ -633,7 +664,7 @@ async function submitChat(
               Boolean(newChatReply),
             );
         const recovery = captureChatCommandComposerRecovery(host, recoveryScope, recoveryComposer);
-        if (isRunCommand) {
+        if (isRunCommand && key !== "steer") {
           scheduleChatScroll(host, true, false, { source: "manual" });
         }
         const dispatchResult = await dispatchChatSlashCommand(
@@ -724,7 +755,9 @@ async function submitChat(
       if (!(await loadChatHistory(host, { startup: isInitialChatHistoryUnavailable(host) }))) {
         return false;
       }
-      expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+      if (!click) {
+        expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+      }
     }
     if (host.sessionKey !== submittedSessionKey) {
       return false;
@@ -748,7 +781,11 @@ async function submitChat(
     }
     let pendingSettings = getPendingChatPickerPatch(host, submittedSessionKey);
     const awaitingInitialHistory = isInitialChatHistoryUnavailable(host);
-    const applyRunPolicy = hasDirectSessionRun(host) || isChatBusy(host) || awaitingInitialHistory;
+    const applyRunPolicy =
+      Boolean(click?.activeRunId) ||
+      hasDirectSessionRun(host) ||
+      isChatBusy(host) ||
+      awaitingInitialHistory;
     const refreshTarget =
       !connectionBound && !recoveryRunId && !applyRunPolicy
         ? getChatRefreshSendTarget(host)
@@ -756,7 +793,7 @@ async function submitChat(
     const requestedFollowUpMode = host.hasPendingInitialTurn?.(submittedSessionKey)
       ? "queue"
       : inlineEdit
-        ? (inlineEdit.source.queueMode ?? "queue")
+        ? (!inlineEdit.source.offlineTarget && inlineEdit.source.queueMode) || "queue"
         : (opts.followUpMode ??
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
@@ -778,8 +815,11 @@ async function submitChat(
       !inlineEdit &&
       (reconnectSafeQueuedSendState(host) === "waiting-reconnect" ||
         host.chatQueue.some((item) => item.sendState === "waiting-reconnect"));
-    const activeRunQueueMode =
-      allowFollowUpDuringRun && !keepsOfflineOrder ? followUpMode : undefined;
+    const activeRunQueueMode = opts.replacesQueued
+      ? "followup"
+      : allowFollowUpDuringRun && !keepsOfflineOrder
+        ? followUpMode
+        : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -822,6 +862,7 @@ async function submitChat(
       ...(refreshTarget?.history.sessionId ? { sessionId: refreshTarget.history.sessionId } : {}),
       ...(supersededFailureRunId ? { supersededFailureRunId } : {}),
       ...(activeRunQueueMode ? { queueMode: activeRunQueueMode } : {}),
+      ...(opts.replacesQueued ? { replacesQueued: opts.replacesQueued } : {}),
       ...(intent
         ? { intent, ...(host.currentSessionId ? { sessionId: host.currentSessionId } : {}) }
         : {}),
@@ -829,6 +870,7 @@ async function submitChat(
         ? {
             sessionId: offlineTarget.sessionId,
             offlineTarget: "captured",
+            queueMode: offlineQueueMode(queuedText.text),
             expectedLeafEntryId: offlineTarget.expectedLeafEntryId,
           }
         : {}),
@@ -872,13 +914,15 @@ async function submitChat(
     const allowActiveRunSend = intent
       ? isChatBusy(host) || canSteerSessionTurn(host)
       : allowFollowUpDuringRun;
-    queued.waitingForInjection = chatSendJoinsRun(
-      host,
-      sendRunId,
-      allowActiveRunSend &&
-        !awaitingInitialHistory &&
-        (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
-    );
+    queued.waitingForInjection = opts.replacesQueued
+      ? true
+      : chatSendJoinsRun(
+          host,
+          sendRunId,
+          allowActiveRunSend &&
+            !awaitingInitialHistory &&
+            (Boolean(intent) || (!keepsOfflineOrder && followUpMode !== "interrupt")),
+        );
     queued.sendState = pendingSettings ? "waiting-model" : reconnectSafeQueuedSendState(host);
     if (queued.savedRecording) {
       queued = saveRecording(queued, "local");
@@ -894,7 +938,12 @@ async function submitChat(
 
     queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
     const joinsActiveRun = allowActiveRunSend && !activeRunQueueMode;
-    if (!inlineEdit && !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)) {
+    if (
+      !inlineEdit &&
+      !opts.replacesQueued &&
+      !queued.waitingForInjection &&
+      !chatOutboxItemWaits(host, admission.scope, queued, joinsActiveRun)
+    ) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
     const admissionResult = chatOutboxOwner(host).admit(
@@ -925,7 +974,9 @@ async function submitChat(
       (admissionResult === "unverified" ||
         queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
-        activeQueuedMessageEdit(host) ||
+        (opts.replacesQueued
+          ? !isIncognitoComposerScope(host, admission.scope)
+          : activeQueuedMessageEdit(host)) ||
         pendingSettings ||
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
@@ -933,7 +984,10 @@ async function submitChat(
         retireOutboxPayload(queued);
         cancelChatDelivery(host, queued, recovery);
       }
-      setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
+      setChatError(
+        host,
+        formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit || opts.replacesQueued)),
+      );
       if (admissionResult === "unverified") {
         opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
       }
@@ -977,6 +1031,9 @@ async function submitChat(
           deliverChatQueueItem(host, deliveryItem, {
             ...recovery,
             userInitiated: true,
+            ...(bindRecording && recordingRunId && followUpMode !== "interrupt"
+              ? { recordingRunId }
+              : {}),
             refreshTarget,
             queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
             ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
@@ -984,7 +1041,6 @@ async function submitChat(
             ...(pendingSettings ? { pendingSettings } : {}),
             restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
             routingSessionKey: submittedSessionKey,
-            storageMode: admittedDurably ? "durable" : "memory",
           }),
       );
     } catch (err) {

@@ -6,6 +6,7 @@ import type { ReplyOperation } from "../sessions/session-controller.contracts.js
 import { getSessionControllerEntryForOperation } from "../sessions/session-controller.identity.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import { captureRunSourcePolicy } from "../sessions/source-policy.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
@@ -17,7 +18,7 @@ function captureSessionRestartOperatorSource(
   }
   try {
     // A run started by a restricted session resumes under that session's ceiling.
-    const permissionCeiling = readReplyOperationPermissionCeiling(operation);
+    const permissionCeiling = readReplyOperationPermissionCeiling(operation, { forRestart: true });
     const capture = (authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0]) => {
       const source: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
         authority,
@@ -78,4 +79,9 @@ export const captureSessionRestartSource = (operation: ReplyOperation | undefine
   operation && {
     operatorSource: captureSessionRestartOperatorSource(operation),
     sourcePolicy: captureSessionRestartSourcePolicy(operation),
+    route: getSessionControllerEntryForOperation(operation).mailbox?.claim?.inputs.every(
+      (input) => input.sourceAdapter?.answerInChat,
+    )
+      ? { channel: INTERNAL_MESSAGE_CHANNEL }
+      : undefined,
   };

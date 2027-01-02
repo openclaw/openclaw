@@ -21,7 +21,10 @@ import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
 import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
-import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
+import {
+  resolveCronRunAdmissionSource,
+  resolveCronSessionWorkspaceOwnershipError,
+} from "../../cron/run-authority.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
@@ -42,6 +45,7 @@ import {
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
+import { observeGroupThreadMedia } from "../group-thread-context.js";
 import type { ReplyPayload } from "../reply-payload.js";
 import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
@@ -429,6 +433,11 @@ async function resolveReplyFromConfig(
       );
     }
     const { extractedFileImages, enableLocalPathSelfServe, renderMediaBody } = mediaResult ?? {};
+    if (mediaResult?.titleSource) {
+      assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
+      optsWithSkillFilter?.onMediaTitleSource?.(mediaResult.titleSource);
+      observeGroupThreadMedia(finalized, mediaResult.titleSource);
+    }
     let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
@@ -906,7 +915,13 @@ async function resolveReplyFromConfig(
         cfg,
         agentId,
         sessionKey,
-        admissionSource: scheduledAutomation.admissionSource,
+        admissionSource:
+          scheduledAutomation.job.payload.kind === "systemEvent"
+            ? resolveCronRunAdmissionSource({
+                ...scheduledAutomation.job,
+                toolsAllowProvenance: undefined,
+              })
+            : scheduledAutomation.admissionSource,
         ownerSessionKey: scheduledAutomation.job.owner?.sessionKey,
         hasWorkspaceBinding: Boolean(
           worktreeEntry.worktree ||

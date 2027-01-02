@@ -282,7 +282,7 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
 
   const releaseConnection = connectionWork.registerConnection(() => {
     closeWithGrace(1012, connectionKind === "worker" ? "gateway-shutdown" : "service restart");
-  });
+  }, connId);
 
   const transportWritable = () => {
     if (closed) {

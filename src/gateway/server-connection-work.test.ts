@@ -2,6 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
+import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
 } from "../infra/gateway-service-installation-context.js";
@@ -94,6 +98,51 @@ describe("Gateway connection work", () => {
     }
     expect(drained).toBe(true);
     await expectWorkRefused(work);
+  });
+
+  it("closes idle connections at once and a busy one after its request", async () => {
+    const work = new GatewayConnectionWork();
+    const request = createDeferredCore();
+    const events: string[] = [];
+    void work.trackRequest("busy", () => request.promise.then(() => events.push("answered")));
+    const register = (connId: string) => {
+      const release = work.registerConnection(() => {
+        events.push(`closed ${connId}`);
+        release();
+      }, connId);
+    };
+    register("busy");
+    register("idle");
+    const closing = work.drain();
+    await nextTurn();
+    expect(events).toEqual(["closed idle"]);
+    request.resolve();
+    await closing;
+    expect(events).toEqual(["closed idle", "answered", "closed busy"]);
+  });
+
+  it("stops waiting for a hanging request after the configured time", async () => {
+    setRuntimeConfigSnapshot({ timeouts: { "gateway.restart-reply-wait": 250 } });
+    vi.useFakeTimers();
+    try {
+      const work = new GatewayConnectionWork();
+      const request = createDeferredCore();
+      void work.trackRequest("busy", () => request.promise);
+      const close = vi.fn(() => {
+        release();
+        request.resolve();
+      });
+      const release = work.registerConnection(close, "busy");
+      const closing = work.drain();
+      await vi.advanceTimersByTimeAsync(249);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledOnce();
+      await closing;
+    } finally {
+      vi.useRealTimers();
+      clearRuntimeConfigSnapshot();
+    }
   });
 
   it.each(["trackCleanup", "track"] as const)(

@@ -2,7 +2,7 @@ package ai.openclaw.app.ui
 
 import ai.openclaw.app.HomeDestination
 import ai.openclaw.app.MainViewModel
-import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.ui.chat.rememberChatOfflineNotice
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
@@ -22,13 +22,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
 import androidx.window.layout.DisplayFeature
 import kotlinx.coroutines.launch
 
@@ -40,6 +38,7 @@ internal enum class Tab {
   ProvidersModels,
   Files,
   Dashboard,
+  DashboardPages,
 }
 
 @Composable
@@ -63,14 +62,13 @@ fun ShellScreen(
     FoldAwareContent(
       features = features,
       modifier = modifier.background(ClawTheme.colors.canvas),
-      sidebarPanesEnabled = !commandOpen && pendingTrust == null,
+      sidebarPanesEnabled = pendingTrust == null,
       tabletopEnabled = nav.activeTab == Tab.Chat && !commandOpen && pendingTrust == null,
     ) { foldBounds ->
       val sidebarPanes = foldBounds.sidebar
       val permanentSidebar = sidebarPanes != null
       // Mode changes discard modal operations and their drag state, not the two content slots.
       val sidebarDrawerState = key(permanentSidebar) { rememberDrawerState(initialValue = DrawerValue.Closed) }
-      var sidebarRowDragging by remember(sidebarDrawerState) { mutableStateOf(false) }
       val drawerScope = key(sidebarDrawerState) { rememberCoroutineScope() }
       val openSidebar: () -> Unit = {
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.open() }
@@ -79,6 +77,7 @@ fun ShellScreen(
         if (!permanentSidebar) drawerScope.launch { sidebarDrawerState.close() }
       }
       val openChat: () -> Unit = {
+        commandOpen = false
         nav.selectTab(Tab.Chat)
         closeSidebar()
       }
@@ -134,7 +133,8 @@ fun ShellScreen(
           ) &&
             nav.activeTab != Tab.Overview,
       ) {
-        nav.back()
+        val parent = nav.returnToParent(chatSessionKey, chatSessions, activeGatewayStableId)
+        if (parent == null) nav.back() else viewModel.switchChatSession(parent.key, parent.ownerAgentId)
       }
 
       BackHandler(enabled = commandOpen) {
@@ -158,15 +158,23 @@ fun ShellScreen(
         if (commandOpen || pendingTrust != null) closeSidebar()
       }
 
+      val sessionActions = rememberSessionActions(viewModel)
+      val openSession: (ChatSessionEntry) -> Unit = { session ->
+        commandOpen = false
+        viewModel.switchChatSession(session.key, session.ownerAgentId)
+        nav.openSession(session, chatSessions, activeGatewayStableId)
+      }
       val selectedAgentId = chatSessionOwnerAgentId ?: gatewayDefaultAgentId
       val homeSessionKey = viewModel.homeSessionKey()
       val activeSidebarDestination =
         when (nav.activeTab) {
           Tab.Chat -> SidebarDestination.Home.takeIf { chatSessionKey == homeSessionKey }
+          Tab.Sessions -> if (nav.sessionFilter == SessionFilter.Activity) SidebarDestination.Activity else SidebarDestination.Threads
           Tab.Settings -> SidebarDestination.entries.firstOrNull { it.settingsRoute == nav.settingsRoute } ?: SidebarDestination.Settings
           else -> SidebarDestination.entries.firstOrNull { it.tab == nav.activeTab }
         }
       val selectSidebarDestination: (SidebarDestination) -> Unit = { destination ->
+        commandOpen = false
         val route = destination.settingsRoute
         if (route != null) {
           nav.openSettingsRoute(route)
@@ -175,6 +183,7 @@ fun ShellScreen(
             viewModel.switchChatSession(homeSessionKey, selectedAgentId)
           }
           nav.selectTab(destination.tab ?: error("Missing sidebar route for $destination"))
+          destination.sessionFilter?.let { nav.sessionFilter = it }
         }
         closeSidebar()
       }
@@ -184,7 +193,7 @@ fun ShellScreen(
           drawerState = sidebarDrawerState,
           sidebarPanes = sidebarPanes,
           sidebarBand = foldBounds.sidebarBand,
-          gesturesEnabled = !sidebarRowDragging,
+          gesturesEnabled = !commandOpen,
           drawerContent = {
             OpenClawSidebar(
               viewModel = viewModel,
@@ -195,22 +204,21 @@ fun ShellScreen(
               activeDestination = activeSidebarDestination,
               connection = gatewayConnectionDisplay,
               visible =
-                !commandOpen && pendingTrust == null &&
-                  (permanentSidebar || sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open),
-              showCloseButton = !permanentSidebar,
+                pendingTrust == null &&
+                  (permanentSidebar || (!commandOpen && (sidebarDrawerState.isOpen || sidebarDrawerState.targetValue == DrawerValue.Open))),
               onClose = closeSidebar,
-              onDragActiveChange = { sidebarRowDragging = it },
+              onOpenSessionActions = sessionActions::openMenu,
               onNewSession = {
-                viewModel.startNewChat(worktree = false)
-                openChat()
+                if (viewModel.startNewChat()) openChat()
               },
+              onOpenSearch = { commandOpen = true },
               onSelectAgent = { agentId ->
-                viewModel.selectChatAgent(agentId)
+                viewModel.openAgentHome(agentId)
                 openChat()
               },
               onSelectSession = { session ->
-                viewModel.switchChatSession(session.key, session.ownerAgentId)
-                openChat()
+                openSession(session)
+                closeSidebar()
               },
               onSelectCatalogSession = { session ->
                 viewModel.continueSessionCatalogEntry(session) { continued ->
@@ -228,6 +236,8 @@ fun ShellScreen(
           ShellDestination(
             viewModel = viewModel,
             nav = nav,
+            sessionActions = sessionActions,
+            onOpenSession = openSession,
             offlineNotice = offlineNotice,
             tabletopPanes = foldBounds.tabletop,
             features = features,
@@ -239,43 +249,42 @@ fun ShellScreen(
             onOpenSidebar = openSidebar,
             onOpenCommand = { commandOpen = true },
           )
-        }
+          if (commandOpen) {
+            GlobalSearchScreen(
+              viewModel = viewModel,
+              onDismiss = { commandOpen = false },
+              onOpenPage = { page ->
+                when (page) {
+                  is SearchPage.Destination -> {
+                    nav.openDetailTab(checkNotNull(page.destination.tab))
+                    page.destination.sessionFilter?.let { nav.sessionFilter = it }
+                  }
 
-        if (commandOpen) {
-          CommandPalette(
-            viewModel = viewModel,
-            onDismiss = { commandOpen = false },
-            onOpen = { action ->
-              when (action) {
-                CommandAction.Chat, CommandAction.Voice -> {
-                  nav.selectTab(Tab.Chat)
-                }
+                  is SearchPage.Settings -> {
+                    when {
+                      // Keep the provider command on its standalone screen; entering
+                      // Settings detail would also start the Home summary refreshes.
+                      page.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
 
-                CommandAction.Sessions -> {
-                  nav.openDetailTab(Tab.Sessions)
-                }
+                      page.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openNestedSettingsRoute(page.route)
 
-                is CommandAction.Settings -> {
-                  when {
-                    // Keep the provider command on its standalone screen; entering
-                    // Settings detail would also start the Home summary refreshes.
-                    action.route == SettingsRoute.ProvidersModels -> nav.openDetailTab(Tab.ProvidersModels)
-
-                    action.route != SettingsRoute.Home && nav.activeTab == Tab.Settings && nav.settingsRoute == SettingsRoute.Home -> nav.openSettingsRouteFromHome(action.route)
-
-                    else -> nav.openSettingsRoute(action.route)
+                      else -> nav.openSettingsRoute(page.route)
+                    }
                   }
                 }
-              }
-              commandOpen = false
-            },
-            onOpenSession = { sessionKey, ownerAgentId ->
-              viewModel.switchChatSession(sessionKey, ownerAgentId)
-              nav.selectTab(Tab.Chat)
-              commandOpen = false
-            },
-          )
+                commandOpen = false
+              },
+              onOpenSession = openSession,
+              onOpenMessage = { hit ->
+                viewModel.openChatMessage(hit)
+                nav.selectTab(Tab.Chat)
+                commandOpen = false
+              },
+            )
+          }
         }
+
+        SessionActionsHost(sessionActions, viewModel, onOpenChat = openChat)
 
         gatewayAddition?.let { request ->
           key(request) { GatewayAdditionDialog(viewModel, request) }
@@ -286,8 +295,6 @@ fun ShellScreen(
           // cannot hide a changed TLS identity prompt.
           GatewayTrustDialog(
             prompt = prompt,
-            confirmLabel = stringResource(R.string.trust_and_continue),
-            cancelLabel = stringResource(R.string.cancel),
             onAccept = { viewModel.acceptGatewayTrustPrompt(prompt, it) },
             onUseSystemTrust = { viewModel.useSystemGatewayTrustPrompt(prompt) },
             onDecline = { viewModel.declineGatewayTrustPrompt(prompt) },

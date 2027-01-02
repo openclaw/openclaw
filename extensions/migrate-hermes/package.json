@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/migrate-hermes",
-  "version": "2026.12.26",
+  "version": "2026.12.27",
   "private": true,
   "description": "Hermes to OpenClaw migration provider",
   "type": "module",
@@ -13,7 +13,7 @@
     "openclaw": "workspace:*"
   },
   "peerDependencies": {
-    "openclaw": ">=2026.12.26"
+    "openclaw": ">=2026.12.27"
   },
   "peerDependenciesMeta": {
     "openclaw": {

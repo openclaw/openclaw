@@ -3,6 +3,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isMessagingToolSendAction } from "../../agents/embedded-agent-messaging.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { SILENT_MODEL_WAIT_TEXT } from "../../agents/embedded-agent-runner/run/retry-limit.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -81,14 +82,27 @@ export function createAgentRunEventHandler(params: {
             ? "Connection dropped, retrying…"
             : reason === "offline"
               ? "Waiting for network"
-              : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
-                ? "Model busy, retrying…"
-                : "Still working. Retrying…"
+              : reason === "silent"
+                ? "Waiting for the AI service"
+                : reason === "rate_limit" || reason === "overloaded" || reason === "server_error"
+                  ? "Model busy, retrying…"
+                  : "Still working. Retrying…"
           : phase === "waiting_for_model"
             ? reason === "slot"
               ? "Waiting for a model slot. Your request will continue automatically."
               : "Waiting for the local model to respond"
             : undefined;
+      if (status && evt.data.tellPerson === true) {
+        await deliverCompactionNoticePayload(
+          createCompactionNoticePayload({
+            phase: "incomplete",
+            text: SILENT_MODEL_WAIT_TEXT,
+            currentMessageId,
+            applyReplyToMode: params.turn.applyReplyToMode,
+          }),
+          "silent model",
+        );
+      }
       const modelResumed = status
         ? phase === "starting_model"
         : evt.stream === "assistant" ||
@@ -137,7 +151,14 @@ export function createAgentRunEventHandler(params: {
           args,
           detailMode: params.turn.toolProgressDetail,
         });
-        await Promise.all([params.turn.typingSignals.signalToolStart(), toolStartProgressPromise]);
+        let typingPromise: Promise<void>;
+        try {
+          typingPromise = params.turn.typingSignals.signalToolStart();
+        } catch (err) {
+          void Promise.resolve(toolStartProgressPromise).catch(() => undefined);
+          throw err;
+        }
+        await Promise.all([typingPromise, toolStartProgressPromise]);
       }
       const commandOutput = buildCommandOutputFromToolResultEvent(evt);
       if (commandOutput) {

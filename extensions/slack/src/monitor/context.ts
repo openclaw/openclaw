@@ -413,6 +413,9 @@ function createSlackMonitorContextFields(
     if (mode !== "fresh" && cached?.metadataLoaded) {
       return cached.info;
     }
+    if (cached) {
+      cached.metadataLoaded = false;
+    }
     try {
       const info = await (eventScope?.client ?? params.app.client).conversations.info({
         token: params.botToken,
