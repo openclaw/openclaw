@@ -1,5 +1,6 @@
 import { setImmediate as flushDiagnosticEvents } from "node:timers/promises";
 import type { NativeHookRelayRegistrationHandle } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import {
   onInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -611,6 +612,26 @@ describe("Codex native hook relay config", () => {
     expect(config).not.toHaveProperty("hooks.UserPromptSubmit");
   });
 
+  it("keeps the permission command alive for review without extending other hooks", () => {
+    const config = buildCodexNativeHookRelayConfig({ relay: createRelay(), nativeToolNames });
+    const groups = config["hooks.PermissionRequest"];
+    const group = Array.isArray(groups) ? groups[0] : undefined;
+    const hook = isJsonObject(group) && Array.isArray(group.hooks) ? group.hooks[0] : undefined;
+    if (
+      !isJsonObject(hook) ||
+      typeof hook.command !== "string" ||
+      typeof hook.timeout !== "number"
+    ) {
+      throw new Error("Expected a permission hook with a command and timeout");
+    }
+    const commandMs = Number(/--timeout (\d+)/.exec(hook.command)?.[1]);
+    expect(commandMs).toBeGreaterThan(DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS);
+    expect(commandMs).toBeLessThan(hook.timeout * 1_000);
+    expect(config["hooks.PreToolUse"]).toEqual(expectedCommandHook("pre_tool_use"));
+    expect(config["hooks.PostToolUse"]).toEqual(expectedCommandHook("post_tool_use"));
+    expect(config["hooks.Stop"]).toEqual(expectedCommandHook("before_agent_finalize"));
+  });
+
   it("clears selected PreToolUse when the relay has no local work", () => {
     const config = buildCodexNativeHookRelayConfig({
       relay: createRelay({ inactiveEvents: ["pre_tool_use"] }),
@@ -637,7 +658,7 @@ describe("Codex native hook relay config", () => {
       "features.hooks": true,
       "hooks.PreToolUse": [],
       "hooks.PostToolUse": [],
-      "hooks.PermissionRequest": expectedCommandHook("permission_request"),
+      "hooks.PermissionRequest": expectedCommandHook("permission_request", 131, 130_000),
       "hooks.Stop": [],
       "hooks.state": expectedHookState(
         ["permission_request"],

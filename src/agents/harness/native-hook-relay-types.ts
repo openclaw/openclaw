@@ -80,6 +80,7 @@ export type NativeHookRelayPermissionApprovalResult =
   | NativeHookRelayPermissionDecision
   | "allow-always"
   | "timed-out"
+  | "unavailable"
   | "defer";
 
 export type NativeHookRelayPermissionApprovalRequest = {
