@@ -1483,6 +1483,27 @@ it.each(["creator", "another handle"])(
   },
 );
 
+it("expires a waiting runtime check without disturbing an active mirror command", async () => {
+  const workspace = await createWorkspace("busy-runtime");
+  const skillsWorkspaceDir = await createWorkspace("busy-skills");
+  const make = () =>
+    createBackend("agent:busy-runtime", workspace, { mode: "mirror", skillsWorkspaceDir });
+  const first = await make();
+  const next = await make();
+  const transport = next.skillRuntimeTransport!;
+  await withExec(first, async () => {
+    const before = cliActions();
+    const uploads = seedUploadCalls().length;
+    const signal = AbortSignal.timeout(25);
+    await expect(transport.prepare(signal)).rejects.toMatchObject({ name: "TimeoutError" });
+    expect(cliActions()).toEqual(before);
+    expect(seedUploadCalls()).toHaveLength(uploads);
+  });
+  const calls = cliCalls("get").length;
+  await transport.prepare();
+  expect(cliCalls("get")).toHaveLength(calls + 1);
+});
+
 it("cancels admission while the existing sandbox operation keeps its workspace lease", async () => {
   const dir = await createWorkspace("cancel-runtime");
   const skillsWorkspaceDir = await createWorkspace("cancel-skills");

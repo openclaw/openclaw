@@ -100,13 +100,14 @@ function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeO
 
 async function prepareRuntimeOwner(
   backend: SandboxBackendHandle,
-  parent?: AbortSignal,
+  signal: AbortSignal,
   pathPrepend?: string[],
 ): Promise<SandboxSkillRuntimeOwner | undefined> {
+  signal.throwIfAborted();
   const owner = runtimeOwners.get(backend) ?? remoteRuntimeOwner(backend);
   if (owner && "prepareRuntime" in owner) {
-    await owner.prepareRuntime?.(parent);
-    parent?.throwIfAborted();
+    await owner.prepareRuntime?.(signal);
+    signal.throwIfAborted();
   }
   if (!owner || !pathPrepend?.length) {
     return owner;
@@ -252,13 +253,12 @@ export async function canRunReleasedSkill(
   backend: SandboxBackendHandle,
   parent?: AbortSignal,
   pathPrepend?: string[],
+  { signal } = createSkillRuntimeBudget(parent),
 ): Promise<boolean> {
-  parent?.throwIfAborted();
-  const owner = await prepareRuntimeOwner(backend, parent, pathPrepend);
+  const owner = await prepareRuntimeOwner(backend, signal, pathPrepend);
   if (!owner) {
     return false;
   }
-  const { signal } = createSkillRuntimeBudget(parent);
   const image = "engine" in owner ? await inspectRuntimeImage(owner, signal) : undefined;
   const result = await owner.runRuntimeProbe({
     script: `for name in python3 python; do
@@ -318,6 +318,7 @@ export async function admitSandboxSkillRuntime(params: {
   guestSkillsDir: string;
   rootIdentity: string;
   signal?: AbortSignal;
+  budget?: SkillRuntimeBudget;
   requireFresh?: boolean;
   requiredRuntime?: SandboxSkillRuntimeInvocation;
   stage?: (arch: LinuxNodeRuntimeArch, budget: SkillRuntimeBudget) => Promise<VerifiedSandboxNode>;
@@ -328,13 +329,13 @@ export async function admitSandboxSkillRuntime(params: {
   ) => Promise<VerifiedSandboxNode>;
 }): Promise<SandboxSkillRuntimeAdmission> {
   const { backend } = params;
-  params.signal?.throwIfAborted();
-  const owner = backend && (await prepareRuntimeOwner(backend, params.signal, params.pathPrepend));
+  const budget = params.budget ?? createSkillRuntimeBudget(params.signal);
+  const { signal } = budget;
+  signal.throwIfAborted();
+  const owner = backend && (await prepareRuntimeOwner(backend, signal, params.pathPrepend));
   if (!backend || !owner) {
     return { kind: "pending", reason: RUNTIME_PENDING };
   }
-  const budget = createSkillRuntimeBudget(params.signal);
-  const { signal } = budget;
   if (!("engine" in owner)) {
     const installed = await probeInstalledRuntime(owner, signal, params.requiredRuntime);
     return installed

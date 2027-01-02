@@ -308,6 +308,35 @@ it.each(["wrong-platform", "writable", "covered", "unavailable"] as const)(
   },
 );
 
+it.each(["native", "released"] as const)(
+  "starts the %s deadline before acquiring the workspace",
+  async (kind) => {
+    const f = setup();
+    const deadline = new AbortController();
+    const expired = new Error("workspace wait timed out");
+    using timer = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const prepare = vi.fn(async (signal?: AbortSignal) => {
+      expect(timer).toHaveBeenCalledOnce();
+      expect(signal).toBe(deadline.signal);
+      deadline.abort(expired);
+    });
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+    const backend = {
+      ...f.input.backend,
+      id: "openshell",
+      skillRuntimeTransport: { prepare, runCommand },
+    };
+    const result =
+      kind === "native"
+        ? admitSandboxSkillRuntime({ ...f.input, backend })
+        : canRunReleasedSkill(backend);
+    await expect(result).rejects.toBe(expired);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(runCommand).not.toHaveBeenCalled();
+    expect(f.stage).not.toHaveBeenCalled();
+  },
+);
+
 it("joins cancellation to the in-flight guest probe", async () => {
   const f = setup();
   const controller = new AbortController();

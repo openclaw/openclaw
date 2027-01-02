@@ -56,6 +56,12 @@ BUN_BE_BUN=1 openclaw --config=/dev/null --no-env-file --no-install "{baseDir}/s
 
 Use this command only with the compiled standalone executable, not an npm launcher; substitute its full path if it is not named `openclaw` on `PATH`. The macOS app supplies its own `bun` to agent commands. Experimental trimmed AOT builds do not provide this general script mode; use a separately available Node.js or Bun runtime with those builds.
 
+If a sandbox has only Python 3.9 or later, use the bundled Python helper for the same report. If the interpreter is named `python`, substitute it for `python3`.
+
+```bash
+python3 -I -B "{baseDir}/scripts/model_usage.py" --provider codex --mode current
+```
+
 ## Existing scheduled reports
 
 Saved jobs that call `python3 "{baseDir}/scripts/model_usage.py"` or `py -3` on Windows can still run with Python alone. The quotes matter when the installation path contains spaces. New jobs should use the JavaScript commands above. Switch saved jobs before removing Python. The old command can retire when the releases that documented it leave support.

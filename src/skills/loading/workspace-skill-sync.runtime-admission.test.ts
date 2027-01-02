@@ -790,6 +790,108 @@ it.each(
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  ["openshell", "rw", false],
+  ["openshell", "none", true],
+  ["ssh", "rw", true],
+  ["ssh", "ro", false],
+  ["ssh", "none", false],
+] as const)(
+  "keeps the packaged Python report in the first ordinary %s %s turn (retry %s)",
+  async (id, workspaceAccess, retry) => {
+    const f = await createFixture("model-usage");
+    f.admission.mockRestore();
+    await fs.unlink(path.join(f.skill, "helper.mjs"));
+    await fs.cp(path.resolve(import.meta.dirname, "../../../skills/model-usage"), f.skill, {
+      recursive: true,
+    });
+    const released = new Map([
+      ["skills/model-usage", { revisions: [], helpers: ["scripts/model_usage.py"] }],
+    ]);
+    const manifest = await collectBundledSandboxSkills(f.packageRoot, released);
+    const record = manifest.skills["skills/model-usage"]!;
+    expect(record.predecessors).toContain(record.revision);
+    await fs.writeFile(
+      path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST),
+      JSON.stringify(manifest),
+    );
+    bumpSkillsSnapshotVersion({ workspaceDir: f.workspace });
+    const bin = await fixture.createDir("bin");
+    await fs.writeFile(path.join(bin, "codexbar"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    vi.stubEnv("PATH", [bin, process.env.PATH].join(path.delimiter));
+    const { backend, prepare, runShellCommand } = prepareUpgrade(f, workspaceAccess, id);
+    let available = !retry;
+    const publish = vi
+      .fn<NonNullable<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["publish"]>>()
+      .mockResolvedValue("verified");
+    const runCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>(async ({ stdin }) => {
+      const ready = available && String(stdin).includes("for name in python3 python");
+      return {
+        code: ready ? 0 : 3,
+        stdout: Buffer.from(ready ? "ready" : ""),
+        stderr: Buffer.alloc(0),
+      };
+    });
+    const start = vi
+      .fn<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["prepare"]>()
+      .mockResolvedValue(undefined);
+    const complete = async () =>
+      (await prepare()).completeSkillRuntime!({
+        ...backend,
+        skillRuntimeTransport: { prepare: start, runCommand, publish },
+      });
+    try {
+      if (retry) {
+        const missing = await complete();
+        expect(missing.skillsPending).toContain("model-usage");
+        expect(publish).not.toHaveBeenCalled();
+        expect(missing.skillUsagePaths?.some((row) => row.skillName === "model-usage")).toBe(false);
+        available = true;
+        start.mockClear();
+        runCommand.mockClear();
+      }
+      const selected = await complete();
+      expect(selected.skillsPending).toBeUndefined();
+      expect(selected.skillsSelectionBound).toBe(true);
+      const usage = selected.skillUsagePaths?.find((row) => row.skillName === "model-usage");
+      expect(usage?.sourceRevision).toBe(record.revision);
+      const { destination, files, signal } = publish.mock.calls[0]![0];
+      expect(usage?.readPath).toBe(path.join(f.target, "skills", destination, "SKILL.md"));
+      expect(files.some((file) => file.path === "scripts/model_usage.py")).toBe(true);
+      const guide = files.find((file) => file.path === "SKILL.md")!;
+      expect(Buffer.from(guide.bytes).toString()).toContain(
+        'python3 -I -B "{baseDir}/scripts/model_usage.py"',
+      );
+      expect(runCommand.mock.calls.length).toBeGreaterThanOrEqual(2);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(start.mock.calls.every(([value]) => value === signal)).toBe(true);
+      expect(runCommand.mock.calls.every(([options]) => options.signal === signal)).toBe(true);
+      const prompt = await resolveRuntimeSkillsPrompt({
+        sandbox: {
+          ...createAgentToolsSandboxContext({
+            workspaceDir: f.workspace,
+            skillsWorkspaceDir: f.target,
+            workspaceAccess,
+            containerWorkdir: "/workspace",
+          }),
+          ...selected,
+          backendId: id,
+        },
+        skillsAnchorWorkspace: f.workspace,
+        config: f.config,
+        agentId: "main",
+      });
+      expect(prompt.prompt).toContain("/workspace/");
+      expect(prompt.prompt).toContain("/skills/" + destination + "/SKILL.md");
+      expect(prompt.prompt).not.toContain(f.packageRoot);
+      expect((await prepare()).skillUsagePaths).toEqual(selected.skillUsagePaths);
+      expect(runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it.each(["python", "node"] as const)(
   "keeps the verified %s selection online and offline when the next guest write fails",
   async (previous) => {
