@@ -69,6 +69,56 @@ const report: SessionSystemPromptReport = {
 };
 
 suite.define(() => {
+  it("opens a report-only context inspector from the composer without implying zero occupancy", async () => {
+    await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "sessions.usage"],
+        sessionKey,
+        sessions: [
+          {
+            key: sessionKey,
+            sessionId: "context-instance",
+            kind: "direct",
+            label: "Context breakdown",
+            model: "demo-model",
+            modelProvider: "example",
+          },
+        ],
+        agentModel: "example/demo-model",
+        historyMessages: [{ role: "assistant", content: "A context report is available." }],
+        methodResponses: {
+          "sessions.usage": {
+            sessions: [{ key: sessionKey, sessionId: "context-instance", contextWeight: report }],
+          },
+        },
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+      await gateway.waitForRequest("sessions.messages.subscribe");
+      const trigger = page.locator(".context-ring").filter({ visible: true });
+      await trigger.click();
+      expect(await trigger.locator(".context-ring__track").getAttribute("stroke-dasharray")).toBe(
+        "2 2",
+      );
+      expect(await trigger.locator(".context-ring__fill").count()).toBe(0);
+      const summary = page.locator(".context-usage__popover").filter({ visible: true });
+      await summary
+        .getByRole("status")
+        .getByText("Context-window usage is unavailable for this run.")
+        .waitFor();
+      expect(await summary.getByRole("button", { name: "Compact", exact: true }).count()).toBe(0);
+      expect(await gateway.getRequests("sessions.usage")).toHaveLength(0);
+      const artifacts = createControlUiE2eArtifactDir("composer-report-only-context");
+      await summary.screenshot({ path: path.join(artifacts, "composer.png") });
+
+      await summary.getByRole("button", { name: "View context", exact: true }).click();
+      const inspector = page.locator("openclaw-chat-context-panel .chat-context-panel");
+      await inspector.getByText("Messages & other", { exact: true }).waitFor();
+      expect(await inspector.getByRole("meter").count()).toBe(0);
+      expect(await gateway.getRequests("sessions.usage")).toHaveLength(1);
+      await inspector.screenshot({ path: path.join(artifacts, "inspector.png") });
+    });
+  });
+
   it("compacts from the composer popover and shows the result without closing it", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, async ({ page }) => {
       const session = {
