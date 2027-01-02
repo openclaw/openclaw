@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agents/agent-tools.before-tool-call.js";
+import * as codeModeState from "../../agents/code-mode-state.js";
 import {
   createCatalogCodeModeHarness,
   pluginToolWithExecute,
@@ -340,17 +341,32 @@ describe("runReplyAgent stalled turn continuation", () => {
     await settleStalledOwner(stalled);
   });
 
-  it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async () => {
+  it("settles a real Code Mode bridge that never replies at the quiet-tool bound and drains newer input", async ({
+    signal,
+  }) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
-    const bridgeStarted = createTestCheckpoint();
+    const waitForSettlement = codeModeState.waitForPendingBridgeSettlement;
+    using settlementWait = vi.spyOn(codeModeState, "waitForPendingBridgeSettlement");
+    const bridgeAwaited = createTestCheckpoint();
     const toolSettled = createDeferred<unknown>();
-    const bridge = pluginToolWithExecute("never_reply", "Never replies", async () => {
-      bridgeStarted.resolve();
-      return await new Promise<never>(() => {});
-    });
+    const bridge = pluginToolWithExecute(
+      "never_reply",
+      "Never replies",
+      async () => await new Promise<never>(() => {}),
+    );
     executeAgentTurnMock.mockImplementationOnce(
       async ({ replyOperation }: { replyOperation: ReplyOperation }) => {
+        settlementWait.mockImplementation((...args) => {
+          const settled = waitForSettlement(...args);
+          const pendingTools = readSessionWatchdogFailure(
+            replyOperation.watchdog.describeStop().error,
+          )?.pendingTools;
+          if (pendingTools?.some((tool) => tool.toolName === "exec" && tool.awaiting?.length)) {
+            bridgeAwaited.resolve();
+          }
+          return settled;
+        });
         const harness = createCatalogCodeModeHarness([bridge], {
           codeMode: { executor: "node" },
           abortSignal: replyOperation.abortSignal,
@@ -380,17 +396,12 @@ describe("runReplyAgent stalled turn continuation", () => {
     );
     try {
       const stalled = await createStalledRun();
-      await bridgeStarted.waitBefore(stalled.run, "Code Mode settled before the bridge started");
+      await bridgeAwaited.waitBefore(
+        stalled.run,
+        "Code Mode settled before it waited for the bridge",
+        signal,
+      );
       const startedAt = Date.now();
-      const isAwaitingBridge = () =>
-        readSessionWatchdogFailure(
-          stalled.operation.watchdog.describeStop().error,
-        )?.pendingTools.some((tool) => tool.toolName === "exec" && tool.awaiting?.length === 1);
-      while (!isAwaitingBridge()) {
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      }
       const queued = createQueuedRequest(stalled, { senderId: "traveler", to: "12345" });
       expect(enqueueFollowupRun(queueKey, queued, settings, "message-id", drainedRuns, false)).toBe(
         true,
