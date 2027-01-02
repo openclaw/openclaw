@@ -62,6 +62,7 @@ extension ChatTranscriptRow {
 struct ChatSettledSend: Equatable {
     var action: String?
     var canResend = false
+    var profileID: String?
 }
 
 extension OpenClawChatViewModel {
@@ -107,10 +108,13 @@ extension OpenClawChatViewModel {
               let data = await access.readSend(self.targetKey(of: sent), runID),
               let receipt = try? JSONDecoder().decode(ChatSendReceipt.self, from: data)
         else { return nil }
+        let profileID = self.displayProfileID()
+        let previous = self.settledSends[runID]
         var settled = ChatSettledSend(
-            action: receipt.action(runID: runID, sentAt: sentAt) ?? self.settledSends[runID]?.action)
+            action: receipt.action(runID: runID, sentAt: sentAt) ?? previous?.action,
+            profileID: previous == nil ? profileID : previous?.profileID)
         if (settled.action ?? sent.action) == "failed", !receipt.isResent(runID: runID), sent.isPlainText,
-           let resender = access.resender
+           settled.profileID == profileID, let resender = access.resender
         {
             let isAllowed = await resender.isAllowed()
             settled.canResend = receipt.sessionID != nil && isAllowed
@@ -145,10 +149,11 @@ extension OpenClawChatViewModel {
             self.settledSends[runID]?.action = "queued"
             await self.settle(sent, sentAt: sentAt, access: access)
         } catch {
-            await self.settle(sent, sentAt: sentAt, access: access)
-            if self.state(of: sent) == "failed" {
-                self.errorText = String(localized: "Couldn’t send the message. Try again.")
-            }
+            let receipt = await self.settle(sent, sentAt: sentAt, access: access)
+            guard self.state(of: sent) == "failed" else { return }
+            self.errorText = receipt == nil && !(error is GatewayResponseError)
+                ? ToolOperationCatalog.text("sessionSend.sendAgainUnchecked")
+                : String(localized: "Couldn’t send the message. Try again.")
         }
     }
 }

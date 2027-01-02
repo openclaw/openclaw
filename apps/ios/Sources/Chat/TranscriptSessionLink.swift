@@ -55,8 +55,9 @@ extension NodeAppModel {
         return OpenClawChatSessionLink.parse(url, context: context, mainKey: mainKey)
     }
 
-    func readSentMessage(sessionKey: String, runID: String) async -> Data? {
-        guard !self.isLocalChatFixtureEnabled, let gatewayID = self.chatTranscriptCacheGatewayID,
+    func readSentMessage(sessionKey: String, runID: String, authority: UInt64) async -> Data? {
+        guard !self.isLocalChatFixtureEnabled, authority == self.operatorAuthorityGeneration,
+              let gatewayID = self.chatTranscriptCacheGatewayID,
               let route = await self.operatorSession.currentRoute(ifGatewayID: gatewayID) else { return nil }
         return try? await self.operatorSession.request(.init(
             method: "sessions.get",
@@ -67,7 +68,6 @@ extension NodeAppModel {
             timeoutMs: 10000), ifCurrentRoute: route)
     }
 
-    /// Bound to the account that loaded the card: after an account change it sends nothing.
     var sentMessageResender: OpenClawSentMessageResender {
         let gatewayID = self.chatTranscriptCacheGatewayID
         let authority = self.operatorAuthorityGeneration

@@ -14,12 +14,14 @@ struct ChatSentMessageTests {
         _ rows: [String],
         sessionKey: String = "main",
         live: [[String: Any]] = [],
-        activity: [OpenClawChatHistoryActivity] = []) async throws
+        activity: [OpenClawChatHistoryActivity] = [],
+        profileID: @escaping @MainActor () -> String? = { nil }) async throws
         -> (ChatTranscriptPresentation, OpenClawChatViewModel)
     {
         let model = OpenClawChatViewModel(
             sessionKey: sessionKey,
-            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots),
+            displayProfileID: profileID)
         let wire = try JSONDecoder().decode(
             [AnyCodable].self, from: Data("[\(([Self.user] + rows).joined(separator: ","))]".utf8))
         await model.replaceMessages(OpenClawChatViewModel.decodeMessages(wire, activity: activity))
@@ -262,9 +264,40 @@ struct ChatSentMessageTests {
         #expect(model.recipient(of: sent).sentTitle == (isOpen ? "Message not sent" : "Queued message"))
         #expect(model.canResend(sent) == isOpen)
         #expect((model.errorText != nil) == isOpen)
+        #expect((model.errorText == "Couldn’t send the message. Try again.") == (kind == .refused))
         guard isOpen else { return }
         await model.resend(sent, sentAt: 1_795_640_001_000, access: access)
         #expect(messages.map(\.runID) == Array(repeating: "r1:resend", count: isSent ? 2 : 1))
+    }
+
+    @Test func `Send again stays with the profile the card was read with`() async throws {
+        let receipt = #"{"status":"error","notSent":true,"runId":"r1","error":"The chat is full."}"#
+        var profile = "ada"
+        let (transcript, model) = try await self.transcript(
+            [Self.call("s1"), Self.result("s1", receipt, failed: true), Self.answer], profileID: { profile })
+        defer { model.detachTransport() }
+        let sent = try #require(Self.sent(transcript).first)
+        var sends = 0
+        func access(_ generation: UInt64) -> OpenClawForwardedSessionAccess {
+            OpenClawForwardedSessionAccess(
+                generation: generation,
+                readSend: { _, _ in Data(#"{"inputReceipts":[],"sessionId":"s9","sessionCreatedAt":1}"#.utf8) },
+                resender: OpenClawSentMessageResender(isAllowed: { true }, send: { _ in sends += 1 }),
+                canRead: { _ in true })
+        }
+        await model.settle(sent, sentAt: nil, access: access(1))
+        #expect(model.canResend(sent))
+
+        profile = "grace"
+        await model.resend(sent, sentAt: nil, access: access(2))
+        #expect(sends == 0)
+        #expect(!model.canResend(sent))
+
+        profile = "ada"
+        await model.settle(sent, sentAt: nil, access: access(3))
+        #expect(model.canResend(sent))
+        await model.resend(sent, sentAt: nil, access: access(3))
+        #expect(sends == 1)
     }
 
     @Test(arguments: [
