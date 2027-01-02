@@ -64,12 +64,24 @@ describe("resolveOcPath", () => {
     [parseMd("## Tools\n"), "oc://X.md/+", "md-file"],
     [parseMd("---\nname: x\n---\n"), "oc://X.md/[frontmatter]/+description", "md-frontmatter"],
     [parseJsonl(""), "oc://log/+", "jsonl-file"],
+    [parseJsonc("{}"), "oc://config/+key", "jsonc-object"],
+    [parseJsonc("[]"), "oc://config/+0", "jsonc-array"],
+    [parseYaml("{}\n"), "oc://config/+key", "yaml-map"],
+    [parseYaml("[]\n"), "oc://config/+0", "yaml-seq"],
   ])("resolves insertion target %s %s", (ast, uri, container) => {
     expect(resolve(ast, uri)).toMatchObject({ kind: "insertion-point", container });
   });
 
   it.each([
     [parseJsonc('{ "k": 42 }'), "oc://config/k/+"],
+    [parseMd("## Tools\n"), "oc://X.md/+heading"],
+    [parseMd("## Tools\n"), "oc://X.md/tools/+item"],
+    [parseMd("## Tools\n"), "oc://X.md/[frontmatter]/+"],
+    [parseMd("## Tools\n"), "oc://X.md/[frontmatter]/+invalid.key"],
+    [parseJsonc("{}"), "oc://config/+"],
+    [parseJsonc("[]"), "oc://config/+key"],
+    [parseYaml("{}\n"), "oc://config/+"],
+    [parseYaml("[]\n"), "oc://config/+key"],
     [parseJsonl('{"event":"start"}\n'), "oc://log/+event"],
     [parseJsonl('{"event":"start"}\n'), "oc://log/+0"],
     [parseJsonl('{"event":"start"}\n'), "oc://log/L1/+"],

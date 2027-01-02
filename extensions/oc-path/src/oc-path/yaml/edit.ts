@@ -12,8 +12,7 @@ import {
   type ScalarTag,
 } from "yaml";
 import { OcPathEditError } from "../edit-error.js";
-import type { OcPath } from "../oc-path.js";
-import { formatOcPath } from "../oc-path.js";
+import { formatOcPath, isKeyedInsertion, type InsertionMarker, type OcPath } from "../oc-path.js";
 import { guardSentinel } from "../sentinel.js";
 import { sourceLineEnding } from "../source.js";
 import type { YamlAst } from "./ast.js";
@@ -107,7 +106,7 @@ function isSingleLineScalar(
 export function insertYamlOcPath(
   ast: YamlAst,
   parentPath: OcPath,
-  marker: "+" | { kind: "keyed"; key: string } | { kind: "indexed"; index: number },
+  marker: InsertionMarker,
   newValue: unknown,
 ): YamlAst {
   if (ast.doc.errors.length > 0) {
@@ -131,7 +130,7 @@ export function insertYamlOcPath(
   }
 
   if (isMap(parent)) {
-    if (typeof marker !== "object" || marker.kind !== "keyed") {
+    if (!isKeyedInsertion(marker)) {
       throw new OcPathEditError("unresolved");
     }
     guardSentinel(marker.key, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
@@ -147,12 +146,12 @@ export function insertYamlOcPath(
   }
 
   if (isSeq(parent)) {
-    if (typeof marker === "object" && marker.kind === "keyed") {
+    if (isKeyedInsertion(marker)) {
       throw new OcPathEditError("unresolved");
     }
     if (marker === "+") {
       cloned.addIn(segments, newValue);
-    } else if (typeof marker === "object" && marker.kind === "indexed") {
+    } else {
       const idx = Math.min(marker.index, parent.items.length);
       parent.items.splice(idx, 0, cloned.createNode(newValue) as Node);
     }
@@ -186,9 +185,7 @@ function stringifyDoc(doc: Document.Parsed, raw: string): string {
   return bom + (hasSameDocumentValue(text, withoutTerminator) ? withoutTerminator : text);
 }
 
-function formatInsertionMarker(
-  marker: "+" | { kind: "keyed"; key: string } | { kind: "indexed"; index: number },
-): string {
+function formatInsertionMarker(marker: InsertionMarker): string {
   if (marker === "+") {
     return "+";
   }
