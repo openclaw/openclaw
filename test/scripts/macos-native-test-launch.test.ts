@@ -110,6 +110,11 @@ if (tool === 'caffeinate') {
   delete process.env.DYLD_LIBRARY_PATH;
   process.execve(args[1], args.slice(1), process.env);
 }
+if (tool === 'ruby') {
+  assert.deepEqual(args, ['--disable=gems','-e','puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)']);
+  console.log('1501');
+  process.exit(0);
+}
 const env = process.env;
 const resources = ['HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'OPENCLAW_STATE_DIR', 'OPENCLAW_CONFIG_PATH'];
 const present = Object.fromEntries(resources.map(key => [key, !!env[key] && fs.existsSync(env[key])]));
@@ -177,11 +182,6 @@ if (tool === 'sysctl') {
   console.log("3");
 }
 if (tool === 'rg') console.log('apps/macos/Sources/Fixture.swift');
-if (tool === 'python3') {
-  assert.deepEqual(args.slice(0, 3), ['-I', '-S', '-c']);
-  assert.ok(args[3].includes('sys.version_info >= (3,10)'));
-  console.log('[120,300]');
-}
 if (tool === 'git' && args[0] === 'rev-parse' && args[1] === '--show-toplevel') console.log(${JSON.stringify(root)});
 if (tool === 'git' && args[0] === 'diff' && args.includes('--name-only')) console.log('apps/macos/Sources/Fixture.swift');
 if (['xcrun', 'lldb', 'xctest', 'swiftpm-testing-helper'].includes(tool)) {
@@ -237,7 +237,7 @@ if ((tool === 'swift' && args[0] === 'test') || tool === 'OpenClawRecoveryTestHo
     "security",
     "swift",
     "pnpm",
-    "python3",
+    "ruby",
     "node",
     "git",
     "uname",

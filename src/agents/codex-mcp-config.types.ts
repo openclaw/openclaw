@@ -5,6 +5,12 @@ import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 
 export type CodexMcpServersConfig = Record<string, Record<string, unknown>>;
 
+export type LocalCodexMcpConnection = {
+  signal: AbortSignal;
+  bindingKey: string;
+  projection?: object;
+};
+
 export type CodexBundleMcpThreadConfig = {
   configPatch?: {
     mcp_servers: CodexMcpServersConfig;
@@ -22,6 +28,7 @@ export type LoadCodexBundleMcpThreadConfigParams = {
   oauthProjection?: {
     agentDir?: string;
     allowLiteralOAuthProjection: boolean;
+    localCodex?: LocalCodexMcpConnection;
     onServerUnavailable?: (serverName: string, error: unknown) => void;
     signal?: AbortSignal;
   };

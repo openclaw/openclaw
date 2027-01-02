@@ -10,7 +10,6 @@ import {
   type BoundedJsonUtf8Bytes,
 } from "../infra/json-utf8-bytes.js";
 import { preserveCollectedSubagentCompletions } from "../shared/subagent-completion.js";
-import { normalizeToolApprovalNote } from "../shared/tool-approval-reviews.js";
 import {
   DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   truncateToolResultMessage,
@@ -99,10 +98,6 @@ function copyPersistedResultStateFields(
       out[key] = src[key];
     }
   }
-  const approvalNote = normalizeToolApprovalNote(src.approvalNote);
-  if (approvalNote) {
-    out.approvalNote = approvalNote;
-  }
   if (typeof src.error === "string" && src.error) {
     out.error = truncatePersistedDetailString(src.error, maxStringChars);
   } else if (src.error) {
@@ -128,7 +123,17 @@ function buildPersistedDetailsFallback(
     copyPersistedSummaryFields({
       target: fallback,
       source: src,
-      keys: ["status", "sessionId", "pid", "exitCode", "exitSignal", "truncated", "spill"],
+      keys: [
+        "status",
+        "sessionId",
+        "pid",
+        "exitCode",
+        "exitSignal",
+        "durationMs",
+        "timedOut",
+        "truncated",
+        "spill",
+      ],
       maxChars: MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS,
     });
     copyPersistedResultStateFields(fallback, src, MAX_PERSISTED_DETAIL_FALLBACK_STRING_CHARS);
@@ -203,6 +208,8 @@ function sanitizeToolResultDetailsForPersistence(details: unknown, toolName: str
       "name",
       "exitCode",
       "exitSignal",
+      "durationMs",
+      "timedOut",
       "retryInMs",
       "total",
       "totalLines",

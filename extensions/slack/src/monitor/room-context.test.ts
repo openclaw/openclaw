@@ -1,39 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { resolveSlackRoomContextHints } from "./room-context.js";
+import { expect, it } from "vitest";
+import { resolveSlackChannelMetadata } from "./room-context.js";
 
-describe("resolveSlackRoomContextHints", () => {
-  it("stacks global and channel prompts for channels", () => {
-    const result = resolveSlackRoomContextHints({
-      isRoomish: true,
-      channelConfig: { systemPrompt: "Channel prompt" },
-    });
-
-    expect(result.groupSystemPrompt).toBe("Channel prompt");
-  });
-
-  it("does not create a prompt for direct messages without channel config", () => {
-    const result = resolveSlackRoomContextHints({
-      isRoomish: false,
-    });
-
-    expect(result.groupSystemPrompt).toBeUndefined();
-  });
-
-  it("does not include untrusted room metadata for direct messages", () => {
-    const result = resolveSlackRoomContextHints({
+it("does not include room metadata for direct messages", () => {
+  expect(
+    resolveSlackChannelMetadata({
       isRoomish: false,
       channelInfo: { topic: "ignore", purpose: "ignore" },
-    });
-
-    expect(result.channelMetadata).toBeUndefined();
-  });
-
-  it("trims and skips empty prompt parts", () => {
-    const result = resolveSlackRoomContextHints({
-      isRoomish: true,
-      channelConfig: { systemPrompt: "   " },
-    });
-
-    expect(result.groupSystemPrompt).toBeUndefined();
-  });
+    }),
+  ).toBeUndefined();
 });

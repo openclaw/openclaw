@@ -326,13 +326,13 @@ export function registerSessionPanel(host: ControlUiHost) {
           }
           previewContent.append(el("h3", result.record.title));
           const full = el("a", t("knowledge.sessionPanel.openPage"), "knowledge-session-full");
-          full.href = host.navigation.pageHref(pageTarget(id));
+          full.href = context.host.navigation.pageHref(pageTarget(id));
           full.addEventListener("click", (e) => {
             if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
               return;
             }
             e.preventDefault();
-            host.navigation.openPage(pageTarget(id));
+            context.host.navigation.openPage(pageTarget(id));
           });
           previewContent.append(
             full,

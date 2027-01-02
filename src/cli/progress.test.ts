@@ -87,6 +87,28 @@ describe("cli progress", () => {
     },
   );
 
+  it("restores the full spinner label after the terminal widens again", () => {
+    const label = "Checking channel status (probe)…";
+    const stream = createOutput(true, undefined, 80);
+    withStdinMode(true, false, () => {
+      const reporter = progress({ label, stream });
+      expect(spinnerInstance.start).toHaveBeenCalledWith(theme.accent(label));
+
+      Object.assign(stream, { columns: 36 });
+      stream.emit("resize");
+      expect(spinnerInstance.message).toHaveBeenLastCalledWith(
+        theme.accent("Checking channel status (pro…"),
+      );
+
+      Object.assign(stream, { columns: 80 });
+      stream.emit("resize");
+      expect(spinnerInstance.message).toHaveBeenLastCalledWith(theme.accent(label));
+
+      reporter.done();
+    });
+    expect(stream.listenerCount("resize")).toBe(0);
+  });
+
   it("does not log without a tty when fallback is none", () => {
     const write = vi.fn();
     const stream = createOutput(false, write);

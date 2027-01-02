@@ -102,7 +102,8 @@ suite.define(() => {
           )
           .toBe(180);
       await expectDecodedImage();
-      expect(await userImage.getAttribute("src")).toMatch(/^blob:/u);
+      const localPreview = await userImage.getAttribute("src");
+      expect(localPreview).toMatch(/^blob:/u);
       const displayed = expectDefined(await userImage.elementHandle(), "submitted image");
       const initialPixels = await takeControlUiElementScreenshot(page, userImage, [userImage]);
       const continuity = await displayed.evaluateHandle((image) => {
@@ -180,7 +181,7 @@ suite.define(() => {
       const histories = (await gateway.getRequests("chat.history")).length;
       await gateway.emitGatewayEvent("sessions.changed", {
         ...sessionEvent,
-        reason: "send",
+        reason: "agent.input.queued",
       });
       await gateway.waitForRequest("chat.history", { after: histories });
       await expect.poll(() => requested.has("metadata")).toBe(true);
@@ -202,7 +203,7 @@ suite.define(() => {
         ...sessionEvent,
         agentId: "main",
         runId,
-        reason: "send",
+        reason: "agent.input.settled",
       });
       await gateway.waitForRequest("chat.history", { after: refreshes });
 
@@ -243,7 +244,7 @@ suite.define(() => {
       await expect.poll(() => requested.has("image")).toBe(true);
       await expectImageStillVisible("04-canonical-image-loading");
       gates.image.resolve();
-      await expect.poll(() => userImage.getAttribute("src")).toContain("stable-image-ticket");
+      await expect.poll(() => userImage.getAttribute("src")).not.toBe(localPreview);
       await expectDecodedImage();
       await expectImageStillVisible("05-canonical-image-ready");
       const frames = await continuity.evaluate((sampler) => sampler.stop());

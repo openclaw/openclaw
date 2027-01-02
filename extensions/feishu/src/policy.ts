@@ -21,7 +21,7 @@ import type { ChannelGroupContext } from "../runtime-api.js";
 import { resolveFeishuAccount } from "./accounts.js";
 import { getFeishuRuntime } from "./runtime.js";
 import { resolveFeishuSessionConversation } from "./session-conversation.js";
-import { detectIdType } from "./targets.js";
+import { detectIdType, normalizeFeishuTarget } from "./targets.js";
 import type { FeishuConfig } from "./types.js";
 
 type FeishuGroupPolicy = "open" | "allowlist" | "disabled" | "allowall";
@@ -319,6 +319,22 @@ export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
     return tools;
   }
   return explicitGroupId ? { allow: [] } : undefined;
+}
+
+export function resolveFeishuGroupSystemPrompt(
+  params: ChannelGroupContext & { chatType: string },
+): string | undefined {
+  const { chatType, groupChannel, groupId } = params;
+  if (chatType !== "group") {
+    return undefined;
+  }
+  const match = {
+    cfg: resolveFeishuAccount(params).config,
+    groupId: normalizeFeishuTarget(groupId ?? ""),
+  };
+  return groupChannel || hasExplicitFeishuGroupConfig(match)
+    ? resolveFeishuGroupConfig(match)?.systemPrompt
+    : undefined;
 }
 
 export function resolveFeishuReplyPolicy(params: {

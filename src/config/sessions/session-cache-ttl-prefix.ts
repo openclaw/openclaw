@@ -4,10 +4,7 @@ import { engineUnboundedRowLimit } from "../../infra/database-engine/row-limit.j
 import { iterateSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
-import type {
-  CacheTtlProjectionPrefix,
-  SessionTranscriptBoundedActiveContext,
-} from "./session-accessor.sqlite-contract.js";
+import type { CacheTtlProjectionPrefix } from "./session-accessor.sqlite-contract.js";
 import {
   getActiveTranscriptKysely,
   readSnapshotEventRows,
@@ -156,41 +153,4 @@ export function readCacheTtlProjectionPrefix(
       }
     })(),
   );
-}
-
-export function bindCacheTtlProjectionPrefixes(
-  bounded: Pick<
-    SessionTranscriptBoundedActiveContext,
-    "cacheTtlProjectionPrefixes" | "activeLeafEntryId" | "parents" | "opaqueParents"
-  >,
-  view: {
-    getBranch(): readonly { id: string }[];
-    getEntry(id: string): { id: string } | undefined;
-  },
-): SessionTranscriptBoundedActiveContext["cacheTtlProjectionPrefixes"] {
-  const prefixes = bounded.cacheTtlProjectionPrefixes;
-  if (!prefixes?.length) {
-    return prefixes;
-  }
-  const visible = new Set(view.getBranch().map((entry) => entry.id));
-  const parents = new Map([...bounded.opaqueParents, ...bounded.parents]);
-  return prefixes.flatMap((prefix) => {
-    if (prefix.anchorIds.some((id) => view.getEntry(id) !== undefined)) {
-      return [prefix];
-    }
-    const seen = new Set<string>();
-    let id = bounded.activeLeafEntryId;
-    let anchorId: string | undefined;
-    while (id && !seen.has(id)) {
-      if (visible.has(id)) {
-        anchorId = id;
-      }
-      if (prefix.anchorIds.includes(id)) {
-        return [{ ...prefix, anchorIds: anchorId ? [anchorId] : [] }];
-      }
-      seen.add(id);
-      id = parents.get(id) ?? null;
-    }
-    return [];
-  });
 }

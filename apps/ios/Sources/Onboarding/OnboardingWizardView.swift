@@ -387,6 +387,7 @@ struct OnboardingWizardView: View {
             }
         }
         .formStyle(.grouped)
+        .accessibilityIdentifier("Onboarding.ManualSetup")
         .scrollContentBackground(.hidden)
         .background(Color(uiColor: .systemGroupedBackground))
         .scrollDismissesKeyboard(.interactively)

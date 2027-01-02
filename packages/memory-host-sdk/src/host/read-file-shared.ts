@@ -68,7 +68,7 @@ export function buildMemoryReadResultFromSlice(params: {
       : undefined;
   const truncated = charCapTruncated || moreSourceLinesRemain;
   const text =
-    truncated && (fitted.text || fitted.hardTruncatedSingleLine)
+    truncated && fitted.includedLines > 0
       ? `${fitted.text}${buildContinuationNotice({
           nextFrom,
           suggestReadFallback: fitted.hardTruncatedSingleLine && params.suggestReadFallback,

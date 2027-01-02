@@ -14,7 +14,7 @@ export {
 export {
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
-} from "../agents/gpt5-prompt-overlay.js";
+} from "../agents/model-profiles/openai-personality.js";
 export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export {
   buildManifestModelProviderConfig,

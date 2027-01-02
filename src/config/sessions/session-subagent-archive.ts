@@ -1,14 +1,17 @@
 import { listChatRunningSessions } from "../../agents/bash-process-registry.js";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { isSubagentSessionRow } from "../../shared/session-list-visibility.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
-import { patchSessionEntryCore } from "./session-accessor.sqlite-entry.js";
+import { settleSessionEntryExactReplacements } from "./session-accessor.sqlite-replacement-projection.js";
 import type { SessionEntrySummary } from "./session-accessor.types.js";
 import { listSessionChildEntriesReadOnly } from "./session-entry-children-read.js";
+import { isSideChatEntry } from "./session-entry-provenance.js";
 import {
   readSessionEntryReadOnlyInWorker,
   readSessionEntrySummariesInWorker,
   withSessionStoreReaderInWorker,
 } from "./session-entry-read-runtime.js";
+import { SqliteSessionMutationConflictError } from "./session-mutation-conflict-error.js";
 import { resolveSessionMaintenancePreserveKeys } from "./store-maintenance-preserve-snapshot.js";
 import { prepareSessionMaintenancePreservation } from "./store-maintenance-preserve.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
@@ -17,23 +20,70 @@ import {
   resolveExistingAgentSessionStoreTargetsAsync,
 } from "./targets-runtime.js";
 import type { SessionStoreTarget } from "./targets.js";
-import type { SessionEntry } from "./types.js";
+import { mergeSessionEntryPreserveActivity, type SessionEntry } from "./types.js";
 
 const ARCHIVE_PAGE_SIZE = 32;
 
 type ArchiveScope = SessionStoreTarget & { env?: NodeJS.ProcessEnv; signal?: AbortSignal };
-type ArchiveChild = SessionEntrySummary & { parentKey: string };
+type ArchiveChild = SessionEntrySummary & { parentKey: string; orphan?: true };
+
+function sideChatParentKey(entry: SessionEntry): string | undefined {
+  return isSideChatEntry(entry) ? entry.parentSessionKey : undefined;
+}
+
+export function isSideChatOf(entry: SessionEntry, mainChatKey: string): boolean {
+  return sideChatParentKey(entry) === mainChatKey;
+}
+
+type SideChat = SessionEntrySummary & {
+  store: SessionStoreTarget;
+  target: { key: string; agentId: string; expectedSessionId: string };
+};
+
+export async function listSideChats(
+  cfg: OpenClawConfig,
+  mainChat: SessionStoreTarget & { sessionKey: string },
+): Promise<SideChat[]> {
+  const { sessionKey, ...ownStore } = mainChat;
+  const stores = parseAgentSessionKey(sessionKey)
+    ? [ownStore, ...(await resolveAllAgentSessionStoreTargetsAsync(cfg))]
+    : [ownStore];
+  const found = new Map<string, SideChat>();
+  for (const store of stores) {
+    const children = await listSessionChildEntriesReadOnly({
+      ...store,
+      sessionKey,
+      projection: "list",
+    });
+    for (const child of children) {
+      if (sideChatParentKey(child.entry) === sessionKey && !found.has(child.sessionKey)) {
+        const agentId = parseAgentSessionKey(child.sessionKey)?.agentId ?? store.agentId;
+        found.set(child.sessionKey, {
+          ...child,
+          store: { ...store, agentId },
+          target: { key: child.sessionKey, agentId, expectedSessionId: child.entry.sessionId },
+        });
+      }
+    }
+  }
+  return [...found.values()];
+}
 
 function isSubagent(sessionKey: string, entry: SessionEntry): boolean {
   return (
     entry.createdIndependently !== true &&
     (isSubagentSessionKey(sessionKey) ||
-      (entry.createdVia === "spawn" && Boolean(entry.completionOwnerSessionKey)))
+      (entry.createdVia === "spawn" &&
+        Boolean(entry.completionOwnerSessionKey) &&
+        isSubagentSessionRow(sessionKey, entry)))
   );
 }
 
 function archiveParentKey(sessionKey: string, entry: SessionEntry): string | undefined {
-  return isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined;
+  return (
+    sideChatParentKey(entry) ??
+    (isSubagent(sessionKey, entry) ? (entry.spawnedBy ?? entry.parentSessionKey) : undefined)
+  );
 }
 
 async function archiveSubagentEntries(scope: ArchiveScope, children: readonly ArchiveChild[]) {
@@ -43,72 +93,95 @@ async function archiveSubagentEntries(scope: ArchiveScope, children: readonly Ar
   const preservation = await prepareSessionMaintenancePreservation(scope.storePath, {
     env: scope.env,
   });
-  let archived = 0;
-  const becameBusy = new Error("Subagent archive deferred");
+  const observed = new Map(children.map((child) => [child.sessionKey, child]));
+  const unprotected = (entries: SessionEntrySummary[]) => {
+    const snapshot = preservation.refreshCandidates(entries.map(({ sessionKey }) => sessionKey));
+    if (snapshot.archivingDeferred) {
+      return [];
+    }
+    const preserveKeys = resolveSessionMaintenancePreserveKeys({
+      snapshot,
+      store: Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
+    });
+    return entries.filter(
+      ({ sessionKey, entry }) =>
+        entry.pinnedAt === undefined &&
+        entry.pluginOwnerId === undefined &&
+        entry.delivery?.kind !== "external" &&
+        listChatRunningSessions({ ...scope, sessionKey }).length === 0 &&
+        !shouldPreserveMaintenanceEntry({ key: sessionKey, entry, preserveKeys }),
+    );
+  };
   try {
-    for (const { sessionKey, entry, parentKey } of children) {
+    let sessionKeys = [...observed.keys()];
+    while (sessionKeys.length > 0) {
       scope.signal?.throwIfAborted();
-      const target = { ...scope, sessionKey };
-      const isProtected = (current: SessionEntry) => {
-        const snapshot = preservation.refreshCandidates([sessionKey]);
-        return (
-          current.pinnedAt !== undefined ||
-          current.pluginOwnerId !== undefined ||
-          current.delivery?.kind === "external" ||
-          snapshot.archivingDeferred === true ||
-          listChatRunningSessions(target).length > 0 ||
-          shouldPreserveMaintenanceEntry({
-            key: sessionKey,
-            entry: current,
-            preserveKeys: resolveSessionMaintenancePreserveKeys({
-              snapshot,
-              store: { [sessionKey]: current },
-            }),
-          })
-        );
-      };
-      let candidate: SessionEntry | undefined;
-      const archivedAt = Date.now();
+      const becameBusy = new Error("Subagent archive deferred");
+      let selected: SessionEntrySummary[] = [];
+      let detached: SessionEntrySummary[] = [];
       try {
-        const updated = await patchSessionEntryCore(
-          target,
-          (current) => {
-            if (
-              current.sessionId !== entry.sessionId ||
-              current.lifecycleRevision !== entry.lifecycleRevision ||
-              archiveParentKey(sessionKey, current) !== parentKey ||
-              isProtected(current)
-            ) {
-              return null;
+        const committed = await settleSessionEntryExactReplacements({
+          ...scope,
+          sessionKeys,
+          update(entries) {
+            const archivedAt = Date.now();
+            const current = entries.filter(({ sessionKey, entry }) => {
+              const child = observed.get(sessionKey);
+              return (
+                child &&
+                entry.archivedAt === undefined &&
+                entry.sessionId === child.entry.sessionId &&
+                entry.lifecycleRevision === child.entry.lifecycleRevision &&
+                archiveParentKey(sessionKey, entry) === child.parentKey
+              );
+            });
+            selected = unprotected(current);
+            detached = current.filter(
+              ({ sessionKey, entry }) =>
+                entry.pinnedAt !== undefined && observed.get(sessionKey)?.orphan === true,
+            );
+            return [
+              ...selected.map(({ sessionKey, entry }) => ({
+                sessionKey,
+                entry: mergeSessionEntryPreserveActivity(entry, {
+                  archivedAt,
+                  ...(isSideChatEntry(entry) ? { $archivedWithParentAt: archivedAt } : {}),
+                }),
+              })),
+              ...detached.map(({ sessionKey, entry }) => ({
+                sessionKey,
+                entry: mergeSessionEntryPreserveActivity(entry, { sidebarRoot: true }),
+              })),
+            ];
+          },
+          assertCommitAllowed() {
+            scope.signal?.throwIfAborted();
+            const remaining = unprotected(selected);
+            if (remaining.length !== selected.length) {
+              sessionKeys = remaining.map(({ sessionKey }) => sessionKey);
+              throw becameBusy;
             }
-            candidate = current;
-            return { archivedAt };
           },
-          {
-            signal: scope.signal,
-            preserveActivity: true,
-            skipMaintenance: true,
-            requireWriteSuccess: true,
-            assertCommitAllowed() {
-              if (candidate && isProtected(candidate)) {
-                throw becameBusy;
-              }
-            },
-          },
-        );
-        if (candidate && updated?.archivedAt === archivedAt) {
-          archived += 1;
-        }
+        });
+        return selected.filter(({ sessionKey }) => committed.has(sessionKey)).length;
       } catch (error) {
         if (error !== becameBusy) {
           throw error;
         }
       }
     }
+    return 0;
   } finally {
     preservation.dispose();
   }
-  return archived;
+}
+
+export function isSubagentArchiveProtectionConflict(error: unknown): boolean {
+  return (
+    error instanceof SqliteSessionMutationConflictError &&
+    (error.operationLabel === "personal session pins changed" ||
+      error.operationLabel === "unfinished GitHub publications changed")
+  );
 }
 
 export async function archiveSubagentDescendants(params: {
@@ -133,6 +206,7 @@ export async function archiveSubagentDescendants(params: {
         const parentKey = archiveParentKey(sessionKey, entry);
         if (
           !parentKey ||
+          isSideChatEntry(entry) ||
           !parents.includes(parentKey) ||
           seen.has(sessionKey) ||
           (!parseAgentSessionKey(parentKey) && store.agentId !== root.agentId)
@@ -146,7 +220,15 @@ export async function archiveSubagentDescendants(params: {
         }
       }
       for (let start = 0; start < active.length; start += ARCHIVE_PAGE_SIZE) {
-        await archiveSubagentEntries(store, active.slice(start, start + ARCHIVE_PAGE_SIZE));
+        const page = active.slice(start, start + ARCHIVE_PAGE_SIZE);
+        try {
+          await archiveSubagentEntries(store, page);
+        } catch (error) {
+          if (!isSubagentArchiveProtectionConflict(error)) {
+            throw error;
+          }
+          await archiveSubagentEntries(store, page);
+        }
       }
     }
   }
@@ -258,7 +340,8 @@ export async function reconcileSubagentArchivePage(params: {
   for (const child of page.entries) {
     signal?.throwIfAborted();
     const { sessionKey, entry } = child;
-    if (!isSubagent(sessionKey, entry)) {
+    const sideChat = sideChatParentKey(entry) !== undefined;
+    if (!sideChat && !isSubagent(sessionKey, entry)) {
       continue;
     }
     const parentKey = archiveParentKey(sessionKey, entry);
@@ -272,7 +355,11 @@ export async function reconcileSubagentArchivePage(params: {
       const parent = await readAncestor(key);
       if (!parent) {
         if (key === parentKey) {
-          recordUnresolved(sessionKey);
+          if (sideChat && !params.reportOnly) {
+            eligible.push({ ...child, parentKey, orphan: true });
+          } else {
+            recordUnresolved(sessionKey);
+          }
         }
         break;
       }

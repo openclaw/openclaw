@@ -17,9 +17,12 @@ type SessionContextReportTarget = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  activeModel?: string;
+  activeProvider?: string;
   model?: string;
   provider?: string;
-  used: number;
+  used?: number;
+  updatedAt?: number | null;
 };
 export type SessionCostTotal = {
   usd: number;
@@ -43,12 +46,14 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
-  accepted?: number;
+  accepted?: SessionContextReportTarget;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
 const RETAINED_LIMIT = 32;
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
+const sameRevision = (left: SessionContextReportTarget, right: SessionContextReportTarget) =>
+  left.used === right.used && (left.updatedAt ?? null) === (right.updatedAt ?? null);
 const keyFor = (target: SessionContextReportTarget) =>
   JSON.stringify([
     target.sessionKey.trim(),
@@ -56,7 +61,21 @@ const keyFor = (target: SessionContextReportTarget) =>
     target.sessionId,
     target.model,
     target.provider,
+    target.activeModel,
+    target.activeProvider,
   ]);
+
+function isAlternateReportRoute(target: SessionContextReportTarget): boolean {
+  const { activeModel, activeProvider, model, provider } = target;
+  return Boolean(
+    activeModel &&
+    ((provider === "fireworks" &&
+      activeProvider === provider &&
+      !activeModel.includes("/") &&
+      model === `accounts/fireworks/routers/${activeModel}`) ||
+      (provider === "anthropic" && activeProvider === "claude-cli" && model === activeModel)),
+  );
+}
 
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
@@ -154,8 +173,13 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           report &&
           sameInstance &&
           (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
-          (!report.model || !target.model || report.model === target.model) &&
-          (!report.provider || !target.provider || report.provider === target.provider);
+          (target.activeModel && target.activeProvider
+            ? (report.model === target.activeModel && report.provider === target.activeProvider) ||
+              (isAlternateReportRoute(target) &&
+                report.model === target.model &&
+                report.provider === target.provider)
+            : (!report.model || !target.model || report.model === target.model) &&
+              (!report.provider || !target.provider || report.provider === target.provider));
         const unhydrated = inconclusive || (row && sameInstance && row.contextWeight === undefined);
         entry.snapshot = {
           report: matches ? report : unhydrated ? entry.snapshot.report : null,
@@ -176,7 +200,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           offline: false,
         };
         entry.resolved = entry.target === target;
-        entry.accepted = usage && !settling ? target.used : undefined;
+        entry.accepted = usage && !settling ? target : undefined;
         if (sameInstance && (settling || unhydrated) && entry.resolved) {
           retryLater(key, entry);
         } else {
@@ -296,7 +320,8 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       const entry = entries.get(key);
       const snapshot =
         entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
-      return snapshot.cost && !(entry?.resolved && entry.accepted === target.used)
+      return snapshot.cost &&
+        !(entry?.resolved && entry.accepted && sameRevision(entry.accepted, target))
         ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
         : snapshot;
     },
@@ -320,7 +345,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           }),
         );
       }
-      if (entry.target.used !== target.used) {
+      if (!sameRevision(entry.target, target)) {
         entry.target = { ...target };
         entry.resolved = false;
         if (!entry.snapshot.failed) {

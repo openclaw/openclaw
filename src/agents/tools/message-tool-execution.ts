@@ -5,6 +5,7 @@ import {
   normalizeOptionalStringifiedId,
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
+import { isChannelAccountExplicitlyDisabled } from "../../channels/account-config-enabled.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
 import { isScheduledMessageWriteAction } from "../../channels/plugins/message-action-dispatch.js";
 import type { ChannelMessageActionName } from "../../channels/plugins/types.public.js";
@@ -19,16 +20,21 @@ import {
 } from "../../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import * as turnCapability from "../../gateway/message-action-turn-capability.js";
+import { resolveMessageChannelSelection } from "../../infra/outbound/channel-selection.js";
 import {
   resolveMessageBroadcastAccountPlan,
   validateExplicitMessageAccountSelection,
 } from "../../infra/outbound/message-account-selection.js";
 import type { MessageActionResult } from "../../infra/outbound/message-action-contracts.js";
-import { projectGatewayQueuedDeliveryResult } from "../../infra/outbound/message-action-execution.js";
+import {
+  describeMessageActionPartialDelivery,
+  projectGatewayQueuedDeliveryResult,
+} from "../../infra/outbound/message-action-execution.js";
 import { hasAcceptedMessageActionResult } from "../../infra/outbound/message-action-result-acceptance.js";
 import { getToolResult, runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import { enforceMessageActionAllowlist } from "../../infra/outbound/outbound-policy.js";
 import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-reply-mirror.js";
+import { sentMediaDigestScope, sentMediaDigestsKey } from "../../media/sent-media-digests.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
@@ -41,6 +47,7 @@ import { bindAgentToolAvailability } from "../agent-tool-availability.js";
 import { runWithAgentToolSourceExecutionScope } from "../agent-tool-source-execution-guard.js";
 import * as embeddedMessageDelivery from "../embedded-agent-message-delivery.js";
 import { isMessageToolConversationCreateActionName } from "../embedded-agent-messaging.js";
+import { collectMessagingMediaUrlsFromRecord } from "../embedded-agent-tool-media.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { writePrivateTempFile } from "../sessions/tools/private-temp-file.js";
 import { isToolResultError, readToolResultDetails } from "../tool-result-error.js";
@@ -90,6 +97,7 @@ import {
 import { buildMessageToolThreadingContext } from "./message-tool-threading-context.js";
 import { createMessageToolTurnAuthority } from "./message-tool-turn-authority.js";
 import {
+  hasNoReplyControlToken,
   hasSanitizedSendPayloadContent,
   sanitizeMessageToolVisiblePayload,
   type VisibleTextSuppressionReason,
@@ -365,6 +373,15 @@ function* createMessageToolSteps(
               : "Suppressed outbound message text because it matched internal runtime context.",
         });
       }
+      if ((action === "send" || action === "broadcast") && hasNoReplyControlToken(params)) {
+        decisions.recordVisibleTextSuppressed("no_reply_control_token");
+        return jsonResult({
+          status: "suppressed",
+          reason: "no_reply_control_token",
+          message:
+            "Nothing was sent: NO_REPLY is not message text. To send the rest of this message, call again without NO_REPLY. If this turn owes a reply or result, finish with that. If it may end silently, make NO_REPLY the entire final answer.",
+        });
+      }
       if (explicitTargetGuard) {
         decisions.runBoundary(() => explicitTargetGuard.require(params, action));
       }
@@ -495,6 +512,34 @@ function* createMessageToolSteps(
         scope.accountId = explicitAccountId;
         params.accountId = explicitAccountId;
       }
+      let accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
+      if (
+        action === "send" &&
+        requestedChannel === "signal" &&
+        effectiveCurrentChannel.currentChannelProvider &&
+        normalizeMessageChannel(effectiveCurrentChannel.currentChannelProvider) !== "signal" &&
+        !explicitAccountId &&
+        scope.accountId
+      ) {
+        const selection = await resolveMessageChannelSelection({
+          cfg: rawConfig,
+          channel: requestedChannel,
+          fallbackChannel: effectiveCurrentChannel.currentChannelProvider,
+          agentId: resolvedAgentId,
+        });
+        if (
+          selection.channel === "signal" &&
+          (!selection.plugin.config.listAccountIds(rawConfig).includes(scope.accountId) ||
+            isChannelAccountExplicitlyDisabled({
+              cfg: rawConfig,
+              channel: "signal",
+              accountId: scope.accountId,
+            }))
+        ) {
+          accountId = undefined;
+          scope.accountId = undefined;
+        }
+      }
       const scopedTargets = getScopedChannelsCommandSecretTargets({
         config: rawConfig,
         channel: broadcastAccountPlan ? undefined : scope.channel,
@@ -512,7 +557,6 @@ function* createMessageToolSteps(
       ).resolvedConfig;
       assertActionCurrent();
 
-      const accountId = explicitAccountId ?? scheduledAccountId ?? agentAccountId;
       const sendRun = runRequested
         ? await decisions.runBoundaryAsync(async () =>
             prepareMessageSendRun({
@@ -549,12 +593,16 @@ function* createMessageToolSteps(
         { currentThreadTs, replyToMode },
         options,
       );
+      const sourceToolContext = toolContext && {
+        ...toolContext,
+        sameChannelThreadRequired: trustedTurnContext?.toolContext?.sameChannelThreadRequired,
+      };
       const groupThread = prepareMessageToolGroupThread(params, {
         action,
         channel: scope.channel,
         accountId,
         currentAccountId: agentAccountId,
-        toolContext,
+        toolContext: sourceToolContext,
         catalog: preparedMessageToolCatalog,
       });
       let autogeneratedDeliveryFingerprint: string | undefined;
@@ -584,10 +632,11 @@ function* createMessageToolSteps(
           : undefined,
         async () => {
           let result: MessageActionResult;
+          const digests = new Map<string, string>();
           try {
             result = await runWithAgentToolSourceExecutionScope(assertActionCurrent, () =>
               groupThread.run(() =>
-                runMessageAction({
+                sentMediaDigestScope.run(digests, runMessageAction, {
                   cfg,
                   action,
                   params: actionParams,
@@ -672,7 +721,7 @@ function* createMessageToolSteps(
                 return jsonResult(queuedDelivery);
               }
               decisions.recordTypedDenial(error);
-              throw error;
+              throw describeMessageActionPartialDelivery(error);
             }
           }
           if (
@@ -695,7 +744,7 @@ function* createMessageToolSteps(
             accountId,
             currentAccountId: agentAccountId,
             sessionKey: options?.agentSessionKey,
-            toolContext,
+            toolContext: sourceToolContext,
             deliveredPayload: result.payload,
             sourceReplyFinal,
             replyToIsExplicit: Boolean(readToolStringParam(actionParams, "replyTo")),
@@ -718,10 +767,21 @@ function* createMessageToolSteps(
           ) {
             assertActionCurrent();
           }
-          const messageDelivery = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
+          const deliveryFact = embeddedMessageDelivery.projectEmbeddedMessageDeliveryFact(
             result,
             currentSourceReply,
           );
+          const messageDelivery = deliveryFact && {
+            ...deliveryFact,
+            ...(digests.size > 0
+              ? {
+                  [sentMediaDigestsKey]: digests,
+                  allMediaDelivered:
+                    Number(asOptionalRecord(result.payload)?.mediaDelivered) >=
+                    (collectMessagingMediaUrlsFromRecord(actionParams).length || 1),
+                }
+              : {}),
+          };
           const creationReplyTransport =
             result.kind === "action" &&
             isMessageToolConversationCreateActionName(result.action) &&

@@ -281,10 +281,19 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
         usesPublicOrigin: false,
       })
       .mockResolvedValueOnce({ status: "authorized", serverName: "fixture" })
-      .mockResolvedValueOnce({ serverName: "fixture" });
+      .mockResolvedValueOnce({ serverName: "fixture" })
+      .mockResolvedValueOnce({
+        status: "redirect",
+        serverName: "fixture",
+        authorizationUrl: "https://accounts.example.com/authorize?state=agent-state",
+        redirectUrl: "http://127.0.0.1:18789/oauth/mcp/callback",
+        usesPublicOrigin: true,
+      });
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const { run } = createCli();
-    await run("login", "fixture");
+    await withEnvAsync({ OPENCLAW_SHELL: undefined }, () => run("login", "fixture"));
+    const agentHint = expect.stringContaining('connectMcpServer "fixture"');
+    expect(log).not.toHaveBeenCalledWith(agentHint);
     expect(request).toHaveBeenLastCalledWith(
       expect.objectContaining({
         method: "mcp.authLogin",
@@ -311,6 +320,8 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
       }),
     );
     expect(log).toHaveBeenCalledWith('MCP OAuth credentials cleared for "fixture".');
+    await withEnvAsync({ OPENCLAW_SHELL: "exec" }, () => run("login", "fixture"));
+    expect(log).toHaveBeenCalledWith(agentHint);
   });
 });
 

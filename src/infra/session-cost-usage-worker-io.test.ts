@@ -415,7 +415,7 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
       );
       expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
       transact((owner) => append(owner, [message("fourth", "third", 5)]));
-      await refreshUsage({ agentId: "main", sessionFiles: [sessionFile] });
+      await refreshUsage({ agentId: "main", sessionFiles: [sessionFile], waitForRefresh: true });
       await probe.clear();
       expect(await overview()).toMatchObject({
         rows: [{ totalTokens: 12 }],

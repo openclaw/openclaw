@@ -12,7 +12,8 @@ import {
 } from "../../infra/outbound/message-action-runner.test-support.js";
 import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import type { AgentToolResult } from "../runtime/index.js";
-import { bindSandboxInputStager, createSandboxInputStager } from "../sandbox/input-staging.js";
+import { createSandboxInputStager } from "../sandbox/input-stager.js";
+import { bindSandboxInputStager } from "../sandbox/input-staging.js";
 import { removeSpillFiles, resolveOwnSpillFile } from "../sessions/tools/private-temp-file.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { jsonResult } from "./common.js";

@@ -92,6 +92,7 @@ export type PluginManifestChannelCommandDefaults = {
 };
 
 export type PluginManifestModelSupport = {
+  discoveryOnlyModelIds?: string[];
   modelPrefixes?: string[];
   modelPatterns?: string[];
 };
@@ -121,6 +122,7 @@ export type PluginManifestProviderEndpoint = {
 
 export type PluginManifestProviderRequestProvider = {
   family?: string;
+  appliesToUsage?: boolean;
   compatibilityFamily?: "moonshot";
   modelParamsSchema?: JsonSchemaObject;
   openAICompletions?: {
@@ -344,6 +346,9 @@ export type PluginManifest = {
   id: string;
   configSchema: JsonSchemaObject;
   categories?: PluginCategorySlug[];
+  homepage?: string;
+  privacyPolicyUrl?: string;
+  termsOfServiceUrl?: string;
   backupResources?: PluginManifestBackupResource[];
   requiresPlugins?: string[];
   enabledByDefault?: boolean;
@@ -375,6 +380,7 @@ export type PluginManifest = {
   commandAliases?: PluginManifestCommandAlias[];
   cliCommands?: PluginManifestCliCommand[];
   providerUsageAuthEnvVars?: Record<string, string[]>;
+  providerUsageProfileTypes?: Record<string, string[]>;
   providerAuthAliases?: Record<string, string | { provider: string; baseUrls: string[] }>;
   providerAuthChoices?: PluginManifestProviderAuthChoice[];
   activation?: PluginManifestActivation;
@@ -479,6 +485,7 @@ export type PluginManifestProviderAuthChoice = {
   groupLabel?: string;
   groupHint?: string;
   onboardingFeatured?: boolean;
+  onboardingFree?: boolean;
   optionKey?: string;
   cliFlag?: string;
   cliOption?: string;

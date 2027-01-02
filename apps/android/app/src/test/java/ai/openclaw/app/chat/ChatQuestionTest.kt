@@ -10,8 +10,12 @@ import ai.openclaw.app.gateway.QuestionListResult
 import ai.openclaw.app.gateway.QuestionOption
 import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.gateway.QuestionSecretStore
+import ai.openclaw.app.ui.chat.ChatTimelineItem
+import ai.openclaw.app.ui.chat.PreparedChatHistory
+import ai.openclaw.app.ui.chat.buildTimeline
+import ai.openclaw.app.ui.chat.prepareChatHistory
 import ai.openclaw.app.ui.chat.questionCountdown
-import ai.openclaw.app.ui.chat.terminalQuestionAnswer
+import ai.openclaw.app.ui.chat.submittedAnswer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -19,11 +23,13 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,7 +80,7 @@ class ChatQuestionTest {
           answers = QuestionAnswers(mapOf("meal" to listOf("part:m6"))),
         ),
       )
-    assertEquals("Bolt", terminalQuestionAnswer(prompt, parts, ChatQuestionStatus.Answered))
+    assertEquals("Bolt", submittedAnswer(prompt, parts, ChatQuestionStatus.Answered))
   }
 
   @Test
@@ -144,7 +150,7 @@ class ChatQuestionTest {
         )
         assertEquals(QuestionAnswers(mapOf("meal" to listOf("stored"))), controller.onlyQuestion.record.answers)
         assertEquals(ChatQuestionDraft(), controller.onlyQuestion.draft)
-        assertEquals("Answered", terminalQuestionAnswer(controller.onlyQuestion, secret, ChatQuestionStatus.Answered))
+        assertNull(submittedAnswer(controller.onlyQuestion, secret, ChatQuestionStatus.Answered))
       }
     }
 
@@ -152,6 +158,7 @@ class ChatQuestionTest {
   fun statusDistinguishesLocalRemoteAndExpiry() {
     val record = record(status = "pending", expiresAtMs = 2_000)
     assertEquals(ChatQuestionStatus.Expired, ChatQuestionPrompt(record).status(nowMs = 2_000))
+    assertEquals(ChatQuestionStatus.Submitting, ChatQuestionPrompt(record, submitting = true).status(nowMs = 2_000))
     assertEquals(
       ChatQuestionStatus.AnsweredElsewhere,
       ChatQuestionPrompt(record.copy(status = "answered")).status(nowMs = 1_000),
@@ -174,6 +181,35 @@ class ChatQuestionTest {
   }
 
   @Test
+  fun finishedQuestionsReturnFromTheTranscriptWithoutRepeatingLiveOnes() {
+    fun history(result: String): PreparedChatHistory {
+      val blocks =
+        json.parseToJsonElement(
+          """{"content":[{"type":"toolCall","id":"c","name":"ask_user","arguments":{"questions":[{"id":"meal","header":"Meal","question":"Choose dinner","options":[{"label":"Pizza"},{"label":"Tacos"}]}]}},{"type":"toolResult","toolCallId":"c","toolName":"ask_user","content":[{"type":"text","text":${JsonPrimitive(result)}}]}]}""",
+        )
+      return prepareChatHistory(listOf(ChatMessage(id = "m", role = "assistant", content = parseChatMessageContents(blocks.jsonObject), timestampMs = 1, runId = "run")), "main", "main")
+    }
+
+    fun shown(
+      result: String,
+      live: List<ChatQuestionPrompt> = emptyList(),
+    ) = history(result)
+      .buildTimeline(0, emptyList(), null, questions = live)
+      .items
+      .filterIsInstance<ChatTimelineItem.QuestionPrompt>()
+      .map { it.prompt }
+
+    val answered = "Meal: Tacos\n\n{\"status\":\"answered\",\"answers\":{\"answers\":{\"meal\":[\"Tacos\"]}}}"
+    val restored = shown(answered).single()
+    assertEquals("Tacos", submittedAnswer(restored, restored.record.questions.single(), restored.status()))
+    assertEquals(ChatQuestionStatus.Expired, shown("No answer arrived; proceed with best judgment.\n\n{\"status\":\"no_answer\"}").single().status())
+    assertEquals(ChatQuestionStatus.Cancelled, shown("The question was cancelled; proceed with best judgment.\n\n{\"status\":\"no_answer\"}").single().status())
+    assertTrue(shown(answered.dropLast(9)).isEmpty())
+    val live = ChatQuestionPrompt(record(status = "answered").copy(runId = "run"))
+    assertEquals(listOf(live), shown(answered, listOf(live)))
+  }
+
+  @Test
   fun countdownMatchesWebMinuteSecondFormat() {
     assertEquals("1:05", questionCountdown(expiresAtMs = 65_000, nowMs = 0))
     assertEquals("0:05", questionCountdown(expiresAtMs = 4_001, nowMs = 0))
@@ -181,7 +217,7 @@ class ChatQuestionTest {
   }
 
   @Test
-  fun terminalSummaryUsesAnswersAndStatusLabels() {
+  fun onlyAnsweredQuestionsShowAnAnswer() {
     val answered =
       ChatQuestionPrompt(
         record =
@@ -191,14 +227,9 @@ class ChatQuestionTest {
         answeredLocally = true,
       )
 
-    assertEquals("Pizza, Salad", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Answered))
-    assertEquals("Skipped", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Cancelled))
-    assertEquals("Expired", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Expired))
-    assertEquals("Unavailable", terminalQuestionAnswer(answered, question, ChatQuestionStatus.Unavailable))
-    assertEquals(
-      "Answered elsewhere",
-      terminalQuestionAnswer(answered.copy(record = answered.record.copy(answers = null)), question, ChatQuestionStatus.AnsweredElsewhere),
-    )
+    assertEquals("Pizza, Salad", submittedAnswer(answered, question, ChatQuestionStatus.Answered))
+    assertNull(submittedAnswer(answered, question, ChatQuestionStatus.Cancelled))
+    assertNull(submittedAnswer(answered, question, ChatQuestionStatus.Expired))
   }
 
   @Test

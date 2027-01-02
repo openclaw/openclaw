@@ -24,6 +24,21 @@ export function subagentWorkerOutcomeStatus(
       : (outcome?.status ?? "unknown");
 }
 
+export const SUBAGENT_GATEWAY_STOPPED_ERROR = "Gateway stopped";
+
+export function subagentStoppedWithGateway(outcome: SubagentRunOutcome | undefined): boolean {
+  return outcome?.status === "error" && outcome.error === SUBAGENT_GATEWAY_STOPPED_ERROR;
+}
+
+export function subagentCompletionStatus(
+  reason: SubagentLifecycleEndedReason | undefined,
+  outcome: SubagentRunOutcome | undefined,
+) {
+  return subagentStoppedWithGateway(outcome)
+    ? SUBAGENT_ENDED_OUTCOME_KILLED
+    : subagentWorkerOutcomeStatus(reason, outcome);
+}
+
 export const SUBAGENT_ENDED_OUTCOME_OK = "ok" as const;
 export const SUBAGENT_ENDED_OUTCOME_ERROR = "error" as const;
 export const SUBAGENT_ENDED_OUTCOME_TIMEOUT = "timeout" as const;

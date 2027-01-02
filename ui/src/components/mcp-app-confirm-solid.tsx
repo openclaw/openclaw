@@ -46,6 +46,10 @@ export function McpAppConfirmation(props: { confirmation: McpAppConfirm }) {
             onKeyDown={(event) => {
               if (event.key === "Escape" || event.key === "Enter") {
                 event.stopPropagation();
+                if (event.key === "Enter" && event.repeat) {
+                  event.preventDefault();
+                  return;
+                }
                 if (event.key === "Escape" || event.target === event.currentTarget) {
                   event.preventDefault();
                   props.confirmation.finish(event.key === "Enter");

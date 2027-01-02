@@ -13,6 +13,7 @@ const worktreeConfigArgs: readonly string[] = [
   "extensions.worktreeConfig",
 ];
 
+// Git can interpret a literal HTTPS destination as a remote name. Keep ordinary named remotes.
 export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree"): string[] {
   return [
     "git",
@@ -21,7 +22,7 @@ export function githubPublicationUnsafeConfigArgs(scope: "--local" | "--worktree
     "--includes",
     "--name-only",
     "--get-regexp",
-    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
+    "^(core\\.(alternaterefscommand|askpass|fsmonitor|gitproxy|sshcommand|worktree)|credential\\..*helper|filter\\..*|http\\..*|include(if)?\\..*|remote\\.https://.*\\.(url|pushurl)|remote\\..*\\.(proxy|receivepack|uploadpack|vcs)|uploadpack\\.packobjectshook|url\\..*\\.(insteadof|pushinsteadof))$",
   ];
 }
 

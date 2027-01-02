@@ -47,6 +47,7 @@ import {
 } from "./doctor/shared/config-mutation-state.js";
 import { listDoctorConfiguredChannelIds } from "./doctor/shared/configured-channel-ids.js";
 import { normalizeCompatibilityConfigValues } from "./doctor/shared/legacy-config-core-migrate.js";
+import { resolveNamedQQBotDefaultAccount } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
 import { LEGACY_AGENT_ROSTER_RULES } from "./doctor/shared/legacy-config-migrations.runtime.entries.js";
 import type { DoctorPluginMetadataSnapshotState } from "./doctor/shared/plugin-metadata-snapshot-scope.js";
 import { planProviderRenames } from "./doctor/shared/provider-rename.js";
@@ -130,7 +131,9 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   };
   let state: DoctorConfigMutationState = {
     cfg: baseCfg,
-    candidate: await retainHeartbeatMigrationInput(baseCfg, preflight.heartbeatMigrationSource),
+    candidate: await runWithCurrentPluginMetadata(baseCfg, () =>
+      retainHeartbeatMigrationInput(baseCfg, preflight.heartbeatMigrationSource),
+    ),
     pendingChanges: false,
     fixHints: [],
   };
@@ -573,14 +576,16 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
   }
 
   const preRetiredConfigState = state;
-  state = await applyRetiredConfigStep({
-    state,
-    shouldRepair,
-    doctorFixCommand,
-    sourceConfig: snapshot.sourceConfig,
-    emitChanges: changesPanelSink.emit,
-    preflight,
-  });
+  state = await runWithCurrentPluginMetadata(state.candidate, () =>
+    applyRetiredConfigStep({
+      state,
+      shouldRepair,
+      doctorFixCommand,
+      sourceConfig: snapshot.sourceConfig,
+      emitChanges: changesPanelSink.emit,
+      preflight,
+    }),
+  );
 
   const finalized = await finalizeDoctorConfigFlow({
     ...state,
@@ -615,7 +620,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       referenceSource?.installedPluginIdRecovery,
     );
 
-  await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata);
+  await noteConfigAdvisories(cfg, runWithCurrentPluginMetadata, preflight.rosterMigrationSource);
 
   const migrationResult = await finalizeMigrationResult({
     cfg,
@@ -678,6 +683,7 @@ export async function loadAndMaybeMigrateDoctorConfig(params: {
       ? { warnings: [...new Set([...configRepairWarnings, ...configAdvisories])] }
       : {}),
     ...(shouldWriteConfig && pendingChangePanels.length > 0 ? { pendingChangePanels } : {}),
+    previousQQBotDefaultAccountId: resolveNamedQQBotDefaultAccount(preflight.rosterMigrationSource),
     sourceConfigValid: snapshot.valid,
     ...(legacyStep.partiallyValid === true ? { skipPluginValidationOnWrite: true } : {}),
     ...(shouldWriteConfig && explicitSetPaths.length > 0 ? { explicitSetPaths } : {}),

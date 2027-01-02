@@ -28,6 +28,7 @@ import type {
   ChatSelectionSource,
   ChatStreamSegment,
   MessageGroup,
+  ChatRunError,
 } from "../../../lib/chat/chat-types.ts";
 import type { PresentationValue } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
@@ -40,9 +41,11 @@ import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { resetChatThreadState } from "../chat-thread.ts";
 import type { ChatTranscriptMetadata } from "../chat-transcript-metadata.ts";
 import type { ChatTypingActorView, ChatTypingOverflow } from "../chat-typing-presence.ts";
+import type { PendingSteeringInput } from "../chat-unread-steers.ts";
 import type { RealtimeTalkConversationEntry } from "../talk/conversation-state.ts";
 import type {
   ChatContextHandoff,
+  ChatRunContinuation,
   CompactionStatus,
   RunOutputUsage,
 } from "../tool-stream-contract.ts";
@@ -59,6 +62,7 @@ import {
 } from "./chat-message-confirmation-view.tsx";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import type { ChatSendStatusActions } from "./chat-message-send-status-view.tsx";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ReplyMessageStatus } from "./chat-reply-preview.ts";
 import {
   handleChatSelectionPointerUp,
@@ -77,10 +81,12 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
   threadElement?: HTMLElement;
   commentPins?: ChatCommentPinsHandle;
   observedWorkRun?: { sessionKey: string; runId: string };
+  queuedReply?: { key: string; height: number };
   readerExpandedWork?: { sessionKey: string; keys: ReadonlySet<string> };
   search: TranscriptSearchState;
   transcriptRenderDependencies: readonly unknown[];
   transcriptRenderContext: {
+    artworkFrame?: readonly unknown[];
     actions?: Pick<
       ChatThreadProps,
       | "onOpenSidebar"
@@ -131,6 +137,7 @@ export type ChatThreadProps = Omit<
   | "getThreadMediaMessages"
   | "onOpenWorkspaceFile"
 > &
+  ChatViewer &
   Pick<
     ChatWelcomeIdentityProps,
     | "currentAgentId"
@@ -169,6 +176,7 @@ export type ChatThreadProps = Omit<
     toolMessageSource?: ChatToolMessageSource;
     guardianNotices?: ChatGuardianNotice[];
     contextHandoff?: ChatContextHandoff | null;
+    continuation?: ChatRunContinuation | null;
     historyState?: ChatState;
     streamSegments: ChatStreamSegment[];
     reasoning?: import("../tool-stream-contract.ts").ChatReasoning | null;
@@ -179,6 +187,7 @@ export type ChatThreadProps = Omit<
     queue: ChatQueueItem[];
     initialTurnId?: string;
     pendingInputs?: ChatPendingInputsPage["items"];
+    steeringInputs?: readonly PendingSteeringInput[];
     canResend?: boolean;
     chatBubbleMode?: boolean;
     showThinking: boolean;
@@ -187,7 +196,6 @@ export type ChatThreadProps = Omit<
     persistCommentary?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
-    runFinishing?: boolean;
     startupLabel?: string;
     fallbackModel?: string;
     fallbackWaiting?: boolean;
@@ -211,6 +219,9 @@ export type ChatThreadProps = Omit<
       provider: string,
     ) => ModelProviderSettingsAction | undefined;
     onRefreshRunFailure?: (runId: string) => void;
+    onRefresh?: () => void | Promise<unknown>;
+    fallbackRunError?: ChatRunError;
+    readUsageLimitDetails?: (runId: string | undefined) => (() => void) | undefined;
     failureActionsRunId?: string;
     failureRetirement?: (runId: string) => "inline" | "hidden" | undefined;
     onDismissPendingInput?: (inputId: string) => void;
@@ -219,9 +230,6 @@ export type ChatThreadProps = Omit<
     sessions: SessionsListResult | null;
     senderAgentAvatars?: ReadonlyMap<string, string | null>;
     mainKey?: string;
-    userId?: string | null;
-    userName?: string | null;
-    userAvatar?: string | null;
     channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
     basePath?: string;
     sessionPublicOrigin?: string;
@@ -272,6 +280,7 @@ type TranscriptInteractionProps = Pick<
   | "onForkMessage"
   | "onFocusComposer"
   | "onAddToChat"
+  | "applicationContext"
   | "resolveHomeAgentSelection"
   | "onCompanionSelection"
   | "onNewSessionSelection"
@@ -334,6 +343,7 @@ export function resetTranscriptSession(paneId: string, owner?: ParentNode): void
   if (state) {
     state.asyncQuestionDrafts = new Map();
     state.observedWorkRun = undefined;
+    state.queuedReply = undefined;
     state.readerExpandedWork = undefined;
     state.search.reset();
   }
@@ -511,11 +521,13 @@ export function handleTranscriptPointerUp(
     return;
   }
   const sourceNode = event.currentTarget instanceof Node ? event.currentTarget : null;
+  const dockedHome = props.resolveHomeAgentSelection?.(sourceNode);
   handleChatSelectionPointerUp(event, {
     paneId: props.paneId,
     onAddToChat: props.onAddToChat,
-    onAddToHomeAgent: props.resolveHomeAgentSelection?.(sourceNode),
-    onAskSideChat: (selection, anchorRect) => props.onCompanionSelection?.(selection, anchorRect),
+    onAddToHomeAgent: dockedHome,
+    applicationContext: props.applicationContext,
+    onAskSideChat: dockedHome ? undefined : props.onCompanionSelection,
     onAskNewSession: (selection) => props.onNewSessionSelection?.(selection),
   });
 }

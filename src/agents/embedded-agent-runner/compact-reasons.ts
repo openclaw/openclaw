@@ -7,7 +7,10 @@ import {
   classifyAssistantFailoverReason,
 } from "../embedded-agent-helpers/assistant-message-failures.js";
 import { describeFailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { FailoverError } from "../failover/error.js";
+import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import { extractFailoverHttpStatus } from "../failover/retry-evidence.js";
+import { CheckpointSummaryError } from "../sessions/compaction/checkpoint.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
 
 const COMPACTION_PROVIDER_4XX = new Set([400, 401, 403, 429]);
@@ -62,6 +65,13 @@ function findSummaryProviderError(error: unknown) {
   return undefined;
 }
 
+export const ACCOUNT_FAILURES: ReadonlySet<string> = new Set([
+  "auth",
+  "auth_permanent",
+  "billing",
+  "model_not_found",
+]);
+
 export function describeCompactionFailure(
   error: unknown,
 ): ReturnType<typeof describeFailoverError> {
@@ -79,7 +89,42 @@ export function describeCompactionFailure(
       model: providerFailure.response.model,
     };
   }
-  return describeFailoverError(error);
+  const described = describeFailoverError(error);
+  const request =
+    error instanceof CheckpointSummaryError ? error.requestFailures.at(-1) : undefined;
+  return request
+    ? {
+        ...described,
+        code:
+          described.code ??
+          classifySpecificProviderAccessFailure({
+            message: request.message,
+            body: request.errorBody,
+            code: request.errorCode,
+          }),
+      }
+    : described;
+}
+
+export function resolveCompactionFailoverError(
+  error: unknown,
+  model: { provider: string; id: string },
+): FailoverError | undefined {
+  if (hasModelFallbackStop(error)) {
+    return undefined;
+  }
+  const { reason, message, rawError, status, code } = describeCompactionFailure(error);
+  return reason
+    ? new FailoverError(message, {
+        reason,
+        provider: model.provider,
+        model: model.id,
+        rawError,
+        status,
+        code,
+        cause: error,
+      })
+    : undefined;
 }
 
 export function classifyCompactionReason(

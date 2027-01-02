@@ -23,6 +23,7 @@ import {
   resolveReplyDispatchErrorOutcome,
   shouldRetryReplyDispatch,
 } from "./reply-dispatch-outcome.js";
+import { omitUnchangedSentMedia } from "./reply-payloads-dedupe.js";
 import type { TypingSignaler } from "./typing-mode.js";
 
 export type DirectBlockDelivery = Awaited<ReturnType<typeof deliverBlockReply>> & {
@@ -190,11 +191,20 @@ export function createBlockReplyDeliveryHandler(params: {
         : text
           ? trimTextPreservingCode(text, "start")
           : undefined;
+    const repliesElsewhere =
+      payload.replyToId !== undefined && payload.replyToId !== params.currentMessageId;
+    const unsent =
+      metadata?.currentInputMediaSends &&
+      payload.mediaUrls?.length &&
+      !options?.completed &&
+      !repliesElsewhere
+        ? await omitUnchangedSentMedia(payload, metadata.currentInputMediaSends)
+        : payload;
     const normalizedPayload = copyReplyPayloadMetadata(payload, {
-      ...payload,
+      ...unsent,
       text: isSilent ? undefined : normalizedText || undefined,
-      audioAsVoice: Boolean(payload.audioAsVoice),
-      mediaUrl: payload.mediaUrl ?? payload.mediaUrls?.[0],
+      audioAsVoice: Boolean(unsent.audioAsVoice),
+      mediaUrl: unsent.mediaUrl ?? unsent.mediaUrls?.[0],
       replyToId:
         payload.replyToId ?? (implicitCurrentMessageAllowed ? params.currentMessageId : undefined),
     });
@@ -204,7 +214,7 @@ export function createBlockReplyDeliveryHandler(params: {
       });
     }
 
-    if (!isRenderablePayload(normalizedPayload) && !payload.audioAsVoice) {
+    if (!isRenderablePayload(normalizedPayload) && !unsent.audioAsVoice) {
       return undefined;
     }
 

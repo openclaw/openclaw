@@ -8,7 +8,7 @@ responses are deterministic. Delivery owners and policy resolution are not mocke
 The existing mocked requester-settle tests cannot catch a config policy lost
 between announcement, agent-command preparation, and final payload delivery.
 
-Prepare the exact candidate, Node, uv, and pinned TDLib before acquiring a
+Prepare the exact candidate, Node, `tar`, and pinned TDLib before acquiring a
 credential, as required by ../SKILL.md. Use a permitted isolated host, available
 ports, and a new private proof directory outside the checkout. Run:
 

@@ -33,6 +33,7 @@ import {
   resolveAnthropicTransportOptions,
   type AnthropicTransportOptions,
 } from "./anthropic-transport-options.js";
+import { withRequestCompression } from "./compressed-request-fetch.js";
 import { buildGuardedModelFetch } from "./host-policy.js";
 import { withModelRequestBodyBytes } from "./model-request-body.js";
 import { resolveOpencodeSessionHeaders } from "./session-affinity.js";
@@ -200,16 +201,22 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
           throw new Error(`No API key for provider: ${model.provider}`);
         }
         const transportOptions = resolveAnthropicTransportOptions(model, options, apiKey);
-        const requestContext = prepareClaudeNoPrefillRequestContext(model, context);
+        const requestContext = prepareClaudeNoPrefillRequestContext(
+          model,
+          context,
+          transportOptions,
+        );
         const optionHeaders = resolveOpencodeSessionHeaders(model, transportOptions);
         const needsInterleavedBeta =
           (transportOptions.interleavedThinking ?? true) && !supportsClaudeAdaptiveThinking(model);
         const fetch = withModelRequestBodyBytes(
           options,
-          /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
-            transportOptions.thinkingEnabled === true
-            ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
-            : buildGuardedModelFetch(model),
+          withRequestCompression(
+            /^kimi(?:-|$)/.test(normalizeLowercaseStringOrEmpty(model.provider ?? "")) &&
+              transportOptions.thinkingEnabled === true
+              ? buildGuardedModelFetch(model, undefined, { sanitizeSse: false })
+              : buildGuardedModelFetch(model),
+          ),
         );
         const copilot = model.provider === "github-copilot";
         const bearerAuth = copilot || usesFoundryBearerAuth(resolveModelHeaderSentinels(model));

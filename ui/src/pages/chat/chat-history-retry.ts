@@ -1,5 +1,4 @@
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
   monotonicDeadlineAfter,
@@ -12,7 +11,11 @@ import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
 } from "../../lib/gateway-availability.ts";
-import { isGatewaySessionTargetChangedError } from "../../lib/gateway-errors.ts";
+import {
+  isGatewayAccessDeniedError,
+  isGatewaySessionTargetChangedError,
+  isRetryableGatewayReadError,
+} from "../../lib/gateway-errors.ts";
 
 export const CHAT_HISTORY_RETRY_WINDOW_MS = 60_000;
 
@@ -24,7 +27,7 @@ export async function retryChatHistoryRead<T>(options: {
   signal?: AbortSignal;
   timeoutMs?: number;
   isCurrent: () => boolean;
-  request: (signal: AbortSignal) => Promise<T>;
+  request: (signal: AbortSignal, afterTimeout: boolean) => Promise<T>;
   onRetry?: () => void;
 }): Promise<T> {
   const { controller, method } = options;
@@ -52,7 +55,10 @@ export async function retryChatHistoryRead<T>(options: {
     for (let attempt = 0; ; attempt += 1) {
       signal.throwIfAborted();
       try {
-        return await options.request(signal);
+        return await options.request(
+          signal,
+          lastRetryableError instanceof GatewayProtocolRequestTimeoutError,
+        );
       } catch (error) {
         if (!shouldRetry() || !isRetryableChatReadError(error, method)) {
           throw error;
@@ -66,32 +72,31 @@ export async function retryChatHistoryRead<T>(options: {
       }
     }
   } catch (error) {
-    signal.throwIfAborted();
+    if (!options.signal || options.signal.aborted || !isChatHistoryDenied(error)) {
+      signal.throwIfAborted();
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
   }
 }
 
+export function isChatHistoryDenied(error: unknown): boolean {
+  return (
+    isGatewayAccessDeniedError(error) ||
+    (error instanceof GatewayRequestError && error.gatewayCode === "PERMISSION_DENIED")
+  );
+}
+
 export function isRetryableChatReadError(
   err: unknown,
   method: string,
 ): err is RetryableChatReadError {
-  if (err instanceof GatewayProtocolRequestTimeoutError) {
-    return err.method === method;
-  }
-  if (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) {
-    return true;
-  }
-  if (
-    !(err instanceof GatewayRequestError) ||
-    err.gatewayCode !== "UNAVAILABLE" ||
-    !err.retryable
-  ) {
-    return false;
-  }
-  const detailMethod = asOptionalRecord(err.details)?.method;
-  return typeof detailMethod !== "string" || detailMethod === method;
+  return (
+    (method === "sessions.messages.subscribe" && isChatSubscriptionTargetChanged(err)) ||
+    ((err instanceof GatewayRequestError || err instanceof GatewayProtocolRequestTimeoutError) &&
+      isRetryableGatewayReadError(err, method))
+  );
 }
 
 export function isChatSubscriptionTargetChanged(error: unknown): boolean {
