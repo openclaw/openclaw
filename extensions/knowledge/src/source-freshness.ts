@@ -17,9 +17,10 @@ const displayPath = (file: string) => truncateUtf16Safe(file, 200);
 
 function joinsWord(left: string, right: string): boolean {
   return (
-    (/[\p{L}\p{N}]$/u.test(left) && /^[\p{L}\p{N}]/u.test(right)) ||
-    (/\p{N}$/u.test(left) && /^[.,:/-]\p{N}/u.test(right)) ||
-    (/\p{N}[.,:/-]$/u.test(left) && /^\p{N}/u.test(right))
+    (/[\p{L}\p{N}]$/u.test(left) && /^[._-]?[\p{L}\p{N}]/u.test(right)) ||
+    (/[\p{L}\p{N}][._-]$/u.test(left) && /^[\p{L}\p{N}]/u.test(right)) ||
+    (/\p{N}$/u.test(left) && /^[,:/]\p{N}/u.test(right)) ||
+    (/\p{N}[,:/]$/u.test(left) && /^\p{N}/u.test(right))
   );
 }
 
@@ -30,8 +31,8 @@ function containsQuote(text: string, quote: string): boolean {
     return false;
   }
   for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-    const before = haystack.slice(Math.max(0, at - 2), at);
-    const after = haystack.slice(at + needle.length, at + needle.length + 2);
+    const before = haystack.slice(Math.max(0, at - 3), at);
+    const after = haystack.slice(at + needle.length, at + needle.length + 3);
     if (!joinsWord(before, needle) && !joinsWord(needle, after)) {
       return true;
     }

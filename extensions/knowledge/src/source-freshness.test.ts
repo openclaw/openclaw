@@ -20,6 +20,8 @@ it.each([
   ["Budget: 12", "Budget: 12,500", "changed"],
   ["port 9243", "port 9243/tcp", "verified"],
   ["port 9243", "port 9243-9250", "changed"],
+  ["Wi-Fi: ocl-guest", "Wi-Fi: ocl-guest-east", "changed"],
+  ["api.example.org", "internal.api.example.org", "changed"],
   ["会议在北京举行。", "会议在北京举行。请准时到场。", "verified"],
   ["Ada approves", "Nada approves", "changed"],
   ["Room 12 is open.", "Room 12 is open?", "changed"],

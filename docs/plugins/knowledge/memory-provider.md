@@ -59,7 +59,8 @@ Knowledge adds guidance to the agent's system prompt. It asks the agent to:
 
 When a search finds nothing, `knowledge_remember` asks the agent to check
 workspace notes and save the answer once a file or the user supplies it.
-An automatic save from a file keeps only the quoted passage.
+The agent is instructed to pass `quoteOnly: true` for automatic file saves.
+Outside a pre-compaction flush, omitting it saves the whole file as evidence.
 
 When writes are disabled or the save tools are missing, the save guidance is left
 out. The prompt excludes secrets and treats retrieved content as evidence, not

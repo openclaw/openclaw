@@ -148,9 +148,9 @@ resubmit the supported claims.
 
 For a workspace file, pass `attribution: { filePath, start_line, end_line }`, and
 optionally `sha256` to pin a version. Knowledge checks the quote against those
-lines and keeps the file as evidence. Pass `quoteOnly: true` to keep only the
-quote, not the rest of the line or a copy of the file; the agent does this for
-saves nobody asked for, and the pre-compaction flush always does.
+lines and keeps the file as evidence. Pass `quoteOnly: true` to keep just the
+quoted passage. The agent is instructed to use this option for automatic saves.
+During a pre-compaction flush, Knowledge always keeps just the quote.
 
 When a claim’s attribution starts with `Document:` and a space, you get a
 `sourceCheck` in `knowledge_grep`,
