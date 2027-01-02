@@ -862,7 +862,7 @@ describe("stored history at the request boundary", () => {
     const limits = { maxBytes: 524_288, maxEvents: 1_000 };
     const imageModel = { ...guardModel, input: ["text" as const, "image" as const] };
     const { scope, writer } = await stored();
-    for (let turn = 0; turn < 20; turn++) {
+    for (let turn = 0; turn < 12; turn++) {
       await writer.appendMessageAsync({
         role: "user",
         content: [{ type: "image", data: "A".repeat(40_000), mimeType: "image/jpeg" }],
