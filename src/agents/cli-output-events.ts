@@ -310,7 +310,6 @@ function emitClaudeToolResultBlock(
       started?.nativeAssistantId &&
       typeof block.type === "string"
     ) {
-      // A stream_event can deliver the result before its UUID-bearing snapshot arrives.
       record.onCheckpoint({
         assistantId: started.nativeAssistantId,
         resultId: record.id,

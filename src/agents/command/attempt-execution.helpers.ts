@@ -102,6 +102,10 @@ async function visitClaudeTranscriptTail(
   }
 }
 
+function isAssistantToolUse(role: unknown, block: ToolContentBlock): boolean {
+  return role === "assistant" && isClaudeToolUseBlockType(block.type);
+}
+
 async function scanJsonlFile(
   filePath: string,
   requiredToolResult?: CliNativeToolResultCheckpoint,
@@ -131,9 +135,8 @@ async function scanJsonlFile(
           const resultRole = requiredToolResult.resultType === "tool_result" ? "user" : "assistant";
           for (const block of blocks) {
             if (
-              row.type === "assistant" &&
               row.uuid === requiredToolResult.assistantId &&
-              isClaudeToolUseBlockType(block.type) &&
+              isAssistantToolUse(row.type, block) &&
               normalizeOptionalString(block.id) === requiredToolResult.toolCallId
             ) {
               sawCall = true;
@@ -330,12 +333,11 @@ export async function claudeCliSessionTranscriptHasOrphanedToolUse(
         return;
       }
       for (const block of toToolContentBlocks(message?.content) ?? []) {
-        const target =
-          role === "assistant" && isClaudeToolUseBlockType(block.type)
-            ? lastAssistantToolUseIds
-            : isClaudeToolResultBlockType(block.type)
-              ? answeredToolResultIds
-              : undefined;
+        const target = isAssistantToolUse(role, block)
+          ? lastAssistantToolUseIds
+          : isClaudeToolResultBlockType(block.type)
+            ? answeredToolResultIds
+            : undefined;
         if (target) {
           const id = resolveToolUseId(block);
           if (id) {
