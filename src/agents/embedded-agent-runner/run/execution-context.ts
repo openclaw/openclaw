@@ -72,4 +72,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
   summaryFallback?: SummaryFallback | undefined;
   rejectedPrompt?: RejectedPrompt | undefined;
+  revision?: RunModelWorkState["revision"];
 };

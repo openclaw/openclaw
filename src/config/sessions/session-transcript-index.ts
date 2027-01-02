@@ -29,6 +29,7 @@ import {
   type TranscriptWindowPostimage,
   type TranscriptWindowUpdate,
 } from "./session-transcript-index-postgres.js";
+import { readTranscriptNavigation } from "./session-transcript-navigation.js";
 import {
   extractTranscriptIndexEntry,
   prepareSessionTranscriptProjectionAppend,
@@ -42,7 +43,10 @@ import {
 } from "./session-transcript-projection-rebuild.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventJsonSql } from "./transcript-payload-read.js";
-import { TRANSCRIPT_INSERT_BATCH_SIZE } from "./transcript-payload.js";
+import {
+  TRANSCRIPT_INSERT_BATCH_SIZE,
+  transcriptEventNavigationSql,
+} from "./transcript-payload.js";
 import {
   isCanonicalSessionTranscriptEntry,
   isSessionTranscriptSideAppendEntry,
@@ -79,6 +83,7 @@ export type SessionTranscriptIndexProjection = {
 export const SYNC_REBUILD_MAX_ROWS = 4_000;
 export const SYNC_REBUILD_MAX_BYTES = 4 * 1024 * 1024;
 const REBUILD_FTS_BATCH_MAX_BYTES = 256 * 1024;
+const OPENING_SCAN_ROWS = 64;
 
 function getIndexKysely(db: EngineConnection) {
   return getTranscriptKysely<TranscriptIndexDatabase>(db);
@@ -326,13 +331,14 @@ function createActiveEventInserter(db: EngineConnection, sessionId: string) {
   };
 }
 
-function deleteActiveEventRows(db: EngineConnection, sessionId: string): void {
+function deleteActiveEventRows(db: EngineConnection, sessionId: string, fromPosition = 0): void {
   withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
     executeSqliteQuerySync(
       db,
       getIndexKysely(db)
         .deleteFrom("session_transcript_active_events")
-        .where("session_id", "=", sessionId),
+        .where("session_id", "=", sessionId)
+        .where("active_position", ">=", fromPosition),
     ),
   );
 }
@@ -346,23 +352,51 @@ export function isUnreadableTranscriptError(error: unknown): boolean {
   );
 }
 
-function firstEntrySelectsPath(db: EngineConnection, sessionId: string): boolean {
+function entrySelectsPath(entry: unknown): boolean {
+  return (
+    isCanonicalSessionTranscriptEntry(entry) &&
+    parseSessionTranscriptTreeEntry(entry)?.leafId !== undefined
+  );
+}
+
+function indexHasSelectedPath(db: EngineConnection, sessionId: string): boolean {
   const readEvent = (seq: number) =>
     readTranscriptEventAtSeqInTransaction({ db }, sessionId, seq)?.event;
-  let first: unknown;
   try {
     const opening = readEvent(0);
-    first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+    const first = isRecord(opening) && opening.type === "session" ? readEvent(1) : opening;
+    if (entrySelectsPath(first)) {
+      return true;
+    }
+    for (const row of executeSqliteQuerySync(
+      db,
+      getIndexKysely(db)
+        .selectFrom("session_transcript_active_events as active")
+        .innerJoin("transcript_events as event", (join) =>
+          join
+            .onRef("event.session_id", "=", "active.session_id")
+            .onRef("event.seq", "=", "active.event_seq"),
+        )
+        .select("active.message_position")
+        .select(transcriptEventNavigationSql(db, "event").as("navigation_json"))
+        .where("active.session_id", "=", sessionId)
+        .orderBy("active.active_position")
+        .limit(OPENING_SCAN_ROWS),
+    ).rows) {
+      if (entrySelectsPath(readTranscriptNavigation(row.navigation_json))) {
+        return true;
+      }
+      if (row.message_position !== null) {
+        return false;
+      }
+    }
+    return false;
   } catch (error) {
     if (isUnreadableTranscriptError(error)) {
       return false;
     }
     throw error;
   }
-  return (
-    isCanonicalSessionTranscriptEntry(first) &&
-    parseSessionTranscriptTreeEntry(first)?.leafId !== undefined
-  );
 }
 
 function prepareSideEntryAppend(
@@ -403,7 +437,7 @@ export function createTranscriptIndexAppenderInTransaction(
   let persisted = initial !== undefined;
   let pendingUpdatedAt: number | undefined;
   let forward = true;
-  const hasSelectedPath = () => (pathSelection.selected ??= firstEntrySelectsPath(db, sessionId));
+  const hasSelectedPath = () => (pathSelection.selected ??= indexHasSelectedPath(db, sessionId));
   const pendingActiveRows: PreparedSessionTranscriptProjection["activeRows"] = [];
   const pendingFtsRows: TranscriptIndexEntry[] = [];
   const flushPostgres = isPostgresSqlConnection(db)
@@ -684,15 +718,7 @@ export function replaceSessionTranscriptIndexSuffixInTransaction(
   if (removedMessageIds.length > 0) {
     deleteSessionTranscriptFtsRowsInTransaction(db, sessionId, { messageIds: removedMessageIds });
   }
-  withSqliteDatabaseWriteScope(db, [sqliteSessionIdWriteScope(sessionId)], () =>
-    executeSqliteQuerySync(
-      db,
-      kysely
-        .deleteFrom("session_transcript_active_events")
-        .where("session_id", "=", sessionId)
-        .where("active_position", ">=", retainedCount),
-    ),
-  );
+  deleteActiveEventRows(db, sessionId, retainedCount);
 
   const insertActive = createActiveEventInserter(db, sessionId);
   const insertFts = createSessionTranscriptFtsInserter(db, sessionId);

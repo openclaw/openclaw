@@ -9,6 +9,7 @@ import {
   appendTranscriptMessage,
   appendTranscriptMessageSync,
   loadTranscriptEvents,
+  persistSessionTranscriptTurn,
   readSessionTranscriptVisibleMessageDeltaCore,
   readSessionTranscriptWatermark,
   readTranscriptRawDelta,
@@ -21,6 +22,7 @@ import { readSessionTranscriptBoundedActiveContextCore } from "../../config/sess
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionTranscriptDatabasePath } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
+  markSessionTranscriptIndexDirtyInTransaction,
   SYNC_REBUILD_MAX_BYTES,
   SYNC_REBUILD_MAX_ROWS,
 } from "../../config/sessions/session-transcript-index.js";
@@ -1051,6 +1053,86 @@ it.each(["a revised answer", "rejected thinking"])(
       }),
     ).toEqual(cause === "rejected thinking" ? [[{ type: "text", text: "answer" }]] : []);
     expect(context.activeLeafEntryId).toBe(manager.getLeafId());
+  },
+);
+
+it.each([
+  { size: "4,000 rows", taken: "a revised answer" },
+  { size: "4 MiB", taken: "a revised answer" },
+  { size: "4 MiB", taken: "an unanswered retry" },
+  { size: "4 MiB", taken: "rejected thinking" },
+])(
+  "keeps a chat above $size readable after $taken while its opening capture is indexed",
+  async ({ size, taken }) => {
+    const { dir, scope, openDatabase } = await createSessionScope("indexed-capture");
+    const read = (sql: string) => openDatabase().db.prepare(sql).all(scope.sessionId);
+    const indexState = () =>
+      read(
+        "SELECT needs_rebuild, leaf_event_id FROM session_transcript_index_state WHERE session_id = ?",
+      );
+    const activeMessages = () =>
+      read(
+        "SELECT event_seq, message_position FROM session_transcript_active_events WHERE session_id = ? AND message_position IS NOT NULL ORDER BY active_position",
+      );
+    replaceTranscriptEventsSync(scope, [
+      { type: "session", version: 3, id: scope.sessionId, timestamp: "2026-01-01", cwd: dir },
+      { type: "custom", id: "captured", appendMode: "side", customType: "captured-reply" },
+    ]);
+    await reconcile(scope);
+    await persistSessionTranscriptTurn(scope, {
+      messages: Array.from(
+        { length: size === "4 MiB" ? 1 : SYNC_REBUILD_MAX_ROWS },
+        (_, index) => ({
+          eventId: `question-${index}`,
+          message: {
+            role: "user",
+            content: size === "4 MiB" ? "x".repeat(SYNC_REBUILD_MAX_BYTES + 1) : "question",
+          },
+        }),
+      ),
+    });
+    const limits = { maxBytes: 2 * SYNC_REBUILD_MAX_BYTES, maxEvents: 10 };
+    const manager = await SessionManager.openAsync(scope, dir, limits);
+    const call = { type: "toolCall" as const, id: "call", name: "exec", arguments: {} };
+    await manager.appendMessageAsync({ ...buildAssistantMessage(""), content: [call] });
+    const result = await manager.appendMessageAsync(toolResult("done", "call"));
+    assert(result);
+    await manager.appendMessageAsync(
+      taken === "an unanswered retry"
+        ? makeUserMessage("taken back", 4)
+        : {
+            ...buildAssistantMessage("taken back"),
+            content: [
+              { type: "thinking", thinking: "private", thinkingSignature: "sig_bad" },
+              { type: "text", text: "taken back" },
+            ],
+          },
+    );
+    expect(
+      read(
+        "SELECT event_seq FROM session_transcript_active_events WHERE session_id = ? AND active_position = 0",
+      ),
+    ).toEqual([{ event_seq: 1 }]);
+
+    if (taken === "rejected thinking") {
+      expect(
+        await repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+      ).toEqual({ repaired: true });
+    } else {
+      await manager.appendLeafControlAsync({ targetId: result, appendParentId: result });
+    }
+
+    expect(indexState()).toEqual([{ needs_rebuild: 0, leaf_event_id: manager.getLeafId() }]);
+    expect(readSessionTranscriptBoundedActiveContextCore(scope, limits).activeLeafEntryId).toBe(
+      manager.getLeafId(),
+    );
+    const direct = activeMessages();
+    runOpenClawAgentWriteTransaction(
+      ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, scope.sessionId),
+      { agentId: scope.agentId, path: resolveSessionTranscriptDatabasePath(scope) },
+    );
+    await reconcile(scope);
+    expect(activeMessages()).toEqual(direct);
   },
 );
 

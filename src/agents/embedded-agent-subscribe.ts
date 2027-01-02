@@ -12,7 +12,10 @@ import { installToolAuthoredSourceReplyTerminalHook } from "./embedded-agent-run
 import { consumeEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
 import { runBestEffortCallback } from "./embedded-agent-subscribe.callback.js";
 import { createEmbeddedAgentSessionEventHandler } from "./embedded-agent-subscribe.handlers.js";
-import { readPendingToolMediaReply } from "./embedded-agent-subscribe.handlers.messages.replies.js";
+import {
+  readPendingToolMediaReply,
+  restorePendingToolMediaReply,
+} from "./embedded-agent-subscribe.handlers.messages.replies.js";
 import { cleanupRunToolStartData } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { createEmbeddedModelState } from "./embedded-agent-subscribe.model-state.js";
@@ -71,6 +74,13 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
   const toolResultFormat = params.toolResultFormat ?? "markdown";
   const useMarkdown = toolResultFormat === "markdown";
   const state = new EmbeddedAgentSubscribeState(params);
+  const revised = params.afterRevisionRewind;
+  state.lastToolError = revised?.lastToolError;
+  if (revised?.pendingToolMedia) {
+    restorePendingToolMediaReply(state, revised.pendingToolMedia);
+    state.pendingToolMediaDeliveryFailed = false;
+    state.toolAutoDeliveryMediaUrls = new Set(revised.toolAutoDeliveryMediaUrls);
+  }
   const {
     captureModelEvent,
     recordAuxiliaryUsage,
@@ -301,7 +311,7 @@ export function subscribeEmbeddedAgentSession(input: SubscribeEmbeddedAgentSessi
       typeof params.onBeforeTerminalDelivery === "function" &&
       params.deferTerminalDelivery !== false;
     clearAssistantStream();
-    clearDeferredBlockReplies();
+    void clearDeferredBlockReplies();
     state.deterministicApprovalPromptPending = false;
     state.deterministicApprovalPromptSent = false;
     state.lastDeliveredBlockReplyText = undefined;

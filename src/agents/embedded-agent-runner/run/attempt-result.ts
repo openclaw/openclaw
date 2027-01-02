@@ -39,6 +39,7 @@ import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
 import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-classification.js";
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
+import type { RevisedAttemptState } from "./revised-attempt-state.types.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
 import type { EmbeddedRunAttemptInternalResult, EmbeddedRunAttemptResult } from "./types.js";
@@ -75,6 +76,7 @@ export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptInternalRe
   lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
   successfulNestedToolNames?: string[];
+  heldToolMedia?: Pick<RevisedAttemptState, "pendingToolMedia" | "toolAutoDeliveryMediaUrls">;
   ultrafastFallback?: UltrafastFallback;
 };
 
@@ -166,6 +168,15 @@ export function completeEmbeddedAttemptResult(
     messagesSnapshot: prompt.messagesSnapshot,
     ...(prompt.beforeAgentFinalizeRevisionReason
       ? { beforeAgentFinalizeRevisionReason: prompt.beforeAgentFinalizeRevisionReason }
+      : {}),
+    ...((prompt.beforeAgentFinalizeRevisionReason || attempt.afterRevisionRewind) &&
+    !subscription.answerSegments.length
+      ? {
+          heldToolMedia: {
+            pendingToolMedia: subscription.getPendingToolMediaReply(),
+            toolAutoDeliveryMediaUrls: subscription.getToolAutoDeliveryMediaUrls(),
+          },
+        }
       : {}),
     lastAssistant: settled.lastAssistant,
     currentAttemptAssistant: settled.currentAttemptAssistant,

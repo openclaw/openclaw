@@ -137,6 +137,7 @@ export function createBeforeFinalizeEvent() {
     isError: false,
     incompleteTerminalAssistant: false,
     hadDeterministicSideEffect: false,
+    hasEarlierUnsentReply: false,
     hasPendingContinuation: false,
   };
 }
