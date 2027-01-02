@@ -1337,6 +1337,8 @@ class NodeRuntime internal constructor(
   private val sessionCatalogContinueSeq = AtomicLong(0)
   private val sessionCatalogContinueMutex = Mutex()
   private val sessionCatalogProgressOwner = AtomicReference<SessionCatalogProgressOwner?>(null)
+  private val plugins = GatewayPlugins(scope = { scope }, lease = ::captureGatewayConnectionLease, json = json)
+  val pluginsState: StateFlow<GatewayPluginsState> = plugins.state
   private val _clawHubSkillMethods = MutableStateFlow<Set<String>>(emptySet())
   val clawHubSkillMethods: StateFlow<Set<String>> = _clawHubSkillMethods.asStateFlow()
   private val systemAgentChatSupported = MutableStateFlow<Boolean?>(null)
@@ -1927,6 +1929,7 @@ class NodeRuntime internal constructor(
     skillsSummary.reset()
     _skillsAgentId.value = null
     _gatewayHostPlatform.value = null
+    plugins.reset()
     synchronized(gatewayDataScopeLock) {
       chatSelectionSeq.incrementAndGet()
       sessionCatalogRefreshSeq.incrementAndGet()
@@ -2808,6 +2811,17 @@ class NodeRuntime internal constructor(
   fun refreshUsage() = launchGatewayRefresh { refreshUsageFromGateway() }
 
   fun refreshSkills() = launchGatewayRefresh { refreshSkillsFromGateway() }
+
+  fun refreshPlugins() = plugins.refresh()
+
+  fun loadPluginListing(catalogId: String) = plugins.loadListing(catalogId)
+
+  fun setPluginEnabled(
+    pluginId: String,
+    enabled: Boolean,
+  ) = plugins.setEnabled(pluginId, enabled)
+
+  fun dismissPluginChange(pluginId: String) = plugins.dismissChange(pluginId)
 
   fun refreshSessionCatalog(agentId: String?) = launchGatewayRefresh { refreshSessionCatalogFromGateway(agentId) }
 
@@ -6702,6 +6716,19 @@ class NodeRuntime internal constructor(
   private fun captureGatewayDataScope(): GatewayDataScope? =
     synchronized(gatewayDataScopeLock) {
       connectedEndpoint?.stableId?.let { GatewayDataScope(it, gatewayDataGeneration) }
+    }
+
+  private fun captureGatewayConnectionLease(): GatewayConnectionLease? =
+    captureGatewayDataScope()?.let { gatewayScope ->
+      object : GatewayConnectionLease {
+        override suspend fun request(
+          method: String,
+          params: String,
+          timeoutMs: Long,
+        ): String = requestGatewayData(gatewayScope, method, params, timeoutMs)
+
+        override fun publish(update: () -> Unit): Boolean = publishGatewayData(gatewayScope, update)
+      }
     }
 
   private suspend fun requestGatewayData(
