@@ -130,12 +130,20 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
-async function retainInOriginalSession(
-  handle: MediaGenerationTaskHandle,
-  message: { idempotencyKey: string; text: string; mediaUrls?: string[] },
-): Promise<void> {
-  const target = handle.requesterTranscript;
-  if (!target) {
+export async function retainBlockedMediaCompletion(params: {
+  handle: MediaGenerationTaskHandle | null;
+  terminalResult: RequiredCompletionTerminalResult | undefined;
+  attachments?: AgentGeneratedAttachment[];
+  mediaUrls?: string[];
+}): Promise<void> {
+  const handle = params.handle;
+  const target = handle?.requesterTranscript;
+  if (
+    !handle ||
+    !target ||
+    params.terminalResult?.terminalOutcome !== "blocked" ||
+    hasMediaGenerationCustodyObligation(handle)
+  ) {
     return;
   }
   const assertCurrent = () => {
@@ -150,32 +158,8 @@ async function retainInOriginalSession(
     storePath: target.storePath,
     expectedSessionId: target.sessionId,
     expectedLifecycleRevision: target.lifecycleRevision,
-    assertCurrent,
-    ...message,
-  });
-  if (!result.ok) {
-    throw new Error(
-      `Could not retain the generation result in the original session: ${result.reason}`,
-    );
-  }
-}
-
-export async function retainBlockedMediaCompletion(params: {
-  handle: MediaGenerationTaskHandle | null;
-  terminalResult: RequiredCompletionTerminalResult | undefined;
-  attachments?: AgentGeneratedAttachment[];
-  mediaUrls?: string[];
-}): Promise<void> {
-  const handle = params.handle;
-  if (
-    !handle ||
-    params.terminalResult?.terminalOutcome !== "blocked" ||
-    hasMediaGenerationCustodyObligation(handle)
-  ) {
-    return;
-  }
-  await retainInOriginalSession(handle, {
     idempotencyKey: `media-completion-retained:${handle.runId}`,
+    assertCurrent,
     text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
     mediaUrls: Array.from(
       new Set([
@@ -184,17 +168,8 @@ export async function retainBlockedMediaCompletion(params: {
       ]),
     ),
   });
-}
-
-export async function retainFailedMediaNotice(
-  handle: MediaGenerationTaskHandle,
-  toolName: string,
-): Promise<void> {
-  if (!handle.acceptedOperation.superseded) {
-    await retainInOriginalSession(handle, {
-      idempotencyKey: `media-failure-retained:${handle.runId}`,
-      text: `${toolName} failed: no finished file arrived.`,
-    });
+  if (!result.ok) {
+    throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
   }
 }
 
