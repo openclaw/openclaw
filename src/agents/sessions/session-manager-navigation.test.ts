@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import { SessionManagerCore } from "./session-manager-core.js";
-import { SessionManagerNavigation } from "./session-manager-navigation.js";
 import type { SessionEntry } from "./session-manager-types.js";
 import {
   sessionManagerReadPromptHistory,
@@ -47,11 +46,10 @@ it.each(["compaction", "reset"] as const)(
       transcriptMutationAt: 1,
       limits: { compaction: true },
     };
-    const branch = new SessionManagerNavigation({ events, bounded }).getBranch();
+    const manager = new SessionManagerCore("/synthetic", undefined, events, bounded);
+    const branch = manager[sessionManagerReadTranscriptBranch]();
     expect(branch.map((entry) => entry.id)).toEqual(["retained", "boundary", "selected"]);
     expect(branch[1]).toMatchObject({ parentId: "retained", firstKeptEntryId: "retained" });
-    const manager = new SessionManagerCore("/synthetic", undefined, events, bounded);
-    expect(branch).toEqual(manager[sessionManagerReadTranscriptBranch]());
     expect(
       new SessionManagerCore("/synthetic", undefined, events, {
         ...bounded,

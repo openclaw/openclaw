@@ -1,4 +1,8 @@
-import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import {
+  formatAudioTranscriptForDisplay,
+  formatAudioTranscripts,
+  formatMediaUnderstandingBody,
+} from "../../../packages/media-understanding-common/src/format.js";
 import {
   prepareChildSessionPublication,
   retryChildSessionPublication,
@@ -35,10 +39,29 @@ export function bindQueuedMessageRefresh(
       normalizeInboundTextNewlines(
         media?.length ? formatMediaUnderstandingBody({ body, outputs: media }) : body,
       );
+    const audio = media?.filter((output) => output.kind === "audio.transcription");
+    const renderTranscript = (caption: string) =>
+      audio?.length &&
+      context.MediaUnderstandingTranscriptText !== undefined &&
+      source.transcriptPrompt !== source.prompt
+        ? normalizeInboundTextNewlines(
+            formatAudioTranscriptForDisplay({
+              caption,
+              transcript: formatAudioTranscripts(
+                audio.filter(
+                  (output) =>
+                    context.media?.[output.attachmentIndex]?.transcribed === true &&
+                    context.media?.[output.attachmentIndex]?.source !== "quote",
+                ),
+              ),
+            }),
+          )
+        : render(caption);
     const rendered = render(message.original);
     const mediaOnly =
       !rendered && !source.summaryLine && source.prompt.endsWith(MEDIA_ONLY_USER_TEXT);
     const original = mediaOnly ? MEDIA_ONLY_USER_TEXT : rendered;
+    const transcriptOriginal = mediaOnly ? original : renderTranscript(message.original);
     const body = mediaOnly ? original : (source.summaryLine ?? original);
     const prompt = source.prompt.trim() === body ? body : source.prompt;
     const offset = prompt.length - body.length;
@@ -51,7 +74,9 @@ export function bindQueuedMessageRefresh(
     if (
       !body.startsWith(original) ||
       !prompt.endsWith(body) ||
-      (transcript !== undefined && !emptyTranscript && !transcript.startsWith(prefix + original))
+      (transcript !== undefined &&
+        !emptyTranscript &&
+        !transcript.startsWith(prefix + transcriptOriginal))
     ) {
       return undefined;
     }
@@ -77,14 +102,25 @@ export function bindQueuedMessageRefresh(
       const replacement = render(latest);
       const page = links?.length ? "\n\n" + normalizeInboundTextNewlines(links.join("\n")) : "";
       const retainedPage = normalizeInboundTextNewlines(selectPreparedLinks?.(latest) ?? "");
-      const update = (text: string, start: number) => {
-        const tail = text.slice(start + original.length);
+      const update = (
+        text: string,
+        start: number,
+        originalText = original,
+        replacementText = replacement,
+      ) => {
+        const tail = text.slice(start + originalText.length);
         const suffix = page && tail.endsWith(page) ? tail.slice(0, -page.length) : tail;
         const head = text.slice(0, start);
         const before = !body && head && !head.endsWith("\n") ? "\n" : "";
-        const after = !original && replacement && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
+        const after =
+          !originalText && replacementText && suffix && !suffix.startsWith("\n") ? "\n\n" : "";
         return (
-          head + before + replacement + after + suffix + (retainedPage ? "\n\n" + retainedPage : "")
+          head +
+          before +
+          replacementText +
+          after +
+          suffix +
+          (retainedPage ? "\n\n" + retainedPage : "")
         );
       };
       edited = {
@@ -93,7 +129,12 @@ export function bindQueuedMessageRefresh(
         transcriptPrompt:
           transcript === undefined
             ? undefined
-            : update(emptyTranscript ? prefix : transcript, offset),
+            : update(
+                emptyTranscript ? prefix : transcript,
+                offset,
+                transcriptOriginal,
+                renderTranscript(latest),
+              ),
       };
       recorder.replaceTextBeforePersistence?.(
         (edited.transcriptPrompt ?? edited.prompt).slice(offset).trim(),

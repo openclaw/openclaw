@@ -41,6 +41,22 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it.each([true, false])(
+    "discovers explicit continuation only when topic creation is enabled: %s",
+    (enabled) => {
+      const schema = describeActions(
+        telegramConfig({
+          botToken: "test-token",
+          actions: { createForumTopic: enabled },
+        }),
+      )?.schema;
+      const contributions = Array.isArray(schema) ? schema : schema ? [schema] : [];
+      expect(
+        contributions.some((entry) => Object.hasOwn(entry.properties, "continueSession")),
+      ).toBe(enabled);
+    },
+  );
+
   it("requires send and poll permission on the same discoverable account", () => {
     const cfg = telegramConfig({
       defaultAccount: "senderOnly",

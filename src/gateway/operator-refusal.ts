@@ -223,6 +223,7 @@ export function isOwnerAccessMissing(error: unknown): error is Error {
   const causes: string[] = [
     "channel-access-ended",
     "requester-access-ended",
+    "sign-in-ended",
     "role-denies",
     "agent-not-in-role",
   ];
