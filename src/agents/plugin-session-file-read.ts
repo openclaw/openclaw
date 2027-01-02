@@ -48,7 +48,7 @@ export function bindSessionFileRead(params: {
       const content = wholeFileTextForPath(result.details, path);
       const text = result.content.find((part) => part.type === "text");
       return content !== undefined &&
-        (content === "" || text?.text === content) &&
+        (text?.text === content || !content.trim()) &&
         !content.includes("\u0000") &&
         !content.includes("\uFFFD")
         ? content

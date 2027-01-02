@@ -158,36 +158,57 @@ export class KnowledgeStorage extends StorageConversations {
             continue;
           }
           let quote = cited.quote;
-          if (quote === undefined) {
+          const generated = matches.some((row) => row.start_line > 0);
+          let retainedLines: string[] | undefined;
+          if (quote === undefined || generated) {
             try {
-              if (!cited.start_line && (cited.size ?? 0) > REMEMBER_EXCERPT_MAX_BYTES) {
+              if (
+                (generated || !cited.start_line) &&
+                (cited.size ?? 0) > REMEMBER_EXCERPT_MAX_BYTES
+              ) {
                 unmapped = true;
                 continue;
               }
               const { excerpt, excerptTruncated } = inspectEvidence(
                 path.join(this.config.root, scope),
-                cited,
+                generated ? { ...cited, start_line: undefined, end_line: undefined } : cited,
                 REMEMBER_EXCERPT_MAX_BYTES,
               );
               if (
-                !excerptTruncated &&
-                Buffer.byteLength(excerpt) <= REMEMBER_EXCERPT_MAX_BYTES &&
-                !excerpt.includes("\u0000")
+                excerptTruncated ||
+                Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES ||
+                excerpt.includes("\u0000")
               ) {
-                quote = excerpt;
+                unmapped = true;
+                continue;
               }
+              if (generated && cited.start_line) {
+                retainedLines = excerpt.split(/\r?\n/u);
+                quote ??= retainedLines.slice(cited.start_line - 1, cited.end_line).join("\n");
+              }
+              quote ??= excerpt;
             } catch {
               unmapped = true;
               continue;
             }
           }
           for (const row of matches) {
-            files.push({
-              path: row.path,
-              startLine: row.start_line || (cited.start_line ?? 1),
-              endLine: row.end_line || cited.end_line,
-              quote,
-            });
+            let startLine = row.start_line || (cited.start_line ?? 1);
+            let endLine = row.end_line || cited.end_line;
+            if (
+              retainedLines &&
+              cited.start_line &&
+              cited.end_line &&
+              (cited.start_line !== 1 || cited.end_line !== retainedLines.length)
+            ) {
+              if (retainedLines.length !== row.end_line - row.start_line + 1) {
+                unmapped = true;
+                continue;
+              }
+              startLine = row.start_line + cited.start_line - 1;
+              endLine = row.start_line + cited.end_line - 1;
+            }
+            files.push({ path: row.path, startLine, endLine, quote });
           }
         }
         found.push({ id, day: record.metadata.recorded_at?.slice(0, 10), files, unmapped });
@@ -349,10 +370,12 @@ export class KnowledgeStorage extends StorageConversations {
       throw new Error("Invalid memory index cutoff.");
     }
     access.assertCurrent();
-    const recent = this.recentIndex(input.asOf, access);
+    const snapshots: string[] = [];
+    const result = (text: string) => ({ text, snapshots: snapshots.join("\n") || undefined });
+    const recent = this.recentIndex(input.asOf, access, snapshots);
     if (recent !== undefined) {
       access.assertCurrent();
-      return { text: recent };
+      return result(recent);
     }
     return this.run(access, async (vault) => {
       const data = await vault.scan();
@@ -360,10 +383,10 @@ export class KnowledgeStorage extends StorageConversations {
         eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
       );
       access.assertCurrent();
-      return { text: buildMemoryIndex(records, input.asOf) };
+      return result(buildMemoryIndex(records, input.asOf, undefined, snapshots));
     });
   }
-  private recentIndex(asOf: number, access: VaultAccess): string | undefined {
+  private recentIndex(asOf: number, access: VaultAccess, snapshots: string[]): string | undefined {
     if (!this.config.writesEnabled) {
       return undefined;
     }
@@ -374,7 +397,14 @@ export class KnowledgeStorage extends StorageConversations {
           this.identity(db, files);
           return this.assertPublishedReadable(db)
             ? undefined
-            : readRecentIndex(db, files, access.scope, this.retrievalBinding(access), asOf);
+            : readRecentIndex(
+                db,
+                files,
+                access.scope,
+                this.retrievalBinding(access),
+                asOf,
+                snapshots,
+              );
         }),
       );
     } catch {

@@ -32,16 +32,21 @@ function joinsWord(left: string, right: string): boolean {
   );
 }
 
-function containsQuote(text: string, quote: string): boolean {
-  const haystack = flat(text),
-    needle = flat(quote);
-  if (!needle) {
+const BOUNDARY_CHARS = 3;
+const DATE_SUFFIX_CHARS = 6;
+const LOOKAHEAD = DATE_SUFFIX_CHARS + BOUNDARY_CHARS;
+
+function containsQuote(haystack: string, needle: string, from = 0, final = true): boolean {
+  if (!needle.trim()) {
     return false;
   }
   const period = /(?:^|[^\p{L}\p{N}])(\d{4}(?:-\d{2})?)$/u.exec(needle)?.[1];
-  for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + 1)) {
-    const before = haystack.slice(Math.max(0, at - 3), at);
-    const after = haystack.slice(at + needle.length, at + needle.length + 3);
+  for (let at = haystack.indexOf(needle, from); at >= 0; at = haystack.indexOf(needle, at + 1)) {
+    if (!final && at + needle.length + LOOKAHEAD > haystack.length) {
+      return false;
+    }
+    const before = haystack.slice(Math.max(0, at - BOUNDARY_CHARS), at);
+    const after = haystack.slice(at + needle.length, at + needle.length + BOUNDARY_CHARS);
     if (joinsWord(before, needle)) {
       continue;
     }
@@ -57,6 +62,20 @@ function containsQuote(text: string, quote: string): boolean {
     }
   }
   return false;
+}
+
+export function matchSavedPassage(quote: string) {
+  let tail = "";
+  let from = 0;
+  return (chunk: string, final = false) => {
+    const text = tail + chunk;
+    if (containsQuote(text, quote, from, final)) {
+      return true;
+    }
+    tail = text.slice(-(quote.length + LOOKAHEAD + BOUNDARY_CHARS));
+    from = tail.length < text.length ? BOUNDARY_CHARS : from;
+    return false;
+  };
 }
 
 function fileReader(tool: OpenClawPluginToolContext) {
@@ -121,8 +140,9 @@ export async function checkSavedSources(
         .split(/\r?\n/u)
         .slice(file.startLine - 1, file.endLine)
         .join("\n");
-      if (!containsQuote(lines, file.quote)) {
-        missing = `${displayPath(file.path)} no longer has this quote where it was saved${containsQuote(text, file.quote) ? " (the same words appear elsewhere in the file)" : ""}`;
+      const quote = flat(file.quote);
+      if (!containsQuote(flat(lines), quote)) {
+        missing = `${displayPath(file.path)} no longer has this quote where it was saved${containsQuote(flat(text), quote) ? " (the same words appear elsewhere in the file)" : ""}`;
         break;
       }
       shown ??= file;

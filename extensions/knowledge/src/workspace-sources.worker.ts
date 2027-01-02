@@ -18,16 +18,20 @@ export function recordWorkspaceSource(db: DatabaseSync, row: Row): void {
   );
 }
 
-export function matchesSavedQuote(db: DatabaseSync, source: Row): boolean | undefined {
-  const row = executeSqliteQueryTakeFirstSync(
+export function savedQuoteSource(db: DatabaseSync, scope: string, artifact: string) {
+  return executeSqliteQueryTakeFirstSync(
     db,
     getNodeSqliteKysely<StorageTables>(db)
       .selectFrom("workspace_quote_sources_v1")
       .select(["workspace", "path", "start_line", "end_line"])
-      .where("scope", "=", source.scope)
-      .where("artifact", "=", source.artifact)
+      .where("scope", "=", scope)
+      .where("artifact", "=", artifact)
       .where("start_line", ">", 0),
   );
+}
+
+export function matchesSavedQuote(db: DatabaseSync, source: Row): boolean | undefined {
+  const row = savedQuoteSource(db, source.scope, source.artifact);
   return (
     row &&
     row.workspace === source.workspace &&

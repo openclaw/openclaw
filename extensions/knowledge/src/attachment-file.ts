@@ -11,7 +11,7 @@ import {
   type AttachInput,
   type AttachOutput,
 } from "./attachment-contract.js";
-import { evidencePassageReader, inspectEvidence } from "./evidence-files.js";
+import { evidencePassageReader, type inspectEvidence, withEvidenceFile } from "./evidence-files.js";
 import { Evidence } from "./model.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import {
@@ -20,6 +20,7 @@ import {
   type RememberInput,
 } from "./remember-contract.js";
 import { expandEvidence } from "./source-descriptors.js";
+import { matchSavedPassage } from "./source-freshness.js";
 import { readSourceDescriptor } from "./source-records.js";
 
 export async function attachWorkspaceFile(
@@ -141,6 +142,7 @@ export async function retainRememberDocument(
   current: () => void,
   attach: (chunk: AttachInput) => Promise<AttachOutput>,
   quoteOnly: boolean,
+  isSavedQuote: (artifact: string) => boolean,
 ) {
   const range = { start_line: document.start_line, end_line: document.end_line };
   const quote = excerpt.replace(/\r\n/g, "\n");
@@ -150,32 +152,29 @@ export async function retainRememberDocument(
       ...range,
       attribution:
         original.filename === REMEMBER_QUOTE_FILENAME &&
-        original.attribution?.startsWith("Document: ")
+        original.attribution?.startsWith("Document: ") &&
+        isSavedQuote(original.path)
           ? original.attribution
           : `Document: ${original.filename ?? path.basename(original.path)}`,
       ...(Check(Evidence.properties.quote, quote) ? { quote } : {}),
     },
     passage: passage.excerptTruncated ? undefined : passage.excerpt,
   });
+  const read = (evidence: Parameters<typeof evidencePassageReader>[0]) =>
+    evidencePassageReader(evidence, REMEMBER_EXCERPT_MAX_BYTES, undefined, matchSavedPassage(quote));
   if ("source" in document) {
     const original = expandEvidence(document, (file) => readSourceDescriptor(root, file));
-    return result(
-      original,
-      inspectEvidence(root, { ...original, quote }, REMEMBER_EXCERPT_MAX_BYTES),
-    );
+    return result(original, withEvidenceFile(root, original.path, read({ ...original, quote })));
   }
   current();
   const filename = path.basename(document.filePath);
-  const readPassage = evidencePassageReader(
-    {
-      ...range,
-      path: document.filePath,
-      filename,
-      quote,
-      sha256: document.sha256 ?? null,
-    },
-    REMEMBER_EXCERPT_MAX_BYTES,
-  );
+  const readPassage = read({
+    ...range,
+    path: document.filePath,
+    filename,
+    quote,
+    sha256: document.sha256 ?? null,
+  });
   return withWorkspaceFile(workspace, document.filePath, async (fd, stat, filePath) => {
     const passage = readPassage(fd, stat.size);
     if (quoteOnly) {

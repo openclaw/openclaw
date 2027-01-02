@@ -157,11 +157,15 @@ When a claim’s attribution starts with `Document:` and a space, you get a
 `knowledge_lookup` and `knowledge_record` results. When the chat may use `read`,
 Knowledge reads the file the quote came from through that tool and reports
 `verified` (the quote is still on the lines it was saved from) or `changed` (it
-isn't). An empty file counts as changed. A year quoted from a date still matches
-if the date has the same year.
+isn't). Empty and whitespace-only files count as changed. A year quoted from a
+date still matches if the date has the same year. When you save a quote, use a
+complete name or number. For example, `ocl-guest` cannot stand for
+`ocl-guest-east`.
 Knowledge reports `unavailable` when the chat cannot read the file as requested,
 the file is missing, the saved passage exceeds 16 KiB, or Knowledge has no
-workspace file on record.
+workspace file on record. If you cite just part of a saved quote, Knowledge
+checks the corresponding lines in the original file. When it cannot tell which
+lines they were, it reports `unavailable`.
 For multiple citations, a changed passage takes precedence. Knowledge reports
 `verified` only when it can check every citation and all still match.
 Knowledge records the file for quotes saved with a `filePath` citation and for
@@ -172,7 +176,9 @@ was saved.
 
 The Knowledge Index lists these claims by ID. The agent uses `knowledge_record`
 when available. It can also check claims with `knowledge_lookup` or
-`knowledge_grep`. General memory search and the attribution line of a saved
+`knowledge_grep`. If an owner’s private chat has no way to retrieve the record,
+the agent gets the saved title labeled as an unchecked snapshot.
+General memory search and the attribution line of a saved
 record identify the quote as an unchecked snapshot.
 `knowledge_records`, `knowledge_timeline` and `knowledge_evidence_read` show saved
 text without a check.

@@ -256,6 +256,48 @@ it("checks each cited passage when a claim has two attached files", async () => 
   });
 });
 
+it("keeps a narrower citation on its original workspace line", async () => {
+  const { f, tool, context } = await registered();
+  const workspace = path.dirname(f.root);
+  const file = path.join(workspace, "meeting.md");
+  context.workspaceDir = workspace;
+  context.sessionFileRead = async () => readFileSync(file, "utf8");
+  const excerpt = "Meet on Tuesday.\nUse Room 12.";
+  writeFileSync(file, `# Meeting\n${excerpt}\n`);
+  const saved = await tool("knowledge_remember", {
+    quoteOnly: true,
+    attribution: { filePath: "meeting.md", start_line: 2, end_line: 3 },
+    excerpt,
+    items: [{ kind: "fact", text: "The meeting is on Tuesday." }],
+  });
+  const original = await tool("knowledge_record", { id: saved.items[0].id, includeEvidence: true });
+  const room = await tool("knowledge_remember", {
+    attribution: { source: original.evidence[0].source, start_line: 2, end_line: 2 },
+    excerpt: "Use Room 12.",
+    items: [{ kind: "fact", text: "The meeting is in Room 12." }],
+  });
+  const check = async () => (await tool("knowledge_record", { id: room.items[0].id })).record;
+  expect(await check()).toMatchObject({
+    attribution: "Document: meeting.md",
+    sourceCheck: { status: "verified" },
+  });
+  writeFileSync(file, "# Meeting\nUse Room 12.\nMeet on Tuesday.\n");
+  expect((await check()).sourceCheck.status).toBe("changed");
+});
+
+it("derives the label of an ordinary upload even when its name matches a saved quote", async () => {
+  const { tool, attach } = await registered();
+  const excerpt = "The site opens in June.";
+  const upload = await attach(excerpt, "Document: Field Notes", "knowledge-quote.txt");
+  const saved = await tool("knowledge_remember", {
+    attribution: { source: upload.source, start_line: 1, end_line: 1 },
+    excerpt,
+    items: [{ kind: "fact", text: excerpt }],
+  });
+  const { record } = await tool("knowledge_record", { id: saved.items[0].id });
+  expect(record.attribution).toBe("Document: knowledge-quote.txt");
+});
+
 it("checks a year quoted from a full date at the saved precision", async () => {
   const { f, tool, context } = await registered();
   const workspace = path.join(path.dirname(f.root), "workspace");
@@ -264,7 +306,15 @@ it("checks a year quoted from a full date at the saved precision", async () => {
   context.sessionFileRead = async ({ path: target }: { path: string }) =>
     readFileSync(target, "utf8");
   const file = path.join(workspace, "publication.md");
-  writeFileSync(file, "Published: 2026-12-27");
+  writeFileSync(file, "Published: 2026-12-27\nWi-Fi: ocl-guest-east");
+  await expect(
+    tool("knowledge_remember", {
+      attribution: { filePath: "publication.md", start_line: 2, end_line: 2 },
+      quoteOnly: true,
+      excerpt: "Wi-Fi: ocl-guest",
+      items: [{ kind: "fact", text: "The network is ocl-guest." }],
+    }),
+  ).rejects.toThrow(/locator/i);
   const saved = await tool("knowledge_remember", {
     attribution: { filePath: "publication.md", start_line: 1, end_line: 1 },
     quoteOnly: true,

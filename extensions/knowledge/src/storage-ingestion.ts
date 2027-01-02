@@ -60,7 +60,11 @@ import {
   type Prepared,
 } from "./storage-types.js";
 import { digest } from "./vault.js";
-import { matchesSavedQuote, recordWorkspaceSource } from "./workspace-sources.worker.js";
+import {
+  matchesSavedQuote,
+  recordWorkspaceSource,
+  savedQuoteSource,
+} from "./workspace-sources.worker.js";
 
 const RELINK_BASIS = {
   page: "recorded source page",
@@ -778,6 +782,7 @@ export class StorageIngestion extends StorageLifecycle {
             access.assertCurrent,
             (chunk) => this.attach(chunk, access),
             quoteOnly,
+            (artifact) => this.store.withDatabase((db) => !!savedQuoteSource(db, scope, artifact)),
           );
           if ("evidence" in cited) {
             document = cited;
