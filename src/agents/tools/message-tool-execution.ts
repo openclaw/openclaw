@@ -537,6 +537,7 @@ function* createMessageToolSteps(
         channel: broadcastAccountPlan ? undefined : scope.channel,
         ...(broadcastAccountPlan ? { channels: broadcastAccountPlan.secretChannels } : {}),
         accountId: scope.accountId,
+        defaultAccountWhenMissing: action === "send",
       });
       const cfg = (
         await resolveCommandSecretRefsViaGateway({

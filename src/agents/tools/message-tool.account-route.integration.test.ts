@@ -1,13 +1,25 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  mintMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../../gateway/message-action-turn-capability.js";
+import { resolveMessageOperationAccountRoute } from "../../gateway/server-methods/send-account-route.js";
+import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
+import * as runs from "../../infra/agent-run-registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
+import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createMessageTool } from "./message-tool-execution.js";
+import { messageGatewayContext } from "./message-tool-execution.test-support.js";
 
 vi.mock("../../infra/outbound/channel-resolution.js", async (importOriginal) => {
   const actual =
@@ -182,3 +194,124 @@ it.each([
     }
   },
 );
+
+it("gateway credential scope keeps an unavailable sibling out of a default send", async () => {
+  const state = await createOpenClawTestState({
+    env: {
+      OPENCLAW_GATEWAY_URL: undefined,
+      OPENCLAW_GATEWAY_PORT: undefined,
+      OPENCLAW_GATEWAY_TOKEN: undefined,
+    },
+  });
+  const operationalRunInstance = createOperationalRunInstanceRef("gateway-account-route");
+  const authority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
+  const sessionKey = "agent:main:signal:ops:direct:+15555550199";
+  const delivered: string[] = [];
+  const capability = mintMessageActionTurnCapability({
+    agentId: "main",
+    runId: operationalRunInstance.runId,
+    sessionKey,
+    requesterAccountId: "ops",
+    toolContext: { currentChannelProvider: "signal", currentChannelId: "+15555550199" },
+  });
+  try {
+    const config: OpenClawConfig = {
+      agents: { entries: { main: {} }, defaults: { workspace: state.workspaceDir } },
+      plugins: { allow: ["telegram"] },
+      channels: {
+        telegram: {
+          enabled: true,
+          defaultAccount: "ops",
+          accounts: {
+            ops: { botToken: "123456:synthetic-ops-token" },
+            broken: {
+              botToken: { source: "env", provider: "default", id: "ACCOUNT_ROUTE_MISSING_TOKEN" },
+            },
+          },
+        },
+      },
+    };
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({
+        id: "telegram",
+        config: {
+          listAccountIds: () => ["ops", "broken"],
+          defaultAccountId: () => "ops",
+          resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
+          isConfigured: () => true,
+        },
+      }),
+      actions: {
+        describeMessageTool: () => ({ actions: ["send"] }),
+        resolveExecutionMode: () => "gateway",
+      },
+      outbound: {
+        deliveryMode: "direct",
+        sendText: async () => {
+          throw new Error("The Gateway owns this send");
+        },
+      },
+      messaging: {
+        normalizeTarget: (target) => target,
+        targetResolver: { looksLikeId: () => true, hint: "target" },
+      },
+    };
+    setRuntimeConfigSnapshot(config, config);
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", source: "test", plugin }], { config }),
+    );
+    const handler: GatewayRequestHandler = async ({ params, respond }) => {
+      const args = asOptionalRecord(params.params) ?? {};
+      const route = await resolveMessageOperationAccountRoute({
+        cfg: config,
+        channel: "telegram",
+        plugin,
+        accountIds: [params.accountId, args.accountId],
+        conflictMessage: "conflicting test accounts",
+      });
+      delivered.push(route.effectiveAccountId);
+      respond(true, {
+        ok: true,
+        channel: "telegram",
+        accountId: route.effectiveAccountId,
+        messageId: "gateway-sent",
+      });
+    };
+    const context = messageGatewayContext(() => config, handler);
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey,
+        operationalRunInstance,
+        gatewayContextResolver: () => context,
+        receiptAuthority: () => {
+          if (runs.getActiveAgentRunDelegatedAuthority(operationalRunInstance) !== authority) {
+            throw new Error("test run is no longer active");
+          }
+        },
+      },
+      () =>
+        createMessageTool({
+          config,
+          agentId: "main",
+          runId: operationalRunInstance.runId,
+          agentSessionKey: sessionKey,
+          messageActionTurnCapability: capability,
+          currentChannelProvider: "signal",
+          currentChannelId: "+15555550199",
+          agentAccountId: "ops",
+        }).execute("gateway-send", {
+          action: "send",
+          channel: "telegram",
+          target: "123456789",
+          message: "gateway account proof",
+        }),
+    );
+    expect(delivered).toEqual(["ops"]);
+  } finally {
+    revokeMessageActionTurnCapability(capability);
+    runs.releaseAgentRunDelegatedAuthority(authority);
+    clearRuntimeConfigSnapshot();
+    await state.cleanup();
+  }
+});
