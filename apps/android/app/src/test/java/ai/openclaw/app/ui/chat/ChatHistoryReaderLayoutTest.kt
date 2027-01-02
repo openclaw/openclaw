@@ -82,6 +82,13 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun mediaResolverStaysReadyWhileConnectedChatSwitchChecksHealth() {
+    assertEquals(true, chatMediaResolverReady(healthOk = false, gatewayOffline = false))
+    assertEquals(true, chatMediaResolverReady(healthOk = true, gatewayOffline = false))
+    assertEquals(false, chatMediaResolverReady(healthOk = false, gatewayOffline = true))
+  }
+
+  @Test
   fun coldHistoryOpensAtLatestMessageOnFirstLayout() {
     assertFirstHistoryLayout(hasNewer = false)
   }
