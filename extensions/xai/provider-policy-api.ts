@@ -8,7 +8,7 @@ import { resolveXaiCatalogEntry } from "./model-definitions.js";
 import {
   isXaiGrok43ModelId,
   normalizeXaiModelId,
-  normalizeXaiReasoningEfforts,
+  resolveXaiReasoningEfforts,
   resolveXaiIdReasoningEfforts,
 } from "./model-id.js";
 import { isXaiProviderId } from "./provider-id.js";
@@ -32,14 +32,12 @@ export function resolveThinkingProfile(
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  const listedEfforts = normalizeXaiReasoningEfforts(ctx.compat?.supportedReasoningEfforts ?? []);
-  const bundled = resolveXaiIdReasoningEfforts(modelId);
-  const efforts = listedEfforts.length ? listedEfforts : bundled;
+  const efforts = resolveXaiReasoningEfforts(modelId, ctx.compat);
   if (!efforts.length) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
   const levels: ProviderThinkingProfile["levels"] =
-    isGrok43 && efforts.join(",") === bundled.join(",")
+    isGrok43 && efforts.join(",") === resolveXaiIdReasoningEfforts(modelId).join(",")
       ? [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }]
       : efforts.map((effort) => ({ id: effort === "none" ? "off" : effort }));
   const catalogDefault = catalog?.compat?.defaultThinkingLevel ?? (isGrok43 ? "low" : "high");

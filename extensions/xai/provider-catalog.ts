@@ -18,19 +18,22 @@ import {
   XAI_DEFAULT_MAX_TOKENS,
   XAI_UNKNOWN_MODEL_COST,
 } from "./model-definitions.js";
-import { normalizeXaiReasoningEfforts } from "./model-id.js";
+import {
+  normalizeXaiReasoningEfforts,
+  resolveXaiReasoningEfforts,
+  XAI_GROK_5_BETA,
+  XAI_GROK_5_SUBSCRIPTION_WINDOW,
+} from "./model-id.js";
+import { XAI_GROK_OAUTH_BASE_URL } from "./provider-routing.js";
 
 const PROVIDER_ID = "xai";
 const XAI_MODELS_ENDPOINT = `${XAI_BASE_URL}/models`;
-const XAI_GROK_OAUTH_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
 const XAI_GROK_OAUTH_MODELS_ENDPOINT = `${XAI_GROK_OAUTH_BASE_URL}/models`;
 const XAI_MODELS_CACHE_TTL_MS = 60_000;
 const XAI_GROK_OAUTH_MODELS_CACHE_TTL_MS = 60_000;
 const XAI_GROK_OAUTH_REASONING_MODEL_IDS = new Set(["grok-composer-2.5-fast"]);
 
-export function isXaiGrokProxyBaseUrl(baseUrl: string | undefined): boolean {
-  return URL.parse(baseUrl ?? "")?.href.replace(/\/+$/u, "") === XAI_GROK_OAUTH_BASE_URL;
-}
+export { isXaiGrokProxyBaseUrl } from "./provider-routing.js";
 
 export function buildXaiProvider(
   api: ModelProviderConfig["api"] = "openai-responses",
@@ -96,9 +99,10 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
   ) {
     return undefined;
   }
+  const beta = fallback?.id === XAI_GROK_5_BETA;
   const contextWindow =
     readLiveModelCatalogPositiveSafeIntegerField(row, ["context_window", "contextWindow"]) ??
-    fallback?.contextWindow ??
+    (beta ? XAI_GROK_5_SUBSCRIPTION_WINDOW : fallback?.contextWindow) ??
     XAI_DEFAULT_CONTEXT_WINDOW;
   const maxTokens =
     readLiveModelCatalogPositiveSafeIntegerField(row, [
@@ -118,22 +122,37 @@ function buildXaiOauthModelFromLiveRow(row: unknown): ModelDefinitionConfig | un
     row && typeof row === "object" && "reasoning_efforts" in row
       ? row.reasoning_efforts
       : undefined;
-  const supportedReasoningEfforts =
-    supportsReasoningEffort === true && Array.isArray(listedEfforts)
-      ? normalizeXaiReasoningEfforts(
-          listedEfforts.map((entry) =>
-            entry && typeof entry === "object" && "value" in entry ? entry.value : entry,
-          ),
-        )
-      : [];
+  const listed = Array.isArray(listedEfforts)
+    ? normalizeXaiReasoningEfforts(
+        listedEfforts.map((entry) =>
+          entry && typeof entry === "object" && "value" in entry ? entry.value : entry,
+        ),
+      )
+    : undefined;
+  const supportedReasoningEfforts = beta
+    ? resolveXaiReasoningEfforts(
+        XAI_GROK_5_BETA,
+        {
+          supportsReasoningEffort,
+          supportedReasoningEfforts: listed,
+        },
+        contextWindow,
+      )
+    : supportsReasoningEffort === true
+      ? listed
+      : undefined;
   const {
     thinkingLevels: _levels,
     defaultThinkingLevel: _default,
     ...bundledCompat
   } = fallback?.compat ?? {};
   const compat =
-    supportedReasoningEfforts.length > 0
-      ? { ...bundledCompat, supportedReasoningEfforts }
+    supportedReasoningEfforts && (beta || supportedReasoningEfforts.length > 0)
+      ? {
+          ...bundledCompat,
+          supportedReasoningEfforts,
+          supportsReasoningEffort: supportedReasoningEfforts.length > 0,
+        }
       : fallback?.compat;
 
   return {

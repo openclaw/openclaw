@@ -33,9 +33,34 @@ export const XAI_REASONING_EFFORTS = [
   "max",
 ] as const;
 export type XaiReasoningEffort = (typeof XAI_REASONING_EFFORTS)[number];
+export const XAI_GROK_5_BETA = "grok-5-beta";
+export const XAI_GROK_5_SUBSCRIPTION_WINDOW = 256000;
 
 export function normalizeXaiReasoningEfforts(values: readonly unknown[]): XaiReasoningEffort[] {
   return XAI_REASONING_EFFORTS.filter((effort) => values.includes(effort));
+}
+
+export function resolveXaiReasoningEfforts(
+  id: string,
+  compat?: {
+    supportsReasoningEffort?: boolean;
+    supportedReasoningEfforts?: readonly string[] | null;
+  } | null,
+  subscriptionWindow?: number,
+): XaiReasoningEffort[] {
+  if (compat?.supportsReasoningEffort === false) {
+    return [];
+  }
+  const listed = compat?.supportedReasoningEfforts;
+  const bundled = resolveXaiIdReasoningEfforts(id);
+  const efforts = listed ? normalizeXaiReasoningEfforts(listed) : bundled;
+  if (id !== XAI_GROK_5_BETA || subscriptionWindow === undefined) {
+    return efforts;
+  }
+  return efforts.filter(
+    (effort) =>
+      bundled.includes(effort) && (effort !== "max" || (listed && subscriptionWindow >= 576000)),
+  );
 }
 
 export function isXaiGrok43ModelId(id: string): boolean {

@@ -20,6 +20,7 @@ vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMo
 import plugin from "./index.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildLiveXaiProvider } from "./provider-catalog.js";
+import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 import setupPlugin from "./setup-api.js";
 import { captureXaiRequest } from "./test-helpers.js";
 
@@ -460,6 +461,49 @@ describe("xai provider plugin", () => {
       expect(result.models[0]?.compat).not.toHaveProperty("thinkingLevels");
     },
   );
+
+  it.each([
+    { row: {}, expected: ["low", "medium", "high"] },
+    { row: { context_window: 256000, supports_reasoning_effort: false }, expected: [] },
+    { row: { supports_reasoning_effort: true, reasoning_efforts: [] }, expected: [] },
+    {
+      row: { supports_reasoning_effort: true, reasoning_efforts: ["high", "max"] },
+      expected: ["high"],
+    },
+    {
+      row: { context_window: 576000, supports_reasoning_effort: true },
+      expected: ["low", "medium", "high"],
+    },
+    {
+      row: {
+        context_window: 576000,
+        supports_reasoning_effort: true,
+        reasoning_efforts: ["medium", "max"],
+      },
+      expected: ["medium", "max"],
+    },
+  ])("bounds Grok 5 Beta OAuth efforts for $row", async ({ row, expected }) => {
+    mockXaiRuntimeOAuth();
+    stubXaiModels({ id: "grok-5-beta", api_backend: "responses", ...row });
+    const { provider, result } = await runXaiCatalog();
+    const model = result.models[0];
+    assert(model);
+    expect(model.contextWindow).toBe(row.context_window ?? 256000);
+    const runtime = applyXaiRuntimeModelCompat(model);
+    for (const { compat } of [model, runtime]) {
+      expect(compat?.thinkingLevels).toBeUndefined();
+      expect(compat?.supportedReasoningEfforts).toEqual(expected);
+      expect(compat?.supportsReasoningEffort).toBe(expected.length > 0);
+      const profile = provider.resolveThinkingProfile?.({
+        provider: "xai",
+        modelId: model.id,
+        reasoning: model.reasoning,
+        compat,
+      });
+      expect(profile?.levels.map(({ id }) => id)).toEqual(expected.length ? expected : ["off"]);
+    }
+    expect(runtime.thinkingLevelMap.max === "max").toBe(expected.includes("max"));
+  });
 
   it("lets a known subscription model's listed efforts replace its bundled profile", async () => {
     mockXaiRuntimeOAuth();

@@ -2,6 +2,12 @@ import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runti
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { isXaiProviderId } from "./provider-id.js";
 
+export const XAI_GROK_OAUTH_BASE_URL = "https://cli-chat-proxy.grok.com/v1";
+
+export function isXaiGrokProxyBaseUrl(baseUrl: string | undefined): boolean {
+  return URL.parse(baseUrl ?? "")?.href.replace(/\/+$/u, "") === XAI_GROK_OAUTH_BASE_URL;
+}
+
 function resolveHostname(value: string): string | undefined {
   return URL.parse(value)?.hostname.toLowerCase();
 }
