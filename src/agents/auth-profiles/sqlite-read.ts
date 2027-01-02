@@ -12,7 +12,10 @@ import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema
 import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
 import { lendReusableSqliteSnapshot } from "../../infra/sqlite-snapshot-reuse.js";
-import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
+} from "../../infra/sqlite-snapshot-source.js";
 import {
   assertDatabasePathIdentityAsync,
   inspectDatabasePathIdentity,
@@ -235,6 +238,9 @@ export async function prepareAgentAuthProfileRowsRead(options: {
     }
     if (!identity.key.startsWith("file:")) {
       return missing;
+    }
+    if (isArtifactPreservingStateRead("agent")) {
+      await prepareArtifactPreservingSqliteRead(databasePath, controller.signal, "pending");
     }
     const inspection = getArtifactPreservingSqliteRead(databasePath);
     if (inspection) {

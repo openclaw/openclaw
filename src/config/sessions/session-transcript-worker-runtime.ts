@@ -3,7 +3,10 @@ import {
   hasSqliteDatabaseSchemaAdmissionForPath,
   hasSqliteDatabaseSchemaAdmissionForIdentity,
 } from "../../infra/sqlite-database-admission.js";
-import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
+} from "../../infra/sqlite-snapshot-source.js";
 import type { DatabaseFileIdentity } from "../../infra/sqlite-worker-identity.js";
 import { estimateWorkerInputBytes } from "../../infra/worker-input-bytes.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
@@ -293,6 +296,13 @@ export function retainSessionHistoryWorkerDatabase(
                       owned.nativeLanes.has(requestLane) ? "retained" : "admission",
                     );
                 await options.prepareRead?.(validation);
+                if (preserveSourceArtifacts && diagnosticOperation === "session-exact-entries") {
+                  await prepareArtifactPreservingSqliteRead(
+                    database.path,
+                    requestSignal,
+                    "pending",
+                  );
+                }
                 return runSessionReadWithCapacityWait(
                   () => {
                     const attemptRemaining = remainingTime();
