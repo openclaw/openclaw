@@ -562,7 +562,6 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
             unregisterRoutes.push(
               registerPluginHttpRoute({
                 path: routePath,
-                jsonNotFoundForDescendants: routePath === "/a2a/v1",
                 auth: "plugin",
                 match: "exact",
                 pluginId: "a2a",

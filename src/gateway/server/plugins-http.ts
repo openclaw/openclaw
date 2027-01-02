@@ -5,7 +5,6 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/index.js";
-import { sendJson } from "../../infra/http-json.js";
 import { GatewayRequestAuthorityExpiredError } from "../../infra/operator-authority-error.js";
 import type { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
@@ -14,7 +13,6 @@ import {
   markPluginHttpRequestClientIp,
   permitsLegacyPluginRoute,
 } from "../../plugins/http-legacy-listener.js";
-import { getPluginHttpRouteCanonicalPath } from "../../plugins/http-path.js";
 import { isPlainPluginHttpRoute } from "../../plugins/http-registry.js";
 import {
   respondPluginHttpRouteHandoff,
@@ -255,7 +253,6 @@ function createPluginRouteRuntimeScope(params: {
 }
 
 export type PluginRouteDispatchContext = {
-  controlUiBasePath?: string;
   gatewayAuthSatisfied?: boolean;
   gatewayRequestAuth?: AuthorizedGatewayHttpRequest;
   gatewayRequestOperatorScopes?: readonly string[];
@@ -322,21 +319,6 @@ export function createGatewayPluginRequestHandler(params: {
       }
     }
     if (matchedRoutes.length === 0) {
-      const basePath = dispatchContext?.controlUiBasePath;
-      const { pathname, canonicalPath } = pathContext;
-      if (
-        !legacyRequest &&
-        !ingress &&
-        !(basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))) &&
-        routes.some(
-          (route) =>
-            route.jsonNotFoundForDescendants &&
-            canonicalPath.startsWith(`${getPluginHttpRouteCanonicalPath(route)}/`),
-        )
-      ) {
-        sendJson(res, 404, { error: "Not found" });
-        return true;
-      }
       return false;
     }
     const requiresGatewayAuth = matchedPluginRoutesRequireGatewayAuth(matchedRoutes);

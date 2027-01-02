@@ -100,7 +100,6 @@ export type PluginHttpRouteRegistration = {
   reportsUpgradeAcceptance?: boolean;
   auth: OpenClawPluginHttpRouteAuth;
   match: import("./types.js").OpenClawPluginHttpRouteMatch;
-  jsonNotFoundForDescendants?: boolean;
   gatewayRuntimeScopeSurface?: OpenClawPluginGatewayRuntimeScopeSurface;
   gatewayMethodDispatchAllowed?: boolean;
   nodeCapability?: {

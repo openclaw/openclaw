@@ -27,6 +27,7 @@ import {
   createGatewayPluginRequestHandler,
   shouldEnforceGatewayAuthForPluginPath,
 } from "./server/plugins-http.js";
+import { findMatchingPluginHttpRoutes } from "./server/plugins-http/route-match.js";
 
 type Request = Parameters<typeof sendRequest>[1];
 type ServerOptions = Parameters<typeof withGatewayServer>[0];
@@ -406,6 +407,7 @@ async function withStartedA2aGateway(params: {
   run: (ctx: {
     check: Check;
     registry: ReturnType<typeof createEmptyPluginRegistry>;
+    getDispatcherLoads: () => number;
     stopAccount: () => Promise<void>;
   }) => Promise<void>;
 }) {
@@ -446,6 +448,27 @@ async function withStartedA2aGateway(params: {
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
 
+  let loadedPluginHandler: ReturnType<typeof createGatewayPluginRequestHandler> | undefined;
+  let dispatcherLoads = 0;
+  const handlePluginRequest: ServerOptions["handlePluginRequest"] = async (
+    req,
+    res,
+    pathContext,
+    dispatchContext,
+  ) => {
+    if (!loadedPluginHandler) {
+      if (!pathContext || findMatchingPluginHttpRoutes(registry, pathContext).length === 0) {
+        return false;
+      }
+      dispatcherLoads += 1;
+      loadedPluginHandler = createGatewayPluginRequestHandler({
+        registry,
+        log: createSubsystemLogger("test/gateway-plugin-http"),
+      });
+    }
+    return await loadedPluginHandler(req, res, pathContext, dispatchContext);
+  };
+
   await withTempDir("openclaw-http-ui-", async (directory) => {
     const root = await fs.realpath(directory);
     await fs.writeFile(nodePath.join(root, "index.html"), "<html>spa fallback</html>\n");
@@ -473,19 +496,22 @@ async function withStartedA2aGateway(params: {
         accountLifecycle = Promise.resolve(
           a2aApi.a2aChannelPlugin.gateway!.startAccount!(accountCtx),
         );
-        await vi.waitFor(() =>
-          expect(registry.httpRoutes.some((route) => route.path === "/a2a/v1")).toBe(true),
+        await vi.waitFor(
+          () => expect(registry.httpRoutes.some((route) => route.path === "/a2a/v1")).toBe(true),
+          { timeout: 15_000 },
         );
-        await params.run({ check, registry, stopAccount });
+        await params.run({
+          check,
+          registry,
+          getDispatcherLoads: () => dispatcherLoads,
+          stopAccount,
+        });
       },
       {
         controlUiRoot: { kind: "resolved", path: root },
         controlUiBasePath: params.controlUiBasePath ?? "",
         getRuntimeConfig: () => cfg,
-        handlePluginRequest: createGatewayPluginRequestHandler({
-          registry,
-          log: createSubsystemLogger("test/gateway-plugin-http"),
-        }),
+        handlePluginRequest,
         shouldEnforcePluginGatewayAuth: (pathContext) =>
           shouldEnforceGatewayAuthForPluginPath(registry, pathContext),
         isStartupPluginRuntimeReady: () => true,
@@ -495,9 +521,9 @@ async function withStartedA2aGateway(params: {
   });
 }
 
-it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI SPA", async () => {
+it("returns A2A JSON 404 for unknown /a2a/v1 subpaths before and after lazy plugin dispatch while preserving root UI assets", async () => {
   await withStartedA2aGateway({
-    run: async ({ check, registry, stopAccount }) => {
+    run: async ({ check, registry, getDispatcherLoads, stopAccount }) => {
       for (const headers of [undefined, { accept: "*/*" }] as const) {
         const missing = await check("/a2a/v1/agent-card", 404, { headers });
         expect(missing.setHeader).toHaveBeenCalledWith(
@@ -506,6 +532,28 @@ it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI 
         );
         expect(JSON.parse(missing.getBody())).toEqual({ error: "Not found" });
       }
+      expect(getDispatcherLoads()).toBe(0);
+
+      const assetBeforeLoad = await check("/a2a/v1/assets/app.js", 200);
+      expect(assetBeforeLoad.end).toHaveBeenCalledWith(Buffer.from("// synthetic asset\n"));
+      expect(getDispatcherLoads()).toBe(0);
+
+      for (const discoveryPath of ["/.well-known/agent-card.json", "/.well-known/agent.json"]) {
+        const card = await check(discoveryPath, 200);
+        expect(JSON.parse(card.getBody())).toMatchObject({
+          supportedInterfaces: [expect.objectContaining({ protocolBinding: "JSONRPC" })],
+        });
+      }
+      expect(getDispatcherLoads()).toBe(1);
+
+      const missingAfterLoad = await check("/a2a/v1/agent-card", 404, {
+        headers: { accept: "*/*" },
+      });
+      expect(JSON.parse(missingAfterLoad.getBody())).toEqual({ error: "Not found" });
+
+      const assetAfterLoad = await check("/a2a/v1/assets/app.js", 200);
+      expect(assetAfterLoad.end).toHaveBeenCalledWith(Buffer.from("// synthetic asset\n"));
+
       for (const [method, reqPath] of [
         ["POST", "/a2a/v1/agent-card"],
         ["GET", "/a2a/v1/.well-known/agent-card.json"],
@@ -519,13 +567,6 @@ it("returns A2A JSON 404 for unknown /a2a/v1 subpaths instead of the Control UI 
       expect(JSON.parse(unauthRpc.getBody())).toMatchObject({
         error: expect.stringContaining("Unauthorized"),
       });
-
-      for (const discoveryPath of ["/.well-known/agent-card.json", "/.well-known/agent.json"]) {
-        const card = await check(discoveryPath, 200);
-        expect(JSON.parse(card.getBody())).toMatchObject({
-          supportedInterfaces: [expect.objectContaining({ protocolBinding: "JSONRPC" })],
-        });
-      }
 
       for (const uiPath of ["/", "/settings", "/a2a/v10"]) {
         const page = await check(uiPath, 200, { headers: { accept: "*/*" } });
