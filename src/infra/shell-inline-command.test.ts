@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   advancePosixInlineOptionScan,
+  isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePowerShellInlineCommandMatch,
@@ -10,6 +11,8 @@ describe("resolveInlineCommandMatch", () => {
   it.each([
     [["bash", "-lc", "echo hi"], {}, "echo hi", 2],
     [["sh", "-cecho hi"], { allowCombinedC: true }, "echo hi", 1],
+    [["sh", "-c echo hi "], { allowCombinedC: true }, " echo hi ", 1],
+    [["bash", "-ec", "\tprintf ok\n"], { allowCombinedC: true }, "\tprintf ok\n", 2],
     [["bash", "-cx", "echo hi"], { allowCombinedC: true }, "echo hi", 2],
     [["bash", "-cs", "echo hi"], { allowCombinedC: true }, "echo hi", 2],
     [["bash", "+", "+xc", "-", "report"], { allowCombinedC: true }, "report", 4],
@@ -105,6 +108,14 @@ describe("resolveInlineCommandMatch", () => {
       resolveInlineCommandMatch(["bash", "--", "-lc", "echo hi"], POSIX_INLINE_COMMAND_FLAGS),
     ).toEqual({ command: null, valueTokenIndex: null });
   });
+});
+
+it.each([
+  [' \t$0 "$@"\n', true],
+  ['\u00a0$0 "$@"', false],
+  ['$0\u2003"$@"', false],
+] as const)("recognizes shell separators in positional carriers %j", (script, expected) => {
+  expect(isDirectShellPositionalCarrierCommand(script)).toBe(expected);
 });
 
 const encoded = "VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIABoAGkA";

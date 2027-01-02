@@ -528,6 +528,18 @@ describe("hardenApprovedExecutionPaths", () => {
     });
   });
 
+  it.runIf(process.platform !== "win32").each(["-c", "-lc"])(
+    "preserves line padding when preparing sh %s",
+    async (flag) => {
+      const rawCommand = "\n\tcat report \n";
+      const command = ["/bin/sh", flag, rawCommand];
+      expect(await buildSystemRunApprovalPlan({ command, rawCommand })).toMatchObject({
+        ok: true,
+        plan: { argv: command },
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     ["x=local", "python3"],
     ["x=local", "command python3"],

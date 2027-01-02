@@ -191,6 +191,11 @@ describe("command explainer tree-sitter runtime", () => {
       String.raw`printf \u03bb\U0001F980`,
     ],
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
+    [
+      "sh -c ' \t\u00a0report input\u2003 '",
+      ["\u00a0report", "input\u2003"],
+      "\u00a0report input\u2003",
+    ],
     ["sh -c '[ ]'", ["[", "]"], "[ ]"],
     ["sh -c '[ ok ]'", ["[", "ok", "]"], "[ ok ]"],
     ['sh -c true""', ["true"], "true"],
@@ -210,6 +215,11 @@ describe("command explainer tree-sitter runtime", () => {
     expect(source.slice(command.span.startIndex, command.span.endIndex)).toBe(rawCommand);
     expect(command.span.startIndex).toBe(source.indexOf(rawCommand));
     expect(command.span.startPosition).toEqual({ row: 0, column: source.indexOf(rawCommand) });
+  });
+
+  it("keeps trailing data on a wrapped heredoc line", async () => {
+    const payload = "cat <<EOF\nline\nEOF ";
+    await expectSourceRisk("sh -c '" + payload + "'", { kind: "shell-wrapper", payload });
   });
 
   it("keeps both executable boundaries across nested quote joins", async () => {

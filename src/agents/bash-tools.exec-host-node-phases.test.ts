@@ -9,6 +9,7 @@ import {
   invokeNodeSystemRun,
 } from "./bash-tools.exec-host-node-failure.js";
 import {
+  analyzeNodeApprovalRequirement,
   dispatchNodeSystemRun,
   resolveNodeExecutionTarget,
 } from "./bash-tools.exec-host-node-phases.js";
@@ -311,6 +312,31 @@ function createDirectNodeRun(signal?: AbortSignal): DirectNodeRun {
     },
   };
 }
+
+it.each(["darwin", "linux"])(
+  "reviews the prepared %s shell argument verbatim",
+  async (platform) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "cat report\u00a0";
+    const argv = ["/bin/sh", platform === "darwin" ? "-c" : "-lc", command];
+    const commandText = argv.slice(0, 2).join(" ") + ' "' + command + '"';
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform, argv },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: undefined,
+        sessionKey: undefined,
+        plan: { argv, commandText, cwd: request.workdir ?? null, agentId: null, sessionKey: null },
+      },
+      hostSecurity: "full",
+      hostAsk: "off",
+    });
+    expect(result.autoReviewArgv).toEqual(["cat", "report\u00a0"]);
+  },
+);
 
 describe("direct node run", () => {
   beforeEach(() => {

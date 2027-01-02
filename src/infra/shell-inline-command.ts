@@ -217,6 +217,26 @@ export function advancePosixInlineOptionScan(token: string, shell: string): numb
   return 1;
 }
 
+function isShellBoundaryWhitespace(charCode: number): boolean {
+  return charCode === 0x20 || charCode === 0x09 || charCode === 0x0a;
+}
+
+export function trimShellBoundaryWhitespace(command: string): string {
+  let start = 0;
+  let end = command.length;
+  while (start < end && isShellBoundaryWhitespace(command.charCodeAt(start))) {
+    start += 1;
+  }
+  while (end > start && isShellBoundaryWhitespace(command.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  return command.slice(start, end);
+}
+
+function inlineCommandValue(value: string | undefined): string | null {
+  return value && trimShellBoundaryWhitespace(value) ? value : null;
+}
+
 export function resolveInlineCommandMatch(
   argv: readonly string[],
   flags: ReadonlySet<string>,
@@ -245,7 +265,7 @@ export function resolveInlineCommandMatch(
       !exact && options.allowCombinedC ? parseCombinedCommandFlag(token, shell) : null;
     if (exact || combined) {
       if (combined && combined.attachedCommand !== null) {
-        return { command: combined.attachedCommand.trim() || null, valueTokenIndex: i };
+        return { command: inlineCommandValue(combined.attachedCommand), valueTokenIndex: i };
       }
       let commandIndex = i + 1 + (combined?.separateValueCount ?? 0);
       if (scanAfterC) {
@@ -261,8 +281,7 @@ export function resolveInlineCommandMatch(
         }
       }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
-      const command = argv[commandIndex]?.trim();
-      return { command: command ? command : null, valueTokenIndex };
+      return { command: inlineCommandValue(argv[commandIndex]), valueTokenIndex };
     }
     if (terminator) {
       break;
@@ -281,14 +300,13 @@ export function resolveInlineCommandMatch(
 }
 
 export function isDirectShellPositionalCarrierCommand(command: string): boolean {
-  const trimmed = command.trim();
-  const shellWhitespace = String.raw`[^\S\r\n]+`;
+  const shellWhitespace = String.raw`[ \t]+`;
   const positionalZero = String.raw`(?:\$(?:0|\{0\})|"\$(?:0|\{0\})")`;
   const positionalArg = String.raw`(?:\$(?:[@*]|[1-9]|\{[@*1-9]\})|"\$(?:[@*]|[1-9]|\{[@*1-9]\})")`;
   return new RegExp(
     `^(?:exec${shellWhitespace}(?:--${shellWhitespace})?)?${positionalZero}(?:${shellWhitespace}${positionalArg})*$`,
     "u",
-  ).test(trimmed);
+  ).test(trimShellBoundaryWhitespace(command));
 }
 
 function powerShellSwitchKey(token: string): string | undefined {

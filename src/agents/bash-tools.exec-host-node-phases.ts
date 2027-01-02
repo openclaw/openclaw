@@ -265,20 +265,6 @@ function resolveNodeDispatch(
   return { resolved, reusable };
 }
 
-function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
-  const extracted = extractShellCommandFromArgv([...argv]);
-  if (extracted) {
-    return extracted;
-  }
-  const executable = argv[0]?.split(/[\\/]/).pop()?.toLowerCase();
-  const flag = argv[1]?.trim();
-  const payload = argv[2]?.trim();
-  if (argv.length === 3 && executable === "sh" && flag === "-lc" && payload) {
-    return payload;
-  }
-  return null;
-}
-
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
@@ -673,32 +659,30 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string | null | undefined,
     cwd: string | undefined,
   ) => {
-    const normalizedCommand = command?.trim();
-    if (!normalizedCommand) {
+    if (!command) {
       return;
     }
-    if (entries.some((entry) => entry.command.trim() === normalizedCommand && entry.cwd === cwd)) {
+    if (entries.some((entry) => entry.command === command && entry.cwd === cwd)) {
       return;
     }
     entries.push({
-      command: normalizedCommand,
+      command,
       cwd,
-      allowlistEval: await evaluateCommand(normalizedCommand, cwd),
+      allowlistEval: await evaluateCommand(command, cwd),
     });
   };
   const preparedCommand = resolveSystemRunCommandRequest({
     command: params.prepared.argv,
     rawCommand: params.prepared.rawCommand,
   });
-  const preparedShellPayload =
-    extractPreparedNodeShellPayload(params.prepared.argv) ??
-    (preparedCommand.ok ? preparedCommand.shellPayload : null);
+  const preparedShellPayload = preparedCommand.ok
+    ? preparedCommand.shellPayload
+    : extractShellCommandFromArgv(params.prepared.argv);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
-  const autoReviewBindingCommand = preparedShellPayload?.trim() || approvalCommand;
+  const autoReviewBindingCommand = preparedShellPayload ?? approvalCommand;
   const autoReviewBindingEval =
     bindingCommandEvals.find(
-      (entry) =>
-        entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
+      (entry) => entry.command === autoReviewBindingCommand && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
@@ -808,7 +792,7 @@ export async function analyzeNodeApprovalRequirement(params: {
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEligible =
-              !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
+              !preparedShellPayload || entry.command === preparedShellPayload;
             const evidence = allowlistEligible ? preparedDispatch?.resolved : undefined;
             const allowlistEval = await evaluateCommand(
               entry.command,

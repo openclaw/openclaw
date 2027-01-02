@@ -17,6 +17,24 @@ test.each([
   expect(extractShellCommandFromArgv(argv)).toBe(expected);
 });
 
+test.each(["-c", "-lc"])("binds the original sh %s argument for both request forms", (flag) => {
+  const payload = " \tcat report\u00a0";
+  const command = ["/bin/sh", flag, payload];
+  for (const rawCommand of [payload, formatExecCommand(command)]) {
+    expect(resolveSystemRunCommandRequest({ command, rawCommand })).toMatchObject({
+      ok: true,
+      shellPayload: payload,
+    });
+  }
+  expect(resolveSystemRunCommandRequest({ command, rawCommand: "cat report" }).ok).toBe(false);
+  expect(
+    resolveSystemRunCommandRequest({
+      command: ["/bin/sh", flag, "cat report"],
+      rawCommand: payload,
+    }).ok,
+  ).toBe(false);
+});
+
 test("keeps rawless sh -lc fail-closed", () => {
   expect(extractShellCommandFromArgv(["/bin/sh", "-lc", "echo hi"])).toBeNull();
 });
