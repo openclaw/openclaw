@@ -36,6 +36,32 @@ async function capturePermissionPicker(
 }
 
 suite.define(() => {
+  it("follows the chosen model's native permissions without reloading", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const id = "acp-antigravity";
+      const agentRuntime = { id, source: "model" as const, nativePermissionsLabel: "Antigravity" };
+      await installMockGateway(page, {
+        agentModel: "openai/gpt-5.5",
+        models: [
+          { provider: "openai", id: "gpt-5.5", name: "GPT 5.5" },
+          { provider: id, id: "auto", name: "Antigravity", agentRuntime },
+        ],
+      });
+      await page.goto(suite.server.baseUrl + "new?agent=main");
+      for (const model of ["acp-antigravity/auto", "openai/gpt-5.5"]) {
+        await page.locator("[data-chat-model-select]").click();
+        await page.locator("[data-chat-model-search]").fill(model.split("/")[0]!);
+        await page.locator(`[data-chat-model-option="${model}"]`).click();
+        await page.locator("[data-chat-permission-select]").click();
+        for (const mode of ["read-only", "guarded", "workspace"]) {
+          const item = page.locator(`[data-chat-permission-option="${mode}"]`);
+          expect(await item.isDisabled()).toBe(model === "acp-antigravity/auto");
+        }
+        await page.keyboard.press("Escape");
+      }
+    });
+  });
+
   it.each([
     { scope: "operator.admin", mode: "full", label: "Full access" },
     { scope: "operator.write", mode: "workspace", label: "Auto-review" },

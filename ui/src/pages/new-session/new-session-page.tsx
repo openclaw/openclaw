@@ -197,6 +197,7 @@ function DraftBlock(props: {
     <Show when={!catalog.isTarget(props.page().data)}>
       <ChatPermissionPicker
         canSelectFull={place().isAdmin()}
+        nativePermissionsLabel={place().modelControl.resolveAgentRuntime()?.nativePermissionsLabel}
         defaultMode={
           place().selectedAgent()?.newSessionPermissionMode ??
           place().selectedAgent()?.defaultPermissionMode
@@ -327,7 +328,7 @@ function DraftBlock(props: {
           data-tone="info"
           role="status"
         >
-          <div class="agent-chat__composer-status-band">
+          <div class="agent-chat__composer-status-band agent-chat__composer-status-band--wrap">
             <span class="agent-chat__composer-status-icon" aria-hidden="true">
               <Icon name="info" />
             </span>

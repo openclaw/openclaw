@@ -91,6 +91,8 @@ function captureSessionRowPolicy(params: {
         },
       },
       workspaceEnvironment: harness.workspaceEnvironment && { ...harness.workspaceEnvironment },
+      nativePermissionsLabel:
+        harness.executionEnvironment === "host-only" ? harness.label : undefined,
       supports: typeof harness.supports === "function",
       ownership: typeof harness.resolveSessionRuntimeOwnership === "function",
       asyncOwnership: typeof harness.resolveSessionRuntimeOwnershipAsync === "function",

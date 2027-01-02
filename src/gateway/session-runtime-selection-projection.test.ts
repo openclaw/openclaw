@@ -125,7 +125,7 @@ it.each([
             : undefined;
         if (expectedRuntime) {
           expect(row.agentRuntime).toMatchObject(expectedRuntime);
-          expect(patched.resolved?.agentRuntime).toEqual(expectedRuntime);
+          expect(patched.resolved?.agentRuntime).toMatchObject(expectedRuntime);
         }
         expect(buildGatewaySessionSnapshot({ sessionRow: row }).runtimeSelectionLocked).toBe(
           locked,

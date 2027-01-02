@@ -40,6 +40,9 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
   const defaultMode = createMemo(() => props.picker.defaultMode);
   const participant = createMemo(() => props.picker.participant);
   const canSelectFull = createMemo(() => props.picker.canSelectFull);
+  const nativePermissionsLabel = createMemo(() => props.picker.nativePermissionsLabel);
+  const nativeRuntime = (mode: PermissionSelection) =>
+    mode && mode !== "full" ? nativePermissionsLabel() : undefined;
   const items = createMemo<MenuItem[]>(
     () => [
       {
@@ -57,21 +60,29 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
       ).map((mode, index): MenuItem => {
         const value = mode ?? DEFAULT_PERMISSION_VALUE;
         const selected = selectedMode() === mode;
-        const locked = mode === "full" && !canSelectFull();
+        const adminLocked = mode === "full" && !canSelectFull();
+        const runtime = nativeRuntime(mode);
+        const reason = runtime
+          ? t("chat.permissionControls.nativePermissions", { runtime })
+          : adminLocked
+            ? t("chat.permissionControls.fullRequiresAdmin")
+            : undefined;
+        const checked = selected && !adminLocked;
         const label = mode ? modeLabel(mode) : agentDefaultLabel(defaultMode());
         const fullAccess = mode === "full" || (mode === null && defaultMode() === "full");
         return {
           id: value,
-          label: locked ? `${label}. ${t("chat.permissionControls.fullRequiresAdmin")}` : label,
+          label: reason ? `${label}. ${reason}` : label,
           type: "radio",
           checked: selected,
-          disabled: disabled() || locked,
+          disabled: disabled() || Boolean(reason),
           closeOnSelect: false,
           class: [
             "chat-controls__permission-option",
             {
               "chat-controls__permission-option--selected": selected,
               "chat-controls__permission-option--full": fullAccess,
+              "chat-controls__permission-option--locked": Boolean(reason),
               "chat-controls__permission-option--pending": selected && pending(),
             },
           ],
@@ -79,7 +90,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
             "data-chat-permission-option": value,
             "data-chat-permission-shortcut": String(index + 1),
             "data-shortcut": String(index + 1),
-            title: locked ? t("chat.permissionControls.fullRequiresAdmin") : undefined,
+            title: reason,
           },
           icon: (
             <span class="chat-controls__permission-option-icon" aria-hidden="true">
@@ -97,22 +108,23 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
                 )}
               </span>
               <span class="chat-controls__permission-option-description">
-                {locked
+                {adminLocked
                   ? t("chat.permissionControls.requiresAdmin")
-                  : mode
-                    ? t(`chat.permissionControls.modes.${mode}.description`)
-                    : t("chat.permissionControls.defaultDescription")}
+                  : (reason ??
+                    (mode
+                      ? t(`chat.permissionControls.modes.${mode}.description`)
+                      : t("chat.permissionControls.defaultDescription")))}
               </span>
             </span>
           ),
           details: (
             <span class="chat-controls__permission-option-state" aria-hidden="true">
-              {locked && (
+              {reason && !checked && (
                 <span class="chat-controls__permission-lock">
                   <Icon name="lock" />
                 </span>
               )}
-              {selected && !locked && (
+              {checked && (
                 <span class="chat-controls__inline-select-check">
                   {pending() ? <span class="btn__spinner" /> : <Icon name="check" />}
                 </span>
@@ -136,6 +148,7 @@ export function ChatPermissionPickerContent(props: ChatPermissionPickerContentPr
     }
     if (
       !disabled() &&
+      !nativeRuntime(mode) &&
       (mode !== "full" || props.picker.canSelectFull) &&
       mode !== (props.picker.mode ?? null)
     ) {

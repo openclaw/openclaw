@@ -38,6 +38,15 @@ it("materializes hosted-workspace metadata from a managed harness without freezi
         throw new Error("Row presentation must not run a model");
       },
     });
+    builder.createApi(record, { config: cfg }).registerAgentHarness({
+      id: "native-fixture",
+      label: "Native fixture",
+      executionEnvironment: "host-only",
+      supports: () => ({ supported: true }),
+      async runAttempt() {
+        throw new Error("Row presentation must not run a model");
+      },
+    });
     const previousRegistry = captureActivePluginRegistrySnapshot();
     setActivePluginRegistry(builder.registry);
     try {
@@ -61,6 +70,7 @@ it("materializes hosted-workspace metadata from a managed harness without freezi
         kind: "provider-hosted",
         label: "Hosted fixture",
       });
+      expect(row.agentRuntime).not.toHaveProperty("nativePermissionsLabel");
       expect(isDeeplyFrozenPlainData(row.agentRuntime)).toBe(true);
       expect(row.agentRuntime?.workspaceEnvironment).not.toBe(managedEnvironment);
       expect(Object.isFrozen(workspaceEnvironment)).toBe(false);
@@ -79,6 +89,13 @@ it("materializes hosted-workspace metadata from a managed harness without freezi
           workspaceEnvironment: { kind: "provider-hosted", label: "Hosted fixture" },
         },
       });
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: key },
+        { ...entry, updatedAt: 3, agentHarnessId: "native-fixture" },
+      );
+      await projection.ensureMaterialized();
+      const native = projection.snapshot(query).row;
+      expect(native?.agentRuntime?.nativePermissionsLabel).toBe("Native fixture");
     } finally {
       restoreActivePluginRegistrySnapshot(previousRegistry);
       await disposePluginRegistryInstances(builder.registry);

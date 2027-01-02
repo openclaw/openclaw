@@ -10,6 +10,7 @@ const catalog = {
       defaultDescription: "Uses this agent’s settings.",
       fullRequiresAdmin: "Only admins can turn on Full access.",
       requiresAdmin: "Requires admin access.",
+      nativePermissions: "Not available for {runtime}.",
       modes: {
         "read-only": {
           description:

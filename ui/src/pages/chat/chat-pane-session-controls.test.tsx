@@ -468,6 +468,53 @@ describe("chat pane composer controls", () => {
     },
   );
 
+  it("locks unavailable modes until a model patch replaces the runtime", async () => {
+    await import("./components/chat-permission-picker-content.tsx");
+    const key = "agent:main:host-only";
+    const entry = { sessionId: "host-only" };
+    const row: GatewaySessionRow = {
+      ...entry,
+      key,
+      kind: "direct",
+      agentRuntime: { id: "muse", source: "model", nativePermissionsLabel: "Muse Code" },
+      permissionMode: "workspace",
+    };
+    const resolved = { agentRuntime: { id: "openclaw", source: "implicit" } };
+    const state = makeChatHost({
+      requestHandlers: { "sessions.patch": { ok: true, key, entry, resolved } },
+      hello: sessionMutationGatewayHello(["operator.admin"]),
+      chatModelSwitchPromises: {},
+      sessionKey: key,
+      sessionsResult: { ...createSessionsListResult(), sessions: [row] },
+    }) as unknown as ChatPageHost;
+    const patch = vi.spyOn(state.sessions, "patch");
+    projectChatFields(state, ["sessionsResult"]);
+    const picker = () => renderControls(state).permissionPicker;
+    const { container } = mountSolid(() => <ChatPermissionPicker {...picker()} />);
+    container.querySelector<HTMLButtonElement>("[data-chat-permission-select]")!.click();
+    const option = (id: string) =>
+      container.querySelector<HTMLButtonElement>(`[data-chat-permission-option="${id}"]`)!;
+    await waitForSolid(() => expect(option("workspace")?.ariaChecked).toBe("true"));
+    const modes = ["read-only", "guarded", "workspace"];
+    for (const id of modes) {
+      expect(option(id).disabled).toBe(true);
+      expect(option(id).textContent).toContain("Not available for Muse Code.");
+      expect(option(id).ariaLabel).toContain("Not available for Muse Code.");
+    }
+    expect(option("workspace").querySelector(".chat-controls__inline-select-check")).not.toBeNull();
+    expect(option("workspace").querySelector(".chat-controls__permission-lock")).toBeNull();
+    expect([option("default").disabled, option("full").disabled]).toEqual([false, false]);
+    for (const digit of ["4", "3"]) {
+      option("default").dispatchEvent(new KeyboardEvent("keydown", { key: digit, bubbles: true }));
+    }
+    expect(patch).not.toHaveBeenCalled();
+    await state.sessions.patch(key, { model: "example/ordinary" }, { deferListRefresh: true });
+    state.sessionsResult = state.sessions.state.result;
+    flush();
+    expect(state.sessionsResult?.sessions[0]?.agentRuntime?.id).toBe("openclaw");
+    expect(modes.every((id) => !option(id).disabled)).toBe(true);
+  });
+
   it("patches a rootless session, clears to default, and locks full access", async () => {
     await import("./components/chat-permission-picker-content.tsx");
     const container = document.createElement("div");

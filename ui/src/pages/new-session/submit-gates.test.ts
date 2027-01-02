@@ -310,6 +310,36 @@ describe("DraftSubmissionFlow submit gates", () => {
     },
   );
 
+  it("blocks restored Auto-review on a host-only model until the user changes permissions", async () => {
+    const agentRuntime = {
+      id: "acp-antigravity",
+      source: "model",
+      nativePermissionsLabel: "Antigravity",
+    };
+    const { context, flow, place } = createDraftFixture({
+      modelCatalog: async () => ({
+        models: [{ provider: "acp-antigravity", id: "auto", name: "Antigravity", agentRuntime }],
+      }),
+    });
+    flow.restoreDraftState({
+      message: "Review changes",
+      attachments: [],
+      visibility: "normal",
+      permissionMode: "workspace",
+    });
+    place.modelControl.load(context, "main", true, { agent: place.selectedAgent() });
+    await place.modelControl.metadataRead;
+    place.modelControl.selectModel("acp-antigravity/auto");
+    expectGate(
+      flow,
+      "permission-mode",
+      "Auto-review isn’t available for Antigravity. Choose another model or permission mode.",
+    );
+    expect(flow.permissionMode).toBe("workspace");
+    flow.setPermissionMode(undefined);
+    expectGate(flow);
+  });
+
   it.each(["creating", "dispatching"] as const)(
     "retries a retained personal-account $0 without consulting the neutral draft model",
     async (phase) => {
