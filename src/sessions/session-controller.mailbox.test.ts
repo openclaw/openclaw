@@ -1021,6 +1021,23 @@ describe("controller mailbox scheduling", () => {
     await releaseClaim(await pausedClaim);
   });
 
+  it("stops optional maintenance for the next message, not for a paused one", async () => {
+    const maintenance = reserveSource({ adapter: { optionalMaintenance: true } });
+    const claim = await claimSessionControllerTask(maintenance, () => {});
+    const paused = reserveSource();
+    paused.paused = true;
+    const pausedClaim = claimSessionControllerTask(paused, () => {});
+    expect(claim.abortController.signal.aborted).toBe(false);
+    const nextClaim = claimSessionControllerTask(reserveSource(), () => {});
+    expect(claim.abortController.signal.aborted).toBe(true);
+    await releaseClaim(claim);
+    await releaseClaim(await nextClaim);
+    expect(paused.claim).toBeUndefined();
+    paused.paused = undefined;
+    paused.mailbox.wake();
+    await releaseClaim(await pausedClaim);
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];
