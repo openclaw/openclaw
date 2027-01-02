@@ -307,6 +307,7 @@ const repositoryScriptEntries = [
   "scripts/build-mac-swift.mts!",
   // CI passes this native test launcher through the Apple command log wrapper.
   "scripts/test-macos-native.mts!",
+  "scripts/test-macos-mlx-native.mts!",
   // CI invokes the settings driver, archive extractor and producer by path.
   "scripts/test-macos-mlx-settings.mts!",
   "scripts/lib/macos-mlx-settings-source.mts!",

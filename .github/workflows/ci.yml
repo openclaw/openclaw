@@ -5661,6 +5661,7 @@ jobs:
         id: mlx-helper
         if: ${{ !cancelled() && steps.select-xcode.outcome == 'success' && steps.macos-node-tooling.outcome == 'success' && matrix.phase == 'mlx' && env.HISTORICAL_TARGET != 'true' }}
         env:
+          FROZEN_TARGET: *frozen_target
           MLX_NATIVE_PROOF: ${{ needs.preflight.outputs.run_mlx_native_proof }}
           NATIVE_STARTED: ${{ steps.swift-cache-clock.outputs.started }}
           CHECKOUT_SHA: *checkout_sha
@@ -5672,7 +5673,14 @@ jobs:
           if [[ "$MLX_NATIVE_PROOF" == "true" ]]; then
             mlx_args+=(--extended)
           fi
-          node scripts/test-macos-mlx-native.mts "${mlx_args[@]}"
+          if [[ -f scripts/test-macos-mlx-native.mts ]]; then
+            node scripts/test-macos-mlx-native.mts "${mlx_args[@]}"
+          elif [[ "$FROZEN_TARGET" == "true" && -f scripts/test-macos-mlx-native.py ]]; then
+            python3 -I -S scripts/test-macos-mlx-native.py "${mlx_args[@]}"
+          else
+            echo "Missing MLX test driver in the selected checkout." >&2
+            exit 1
+          fi
 
       - name: Upload MLX TTS resolution
         if: ${{ always() && matrix.phase == 'mlx' && steps.mlx-helper.outputs.proof-path != '' }}

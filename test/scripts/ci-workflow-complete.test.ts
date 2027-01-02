@@ -803,24 +803,41 @@ ${ciStep("macos-swift-packages", "Install native asset dependencies").run}
   );
 
   it.each([
-    { extended: false, exit: 0 },
-    { extended: false, exit: 1 },
-    { extended: true, exit: 0 },
-    { extended: true, exit: 1 },
+    { driver: "node", frozen: false, extended: false, exit: 0 },
+    { driver: "node", frozen: false, extended: false, exit: 1 },
+    { driver: "node", frozen: false, extended: true, exit: 0 },
+    { driver: "node", frozen: false, extended: true, exit: 1 },
+    { driver: "both", frozen: true, extended: false, exit: 17 },
+    { driver: "python", frozen: true, extended: false, exit: 0 },
+    { driver: "python", frozen: true, extended: false, exit: 19 },
+    { driver: "python", frozen: false, extended: false, exit: 1 },
+    { driver: "missing", frozen: true, extended: false, exit: 1 },
   ])("keeps MLX driver failures and its proof path for %j", (row) => {
     const root = fixture();
     const check = ciStep("macos-swift-packages", "MLX TTS helper build and tests");
+    expect(check.env?.FROZEN_TARGET).toBe("${{ needs.preflight.outputs.frozen_target }}");
+    const node = row.driver === "node" || row.driver === "both";
+    const python = row.driver === "python" || row.driver === "both";
+    if (node) {
+      executable(root, "scripts/test-macos-mlx-native.mts", "");
+    }
+    if (python) {
+      executable(root, "scripts/test-macos-mlx-native.py", "");
+    }
     expect(check.env?.CHECKOUT_SHA).toBe("${{ needs.preflight.outputs.checkout_revision }}");
     const result = run(
       root,
       `
-node() {
+record() {
   printf '%s\\n' "$@" >> "$TRACE"
   return "$DRIVER_EXIT"
 }
+node() { record node "$@"; }
+python3() { record python3 "$@"; }
 ${check.run}
 `,
       {
+        FROZEN_TARGET: String(row.frozen),
         MLX_NATIVE_PROOF: String(row.extended),
         NATIVE_STARTED: "1234",
         DRIVER_EXIT: String(row.exit),
@@ -830,15 +847,23 @@ ${check.run}
     const proof = readFileSync(path.join(root, "outputs"), "utf8")
       .trim()
       .slice("proof-path=".length);
-    const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
-    expect(args).toEqual([
-      "scripts/test-macos-mlx-native.mts",
-      "--proof-dir",
-      proof,
-      "--started",
-      "1234",
-      ...(row.extended ? ["--extended"] : []),
-    ]);
+    const trace = path.join(root, "trace");
+    if (node || (python && row.frozen)) {
+      const command = node
+        ? ["node", "scripts/test-macos-mlx-native.mts"]
+        : ["python3", "-I", "-S", "scripts/test-macos-mlx-native.py"];
+      expect(readFileSync(trace, "utf8").trim().split("\n")).toEqual([
+        ...command,
+        "--proof-dir",
+        proof,
+        "--started",
+        "1234",
+        ...(row.extended ? ["--extended"] : []),
+      ]);
+    } else {
+      expect(existsSync(trace)).toBe(false);
+      expect(result.stderr).toContain("Missing MLX test driver");
+    }
     expect(existsSync(proof)).toBe(true);
     const upload = ciStep("macos-swift-packages", "Upload MLX TTS resolution");
     expect(
