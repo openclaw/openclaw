@@ -34,18 +34,26 @@ import type {
 } from "./chat-header-session-menu-mobile.tsx";
 import type { HeaderMenuSessionAction, HeaderMenuQuickAction } from "./chat-quick-action.tsx";
 import type { ChatSessionSharingProps } from "./chat-session-sharing-shared.tsx";
+import type { ChatSessionVersionsMobileProps } from "./chat-session-versions-mobile.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
-const Content = lazy(() => import("./chat-header-session-menu-content.tsx"), {
-  export: "ChatHeaderSessionMenuContent",
-});
+export const HeaderSessionMenuContent = lazy(
+  () => import("./chat-header-session-menu-content.tsx"),
+  {
+    export: "ChatHeaderSessionMenuContent",
+  },
+);
 
 export type CompactMenuView = CompactSessionMenuView | "sharing" | "view" | "versions";
 export type HeaderMenuVersions = {
   branches: readonly SessionBranch[];
   disabledReason: string | null;
   onSelect: (leafEntryId: string) => void;
+  hidden?: boolean;
+  query?: ChatSessionVersionsMobileProps["query"];
+  onOpenChange?: (open: boolean, close?: () => void) => void;
+  onRetry?: () => void;
 };
 export type HeaderMenuProps = {
   session: SessionMenuData;
@@ -208,7 +216,7 @@ function ChatHeaderSessionMenuShell(
               },
             ])}
           >
-            <Content
+            <HeaderSessionMenuContent
               menuProps={presentation()}
               host={host}
               controls={controls}

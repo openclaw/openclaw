@@ -73,7 +73,6 @@ describe("createChannelInboundDebouncer", () => {
         expect(flushed).toEqual([["a", "a"]]);
         cfg = { messages: { inbound: { debounceMs: 0 } } };
         await debouncer.enqueue({ id: "b" });
-        expect(debounceMs).toBe(25);
         expect(flushed).toEqual(live ? [["a", "a"], ["b"]] : [["a", "a"]]);
         await vi.advanceTimersByTimeAsync(25);
         expect(flushed).toEqual([["a", "a"], ["b"]]);

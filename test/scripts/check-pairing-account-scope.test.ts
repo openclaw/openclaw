@@ -47,7 +47,6 @@ upsertChannelPairing\u{52}equest({ channel: "telegram" });`;
       "src/good.ts":
         'readChannelAllowFromStore("telegram", "user", "work"); const accountId = "work"; upsertChannelPairingRequest({ accountId });',
       "src/ignored.test.ts": read,
-      "src/unrelated.ts": "export const unrelated = () => 1;",
       "extensions/example/edge.test-support.ts": read,
     });
     const run = () =>

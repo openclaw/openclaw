@@ -10,4 +10,5 @@ export type SessionStoreProjectionWorkerInput = {
 export type SessionStoreProjectionWorkerResult = {
   kind: "session-store-projection";
   source?: { identity: string; birthtime?: string; filename: string };
+  membership?: { writeToken: string; unseededKeys: string[] };
 };

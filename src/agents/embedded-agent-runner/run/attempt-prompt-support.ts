@@ -1,4 +1,3 @@
-import { logDecisionToolPrefilter } from "../../../decisions/diagnostics.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -54,6 +53,7 @@ export function createPromptBuildToolPolicy<
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
       >,
+      toolsAllow: string[] | undefined,
     ) => void;
   },
 ) {
@@ -63,7 +63,6 @@ export function createPromptBuildToolPolicy<
   });
   let baseline = captureBaseline();
   let toolsAllow: string[] | undefined;
-  let decisionPruned = false;
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
@@ -78,26 +77,16 @@ export function createPromptBuildToolPolicy<
       applyPromptBuildToolsAllow({
         ...params,
         baseline,
-        toolsAllow: decisionPruned ? [] : toolsAllow,
+        toolsAllow,
       }),
     );
-    params.onApplied?.(current);
+    params.onApplied?.(current, toolsAllow);
     return current;
   };
-  const apply = (nextToolsAllow: string[] | undefined, pruneForDecision = false) => {
-    const modelFacingToolsBefore = current.effectiveTools.length;
+  const apply = (nextToolsAllow: string[] | undefined) => {
     toolsAllow = nextToolsAllow;
-    decisionPruned = pruneForDecision;
     params.onToolsAllow?.(nextToolsAllow);
-    const applied = applyCurrent();
-    if (decisionPruned) {
-      logDecisionToolPrefilter({
-        effect: "applied",
-        modelFacingToolsBefore,
-        modelFacingToolsAfter: applied.effectiveTools.length,
-      });
-    }
-    return applied;
+    return applyCurrent();
   };
   return {
     current,
@@ -134,6 +123,7 @@ export function applyPromptBuildToolsAllow<
   session: Pick<AgentSession, "getActiveToolNames" | "getToolDefinition" | "setActiveToolsByName">;
   toolsAllow?: string[];
   baseline: PromptBuildToolPolicyBaseline;
+  getDeferredEditors?: () => ReadonlySet<string> | undefined;
   effectiveTools: TEffectiveTool[];
   uncompactedEffectiveTools: TUncompactedTool[];
   tools: TTool[];
@@ -153,6 +143,7 @@ export function applyPromptBuildToolsAllow<
     return definition ? [getToolDefinitionSource(definition) ?? definition] : [];
   });
   const promptPolicy = createAgentHarnessPromptToolPolicy({
+    deferredEditors: params.getDeferredEditors?.(),
     diagnosticIdentity: params.diagnosticIdentity,
     tools: registeredTools,
     catalogRef: params.catalogRef,
@@ -208,6 +199,7 @@ type AttemptPromptObservabilityParams = Pick<
   | "channelContext"
   | "chatId"
   | "currentChannelId"
+  | "media"
   | "messageChannel"
   | "messageProvider"
   | "messageTo"
@@ -289,13 +281,14 @@ export function observeEmbeddedAttemptPrompt(input: {
     }
   }
 
-  const promptSkipReason = skipPromptSubmission
-    ? null
-    : resolvePromptSubmissionSkipReason({
-        prompt: input.promptForModel,
-        messages: input.sessionMessages,
-        imageCount: input.imageCount,
-      });
+  const promptSkipReason =
+    skipPromptSubmission || attempt.media?.some((fact) => fact.nativeAudio)
+      ? null
+      : resolvePromptSubmissionSkipReason({
+          prompt: input.promptForModel,
+          messages: input.sessionMessages,
+          imageCount: input.imageCount,
+        });
   if (promptSkipReason) {
     skipPromptSubmission = true;
     const skipContext =

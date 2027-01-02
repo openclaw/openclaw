@@ -1,9 +1,14 @@
 import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
-import { formatUserCliCommand } from "../daemon/durable-service-entrypoint.js";
+import { resolveStateDir } from "../config/paths.js";
+import {
+  formatUserCliCommand,
+  formatUserRecoveryCliCommand,
+} from "../daemon/durable-service-entrypoint.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import type { RuntimeEnv } from "../runtime.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { createQuickstartNotePrompter } from "../system-agent/setup-apply.js";
 import { t } from "../wizard/i18n/index.js";
 import { resolveGatewayStartupTiming } from "./gateway-startup-timing.js";
@@ -20,6 +25,7 @@ export async function runQuickstartForegroundGateway(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   firstRunChat?: boolean;
+  onReady?: () => Promise<void>;
 }): Promise<void> {
   return await withPluginCache(createPluginCache(), async () => {
     const { runtime } = params;
@@ -36,29 +42,29 @@ export async function runQuickstartForegroundGateway(params: {
       modeOverride: "local",
     });
     const authMode = config.gateway?.auth?.mode ?? (credentials.password ? "password" : "token");
+    await closeOpenClawAgentDatabasesAsync(resolveStateDir());
     const gateway = await startOnboardingGatewayProcess();
     const readiness = new AbortController();
     let failed = false;
     try {
       const stopped = gateway.wait.then(() => null);
-      const reachable = await Promise.race([
-        stopped,
-        waitForGatewayReachable({
-          url: links.wsUrl,
-          token: authMode === "token" ? credentials.token : undefined,
-          password:
-            authMode === "password" || authMode === "trusted-proxy"
-              ? credentials.password
-              : undefined,
-          ...resolveGatewayStartupTiming(),
-          signal: readiness.signal,
-        }),
-      ]);
+      const probe = {
+        url: links.wsUrl,
+        token: authMode === "token" ? credentials.token : undefined,
+        password:
+          authMode === "password" || authMode === "trusted-proxy"
+            ? credentials.password
+            : undefined,
+        ...resolveGatewayStartupTiming(),
+        signal: readiness.signal,
+      };
+      const reachable = await Promise.race([stopped, waitForGatewayReachable(probe)]);
       if (!reachable) {
         return;
       }
       let sessionKey: string | null = null;
       if (reachable.ok) {
+        await params.onReady?.();
         if (params.firstRunChat) {
           sessionKey = await requestOnboardingWelcome(config);
         }
@@ -95,7 +101,7 @@ export async function runQuickstartForegroundGateway(params: {
       runtime.log(t("wizard.guided.quickstartForeground"));
       runtime.log(
         t("wizard.guided.quickstartBackground", {
-          command: await formatUserCliCommand("gateway install"),
+          command: await formatUserRecoveryCliCommand("gateway install"),
         }),
       );
       runtime.log(
@@ -108,6 +114,19 @@ export async function runQuickstartForegroundGateway(params: {
         runtime.log(
           `Use ${await formatUserCliCommand("setup")} for the setup assistant. Choose a primary model with ${await formatUserCliCommand("onboard")} before regular agent chat.`,
         );
+      }
+      if (!reachable.ok && params.onReady) {
+        const late = await Promise.race([
+          stopped,
+          waitForGatewayReachable({
+            ...probe,
+            deadlineMs: Number.POSITIVE_INFINITY,
+            pollMs: 5_000,
+          }),
+        ]);
+        if (late?.ok) {
+          await params.onReady();
+        }
       }
       await gateway.wait;
     } catch (error) {

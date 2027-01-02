@@ -312,6 +312,26 @@ describe("commands.list handler", () => {
     expect(commands.find((c) => c.name === "android_only")).toBeUndefined();
   });
 
+  it("filters explicit WebChat commands without narrowing providerless catalogs", async () => {
+    setGatewayRegistry([
+      registration("card", { channels: ["line"] }),
+      registration("controlui", { channels: ["telegram"] }),
+      registration("web", { channels: ["webchat"] }),
+      registration("voice"),
+    ]);
+    for (const [params, expected] of [
+      [{ scope: "text" }, ["card", "controlui", "web", "voice"]],
+      [{ scope: "text", provider: "webchat" }, ["web", "voice"]],
+      [{ scope: "text", provider: "line" }, ["card", "voice"]],
+      [{ scope: "text", provider: "telegram" }, ["controlui", "voice"]],
+      [{ scope: "native" }, ["card", "controlui", "web", "voice"]],
+      [{ scope: "both" }, ["card", "controlui", "web", "voice"]],
+    ] as const) {
+      const commands = await listCommands(params);
+      expect(commands.filter((c) => c.source === "plugin").map((c) => c.name)).toEqual(expected);
+    }
+  });
+
   it.each([false, true])(
     "lists only the request registry's plugin commands (empty=%s)",
     async (empty) => {

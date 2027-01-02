@@ -5,11 +5,9 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
-import {
-  parseApprovalRequestedEvent,
-  resolveApprovalRequest,
-} from "../../../ui/src/app/exec-approval.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { resolveApprovalRequest } from "../../../ui/src/app/approval-records.js";
+import { parseApprovalRequestedEvent } from "../../../ui/src/app/exec-approval.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
@@ -213,7 +211,6 @@ describe("plugin.approval.request delivery routing (real gateway)", () => {
     await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
     envSnapshot.restore();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
   });
 

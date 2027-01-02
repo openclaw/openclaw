@@ -271,6 +271,10 @@ suite.define(() => {
       expect(await page.locator("openclaw-pending-session-create").count()).toBe(0);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
       expect(await getInitialHistoryRequests(gateway)).toEqual(historySubscriptions);
+      await dialog.getByRole("alert").getByText("Synthetic inference unavailable").waitFor();
+      expect(await dialog.locator('input[name="name"]').inputValue()).toBe("New agent");
+      await dialog.locator('[data-action="cancel"]').click();
+      await dialog.waitFor({ state: "hidden" });
       await selectorButton.click();
       await selector.waitFor({ state: "visible" });
       expect(await selector.locator(`[data-value="agent:${agentId}"]`).count()).toBe(0);

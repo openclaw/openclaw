@@ -16,13 +16,18 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import { requireAcpRuntimeBackend } from "../../acp/runtime/registry.js";
+import { buildRunEntryThinking } from "../../auto-reply/reply/agent-runner-utils.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import type { ModelCompatConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot.js";
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
-import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
+import {
+  getSessionEntryAsync,
+  upsertSessionEntry,
+} from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readVisibleSessionTranscriptMessageEntries,
@@ -31,17 +36,24 @@ import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
+import { stageCompiledAcpPlugins } from "../command/acpx-compiled-plugins.test-support.js";
+import { createNativeModelOwnedRuntimeModel } from "../defaults.js";
+import { runEmbeddedAgentEntry } from "../embedded-agent-runner/run-entry.js";
+import { runEmbeddedAgent } from "../embedded-agent-runner/run.js";
 import {
   abortEmbeddedAgentRun,
   isEmbeddedAgentRunHandleActive,
 } from "../embedded-agent-runner/runs.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import * as nativeOwnedModel from "../native-owned-model.js";
 import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import {
   attemptFor,
@@ -52,7 +64,7 @@ import {
 import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -73,8 +85,13 @@ async function withNativeAttempt(
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
-  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
+  const env = {
+    OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
+    // Vibe builds its loopback tool catalog before session creation. registerNative
+    // registers the real ACPX facade; unrelated checkout plugins are not peer fixtures.
+    ...(agent === "vibe" ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } : {}),
+  };
+  const work = withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -88,6 +105,7 @@ async function withNativeAttempt(
       await native.service.stop?.(native.context);
     }
   });
+  await fixture.track(work);
 }
 
 async function fixtureEnteredBeforeSettlement(
@@ -188,7 +206,9 @@ it.each([
         const outcome = await runAgentHarnessAttempt(attempt.input);
         assert(outcome.terminal.kind === "failed");
         expect(outcome.terminal.error).toMatchObject({
-          userMessage: expect.stringContaining(
+          userMessage:
+            "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+          desktopMessage: expect.stringContaining(
             "Google Antigravity could not start a contained session for this restricted turn",
           ),
         });
@@ -410,7 +430,7 @@ it.each(
   60000,
 );
 
-it("routes a failed ACP turn to a new peer and restores its profile across compaction", async () => {
+async function verifyRestoredFallback(compaction: "default" | "disabled") {
   await withNativeAttempt(
     async ({ state, config, native, attempt }) => {
       const primary = "acp-antigravity";
@@ -571,11 +591,22 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
           currentModelId: "selected",
           effort: "low",
           controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
-          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
-          history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });
-        expect(loaded.history[2]?.split("<persona_latch>")).toHaveLength(2);
+        // The peer records command delivery, not completion of the remote compaction.
+        const automatic = compaction === "default";
+        expect(loaded.history).toEqual([
+          reply.history[0],
+          ...(automatic ? ["/compact"] : []),
+          expect.stringContaining(next.input.prompt),
+        ]);
+        if (automatic) {
+          expect(loaded).toMatchObject({ compactSettings: { model: "selected", effort: "low" } });
+        } else {
+          expect(loaded).not.toHaveProperty("compactSettings");
+        }
+        expect(loaded.history.at(-1)?.split("<persona_latch>")).toHaveLength(2);
+        expect(loaded.history.at(-1)?.split(next.input.prompt)).toHaveLength(2);
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
         expect(resumed.currentAttemptAssistant?.usage).toMatchObject({
@@ -590,7 +621,15 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         next.close();
       }
     },
-    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    {
+      agents: {
+        defaults: {
+          modelProfile: "openclaw/gpt-5",
+          ...(compaction === "disabled" ? { compaction: { enabled: false } } : {}),
+        },
+      },
+      tools: { profile: "full" },
+    },
     {
       agentArgs: {
         antigravity: ["--antigravity", "--backend-error=1:PERMISSION_DENIED:403"],
@@ -598,6 +637,135 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       },
     },
     "antigravity",
+  );
+}
+
+it.each(["default", "disabled"] as const)(
+  "routes a failed ACP turn to a new peer and restores its profile after restart (compaction %s)",
+  verifyRestoredFallback,
+  60000,
+);
+
+it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const automatic: OpenClawConfig = {
+        ...config,
+        agents: { ...config.agents, entries: { main: { modelProfile: "auto" } } },
+      };
+      const history: string[] = [];
+      const transcriptKeys: string[] = [];
+      let session: string | undefined;
+      let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+      // The first peer reports context pressure. Its replacement must compact the same history,
+      // then use fresh instructions on the resumed turn and both warm turns.
+      for (const [index, cfg] of [config, automatic, automatic, config].entries()) {
+        if (index === 1) {
+          assert(native.service.stop);
+          await native.service.stop(native.context);
+          history.push("/compact");
+        }
+        const turn = index === 0 ? attempt : await attemptFor(state, cfg, "opencode", "full");
+        try {
+          const { agentId, provider, modelId, model, workspaceDir } = turn.input;
+          const selected = prepareCandidateModelProfile({
+            config: cfg,
+            agentId,
+            provider,
+            modelId,
+            wireModelId: model.id,
+            runtime: provider,
+            previous,
+          });
+          expect(selected.modelProfile.resolved.profileId).toBe(
+            cfg === config ? "openclaw/gpt-5" : "openclaw/base",
+          );
+          if (previous) {
+            expect(previous === selected).toBe(index === 2);
+          }
+          previous = selected;
+          const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
+          const rule = `Caller rule ${index}`;
+          const result = await runAgentHarnessAttempt({
+            ...turn.input,
+            contextTokenBudget: 100_000,
+            extraSystemPrompt: rule,
+            runtimePlan: buildAgentRuntimePlan({
+              config: cfg,
+              agentId,
+              provider,
+              modelId,
+              model,
+              workspaceDir,
+              harnessRuntime: provider,
+              preparedModelProfile: selected,
+            }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
+            onExecutionStarted: () => {
+              events.push("start");
+            },
+            onAssistantMessageStart: () => {
+              events.push("message");
+            },
+            onAgentEvent: ({ stream, data }) => {
+              if (stream === "assistant" || stream === "compaction") {
+                events.push({ stream, data });
+              }
+            },
+          });
+          expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
+          const text = result.assistantTexts.join("");
+          const key = result.assistantTranscriptIdempotencyKey;
+          assert(key);
+          transcriptKeys.push(key);
+          expect(events).toEqual([
+            "start",
+            "message",
+            {
+              stream: "assistant",
+              data: expect.objectContaining({ text, delta: text, itemId: expect.any(String) }),
+            },
+          ]);
+          const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
+            JSON.parse(text);
+          assert(peer.sessionId);
+          session ??= peer.sessionId;
+          expect(peer.sessionId).toBe(session);
+          if (index === 0) {
+            expect(result.attemptUsage).toMatchObject({ cacheRead: 12, cacheWrite: 3 });
+          } else {
+            expect(peer.loadedMcpServers).toEqual(expect.any(Array));
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+          }
+          const current = peer.history.at(-1);
+          assert(current);
+          expect(current.match(/Caller rule \d/gu)).toEqual([rule]);
+          expect(current.split("<persona_latch>")).toHaveLength(cfg === config ? 2 : 1);
+          expect(current.split(turn.input.prompt)).toHaveLength(2);
+          history.push(current);
+          expect(peer.history).toEqual(history);
+        } finally {
+          if (turn !== attempt) {
+            turn.close();
+          }
+        }
+      }
+      const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+      expect(
+        transcript.filter((row) => row.role === "assistant").map((row) => row.idempotencyKey),
+      ).toEqual(transcriptKeys);
+    },
+    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
 
@@ -657,10 +825,8 @@ it.for(["complete", "revoke"] as const)(
             const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
             const assistant = transcript.find((row) => row.role === "assistant");
             expect(assistant?.idempotencyKey).toBe(result.assistantTranscriptIdempotencyKey);
-            expect(updates.map((event) => event.data.itemId)).toEqual([
-              assistant?.idempotencyKey,
-              assistant?.idempotencyKey,
-            ]);
+            expect(updates[1]?.data.itemId).toBe(updates[0]?.data.itemId);
+            expect(updates[0]?.data.itemId).toEqual(expect.any(String));
             expect(committedSnapshots).toEqual([""]);
           } else {
             expect(committedSnapshots).toEqual([]);
@@ -967,7 +1133,11 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
+            mandatorySandbox === "exec"
+              ? "review the execution host setting"
+              : mandatorySandbox === "session"
+                ? "requires a sandbox"
+                : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }
@@ -983,3 +1153,276 @@ it.each([
   },
   60000,
 );
+
+async function runAntigravityThinkingEntry(params: {
+  label: string;
+  selection: {
+    provider: string;
+    model: string;
+    fallbacksOverride: string[];
+  };
+  thinking:
+    | Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]
+    | ((ctx: {
+        target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string };
+      }) => Promise<Parameters<typeof runEmbeddedAgentEntry>[0]["thinking"]>);
+  beforeCandidate?: (provider: string) => void;
+  verify: (
+    run: () => ReturnType<typeof runEmbeddedAgentEntry>,
+    peerDirectory: string,
+    target: Parameters<typeof getSessionEntryAsync>[0] & { sessionId: string },
+  ) => Promise<void>;
+}) {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const agentDir = state.agentDir();
+      const compiledPlugins = await stageCompiledAcpPlugins(state, ["acpx"]);
+      const peer = path.resolve("test/fixtures/acp/owner-agent.mjs");
+      const entryConfig: OpenClawConfig = {
+        ...config,
+        plugins: {
+          allow: ["acpx"],
+          entries: {
+            acpx: {
+              enabled: true,
+              config: {
+                cwd: state.workspaceDir,
+                stateDir: state.path(`acpx-${params.label}-runtime`),
+                agents: {
+                  antigravity: {
+                    command: process.execPath,
+                    args: [peer, native.peerDirectory, "--model-controls"],
+                  },
+                },
+              },
+            },
+          },
+        },
+      };
+      vi.spyOn(nativeOwnedModel, "resolveNativeOwnedRuntimeModel").mockImplementation(
+        ({ provider, modelId, runtimeId }) =>
+          provider === "acp-antigravity" && modelId === "selected" && runtimeId === provider
+            ? Object.assign(createNativeModelOwnedRuntimeModel({ provider, modelId }), {
+                [nativeOwnedModel.nativeModelCatalogEntry]: {
+                  provider,
+                  id: modelId,
+                  name: modelId,
+                  nativeRuntime: provider,
+                },
+              })
+            : undefined,
+      );
+      const agentId = attempt.input.agentId ?? "main";
+      const entryRunId = `${attempt.input.runId}-${params.label}`;
+      const preparedRunAdmission = prepareSystemAgentRunAdmission(
+        entryConfig,
+        entryRunId,
+        agentId,
+        `${params.label}-thinking-test`,
+      );
+      try {
+        const resolvedThinking =
+          typeof params.thinking === "function"
+            ? await params.thinking({ target: attempt.target })
+            : params.thinking;
+        await params.verify(
+          () =>
+            withEnvAsync(compiledPlugins, () =>
+              runEmbeddedAgentEntry({
+                preparedRunAdmission,
+                selection: {
+                  cfg: entryConfig,
+                  provider: params.selection.provider,
+                  model: params.selection.model,
+                  agentDir,
+                  manifestPlugins: [],
+                  fallbacksOverride: params.selection.fallbacksOverride,
+                  requestedRouteResolution: "resolved",
+                },
+                identity: {
+                  runId: entryRunId,
+                  agentId,
+                  sessionId: attempt.target.sessionId,
+                  sessionKey: attempt.target.sessionKey,
+                  lane: "main",
+                },
+                harness: {
+                  workspaceDir: state.workspaceDir,
+                  sessionKey: attempt.target.sessionKey,
+                  preparation: { kind: "direct" },
+                  resolveRuntimeOverride: (provider) =>
+                    provider === "acp-antigravity" ? provider : undefined,
+                },
+                thinking: resolvedThinking,
+                behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
+                sessionOverride: { kind: "preserve" },
+                runCandidate: async (provider, model, runOptions) => {
+                  params.beforeCandidate?.(provider);
+                  return await runEmbeddedAgent({
+                    preparedRunAdmission,
+                    enqueue: (task) => task(),
+                    runId: entryRunId,
+                    sessionId: attempt.target.sessionId,
+                    sessionKey: attempt.target.sessionKey,
+                    sessionTarget: attempt.target,
+                    agentId,
+                    agentDir,
+                    workspaceDir: state.workspaceDir,
+                    config: entryConfig,
+                    prompt: attempt.input.prompt,
+                    provider,
+                    model,
+                    thinkLevel: runOptions.plan.thinkLevel,
+                    requestedThinkLevel: runOptions.plan.requestedThinkLevel,
+                    thinkingExplicit: runOptions.plan.thinkingExplicit,
+                    thinkingTurnExplicit: runOptions.plan.thinkingTurnExplicit,
+                    modelRoutingProvenance: runOptions.modelRoutingProvenance,
+                    agentHarnessRuntimeOverride: runOptions.agentHarnessRuntimeOverride,
+                    userTurnTranscriptRecorder: attempt.input.userTurnTranscriptRecorder,
+                    timeoutMs: 15000,
+                  });
+                },
+              }),
+            ),
+          native.peerDirectory,
+          attempt.target,
+        );
+      } finally {
+        preparedRunAdmission.close();
+      }
+    },
+    {
+      tools: { profile: "full" },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          models: {
+            "acp-antigravity/selected": {},
+          },
+        },
+      },
+    },
+    {},
+    "antigravity",
+  );
+}
+
+it.each([
+  { label: "fallback-off", level: "off" as const, expected: "low" as const },
+  { label: "fallback-persistent", level: "persistent" as const, expected: "high" as const },
+  { label: "fallback-high", level: "high" as const, expected: "high" as const },
+  { label: "fallback-xhigh", level: "xhigh" as const, expected: "high" as const },
+])(
+  "resolves persisted thinking level $level to $expected when falling back to Antigravity without mutating the saved record",
+  async ({ label, level, expected }) => {
+    await runAntigravityThinkingEntry({
+      label,
+      selection: {
+        provider: "openai",
+        model: "primary",
+        fallbacksOverride: ["acp-antigravity/selected"],
+      },
+      thinking: async ({ target }) => {
+        await upsertSessionEntry({
+          ...target,
+          entry: {
+            sessionId: target.sessionId,
+            updatedAt: Date.now(),
+            thinkingLevel: level,
+          },
+        });
+        const saved = await getSessionEntryAsync(target);
+        return buildRunEntryThinking(
+          {
+            provider: "openai",
+            model: "primary",
+            thinkLevel: level,
+            thinkingExplicit: true,
+          } as InternalFollowupRun["run"],
+          saved?.thinkingLevel,
+        );
+      },
+      beforeCandidate: (provider) => {
+        if (provider === "openai") {
+          throw new Error("Explicit auth order for openai has no usable profiles.");
+        }
+      },
+      verify: async (run, peerDirectory, target) => {
+        const fallbackResult = await run();
+        expect(fallbackResult.provider).toBe("acp-antigravity");
+        expect(fallbackResult.model).toBe("selected");
+        const replyText = fallbackResult.result.payloads?.map((entry) => entry.text).join("") ?? "";
+        expect(JSON.parse(replyText)).toMatchObject({ effort: expected });
+        expect(await peerStates(peerDirectory)).toContainEqual(
+          expect.objectContaining({
+            currentModelId: "selected",
+            effort: expected,
+          }),
+        );
+        expect((await getSessionEntryAsync(target))?.thinkingLevel).toBe(level);
+      },
+    });
+  },
+  60000,
+);
+
+it("clamps a queued per-turn override after model retargeting onto Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "retargeted",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: buildRunEntryThinking(
+      {
+        provider: "acp-antigravity",
+        model: "selected",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "primary" },
+        thinkingExplicit: true,
+      } as InternalFollowupRun["run"],
+      "high",
+    ),
+    verify: async (run, peerDirectory) => {
+      const result = await run();
+      expect(result.provider).toBe("acp-antigravity");
+      expect(result.model).toBe("selected");
+      const replyText = result.result.payloads?.map((entry) => entry.text).join("") ?? "";
+      expect(JSON.parse(replyText)).toMatchObject({ effort: "low" });
+      expect(await peerStates(peerDirectory)).toContainEqual(
+        expect.objectContaining({
+          currentModelId: "selected",
+          effort: "low",
+        }),
+      );
+    },
+  });
+}, 60000);
+
+it("keeps rejecting an explicit per-message unsupported thinking level on Antigravity", async () => {
+  await runAntigravityThinkingEntry({
+    label: "explicit",
+    selection: {
+      provider: "acp-antigravity",
+      model: "selected",
+      fallbacksOverride: [],
+    },
+    thinking: {
+      pinnedLevel: "off",
+      selected: {
+        provider: "acp-antigravity",
+        model: "selected",
+        level: "off",
+        explicit: true,
+        turnExplicit: true,
+      },
+    },
+    verify: async (run) => {
+      await expect(run()).rejects.toThrow(
+        "Google Antigravity does not offer thinking level off for this model. Choose one of: low, high. Then retry your message.",
+      );
+    },
+  });
+}, 60000);

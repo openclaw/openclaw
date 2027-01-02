@@ -23,12 +23,14 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  archivePrefix?: string;
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;
@@ -399,6 +401,7 @@ export function canUseUsageCostRollupForPartial(params: {
   }
   if (checkpoint.kind === "jsonl") {
     return (
+      params.file.kind === "jsonl" &&
       checkpoint.parsedOffset <= params.file.size &&
       checkpoint.device === params.file.device &&
       checkpoint.inode === params.file.inode

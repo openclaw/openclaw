@@ -4,7 +4,11 @@ import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { captureAdaptiveGraphDecision } from "./ci-adaptive-decision.mts";
 import { readCiTestLaunchInputs } from "./ci-test-launch-inputs.mts";
-import { collectTestObservations, compactTestObservations } from "./ci-test-observations.mjs";
+import {
+  collectTestObservations,
+  compactTestObservations,
+  maxDependencyEdges,
+} from "./ci-test-observations.mjs";
 
 const MAX_BYTES = 8 * 1024 * 1024;
 const semanticEnv = [
@@ -22,6 +26,60 @@ function readBounded(file: string) {
     throw new Error("Observation input exceeds the byte limit");
   }
   return readFileSync(file, "utf8");
+}
+
+function omitDependencyMetadata(key: string, value: unknown) {
+  return key === "dependencyReason" || key === "dependencySource" ? undefined : value;
+}
+
+function dependencySize(observations: ReturnType<typeof collectTestObservations>) {
+  const lengths = new Map<string, number>();
+  let bytes = 0;
+  let edges = 0;
+  for (const invocation of observations.invocations) {
+    for (const file of invocation.files) {
+      const dependencies = file.dependencies ?? [];
+      edges += dependencies.length;
+      if (edges > maxDependencyEdges) {
+        return { large: true, excessiveEdges: true };
+      }
+      if (bytes >= MAX_BYTES) {
+        continue;
+      }
+      bytes += 2;
+      for (const dependency of dependencies) {
+        let length = lengths.get(dependency);
+        if (length === undefined) {
+          length = Buffer.byteLength(JSON.stringify(dependency)) + 1;
+          lengths.set(dependency, length);
+        }
+        bytes += length;
+        if (bytes >= MAX_BYTES) {
+          break;
+        }
+      }
+    }
+  }
+  return { large: bytes >= MAX_BYTES, excessiveEdges: false };
+}
+
+function serializeExport(exported: { observations: ReturnType<typeof collectTestObservations> }) {
+  const size = dependencySize(exported.observations);
+  if (size.excessiveEdges) {
+    return null;
+  }
+  let output = size.large ? "" : JSON.stringify(exported);
+  if (size.large || Buffer.byteLength(output) >= MAX_BYTES) {
+    const compact = { ...exported, observations: compactTestObservations(exported.observations) };
+    output = JSON.stringify(compact);
+    if (Buffer.byteLength(output) >= MAX_BYTES) {
+      output = JSON.stringify(compact, omitDependencyMetadata);
+    }
+    if (!size.large && Buffer.byteLength(output) >= MAX_BYTES) {
+      output = JSON.stringify(exported, omitDependencyMetadata);
+    }
+  }
+  return Buffer.byteLength(output) < MAX_BYTES ? output : null;
 }
 
 function digest(value: unknown) {
@@ -129,7 +187,7 @@ export function createCiTestObservationCapture(options: {
   const warn = () => console.warn("[adaptive-ci] observation export unavailable; tests unchanged");
 
   return {
-    record(kind: string, value: unknown) {
+    record(kind: string, value: unknown, sourceDependencies?: unknown) {
       if (disabled || !["inventory", "module", "run"].includes(kind)) {
         return;
       }
@@ -215,13 +273,15 @@ export function createCiTestObservationCapture(options: {
             );
           } catch {}
         }
-        const observations =
+        const log = kind === "run" ? records.join("\n") : "";
+        let observations =
           kind === "inventory"
             ? preExecution.observations
             : collectTestObservations(
-                records.join("\n"),
+                log,
                 preExecution.observations.context,
                 dependencies,
+                auditOnly ? undefined : sourceDependencies,
               );
         preparedAt = performance.now();
         const exported = {
@@ -239,24 +299,44 @@ export function createCiTestObservationCapture(options: {
           capturePreparationMs: captureMs + preparedAt - started,
           observations,
         };
-        let output = JSON.stringify(exported);
+        let output = kind === "run" ? serializeExport(exported) : JSON.stringify(exported);
         let omittedDependencies = false;
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          output = JSON.stringify({
-            ...exported,
-            observations: compactTestObservations(observations),
-          });
-        }
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          for (const invocation of observations.invocations) {
-            for (const file of invocation.files) {
-              file.dependencies = null;
+        if (kind === "run" && output === null && sourceDependencies !== undefined) {
+          const projected = observations;
+          observations = collectTestObservations(
+            log,
+            preExecution.observations.context,
+            dependencies,
+          );
+          for (const [index, invocation] of observations.invocations.entries()) {
+            for (const [fileIndex, file] of invocation.files.entries()) {
+              const previous = projected.invocations[index]!.files[fileIndex]!;
+              if (
+                file.dependencies === null &&
+                (previous.dependencies !== null || previous.dependencyReason === "export-limit")
+              ) {
+                file.dependencyReason = "export-limit";
+              }
             }
           }
-          output = JSON.stringify(exported);
+          exported.observations = observations;
+          output = serializeExport(exported);
           omittedDependencies = true;
         }
-        if (Buffer.byteLength(output) > MAX_BYTES) {
+        if (kind === "run" && output === null) {
+          for (const invocation of observations.invocations) {
+            for (const file of invocation.files) {
+              if (file.dependencies !== null) {
+                file.dependencyReason = "export-limit";
+              }
+              file.dependencies = null;
+              delete file.dependencySource;
+            }
+          }
+          output = serializeExport(exported);
+          omittedDependencies = true;
+        }
+        if (output === null || Buffer.byteLength(output) >= MAX_BYTES) {
           throw new Error("Observation export exceeds the byte limit");
         }
         const target = path.join(directory, "observations.json");
@@ -264,7 +344,7 @@ export function createCiTestObservationCapture(options: {
         renameSync(`${target}.tmp`, target);
         if (omittedDependencies) {
           console.warn(
-            "[adaptive-ci] dependency export exceeds byte limit; terminal outcomes retained without dependencies",
+            "[adaptive-ci] dependency export exceeds byte limit; terminal outcomes retained with reduced dependencies",
           );
         }
       } catch {

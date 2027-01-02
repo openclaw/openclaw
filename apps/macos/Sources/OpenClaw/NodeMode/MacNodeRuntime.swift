@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import OpenClawIPC
 import OpenClawKit
@@ -14,6 +15,7 @@ actor MacNodeRuntime {
     private let nodeHostWorker: (any MacNodeHostWorking)?
     private let makeMainActorServices: @Sendable () async -> any MacNodeRuntimeMainActorServices
     private let desktopAvailability: MacDesktopAvailabilityCoordinator?
+    private let windowObservationDirectory: URL?
     // Injectable so tests pin the gate instead of racing on process-global UserDefaults.
     private let computerControlEnabled: @Sendable () -> Bool
     private let computerControlProvider: @Sendable () -> ComputerControlProvider
@@ -36,6 +38,7 @@ actor MacNodeRuntime {
         nodeHostWorker: (any MacNodeHostWorking)? = nil,
         cameraPTZ: any CameraPTZServicing = CameraPTZService(),
         desktopAvailability: MacDesktopAvailabilityCoordinator? = nil,
+        windowObservationDirectory: URL? = nil,
         makeMainActorServices: @escaping @Sendable () async -> any MacNodeRuntimeMainActorServices = {
             await MainActor.run { LiveMacNodeRuntimeMainActorServices() }
         },
@@ -60,6 +63,7 @@ actor MacNodeRuntime {
         self.cameraPTZ = cameraPTZ
         self.makeMainActorServices = makeMainActorServices
         self.desktopAvailability = desktopAvailability
+        self.windowObservationDirectory = windowObservationDirectory
         self.computerControlEnabled = computerControlEnabled
         self.computerControlProvider = computerControlProvider
         self.canvasHostedSurfaceResolver = MacNodeCanvasHostedSurfaceResolver(
@@ -147,6 +151,26 @@ actor MacNodeRuntime {
         var action: String?
     }
 
+    private static func desktopCapabilities(
+        provider: ComputerControlProvider,
+        action: OpenClawComputerActParams?) -> [Capability]
+    {
+        if provider == .peekaboo, action == nil { return [.screenRecording] }
+        if let action, provider.supportsPerAppControl {
+            let scoped = switch action.action {
+            case .listWindows: true
+            case .getWindowState: action.windowRef != nil
+            case .leftClick, .rightClick:
+                action.deliveryMode != .foreground && action.windowRef != nil &&
+                    action.observationId != nil && (action.elementRef != nil ||
+                        (action.action == .leftClick && action.x != nil && action.y != nil))
+            default: false
+            }
+            if scoped { return [.accessibility, .screenRecording, .computerControl] }
+        }
+        return [.accessibility, .eventPosting, .screenRecording, .computerControl]
+    }
+
     private func handleDesktopInvoke(_ req: BridgeInvokeRequest) async -> BridgeInvokeResponse {
         let envelope: DesktopExecutionEnvelope
         do {
@@ -184,14 +208,20 @@ actor MacNodeRuntime {
                 await desktop.finishClose(permit, succeeded: response.ok)
                 return response
             }
+            let provider = self.computerControlProvider()
+            let action: OpenClawComputerActParams?
+            do {
+                action = provider == .peekaboo && req.command == OpenClawComputerCommand.act.rawValue
+                    ? try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON) : nil
+            } catch {
+                return Self.invalidDesktopParamsResponse(req)
+            }
             let permit = try await desktop.admit(executionId: envelope.executionId)
             self.activeDesktopInvokes[req.id] = permit
             defer { self.activeDesktopInvokes.removeValue(forKey: req.id) }
             let services = await self.mainActorServices()
-            let controlsComputer = req.command == OpenClawComputerCommand.act.rawValue ||
-                self.computerControlProvider() == .cua
-            let capabilities: [Capability] = controlsComputer
-                ? [.accessibility, .eventPosting, .screenRecording, .computerControl] : [.screenRecording]
+            let capabilities = Self.desktopCapabilities(provider: provider, action: action)
+            let controlsComputer = capabilities.contains(.computerControl)
             if let error = await services.missingPermissions(
                 capabilities,
                 disabled: controlsComputer && !self.computerControlEnabled() ? [.computerControl] : [])
@@ -199,15 +229,13 @@ actor MacNodeRuntime {
                 await desktop.finishInvocation(permit)
                 throw error
             }
-            guard generation == self.computerInputReleaseGeneration else {
+            guard generation == self.computerInputReleaseGeneration, provider == self.computerControlProvider() else {
                 await desktop.invalidate(permit, reason: "admission-retired")
                 await desktop.finishInvocation(permit)
                 return Self.errorResponse(
                     req, code: .unavailable, message: "UNAVAILABLE: computer control lifecycle changed")
             }
-            if req.command == OpenClawComputerCommand.act.rawValue || self.computerControlProvider() == .cua,
-               !self.computerControlEnabled()
-            {
+            if controlsComputer, !self.computerControlEnabled() {
                 await desktop.invalidate(permit, reason: "computer-disabled")
                 await desktop.finishInvocation(permit)
                 return BridgeInvokeResponse(
@@ -223,7 +251,7 @@ actor MacNodeRuntime {
                     throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                 }
                 try Task.checkCancellation()
-                if self.computerControlProvider() == .cua {
+                if provider == .cua {
                     guard let nodeHostWorker, await nodeHostWorker.supports(req.command) else {
                         await desktop.finishInvocation(permit)
                         return Self.errorResponse(
@@ -243,9 +271,11 @@ actor MacNodeRuntime {
                         throw MacDesktopAvailabilityCoordinator.AvailabilityError.executionClosed
                     }
                     try Task.checkCancellation()
-                    response = req.command == OpenClawScreenCommand.snapshot.rawValue
-                        ? try await self.handleScreenSnapshotInvoke(req, desktopPermit: permit)
-                        : try await self.handleComputerActInvoke(req, desktopPermit: permit)
+                    if let action {
+                        response = try await self.handleComputerActInvoke(req, params: action, desktopPermit: permit)
+                    } else {
+                        response = try await self.handleScreenSnapshotInvoke(req, desktopPermit: permit)
+                    }
                 }
                 try await desktop.validate(permit)
             } catch {
@@ -549,8 +579,8 @@ extension MacNodeRuntime {
     private func handleLocationInvoke(_ req: BridgeInvokeRequest) async throws -> BridgeInvokeResponse {
         let mode = Self.locationMode()
         let params = try Self.decodeOptionalParams(OpenClawLocationGetParams.self, from: req)
-        let desired = params.desiredAccuracy ??
-            (Self.locationPreciseEnabled() ? .precise : .balanced)
+        let preciseAtRequest = Self.locationPreciseEnabled()
+        let desired = params.desiredAccuracy ?? (preciseAtRequest ? .precise : .balanced)
         let services = await mainActorServices()
         if let error = await services.missingPermissions([.location], disabled: mode == .off ? [.location] : []) {
             throw error
@@ -565,11 +595,13 @@ extension MacNodeRuntime {
             ])!
         }
         do {
-            let location = try await services.currentLocation(
+            let fix = try await services.currentLocation(
                 desiredAccuracy: desired,
                 maxAgeMs: params.maxAgeMs,
                 timeoutMs: params.timeoutMs)
-            let isPrecise = await services.locationAccuracyAuthorization() == .fullAccuracy
+            let fullAccuracy = await services.locationAccuracyAuthorization() == .fullAccuracy
+            let preciseEnabled = preciseAtRequest && Self.locationPreciseEnabled()
+            let location = preciseEnabled ? fix : Self.approximateLocation(fix)
             let payload = OpenClawLocationPayload(
                 lat: location.coordinate.latitude,
                 lon: location.coordinate.longitude,
@@ -578,7 +610,7 @@ extension MacNodeRuntime {
                 speedMps: location.speed >= 0 ? location.speed : nil,
                 headingDeg: location.course >= 0 ? location.course : nil,
                 timestamp: ISO8601DateFormatter().string(from: location.timestamp),
-                isPrecise: isPrecise,
+                isPrecise: preciseEnabled && fullAccuracy,
                 source: nil)
             let json = try Self.encodePayload(payload)
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: json)
@@ -597,16 +629,11 @@ extension MacNodeRuntime {
 
     private func handleComputerActInvoke(
         _ req: BridgeInvokeRequest,
+        params: OpenClawComputerActParams,
         desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> BridgeInvokeResponse
     {
         guard self.computerControlEnabled() else {
             throw PermissionManager.missingPermission([(.computerControl, .disabledInOpenClaw)])!
-        }
-        let params: OpenClawComputerActParams
-        do {
-            params = try Self.decodeParams(OpenClawComputerActParams.self, from: req.paramsJSON)
-        } catch {
-            return Self.invalidDesktopParamsResponse(req)
         }
         let releaseGenerationAtStart = self.computerInputReleaseGeneration
         let services = await mainActorServices()
@@ -794,9 +821,9 @@ extension MacNodeRuntime {
 
     func shutdown() async {
         await self.codexThreadCatalogClient.shutdown()
-        // Terminal stop settles computer actions through releaseHeldComputerInput
-        // first, so no window observation can still write a capture.
-        WindowObservationArtifacts.removeAll(in: WindowObservationArtifacts.processDirectory)
+        if let windowObservationDirectory {
+            WindowObservationArtifacts.removeAll(in: windowObservationDirectory)
+        }
     }
 }
 
@@ -913,6 +940,19 @@ extension MacNodeRuntime {
             return true
         }
         return AppDefaults.standard.bool(forKey: locationPreciseKey)
+    }
+
+    private nonisolated static func approximateLocation(_ fix: CLLocation) -> CLLocation {
+        let latitudeStep = 0.02
+        let latitude = (fix.coordinate.latitude / latitudeStep).rounded() * latitudeStep
+        let longitudeStep = latitudeStep / max(cos(latitude * .pi / 180), latitudeStep)
+        let longitude = (fix.coordinate.longitude / longitudeStep).rounded() * longitudeStep
+        return CLLocation(
+            coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: min(180, max(-180, longitude))),
+            altitude: 0,
+            horizontalAccuracy: fix.horizontalAccuracy < 0 ? -1 : max(fix.horizontalAccuracy + 1600, 2000),
+            verticalAccuracy: -1,
+            timestamp: fix.timestamp)
     }
 
     private static func errorResponse(

@@ -28,12 +28,6 @@ vi.mock("../../config/sessions/session-accessor.sqlite-maintenance-kick.js", () 
   kickSessionEntryMaintenanceAfterWrite() {},
 }));
 type Settlement = Parameters<typeof settlePendingFinalDelivery>;
-type PendingUpdate = Partial<
-  Pick<
-    NonNullable<InternalSessionEntry["pendingFinalDelivery"]>,
-    "context" | "deliveries" | "intentId"
-  >
->;
 
 function observeActorCommands(
   hooks: { beforeCommand?: () => void; beforeCommit?: () => void } = {},
@@ -89,6 +83,8 @@ describe("pending-final delivery completion", () => {
   const { sessionId, deliveryId } = completion;
 
   const sessionScope = () => ({ sessionKey, storePath });
+  const seedSession = (pendingFinalDelivery = seed.pendingFinalDelivery) =>
+    replaceSessionEntry(sessionScope(), { ...seed, pendingFinalDelivery });
   const read = (target = sessionScope()) => loadSessionEntry(target);
   const writeSync = (entry: InternalSessionEntry) => replaceSessionEntrySync(sessionScope(), entry);
   const settle = (
@@ -106,14 +102,6 @@ describe("pending-final delivery completion", () => {
     target = completion,
   ) => expect(settle(state, from, options, target)).resolves.toEqual({ state: result });
 
-  async function updatePending(pending: PendingUpdate, scope = { sessionKey, storePath }) {
-    const entry = read()!;
-    await replaceSessionEntry(scope, {
-      ...entry,
-      pendingFinalDelivery: { ...entry.pendingFinalDelivery!, ...pending },
-    });
-  }
-
   function expectPending(state: Parameters<typeof deliveries>[0]) {
     expect(read()?.pendingFinalDelivery).toMatchObject({ deliveries: deliveries(state) });
   }
@@ -124,9 +112,6 @@ describe("pending-final delivery completion", () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-delivery-completion-"));
     storePath = path.join(tmpDir, "sessions.json");
     completion.storePath = storePath;
-    await replaceSessionEntry(sessionScope(), {
-      ...seed,
-    });
   });
 
   afterEach(async () => {
@@ -136,6 +121,7 @@ describe("pending-final delivery completion", () => {
   });
 
   it("preserves storage guidance when final delivery settlement has an unknown outcome", async () => {
+    await seedSession();
     const before = read();
     const createActor = sessionActors.createSessionActor;
     vi.spyOn(sessionActors, "createSessionActor").mockImplementation((params) => {
@@ -164,6 +150,7 @@ describe("pending-final delivery completion", () => {
   });
 
   it("settles delivery without host SQL and keeps repeated settlement inert", async () => {
+    await seedSession();
     const sql = observeHostDataSql();
     try {
       await check("delivered");
@@ -203,6 +190,7 @@ describe("pending-final delivery completion", () => {
   });
 
   it("rolls back settled delivery and cleanup together without losing an intervening write", async () => {
+    await seedSession();
     const initial = read()!;
     const preserved = { label: "committed while delivery settled", updatedAt: initial.updatedAt };
     const crash = "synthetic crash before delivery cleanup commit";
@@ -230,6 +218,7 @@ describe("pending-final delivery completion", () => {
   });
 
   it("settles queued final custody through an actor rebase while participant writes queue", async () => {
+    await seedSession();
     await settle("queued", ["prepared"]);
     const competingWrites: Promise<unknown>[] = [];
     const createActor = sessionActors.createSessionActor;
@@ -276,9 +265,10 @@ describe("pending-final delivery completion", () => {
   });
 
   it("admits current custody in one command without a preparatory read", async () => {
+    await seedSession();
     const original = read()!;
     const pending = original.pendingFinalDelivery!;
-    const changedPending = (fields: PendingUpdate) => ({
+    const changedPending = (fields: Partial<Pick<typeof pending, "intentId" | "deliveries">>) => ({
       pendingFinalDelivery: { ...pending, ...fields },
     });
     const beforeCommand = vi.fn<() => void>();
@@ -312,10 +302,8 @@ describe("pending-final delivery completion", () => {
 
   const routeContext = { channel: "telegram", to: "chat-1", accountId: "default" };
 
-  const installContextOnPendingFinal = () => updatePending({ context: routeContext });
-
   it("rechecks the writer before recording identified final delivery", async () => {
-    await installContextOnPendingFinal();
+    await seedSession({ ...seed.pendingFinalDelivery, context: routeContext });
     const initial = read()!;
     await replaceSessionEntry(sessionScope(), { ...initial, activeWriterRunId: "writer-1" });
     const ownedCompletion = {
@@ -356,7 +344,7 @@ describe("pending-final delivery completion", () => {
   it.each(["unknown", "delivered", "prepared", "suppressed"] as const)(
     "settles ambiguous custody as %s",
     async (state) => {
-      await installContextOnPendingFinal();
+      await seedSession({ ...seed.pendingFinalDelivery, context: routeContext });
       if (state === "delivered") {
         await settle("queued", ["prepared"]);
       }
@@ -375,6 +363,7 @@ describe("pending-final delivery completion", () => {
   );
 
   it("tells the next turn once when the channel rejects the final", async () => {
+    await seedSession();
     await settle("queued", ["prepared"]);
     const reason = `Bad Request: message is too long ${"x".repeat(1_000)}`;
     for (let replay = 0; replay < 2; replay += 1) {
@@ -391,19 +380,24 @@ describe("pending-final delivery completion", () => {
   });
 
   it("keeps intentional suppression silent", async () => {
+    await seedSession();
     await check("suppressed", undefined, ["prepared"]);
     expect(peekSystemEvents(sessionKey)).toEqual([]);
   });
 
   it("settles only the custom queue root while another delivery remains queued", async () => {
+    await seedSession();
     const entry = read()!;
     const target = { ...sessionScope(), storePath: path.join(tmpDir, "custom-agent.sqlite") };
     const customScope = { ...target, env: resolveDeliveryQueueStateEnv(tmpDir) };
     const customCompletion = { ...completion, ...target };
-    await updatePending(
-      { deliveries: [...deliveries("prepared"), { id: "delivery-2", state: "queued" }] },
-      customScope,
-    );
+    await replaceSessionEntry(customScope, {
+      ...entry,
+      pendingFinalDelivery: {
+        ...entry.pendingFinalDelivery!,
+        deliveries: [...deliveries("prepared"), { id: "delivery-2", state: "queued" }],
+      },
+    });
 
     await check("delivered", undefined, undefined, { stateDir: tmpDir }, customCompletion);
     expect(read(customScope)?.pendingFinalDelivery?.deliveries).toEqual([

@@ -6,10 +6,12 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { addTestHook } from "../plugins/hooks.test-fixtures.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
@@ -139,8 +141,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     },
   });
   initializeGlobalHookRunner(audit.registry);
-  const first = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
+  const startedGate = createEnteredGate();
   const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
   const tool = wrapToolWithBeforeToolCallHook(
     {
@@ -150,8 +151,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
       parameters: Type.Object({}),
       async execute(_id, params) {
         if (typeof params === "object" && params !== null && Reflect.get(params, "wait")) {
-          started.resolve();
-          await first.promise;
+          await startedGate.hold();
           throw new Error("private-failure");
         }
         return { content: [], details };
@@ -160,9 +160,9 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     { runId: "r", sessionId: "s" },
   );
   const pending = tool.execute("same", { wait: true, secret: "not-for-telemetry" });
-  await started.promise;
+  await startedGate.entered;
   await tool.execute("same", {});
-  first.resolve();
+  startedGate.release();
   await expect(pending).rejects.toThrow("private-failure");
   await tool.execute("blocked", { block: true });
   expect(new Set(hookIds).size).toBe(3);
@@ -215,4 +215,56 @@ it("classifies timeouts, unknown outcomes, cancellations, and exec states accura
       .filter(({ data }) => data.phase === "attempt_completed")
       .map(({ data }) => [data.toolCallId, data.outcome]),
   ).toEqual(rows.map((entry) => [entry[0], entry[3]]));
+});
+
+it("waits for sandbox changes only before tools that read the project folder", async () => {
+  const order: string[] = [];
+  let settle = async () => {
+    order.push("copied");
+  };
+  const run = async (name: string, workspaceAccess?: boolean, args = {}) => {
+    const tool: AnyAgentTool = {
+      name,
+      label: name,
+      description: "Record when the tool runs",
+      parameters: Type.Object({}),
+      async execute() {
+        order.push(name);
+        return { content: [], details: {} };
+      },
+    };
+    if (workspaceAccess !== undefined) {
+      setPluginToolMeta(tool, { pluginId: "fixture", optional: false, workspaceAccess });
+    }
+    await wrapToolWithBeforeToolCallHook(
+      tool,
+      {
+        settleSandboxWorkspace: () => settle(),
+      },
+      { emitDiagnostics: false },
+    ).execute(`call-${name}`, args);
+  };
+  await run("exec");
+  await run("edit");
+  await run("ls");
+  await run("message");
+  await run("subagents");
+  await run("sessions_spawn");
+  expect(order).toEqual(["exec", "edit", "ls", "message", "subagents", "copied", "sessions_spawn"]);
+  settle = async () => {
+    throw new Error("copy refused");
+  };
+  await run("remote_search", false);
+  await expect(run("local_lint", true)).rejects.toThrow("copy refused");
+  await run("sessions_send", undefined, { mode: "notify" });
+  await expect(run("sessions_send")).rejects.toThrow("copy refused");
+  await run("dispatch_action");
+  await run("subagents");
+  await expect(run("sessions_spawn")).rejects.toThrow("copy refused");
+  expect(order.slice(-4)).toEqual([
+    "remote_search",
+    "sessions_send",
+    "dispatch_action",
+    "subagents",
+  ]);
 });

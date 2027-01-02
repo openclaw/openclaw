@@ -1,9 +1,11 @@
+import type { SpawnProcessAdapter } from "../../process/supervisor/types.js";
 import type { SandboxFsBridge, SandboxFsPreparation } from "./fs-bridge.types.js";
 
 export type SandboxBackendId = string;
 
 export type SandboxBackendExecSpec = {
   argv: string[];
+  launch?: (signal: AbortSignal) => Promise<SpawnProcessAdapter>;
   env: NodeJS.ProcessEnv;
   cwd?: string;
   stdinMode: "pipe-open" | "pipe-closed";
@@ -49,6 +51,17 @@ export type SandboxFsBridgeContext = {
   };
 };
 
+type SandboxSkillCopy = {
+  destination: string;
+  files: readonly {
+    path: string;
+    bytes: Uint8Array;
+    sha256: string;
+    executable: boolean;
+  }[];
+  signal: AbortSignal;
+};
+
 export type SandboxBackendHandle = {
   id: SandboxBackendId;
   runtimeId: string;
@@ -65,8 +78,27 @@ export type SandboxBackendHandle = {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
   };
+  skillRuntimeTransport?: {
+    initialWorkspaceCopy?: boolean;
+    /** Required for managed copies. Distinguishes gateways and workspaces sharing a runtime ID. */
+    publicationScope?: string;
+    prepare: (signal?: AbortSignal) => Promise<void>;
+    runCommand: (
+      params: SandboxBackendCommandParams,
+      lookupPaths?: readonly string[],
+    ) => Promise<SandboxBackendCommandResult>;
+    publish?: (
+      params: SandboxSkillCopy & { checkpoint?: () => Promise<void> },
+    ) => Promise<"verified" | "occupied">;
+    verify?: (params: SandboxSkillCopy) => Promise<boolean>;
+    listPublished?: () => Promise<ReadonlyMap<string, string>>;
+    retire?: (
+      params: Pick<SandboxSkillCopy, "destination" | "signal"> & { receipt: string },
+    ) => Promise<void>;
+  };
   buildExecSpec(params: {
     command: string;
+    argv?: readonly string[];
     workdir?: string;
     env: Record<string, string>;
     usePty: boolean;

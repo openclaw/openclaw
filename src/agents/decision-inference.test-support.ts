@@ -6,6 +6,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { DecisionEvaluateOptionsV2 } from "../decisions/execution-types.js";
 import type { DecisionRuntimeV2 } from "../decisions/runtime-types.js";
+import type { DecisionBatchV2 } from "../decisions/types-v2.js";
 import {
   onTrustedInternalDiagnosticEvent,
   resetDiagnosticEventsForTest,
@@ -105,6 +106,47 @@ export async function activateDecisionRegistry(
   });
   expect(registry.diagnostics.filter((item) => item.level === "error")).toEqual([]);
   return registry;
+}
+
+export async function warmPreparedDecisionHttp(
+  registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
+  config: OpenClawConfig,
+  batch: DecisionBatchV2,
+  options: DecisionEvaluateOptionsV2,
+) {
+  const { executePreparedDecision } = await import("./decision-inference.js");
+  const route = config.agents?.defaults?.decisionModel;
+  if (typeof route !== "string" || !route.includes("/")) {
+    throw new Error("Expected an explicit fixture decision route");
+  }
+  const providerId = route.slice(0, route.indexOf("/"));
+  const registration = registry.providers.find(({ provider }) => provider.id === providerId);
+  const provider = registry.decisionProviders.find(({ host }) => host.provider.id === providerId)
+    ?.host.provider;
+  if (!registration || provider?.contractVersion !== 2) {
+    throw new Error(`Missing prepared decision provider: ${providerId}`);
+  }
+  // Warm the fixture's actual credentials and plugin-local lazy HTTP module. Deny only
+  // the final transport admission, leaving the measured SDK call and its budget intact.
+  const denyDispatch = vi.fn(() => false);
+  const outcome = await executePreparedDecision({
+    provider: {
+      ...provider,
+      evaluate: (input, context) =>
+        provider.evaluate(input, { ...context, isAdmissible: denyDispatch }),
+    },
+    registration,
+    batch,
+    modelId: route.slice(providerId.length + 1),
+    config,
+    options,
+    signal: options.signal,
+    deadlineMonotonicMs: Number.POSITIVE_INFINITY,
+    isAdmissible: () => true,
+    resolveReasoning: () => undefined,
+  });
+  expect(denyDispatch).toHaveBeenCalledOnce();
+  expect(outcome).toEqual({ status: "unavailable", reason: "transport" });
 }
 
 export async function warmRegisteredDecisionProvider(

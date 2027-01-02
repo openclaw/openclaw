@@ -161,7 +161,7 @@ type WorkerToolFixture = {
   runId?: string;
 };
 
-export function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
+function prepareWorkerPlacementForTest(params: WorkerToolFixture) {
   const { assignment, config, sessionId } = params;
   const { agentId, permissionMode, workspaceDir: cwd } = assignment;
   const policy = prepareCoreToolPolicy({

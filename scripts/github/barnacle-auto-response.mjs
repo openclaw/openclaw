@@ -9,23 +9,26 @@ import {
   ownershipProtection,
   reader,
   securityProtection,
+  snapshotAfterComment,
   snapshotOf,
   trustedBarnacle,
   verifiedComment,
 } from "./barnacle-state.mjs";
 import {
-  NEEDS_PR_CONTEXT_LABEL,
-  PROOF_SUFFICIENT_LABEL,
-  evaluatePullRequestContext,
-  hasAuthoredPullRequestSection,
-  labelsForPullRequestContext,
-} from "./real-behavior-proof-policy.mjs";
+  ACTIVE_PR_LIMIT as activePrLimit,
+  admissionBody,
+  capacityKey,
+  capacityMessage,
+  currentCapacityEvent,
+  openingRewrite,
+  readContributorCapacity,
+} from "./pr-capacity.mjs";
 
-const activePrLimit = 20;
+const PROOF_SUFFICIENT_LABEL = "proof: sufficient";
 const skillCloseLabel = "r: skill";
 
 const thirdPartyExtensionMessage =
-  "Please publish this as a third-party plugin on [ClawHub](https://clawhub.ai) instead of adding it to the core repo. Docs: https://docs.openclaw.ai/plugin and https://docs.openclaw.ai/clawhub";
+  "Please publish this as a third-party plugin on [ClawHub](https://clawhub.ai) instead of adding it to the core repo. Docs: https://docs.openclaw.ai/tools/plugin and https://docs.openclaw.ai/clawhub";
 
 const rules = [
   {
@@ -49,12 +52,6 @@ const rules = [
       "Please don't make PRs for test failures on main.\n\n" +
       "The team is aware of those and will handle them directly on the codebase, not only fixing the tests but also investigating what the root cause is. Having to sift through test-fix-PRs (including some that have been out of date for weeks...) on top of that doesn't help. There are already way too many PRs for humans to manage; please don't make the flood worse.\n\n" +
       "Thank you.",
-  },
-  {
-    label: "r: too-many-prs",
-    message:
-      `Closing this PR because the author has more than ${activePrLimit} active PRs in this repo. ` +
-      "Please reduce the active PR queue and reopen or resubmit once it is back under the limit. You can close your own PRs to get back under the limit.",
   },
   {
     label: "r: testflight",
@@ -170,7 +167,7 @@ export const managedLabelSpecs = {
   },
   "r: too-many-prs": {
     color: "D93F0B",
-    description: "Auto-close: author has more than twenty active PRs.",
+    description: "New submission exceeds verified active contributor capacity",
   },
   "r: too-many-prs-override": {
     color: "C2E0C6",
@@ -224,14 +221,6 @@ export const managedLabelSpecs = {
     color: "C5DEF5",
     description: "Candidate: refactor/cleanup-only PR without maintainer context.",
   },
-  "triage: blank-template": {
-    color: "C5DEF5",
-    description: "Candidate: PR template appears mostly untouched.",
-  },
-  [NEEDS_PR_CONTEXT_LABEL]: {
-    color: "C5DEF5",
-    description: "Candidate: external PR body lacks required problem context or evidence.",
-  },
   "triage: dirty-candidate": {
     color: "C5DEF5",
     description: "Candidate: broad unrelated surfaces; may need splitting or cleanup.",
@@ -247,12 +236,10 @@ export const managedLabelSpecs = {
 };
 
 export const candidateLabels = {
-  blankTemplate: "triage: blank-template",
   lowSignalDocs: "triage: low-signal-docs",
   docsDiscoverability: "triage: docs-discoverability",
   testOnlyNoBug: "triage: test-only-no-bug",
   refactorOnly: "triage: refactor-only",
-  needsPrContext: NEEDS_PR_CONTEXT_LABEL,
   dirtyCandidate: "triage: dirty-candidate",
   riskyInfra: "triage: risky-infra",
   externalPluginCandidate: "triage: external-plugin-candidate",
@@ -295,13 +282,11 @@ const maintainerAuthorLabel = "maintainer";
 const privilegedAuthorAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 const privilegedRepositoryRoles = new Set(["admin", "maintain", "write"]);
 const candidateLabelValues = Object.values(candidateLabels);
-const structuralContextLabelValues = [NEEDS_PR_CONTEXT_LABEL, skillCloseLabel];
+const retiredTemplateLabels = ["triage: blank-template", "triage: needs-pr-context"];
 const noisyPrMessage =
   "Closing this PR because it looks dirty (too many unrelated or unexpected changes). This usually happens when a branch picks up unrelated commits or a merge went sideways. Please recreate the PR from a clean branch.";
 
 const candidateActionRules = Object.entries({
-  [candidateLabels.needsPrContext]:
-    "Closing this PR because its body lacks a clear problem statement or evidence. Please reopen or resubmit with the user, product, or operational problem and the most useful validation evidence, such as a focused test, CI result, screenshot, recording, terminal output, log, or artifact.",
   [candidateLabels.dirtyCandidate]: noisyPrMessage,
   [candidateLabels.externalPluginCandidate]: thirdPartyExtensionMessage,
   [candidateLabels.riskyInfra]:
@@ -314,8 +299,6 @@ const candidateActionRules = Object.entries({
     "Closing this PR because it only changes tests without a linked bug, owner request, or behavior change. Test-only PRs need a concrete regression or maintainer-requested gap.",
   [candidateLabels.refactorOnly]:
     "Closing this PR because it is refactor/cleanup-only without maintainer context. We avoid churn in core unless it unlocks a concrete fix, architecture change, or owned cleanup.",
-  [candidateLabels.blankTemplate]:
-    "Closing this PR because the template is mostly blank and does not describe a concrete OpenClaw problem, fix, or test plan. Please reopen or resubmit with the missing context filled in.",
 }).map(([label, message]) => ({ label, message }));
 
 const normalizeLogin = (login) => login.toLowerCase();
@@ -355,46 +338,14 @@ function hasLinkedReference(text) {
   return /(?:#\d+|github\.com\/openclaw\/openclaw\/(?:issues|pull)\/\d+)/i.test(text);
 }
 
-function hasFilledTemplateLine(body, field) {
-  const escapedField = escapeRegExp(field);
-  const regex = new RegExp(`^\\s*-\\s*${escapedField}:\\s*\\S`, "im");
-  return regex.test(body);
-}
-
-function hasMostlyBlankTemplate(body) {
-  if (!body) {
-    return true;
-  }
-  const legacyEmptyFields = [
-    "Problem",
-    "Why it matters",
-    "What changed",
-    "What did NOT change",
-    "Root cause",
-    "Target test or file",
-  ].filter((field) => {
-    const escapedField = escapeRegExp(field);
-    const regex = new RegExp(`^\\s*-\\s*${escapedField}(?: \\([^)]*\\))?:\\s*$`, "im");
-    return regex.test(body);
-  }).length;
-  const hasLegacyTemplateIntro = body.includes("Describe the problem and fix in 2–5 bullets");
-  const emptyClosingRef = /^\s*-\s*(?:Closes|Related)\s+#\s*$/im.test(body);
-  const hasNewTemplateIntro = body.includes(
-    "Describe the concrete user, product, or operational problem.",
-  );
-  return (
-    (hasLegacyTemplateIntro && legacyEmptyFields >= 3 && emptyClosingRef) ||
-    (hasNewTemplateIntro &&
-      !hasAuthoredPullRequestSection("What Problem This Solves", body) &&
-      !hasAuthoredPullRequestSection("Evidence", body))
-  );
-}
-
 function stripPullRequestTemplateBoilerplate(text) {
   return text
     .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/^#{2,3}\s+.*$/gm, "")
-    .replace(/^-\s*\[[ xX]\]\s+.*$/gm, "")
+    .replace(
+      /^##[ \t]+(?:What Problem This Solves|What Changed|User Impact|Why This Change Was Made|Evidence|How It Was Tested)[ \t]*$/gim,
+      "",
+    )
+    .replace(/^-\s*\[[ xX]\]\s+/gm, "")
     .replace(/^-\s*(?:Closes|Related)\s+#\s*$/gim, "")
     .replace(
       /^-\s*(?:Problem|Why it matters|What changed|What did NOT change|Root cause|Missing detection \/ guardrail|Contributing context|Target test or file|Scenario the test should lock in|Why this is the smallest reliable guardrail|Existing test that already covers this|If no new test is added, why not|Verified scenarios|Edge cases checked|What you did \*\*not\*\* verify|Risk|Mitigation):\s*$/gim,
@@ -409,36 +360,6 @@ function stripPullRequestTemplateBoilerplate(text) {
       /For bug fixes or regressions, name the smallest reliable test coverage that should catch this\. Otherwise write `N\/A`\./g,
       "",
     );
-}
-
-function hasConcreteBehaviorContext(body, text) {
-  if (hasLinkedReference(text)) {
-    return true;
-  }
-  if (hasAuthoredPullRequestSection("What Problem This Solves", body)) {
-    return true;
-  }
-  if (
-    hasFilledTemplateLine(body, "Problem") &&
-    hasFilledTemplateLine(body, "Why it matters") &&
-    hasFilledTemplateLine(body, "What changed")
-  ) {
-    return true;
-  }
-  const signalText = stripPullRequestTemplateBoilerplate(text);
-  return /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes?)\b/i.test(
-    signalText,
-  );
-}
-
-function hasClearDesignContext(body, text) {
-  if (hasConcreteBehaviorContext(body, text)) {
-    return true;
-  }
-  const signalText = stripPullRequestTemplateBoilerplate(text);
-  return /\b(rfc|design|architecture|migration|maintainer request|owner request|requested by maintainer|approved by maintainer|beta blocker)\b/i.test(
-    signalText,
-  );
 }
 
 function isMarkdownOrDocsFile(filename) {
@@ -472,25 +393,29 @@ function isInfraLikeFile(filename) {
   );
 }
 
-function isStandaloneSkillSubmission(files) {
-  const addedSkillRoots = files
-    .filter(
-      (file) => file.status === "added" && /^skills\/(?:[^/]+\/)+SKILL\.md$/i.test(file.filename),
+function isStandaloneSubmission(files, entryPattern, companion) {
+  const roots = files
+    .filter((file) => file.status === "added" && entryPattern.test(file.filename))
+    .map((file) => file.filename.slice(0, file.filename.lastIndexOf("/") + 1).toLowerCase());
+  if (
+    companion &&
+    !roots.every((root) =>
+      files.some(
+        (file) => file.status === "added" && file.filename.toLowerCase() === root + companion,
+      ),
     )
-    .map((file) => file.filename.slice(0, -"SKILL.md".length).toLowerCase());
-  const isInAddedSkillRoot = (filename) => {
-    const normalizedFilename = filename.toLowerCase();
-    return addedSkillRoots.some((root) => normalizedFilename.startsWith(root));
-  };
+  ) {
+    return false;
+  }
+  const inSubmission = (filename) =>
+    typeof filename === "string" && roots.some((root) => filename.toLowerCase().startsWith(root));
 
   return (
-    addedSkillRoots.length > 0 &&
+    roots.length > 0 &&
     files.every(
       (file) =>
-        isInAddedSkillRoot(file.filename) &&
-        (file.status !== "renamed" ||
-          (typeof file.previous_filename === "string" &&
-            isInAddedSkillRoot(file.previous_filename))),
+        inSubmission(file.filename) &&
+        (file.status !== "renamed" || inSubmission(file.previous_filename)),
     )
   );
 }
@@ -515,29 +440,22 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   }
 
   const filenames = files.map((file) => file.filename);
+  const title = pullRequest.title ?? "";
   const body = pullRequest.body ?? "";
-  const text = `${pullRequest.title ?? ""}\n${body}`;
-  const contentText = stripPullRequestTemplateBoilerplate(text);
-  const lowerText = text.toLowerCase();
-  const linkedReference = hasLinkedReference(text);
-  const blankTemplate = hasMostlyBlankTemplate(body);
-  const concreteBehaviorContext = blankTemplate
-    ? linkedReference
-    : hasConcreteBehaviorContext(body, text);
-  const clearDesignContext = blankTemplate ? linkedReference : hasClearDesignContext(body, text);
+  const linkedReference = hasLinkedReference(`${title}\n${body}`);
+  const description = stripPullRequestTemplateBoilerplate(body).trim();
+  const text = `${title}\n${description}`;
+  const concreteBehaviorContext =
+    linkedReference ||
+    /\b(repro|regression|root cause|crash|bug|failure|failing|broken|behavior|scenario|fixes)\b/i.test(
+      text,
+    );
+  const clearDesignContext =
+    concreteBehaviorContext ||
+    /\b(rfc|design|architecture|migration|maintainer request|owner request|requested by maintainer|approved by maintainer|beta blocker)\b/i.test(
+      text,
+    );
   const labelsToAdd = [];
-
-  if (blankTemplate) {
-    labelsToAdd.push(candidateLabels.blankTemplate);
-  }
-
-  labelsToAdd.push(
-    ...labelsForPullRequestContext(
-      evaluatePullRequestContext({
-        pullRequest,
-      }),
-    ),
-  );
 
   const docsOnly = filenames.every(isMarkdownOrDocsFile);
   const docsSignal =
@@ -547,7 +465,7 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
   const discoverabilityDocs = filenames.some((filename) =>
     /^(README(?:\.[^.]+)?\.md|docs\/plugins\/community\.md)$/i.test(filename),
   );
-  if (docsOnly && !linkedReference && (blankTemplate || docsSignal)) {
+  if (docsOnly && !linkedReference && docsSignal) {
     labelsToAdd.push(candidateLabels.lowSignalDocs);
   }
   if (
@@ -567,40 +485,36 @@ export function classifyPullRequestCandidateLabels(pullRequest, files) {
     /\b(test|tests|coverage|flaky|flake)\b.*\b(add|increase|improve|fix|update|stabilize)\b/i.test(
       pullRequest.title ?? "",
     );
-  if (testOnly && !linkedReference && !concreteBehaviorContext && lowSignalTestTitle) {
+  if (testOnly && !description && !concreteBehaviorContext && lowSignalTestTitle) {
     labelsToAdd.push(candidateLabels.testOnlyNoBug);
   }
 
   if (
-    !linkedReference &&
+    !description &&
     !concreteBehaviorContext &&
-    /\b(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(contentText)
+    /^(refactor|cleanup|clean up|rename|formatting|style-only|style only)\b/i.test(title.trim())
   ) {
     labelsToAdd.push(candidateLabels.refactorOnly);
   }
 
-  if (filenames.every(isInfraLikeFile) && !linkedReference && !clearDesignContext) {
+  if (!description && !clearDesignContext && filenames.every(isInfraLikeFile)) {
     labelsToAdd.push(candidateLabels.riskyInfra);
   }
 
-  const addsPluginManifest = files.some(
-    (file) =>
-      file.status === "added" && /^extensions\/[^/]+\/openclaw\.plugin\.json$/i.test(file.filename),
-  );
   if (
     !clearDesignContext &&
-    (addsPluginManifest ||
-      /\b(third[- ]party|external plugin|community plugin|clawhub)\b/i.test(lowerText))
+    files.every((file) => file.status === "added") &&
+    isStandaloneSubmission(files, /^extensions\/[^/]+\/openclaw\.plugin\.json$/i, "package.json")
   ) {
     labelsToAdd.push(candidateLabels.externalPluginCandidate);
   }
 
-  if (isStandaloneSkillSubmission(files)) {
+  if (isStandaloneSubmission(files, /^skills\/(?:[^/]+\/)+SKILL\.md$/i)) {
     labelsToAdd.push(skillCloseLabel);
   }
 
   const surfaces = new Set(filenames.flatMap(surfacesForFile));
-  if (surfaces.size >= 4 && !clearDesignContext) {
+  if (surfaces.size >= 4 && !description && !clearDesignContext) {
     labelsToAdd.push(candidateLabels.dirtyCandidate);
   }
 
@@ -691,6 +605,104 @@ async function syncBugSubtypeLabel(github, context, issue, labelSet) {
       labels: [targetLabel],
     });
     labelSet.add(targetLabel);
+  }
+}
+
+export async function isCapacityExempt(github, context, target) {
+  return (
+    isAutomationUser(target.user) ||
+    isAutomationPullRequest(target) ||
+    (target.labels ?? []).some((label) => (label.name ?? label) === activePrLimitOverrideLabel) ||
+    isPrivilegedActor(github, context, target.user?.login, createMaintainerChecker(github, context))
+  );
+}
+
+class CapacityHeadChanged extends Error {}
+
+function capacityActivityAt(snapshot, { openingAt, initialRewrite }) {
+  const rewrite = openingRewrite(snapshot, openingAt);
+  const timeline = snapshot.timeline.filter(
+    (entry) =>
+      entry !== rewrite &&
+      !(
+        initialRewrite &&
+        entry.event === initialRewrite.event &&
+        entry.actor?.id === initialRewrite.actor.id &&
+        entry.commit_id === initialRewrite.commit_id &&
+        entry.created_at === initialRewrite.created_at
+      ),
+  );
+  return humanActivityAt({ ...snapshot, timeline });
+}
+
+async function applyContributorCapacity(github, checksGithub, context, core) {
+  const candidate = context.payload.pull_request;
+  if (await isCapacityExempt(github, context, candidate)) {
+    return;
+  }
+  const read = () => readContributorCapacity({ github, checksGithub, context, candidate });
+  let result = await read();
+  core.info(capacityMessage(result));
+  const labels = new Set(result.candidate?.pr.labels.map((label) => label.name ?? label));
+  if (labels.has(spamLabel) || rules.some((rule) => rule.lock && labels.has(rule.label))) {
+    return;
+  }
+  if (!currentCapacityEvent(context, result)) {
+    return;
+  }
+  if (result.status === "admit") {
+    if (result.open <= activePrLimit && !labels.has(activePrLimitLabel)) {
+      return;
+    }
+    result = await read();
+    if (result.status !== "admit" || !currentCapacityEvent(context, result)) {
+      return;
+    }
+    if (result.candidate.pr.labels.some((label) => (label.name ?? label) === activePrLimitLabel)) {
+      try {
+        await github.rest.issues.removeLabel({
+          ...context.repo,
+          issue_number: candidate.number,
+          name: activePrLimitLabel,
+        });
+      } catch (error) {
+        if (error.status !== 404) {
+          throw error;
+        }
+      }
+    }
+    if (!result.recorded && !result.preserved && result.open > activePrLimit) {
+      await github.rest.issues.createComment({
+        ...context.repo,
+        issue_number: candidate.number,
+        body: admissionBody(result),
+      });
+    }
+    return;
+  }
+  if (result.status === "restrict") {
+    const opening = result.episode;
+    context.capacityBaseline ??= {
+      openingAt: result.openingAt,
+      initialRewrite: openingRewrite(result.candidate, result.openingAt),
+      activity: capacityActivityAt(result.candidate, result),
+    };
+    await applyResponseRule(
+      github,
+      context,
+      candidate.number,
+      {
+        message: `${capacityMessage(result)}\n\nThis new submission exceeds the active allowance. Capacity is checked again before closing it.`,
+      },
+      async () => {
+        const fresh = await read();
+        return (
+          fresh.status === "restrict" &&
+          fresh.episode === opening &&
+          currentCapacityEvent(context, fresh)
+        );
+      },
+    );
   }
 }
 
@@ -828,13 +840,11 @@ async function applyPullRequestCandidateLabels(github, context, core, pullReques
     context.payload.action === "labeled" &&
     context.payload.label?.name === skillCloseLabel &&
     !isAutomationActor(context);
-  const staleContextLabels = structuralContextLabelValues.filter(
-    (label) =>
-      (!preserveSkillCloseLabel || label !== skillCloseLabel) &&
-      labelSet.has(label) &&
-      !candidateLabelsToApply.includes(label),
-  );
-  await removeLabels(github, context, pullRequest.number, staleContextLabels, labelSet);
+  const staleLabels = [...retiredTemplateLabels];
+  if (!preserveSkillCloseLabel && !candidateLabelsToApply.includes(skillCloseLabel)) {
+    staleLabels.push(skillCloseLabel);
+  }
+  await removeLabels(github, context, pullRequest.number, staleLabels, labelSet);
   await addMissingLabels(
     github,
     context,
@@ -843,6 +853,7 @@ async function applyPullRequestCandidateLabels(github, context, core, pullReques
     candidateLabelsToApply,
     labelSet,
   );
+  return candidateLabelsToApply;
 }
 
 function isAutomationUser(user, fallbackLogin = "") {
@@ -864,21 +875,12 @@ function isClawSweeperProofSufficientLabelEvent(context) {
   );
 }
 
-function candidateActionRuleForLabelSet(labelSet, preferredLabel = "") {
-  const preferredRule = candidateActionRules.find(
-    (rule) => rule.label === preferredLabel && labelSet.has(rule.label),
-  );
-  if (preferredRule) {
-    return preferredRule;
-  }
-  return candidateActionRules.find((rule) => labelSet.has(rule.label));
-}
-
 async function applyPullRequestCandidateAction({
   github,
   context,
   pullRequest,
   labelSet,
+  candidates,
   hasTriggerLabel,
   isLabelEvent,
 }) {
@@ -892,9 +894,10 @@ async function applyPullRequestCandidateAction({
     return false;
   }
 
-  const rule = candidateActionRuleForLabelSet(
-    labelSet,
-    isCandidateLabelEvent ? eventLabel : undefined,
+  const rule = candidateActionRules.find(
+    ({ label }) =>
+      labelSet.has(label) &&
+      (isCandidateLabelEvent ? label === eventLabel : candidates.includes(label)),
   );
   if (!rule) {
     return false;
@@ -904,7 +907,7 @@ async function applyPullRequestCandidateAction({
   return true;
 }
 
-async function applyResponseRule(github, context, issueNumber, rule) {
+async function applyResponseRule(github, context, issueNumber, rule, beforeClose = null) {
   const target = {
     owner: context.repo.owner,
     repo: context.repo.repo,
@@ -913,7 +916,11 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   const io = reader(github, github, context, 4500);
   const live = await freshTarget(github, context, issueNumber);
   const kind = live.head ? "pull-request" : "issue";
-  const observe = () => snapshotOf(github, github, io, issueNumber, kind, false);
+  const observation = [github, github, io, issueNumber, kind, false];
+  const observe = async () => {
+    const first = await snapshotOf(...observation);
+    return beforeClose && first.unstable ? snapshotOf(...observation) : first;
+  };
   const before = await observe();
   const protection = (snapshot) =>
     cheapProtection(snapshot.pr) ||
@@ -922,7 +929,10 @@ async function applyResponseRule(github, context, issueNumber, rule) {
     snapshot.historyProtection ||
     snapshot.unstable ||
     securityProtection(snapshot.comments, snapshot.pr);
-  if (protection(before)) {
+  const capacityActivityChanged = (snapshot) =>
+    beforeClose &&
+    context.capacityBaseline.activity !== capacityActivityAt(snapshot, context.capacityBaseline);
+  if (protection(before) || capacityActivityChanged(before)) {
     return;
   }
   const body = responseClosureBody(before, rule);
@@ -939,12 +949,22 @@ async function applyResponseRule(github, context, issueNumber, rule) {
   if (!verifiedComment(stored, body, context.barnacleAppId, Boolean(existing))) {
     throw new Error("Barnacle response readback mismatch; closure withheld");
   }
-  const final = await observe();
+  if (beforeClose && !(await beforeClose())) {
+    return;
+  }
+  const final = beforeClose ? await observe() : await snapshotAfterComment(stored, ...observation);
+  const key = beforeClose ? capacityKey : admissionKey;
+  if (beforeClose && before.pr.head?.sha !== final.pr.head?.sha) {
+    throw new CapacityHeadChanged("Capacity head changed after notice");
+  }
+  if (capacityActivityChanged(final)) {
+    return;
+  }
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
     !verifiedResponseReceipt(final, stored.id, body, context.barnacleAppId, Boolean(existing)) ||
-    admissionKey(before.pr) !== admissionKey(final.pr) ||
+    key(before.pr) !== key(final.pr) ||
     humanActivityAt(before) !== humanActivityAt(final)
   ) {
     throw new Error("Barnacle target changed after notice; closure withheld");
@@ -1023,7 +1043,14 @@ async function removeLabels(github, context, issueNumber, labels, labelSet) {
   }
 }
 
-export async function runBarnacleAutoResponse({ github, context, core = console, expectedAppId }) {
+export async function runBarnacleAutoResponse({
+  github,
+  checksGithub = github,
+  context,
+  core = console,
+  expectedAppId,
+  runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT),
+}) {
   const target = context.payload.issue ?? context.payload.pull_request;
   if (!target) {
     return;
@@ -1033,13 +1060,25 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
   }
   const io = reader(github, github, context, 4500);
   let expectedTarget;
+  let capacityPhase = Boolean(
+    runAttempt === 1 &&
+    context.payload.pull_request &&
+    !context.payload.comment &&
+    ["opened", "reopened"].includes(context.payload.action),
+  );
   const admit = async () => {
     const live = await freshTarget(github, context, target.number);
-    const reason = cheapProtection(live) || (await ownershipProtection(io, live));
+    const reason =
+      cheapProtection(live, capacityPhase ? "capacity" : "response") ||
+      (await ownershipProtection(io, live));
     if (reason) {
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
-    if (expectedTarget && admissionKey(live) !== admissionKey(expectedTarget)) {
+    const key = capacityPhase ? capacityKey : admissionKey;
+    if (capacityPhase && expectedTarget && expectedTarget.head?.sha !== live.head?.sha) {
+      throw new CapacityHeadChanged("Capacity head changed during admission");
+    }
+    if (expectedTarget && key(live) !== key(expectedTarget)) {
       throw new Error("Barnacle target changed during response admission");
     }
     return live;
@@ -1102,9 +1141,28 @@ export async function runBarnacleAutoResponse({ github, context, core = console,
         return { data: stored };
       };
     }
+    if (capacityPhase) {
+      const openingContext = Object.assign(Object.create(context), {
+        barnacleAppId: expectedAppId,
+      });
+      try {
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      } catch (error) {
+        if (!(error instanceof CapacityHeadChanged)) {
+          throw error;
+        }
+        expectedTarget = undefined;
+        expectedTarget = await admit();
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      }
+      capacityPhase = false;
+    }
+    const current = await admit();
     const payload = {
       ...context.payload,
-      [context.payload.issue ? "issue" : "pull_request"]: live,
+      [context.payload.issue ? "issue" : "pull_request"]: current,
     };
     if (
       payload.action === "labeled" &&
@@ -1298,7 +1356,13 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
       core.info(`Skipping active PR limit for GitHub App-authored PR #${pullRequest.number}.`);
     }
 
-    await applyPullRequestCandidateLabels(github, context, core, pullRequest, labelSet);
+    const candidates = await applyPullRequestCandidateLabels(
+      github,
+      context,
+      core,
+      pullRequest,
+      labelSet,
+    );
 
     if (isLabelEvent && eventLabel === skillCloseLabel && isAutomationActor(context)) {
       core.info(
@@ -1330,6 +1394,7 @@ async function runAdmittedAutoResponse({ github, context, core = console }) {
       context,
       pullRequest,
       labelSet,
+      candidates,
       hasTriggerLabel,
       isLabelEvent,
     });

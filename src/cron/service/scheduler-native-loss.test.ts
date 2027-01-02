@@ -16,6 +16,7 @@ for (const loseReplacement of [false, true]) {
     signal,
   }) => {
     vi.useRealTimers();
+    let startupNowMs: number | undefined = Date.now();
     const { storePath } = fixtures.makeStorePath();
     const scheduler = createTestGatewayScheduler("fake-timers");
     const delivered = createDeferred();
@@ -48,6 +49,7 @@ for (const loseReplacement of [false, true]) {
     });
     const { cron, state } = createCronServiceWithStateForTest({
       scheduler,
+      nowMs: () => startupNowMs ?? Date.now(),
       storePath,
       cronEnabled: true,
       defaultAgentId: "main",
@@ -114,7 +116,7 @@ for (const loseReplacement of [false, true]) {
       }
     });
     try {
-      const dueAtMs = Date.now() + 2_000;
+      const dueAtMs = startupNowMs + 2_000;
       const job = await cron.add({
         name: "native-loss-once",
         enabled: true,
@@ -129,6 +131,7 @@ for (const loseReplacement of [false, true]) {
       expect(original).toBeInstanceOf(Worker);
       expect(armed.get(original!)).toBe(dueAtMs);
       expect(runSessionEvent).not.toHaveBeenCalled();
+      startupNowMs = undefined;
       await original!.terminate();
       expect(original!.threadId).toBe(-1);
       record("recovery.wait");

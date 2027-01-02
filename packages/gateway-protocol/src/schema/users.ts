@@ -125,14 +125,36 @@ export type UsersPersonalFileSetParams = Static<typeof UsersPersonalFileSetParam
 export type UsersPersonalFileGetResult = Static<typeof UsersPersonalFileGetResultSchema>;
 export type UsersPersonalFileSetResult = Static<typeof UsersPersonalFileSetResultSchema>;
 
+const ChannelIdentityPartSchema = Type.String({
+  minLength: 1,
+  maxLength: 512,
+  pattern: "^\\S(?:.*\\S)?$",
+});
+export const UserChannelIdentitySchema = closedObject({
+  channelId: ChannelIdentityPartSchema,
+  accountId: ChannelIdentityPartSchema,
+  senderId: ChannelIdentityPartSchema,
+});
+
 export const UsersSelfParamsSchema = closedObject({});
-export const UsersSelfResultSchema = closedObject({ profile: UserProfileSchema });
+export const UsersSelfResultSchema = closedObject({
+  profile: closedObject({
+    ...UserProfileSchema.properties,
+    ownerChannelSenders: Type.Optional(Type.Array(UserChannelIdentitySchema)),
+    ssoEmail: Type.Optional(Type.String({ minLength: 1, maxLength: 254 })),
+  }),
+});
 
 export const UsersLinkEmailParamsSchema = closedObject({
   email: Type.String({ minLength: 1, maxLength: 320 }),
   targetProfileId: UserProfileIdSchema,
 });
 export const UsersLinkEmailResultSchema = closedObject({ profile: UserProfileSchema });
+
+export const UsersCreateParamsSchema = closedObject({
+  displayName: Type.String({ maxLength: 256, pattern: "\\S" }),
+});
+export const UsersCreateResultSchema = closedObject({ profileId: UserProfileIdSchema });
 
 export const UsersMergeParamsSchema = closedObject({
   sourceProfileId: UserProfileIdSchema,
@@ -146,16 +168,6 @@ export const UsersMergeResultSchema = closedObject({
   ),
 });
 
-const ChannelIdentityPartSchema = Type.String({
-  minLength: 1,
-  maxLength: 512,
-  pattern: "^\\S(?:.*\\S)?$",
-});
-export const UserChannelIdentitySchema = closedObject({
-  channelId: ChannelIdentityPartSchema,
-  accountId: ChannelIdentityPartSchema,
-  senderId: ChannelIdentityPartSchema,
-});
 export const UserChannelIdentityLinkSchema = closedObject({
   profileId: UserProfileIdSchema,
   identity: UserChannelIdentitySchema,
@@ -347,8 +359,11 @@ export type UsersListParams = Static<typeof UsersListParamsSchema>;
 export type UsersListResult = Static<typeof UsersListResultSchema>;
 export type UsersSelfParams = Static<typeof UsersSelfParamsSchema>;
 export type UsersSelfResult = Static<typeof UsersSelfResultSchema>;
+export type UsersSelfProfile = UsersSelfResult["profile"];
 export type UsersLinkEmailParams = Static<typeof UsersLinkEmailParamsSchema>;
 export type UsersLinkEmailResult = Static<typeof UsersLinkEmailResultSchema>;
+export type UsersCreateParams = Static<typeof UsersCreateParamsSchema>;
+export type UsersCreateResult = Static<typeof UsersCreateResultSchema>;
 export type UsersMergeParams = Static<typeof UsersMergeParamsSchema>;
 export type UsersMergeResult = Static<typeof UsersMergeResultSchema>;
 export type UsersLinkChannelIdentityParams = Static<typeof UsersLinkChannelIdentityParamsSchema>;
@@ -424,8 +439,12 @@ export const UsersGitHubAuthorizeCancelParamsSchema = closedObject({
 });
 export const UsersGitHubAuthorizeCancelResultSchema = closedObject({ cancelled: Type.Boolean() });
 export const UsersGitHubDisconnectParamsSchema = closedObject({});
+export const UsersGitHubPublishingPreferenceParamsSchema = closedObject({
+  allowConversationalPublishing: Type.Boolean(),
+});
 export const UsersGitHubDisconnectResultSchema = closedObject({ disconnected: Type.Literal(true) });
 export const PersonalGitHubStatusSchema = closedObject({
+  allowConversationalPublishing: Type.Optional(Type.Boolean()),
   stale: Type.Optional(Type.Boolean()),
   state: Type.Union([
     Type.Literal("connected"),
@@ -509,6 +528,7 @@ export const UsersChannelIdentityResultSchema = closedObject({
         accountId: NonEmptyString,
         available: Type.Boolean(),
         senderIds: Type.Array(NonEmptyString),
+        roleDmAccess: Type.Optional(Type.Boolean()),
         unreachable: Type.Optional(
           Type.Array(closedObject({ senderId: NonEmptyString, reason: NonEmptyString })),
         ),

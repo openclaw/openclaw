@@ -9,6 +9,15 @@ import { cleanupTempDirs } from "../helpers/temp-dir.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 
 const linuxRunnerTest = it.skipIf(process.platform === "win32");
+const caller = "example/project/.github/workflows/release.yml@refs/heads/main";
+const watcher = `example/project/.github/workflows/watcher.yml@${"a".repeat(40)}`;
+const nightly = "example/project/.github/workflows/nightly.yml@refs/heads/main";
+const runnerGroup = {
+  name: "release",
+  allows_public_repositories: true,
+  restricted_to_workflows: true,
+  selected_workflows: [watcher, nightly],
+};
 
 const roots: string[] = [];
 afterEach(() => cleanupTempDirs(roots));
@@ -27,11 +36,16 @@ const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) 
 fs.appendFileSync(path.join(root, "calls"), JSON.stringify(args) + "\\n");
 if (process.env.FIXTURE_VERIFY_ISOLATION === "1") {
   const github = path.basename(process.argv[1]) === "gh";
-  if (process.env.BOAT_WORKFLOW_TOKEN || process.env.GITHUB_TOKEN) process.exit(95);
+  if (process.env.BOAT_WORKFLOW_TOKEN || process.env.GITHUB_TOKEN || process.env.JOB_CONTEXT) process.exit(95);
   if (github && (process.env.BOAT_API_KEY || process.env.CRABBOX_ASCII_BOX_API_KEY)) process.exit(96);
 }
 if (path.basename(process.argv[1]) === "gh") {
   if (process.env.FIXTURE_MODE === "history-forbidden") { console.error("fixture-secret fixture-private-key"); process.exit(7); }
+  if (args.at(-1) === "orgs/example/actions/runner-groups?visible_to_repository=project&per_page=100") {
+    if (process.env.GH_TOKEN !== "app-token") process.exit(91);
+    console.log(JSON.stringify([{runner_groups: []}, {runner_groups: JSON.parse(process.env.FIXTURE_GROUPS)}]));
+    process.exit(0);
+  }
   const history = JSON.parse(fs.readFileSync(path.join(root, "history.json")));
   if (args[0] === "api") {
     const endpoint = args.at(-1);
@@ -59,11 +73,22 @@ if (args[0] === "warmup") {
   fs.writeFileSync(statePath, JSON.stringify({leaseID: value("--lease-id"), createdAt: new Date().toISOString()}));
   process.exit(process.env.FIXTURE_MODE === "warmup-failed" ? 1 : 0);
 }
-if (args[0] === "inspect") console.log(JSON.stringify({id: state.leaseID, serverId: "bx_owned", labels: {ascii_box_created_at: state.createdAt, private: "fixture-secret"}, sshKey: "fixture-private-key", expiresAt: new Date(Date.now() + (process.env.FIXTURE_MODE === "short-ttl" ? 3600000 : 86400000)).toISOString()}));
+if (args[0] === "inspect") {
+  if (process.env.FIXTURE_INSPECT_FAILURE === "signal") process.kill(process.pid, "SIGTERM");
+  if (process.env.FIXTURE_INSPECT_FAILURE === "exit") {
+    console.error("fixture-secret fixture-private-key");
+    process.exit(7);
+  }
+  console.log(JSON.stringify({id: state.leaseID, serverId: "bx_owned", labels: {ascii_box_created_at: state.createdAt, private: "fixture-secret"}, sshKey: "fixture-private-key", expiresAt: new Date(Date.now() + (process.env.FIXTURE_MODE === "short-ttl" ? 3600000 : 86400000)).toISOString()}));
+}
 if (args[0] === "actions" && args[1] === "register") {
   if (process.env.FIXTURE_MODE === "register-no-receipt") process.exit(23);
   fs.writeFileSync(value("--receipt"), JSON.stringify({version: 1, leaseID: value("--id"), scope: "orgs/example", runnerID: 43, name: value("--name")}));
   if (process.env.FIXTURE_MODE === "register-failed") {
+    if (process.env.FIXTURE_RUNNER_STAGE) {
+      console.error("actions runner setup stage=bootstrap");
+      console.error("actions runner setup stage=" + process.env.FIXTURE_RUNNER_STAGE);
+    }
     console.error("fixture-secret fixture-private-key");
     process.exit(23);
   }
@@ -102,7 +127,9 @@ if (args.includes("deletion")) {
     FIXTURE_ROOT: root,
     GITHUB_OUTPUT: output,
     GITHUB_REPOSITORY: "example/project",
-    GITHUB_WORKFLOW_REF: "example/project/.github/workflows/release.yml@refs/heads/main",
+    GITHUB_WORKFLOW_REF: role === "nightly" ? nightly : caller,
+    JOB_CONTEXT: JSON.stringify({ workflow_ref: role === "nightly" ? nightly : watcher }),
+    FIXTURE_GROUPS: JSON.stringify([runnerGroup]),
     GITHUB_RUN_ID: "123",
     GITHUB_RUN_ATTEMPT: "1",
     GITHUB_SHA: "f".repeat(40),
@@ -218,10 +245,73 @@ function loggedFixtureReceipts(f: ReturnType<typeof recoveryFixture>) {
     .join("\n");
 }
 
-linuxRunnerTest("does not query earlier allocations on a first attempt", () => {
+linuxRunnerTest.each(["decision", "drain", "nightly"])(
+  "checks group access without reading prior allocations on a first %s attempt",
+  (role) => {
+    const f = fixture("", role);
+    const result = f.run("recover");
+    expect(result.status, result.stderr).toBe(0);
+    expect(f.calls()).toEqual([
+      ["actions", "register", "--help"],
+      [
+        "api",
+        "--paginate",
+        "--slurp",
+        "orgs/example/actions/runner-groups?visible_to_repository=project&per_page=100",
+      ],
+    ]);
+  },
+);
+
+linuxRunnerTest.each([
+  ["caller only", [{ ...runnerGroup, selected_workflows: [caller] }]],
+  [
+    "another watcher revision",
+    [{ ...runnerGroup, selected_workflows: [watcher.slice(0, -1) + "b"] }],
+  ],
+  ["missing list", [{ ...runnerGroup, selected_workflows: undefined }]],
+  ["unknown restriction", [{ ...runnerGroup, restricted_to_workflows: null }]],
+  ["private only", [{ ...runnerGroup, allows_public_repositories: false }]],
+  ["invisible", [{ ...runnerGroup, name: "another" }]],
+  ["ambiguous", [runnerGroup, runnerGroup]],
+] as const)("fails recovery if group access is invalid (%s)", (_, groups) => {
   const f = fixture();
-  expect(f.run("recover").status).toBe(0);
-  expect(f.calls()).toEqual([["actions", "register", "--help"]]);
+  const result = f.run("recover", { FIXTURE_GROUPS: JSON.stringify(groups) });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Boat runner group");
+});
+
+linuxRunnerTest.each(["", "unreadable", "{}"])(
+  "requires the defining job workflow for restricted runners (%s)",
+  (context) => {
+    const result = fixture().run("recover", { JOB_CONTEXT: context });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("exact job workflow ref");
+  },
+);
+
+linuxRunnerTest("ignores stale workflow selections when the group allows all workflows", () => {
+  const f = fixture();
+  const group = { ...runnerGroup, restricted_to_workflows: false, selected_workflows: [] };
+  expect(f.run("recover", { FIXTURE_GROUPS: JSON.stringify([group]) }).status).toBe(0);
+});
+
+linuxRunnerTest("refuses unreadable group access without printing the API response", () => {
+  const f = fixture("history-forbidden");
+  const result = f.run("recover");
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Could not read Boat runner groups (7)");
+  expect(result.stderr).not.toContain("fixture-secret");
+});
+
+linuxRunnerTest("finishes earlier cleanup even if the workflow lost access", () => {
+  const f = recoveryFixture();
+  const result = f.recover("2", { FIXTURE_GROUPS: JSON.stringify([]) });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("Boat runner group");
+  expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(1);
+  expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
+  expect(f.calls().filter((args) => args[0] === "warmup")).toHaveLength(1);
 });
 
 linuxRunnerTest.each(["missing-group", "unsupported-receipt"])(
@@ -591,6 +681,24 @@ linuxRunnerTest("cleans an earlier attempt using its original allocation identit
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
 });
 
+linuxRunnerTest.each([
+  { mode: "", failure: "exit", warmup: "0", inspection: "7" },
+  { mode: "warmup-failed", failure: "exit", warmup: "1", inspection: "7" },
+  { mode: "", failure: "signal", warmup: "0", inspection: "SIGTERM" },
+])(
+  "reports safe provisioning failures: $mode/$failure",
+  ({ mode, failure, warmup, inspection }) => {
+    const f = fixture(mode);
+    const result = f.run("provision", { FIXTURE_INSPECT_FAILURE: failure });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain(
+      `Boat VM identity is unconfirmed (warmup=${warmup}, inspect=${inspection}); inspect the task lease before retrying.`,
+    );
+    expect(`${result.stdout}${result.stderr}`).not.toMatch(/fixture-secret|fixture-private-key/);
+    expect(readFileSync(f.output, "utf8")).toBe("");
+  },
+);
+
 linuxRunnerTest.each(["short-ttl", "warmup-failed"])(
   "retains cleanup identity after %s",
   (mode) => {
@@ -603,12 +711,21 @@ linuxRunnerTest.each(["short-ttl", "warmup-failed"])(
   },
 );
 
-linuxRunnerTest("reports safe registration errors and retains cleanup receipts", () => {
+linuxRunnerTest.each([
+  ["", ""],
+  ["configure", " during configure"],
+  ["fixture-secret", " during bootstrap"],
+])("reports safe registration errors and retains cleanup receipts (%s)", (stage, detail) => {
   const f = fixture("register-failed");
   expect(f.run("provision").status).toBe(0);
-  const result = f.run("register", { BOAT_VM_RECEIPT: f.value("vm") });
+  const result = f.run("register", {
+    BOAT_VM_RECEIPT: f.value("vm"),
+    FIXTURE_RUNNER_STAGE: stage,
+  });
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("Boat runner registration failed (23)");
+  expect(result.stderr).toContain(
+    `Boat runner registration failed (23)${detail}; cleanup is required.`,
+  );
   expect(`${result.stdout}${result.stderr}`).not.toMatch(/fixture-secret|fixture-private-key/);
   expect(JSON.parse(f.value("runner")).runnerID).toBe(43);
 });

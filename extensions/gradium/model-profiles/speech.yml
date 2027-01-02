@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: gradium-speech
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/e1f89492d636fd20d8c35478dd0dde1ff07f7f51/src/tts/gradium-speech-payload.ts
-      revision: e1f89492d636fd20d8c35478dd0dde1ff07f7f51
 extends: openclaw/base
 appliesTo:
   providers: [gradium]
@@ -16,3 +13,4 @@ spec:
     behavior:
       synthesis:
         voice: YTpq7expH9539ERJ
+        outputFormat: wav

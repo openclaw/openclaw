@@ -81,7 +81,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     dispatcher,
     getPreDispatchAbortSignal,
     hookRunner,
-    isRoutedReplyDelivered,
     markIdle,
     markInboundDedupeReplayUnsafe,
     params,
@@ -509,7 +508,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           )) ?? result;
         routedOutcome = resolveRoutedReplyDeliveryOutcome(result);
       }
-      if (isRoutedReplyDelivered(result)) {
+      if (routedOutcome === "delivered") {
         await mirrorDeliveredReplyToTranscript({
           metadata: isCommandReply ? transcriptMirror : sourceReplyTranscriptMirror,
           cfg,
@@ -519,7 +518,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         blockDeliveryOutcome: sourceRecovery ? blockDeliveryOutcome : undefined,
         pendingBlock,
         queuedFinal: result.ok,
-        routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
+        routedFinalCount: routedOutcome === "delivered" ? 1 : 0,
         routedOutcome,
         ...(result.reason === "channel_transform"
           ? { suppressionReason: "channel_transform" as const }
@@ -556,7 +555,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     | { payload: ReplyPayload; deliveryId: string; recordProcessed: () => void }
     | undefined;
   if (state.allowInboundHandlers && !restrictedRuntime && hookRunner?.hasHooks("before_dispatch")) {
-    const beforeDispatchSessionKey = sessionStoreEntry.sessionKey ?? sessionKey;
+    const beforeDispatchSessionKey = sessionStoreEntry.routedSessionKey ?? sessionKey;
     const pluginSubagentRequester = createPluginSubagentRequesterContext({
       sessionKey: beforeDispatchSessionKey,
       origin: {

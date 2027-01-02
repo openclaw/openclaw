@@ -1,10 +1,16 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRuntimeContextCarrier } from "../../../packages/agent-core/src/harness/messages.js";
 import { buildSessionContext as buildCoreSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
+import { getOpenClawSystemUpdateKind } from "../../../packages/agent-core/src/operator-messages.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
 import { cloneTranscriptView } from "../../config/sessions/transcript-snapshot.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import {
   getOwnedSessionTranscriptActor,
   SessionTranscriptWriterClaimReboundError,
 } from "../../config/sessions/transcript-write-context.js";
+import type { SessionIdleSummary } from "../../config/sessions/types.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import type { SessionTreeEntry as CoreSessionTreeEntry } from "../runtime/index.js";
@@ -44,7 +50,15 @@ type LeafControlSelection = {
   appendMode?: "side";
 };
 
+type CustomMessageWriteFilter = (message: CustomMessage) => CustomMessage | undefined;
+
+export const sessionManagerCaptureCustomMessageWrite = Symbol(
+  "sessionManagerCaptureCustomMessageWrite",
+);
+
 export class SessionManagerEntries extends SessionManagerAppend {
+  [sessionManagerCaptureCustomMessageWrite]?: () => CustomMessageWriteFilter | undefined;
+
   private createEntry<T extends { type: SessionEntry["type"] }>(data: T, timestamp = Date.now()) {
     return {
       ...data,
@@ -63,6 +77,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     metadata?: CompactionEntry["__openclaw"],
     tokensAfter?: number,
     entryId?: string,
+    idleSummary?: SessionIdleSummary,
   ): Promise<string> {
     const entry = createSessionCompactionEntry(
       this.appendParentId,
@@ -77,11 +92,12 @@ export class SessionManagerEntries extends SessionManagerAppend {
     );
     await this.appendEntryAsync(entry, {
       invalidateSerializedPrefixCache: fromHook === true || details !== undefined,
+      ...(idleSummary ? { idleSummary } : {}),
     });
     return entry.id;
   }
 
-  /** @deprecated Await appendCompactionAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCompactionAsync. Removal is pending until published plugins have migrated. */
   appendCompaction(
     summary: string,
     firstKeptEntryId: string,
@@ -118,7 +134,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendResetBoundaryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendResetBoundaryAsync. Removal is pending until published plugins have migrated. */
   appendResetBoundary(reason: ResetReason, firstKeptEntryId?: string): string {
     prepareSessionManagerSync("appendResetBoundary", this.persistenceTarget, this);
     const entry: ResetEntry = this.createEntry({
@@ -141,7 +157,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendCustomEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCustomEntryAsync. Removal is pending until published plugins have migrated. */
   appendCustomEntry(customType: string, data?: unknown): string {
     prepareSessionManagerSync("appendCustomEntry", this.persistenceTarget, this);
     const entry: CustomEntry = this.createEntry({
@@ -163,7 +179,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendSessionInfoAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendSessionInfoAsync. Removal is pending until published plugins have migrated. */
   appendSessionInfo(name: string): string {
     prepareSessionManagerSync("appendSessionInfo", this.persistenceTarget, this);
     const entry: SessionInfoEntry = this.createEntry({
@@ -181,10 +197,13 @@ export class SessionManagerEntries extends SessionManagerAppend {
     details?: unknown,
     timestamp?: number,
   ): Promise<string> {
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
     );
+    if (!entry) {
+      return "";
+    }
     await this.appendEntryAsync(entry, { invalidateSerializedPrefixCache: true });
     return entry.id;
   }
@@ -193,25 +212,27 @@ export class SessionManagerEntries extends SessionManagerAppend {
     message: CustomMessage,
     prepare: PrepareModelPromptProjection,
   ): Promise<string> {
-    const target = this.getSessionTarget();
-    const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
-    const projection =
-      actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
-    const { customType, content, display, details, timestamp } = message;
-    const entry: CustomMessageEntry = this.createEntry(
-      { type: "custom_message", customType, content, display, details },
-      timestamp,
-    );
-    await this.appendEntryAsync(
-      entry,
-      { invalidateSerializedPrefixCache: true },
-      false,
-      projection,
-    );
-    return entry.id;
+    const filter = this[sessionManagerCaptureCustomMessageWrite]?.();
+    return withSessionManagerAppend(this, async () => {
+      const target = this.getSessionTarget();
+      const actor = target ? getOwnedSessionTranscriptActor(target)?.actor : undefined;
+      const projection =
+        actor && actor.target.database.kind !== "memory" ? await prepare() : undefined;
+      const entry = this.createCustomMessageEntry(message, filter);
+      if (!entry) {
+        return "";
+      }
+      await this.appendEntryAsync(
+        entry,
+        { invalidateSerializedPrefixCache: true },
+        false,
+        projection,
+      );
+      return entry.id;
+    });
   }
 
-  /** @deprecated Await appendCustomMessageEntryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendCustomMessageEntryAsync. Removal is pending until published plugins have migrated. */
   appendCustomMessageEntry(
     customType: string,
     content: string | (TextContent | ImageContent)[],
@@ -220,12 +241,83 @@ export class SessionManagerEntries extends SessionManagerAppend {
     timestamp?: number,
   ): string {
     prepareSessionManagerSync("appendCustomMessageEntry", this.persistenceTarget, this);
-    const entry: CustomMessageEntry = this.createEntry(
+    const entry = this.createCustomMessageEntry(
+      { role: "custom", customType, content, display, details, timestamp: timestamp ?? Date.now() },
+      this[sessionManagerCaptureCustomMessageWrite]?.(),
+    );
+    if (!entry) {
+      return "";
+    }
+    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
+    return entry.id;
+  }
+
+  private createCustomMessageEntry(
+    message: CustomMessage,
+    filter: CustomMessageWriteFilter | undefined,
+  ): CustomMessageEntry | undefined {
+    this.assertTranscriptWriteActive();
+    const { customType, content, display, details, timestamp } = message;
+    const entry = this.createEntry(
       { type: "custom_message", customType, content, display, details },
       timestamp,
     );
-    this.appendEntry(entry, { invalidateSerializedPrefixCache: true });
-    return entry.id;
+    if (!filter) {
+      return entry;
+    }
+    const copy = safeParseJsonRecord(JSON.stringify(entry));
+    if (!isIndexedSessionEntry(copy) || copy.type !== "custom_message") {
+      throw new Error("Invalid session transcript entry: custom_message");
+    }
+    const input: CustomMessage = {
+      role: "custom",
+      customType: copy.customType,
+      content: copy.content,
+      display: copy.display,
+      details: copy.details,
+      timestamp,
+    };
+    const originalDetails = asOptionalRecord(input.details);
+    const kind = getOpenClawSystemUpdateKind(input);
+    const operationalDetails = kind
+      ? {
+          kind,
+          turnScoped:
+            typeof originalDetails?.turnScoped === "boolean"
+              ? originalDetails.turnScoped
+              : undefined,
+          replay: originalDetails?.replay === "append" ? "append" : undefined,
+        }
+      : isRuntimeContextCarrier(input)
+        ? {
+            source: originalDetails?.source,
+            runtimeContextCarrier:
+              typeof originalDetails?.runtimeContextCarrier === "boolean"
+                ? originalDetails.runtimeContextCarrier
+                : undefined,
+            beforeUserIdempotencyKey:
+              typeof originalDetails?.beforeUserIdempotencyKey === "string"
+                ? originalDetails.beforeUserIdempotencyKey
+                : undefined,
+          }
+        : undefined;
+    const prepared = filter(input);
+    if (!prepared) {
+      return undefined;
+    }
+    const preparedDetails = operationalDetails
+      ? safeParseJsonRecord(JSON.stringify({ details: prepared.details }))?.details
+      : prepared.details;
+    return {
+      ...copy,
+      customType: operationalDetails ? copy.customType : prepared.customType,
+      content: prepared.content,
+      display: prepared.display,
+      details: operationalDetails
+        ? { ...asOptionalRecord(preparedDetails), ...operationalDetails }
+        : preparedDetails,
+      timestamp: new Date(prepared.timestamp).toISOString(),
+    };
   }
 
   async appendLeafControlAsync(params: LeafControlSelection): Promise<SessionLeafControl> {
@@ -283,7 +375,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await appendLeafControlAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendLeafControlAsync. Removal is pending until published plugins have migrated. */
   appendLeafControl(params: LeafControlSelection): SessionLeafControl {
     prepareSessionManagerSync("appendLeafControl", this.persistenceTarget, this);
     return this.appendLeafControlSync(params);
@@ -344,7 +436,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     return entry.id;
   }
 
-  /** @deprecated Await appendLabelChangeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await appendLabelChangeAsync. Removal is pending until published plugins have migrated. */
   appendLabelChange(targetId: string, label: string | undefined): string {
     prepareSessionManagerSync("appendLabelChange", this.persistenceTarget, this);
     this.assertTranscriptViewAvailable();
@@ -400,7 +492,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await branchAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await branchAsync. Removal is pending until published plugins have migrated. */
   branch(branchFromId: string): void {
     prepareSessionManagerSync("branch", this.persistenceTarget, this);
     this.branchSync(branchFromId);
@@ -461,7 +553,7 @@ export class SessionManagerEntries extends SessionManagerAppend {
     });
   }
 
-  /** @deprecated Await branchWithSummaryAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Await branchWithSummaryAsync. Removal is pending until published plugins have migrated. */
   branchWithSummary(
     branchFromId: string | null,
     summary: string,

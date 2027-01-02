@@ -44,9 +44,9 @@ vi.mock("./send.js", async () => {
   const actual = (await vi.importActual("./send.js")) as Record<string, unknown>;
   return {
     ...actual,
-    sendMessageZalouser: vi.fn(async () => ({
+    sendMessageZalouser: vi.fn(async (conversationId: string) => ({
       messageId: "mid-1",
-      receipt: createZalouserSendReceipt({ messageId: "mid-1" }),
+      receipt: createZalouserSendReceipt({ messageId: "mid-1", conversationId }),
     })),
   };
 });
@@ -196,6 +196,36 @@ describe("zalouser channel policies", () => {
         }),
       }),
     ).toEqual({ allow: ["exec"] });
+  });
+
+  it.each([
+    ["123:456:789", undefined, undefined],
+    ["123:456:", "123:456", undefined],
+    ["123:", "solo", undefined],
+    [":456", "123:456", "456"],
+    ["123:   ", "solo", undefined],
+    ["123:456", "solo", "789"],
+    ["earlier", "123:456", undefined],
+  ] as const)(
+    "refuses an unclear reaction target %s and explains how to select one",
+    async (messageId, currentMessageId, cliMsgId) => {
+      await expect(
+        react({ to: "user:123", messageId, cliMsgId }, { currentMessageId }),
+      ).rejects.toThrow(
+        "Pass the full ID (msgId:cliMsgId) as messageId, or omit messageId to react to the current message.",
+      );
+      expect(mockSendReaction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reacts to the current message when the selection is omitted", async () => {
+    await react(
+      { to: "user:123", messageId: undefined, cliMsgId: undefined },
+      { currentMessageId: "123:456" },
+    );
+    expect(mockSendReaction).toHaveBeenCalledWith(
+      expect.objectContaining({ msgId: "123", cliMsgId: "456" }),
+    );
   });
 
   it.each([

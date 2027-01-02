@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import type { SessionGitHubPublicationResult } from "../../../packages/gateway-protocol/src/schema/session-github-publication.js";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { createTestReplyOperation } from "../../auto-reply/reply/reply-run-registry.test-helpers.js";
@@ -57,6 +58,7 @@ import { runEmbeddedAgent } from "../embedded-agent.js";
 import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
+import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { fakeTool } from "../test-helpers/fake-tool.js";
 import {
   clearToolSearchCatalog,
@@ -100,6 +102,7 @@ it.for([
   "cron-cron-denied",
   "cron-tool-denied",
   "participant-published",
+  "personal-published",
   "published-behind-full-queue",
   "publication-failed",
   "publication-refused",
@@ -114,10 +117,12 @@ it.for([
     const cron = outcome.startsWith("cron-");
     const cronDenied = cron && outcome !== "cron-published";
     const participantPublication = outcome === "participant-published";
+    const personalPublication = outcome === "personal-published";
     const settlesSiblings = outcome === "prepared" || outcome === "dispatched";
     const localPublication =
       cron ||
       participantPublication ||
+      personalPublication ||
       outcome === "published" ||
       outcome === "published-behind-full-queue" ||
       outcome === "publication-failed" ||
@@ -219,16 +224,20 @@ it.for([
         const order: string[] = [];
         const endpoint = vi.fn<GatewayRequestHandler>(async (options) => {
           const { params, respond } = options;
-          if (participantPublication) {
+          if (participantPublication || personalPublication) {
             const admitted = await admitGitHubPublicationRequester(scope, { request: options });
             try {
               expect(admitted.requester.snapshot).toMatchObject({
                 actor: { kind: "operator", profileId },
                 scopes,
-                participation: {
-                  ceiling: { profileId, sessionKey },
-                  target: { ...scope, sessionId },
-                },
+                ...(participantPublication
+                  ? {
+                      participation: {
+                        ceiling: { profileId, sessionKey },
+                        target: { ...scope, sessionId },
+                      },
+                    }
+                  : {}),
               });
               expect(params.workspacePath).toBeUndefined();
             } finally {
@@ -236,12 +245,22 @@ it.for([
             }
           }
           expect(params).toMatchObject(
-            participantPublication
-              ? { sessionKey }
-              : localPublication
-                ? { sessionKey, workspacePath: state.workspaceDir }
-                : { sessionKey, action: "prepare_pr" },
+            personalPublication
+              ? {
+                  sessionKey,
+                  selection: { source: "requester" },
+                  title: "Publish the task as its requester",
+                  body: "Explain the completed change and its verification.",
+                }
+              : participantPublication
+                ? { sessionKey }
+                : localPublication
+                  ? { sessionKey, workspacePath: state.workspaceDir }
+                  : { sessionKey, action: "prepare_pr" },
           );
+          if (personalPublication) {
+            expect(params.idempotencyKey).toMatch(/^[a-f0-9]{64}$/);
+          }
           expect(getGatewayToolCallerIdentity()?.workspacePrAdoptionSessionId).toBe(sessionId);
           if (localPublication) {
             expect(getGatewayToolCallerIdentity()?.workspacePublicationRunId).toBe(runId);
@@ -525,15 +544,19 @@ it.for([
                 inheritedToolAllowlist: ["github_publish", "read"],
                 inheritedToolDenylist: ["exec"],
                 sessionPermissionPolicy: { root: state.workspaceDir, mode: "guarded" },
-                sandbox: localPublication
-                  ? undefined
-                  : createSandboxTestContext({
-                      overrides: {
-                        sessionKey,
-                        workspaceSource: undefined,
-                        backend: { id: "docker" } as never,
-                      },
-                    }),
+                sandbox: personalPublication
+                  ? createSandboxTestContext({
+                      overrides: { sessionKey, workspaceSource: "managed-worktree" },
+                    })
+                  : localPublication
+                    ? undefined
+                    : createSandboxTestContext({
+                        overrides: {
+                          sessionKey,
+                          workspaceSource: undefined,
+                          backend: { id: "docker" } as never,
+                        },
+                      }),
                 onYield(_message, _acknowledgment, _registered, options) {
                   order.push("yield");
                   if (options?.terminal || !settlesSiblings) {
@@ -549,14 +572,20 @@ it.for([
               runAbort.signal,
             ),
           );
-          const input = participantPublication
-            ? {}
-            : localPublication
-              ? { workspacePath: state.workspaceDir, title: "Publish the task" }
-              : {
-                  action: "prepare_pr",
-                  pullRequestUrl: "https://github.com/example/repo/pull/1",
-                };
+          const input = personalPublication
+            ? {
+                publisher: "personal",
+                title: "Publish the task as its requester",
+                body: "Explain the completed change and its verification.",
+              }
+            : participantPublication
+              ? {}
+              : localPublication
+                ? { workspacePath: state.workspaceDir, title: "Publish the task" }
+                : {
+                    action: "prepare_pr",
+                    pullRequestUrl: "https://github.com/example/repo/pull/1",
+                  };
           let result: AgentToolResult<unknown>;
           if (cronDenied) {
             await expect(wrapped.execute("denied-publish", input)).rejects.toThrow(
@@ -606,6 +635,24 @@ it.for([
               "prepare",
               { id: "github_publish", args: input },
               runAbort.signal,
+            );
+          } else if (personalPublication) {
+            // A native Responses call whose joined request key exceeds the personal receipt limit.
+            const toolCall = {
+              type: "toolCall" as const,
+              id: `call_${"b".repeat(32)}|fc_${"c".repeat(50)}`,
+              name: wrapped.name,
+              arguments: input,
+            };
+            result = await runWithAgentToolExecutionContext(
+              {
+                toolCall,
+                assistantMessage: makeAssistantMessageFixture({
+                  responseId: `resp_${"a".repeat(50)}`,
+                  content: [toolCall],
+                }),
+              },
+              () => wrapped.execute(toolCall.id, input),
             );
           } else {
             result = await wrapped.execute("prepare", input);

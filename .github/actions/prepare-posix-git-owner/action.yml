@@ -1,0 +1,12 @@
+name: Prepare POSIX Git owner
+description: Stage the package-free Git entry from a complete, SHA-pinned action checkout.
+outputs:
+  owner-path:
+    description: Absolute path to the staged Node entry.
+    value: ${{ steps.stage.outputs.owner-path }}
+runs:
+  using: composite
+  steps:
+    - id: stage
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/stage.sh"

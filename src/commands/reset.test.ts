@@ -1,6 +1,9 @@
-import { beforeEach, expect, it } from "vitest";
+import { confirm } from "@clack/prompts";
+import { beforeEach, expect, it, vi } from "vitest";
 import * as cleanup from "./cleanup-command.test-support.js";
 import { resetCommand } from "./reset.js";
+
+vi.mock("@clack/prompts", () => ({ cancel: vi.fn(), confirm: vi.fn(), isCancel: vi.fn() }));
 
 const runtime = cleanup.createCleanupCommandRuntime();
 const run = (scope: Parameters<typeof resetCommand>[1]["scope"] = "full", dryRun = false) =>
@@ -13,6 +16,43 @@ const expectIncomplete = async (scope?: Parameters<typeof resetCommand>[1]["scop
 beforeEach(() => {
   cleanup.resetCleanupCommandMocks();
   cleanup.silenceCleanupCommandRuntime(runtime);
+});
+
+it("explains what a running Gateway keeps after a config-only reset", async () => {
+  await run("config");
+
+  expect(cleanup.cleanupCommandLogMessages(runtime)).toContain(
+    "Config-only reset does not stop a running Gateway or clear its loaded settings.",
+  );
+  expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
+});
+
+it("previews config removal without confirmation", async () => {
+  await resetCommand(runtime, { scope: "config", dryRun: true });
+
+  expect(confirm).not.toHaveBeenCalled();
+  expect(cleanup.cleanupCommandLogMessages(runtime).join("\n")).not.toContain("loaded settings");
+  expect(cleanup.removePath).toHaveBeenCalledWith(expect.any(String), runtime, {
+    configFile: true,
+    dryRun: true,
+  });
+});
+
+it("previews a full reset without confirmation", async () => {
+  await resetCommand(runtime, { scope: "full", dryRun: true });
+
+  expect(confirm).not.toHaveBeenCalled();
+  expect(cleanup.cleanupCommandLogMessages(runtime)).toContain("[dry-run] stop gateway service");
+});
+
+it("keeps the config when reset confirmation is declined", async () => {
+  vi.mocked(confirm).mockResolvedValueOnce(false);
+  await expect(resetCommand(runtime, { scope: "config", dryRun: false })).rejects.toMatchObject({
+    name: "ExitError",
+    code: 0,
+  });
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(cleanup.removePath).not.toHaveBeenCalled();
 });
 
 it.each(["isLoaded", "stop"] as const)(
@@ -65,4 +105,5 @@ it("reports a failed config-only removal", async () => {
   await expectIncomplete("config");
 
   expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("retry reset"));
+  expect(cleanup.cleanupCommandLogMessages(runtime).join("\n")).not.toContain("loaded settings");
 });

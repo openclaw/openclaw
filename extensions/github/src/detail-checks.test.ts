@@ -160,8 +160,9 @@ describe("GitHub PR checks through the document loader", () => {
       summary: "Checks unavailable",
       items: [],
     });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(await read()).toBe(first);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
   });
 
   it.each([undefined, "../main"])("rejects invalid head %s", async (headSha) => {

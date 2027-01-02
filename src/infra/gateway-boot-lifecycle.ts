@@ -12,6 +12,7 @@ import {
   buildGatewayCrashLoopBreakerDecision,
   isRepairableMaintenanceStartupFailure,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { recordGatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   publishGatewayRecentCrashes,
   formatGatewayCrash,
@@ -187,6 +188,9 @@ export async function beginGatewayBootLifecycle(
     );
     if (result.crashes) {
       publishGatewayRecentCrashes(result.crashes);
+    }
+    if (result.restart) {
+      recordGatewayBootRestart(result.restart, nowMs);
     }
     return result;
   } catch (err) {

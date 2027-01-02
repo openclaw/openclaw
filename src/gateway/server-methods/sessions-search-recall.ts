@@ -8,6 +8,7 @@ import { resolvePersistedSessionStoreOwner } from "../../config/sessions/session
 import { compareSessionTranscriptSearchHits } from "../../config/sessions/session-transcript-search-policy.js";
 import { measureSessionSearchPhase } from "../../config/sessions/session-transcript-search-timing.js";
 import { searchSessionTranscripts } from "../../config/sessions/session-transcript-search.js";
+import type { SessionTranscriptSearchResult } from "../../config/sessions/session-transcript-search.types.js";
 import {
   resolveConfiguredSessionStoreTargets,
   type SessionStoreTarget,
@@ -32,8 +33,63 @@ import {
 import { hasEntry, type SelectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
-import { resolveSessionChildOwners } from "../session-utils-core.js";
+import { isSessionChildOf } from "../session-utils-core.js";
 import type { GatewayClient } from "./types.js";
+
+type SearchHit = SessionTranscriptSearchResult["hits"][number];
+
+type SearchPagePolicy<T> = {
+  getPage: (source: T) => SessionTranscriptSearchResult;
+  compare: (left: SearchHit, right: SearchHit) => number;
+  identity: (hit: SearchHit) => string;
+};
+
+const recallPagePolicy: SearchPagePolicy<{ page: SessionTranscriptSearchResult }> = {
+  getPage: ({ page }) => page,
+  compare: compareSessionTranscriptSearchHits,
+  identity: (hit) => JSON.stringify([hit.sessionKey, hit.sessionId, hit.messageId]),
+};
+
+export function mergeSessionTranscriptSearchPages<T>(
+  pages: readonly T[],
+  limit: number,
+  { getPage, compare, identity }: SearchPagePolicy<T>,
+): SessionsSearchResult {
+  const hits: SearchHit[] = [];
+  let indexing = false;
+  let truncated = false;
+  let archivedTranscriptsExcluded = 0;
+  for (const source of pages) {
+    const page = getPage(source);
+    hits.push(...page.hits);
+    indexing ||= page.indexing;
+    truncated ||= page.truncated;
+    archivedTranscriptsExcluded += page.archivedTranscriptsExcluded ?? 0;
+  }
+  let results = hits;
+  if (hits.length > 1) {
+    results = [];
+    const seen = new Set<string>();
+    for (const hit of hits.toSorted(compare)) {
+      const key = identity(hit);
+      if (seen.has(key)) {
+        continue;
+      }
+      if (results.length === limit) {
+        truncated = true;
+        break;
+      }
+      seen.add(key);
+      results.push(hit);
+    }
+  }
+  return {
+    results,
+    ...(indexing ? { indexing: true } : {}),
+    ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
+    ...(truncated ? { truncated: true } : {}),
+  };
+}
 
 export async function searchRecallSessionTranscripts(params: {
   query: string;
@@ -60,7 +116,11 @@ export async function searchRecallSessionTranscripts(params: {
             .physicalPaths(target.storePath, target.agentId)
             .some((path) => scope.paths.has(path)),
         );
-        return { targets, revision: projection.disclosureRevision };
+        return {
+          targets,
+          physicalPaths: read.physicalPaths,
+          revision: projection.disclosureRevision,
+        };
       },
     );
   const requestedPolicy = recall.visibility
@@ -133,7 +193,7 @@ export async function searchRecallSessionTranscripts(params: {
           : undefined;
     }
     let subagentRuns: typeof rowContext.subagentRuns | undefined;
-    let lineage: Parameters<typeof resolveSessionChildOwners>[0] | undefined;
+    let lineage: Parameters<typeof isSessionChildOf>[0] | undefined;
     let sharingTarget: ReturnType<typeof toProjectedSessionSharingTarget> | undefined;
     const facts: SessionVisibilityDecisionRow = { key: "" };
     return (target: SessionStoreTarget, key: string) => {
@@ -186,18 +246,13 @@ export async function searchRecallSessionTranscripts(params: {
       lineage.key = key;
       lineage.parsedKey = parsedKey;
       lineage.entry = row.entry;
-      const childOwnerSessionKeys = resolveSessionChildOwners(lineage);
-      if (
-        restrictToSpawned &&
-        !requesterCreated &&
-        key !== effectiveRequesterKey &&
-        !childOwnerSessionKeys.includes(effectiveRequesterKey)
-      ) {
+      const owned = isSessionChildOf(lineage, effectiveRequesterKey);
+      if (restrictToSpawned && !requesterCreated && key !== effectiveRequesterKey && !owned) {
         return false;
       }
       facts.key = key;
       facts.agentId = row.agentId;
-      facts.childOwnerSessionKeys = childOwnerSessionKeys;
+      facts.ownerSessionKey = owned ? effectiveRequesterKey : undefined;
       facts.requesterCreated = requesterCreated;
       facts.chatType = row.entry.chatType;
       return (
@@ -207,18 +262,21 @@ export async function searchRecallSessionTranscripts(params: {
     };
   };
   const filter = (target: SessionStoreTarget, keys: string[]) => {
-    const queries = Array.from(new Set(keys), (key) => ({ ...target, key }));
+    const distinct = new Set(keys);
     return withReadySessionRows(
       projection,
-      () => queries,
+      () =>
+        projection.dirtyRowCount <= distinct.size && !projection.needsSelectionPreparation(metadata)
+          ? []
+          : Array.from(distinct, (key) => ({ ...target, key })),
       (read) =>
         projection.withExactEntrySelection((select) => {
           const allows = prepareAuthorization(read, select);
-          if (queries.length === keys.length) {
+          if (distinct.size === keys.length) {
             return keys.map((key) => allows(target, key));
           }
           const allowed = new Set<string>();
-          for (const { key } of queries) {
+          for (const key of distinct) {
             if (allows(target, key)) {
               allowed.add(key);
             }
@@ -230,19 +288,32 @@ export async function searchRecallSessionTranscripts(params: {
   };
   const limit = params.limit ?? 10;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { targets, revision } = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    const prepared = await measureSessionSearchPhase("visibilityMs", prepareTargets);
+    let revision = prepared.revision;
+    const beginRead = () => {
+      if (projection.physicalPaths === prepared.physicalPaths) {
+        revision = projection.disclosureRevision;
+      }
+    };
     const pages: Array<{
       target: SessionStoreTarget;
-      page: Awaited<ReturnType<typeof searchSessionTranscripts>>;
+      page: SessionTranscriptSearchResult;
       keys: Set<string>;
     }> = [];
-    for (const target of targets) {
+    for (const target of prepared.targets) {
       const page = await searchSessionTranscripts(
         { ...target, query: params.query, limit },
         undefined,
         (keys) => measureSessionSearchPhase("visibilityMs", () => filter(target, keys)),
+        pages.length === 0 ? beginRead : undefined,
       );
-      pages.push({ target, page, keys: new Set(page.hits.map((hit) => hit.sessionKey)) });
+      const keys = new Set(
+        page.hits.flatMap((hit) => [
+          hit.sessionKey,
+          ...(hit.otherForks ?? []).map((fork) => fork.sessionKey),
+        ]),
+      );
+      pages.push({ target, page, keys });
     }
     const queries = pages.flatMap(({ target, keys }) =>
       Array.from(keys, (key) => ({ ...target, key })).filter(
@@ -269,30 +340,9 @@ export async function searchRecallSessionTranscripts(params: {
         if (revision !== projection.disclosureRevision) {
           return false;
         }
-        const results = authorizedPages
-          .flatMap(({ page }) => page.hits)
-          .toSorted(compareSessionTranscriptSearchHits);
-        const seen = new Set<string>();
-        const unique = results.filter((hit) => {
-          const key = JSON.stringify([hit.sessionKey, hit.sessionId, hit.messageId]);
-          if (seen.has(key)) {
-            return false;
-          }
-          seen.add(key);
-          return true;
-        });
-        const archivedTranscriptsExcluded = authorizedPages.reduce(
-          (sum, { page }) => sum + (page.archivedTranscriptsExcluded ?? 0),
-          0,
+        params.onResult(
+          mergeSessionTranscriptSearchPages(authorizedPages, limit, recallPagePolicy),
         );
-        params.onResult({
-          results: unique.slice(0, limit),
-          ...(authorizedPages.some(({ page }) => page.indexing) ? { indexing: true } : {}),
-          ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
-          ...(unique.length > limit || authorizedPages.some(({ page }) => page.truncated)
-            ? { truncated: true }
-            : {}),
-        });
         return true;
       },
       metadata,

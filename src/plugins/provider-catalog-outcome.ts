@@ -6,6 +6,7 @@ export type ProviderCatalogOutcome = {
   profileId?: string;
   rejectionScope?: "catalog";
   status: "ready" | "auth-rejected" | "unavailable";
+  modelAudioInput?: { api: string; baseUrl: string; byModel: Readonly<Record<string, boolean>> };
   modelAccessPrograms?: readonly {
     modelId: string;
     runtimeId: string;
@@ -22,10 +23,14 @@ export type ProviderCatalogOutcome = {
   }[];
   modelOrder?: readonly string[];
   listedModelIds?: readonly string[];
+  listingScope?: "discovery-only";
+  listingValidUntil?: number;
   modelIdCatalog?: {
     baseUrl: string;
     modelIds: readonly string[];
     aliases?: readonly string[];
+    /** A listed model may have explicitly failed the provider's chat capability check. */
+    chatExclusions?: { requestScope: string; modelIds: readonly string[] };
   };
   unlistedConfiguredModelIds?: readonly string[];
 };

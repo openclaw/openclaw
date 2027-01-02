@@ -5,7 +5,7 @@ import { hostname } from "node:os";
 import path from "node:path";
 import { Command } from "commander";
 import { afterAll, afterEach, aroundEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { buildLaunchAgentPlist } from "../../daemon/launchd-plist.js";
 import { decodeLaunchAgentPlistFixture } from "../../daemon/launchd-plist.test-support.js";
 import {
@@ -274,11 +274,11 @@ let configPath: string;
 let run: NonNullable<UpdateCommandOptions["run"]>;
 let envSnapshot: Awaited<ReturnType<typeof createServiceActivationFixture>>["envSnapshot"];
 let servingOwner: Awaited<ReturnType<typeof createServiceActivationFixture>>["servingOwner"];
-function fixtureSystemdTarget() {
+function fixtureSystemdTarget(unitName = "openclaw-gateway.service") {
   return {
     scope: mocks.systemScope ? ("system" as const) : ("user" as const),
-    unitName: "openclaw-gateway.service",
-    unitPath: path.join(root, ".config/systemd/user/openclaw-gateway.service"),
+    unitName,
+    unitPath: path.join(root, ".config/systemd/user", unitName),
   };
 }
 const writeConfig = (version: string) => writeRecoveryConfig(configPath, version);
@@ -385,7 +385,6 @@ afterEach(async () => {
   await servingOwner.release();
   await closeOpenClawStateDatabaseAsync();
   envSnapshot.restore();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
   await fs.rm(root, { recursive: true, force: true });
@@ -790,6 +789,7 @@ describe("preserved update activation with real version guards", () => {
       });
       const state = await readGatewayServiceState(resolveGatewayService(), {
         env: before.serviceEnv,
+        systemdInstallation: { kind: "user", user: fixtureSystemdTarget(unit) },
         requireEffective: true,
         validateEnvBeforeStatusRead: assertGatewayServiceManagementAllowedForUpdate,
       });

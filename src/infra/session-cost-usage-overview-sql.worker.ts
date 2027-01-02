@@ -10,12 +10,15 @@ import {
 } from "../config/sessions/session-accessor.sqlite-status.js";
 import { admitCanonicalSessionEntry } from "../config/sessions/session-entry-json.js";
 import { sessionCreatorProfileId } from "../config/sessions/session-entry-provenance.js";
+import { getTranscriptKysely } from "../config/sessions/transcript-v2-reads.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../routing/session-key.js";
 import { resolvePreferredSessionKeyForSessionIdMatches } from "../sessions/session-id-resolution.js";
 import { usageCreatorKey } from "../sessions/usage-session-owners.js";
 import { createUsageCalendar, type UsageCalendar } from "../shared/usage-calendar.js";
+import { hasExactCreatorModelSelection } from "../shared/usage-creator-model.js";
 import { rankUsageOverviewPageRows } from "../shared/usage-overview.js";
+import type { UsageCreatorModel } from "../shared/usage-types.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
   decodeSessionNodeUsageFacts,
@@ -34,17 +37,32 @@ import { engineLeast } from "./database-engine/scalar.js";
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
-  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import {
+  createUsageArchiveIndex,
+  matchesUsageArchiveSource,
+} from "./session-cost-usage-collection.js";
+import {
   createUsageOverviewBatchBuilder,
   type UsageOverviewBatch,
 } from "./session-cost-usage-overview-batch.js";
 import {
+  readCreatorsOnlyOverviewSqlInDatabase,
+  type UsageOverviewSqlCreator,
+  type UsageOverviewSqlFile,
+  type UsageOverviewSqlIncremental,
+  type UsageOverviewSqlRefusal,
+  type UsageOverviewSqlReport,
+  type UsageOverviewSqlViewer,
+} from "./session-cost-usage-overview-creators.worker.js";
+import {
+  readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageGroupedRowsInDatabase,
+  readSessionUsageSourceCheckpointsInDatabase,
+  readUsageFileKeysInRange,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
@@ -54,36 +72,24 @@ import {
   QUARTER_MS,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
+import {
+  decodeUsageCostRollupFacts,
+  matchesUsageJsonlCheckpoint,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
+} from "./session-cost-usage-rollup-codec.js";
 import {
   TOTAL_COLUMNS,
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import type { UsageDailyBucket } from "./session-cost-usage.types.js";
+import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
+export type { UsageOverviewSqlCreator, UsageOverviewSqlFile, UsageOverviewSqlViewer };
+
 type OverviewDatabase = UsageTablesDatabase &
   Pick<DB, "session_windows" | "session_nodes" | "session_entry_snapshots">;
-
-export type UsageOverviewSqlCreator = {
-  actor: string | null;
-  channel: string | null;
-  accountId: string | null;
-};
-
-export type UsageOverviewSqlFile = {
-  rollupKey: string;
-  sessionFile: string;
-  sessionId?: string;
-  mtimeMs: number;
-};
-
-export type UsageOverviewSqlViewer = {
-  creatorIds: string[];
-  sessionCap: "write" | "suggest" | "view" | "invited" | "none";
-};
 
 type KeptFacts = {
   created_actor_type: string | null;
@@ -100,73 +106,6 @@ function keptActor(facts: KeptFacts): SessionEntry["createdActor"] {
       ? { type, ...(id ? { id } : {}) }
       : undefined;
 }
-
-type UsageOverviewSqlReport = {
-  creatorScoped?: boolean;
-  population: number;
-  instances: number;
-  pending: number;
-  refreshedAt: number;
-  counted: number;
-  longestDurationMs: number;
-  durationMs: number;
-  durationCount: number;
-  tableTotals: { tokens: number; cost: number; errors: number };
-  channels: Array<{
-    channel: string;
-    sessions: number;
-    latest: number;
-    totals: UsageTotalsColumns | null;
-    missing?: Record<string, number>;
-  }>;
-  creators: Array<
-    UsageOverviewSqlCreator & {
-      counted: number;
-      latest: number;
-      totals: UsageTotalsColumns | null;
-      missing?: Record<string, number>;
-    }
-  >;
-  creatorOptions: Array<UsageOverviewSqlCreator & { sessions: number; latest: number }>;
-  creatorDays: Array<
-    UsageOverviewSqlCreator & {
-      day: number;
-      totals: UsageTotalsColumns;
-      missing?: Record<string, number>;
-    }
-  >;
-  creatorActivity: Array<UsageOverviewSqlCreator & { days: string; sessions: number }>;
-  filters: Record<"provider" | "model" | "tool", Array<{ value: string; sessions: number }>>;
-  page: UsageOverviewSqlPageRow[];
-  matched?: UsageOverviewSqlMatched;
-  entries: Record<string, { entry: SessionEntry; sessionFile: string; hasContext: boolean }>;
-  families?: Record<string, string[]>;
-  rangeKeys: string[];
-  refresh: string[];
-  refreshFiles: string[];
-};
-
-type UsageOverviewSqlMatched = Pick<
-  UsageOverviewSqlReport,
-  | "population"
-  | "counted"
-  | "longestDurationMs"
-  | "durationMs"
-  | "durationCount"
-  | "tableTotals"
-  | "channels"
-  | "creators"
-  | "creatorDays"
-  | "creatorActivity"
->;
-
-type UsageOverviewSqlRefusal =
-  | "unsupported-engine"
-  | "no-fact-columns"
-  | "foreign-keys"
-  | "split-quarters"
-  | "busy"
-  | "private-sessions";
 
 type ReportRow = {
   kind: string;
@@ -387,6 +326,128 @@ function overviewOwnerKeys(
   return { current, historical };
 }
 
+function readUsageFileChanges(
+  db: EngineConnection,
+  visible: readonly UsageCostTranscriptFile[],
+  covered: readonly UsageOverviewSqlFile[],
+  older: readonly UsageOverviewSqlFile[],
+  startMs: number,
+) {
+  const changed = new Set<string>();
+  const excluded = new Set(covered.map((file) => file.rollupKey));
+  const archiveIndex = createUsageArchiveIndex([
+    ...visible.map((file) => [file.filePath, file] as const),
+    ...[...covered, ...older].flatMap((file) =>
+      file.observed ? [[file.rollupKey, file.observed] as const] : [],
+    ),
+  ]);
+  const updates = archiveIndex
+    ? readSessionUsageArchiveUpdatesInDatabase(db, archiveIndex)
+    : undefined;
+  const olderKeys = new Set(older.map((file) => file.rollupKey));
+  const predecessors = new Map<string, string>();
+  if (archiveIndex && updates && olderKeys.size) {
+    for (const key of updates.keys()) {
+      const primary = archiveIndex.currentKey(key);
+      if (primary && primary !== key && olderKeys.has(primary)) {
+        predecessors.set(key, primary);
+      }
+    }
+  }
+  const candidates = new Set<string>();
+  for (const key of readUsageFileKeysInRange(db, [...olderKeys, ...predecessors.keys()], startMs)) {
+    candidates.add(predecessors.get(key) ?? key);
+  }
+  const files = [
+    ...visible,
+    ...older.flatMap((file) =>
+      file.observed && candidates.has(file.rollupKey) ? [file.observed] : [],
+    ),
+  ];
+  const retained = new Map<string, string>();
+  const olderRefresh = new Set<string>();
+  if (!files.length && !covered.length && !older.length) {
+    return { changedFiles: [], excludedFiles: [], retained, olderRefresh, candidates };
+  }
+  const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
+    db,
+    files.map((file) => file.filePath),
+  );
+  const counted = new Set<string>();
+  const selectedUpdates = new Map<string, number>();
+  for (const file of files) {
+    const row = checkpoints?.get(file.filePath);
+    if (!row) {
+      continue;
+    }
+    const checkpoint = decodeUsageCostRollupFacts(
+      row.rollupFacts,
+      row.updatedAt,
+      row.pricingFingerprint,
+    )?.checkpoint;
+    if (checkpoint?.kind !== "jsonl" || !matchesUsageJsonlCheckpoint(checkpoint, file)) {
+      changed.add(file.filePath);
+    }
+    if (row.factsValid) {
+      counted.add(file.filePath);
+      if (
+        updates?.size &&
+        checkpoint?.kind === "jsonl" &&
+        matchesUsageArchiveSource(checkpoint, file)
+      ) {
+        selectedUpdates.set(file.filePath, row.updatedAt);
+      }
+    }
+  }
+  // Old files have no page row. Their matching checkpoints can still have in-range charges.
+  for (const key of candidates) {
+    if (changed.has(key) || !counted.has(key)) {
+      excluded.add(key);
+      olderRefresh.add(key);
+    }
+  }
+  if (archiveIndex && updates) {
+    const pending = new Map<string, string>();
+    for (const [key, updatedAt] of updates) {
+      const primary = archiveIndex.currentKey(key);
+      if (!primary || primary === key) {
+        continue;
+      }
+      excluded.add(key);
+      if (excluded.has(primary)) {
+        continue;
+      }
+      pending.set(key, primary);
+      archiveIndex.remember(key, updatedAt);
+    }
+    if (pending.size) {
+      const previous = readSessionUsageSourceCheckpointsInDatabase(db, [...pending.keys()], {
+        includeFacts: false,
+      });
+      for (const primary of new Set(pending.values())) {
+        const kept = archiveIndex
+          .recoveryKeys(primary, selectedUpdates.get(primary))
+          .find((key) => (key === primary ? counted.has(key) : previous?.get(key)?.factsValid));
+        if (kept) {
+          if (kept !== primary) {
+            retained.set(primary, kept);
+            excluded.add(primary);
+            excluded.delete(kept);
+          }
+          changed.add(kept);
+        }
+      }
+    }
+  }
+  return {
+    changedFiles: [...changed],
+    excludedFiles: [...excluded],
+    retained,
+    olderRefresh,
+    candidates,
+  };
+}
+
 function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
   params: {
@@ -401,7 +462,8 @@ function readUsageOverviewSqlInDatabase(
     viewer?: UsageOverviewSqlViewer;
     creatorKeys?: readonly string[];
     includeUntimestamped?: boolean;
-    isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+    incremental?: UsageOverviewSqlIncremental;
+    isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
     sessionFileOf: (sessionId: string) => string;
   },
 ):
@@ -412,6 +474,42 @@ function readUsageOverviewSqlInDatabase(
       selection?: { sources: SessionUsageSourceSelection; tools: SessionUsageGroupedRows["tools"] };
     }
   | UsageOverviewSqlRefusal {
+  if (
+    params.page.creatorsOnly &&
+    params.grouping === "instance" &&
+    !params.selectedDays &&
+    !params.page.creatorModel
+  ) {
+    const result = readCreatorsOnlyOverviewSqlInDatabase(
+      db,
+      {
+        agentId: params.agentId,
+        startMs: params.startMs,
+        endMs: params.endMs,
+        dayStarts: params.dayStarts,
+        grouping: params.grouping,
+        files: params.files,
+        viewer: params.viewer,
+        creatorKeys: params.creatorKeys,
+        includeUntimestamped: params.includeUntimestamped,
+        incremental: params.incremental,
+        isCacheStore: params.isCacheStore,
+        sessionFileOf: params.sessionFileOf,
+      },
+      {
+        countedRules: COUNTED_RULES,
+        internalKey,
+        runStatement,
+        iterateStatement,
+        readOverviewEntries,
+        readVisibleOverviewKeys,
+        overviewOwnerKeys,
+        readKeptUsageSourcesInDatabase,
+        readUsageFileChanges,
+      },
+    );
+    return typeof result === "string" ? result : { report: result.report, tools: [] };
+  }
   const hasRows = hasSessionUsageTables(db);
   if (hasRows && !tableHasColumn(db, "session_usage_sources", "applied_seq")) {
     return "no-fact-columns";
@@ -420,7 +518,7 @@ function readUsageOverviewSqlInDatabase(
   const restricted = params.viewer !== undefined || params.creatorKeys !== undefined;
   const usageFrom = params.includeUntimestamped ? UNTIMESTAMPED_USAGE_QUARTER : params.startMs;
   const internal = internalKey();
-  const windows = getNodeSqliteKysely<OverviewDatabase>(db)
+  const windows = getTranscriptKysely<OverviewDatabase>(db)
     .selectFrom("session_windows as w")
     .where("w.transcript_updated_at", ">=", params.startMs)
     .where(sql`NOT ${internal}`.$castTo<SqlBool>());
@@ -438,7 +536,7 @@ function readUsageOverviewSqlInDatabase(
   const windowRows = windows
     .select(["w.session_id", "w.transcript_updated_at as mtime_ms"])
     .$narrowType<{ mtime_ms: NotNull }>();
-  const keptSources = readKeptUsageSourcesInDatabase(
+  const { kept: keptSources, foreignKeys } = readKeptUsageSourcesInDatabase(
     db,
     { startMs: usageFrom, endMs: params.endMs },
     params.isCacheStore,
@@ -492,17 +590,22 @@ function readUsageOverviewSqlInDatabase(
           sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)`,
         ).map((row) => row.value)),
   ]);
-  const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
-  const coveredFiles = params.files.flatMap((file) =>
-    file.sessionId && covered.has(file.sessionId) ? [file.rollupKey] : [],
+  const coveredByStore = (file: UsageOverviewSqlFile) =>
+    file.sessionId !== undefined && covered.has(file.sessionId);
+  const files = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs >= params.startMs,
   );
-  const ownerRowOf = (sessionId: string | null | undefined) => {
+  const coveredFiles = params.files.filter(coveredByStore);
+  const olderFiles = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs < params.startMs,
+  );
+  const ownerRowOf = (sessionId: string | null | undefined, rowFor = rowOf) => {
     if (!sessionId) {
       return undefined;
     }
     const owner = ownerOf(sessionId);
     if (owner) {
-      return rowOf(owner);
+      return rowFor(owner);
     }
     return ownerOf(sessionId, everyOwner) !== undefined ? null : undefined;
   };
@@ -580,6 +683,17 @@ function readUsageOverviewSqlInDatabase(
   const keptStart = rowKeys.length;
   let nextRow = keptStart;
   const viewerIds = params.viewer && new Set(params.viewer.creatorIds);
+  const keptCreatorRow = (creatorId: number) => {
+    const rowId = nextRow++;
+    rowCreators[rowId] = creatorId;
+    rowUpdatedAt[rowId] = 0;
+    if (params.page.creatorsOnly || creatorKept[creatorId]) {
+      rowAttributes.push(`${rowId}:0::${creatorId}`);
+    } else {
+      dropped.add(rowId);
+    }
+    return rowId;
+  };
   const keptRow = (facts: KeptFacts) => {
     if (
       viewerIds &&
@@ -596,16 +710,7 @@ function readUsageOverviewSqlInDatabase(
     ) {
       return null;
     }
-    const rowId = nextRow++;
-    const creatorId = creatorFor({ createdActor: keptActor(facts) });
-    rowCreators[rowId] = creatorId;
-    rowUpdatedAt[rowId] = 0;
-    if (params.page.creatorsOnly || creatorKept[creatorId]) {
-      rowAttributes.push(`${rowId}:0::${creatorId}`);
-    } else {
-      dropped.add(rowId);
-    }
-    return rowId;
+    return keptCreatorRow(creatorFor({ createdActor: keptActor(facts) }));
   };
   const memberRowIds = params.page.creatorsOnly ? undefined : new Set(memberRows.values());
   const keptMembers: string[] = [];
@@ -618,7 +723,8 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const fileMembers: string[] = [];
+  const visibleFiles: { rowId: number; index: number }[] = [];
+  const observedFiles: UsageCostTranscriptFile[] = [];
   for (const [index, file] of files.entries()) {
     const rowId =
       fileRows[index] === undefined
@@ -627,10 +733,49 @@ function readUsageOverviewSqlInDatabase(
     if (rowId !== null) {
       memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
-        fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
+        visibleFiles.push({ rowId, index });
+        if (file.observed) {
+          observedFiles.push(file.observed);
+        }
       }
     }
   }
+  const { changedFiles, excludedFiles, retained, olderRefresh, candidates } = readUsageFileChanges(
+    db,
+    observedFiles,
+    coveredFiles,
+    olderFiles,
+    usageFrom,
+  );
+  const refreshFiles: string[] = [];
+  // A restored file can contribute to the filtered totals without adding a live page row.
+  for (const file of olderFiles) {
+    if (!candidates.has(file.rollupKey)) {
+      continue;
+    }
+    const owner = ownerRowOf(file.sessionId, (key) => keptCreatorRow(creatorFor(entryOf(key))));
+    const rowId =
+      owner === undefined
+        ? keptRow({ created_actor_type: null, created_actor_id: null, private: 1 })
+        : owner;
+    if (rowId === null || dropped.has(rowId)) {
+      continue;
+    }
+    if (olderRefresh.has(file.rollupKey)) {
+      if (!params.page.creatorsOnly) {
+        refreshFiles.push(file.sessionFile);
+      }
+    } else {
+      memberRowIds?.add(rowId);
+      visibleFiles.push({ rowId, index: files.length });
+      files.push(file);
+    }
+  }
+  const fileMembers = visibleFiles.map(({ rowId, index }) => {
+    const file = files[index]!;
+    const key = retained.get(file.rollupKey) ?? file.rollupKey;
+    return `${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${key}`;
+  });
   const options = new Map<number, { sessions: number; latest: number }>();
   for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
@@ -788,7 +933,20 @@ UNION ALL SELECT ${columns({
         num: sql`rdays.day`,
         totals: totals("rdays"),
       })} FROM rdays JOIN ps ON ps.row_id = rdays.row_id${prefixes} WHERE ${admitted} AND rdays.day IS NOT NULL GROUP BY ${byPrefix}${creator}, rdays.day`;
-  const attributionGroups = sql`${creatorTotals}
+  const pair = params.page.creatorModel;
+  const modelGroup =
+    pair && hasExactCreatorModelSelection(pair)
+      ? sql`
+UNION ALL SELECT ${columns({ kind: "creator-model", k1: sql`a.creator_id`, k2: sql`m.provider`, num: sql`sum(m.total_tokens)` })}
+  FROM pop JOIN rowattr a ON a.row_id = pop.row_id
+  CROSS JOIN session_usage_models m ON m.source_id = pop.source_id
+  WHERE pop.state < 2 AND ${reported(sql`m.quarter_time`)}
+    ${pair.provider !== undefined ? sql`AND m.provider = ${pair.provider ?? ""}` : sql``}
+    ${pair.model !== undefined ? sql`AND m.model = ${pair.model ?? ""}` : sql``}
+    ${selectedDays ? sql`AND pop.row_id < ${keptStart} AND ${timedDay(sql`m.quarter_time`)} IN ${selectedDays}` : sql``}
+  GROUP BY a.creator_id, m.provider`
+      : sql``;
+  const attributionGroups = sql`${creatorTotals}${modelGroup}
 UNION ALL SELECT ${columns({
     kind: prefixed("creator-activity"),
     k1: creator,
@@ -854,13 +1012,13 @@ UNION ALL SELECT ${columns({ kind: "sel-source", k1: sql`json_group_array(DISTIN
   const ownedPopulation = activityCreators
     ? sql`SELECT row_id FROM rowattr WHERE creator_id IN ${activityCreators}`
     : undefined;
-  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. */ sql<ReportRow>`WITH${
+  const statement = /* kysely-allow-raw: one analytic statement; MATERIALIZED CTEs read each session's rows once for every group below. transcript-allow-stored-rows: usage counts only events a session appended itself. */ sql<ReportRow>`WITH${
     hasRows
       ? sql``
       : sql`
 session_usage_sources AS (${noRows(["source_id", "session_id", "rollup_key", "rollup_facts", "rollup_updated_at", "facts_updated_at", "pricing_fingerprint", "checkpoint_generation", "applied_seq", "timed", "scanned_at"])}),
 session_usage_quarters AS (${noRows(["source_id", "quarter_time", "messages_total", "errors", "first_offset_ms", "last_offset_ms", "missing_cost_entries", ...TOTAL_COLUMNS])}),
-session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "missing_cost_entries"])}),
+session_usage_models AS (${noRows(["source_id", "quarter_time", "provider", "model", "total_tokens", "missing_cost_entries"])}),
 session_usage_tools AS (${noRows(["source_id", "quarter_time", "tool", "calls"])}),`
   }
 rowattr AS MATERIALIZED (
@@ -931,7 +1089,9 @@ pop AS MATERIALIZED (
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2 ELSE 0 END,
+    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2
+      ${changedFiles.length ? sql`WHEN f.rollup_key IN ${sqliteStringSet(changedFiles)} THEN 1` : sql``}
+      ELSE 0 END,
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),
@@ -1027,7 +1187,7 @@ miss AS MATERIALIZED (
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
     AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
-    AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)} AS counted
+    AND s.rollup_key NOT IN ${sqliteStringSet([...excludedFiles, ...foreignKeys])} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (
@@ -1095,7 +1255,6 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
-  const refreshFiles: string[] = [];
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
     if (row.kind.endsWith("-missing")) {
@@ -1197,6 +1356,16 @@ UNION ALL SELECT ${columns({
       errors: summary?.errors ?? 0,
     },
     ...groupsOf(""),
+    ...(pair
+      ? {
+          creatorModelTokens: of("creator-model").map((row) =>
+            Object.assign({}, creatorOf(row), {
+              provider: row.k2 ?? undefined,
+              tokens: Number(row.num),
+            }),
+          ),
+        }
+      : {}),
     creatorOptions,
     ...(summedMatch
       ? {
@@ -1308,7 +1477,7 @@ export function internalKey() {
 }
 
 function overviewQuery<T>(db: EngineConnection, query: RawBuilder<T>) {
-  return getNodeSqliteKysely<OverviewDatabase>(db)
+  return getTranscriptKysely<OverviewDatabase>(db)
     .selectFrom(
       /* kysely-allow-raw: the caller's statement types its own rows. */ sql<T>`(${query})`.as("q"),
     )
@@ -1330,23 +1499,28 @@ const COUNTED_RULES = sql`((s.rollup_facts IS NULL AND s.applied_seq IS NOT NULL
 export function readKeptUsageSourcesInDatabase(
   db: EngineConnection,
   range: { startMs: number; endMs: number },
-  isCacheStore: (marker: SqliteSessionFileMarker) => boolean,
-): Array<
-  KeptFacts & {
-    source_id: number;
-    session_id: string;
-    rollup_key: string;
-    rollup_updated_at: number;
-  }
-> {
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined,
+): {
+  kept: Array<
+    KeptFacts & {
+      source_id: number;
+      session_id: string;
+      rollup_key: string;
+      rollup_updated_at: number;
+      scanned_at: number;
+    }
+  >;
+  foreignKeys: string[];
+} {
   if (
     !hasSessionUsageTables(db) ||
     !tableHasColumn(db, "session_usage_sources", "applied_seq") ||
     !tableHasColumn(db, "session_windows", "session_id")
   ) {
-    return [];
+    return { kept: [], foreignKeys: [] };
   }
-  return runStatement(
+  const foreignKeys: string[] = [];
+  const kept = runStatement(
     db,
     /* kysely-allow-raw: sources with rows in the range, read from the quarter time index. */ sql<
       KeptFacts & {
@@ -1354,9 +1528,12 @@ export function readKeptUsageSourcesInDatabase(
         session_id: string;
         rollup_key: string;
         rollup_updated_at: number;
+        scanned_at: number;
+        family_key: string | null;
       }
     >`SELECT s.source_id, s.session_id, s.rollup_key, s.rollup_updated_at,
-        s.created_actor_type, s.created_actor_id, s.private
+        coalesce(s.scanned_at, 0) AS scanned_at,
+        s.created_actor_type, s.created_actor_id, s.private, s.family_key
       FROM (SELECT DISTINCT q.source_id FROM session_usage_quarters q
         WHERE q.quarter_time > ${range.startMs - QUARTER_MS} AND q.quarter_time <= ${range.endMs}) r
       JOIN session_usage_sources s ON s.source_id = r.source_id
@@ -1364,8 +1541,17 @@ export function readKeptUsageSourcesInDatabase(
         AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id)`,
   ).filter((source) => {
     const marker = parseSqliteSessionFileMarker(source.rollup_key);
-    return marker !== undefined && isCacheStore(marker);
+    if (!marker) {
+      return false;
+    }
+    const inCacheStore = isCacheStore(marker);
+    if (inCacheStore === undefined && source.family_key === null) {
+      foreignKeys.push(source.rollup_key);
+      return false;
+    }
+    return inCacheStore ?? true;
   });
+  return { kept, foreignKeys };
 }
 
 function readUsageOverviewPageEntriesInDatabase(
@@ -1404,6 +1590,7 @@ function readUsageOverviewPageEntriesInDatabase(
 }
 
 export type UsageOverviewSqlPageOrder = {
+  creatorModel?: UsageCreatorModel;
   creatorsOnly?: boolean;
   size: number;
   sort: "recent" | "tokens" | "cost" | "messages" | "errors";
@@ -1411,16 +1598,6 @@ export type UsageOverviewSqlPageOrder = {
   selected: string[];
   days?: string[];
   hydrate?: { offset: number; limit: number };
-};
-
-type UsageOverviewSqlPageRow = {
-  sessionId: string;
-  sessionKey: string;
-  mtimeMs: number;
-  sessionFile: string;
-  historyOwnerKey?: string;
-  metric: number;
-  updatedAt: number;
 };
 
 function wholeQuarterDayStarts(range: UsageQuarterRange, startMs: number, endMs: number) {
@@ -1474,6 +1651,7 @@ export type UsageOverviewSqlOperation = {
   viewer?: UsageOverviewSqlViewer;
   creatorKeys?: string[];
   includeUntimestamped?: boolean;
+  incremental?: UsageOverviewSqlIncremental;
 };
 
 export type UsageOverviewSqlResult =
@@ -1493,7 +1671,7 @@ export async function readUsageOverviewSqlInWorker(params: {
   listFiles: () => Promise<UsageOverviewSqlFile[]>;
   sessionFileOf: (sessionId: string) => string;
   readCache: <T>(read: (db: EngineConnection) => T, empty: () => T) => Promise<T>;
-  isCacheStore: (marker: SqliteSessionFileMarker) => boolean;
+  isCacheStore: (marker: SqliteSessionFileMarker) => boolean | undefined;
 }): Promise<UsageOverviewSqlResult> {
   const { operation } = params;
   const calendar = createUsageCalendar(operation.dayBucket);
@@ -1536,6 +1714,7 @@ export async function readUsageOverviewSqlInWorker(params: {
           ...(operation.viewer ? { viewer: operation.viewer } : {}),
           ...(operation.creatorKeys ? { creatorKeys: operation.creatorKeys } : {}),
           ...(operation.includeUntimestamped ? { includeUntimestamped: true } : {}),
+          ...(operation.incremental ? { incremental: operation.incremental } : {}),
           isCacheStore: params.isCacheStore,
           sessionFileOf: params.sessionFileOf,
         });

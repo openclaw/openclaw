@@ -12,39 +12,42 @@ registerModelSetupEnglish();
 
 type Candidate = SystemAgentSetupDetectResult["candidates"][number];
 
-function candidateStatus(candidate: Candidate): string {
+export function candidateStatus(candidate: Candidate): string {
   if (candidate.modelTarget === "utility") {
     return t("modelSetup.utility.role");
   }
-  const status = candidate.kind.startsWith("saved-auth:")
-    ? "detected"
-    : candidate.recommended
-      ? "recommended"
-      : candidate.credentials === undefined
-        ? "detected"
-        : candidate.credentials
-          ? "credentialsReady"
-          : "signInNeeded";
+  const saved = candidate.kind.startsWith("saved-auth:");
+  const status =
+    saved && candidate.credentials !== false
+      ? "detected"
+      : candidate.recommended
+        ? "recommended"
+        : candidate.credentials === undefined
+          ? "detected"
+          : candidate.credentials
+            ? "credentialsReady"
+            : "signInNeeded";
   return t(`modelSetup.candidates.${status}`);
+}
+
+export function visibleModelCandidates(result: SystemAgentSetupDetectResult) {
+  return result.candidates
+    .filter(
+      (candidate) =>
+        candidate.kind.startsWith("saved-auth:") ||
+        ((candidate.modelTarget !== "utility" ||
+          candidate.modelRef !== (result.utilityModel ?? result.setupModel)) &&
+          (!result.configuredModel ||
+            (candidate.kind !== "existing-model" &&
+              candidate.modelRef !== result.configuredModel))),
+    )
+    .toSorted((a, b) => a.label.localeCompare(b.label));
 }
 
 export function CandidateRows(
   props: ModelSetupViewProps & { result: SystemAgentSetupDetectResult },
 ) {
-  const candidates = createMemo(() => {
-    const result = props.result;
-    return result.candidates
-      .filter(
-        (candidate) =>
-          candidate.kind.startsWith("saved-auth:") ||
-          ((candidate.modelTarget !== "utility" ||
-            candidate.modelRef !== (result.utilityModel ?? result.setupModel)) &&
-            (!result.configuredModel ||
-              (candidate.kind !== "existing-model" &&
-                candidate.modelRef !== result.configuredModel))),
-      )
-      .toSorted((a, b) => a.label.localeCompare(b.label));
-  });
+  const candidates = createMemo(() => visibleModelCandidates(props.result));
   return (
     <Show when={candidates().length > 0}>
       <SettingsSection title={t("modelSetup.candidates.title")}>

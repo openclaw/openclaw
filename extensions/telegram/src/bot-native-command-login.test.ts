@@ -495,6 +495,22 @@ describe("registerTelegramNativeCommands /login", () => {
     ).toEqual([]);
   });
 
+  it("switches the account of the global chat that messages use", async () => {
+    sessionStore = {
+      "agent:main:main": sessionEntry({ sessionId: "old-main" }),
+      global: sessionEntry({ sessionId: "current-global" }),
+    };
+    const { handler, sendMessage } = await registerOwnedLogin(savedLogin("openai:saved"), {
+      accountId: "default",
+      cfg: { ...createOwnerLoginConfig(), session: { scope: "global" } },
+    });
+    await handler(ownerContext());
+    expect(sessionMocks.prepareSessionEntryPatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agentId: "main", sessionKey: "global" }),
+    );
+    expectSent(sendMessage, completed);
+  });
+
   it.each([
     ["adopts a session created during login", "NEW", "openai:new-owner@example.com", undefined],
     ["keeps a later user selection", "LATER", "openai:login-profile", "openai:later-user-profile"],

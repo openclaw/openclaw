@@ -1,6 +1,8 @@
 import type { MessagePort } from "node:worker_threads";
 import type { VaultAccess } from "./access.js";
 import { catalogFacts } from "./catalog.js";
+import { createHostGit } from "./git-command.js";
+import { GitHistory } from "./git-history.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
 import { LiveState } from "./live-state.js";
@@ -82,13 +84,34 @@ export const operations = {
     a: Access,
     input: { value: In<Storage["createRelationship"]>; actor: string },
   ) => s.createRelationship(input.value, a, input.actor),
-  planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
-    s.planConversations(input, a),
+  planConversations: (
+    s: Storage,
+    a: Access,
+    input: In<Storage["planConversations"]> & { requiredAfter?: number },
+  ) => s.planConversations(input, a),
   finishConversation: (
     s: Storage,
     a: Access,
-    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
-  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+    window: {
+      input: In<Storage["finishConversation"]>;
+      listedAt?: number;
+      recoverOnly: boolean;
+      truncatedCount?: number;
+      partialBefore?: number;
+      coveredFrom?: number;
+    },
+  ) =>
+    budgeted(
+      s.finishConversation(
+        window.input,
+        a,
+        window.listedAt,
+        window.recoverOnly,
+        window.truncatedCount,
+        window.partialBefore,
+        window.coveredFrom,
+      ),
+    ),
   remember: (
     s: Storage,
     a: Access,
@@ -144,8 +167,15 @@ export const operations = {
   search: (
     s: Storage,
     a: Access,
-    { minScore, ...input }: In<Storage["search"]> & { minScore?: number },
-  ) => s.search(input, a, minScore),
+    {
+      minScore,
+      includeMatchOffset,
+      ...input
+    }: In<Storage["search"]> & {
+      minScore?: number;
+      includeMatchOffset?: boolean;
+    },
+  ) => s.search(input, a, minScore, includeMatchOffset),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,
@@ -221,11 +251,8 @@ export const operations = {
       }
       return result;
     }),
-  memoryCandidates: (
-    s: Storage,
-    a: Access,
-    input: { kind: "trigger" | "project"; limit: number },
-  ) => s.memoryCandidates(input, a),
+  memoryCandidates: (s: Storage, a: Access, input: In<Storage["memoryCandidates"]>) =>
+    s.memoryCandidates(input, a),
   memoryIndex: (s: Storage, a: Access, input: In<Storage["memoryIndex"]>) =>
     s.memoryIndex(input, a),
   gateIndex: (s: Storage, a: Access) => s.gateIndex(a),
@@ -248,7 +275,18 @@ export function serve(
   init: { config: StoreConfig; signal: SharedArrayBuffer; watch?: boolean },
 ) {
   const store = new SqliteIdentityStore(init.config.statePath, { keepOpenMs: 60_000 }),
-    storage = new KnowledgeStorage(init.config, store),
+    storage = new KnowledgeStorage(
+      init.config,
+      store,
+      undefined,
+      new GitHistory(
+        init.config.root,
+        undefined,
+        createHostGit((channel) =>
+          port.postMessage(channel satisfies WorkerMessage, [channel.port]),
+        ),
+      ),
+    ),
     live = new LiveState(init.config.root, () =>
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),

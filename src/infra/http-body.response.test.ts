@@ -1,10 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   cancelUnreadResponseBody,
   readResponseTextPrefix,
@@ -115,7 +112,7 @@ describe("readResponseWithLimit", () => {
   it.for([undefined, 1_000])(
     "aborts prefix reads without awaiting cancellation (deadline %s)",
     async (timeoutMs, { signal: testSignal }) => {
-      const readStarted = createDeferred();
+      const readStarted = createTestCheckpoint();
       const cancel = vi.fn(async () => await new Promise<void>(() => {}));
       const body = new ReadableStream<Uint8Array>(
         {
@@ -135,10 +132,7 @@ describe("readResponseWithLimit", () => {
       const result = operation.catch((error: unknown) => error);
 
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(readStarted.promise, operation, "response read did not start"),
-          testSignal,
-        );
+        await readStarted.waitBefore(operation, "response read did not start", testSignal);
         controller.abort(reason);
 
         await expect(withinTest(result, testSignal)).resolves.toBe(reason);

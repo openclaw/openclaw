@@ -3,14 +3,26 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { createModelRuntimeChoiceOwnerFixture } from "../agents/model-runtime-choice.test-support.js";
+import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../agents/plugin-runtime-refresh.js";
 import { scopePreparedModelRuntimeLease } from "../agents/prepared-model-runtime-generation-scope.js";
 import { createPreparedModelRuntimeLease } from "../agents/prepared-model-runtime.plugin-lifetime.js";
 import { retainRuntimePluginWork } from "../agents/runtime-plugin-work.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginInstanceConsumer } from "../plugins/plugin-instance.types.js";
 import { waitForPluginRegistryRetirement } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { reportConfigReloadFailure } from "./config-reload-candidates.js";
+import {
+  PluginAdmittedWorkDeferredError,
+  PluginAdmittedWorkTimeoutError,
+  PluginSelfTurnReloadDeferredError,
+  pluginRetryTimeouts,
+} from "./server-plugin-reload-cleanup.js";
 import {
   reloadFailure,
   firstReloaded,
@@ -352,6 +364,21 @@ async function verifySelfConsumerReload(
   }
 }
 
+function createFixtureLease({
+  previousRegistry: pluginRegistry,
+}: Awaited<ReturnType<RecoveryFixtureFactory>>) {
+  const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, { pluginRegistry });
+  return scopePreparedModelRuntimeLease(
+    createPreparedModelRuntimeLease(snapshot, {
+      pluginRegistry,
+      pluginMetadataSnapshot: snapshot.metadataSnapshot,
+      remoteCatalog: null,
+      inlineProviderModels: [],
+      configuredCatalogEntries: [],
+    }),
+  );
+}
+
 async function verifyOverlappingRetainedWork(createRecoveryFixture: RecoveryFixtureFactory) {
   const reserved = createDeferredCore();
   let registrations = 0;
@@ -524,6 +551,119 @@ export function registerPluginRetainedWorkReloadTests(
       vi.useRealTimers();
     }
   });
+  it.each([
+    { work: "turn", turnHandover: true, drainSettled: true, drains: true },
+    { work: "turn", turnHandover: true, drainSettled: false, drains: false },
+    { work: "turn", turnHandover: false, drainSettled: true, drains: false },
+    { work: "turn call", turnHandover: true, drainSettled: true, drains: true },
+    { work: "call", turnHandover: true, drainSettled: true, drains: false },
+    { work: "consumer", turnHandover: true, drainSettled: true, drains: false },
+    {
+      work: "Side chat or compaction lease",
+      turnHandover: true,
+      drainSettled: true,
+      drains: false,
+    },
+    { work: "Side chat or compaction call", turnHandover: true, drainSettled: true, drains: false },
+    { work: "other work", turnHandover: true, drainSettled: true, drains: false },
+  ])(
+    "automatic reload with a held $work, turnHandover=$turnHandover, drainSettled=$drainSettled drains: $drains",
+    async ({ work, turnHandover, drainSettled, drains }) => {
+      const holdNewRuns = vi.fn(() => ({ retire: () => {}, rollback: async () => {} }));
+      const fixture = await createRecoveryFixture({
+        automatic: true,
+        drainSettled,
+        turnHandover,
+        abortOnCandidateStart: false,
+        prepareConfigEffects: holdNewRuns,
+      });
+      const instance = fixture.instance();
+      const call = createDeferredCore();
+      const refresh = createAgentPluginRuntimeRefresh();
+      const lease = createFixtureLease(fixture);
+      if (work.startsWith("turn")) {
+        lease.run(() =>
+          refresh.run(() => captureAgentPluginRuntimeRefresh().bindConsumer(() => true)),
+        );
+      }
+      if (work === "turn" || work === "Side chat or compaction lease") {
+        lease.run(() => instance.run(() => {}));
+      }
+      const releaseOther = work === "other work" ? instance.retainWork() : undefined;
+      const consumer = work === "consumer" ? instance.retainConsumer() : undefined;
+      const runCall = () => instance.run(() => call.promise);
+      const activeCall =
+        work === "call"
+          ? runCall()
+          : work === "turn call" || work === "Side chat or compaction call"
+            ? lease.run(runCall)
+            : undefined;
+      const release = () => {
+        call.resolve();
+        void lease[Symbol.asyncDispose]();
+        releaseOther?.();
+        consumer?.release();
+      };
+      const observation = observeRetainedWork(instance);
+      const operation = observeSettlement(
+        fixture.reload(undefined, ["first"], ["plugins.entries.first"]),
+      );
+      try {
+        await Promise.race([observation.entered, operation.result]);
+        expect(instance.replacementPending).toBe(drains);
+        if (!drains) {
+          expect(await operation.result).toMatchObject({
+            details: { committed: false },
+            cause: { message: expect.stringContaining("waiting for retained work") },
+          });
+          expect(holdNewRuns).not.toHaveBeenCalled();
+          const newRun = createFixtureLease(fixture);
+          expect(newRun.run(() => instance.run(() => "admitted"))).toBe("admitted");
+          await newRun[Symbol.asyncDispose]();
+          return;
+        }
+        release();
+        await operation.result;
+        expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
+      } finally {
+        release();
+        await activeCall;
+        await operation.result;
+        observation.restore();
+      }
+    },
+  );
+  it("keeps the old version until a Side chat under a live turn's lease is done", async () => {
+    const fixture = await createRecoveryFixture({
+      automatic: true,
+      drainSettled: true,
+      turnHandover: true,
+      abortOnCandidateStart: false,
+    });
+    const instance = fixture.instance();
+    const reload = () => fixture.reload(undefined, ["first"], ["plugins.entries.first"]);
+    const chat = createFixtureLease(fixture);
+    chat.run(() =>
+      createAgentPluginRuntimeRefresh().run(() =>
+        captureAgentPluginRuntimeRefresh().bindConsumer(() => true),
+      ),
+    );
+    chat.run(() => instance.run(() => {}));
+    const sideChat = chat.run(() => createFixtureLease(fixture));
+    const callFromSideChat = () => sideChat.run(() => instance.run(() => "old version"));
+    try {
+      expect(callFromSideChat()).toBe("old version");
+      await observeSettlement(reload()).result;
+      expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+      expect(callFromSideChat()).toBe("old version");
+      await sideChat[Symbol.asyncDispose]();
+      await reload();
+      expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
+    } finally {
+      await sideChat[Symbol.asyncDispose]();
+      await chat[Symbol.asyncDispose]();
+    }
+  });
   it("refuses a live borrowed turn before effects and permits its closed context to reload", async () => {
     let allowEffects = false;
     const prepareConfigEffects = vi.fn(() => {
@@ -536,32 +676,60 @@ export function registerPluginRetainedWorkReloadTests(
       abortOnCandidateStart: false,
       prepareConfigEffects,
     });
-    const registry = fixture.previousRegistry;
     const instance = fixture.instance();
-    const snapshot = createModelRuntimeChoiceOwnerFixture({}, () => true, {
-      pluginRegistry: registry,
-    });
-    const lease = scopePreparedModelRuntimeLease(
-      createPreparedModelRuntimeLease(snapshot, {
-        pluginRegistry: registry,
-        pluginMetadataSnapshot: snapshot.metadataSnapshot,
-        remoteCatalog: null,
-        inlineProviderModels: [],
-        configuredCatalogEntries: [],
-      }),
-    );
+    const lease = createFixtureLease(fixture);
     const runInTurn = lease.run(() => AsyncLocalStorage.snapshot());
+    const retryScope = new AbortController();
+    const onIdle = vi.fn();
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     try {
+      const activeCallError = await instance
+        .run(() => fixture.reload())
+        .catch((error: unknown) => error);
+      expect(activeCallError).toBeInstanceOf(PluginRuntimeApplicationError);
+      assert(activeCallError instanceof PluginRuntimeApplicationError);
+      expect(activeCallError.message).toContain("own active call");
+      expect(activeCallError.details.committed).toBe(false);
+      expect(activeCallError.retryAfterDrain).toBe(false);
+      expect(activeCallError.cause).not.toBeInstanceOf(PluginAdmittedWorkDeferredError);
+
       runInTurn(() => instance.wrap(() => "plugin used by this turn")());
       expect(runInTurn(() => instance.hasActiveCall)).toBe(false);
-      await expect(runInTurn(() => fixture.reload())).rejects.toThrow("own active turn");
+      const refusal = await runInTurn(() => fixture.reload()).catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(PluginRuntimeApplicationError);
+      assert(refusal instanceof PluginRuntimeApplicationError);
+      expect(refusal.message).toContain("own active turn");
+      expect(refusal.details.committed).toBe(false);
+      expect(refusal.retryAfterDrain).toBe(true);
+      expect(refusal.cause).toBeInstanceOf(PluginSelfTurnReloadDeferredError);
+      expect(refusal.cause).toBeInstanceOf(PluginAdmittedWorkDeferredError);
+      expect(refusal.cause).not.toBeInstanceOf(PluginAdmittedWorkTimeoutError);
+      assert(refusal.cause instanceof PluginAdmittedWorkDeferredError);
+      expect(refusal.cause.instances).toEqual([instance]);
       expect(prepareConfigEffects).not.toHaveBeenCalled();
       expectServing(fixture, instance);
 
+      const retry = reportConfigReloadFailure({
+        error: refusal,
+        candidate: null,
+        retry: undefined,
+        signal: retryScope.signal,
+        onIdle,
+        log,
+      });
+      expect(retry).toBeDefined();
+      expect(pluginRetryTimeouts.get(instance)).toBeUndefined();
+      await Promise.resolve();
+      expect(onIdle).not.toHaveBeenCalled();
+
       await lease[Symbol.asyncDispose]();
+      await vi.waitFor(() => expect(onIdle).toHaveBeenCalledTimes(1));
+      expect(pluginRetryTimeouts.get(instance)).toBeUndefined();
+
       allowEffects = true;
       await expect(runInTurn(() => fixture.reload())).resolves.toMatchObject(firstReloaded);
     } finally {
+      retryScope.abort();
       await lease[Symbol.asyncDispose]();
     }
   });

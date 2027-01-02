@@ -1,6 +1,8 @@
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import * as factories from "../agents/openclaw-tools.js";
+import * as pluginContext from "../agents/openclaw-tools.plugin-context.js";
+import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -68,5 +70,66 @@ it.each(["http", "loopback", "skill"] as const)(
         "final-executable-surface",
       );
     }
+  },
+);
+
+it.each([
+  ["http", "rw", true],
+  ["http", undefined, false],
+  ["loopback", "rw", true],
+  ["loopback", "ro", false],
+  ["loopback", undefined, false],
+  ["skill", "rw", true],
+  ["skill", "required", false],
+  ["skill", undefined, false],
+] as const)(
+  "preserves plugin workspace authority on %s with %s sandbox",
+  async (surface, access, writable) => {
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "rw" } } },
+      session: { store: path.join(dirs.make(), "sessions.json") },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    setActivePluginRegistry(createTestRegistry());
+    const inputs = vi.spyOn(pluginContext, "resolveOpenClawPluginToolInputs");
+    const sessionKey = "agent:main:workspace-permission";
+    const workspaceDir = dirs.make();
+    if (surface === "http") {
+      await resolveGatewayScopedTools({
+        cfg,
+        sessionKey,
+        surface,
+        sessionId: access ? "existing" : undefined,
+      });
+    } else if (surface === "skill") {
+      await resolveSkillDispatchTools({
+        message: {},
+        cfg,
+        agentId: "main",
+        sessionKey,
+        workspaceDir,
+        provider: "openai",
+        model: "synthetic",
+        senderIsOwner: true,
+        sessionEntry: access
+          ? {
+              sessionId: "skill",
+              updatedAt: 1,
+              sandbox: access === "required" ? "required" : undefined,
+            }
+          : undefined,
+      });
+    } else {
+      await resolveMcpLoopbackScopedTools({
+        cfg,
+        context: { sessionKey, sessionId: "existing", workspaceDir, senderIsOwner: true },
+        preparedSandbox: access
+          ? createAgentToolsSandboxContext({ sessionKey, workspaceDir, workspaceAccess: access })
+          : undefined,
+      });
+    }
+    expect(inputs.mock.results.at(-1)?.value).toMatchObject({
+      context: { sandboxed: true, sandboxWorkspaceWritable: writable },
+    });
   },
 );

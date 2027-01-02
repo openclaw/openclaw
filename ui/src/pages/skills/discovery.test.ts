@@ -46,6 +46,14 @@ const remoteSkill = (owner = "alice", slug = "repo", displayName = "Repo") => ({
 });
 
 describe("unified skill discovery", () => {
+  it("keeps an install failure separate from the inventory retry", () => {
+    const props = createProps({ surface: "discovery", error: "Install failed" });
+    props.state.skillsAgentId = "main";
+    const container = document.createElement("div");
+    renderSkills(props, container);
+    expect(container.querySelector('[role="alert"]')?.textContent?.trim()).toBe("Install failed");
+  });
+
   it("keeps discovery results when opening a skill, but adopts a changed search result", async () => {
     const summary = vi.fn(() => "Original summary");
     const row = remoteSkill();
@@ -105,6 +113,102 @@ describe("unified skill discovery", () => {
     await waitForFast(() => expect(card()?.textContent).toContain("Revised summary"));
     submit();
     expect(search).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns to the open overview while refreshing it and never replays it across a reconnect", async () => {
+    const initial = remoteSkill("alice", "first", "First");
+    const updated = remoteSkill("alice", "new", "New");
+    const refresh = Promise.withResolvers<{ results: (typeof initial)[] }>();
+    const feed = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [initial] })
+      .mockResolvedValueOnce({ results: [remoteSkill()] })
+      .mockReturnValueOnce(refresh.promise)
+      .mockResolvedValueOnce({ results: [remoteSkill()] })
+      .mockImplementation(() => new Promise(() => {}));
+    const { page, connection, context } = mountSkills(async (method) =>
+      method === "skills.search"
+        ? feed()
+        : method === "skills.library.list"
+          ? personalLibrary
+          : createReport([]),
+    );
+    const row = (slug: string) =>
+      page.querySelector('[data-skill-id="remote:@alice/' + slug + '"]');
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    const type = (value: string) => {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      flush();
+    };
+    await waitForFast(() => expect(row("first")).not.toBeNull());
+    type("repo");
+    await waitForFast(() => expect(row("repo")).not.toBeNull());
+    type("");
+    await waitForFast(() => expect(row("first")).not.toBeNull());
+    expect(feed).toHaveBeenCalledTimes(3);
+    expect(row("repo")).toBeNull();
+    refresh.resolve({ results: [updated] });
+    await waitForFast(() => expect(row("new")).not.toBeNull());
+    expect(row("first")).toBeNull();
+    type("repo");
+    await waitForFast(() => expect(row("repo")).not.toBeNull());
+    const connected = context.gateway.snapshot;
+    connection.publish({ ...connected, phase: "reconnecting" });
+    connection.publish(connected);
+    await waitForFast(() => expect(feed).toHaveBeenCalledTimes(5));
+    type("");
+    await waitForFast(() => expect(feed).toHaveBeenCalledTimes(6));
+    expect(row("new")).toBeNull();
+  });
+
+  it("retires restored cards on refresh failure and retries without the old cursor", async () => {
+    const failed = Promise.withResolvers<never>();
+    const overview = vi
+      .fn()
+      .mockResolvedValueOnce({ results: [remoteSkill()], nextCursor: "old" })
+      .mockReturnValueOnce(failed.promise)
+      .mockResolvedValueOnce({ results: [remoteSkill("alice", "fresh", "Fresh")] });
+    const feed = vi.fn((params: unknown) => {
+      if (
+        params &&
+        typeof params === "object" &&
+        ("cursor" in params || ("query" in params && params.query))
+      ) {
+        return { results: [] };
+      }
+      return overview();
+    });
+    const { page } = mountSkills(async (method, params) =>
+      method === "skills.search"
+        ? feed(params)
+        : method === "skills.library.list"
+          ? personalLibrary
+          : createReport([]),
+    );
+    const card = () => page.querySelector('[data-skill-id="remote:@alice/repo"]');
+    const input = page.querySelector<HTMLInputElement>('input[name="skills-search"]')!;
+    await waitForFast(() => expect(card()).not.toBeNull());
+    input.value = "other";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await waitForFast(() =>
+      expect(page.querySelector(".settings-empty"), "empty query result").not.toBeNull(),
+    );
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await waitForFast(() => expect(card()).not.toBeNull());
+    failed.reject(new Error("Feed unavailable"));
+    const alert = () => page.querySelector('[role="alert"]');
+    await waitForFast(() => expect(alert()?.textContent).toContain("Feed unavailable"));
+    expect(card()).toBeNull();
+    alert()!.querySelector("button")!.click();
+    await waitForFast(() =>
+      expect(page.querySelector('[data-skill-id="remote:@alice/fresh"]')).not.toBeNull(),
+    );
+    expect(overview).toHaveBeenCalledTimes(3);
+    expect(feed.mock.lastCall?.[0]).toEqual({ limit: 20 });
   });
 
   describe.each(["", "calendar"])("discovery (query=%s)", (clawhubQuery) => {
@@ -288,8 +392,14 @@ describe("unified skill discovery", () => {
     container.querySelector<HTMLButtonElement>(".plugin-catalog-chip")!.click();
     flush();
     onCategoryChange.mockClear();
-    renderDiscovery({ ...props, connected: false, readCategories: () => null }, container);
+    const disconnected = { ...props, connected: false, readCategories: () => null };
+    renderDiscovery(disconnected, container);
+    expect(container.textContent).not.toContain("Not connected to the Gateway.");
     expect(shelfText(container)).not.toBe("");
+    renderDiscovery({ ...disconnected, offlineStable: true }, container);
+    expect(container.querySelector(".plugin-catalog-chips + [role=status]")?.textContent).toContain(
+      "Not connected to the Gateway.",
+    );
     const categories = [beta, alpha, { slug: "empty", label: "Empty" }];
     renderDiscovery({ ...props, readCategories: () => ({ categories }) }, container);
     expect(shelfText(container)).not.toBe("");

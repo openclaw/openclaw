@@ -1,3 +1,5 @@
+export class GatewayFeatureUnsupportedError extends Error {}
+
 export function ensureGatewaySupportsRequiredFeatures(params: {
   required: string[] | undefined;
   supported: string[] | undefined;
@@ -11,7 +13,7 @@ export function ensureGatewaySupportsRequiredFeatures(params: {
   const supported = new Set((params.supported ?? []).map((entry) => entry.trim()).filter(Boolean));
   for (const feature of required) {
     if (!supported.has(feature)) {
-      throw new Error(
+      throw new GatewayFeatureUnsupportedError(
         `active gateway does not support required ${params.kind} "${feature}" for "${params.attemptedMethod}". Update or restart the active gateway and try again.`,
       );
     }

@@ -10,13 +10,100 @@ import { AUTOMATIONS_TOOL_NAME } from "../../../../../src/agents/tools/automatio
 import { truncateUtf16WithEllipsis } from "../../../../../src/shared/text-truncate.js";
 import { registerChatToolOperationsEnglish } from "../../../i18n/locales/en-chat-tool-operations.ts";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
+import { PATCH_TOOL_NAMES } from "../../../lib/chat/tool-call-input.ts";
+import { resolveSessionSendState } from "../../../lib/chat/tool-cards.ts";
 import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
-import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { toolOperationLabel } from "./chat-tool-row-presentation.ts";
+import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { byOutcome, toolOperationLabel } from "./chat-tool-row-presentation.ts";
 
 registerEnglishCatalog(registerChatToolOperationsEnglish);
 
-export const resolveToolOperationLabel = toolOperationLabel.bind(null, catalogToolOperation);
+export const resolveToolOperationLabel = toolOperationLabel.bind(null, secondaryToolOperationLabel);
+
+export function secondaryToolOperationLabel(
+  card: ToolCard,
+  outcome: ToolCardOutcome,
+  addressed: { name?: string; names?: string[] } | undefined,
+  detail: string | undefined,
+  toolName: string,
+  args: Record<string, unknown> | null,
+) {
+  const name = toolName.trim().toLowerCase();
+  if (name === "get_goal") {
+    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
+  }
+  if (name === "sessions_send") {
+    const action = resolveSessionSendState(card, outcome);
+    const targetName =
+      addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
+    return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
+      name: targetName ?? "",
+    });
+  }
+  if (PATCH_TOOL_NAMES.has(name)) {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
+    );
+  }
+  if (name === "view_image") {
+    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
+    return t(`chat.toolCards.${key}`);
+  }
+  if (name === "ask_user") {
+    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
+    return t(
+      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
+    );
+  }
+  if (name === "agents_wait") {
+    if (outcome === "running") {
+      return t("chat.toolCards.waitingForAgents");
+    }
+    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
+    return addressed?.names?.length
+      ? t(`chat.toolCards.${action}NamedAgents`, {
+          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
+        })
+      : t(`chat.toolCards.${action}Agents`);
+  }
+  if (name === "skills_search" || name === "skills_read") {
+    const action =
+      name === "skills_search"
+        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
+        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
+    const skillTarget = name === "skills_search" ? args?.query : args?.name;
+    return [
+      t(`chat.toolCards.${action}`),
+      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (name === "subagents" && args?.action === "list") {
+    return t(
+      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
+    );
+  }
+  const sessionLabel =
+    name === "sessions_history"
+      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
+      : name === "sessions_search"
+        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
+        : undefined;
+  const context = name === "sessions_history" || addressed ? addressed?.name : detail;
+  const action = !sessionLabel ? catalogToolOperation(card, outcome, addressed) : undefined;
+  if (action) {
+    return context && !action.hasTarget
+      ? t("chat.toolCards.namedOperation", { action: action.label, name: context })
+      : action.label;
+  }
+  return [
+    sessionLabel ? t(`chat.toolCards.${sessionLabel}`) : resolveToolDisplayIdentity(toolName).label,
+    context,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
 
 const catalog: Readonly<Record<string, object>> =
   registerChatToolOperationsEnglish.catalog.chat.toolCards.operationLabels;
@@ -25,12 +112,19 @@ export function defaultAutomationLabel() {
   return t("chat.toolCards.operationLabels.automations.default.action");
 }
 
-function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+function readToolReceipt(card: ToolCard): Record<string, unknown> {
   const details = asNullableRecord(card.details);
-  const receipt = {
+  return {
     ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
     ...(asNullableRecord(asNullableRecord(details?.result)?.details) ?? details),
   };
+}
+
+function readMessageReceipt(card: ToolCard): Record<string, unknown> | undefined {
+  const receipt = readToolReceipt(card);
+  if (receipt.status === "review_pending" && receipt.delivered === false) {
+    return receipt;
+  }
   if (receipt.ok === false) {
     return { ok: false };
   }
@@ -163,7 +257,7 @@ export function catalogToolOperation(
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string },
-): { label: string; hasTarget?: boolean; showOutcome?: true } | undefined {
+): { label: string; hasTarget?: boolean; showOutcome?: true; reviewId?: string } | undefined {
   const call = unwrapToolCallForDisplay(card);
   const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(
@@ -316,6 +410,9 @@ export function catalogToolOperation(
       : outcome === "succeeded"
         ? "done"
         : "action";
+  if (name === "dismiss_task" && phase === "done" && readToolReceipt(card).dismissed !== true) {
+    phase = "action";
+  }
   if (name === "session_project" && operation === "move" && phase === "done") {
     const status =
       asNullableRecord(card.details)?.status ?? safeParseJsonRecord(card.outputText ?? "")?.status;
@@ -326,6 +423,15 @@ export function catalogToolOperation(
   }
   if (name === "crabbox" && phase === "done" && (operation === "create" || operation === "stop")) {
     phase = completedCrabboxPhase(card, operation);
+  }
+  if (name === "message" && phase === "done" && (operation === "send" || operation === "reply")) {
+    const receipt = readMessageReceipt(card);
+    if (receipt?.status === "review_pending") {
+      return {
+        label: t("chat.toolCards.waitingForReview"),
+        reviewId: normalizeOptionalString(receipt.reviewId),
+      };
+    }
   }
   if (name === "message" && operation === "reply" && phase === "done") {
     const receipt = readMessageReceipt(card);

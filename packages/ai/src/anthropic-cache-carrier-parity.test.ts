@@ -65,10 +65,13 @@ function captureMessages(
   });
 }
 
+const operatorFramed = (text: string) =>
+  `OpenClaw runtime context:\n${text}\nEnd OpenClaw runtime context.`;
+
 function system(text: string) {
   return {
     role: "system",
-    content: [textBlock(text)],
+    content: [textBlock(operatorFramed(text))],
   };
 }
 
@@ -324,7 +327,7 @@ describe("Anthropic runtime-context cache lifecycle", () => {
         apiKey: "test-sk-ant-oat-fixture",
       });
       expect(payload.messages).toEqual(
-        ["Question", "Runtime facts", "Next question"].map(wireUser),
+        ["Question", operatorFramed("Runtime facts"), "Next question"].map(wireUser),
       );
       expect(headers.get("anthropic-beta")?.split(",") ?? []).not.toContain(
         "mid-conversation-system-clear-at-2026-08-21",
@@ -335,6 +338,8 @@ describe("Anthropic runtime-context cache lifecycle", () => {
   it.each([
     ["claude-fable-5-1", "short", false],
     ["claude-opus-5-5", "long", undefined],
+    ["claude-opus-5-6", "long", undefined],
+    ["claude-sonnet-5-6", "short", false],
   ] as const)(
     "preserves reusable prefixes through tool loops and a new turn: %s",
     async (id, cacheRetention, carrierRetained) => {

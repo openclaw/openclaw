@@ -228,6 +228,51 @@ async function drainFormattedEvents(
 }
 
 describe("system events (session routing)", () => {
+  it("forgets notice contributors on restart without dropping the pending event", async () => {
+    const options = { sessionKey: key, contextKey: "notice" };
+    const contributors = new Set<object>();
+    const event = enqueueSystemEventEntry("Update", options, { contributors });
+    expect(event).not.toBeNull();
+    await drainGlobalSingletonLifecycleState("restart");
+    expect(enqueueSystemEventEntry("Update", options, { contributors: new Set([{}]) })).toBeNull();
+    expect(peekEntries(key)).toEqual([event]);
+    expect(contributors.size).toBe(0);
+  });
+
+  it("coalesces contributors only while their matching occurrence is queued in the same store", () => {
+    const first = { id: 1 };
+    const second = { id: 2 };
+    const contributors = new Set<object>();
+    const options = {
+      sessionKey: key,
+      contextKey: "notice",
+      sessionStorePath: "/synthetic/one.sqlite",
+    };
+    const event = expectDefined(
+      enqueueSystemEventEntry("Update", options, { contributors }),
+      "event",
+    );
+    const owner = claim([event], vi.fn());
+    const add = (person: object, extra: Partial<EventOptions> = {}) =>
+      enqueueSystemEventEntry(
+        "Update",
+        { ...options, ...extra },
+        { contributors: new Set([person]) },
+      );
+
+    expect(add(first, { sessionStorePath: "/synthetic/two.sqlite" })).toBeNull();
+    expect(add(first, { replace: true })).toBeNull();
+    expect(contributors.size).toBe(0);
+    expect(add(second)).toBeNull();
+    expect(add(second)).toBeNull();
+    expect(contributors).toEqual(new Set([second]));
+    expect(peekEntries(key)).toEqual([event]);
+
+    owner.start();
+    expect(add(first)).not.toBeNull();
+    expect(contributors).toEqual(new Set([second]));
+  });
+
   it("does not drain a channel session into main", async () => {
     const sessionKey = "agent:main:discord:group:123";
     enqueue("Scoped reaction", { sessionKey });

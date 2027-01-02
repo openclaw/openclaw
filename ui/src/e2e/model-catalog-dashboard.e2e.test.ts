@@ -77,9 +77,9 @@ function trackDashboardWork() {
   window.requestIdleCallback = (callback, options) => {
     const id = requestIdle.call(
       window,
-      (deadline) => {
+      ({ didTimeout }) => {
         work.idleCallbacks.delete(id);
-        callback(deadline);
+        callback({ didTimeout, timeRemaining: () => 10 });
       },
       options,
     );

@@ -5,6 +5,8 @@ import { readRequestText } from "../../test/helpers/gateway-integration-fixtures
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { markGatewayRestartDraining } from "../process/gateway-work-admission.js";
+import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import { setTestEnvValue } from "../test-utils/env.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -15,7 +17,12 @@ import {
   resetGatewayTestState,
   setupGatewayTempHome,
 } from "./gateway.test-support.js";
-import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
+import {
+  connectGatewayClient,
+  disconnectGatewayClient,
+  startGatewayWithClient,
+  waitForTestChatRun,
+} from "./test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 type Gateway = Awaited<ReturnType<typeof startGatewayWithClient>>;
@@ -33,6 +40,7 @@ export function createChatFixture(
       response: ServerResponse,
     ) => Promise<string | undefined>;
     reset?: () => void;
+    workerMessagesAsUser?: string;
     caps?: string[];
     onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
   } = {},
@@ -73,6 +81,7 @@ export function createChatFixture(
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
+      dangerouslyAllowWorkerMessagesAsUser: options.workerMessagesAsUser,
       ...startup,
       onEvent: options.onEvent,
       caps: options.caps,
@@ -131,21 +140,40 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart(channels?: OpenClawConfig["channels"]) {
+    async restart(change?: Pick<OpenClawConfig, "channels" | "plugins" | "tools">) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
       await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: "prompt-prefix restart proof" });
+      markGatewayRestartDraining();
+      const { server } = gateway;
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + 30_000, warn: console.warn },
+        () => server.close({ reason: "prompt-prefix restart proof" }),
+      );
       const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
         import("../cli/gateway-cli/lifecycle.runtime.js"),
         import("../cli/gateway-cli/run-loop-startup.js"),
       ]);
       await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
-      if (channels) {
-        startup.cfg = { ...startup.cfg, channels };
-      }
+      startup.cfg = { ...startup.cfg, ...change };
       await launch();
+    },
+    async reconnectClient() {
+      if (!gateway) {
+        throw new Error("chat fixture has not started");
+      }
+      await disconnectGatewayClient(gateway.client);
+      gateway.client = await connectGatewayClient({
+        url: `ws://127.0.0.1:${gateway.port}`,
+        token: startup.token,
+        clientDisplayName: startup.clientDisplayName,
+        onEvent: options.onEvent,
+        caps: options.caps,
+        clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
+        mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+        origin: `http://127.0.0.1:${gateway.port}`,
+      });
     },
     async close() {
       try {
@@ -153,7 +181,11 @@ export function createChatFixture(
           try {
             await disconnectGatewayClient(gateway.client);
           } finally {
-            await gateway.server.close({ reason: `${name} test complete` });
+            const { server } = gateway;
+            await runWithProcessCleanupBudget(
+              { deadline: performance.now() + 30_000, warn: console.warn },
+              () => server.close({ reason: `${name} test complete` }),
+            );
           }
         }
       } finally {
@@ -173,7 +205,7 @@ export async function sendChatAndWait(
   client: Gateway["client"],
   sessionKey: string,
   message: string,
-  timeoutMs = 30_000,
+  timeoutMs: number | AbortSignal = 30_000,
 ): Promise<string> {
   const accepted = await client.request<{ runId: string; status: string }>("chat.send", {
     sessionKey,
@@ -182,11 +214,14 @@ export async function sendChatAndWait(
     idempotencyKey: randomUUID(),
   });
   expect(accepted.status).toBe("started");
-  const completed = await client.request<{ status: string }>(
-    "agent.wait",
-    { runId: accepted.runId, timeoutMs },
-    { timeoutMs: timeoutMs + 5_000 },
-  );
+  const completed =
+    typeof timeoutMs === "number"
+      ? await client.request<{ status: string }>(
+          "agent.wait",
+          { runId: accepted.runId, timeoutMs },
+          { timeoutMs: timeoutMs + 5_000 },
+        )
+      : await waitForTestChatRun(client, accepted.runId, timeoutMs);
   expect(completed.status).toBe("ok");
   return accepted.runId;
 }

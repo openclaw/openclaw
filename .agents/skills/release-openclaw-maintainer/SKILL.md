@@ -6,7 +6,7 @@ description: "Manage one OpenClaw release or orchestrate release owners across b
 # OpenClaw Release Maintainer
 
 Use for a release operation, not ordinary development or advisory mutation.
-Read `docs/reference/RELEASING.md` for current policy. Load `$release-private`
+Read `contributing/reference/RELEASING.md` for current policy. Load `$release-private`
 when available before resolving private credential locators or host topology;
 credential operations use `$one-password`.
 
@@ -87,8 +87,14 @@ main intake window before freeze.
 
 ## Approve workflow gates promptly
 
-Once publication is authorized, approve every pending release environment gate
-as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
+**Exception for [resumed stable closeout](references/stable-main-closeout.md):**
+When GitHub activation succeeded and a separate Docker run already published
+and verified the images, leave the activation run's duplicate `docker-release`
+gate waiting until the stable closeout manifest is recorded. Do not approve,
+reject, or cancel it during initial closeout, including through bulk approval.
+
+Otherwise, once publication is authorized, approve each pending release environment
+gate as soon as it appears (`pnpm release:approve` or the `pending_deployments` API).
 Only the initial `npm-release` gate on the core publisher authorizing fast-track
 publication requires a human release manager. An eligible release-manager bot
 such as `tideclaw-bot` can approve other eligible gates, including the detached ClawHub
