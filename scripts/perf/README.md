@@ -336,6 +336,22 @@ transient: `listSystemPresence()` creates fresh arrays, and the delivery cache's
 weak keys do not keep those arrays alive between publications. Artificially
 retaining every roster would manufacture a lifetime absent from this flow.
 
+## macOS Welcome heap
+
+Leave the animated Welcome window open for one hour. Set `pid` to the app's
+process ID and capture the same process at the start and end of that hour:
+
+```sh
+leaks --noContent --outputGraph=start.memgraph "$pid"
+# One hour later, with the window still open:
+leaks --noContent --outputGraph=end.memgraph "$pid"
+node scripts/perf/check-macos-welcome-heap.mts start.memgraph end.memgraph
+```
+
+The checker reads both graphs with Apple's `heap` tool and prints allocated
+heap in MiB. It exits with status 1 if the final byte count is at least twice
+the initial count, or if either graph cannot be read.
+
 ## Retained heap
 
 Use the [heap retention runbook](heap-retention-runbook.md) to capture a main-isolate
@@ -578,6 +594,44 @@ trace identification forces GC, before preparation and warmup; no collection is
 forced in the measured interval. Traced and sampled timings are attribution,
 not untraced cost gates. Per-minute rates use this workload's measured duration,
 not a production assertion-rate estimate.
+
+## Browser screenshot handoff
+
+Use two built OpenClaw checkouts, Chrome or Chromium, and a disposable
+environment with only loopback networking. Run from the candidate checkout.
+The script starts its own Gateway, browser profile, page and scripted HTTP
+providers. Keep Chrome's sandbox enabled unless your isolated container
+requires `--no-sandbox`. Do not pass a running browser or a real profile.
+
+```bash
+bench=(node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts
+  --baseline "$BASE" --candidate "$HEAD" --chrome "$CHROME")
+"${bench[@]}" --count --pairs 5 --screenshots 6 --output native
+"${bench[@]}" --count --mode explicit --pairs 3 --screenshots 3 --output explicit
+"${bench[@]}" --count --mode explicit-inferred --pairs 3 --screenshots 3 --output inferred
+"${bench[@]}" --pairs 5 --screenshots 6 --max-load 8 --output timing
+node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts \
+  --baseline "$HEAD" --candidate "$HEAD" --chrome "$CHROME" \
+  --pairs 5 --screenshots 6 --max-load 8 --output control
+"${bench[@]}" --cpu-profile --pairs 1 --screenshots 2 --max-load 8 --output profile
+```
+
+The fixture checks Chat Completions `image_url` parts and Responses
+`input_image` parts. A data URL in text does not count as an image.
+Count runs require one registry build per native screenshot on the baseline
+and zero on the candidate. Both explicit-provider cases require one build
+and a description in place of the image. The inferred case omits the
+capability tag. Use a fresh output directory for each run. Add `--save-images`
+to keep one local copy of each distinct image received by a scripted provider.
+
+Use only the separate timing run for latency. The clock starts when the
+model sends the screenshot tool call and stops when its next request arrives.
+Both sides discard a warm-up Gateway and alternate order in each pair.
+`summary.json` reports the first screenshot separately from later screenshots,
+with median, p95, range and host load. Repeat timing with both paths set to
+the candidate to measure noise. Look for a first-call improvement beyond
+that variation and check for regressions in warm median and p95. Profile
+the first screenshot separately. Share only redacted summaries.
 
 ## Limited-scope Control UI RPCs
 
@@ -3532,6 +3586,36 @@ submission counts include work before the diagnostics exporter starts; queue
 metrics do not. Record the kind breakdown and verify memory catch-up actually
 ran before attributing an improvement to it. Use a fresh fixture for each revision.
 
+## Empty-source fork retries
+
+Create the synthetic Git repositories in a new directory. The generator uses Node
+and Git, and writes the upstream, fork and empty seed commit IDs to `shape.json`
+and stdout. The 20,001-commit history has 62,000 stable paths sharing one blob.
+
+```sh
+node scripts/perf/empty-source-fork-fixture.mjs /path/to/new-fixture
+```
+
+To reuse a synthetic bare history, add `--history /path/to/origin.git`. The
+fixture borrows that repository's objects without updating them, so keep it
+available for the trials. Writing an existing loose Git object can refresh its
+modification time in the borrowed repository. The generator writes only missing
+commits.
+
+On macOS, the original sequential-fork benchmark accepts a saved publication
+transport as `--base-file`. Use the same reference transport for both fixtures:
+
+```sh
+node --import ./scripts/tsx.mjs scripts/perf/publication-fetch-measure.ts \
+  --fixture /path/to/new-fixture --sequential-fork --output /path/to/new-result \
+  --base-file /path/to/reference-transport.ts
+```
+
+Run five interleaved A/B/A2 trials, each with a fresh output directory.
+`first.git.perf` records the cold acquisition outside successor timing.
+The reference from commit `f5d0c194fcd1` supports this local Git fixture. The
+current publication transport requires HTTPS and refuses the fixture's file URL.
+
 ## Publication transport spawn attribution
 
 `publication-spawn-measure.ts` measures the real `runPublicationCommand` transport
@@ -3717,11 +3801,12 @@ Accept identical response hashes, lower complete-read Git wall time/CPU, and
 stable owner allocation, with at least five alternating samples per arm and
 identical-code A/A controls. Report filesystem type and cold/warm samples separately.
 
-For native Git CPU and filesystem-specific timing, use the companion probe on a
-new synthetic directory on the target filesystem:
+To measure native Git CPU and filesystem timing on Linux or macOS, use the pinned
+Bun runtime and Git. Pick a new directory on the target filesystem and new report
+and trace files outside it.
 
 ```sh
-python3 scripts/perf/checkout-diff-index-measure.py \
+bun --no-install scripts/perf/checkout-diff-index-measure.mjs \
   --root /mounted-btrfs/synthetic-diff \
   --output /path/to/index-results.json --trace /path/to/index.trace
 ```
@@ -3730,9 +3815,10 @@ It seeds 62,000 files / 1.1 GB, disables seed auto-GC, and alternates two identi
 read-only controls with managed status refresh. Each arm restores the same stale
 index after timestamp-only churn. The report separates the initial round from
 five warm rounds, checks response hashes, and records child-process CPU for
-status, tracked diff statistics, and the following poll. This measures native Git,
-not Gateway latency or JavaScript allocation; use the TypeScript workload above
-for those owner observations. The caller removes its synthetic directory afterward.
+status, tracked diff statistics, and the following poll. Use `--files`, `--bytes`
+and `--samples` to change the workload. Compare the two controls before drawing
+conclusions about timing. Use the TypeScript workload above for Gateway latency
+and JavaScript allocation. Remove the synthetic directory when finished.
 
 Seed separate fixtures with `--boundary rpc --tracked 267000 --untracked 4` to
 exercise production-sized indexes and directory trees. Nonzero `--tracked`
@@ -4893,11 +4979,16 @@ and 64 MiB of logical transcript text. Use the same explicit seed and reference
 time for both sides. The fixture is mutated during setup and cannot be reused
 for another timing sample.
 
-Before building each disposable baseline or candidate source tree, run:
+Run the instrumenter from inside each disposable baseline or candidate checkout.
+Use the helper from the tooling checkout when the target predates the Node port.
+Its anchors cover the original campaign revisions (`d242852b526f` and
+`274a86d02feb`). A missing or ambiguous anchor stops preparation before any
+source file is written.
 
 ```sh
-python3 scripts/perf/session-row-churn-instrument.py --check
-python3 scripts/perf/session-row-churn-instrument.py
+instrumenter=/path/to/tooling-checkout/scripts/perf/session-row-churn-instrument.mjs
+node "$instrumenter" --check
+node "$instrumenter"
 OUTPUT_SOURCE_MAPS=1 node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
 ```
 
@@ -4960,7 +5051,7 @@ Choose distinct ports outside the host's ephemeral range, such as 62669 and 6267
 on the campaign host.
 Use `--retention` with a fresh `retention-1` root for five-wave diagnostics.
 The coordinator preserves guard/start/load metadata and rejects failed pairs.
-`python3 scripts/perf/session-row-churn-summary.py /path/to/results` reports the
+`node scripts/perf/session-row-churn-summary.mjs /path/to/results` reports the
 paired means, signed absolute/relative deltas, raw sample counts and settled
 retention families. It does not decide the campaign's acceptance gates.
 
@@ -5829,6 +5920,16 @@ contents and reduced copying/allocation without a material CPU or tail regressio
 This measures prepared native-style notification installation, excluding producer
 decoding, worker cold-freezing, Gateway traffic, and RPC latency.
 
+## App replacement CPU on macOS
+
+To observe a running app while troubleshooting a replacement, supply its PID, the installed bundle path and a duration in seconds. Run this on macOS with the Swift command-line tools.
+
+```sh
+swift scripts/perf/macos-app-replacement-cpu.swift "$pid" /Applications/OpenClaw.app 45
+```
+
+The first line reports how much CPU the process consumed during the interval. The second counts kernel notifications from the directory containing the bundle. Several filesystem changes can produce a single notification.
+
 ## Native worker CPU sampling
 
 `worker-cpu-measure.ts` exercises the registered CPU source of 50 real, idle
@@ -6019,6 +6120,82 @@ CLI process's physical disk-read bytes. Those disk bytes exclude child processes
 and cached reads; they are distinct from logical archive bytes. Record host load,
 archive size, and complete CLI wall/CPU with `/usr/bin/time -l` as well. Keep
 compression-level experiments separate from the default-settings comparison.
+
+### Indexed SQLite snapshot reads
+
+On Linux with Python 3, use a disk-backed temporary directory with 3 GiB free.
+The synthetic database has 393,216 interleaved 1 KiB entries, three secondary indexes,
+and a foreign key.
+
+```sh
+(
+  set -e
+  scratch=$(mktemp -d)
+  trap 'rm -r -- "$scratch"' EXIT
+  node scripts/perf/backup-verify-fixture.mjs --indexed "$scratch/state"
+  db="$scratch/state/agents/main/agent/openclaw-agent.sqlite"
+  for mode in warm cold pressure; do
+    node --import ./scripts/tsx.mjs scripts/perf/backup-verify-measure.mjs snapshot "$db" "$mode"
+  done
+)
+```
+
+To exercise the first check on the agent schema, replace the fixture command
+with `node scripts/perf/backup-verify-fixture.mjs --transcripts "$scratch/state" interleaved`.
+Run again in a fresh directory with `grouped` in place of `interleaved`. Both
+insert the same events across 5,000 sessions with the indexes already in place.
+Only the insertion order changes. Compare hashes within each fixture. For a
+larger control, append `--archives` to either transcript command. It doubles
+the event count and adds 15 GiB of synthetic archive data. Allow at least
+60 GiB of free disk for this run.
+
+On a fresh agent copy, the first check samples numeric row IDs at each end
+of the session and sequence index. A large backward jump and frequent long
+strides in both samples suggest that several index pages per session compete
+for space. The reader checks how many rows survive within the first, middle
+and last qualifying gaps at each end. It shifts memory from the mapping to
+the cache only when the estimated working set fits the larger cache and the
+source fits in available memory. On a cold copy larger than available memory,
+fewer read calls can still take longer. Row IDs can differ from physical
+page order. Grouped events, sparse samples, missing indexes and small copies
+keep the ordinary settings. Both checks still verify the full database and
+its foreign keys.
+
+To compare with an older revision that lacks the snapshot command, use two
+disposable checkouts with dependencies installed. Copy the candidate's
+`scripts/perf/backup-verify-measure.mjs` to the same path in the baseline
+checkout. Generate the fixture once with the candidate, then alternate the
+measurement command from each checkout against the same absolute `$db` path
+before the scratch directory is removed. Compare the resulting SHA-256 values.
+
+Warm leaves caches alone. Cold requests eviction before each integrity check.
+Pressure repeats the request every 200 ms on the private staged image only.
+Compare read calls, physical reads, and elapsed time for each check separately.
+Thread counts exclude the measurement probe but include reads by the code under
+test. The first check includes sampling costs. Only reads during verification
+count toward the second check's threshold. Use thread counters to compare the
+readers. Top-level byte counts include setup, compaction and any child
+processes reaped before the final sample, including eviction helpers.
+`writeBytes` and `cancelledWriteBytes` report [Linux I/O accounting](https://man7.org/linux/man-pages/man5/proc_pid_io.5.html)
+separately. Buffered writes can be cancelled before reaching storage.
+Missing counters produce null I/O fields. The OS can ignore eviction
+requests, so check the measured disk reads.
+
+SQLite [maps the start of each file](https://www.sqlite.org/mmap.html).
+When index lookups keep fetching pages beyond it, the second check can
+trade some of that mapping for more space in the page cache. Compare
+`readers` with the measured bytes from the first check. The second check
+requires both images to exceed 256 MiB and the first check to read at least
+twice the source size from disk before it can use the larger cache. Both
+adjustments require Linux with Node.js, a source over 256 MiB and at least
+1 GiB available with no reported memory limit. A process limit can constrain
+the heap even when a container has free memory. Bun keeps the original settings
+because it can report the host's free memory inside a container.
+
+SQLite blocks the JavaScript thread during the check, so a separate process
+requests eviction until the check ends. Linux records a read of the thread
+counters after returning their values. The benchmark subtracts the initial
+probe's one read and its byte count from each sample.
 
 ### Session usage request work
 

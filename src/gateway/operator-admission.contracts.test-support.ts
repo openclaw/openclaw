@@ -36,7 +36,7 @@ export type LiveAdmissionKind =
   | "live-ingress"
   | "cron-standing-grant"
   | "cron-management-grant"
-  | "cron-operator-source";
+  | "cron-owner";
 
 export type LiveAdmissionProducer = {
   client?: GatewayClient;

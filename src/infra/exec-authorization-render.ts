@@ -6,6 +6,7 @@ import type {
   ExecAuthorizationCandidate,
   ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import type { SystemRunMutableFileBinding } from "./system-run-approval-binding.js";
 
@@ -27,65 +28,23 @@ function renderBareShellToken(value: string): string {
     : shellEscapeSingleArg(value);
 }
 
-function hasUnquotedShellExpansionSource(value: string): boolean {
-  let quote: "single" | "double" | "ansi" | null = null;
-  let escaped = false;
-  let atWordStart = true;
-  let previousUnescapedDollar = false;
-  for (const char of value) {
-    if (escaped) {
-      escaped = false;
-      previousUnescapedDollar = false;
-      continue;
-    }
-    if (quote !== "single" && char === "\\") {
-      escaped = true;
-      previousUnescapedDollar = false;
-      continue;
-    }
-    if (quote === "single" || quote === "ansi") {
-      if (char === "'") {
-        quote = null;
-      }
-      continue;
-    }
-    if (quote === "double") {
-      if (char === '"') {
-        quote = null;
-      }
-      continue;
-    }
-    if (char === "'") {
-      quote = previousUnescapedDollar ? "ansi" : "single";
-      previousUnescapedDollar = false;
-      continue;
-    }
-    previousUnescapedDollar = char === "$" && !previousUnescapedDollar;
-    if (char === '"') {
-      quote = "double";
-      continue;
-    }
-    if (/\s/u.test(char)) {
-      atWordStart = true;
-      continue;
-    }
-    if (char === "~" && atWordStart) {
-      return true;
-    }
-    if (char === "{" || char === "*" || char === "?" || char === "[") {
-      return true;
-    }
-    atWordStart = false;
-  }
-  return false;
-}
-
-function hasArgumentShellExpansionSource(candidate: ExecAuthorizationCandidate): boolean {
+function hasArgumentShellExpansionSource(
+  candidate: ExecAuthorizationCandidate,
+  homeIndex = -1,
+): boolean {
   const executableEnd = Math.max(
     0,
     candidate.sourceStep.executableSpan.endIndex - candidate.sourceStep.span.startIndex,
   );
-  return hasUnquotedShellExpansionSource(candidate.sourceStep.text.slice(executableEnd));
+  const step = candidate.sourceStep;
+  const span = step.argvSpans?.[homeIndex];
+  if (span && sourceStepSlice({ candidate, span }) === step.argv[homeIndex]) {
+    const offset = span.startIndex - step.span.startIndex;
+    return hasUnquotedShellExpansionSource(
+      step.text.slice(executableEnd, offset) + step.text.slice(offset + 1),
+    );
+  }
+  return hasUnquotedShellExpansionSource(step.text.slice(executableEnd));
 }
 
 function validateSpan(params: {
@@ -140,7 +99,12 @@ function replacementForCandidate(params: {
   mode: AuthorizedShellRenderMode;
   satisfiedBy: ExecSegmentSatisfiedBy | undefined;
 }): AuthorizedShellRenderResult | SourceReplacement | null {
-  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate)) {
+  const segment = params.candidate.sourceSegment;
+  const homeIndex =
+    segment.sourceArgv?.findIndex(
+      (word, index) => index > 0 && word.startsWith("~/") && word !== segment.argv[index],
+    ) ?? -1;
+  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate, homeIndex)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
   const shouldRewrite =
@@ -162,13 +126,20 @@ function replacementForCandidate(params: {
   if (params.mode === "enforced" && params.candidate.transport.kind === "shell-wrapper") {
     return { ok: false, reason: "shell quoting required in wrapper payload" };
   }
-  if (params.candidate.sourceSegment.resolution?.wrapperChain?.length) {
-    return validatedReplacement(
-      params.command,
-      params.candidate.sourceStep.span,
-      params.candidate.sourceStep.text,
-      plannedArgv.map(renderBareShellToken).join(" "),
-    );
+  if (homeIndex > 0 || segment.resolution?.wrapperChain?.length) {
+    const { sourceStep: step, transport } = params.candidate;
+    const rendered = plannedArgv.map(renderBareShellToken);
+    if (transport.kind === "shell-wrapper" && rendered.some((arg, i) => arg !== plannedArgv[i])) {
+      return { ok: false, reason: "shell quoting required in wrapper payload" };
+    }
+    const start = segment.resolution?.dispatch
+      ? step.argvSpans?.[step.argv.length - plannedArgv.length]
+      : step.executableSpan;
+    if (!start || start.startIndex < step.span.startIndex) {
+      return { ok: false, reason: "dispatch source span mismatch" };
+    }
+    const prefix = step.text.slice(0, start.startIndex - step.span.startIndex);
+    return validatedReplacement(params.command, step.span, step.text, prefix + rendered.join(" "));
   }
   const executable = plannedArgv[0];
   if (!executable) {

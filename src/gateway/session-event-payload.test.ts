@@ -45,6 +45,8 @@ it.each([
   ["titlePending", true, false],
   ["lastAssistantMessage", { text: "Previous answer", timestamp: 100 }, null],
   ["autoLabel", "Device", null],
+  ["createdSurface", "side-chat", null],
+  ["archivedWithParent", true, null],
   ["displayName", "Device", null],
   ["contextBudgetStatus", contextBudgetStatusFixture(), null],
   ["deviceFolder", { deviceId: "paired-device", path: "/home/example/project" }, null],
@@ -117,6 +119,12 @@ it("publishes and explicitly clears the background-process wait independently of
     waitingForBackgroundProcess: true,
   });
   expectBoth(wire(snapshot({})), { waitingForBackgroundProcess: null });
+});
+
+it("clears the child count on a merged event while the goal still waits", () => {
+  const previous = { goalRunState: "waiting", goalWaitingChildren: 3 };
+  const next = snapshot({ goalRunState: "waiting", yieldWaitReasons: ["message"] });
+  expectBoth(wire({ ...previous, ...next }), { goalWaitingChildren: null });
 });
 
 it("publishes and clears the prompt cache expiry", () => {

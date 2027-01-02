@@ -16,13 +16,20 @@ import {
   sendDurableMessageBatch,
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   normalizeMessagePresentation,
   renderMessagePresentationFallbackText,
 } from "openclaw/plugin-sdk/interactive-runtime";
 import type { MessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-runtime";
-import { createTelegramActionGate, resolveTelegramPollActionGateState } from "./accounts.js";
+import { isCronRunSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
+import {
+  createTelegramActionGate,
+  resolveDefaultTelegramAccountId,
+  resolveTelegramPollActionGateState,
+} from "./accounts.js";
 import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
 import {
   normalizeTelegramDeliveryPin,
@@ -115,11 +122,13 @@ export async function handleTelegramAction(
     mediaReadFile?: (filePath: string) => Promise<Buffer>;
     agentId?: string;
     sessionKey?: string | null;
+    senderIsOwner?: boolean;
     inboundEventKind?: string;
     gatewayClientScopes?: readonly string[];
     deliveryRetryOwner?: ChannelMessageActionContext["deliveryRetryOwner"];
     onPlatformSendDispatch?: ChannelMessageActionContext["onPlatformSendDispatch"];
     assertDirectAdapterHandoff?: ChannelMessageActionContext["assertDirectAdapterHandoff"];
+    signal?: AbortSignal;
     skipQueue?: boolean;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     requesterAccountId?: string | null;
@@ -420,6 +429,8 @@ export async function handleTelegramAction(
       text: content,
       ...(mediaUrls.length > 0 ? { mediaUrls } : {}),
       ...(asVoice === true ? { audioAsVoice: true } : {}),
+      // Only marks speech; the text stays out so history and hooks do not save it.
+      ...(readStringParam(params, "spokenText") ? { spokenText: "" } : {}),
       ...(asVideoNote ? { videoAsNote: true } : {}),
       ...(location ? { location } : {}),
       ...(pin ? { delivery: { pin } } : {}),
@@ -456,6 +467,7 @@ export async function handleTelegramAction(
       deliveryRetryOwner: options?.deliveryRetryOwner,
       onPlatformSendDispatch: options?.onPlatformSendDispatch,
       assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff,
+      signal: options?.signal,
       skipQueue: options?.skipQueue,
       ...(mediaAccess ? { mediaAccess } : {}),
       ...(outboundSession ? { session: outboundSession } : {}),
@@ -485,6 +497,8 @@ export async function handleTelegramAction(
         result?.messageId ?? receipt.primaryPlatformMessageId ?? receipt.platformMessageIds.at(-1),
       chatId: result?.target?.kind === "chat" ? result.target.id : undefined,
       receipt: { threadId: receipt.threadId, replyToId: receipt.replyToId },
+      mediaDelivered: receipt.parts.filter(({ kind }) => kind === "media" || kind === "voice")
+        .length,
       ...buildTelegramControlDegradation(droppedControls, Boolean(content.trim())),
     });
   }
@@ -706,6 +720,30 @@ export async function handleTelegramAction(
     }
     const chatId = readTelegramChatId(params);
     if (action === "createForumTopic") {
+      const continueSession = readBooleanParam(params, "continueSession") === true;
+      const sourceSessionKey = options?.sessionKey?.trim();
+      const bindingAccountId = accountId ?? resolveDefaultTelegramAccountId(cfg);
+      const bindingService = continueSession ? getSessionBindingService() : undefined;
+      if (bindingService) {
+        if (options?.senderIsOwner !== true || !sourceSessionKey) {
+          throw new Error(
+            "Continuing a session in a Telegram topic requires its owner's active conversation.",
+          );
+        }
+        if (isCronRunSessionKey(sourceSessionKey)) {
+          throw new Error("An isolated cron run cannot continue as a Telegram conversation.");
+        }
+        const capabilities = bindingService.getCapabilities({
+          channel: "telegram",
+          accountId: bindingAccountId,
+        });
+        if (!capabilities.bindSupported || !capabilities.placements.includes("current")) {
+          throw new Error(
+            "Telegram session continuation is unavailable; enable thread bindings before creating the topic.",
+          );
+        }
+        options.assertDirectAdapterHandoff?.();
+      }
       const name =
         readStringParam(params, "name") ??
         readStringParam(params, "threadName", { required: true, label: "name" });
@@ -718,11 +756,44 @@ export async function handleTelegramAction(
         iconColor,
         iconCustomEmojiId,
       });
+      if (bindingService && sourceSessionKey) {
+        try {
+          await bindingService.bind({
+            targetSessionKey: sourceSessionKey,
+            targetKind: "session",
+            conversation: {
+              channel: "telegram",
+              accountId: bindingAccountId,
+              conversationId: `${result.chatId}:topic:${result.topicId}`,
+              parentConversationId: result.chatId,
+            },
+            placement: "current",
+            assertCurrent: options?.assertDirectAdapterHandoff,
+            metadata: {
+              agentId: options?.agentId,
+              boundBy: options?.requesterSenderId,
+              idleTimeoutMs: 0,
+              maxAgeMs: 0,
+            },
+          });
+        } catch (error) {
+          return jsonResult({
+            ok: false,
+            topicCreated: true,
+            ...result,
+            continuation: { status: "failed", error: formatErrorMessage(error) },
+            hint: "The topic already exists. Do not retry topic-create.",
+          });
+        }
+      }
       return jsonResult({
         ok: true,
         topicId: result.topicId,
         name: result.name,
         chatId: result.chatId,
+        ...(bindingService
+          ? { continuation: { status: "bound", sessionKey: sourceSessionKey } }
+          : {}),
       });
     }
     const messageThreadId = readTelegramThreadId(params);

@@ -160,6 +160,12 @@ it("carries the authenticated model policy", async () => {
       readOnlyViewer = request.readOnlyViewer;
       expect(request.signal).toBe(controller.signal);
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
+      expect(request.requesterOrigin).toMatchObject({
+        sessionKey,
+        messageProvider: "webchat",
+        operatorProfileId: client.authenticatedUserProfile?.profileId,
+        senderId: client.authenticatedUserProfile?.profileId,
+      });
       expect(captured?.modelPolicy?.models).toEqual([
         { provider: "test-provider", model: "allowed" },
       ]);

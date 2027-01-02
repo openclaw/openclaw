@@ -22,6 +22,17 @@ function commitBase(root: string) {
   }
 }
 
+it.each([
+  ["event kind inequality", 'event.kind !== "sessionId"'],
+  ["event kind equality", 'event.kind === "sessionId"'],
+  ["parameter kind", 'params.kind === "sessionId"'],
+  ["local kind", 'kind === "sessionId"'],
+  ["wait outcome", 'snapshot.waitOutcome === "generation-changed"'],
+  ["object key", 'key !== "sessionId"'],
+])("does not count a quoted %s discriminator", (_name, source) => {
+  expect(countSessionIdentityPins(source)).toBe(0);
+});
+
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
     ["target.sessionId !== undefined", 0],
@@ -47,6 +58,18 @@ it("distinguishes ID presence and type checks from identity comparisons", () => 
     ["key === identity?.sessionKey", 1],
     ["identity.sessionKey === undefined", 0],
     ["entry.sessionKey === target.sessionKey", 0],
+    ['request.operation === "generation"', 0],
+    ["request.operation !== 'generation'", 0],
+    ["request.operation === `generation`", 0],
+    ['request.operation === "generation" && previous.sessionId === target.sessionId', 2],
+    ['target.sessionId === "generation"', 1],
+    ["target === generation", 1],
+    ["target !== generation", 1],
+    ['target === entries["generation"]', 1],
+    ["target !== entries['sessionId']", 1],
+    ["target === entries[generation]", 1],
+    ['identity.sessionKey === "generation"', 1],
+    ['throw new Error("session was replaced"); request.operation === "generation"', 1],
   ];
   for (const [source, expected] of cases) {
     expect(countSessionIdentityPins(source), source).toBe(expected);
@@ -119,6 +142,37 @@ it.each([
   write(adjacentFile, comparison);
   expect(main(root, ["--base", "HEAD"])).toBe(1);
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
+});
+
+it("exempts only the exact Crabbox ownership helper in its runtime", () => {
+  const root = tempDirs.make("openclaw-crabbox-ownership-");
+  const { write } = fixtureFiles(root);
+  const runtime = "extensions/crabbox/src/console/runtime.ts";
+  const other = "extensions/crabbox/src/console/other.ts";
+  const helper = `function sameSessionId(a: SessionBinding, b: SessionBinding): boolean {
+  return a.sessionId === b.sessionId;
+}
+`;
+  write(runtime, helper);
+  write(other, "export {};\n");
+  write("config/session-identity-allowlist.txt", "");
+  commitBase(root);
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  expect(main(root, ["--base", "HEAD"])).toBe(0);
+
+  write(runtime, helper + helper.replace("sameSessionId", "otherComparison"));
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${runtime}: 2 > 0`));
+  expect(main(root, ["--staged", "--base", "HEAD"])).toBe(0);
+
+  write(runtime, helper.replace("===", "!=="));
+  write(other, helper);
+  errors.mockClear();
+  expect(main(root, ["--base", "HEAD"])).toBe(1);
+  for (const file of [runtime, other]) {
+    expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${file}: 2 > 0`));
+  }
 });
 
 it("distinguishes the file log revision error from session identity refusals", () => {

@@ -43,6 +43,13 @@ type ScribeSession = {
   status?: string;
 };
 
+export const supportsLearning = (job: ScribeJob) =>
+  job.declarationKey === "knowledge:scribe:conversations" &&
+  (job.sessionTarget === "current" || job.sessionTarget === "isolated") &&
+  job.schedule.kind === "cron" &&
+  !job.trigger &&
+  !job.pacing;
+
 export type ScribeJob = {
   id: string;
   declarationKey?: string;
@@ -149,7 +156,7 @@ function messageText(message: unknown): string {
 const STATUS_LINE =
   /^scribe status\s*:\s*(on|done|failed|needs[ -]attention)\b\s*(?:[—–:-]+\s*)?(.*)$/i;
 
-export function statusFromText(text: string): ScribeResult | undefined {
+function statusFromText(text: string): ScribeResult | undefined {
   for (const line of text.split(/\n|(?<=[.!?])\s+(?=[*_`>]*scribe status\b)/i).toReversed()) {
     const match = STATUS_LINE.exec(
       line
@@ -695,7 +702,12 @@ export async function loadScribes(
         );
       }
       if (job?.payload?.message !== undefined) {
-        snapshot.runMessage = checkRunMessage(scribe.id, job.payload.message, job.schedule);
+        snapshot.runMessage = checkRunMessage(
+          scribe.id,
+          job.payload.message,
+          job.schedule,
+          snapshot.status !== "missing" && supportsLearning(job),
+        );
       }
       return snapshot;
     }),

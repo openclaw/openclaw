@@ -8,13 +8,14 @@ import {
   applyAnthropicPayloadPolicyToParams,
   resolveAnthropicFastMode,
   composeProviderStreamWrappers,
+  createAnthropicHostedWebSearchWrapper,
   createAnthropicThinkingPrefillPayloadWrapper,
   createPayloadPatchStreamWrapper,
   isAnthropicOAuthApiKey,
   resolveAnthropicPayloadPolicy,
   streamWithPayloadPatch,
 } from "openclaw/plugin-sdk/provider-stream-shared";
-import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { createSubsystemLogger, waitForAbortSignal } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeAnthropicServiceTier,
@@ -23,6 +24,7 @@ import {
   supportsAnthropicPriorityTier,
   type AnthropicServiceTier,
 } from "./fast-mode-policy.js";
+import { resolveNativeWebSearch } from "./native-web-search-policy.js";
 
 const log = createSubsystemLogger("anthropic-stream");
 
@@ -144,25 +146,29 @@ export function createAnthropicFastModeWrapper(
   baseStreamFn: StreamFn | undefined,
   enabled: DynamicFastMode,
   extraParams?: Record<string, unknown>,
+  waitForAnswers?: () => Promise<void>,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   const fastPayloadWrapper = createPayloadPatchStreamWrapper(underlying, ({ payload }) => {
     delete payload.service_tier;
     payload.speed = "fast";
   });
-  return (model, context, options) => {
-    const resolved = typeof enabled === "function" ? enabled() : enabled;
-    if (resolved === undefined) {
-      return underlying(model, context, options);
-    }
-    return withPlan(model, context, options, resolved);
-  };
+  return (model, context, options) => withPlan(model, context, options, waitForAnswers);
   function withPlan(
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
     options: Parameters<StreamFn>[2],
-    resolved: boolean,
+    wait: typeof waitForAnswers,
   ): ReturnType<StreamFn> {
+    const resolved = typeof enabled === "function" ? enabled() : enabled;
+    if (resolved === undefined) {
+      return underlying(model, context, options);
+    }
+    const { allowsServiceTier } = resolveAnthropicPayloadPolicy({
+      provider: model.provider,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    });
     const plan = resolveAnthropicFastModePlan({
       provider: model.provider,
       modelId: model.id,
@@ -173,13 +179,20 @@ export function createAnthropicFastModeWrapper(
       authMode: isAnthropicOAuthApiKey(options?.apiKey) ? "oauth" : "api_key",
       requestCapabilities: {
         endpointClass: resolveProviderEndpoint(model.baseUrl).endpointClass,
-        allowsAnthropicServiceTier: resolveAnthropicPayloadPolicy({
-          provider: model.provider,
-          api: model.api,
-          baseUrl: model.baseUrl,
-        }).allowsServiceTier,
+        allowsAnthropicServiceTier: allowsServiceTier,
       },
     });
+    if (
+      plan === "native" &&
+      wait &&
+      (resolved || (allowsServiceTier && supportsAnthropicPriorityTier(model)))
+    ) {
+      const loaded = wait();
+      const signal = options?.signal;
+      return (signal ? waitForAbortSignal(signal, loaded) : loaded).then(() =>
+        withPlan(model, context, options, undefined),
+      );
+    }
     if (plan === "native") {
       if (!resolved) {
         return underlying(model, context, options);
@@ -246,7 +259,10 @@ export function resolveAnthropicServiceTier(
   return normalized;
 }
 
-export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): StreamFn {
+export function wrapAnthropicProviderStream(
+  ctx: ProviderWrapStreamFnContext,
+  waitForFastModeAnswers?: () => Promise<void>,
+): StreamFn {
   const anthropicBetas = resolveAnthropicBetas(ctx.extraParams, ctx.modelId);
   const needsAnthropicBetaWrapper =
     anthropicBetas !== undefined || hasConfiguredAnthropicBeta(ctx.extraParams);
@@ -268,8 +284,19 @@ export function wrapAnthropicProviderStream(ctx: ProviderWrapStreamFnContext): S
             streamFn,
             () => resolveAnthropicFastMode(ctx.extraParams),
             ctx.extraParams,
+            waitForFastModeAnswers,
           )
       : undefined,
   );
-  return createAnthropicThinkingPrefillWrapper(wrapped);
+  return createAnthropicHostedWebSearchWrapper(
+    createAnthropicThinkingPrefillWrapper(wrapped),
+    ctx.nativeWebSearchAllowedByToolPolicy,
+    ({ model }) =>
+      resolveNativeWebSearch({
+        config: ctx.config,
+        provider: model.provider,
+        api: ctx.sourceApi ?? model.api,
+        baseUrl: model.baseUrl,
+      }),
+  );
 }

@@ -99,8 +99,10 @@ export function applyModelOverrideWithAuthProfileCompatibility(
       "preserveAuthProfileOverride" | "selection"
     > & { selection: { provider: string; model: string; isDefault?: boolean } },
 ): { updated: boolean } {
-  return applyModelOverrideToSessionEntry({
-    entry: params.entry,
+  const { entry } = params;
+  const { providerOverride, modelOverride, authProfileOverride } = entry;
+  const result = applyModelOverrideToSessionEntry({
+    entry,
     selection: params.selection,
     profileOverride: params.profileOverride,
     profileOverrideSource: params.profileOverrideSource || undefined,
@@ -124,4 +126,13 @@ export function applyModelOverrideWithAuthProfileCompatibility(
         ...(params.metadataSnapshot ? { metadataSnapshot: params.metadataSnapshot } : {}),
       }),
   });
+  if (
+    params.selectionSource !== "auto" &&
+    (entry.providerOverride !== providerOverride ||
+      entry.modelOverride !== modelOverride ||
+      entry.authProfileOverride !== authProfileOverride)
+  ) {
+    delete entry.modelFallback;
+  }
+  return result;
 }

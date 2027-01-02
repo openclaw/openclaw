@@ -27,6 +27,7 @@ import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { channelDocsUrl } from "./hub-meta.ts";
+import { ReefFriends } from "./reef-friends.tsx";
 import { renderChannelDetail as ChannelDetail } from "./view.detail.tsx";
 import { renderChannelPairingPrompt, renderChannelPairingQueue } from "./view.pairing.tsx";
 import {
@@ -178,12 +179,36 @@ export function ChannelsView(props: ChannelsProps) {
 
   return (
     <Show
-      when={snapshot() || props.channels.channelsError || !props.channels.channelsLoading}
+      when={
+        snapshot() ||
+        props.channels.channelsError ||
+        (!props.connecting && !props.channels.channelsLoading)
+      }
       fallback={<LoadingState route />}
     >
       <SettingsPage>
         <ChannelStatusFeedback channels={props.channels} />
-        {}
+        <Show
+          when={
+            props.canAdmin &&
+            props.channels.connected &&
+            props.channels.reefFriendsAvailable &&
+            (props.channels.reefReviews !== undefined ||
+              props.channels.pairingSnapshot?.accounts.some(
+                (account) => account.channel === "reef",
+              )) &&
+            props.channels.client
+          }
+          keyed
+        >
+          {(client) => (
+            <ReefFriends
+              client={client}
+              refreshed={props.channels.pairingLastSuccess}
+              reviews={props.channels.reefReviews}
+            />
+          )}
+        </Show>
         {props.wizardHost.blockedByDirtyConfig() &&
         !props.selectedChannel &&
         (props.config.configFormDirty || Object.keys(props.configEdits).length > 0) ? (
@@ -620,13 +645,8 @@ function WizardDialog(props: { controls: ChannelsProps }) {
           <Show when={step()?.step.externalUrl}>
             {(url) => (
               <div class="channels-wizard__links">
-                <a
-                  class="channels-wizard__link"
-                  href={url()}
-                  target="_blank"
-                  rel="noreferrer noopener"
-                >
-                  {t("channels.setup.openLink")}
+                <a class="btn" href={url()} target="_blank" rel="noreferrer noopener">
+                  {t("channels.setup.openChannel", { channel: label() })}
                 </a>
               </div>
             )}

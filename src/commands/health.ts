@@ -5,6 +5,7 @@ import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { withProgress } from "../cli/progress.js";
 import { createConfigReadError, isConfigReadFailure } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -16,6 +17,7 @@ import {
   formatGatewayClientRequestErrorJson,
   formatGatewayTransportErrorJson,
   isGatewayCredentialsRequiredError,
+  isGatewayExplicitAuthRequiredError,
 } from "../gateway/call.js";
 import { isGatewaySecretRefUnavailableError } from "../gateway/credentials.js";
 import { resolveHealthAccountContext } from "../gateway/health/account-context.js";
@@ -59,6 +61,7 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   config: OpenClawConfig;
   runtime: RuntimeEnv;
   timeoutMs?: number;
+  url?: string;
   token?: string;
   password?: string;
   ignoreEnvUrlOverride?: boolean;
@@ -67,15 +70,18 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   signal?: AbortSignal;
 }): Promise<boolean> {
   const directRateLimit = gatewayConnectErrorWasRateLimited(params.error);
-  if (!directRateLimit && !isGatewayHealthAuthUnavailableError(params.error)) {
+  const url = params.url?.trim() || undefined;
+  const explicitAuth = Boolean(url && isGatewayExplicitAuthRequiredError(params.error));
+  if (!directRateLimit && !explicitAuth && !isGatewayHealthAuthUnavailableError(params.error)) {
     return false;
   }
   let rateLimited = directRateLimit;
   if (!directRateLimit) {
     try {
-      const details = await buildGatewayProbeConnectionDetails(params);
+      const details = await buildGatewayProbeConnectionDetails({ ...params, url });
       const probe = await probeGatewayStatus({
         url: details.url,
+        ...(url ? { urlOverride: url } : {}),
         token: params.token,
         password: params.password,
         tlsFingerprint: details.tlsFingerprint,
@@ -99,6 +105,10 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   const diagnostic = rateLimited
     ? buildRateLimitedHealthDiagnostic(directRateLimit ? params.error : undefined)
     : buildCredentialsRequiredHealthDiagnostic();
+  if (!rateLimited && explicitAuth) {
+    diagnostic.error.message +=
+      "\nFix: pass --token or --password, or remove --url to use the configured target.";
+  }
   if (params.json) {
     writeRuntimeJson(params.runtime, diagnostic);
   } else {
@@ -205,6 +215,11 @@ export async function healthCommand(
   }
   if (opts.signal?.aborted) {
     return;
+  }
+  if (!Array.isArray(summary?.sessions?.recent)) {
+    throwExpectedCliError(
+      "Gateway health reply did not include a sessions.recent array. Try again, or contact the Gateway admin if the problem persists.",
+    );
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
@@ -404,7 +419,9 @@ export async function healthCommand(
     }
     const heartbeatParts = displayAgents.map((agent) => {
       const everyMs = agent.heartbeat?.everyMs;
-      const label = everyMs ? formatExactDuration(everyMs, "unknown", true) : "disabled";
+      const label = everyMs
+        ? formatExactDuration(everyMs, "unknown", true)
+        : agent.heartbeat?.every || "disabled";
       return `${label} (${agent.agentId})`;
     });
     if (heartbeatParts.length > 0) {

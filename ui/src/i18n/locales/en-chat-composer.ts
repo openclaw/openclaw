@@ -11,36 +11,17 @@ const catalog = {
       textOnlySuggestions: "Suggestions are text only.",
       composerInput: "Chat composer",
       workspaceRemoved: "This conversation’s workspace was removed.",
+      workspaceRestoring: "Restoring workspace…",
+      workspaceUnavailableDetail:
+        "OpenClaw can’t restore this conversation’s workspace automatically. Ask an administrator to recover the original workspace, or start a new conversation.",
       predictionHint: "Tab to complete",
       predictionAvailable:
         "Suggested message: {text}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
-      proposal: {
-        use: "Use",
-        dismiss: "Dismiss",
-        dismissKey: "Esc",
-        useKey: "Tab",
-        undo: "Undo",
-        notSent: "not sent",
-        replacesDraft: "replaces your draft · not sent",
-        accepted: "Draft replaced",
-        available:
-          "{title}. Press Tab to use it, or Escape to dismiss. It won’t be sent automatically.",
-        unavailable:
-          "This composer can’t show suggested drafts. Switch back to the built-in composer and try again.",
-      },
-      task: {
-        cancel: "Cancel",
-        starting: "Starting",
-        failedTitle: "Couldn’t finish",
-        draftUnchanged: "your draft is unchanged",
-        retry: "Try again",
-        working: "{title}. Your draft won’t change until you choose.",
-        failed: "{title} couldn’t finish. Your draft is unchanged.",
-      },
+      proposal: {},
+      task: {},
       emojiSuggestions: "Emoji suggestions",
       placeholder: "Message {name}",
       emptyHint: "Type a message first.",
-      preparingModel: "Preparing model",
       responding: "{name} is responding",
       sendingMessage: "Sending message",
       working: "{name} is working",
@@ -88,34 +69,7 @@ const catalog = {
         title: "Context usage details",
         percentUsed: "Context: {pct}% used",
         summary: "Session context usage: {used} of {limit} ({pct}%)",
-        contextWindow: "Context window",
-        promptBudget: "Prompt budget",
-        latestRun: "Latest run",
-        promptCache: "Prompt cache",
-        cacheWarmFor: "warm for {time}",
-        cacheWarmUntil: "warm until {time}",
-        cacheExpired: "expired",
-        cacheWarmHint: "Prompt cache time left. Replies sent after it runs out cost more.",
-        inputShort: "In",
-        outputShort: "Out",
-        costShort: "Cost",
-        cacheShort: "Cache",
-        cacheHitRate: "Prompt tokens read from cache",
-        sessionTotal: "Session total",
-        unpriced: "Unpriced",
-        quotaAccountUnknown: "Quota account unknown",
-        openUsage: "Open usage dashboard",
-        resets: "Resets {time}",
-        usageCredits: "Usage credits",
-        budgetValue: "{used} of {limit}",
-        limitFiveHour: "5-hour",
-        limitWeekly: "Weekly",
-        limitDaily: "Daily",
-        limitHours: "{hours}-hour",
         compact: "Compact",
-        compacting: "Compacting",
-        compactDescription: "Summarizes older messages to free up space.",
-        compactAfterRun: "Available after this reply finishes.",
       },
       cameraAccessFailed:
         "Couldn’t access the camera. Check this browser’s camera permission and try again.",
@@ -138,17 +92,16 @@ const catalog = {
         "Waiting for microphone access. Bring this tab to the foreground and allow access if prompted.",
       microphoneBusy:
         "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
-      microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
       recordAudio: "Record audio",
+      sideChatQuotedSkill:
+        "Not sent. The quote could activate a skill. Cancel the reply and send your question again.",
       recordingMainChatOnly:
         "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
       recordingAudio: "Recording…",
       stopRecording: "Stop recording",
       recordingLimit: "Recording stopped at the attachment size limit.",
       microphoneInput: "Microphone input",
-      microphoneOptions: "Microphone options",
-      microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
       microphoneInsecureContext:
         "Microphone access needs HTTPS or localhost. Open this dashboard over HTTPS, or at localhost on the computer running OpenClaw.",
       microphoneListUnsupported: "This browser can’t list microphones.",
@@ -160,11 +113,7 @@ const catalog = {
         "Microphone access is blocked. If this site is blocked in your browser settings, allow microphone access and try again.",
       realtimeTalkCapability: "Tap to talk",
       dictationCapability: "Dictation",
-      realtimeTalkProviderUnavailable: "No realtime voice provider is configured.",
-      splitTalkProvidersUnavailable: "Talk needs a transcription provider and a speech provider.",
-      splitTalkSpeechUnavailable: "No speech provider is configured.",
-      dictationProviderUnavailableShort: "No transcription provider is configured.",
-      talkCapabilityChecking: "Checking provider availability…",
+      dictationDeferred: "Dictation isn’t available in external sessions.",
       talkCapabilityUnknown: "Couldn’t check provider availability. Try again.",
       configureCapability: "Configure",
       dictationDisconnected: "Dictation stopped because the Gateway disconnected.",
@@ -176,11 +125,6 @@ const catalog = {
       dictationListening: "Listening…",
       dictationStarting: "Starting microphone…",
       dictationStopAndKeep: "Stop and keep text",
-      realtimeTalkRequiresMicrophone: "Realtime voice input requires browser microphone access.",
-      selectedMicrophoneUnavailable:
-        "The selected microphone is unavailable. Choose another input or System default.",
-      selectedCameraUnavailable:
-        "The selected camera is unavailable. Choose another camera or System default.",
       stillListening: "Still listening",
       stopVoiceInput: "Stop voice input",
       systemDefaultMicrophone: "System default",
@@ -193,6 +137,8 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      pauseNotSaved:
+        "Couldn’t save the pause in this browser. Reloading this page could send or pause your waiting messages.",
       cleanupFailed:
         "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
       verificationFailed:
@@ -222,8 +168,13 @@ const catalog = {
         "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       recordingDestinationUnknown:
         "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
+      savedRecording: "Saved on this device",
+      sendRecording: "Send",
+      notPaused: "Stopped. The waiting messages couldn’t be paused and will still run.",
+      recordingStorageFull: "This recording is only in this tab. Download it before leaving.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
+      editStatusChanged: "The message status changed. Use the actions now shown for this message.",
       editStorageFailed:
         "Couldn’t save your edit. Keep this tab open. Copy your edit, free browser storage, then try again.",
       full: "The message queue is full. Remove a queued message to make room.",
@@ -231,32 +182,17 @@ const catalog = {
       notSent: "Not sent",
       retry: "Retry",
       retryQueuedMessage: "Retry queued message",
+      retryQueuedMessageAt: "{action} {position} of {count}",
+      edit: "Edit",
+      editUnsentMessage: "Edit unsent message",
       discard: "Discard",
       discardPendingMessage:
         "Discard this local copy. This does not cancel a message already received by the Gateway.",
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
-      resume: "Resume",
-      resumePaused: "Resume paused",
-      clearPaused: "Clear paused",
-      clearPausedQueue: "Clear paused messages",
-      removeQueuedMessage: "Remove queued message",
-      reorderQueuedMessage: "Reorder queued message with the arrow keys",
-      reorderUnavailable: "This message holds its place and cannot be reordered",
-      editQueuedMessage: "Edit queued message",
-      moreActions: "More queued message actions",
-      cancelEdit: "Cancel editing and keep the queued message",
       states: {
-        followup: "Queued",
-        applyingSettings: "Applying session settings",
-        blockedByReview:
-          "Queue paused. Review or discard the earlier held message in the conversation.",
-        pausedByStop: "Queue paused",
-        somePausedByStop: "{count} paused",
-        paused: "Paused",
-        pausedByStopReason: "You requested a stop",
-        runningCommand: "Running command",
         waitingToSend: "Waiting to send",
+        waitingForConfirmation: "Waiting for confirmation",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
       },
@@ -265,19 +201,10 @@ const catalog = {
       annotationsCount: "{count} annotations",
     },
     mentions: {
-      menu: "Mention a person",
-      empty: "No people found",
-      truncated: "Keep typing to find more people.",
       online: "Online",
       invitePending: "Invited · pending",
       inviteNew: "Invite someone new…",
       unavailable: "Couldn’t load people. Try again.",
-      accessDenied:
-        "You don’t have access to search for people here. Sign in or ask an admin for help.",
-      profileUnavailable:
-        "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help.",
-      rejected: "People search rejected. Remove the @.",
-      limit: "You can mention up to 10 people per message.",
       selectedLabel: "Notify or invite",
       invite:
         "Mentioned people are notified when you send. If you created this session or are an admin, mentioning someone outside it invites them.",
@@ -289,6 +216,7 @@ const catalog = {
     },
     permissions: {},
     voice: {
+      remoteEnded: "The remote Talk session ended.",
       asking: "Asking the agent…",
       replyFailed: "The voice reply was interrupted. Start Talk again to retry.",
       replyTimedOut: "Talk stopped waiting for the reply. Check Chat for a response.",
@@ -316,10 +244,12 @@ const catalog = {
       outboxPayloadMissing:
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
+      conversationChanged: "The conversation changed. Review this message before retrying.",
+      commandInterrupted: "Command was interrupted. Review the conversation before retrying.",
+      sendInterrupted: "Sending was interrupted. Check the conversation before retrying.",
     },
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
     attachments: {
@@ -379,22 +309,8 @@ const catalog = {
       blocked:
         "This page can’t refresh while you have an unsent Incognito draft. Review the draft first.",
       review: "Review private draft",
-      title: "Unsent Incognito draft",
-      description:
-        "This draft stays only in this tab. Copy its text or download its attachments before discarding it to refresh. Keeping this tab open leaves the draft unchanged.",
-      text: "Draft text",
-      copy: "Copy text",
-      goal: "This draft includes an unsent goal change.",
-      reading:
-        "Some attachments are still being read. Keep this tab open, then review the draft again when they finish.",
       changed:
         "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
-      copyFailed: "Couldn’t copy the text. Select it in the text field and copy it manually.",
-      attachmentUnavailable:
-        "This attachment is no longer available to download. Keep the draft open and recover the original file before discarding it.",
-      download: "Download {name}",
-      discard: "Discard this draft and refresh",
-      keep: "Keep in this tab",
       unavailable:
         "The private draft could not be opened. It remains in this tab; try Review private draft again.",
     },

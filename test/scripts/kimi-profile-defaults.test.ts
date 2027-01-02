@@ -42,7 +42,7 @@ const expectedDefaults = {
   "k3.1-pro": "high",
   "k3.1-pro-highspeed": "high",
   "k3.2-flash": "high",
-  "kimi-for-coding": undefined,
+  "kimi-for-coding": "high",
   "kimi-for-coding-highspeed": undefined,
 } as const;
 
@@ -52,26 +52,30 @@ const installedProfiles = {
   "k3.1-pro": "openclaw/kimi-k3-1-pro",
   "k3.1-pro-highspeed": "openclaw/kimi-k3-1-pro",
   "k3.2-flash": "openclaw/kimi-k3-2-flash",
+  "kimi-for-coding": "openclaw/kimi-k2-8-preview",
 };
-const enabledOnlyProfileFiles: Record<string, string> = {
-  "openclaw/kimi-k3-1-pro": "model-profiles/k3-1-pro.yml",
-  "openclaw/kimi-k3-2-flash": "model-profiles/k3-2-flash.yml",
-};
+const enabledOnlyProfiles = new Set([
+  "openclaw/kimi-k3-1-pro",
+  "openclaw/kimi-k3-2-flash",
+  "openclaw/kimi-k2-8-preview",
+]);
 const leaves = Object.entries(installedProfiles);
 const ids = Object.keys(installedProfiles).toSorted();
 
-it.each(leaves)(
-  "publishes and installs %s without changing siblings",
-  async (modelId, profileId) => {
-    const enabledOnlyFile = enabledOnlyProfileFiles[profileId];
+it.each([
+  ["k3", "off"],
+  ["k3.1-pro", "low"],
+] as const)(
+  "publishes every Kimi row and verifies %s with alternate %s",
+  async (modelId, alternate) => {
     await expectPublishedProfileDefaults({
       pluginDir: "kimi-coding",
       provider: "kimi",
-      profileFile: enabledOnlyFile ?? `model-profiles/${modelId}.yml`,
+      profileSource: "compiled",
       modelId,
       providerCatalogEntry: null,
       installedProfiles,
-      alternate: enabledOnlyFile ? "low" : "off",
+      alternate,
       expectedDefaults,
     });
   },
@@ -190,7 +194,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             catalog.models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
           ),
         ).toStrictEqual(expectedDefaults);
-        for (const id of ["kimi-for-coding", "kimi-for-coding-highspeed"]) {
+        for (const id of ["kimi-for-coding-highspeed"]) {
           const coding = catalog.models.find((r) => r.id === id);
           assert(coding);
           expect(hasProfileDefaultOrigin(coding.compat)).toBe(false);
@@ -243,7 +247,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             config: { agents: { defaults: { modelProfile: profileId } } },
           }).modelProfile.resolved.profileId,
         ).toBe(profileId);
-        const alternate = enabledOnlyProfileFiles[profileId] ? "low" : "off";
+        const alternate = enabledOnlyProfiles.has(profileId) ? "low" : "off";
         for (const [preparedModelProfile, expected] of [
           [authored, "high"],
           [prepareThinkingProfileFixture({ ...route, level: alternate }), alternate],

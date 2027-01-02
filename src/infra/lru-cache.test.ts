@@ -83,6 +83,25 @@ describe("LruCache", () => {
     expect([...cache.keys()]).toEqual(["second", "third"]);
   });
 
+  it("charges cached undefined values through reads, replacement and deletion", () => {
+    const cache = new LruCache<string | undefined>(3, {
+      maxBytes: 3,
+      sizeOf: (value) => value?.length ?? 2,
+    });
+    cache.set("empty", undefined);
+    cache.set("second", "b");
+    expect(cache.get("empty")).toBeUndefined();
+    expect([...cache.keys()]).toEqual(["second", "empty"]);
+    expect(cache.replaceExisting("empty", "a")).toBe(true);
+    cache.set("third", "c");
+    expect([...cache.keys()]).toEqual(["second", "empty", "third"]);
+    cache.replaceExisting("empty", undefined);
+    expect([...cache.keys()]).toEqual(["empty", "third"]);
+    cache.delete("empty");
+    cache.set("last", "dd");
+    expect([...cache.keys()]).toEqual(["third", "last"]);
+  });
+
   it("accounts for replacement growth and shrinkage in the original eviction order", () => {
     const cache = new LruCache<string>(10, { maxBytes: 5, sizeOf: (value) => value.length });
     cache.set("first", "aaa");

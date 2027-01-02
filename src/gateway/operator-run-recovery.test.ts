@@ -4,6 +4,7 @@ import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -51,7 +52,11 @@ import {
   decodeQueuedOperatorRecoverySource,
   normalizeGatewayOperatorRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import {
+  captureChatRunRecoveryStart,
+  captureOrdinaryOperatorRecoverySource,
+  captureQueuedOperatorRecoverySource,
+} from "./operator-run-recovery-source.js";
 import {
   captureGatewayOperatorContinuation,
   restoreGatewayOperatorSource,
@@ -262,8 +267,8 @@ describe("scheduled authenticated operator source", () => {
       setOpenClawIdTunnelPrincipalLookup(
         () => undefined,
         undefined,
-        (peerKey, recorded) =>
-          peerKey === browser.peerKey && recorded.kind === "owner" ? durable : undefined,
+        (recorded) =>
+          recorded.peerKey === browser.peerKey && recorded.kind === "owner" ? durable : undefined,
       );
       try {
         await withRecovery(
@@ -985,6 +990,71 @@ describe("scheduled authenticated operator source", () => {
         next.release();
       }
     }));
+});
+
+it.each([
+  ["agent:other:task:fix-login", true],
+  ["agent:other:dashboard:fix-login", true],
+  ["agent:other:main", true],
+  ["agent:other:telegram:group:-1001:topic:42", true],
+  ["agent:other:subagent:fix-login", false],
+  ["agent:other:cron:fix-login", false],
+] as const)("saves the requester at chat start for %s: %s", (sessionKey, saved) =>
+  withRecovery(async (fixture) => {
+    using source = await restoreFixture(fixture);
+    const start = captureChatRunRecoveryStart({
+      runId: "chat-start",
+      sessionKey,
+      entry: undefined,
+      authority: source.authority,
+    });
+    if (saved) {
+      expect(start?.resumeAfterRestart).toMatchObject({
+        sourceRunId: "chat-start",
+        admittedSource: { kind: "gateway", snapshot: { profileId: source.authority.profileId } },
+      });
+    } else {
+      expect(start).toBeUndefined();
+    }
+  }),
+);
+
+const testSender = { channelId: "telegram", accountId: "default", senderId: "owner" };
+it.each([
+  ["channel-owner", { channelOwner: testSender }],
+  [
+    "channel",
+    {
+      channelRecoverySource: {
+        reference: { version: 1, id: "11111111-1111-4111-8111-111111111111" },
+      },
+    },
+  ],
+  ["local-owner", { localOwner: true }],
+  ["unavailable", {}],
+] as const)("handles a %s requester at chat start", (kind, source) => {
+  const authority = createTestOperatorAuthority({
+    profileId: "requester",
+    scopes: ["operator.write"],
+    ...source,
+  });
+  const admittedSource = captureOrdinaryOperatorRecoverySource(authority);
+  expect(admittedSource?.kind).toBe(kind);
+  const saved = captureChatRunRecoveryStart({
+    runId: "chat-start",
+    sessionKey: "agent:main:main",
+    entry: undefined,
+    authority,
+    permissionCeiling: "guarded",
+  })?.resumeAfterRestart;
+  if (kind === "unavailable") {
+    expect(saved).toBeUndefined();
+  } else {
+    expect(saved).toMatchObject({
+      sourceRunId: "chat-start",
+      admittedSource: { ...admittedSource, permissionCeiling: "guarded" },
+    });
+  }
 });
 
 it.each(["connection", "stop", "revocation"] as const)(

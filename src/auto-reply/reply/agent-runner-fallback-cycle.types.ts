@@ -6,11 +6,13 @@ import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import type { PreparedCandidateModelProfile } from "../../agents/model-profile.types.js";
+import type { SessionSuspensionParams } from "../../agents/session-suspension.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
 import type { ThinkLevel } from "../thinking.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
+import type { CompactionNoticeState } from "./agent-runner-event-handler.js";
 import type {
   AgentTurnCompaction,
   AgentTurnInternalResult,
@@ -79,6 +81,7 @@ export type AgentFallbackCycleState = {
   attemptedRuntimeProvider: string;
   attemptedRuntimeModel: string;
   bootstrapPromptWarningSignaturesSeen: string[];
+  cliSlotSuspension?: SessionSuspensionParams;
   pendingLifecycleTerminal?: {
     provider: string;
     model: string;
@@ -110,7 +113,7 @@ export type AgentFallbackCycleParams = AgentFallbackRunContext & {
     AgentFallbackCandidateCommonParams,
     "prepareAgentRunStart" | "notifyAgentRunStart" | "signalExecutionPhaseForTyping"
   > & { hasAgentRunStarted: () => boolean; close: () => void };
-  notifyUserAboutCompaction: boolean;
+  compactionNotices: CompactionNoticeState;
   modelPatch: {
     captureFallbackFailure: (attempts: RuntimeFallbackAttempt[]) => boolean | undefined;
     captureFailure: (error: unknown) => void;

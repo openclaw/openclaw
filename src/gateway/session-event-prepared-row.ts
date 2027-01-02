@@ -33,7 +33,6 @@ type QueuedPublication = {
   consume: (read: SessionRowReadView) => unknown;
   options: SessionRowPreparationOptions | undefined;
   coalesceKey?: string;
-  sessionKey?: string;
   onError?: (error: unknown) => void;
   lifecycleLimited?: boolean;
   mainThreadTask?: string;
@@ -336,7 +335,6 @@ function createPublicationOwner(projection: SessionRowProjection) {
             consume,
             options,
             coalesceKey: fullCoalesceKey,
-            sessionKey,
             onError,
             lifecycleLimited,
             mainThreadTask,
@@ -437,17 +435,18 @@ export async function withPreparedEventRow(
     (read) => {
       const record = read.describe(query);
       const ancestors = record ? projection.ancestorRows(record, read) : undefined;
-      const rows = record ? [record, ...(ancestors ?? [])] : [];
-      const children = new Set<string>();
-      for (const row of rows) {
-        for (const group of row.materialized.row.swarm?.groups ?? []) {
-          for (const child of group.children ?? []) {
-            children.add(child.sessionKey);
+      if (record && projection.needsEntryPreparation()) {
+        const children = new Set<string>();
+        for (const row of [record, ...(ancestors ?? [])]) {
+          for (const group of row.materialized.row.swarm?.groups ?? []) {
+            for (const child of group.children ?? []) {
+              children.add(child.sessionKey);
+            }
           }
         }
-      }
-      for (const key of children) {
-        read.selectEntries({ key });
+        for (const key of children) {
+          read.selectEntries({ key });
+        }
       }
       publish(read, ancestors, record);
     },

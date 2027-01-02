@@ -61,7 +61,6 @@ export type StreamRunRenderItem = {
   kind: "stream-run";
   key: string;
   runId?: string;
-  boundaryId?: string;
   replyToSender?: MessageGroup["replyToSender"];
   replyToMessage?: MessageGroup["replyToMessage"];
   replyPreviousMessageId?: string;
@@ -75,16 +74,18 @@ export function coalesceStreamRuns(
   const flush = () => {
     const [first] = run;
     if (first) {
-      const { runId, boundaryId } = first;
+      const { runId } = first;
       result.push({
         kind: "stream-run",
-        key: `stream-run:${first.key}`,
+        key:
+          first.kind === "reading-indicator"
+            ? `stream-run:working:${first.key}`
+            : `stream-run:${first.key}`,
         parts: run,
         replyToSender: run.find((part) => part.kind === "stream")?.replyToSender,
         replyToMessage: run.find((part) => part.kind === "stream")?.replyToMessage,
         replyPreviousMessageId: run.find((part) => part.kind === "stream")?.replyPreviousMessageId,
         ...(runId ? { runId } : {}),
-        ...(boundaryId ? { boundaryId } : {}),
       });
       run = [];
     }
@@ -92,7 +93,7 @@ export function coalesceStreamRuns(
   for (const item of items) {
     if (item.kind === "stream" || item.kind === "reading-indicator") {
       const first = run[0];
-      if (first && (first.runId !== item.runId || first.boundaryId !== item.boundaryId)) {
+      if (first && first.runId !== item.runId) {
         flush();
       }
       run.push(item);

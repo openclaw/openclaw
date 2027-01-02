@@ -1,10 +1,10 @@
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { assertConfigWriteAllowedInCurrentMode } from "../config/config-write-guard.js";
 import { pluginLifecycleError } from "../gateway/server-methods/plugins-lifecycle-error.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import * as currentMetadata from "./current-plugin-metadata-state.js";
 import { computeDeclaredSurfaceHash } from "./declared-surface-hash.js";
@@ -167,7 +167,7 @@ function mockInstalledPlugin(id: string, packageName: string, clawhubUrl = publi
   return mockClawHubInstall(id, packageName, clawhubUrl);
 }
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 
 beforeEach(() => {
   vi.spyOn(os, "homedir").mockReturnValue(tempDirs.make("openclaw-managed-install-home-"));

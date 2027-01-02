@@ -191,6 +191,17 @@ it("binds a switched queued recording to the selected account and endpoint", asy
     ),
   ).toBe(false);
 
+  expect(await recordingMatchesAttempt(recording, attempt, "main", "codex")).toBe(false);
+  refresh(queue, {
+    explicitModelSelection: true,
+    nextProvider: provider,
+    nextModel: modelId,
+    nextThinking: { agentRuntime: "codex", catalog: catalog.entries },
+  });
+  const switched = expectDefined(readUnsentRecording(recorder), "queued Codex recording");
+  expect(await recordingMatchesAttempt(switched, attempt, "main", "codex")).toBe(true);
+  expect(await recordingMatchesAttempt(switched, attempt, "main")).toBe(false);
+
   refresh(queue, { explicitModelSelection: true, nextModel: "Voice" });
   const missing = expectDefined(readUnsentRecording(recorder), "missing exact model");
   await expect(missing.queuedRevision).resolves.toBeUndefined();
@@ -469,6 +480,12 @@ describe("refreshQueuedFollowupSession", () => {
     { requested: "high", stored: "low", expected: ["high", "high", "high"] },
     { requested: "off", stored: "high", expected: ["off", "off", "off"] },
     { requested: "ultra", stored: "off", expected: ["ultra", "ultra", "ultra"] },
+    {
+      requested: "persistent",
+      stored: "off",
+      expected: ["persistent", "persistent", "persistent"],
+    },
+    { requested: undefined, stored: "extra-high", expected: ["xhigh", "xhigh", "xhigh"] },
     { requested: "default", stored: "off", expected: ["high", undefined, "low"] },
     { requested: undefined, stored: "low", expected: ["low", "low", "low"] },
   ] as const)(
@@ -520,6 +537,45 @@ describe("refreshQueuedFollowupSession", () => {
 
     expect(run.thinkingExplicit).toBe(false);
     expect(run.thinkLevel).toBeUndefined();
+  });
+
+  it("preserves the original target for a queued per-turn thinking override across model switches", () => {
+    const queue = getFollowupQueue(QUEUE_KEY, { mode: "followup" });
+    const runs = populateRepresentations(queue, {
+      config: thinkingConfig,
+      provider: "openai",
+      model: "gpt-5.6-sol",
+      thinkLevel: "off",
+      thinkingExplicit: true,
+      thinkLevelOverride: "off",
+    });
+
+    refresh(queue, {
+      nextProvider: "acp-antigravity",
+      nextModel: "selected",
+      nextThinking: { level: "high" },
+    });
+    for (const run of runs) {
+      expect(run.provider).toBe("acp-antigravity");
+      expect(run.model).toBe("selected");
+      expect(run.thinkLevelOverride).toBe("off");
+      expect(run.thinkLevelOverrideTarget).toEqual({
+        provider: "openai",
+        model: "gpt-5.6-sol",
+      });
+    }
+
+    refresh(queue, {
+      nextProvider: "anthropic",
+      nextModel: "claude-opus-4-6",
+      nextThinking: { level: "high" },
+    });
+    for (const run of runs) {
+      expect(run.thinkLevelOverrideTarget).toEqual({
+        provider: "openai",
+        model: "gpt-5.6-sol",
+      });
+    }
   });
 });
 

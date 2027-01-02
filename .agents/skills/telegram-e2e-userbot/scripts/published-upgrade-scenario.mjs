@@ -41,8 +41,8 @@ export async function drivePublishedUpgrade(args, source, credential) {
   const candidateSha256 = candidate.sha256;
   const driverEnv = { ...harness.sanitizeChildEnvironment(), ...credential.driverEnv };
   const status = await harness.runCommand(
-    "python3",
-    [join(scripts, "user-driver.py"), "status", "--json"],
+    process.execPath,
+    [join(scripts, "user-driver.mjs"), "status", "--json"],
     {
       cwd: source,
       env: driverEnv,
@@ -418,9 +418,10 @@ export async function drivePublishedUpgrade(args, source, credential) {
     );
     gateway = await startGateway(baseline, "gateway-baseline");
     const recorder = child(
-      "python3",
+      process.execPath,
       [
-        join(scripts, "user-record.py"),
+        join(scripts, "user-driver.mjs"),
+        "record",
         "--scenario",
         scenarioPath,
         "--ready-file",

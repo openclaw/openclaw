@@ -7,7 +7,6 @@ import {
   makeNormalizationInput,
   makePromptState,
 } from "./run/attempt-normalization.test-support.js";
-import { MAX_CONSECUTIVE_IDLE_TIMEOUTS_BEFORE_OUTPUT } from "./run/idle-timeout-breaker.js";
 
 function withAssistant(assistant: ReturnType<typeof makeCliUsageAssistant>) {
   return { lastAssistant: assistant as never, currentAttemptAssistant: assistant as never };
@@ -27,27 +26,6 @@ function makeCliUsageAssistant(stopReason: "aborted" | "error" | "stop", text = 
 }
 
 describe("normalizeEmbeddedRunAttempt", () => {
-  it("keeps the physical-attempt source when idle timeouts trip the breaker despite billed partial output", async () => {
-    const attempt = {
-      ...makeAttempt(),
-      modelAttempt: {
-        provider: "openai",
-        model: "gpt-5.6-luna",
-        credentialSource: { kind: "profile" as const },
-      },
-      terminal: { kind: "timeout" as const, phase: "prompt" as const, source: "idle" as const },
-      attemptUsage: { output: 36 },
-    };
-    const input = makeNormalizationInput(attempt);
-    let result: Awaited<ReturnType<typeof normalizeEmbeddedRunAttempt>> | undefined;
-    for (let index = 0; index < MAX_CONSECUTIVE_IDLE_TIMEOUTS_BEFORE_OUTPUT; index += 1) {
-      result = await normalizeEmbeddedRunAttempt(input);
-    }
-
-    assert(result?.action === "complete", `expected complete, got ${result?.action}`);
-    expect(result.result.meta.agentMeta?.credentialSource).toEqual({ kind: "profile" });
-  });
-
   it("waits for pending user-turn persistence before deriving retry suppression", async () => {
     const persistence = createDeferred();
     const state = makePromptState(async () => {

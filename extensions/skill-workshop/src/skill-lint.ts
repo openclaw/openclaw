@@ -11,6 +11,49 @@ const NO_OP_WORDS =
 const SHOUTING = /\bIMPORTANT\b/g;
 const NEGATION_LINE = /^(?:[-*+]|\d+[.)])?\s*(?:\*\*)?(?:never|don['’]t|do not)\b/i;
 const NARRATIVE_LINE = /^(?:[-*+]\s*)?(?:\*\*)?(?:UPDATE|NOTE|EDIT)\b|\b20\d\d-\d\d-\d\d\b/;
+const INTERNAL_HARNESS_WRAPPER = /\b(?:openclaw_direct__[a-z0-9_]+|functions\.exec)\b/gi;
+
+function countInternalHarnessWrappers(
+  content: string,
+): Map<string, { raw: string; count: number }> {
+  const counts = new Map<string, { raw: string; count: number }>();
+  for (const match of content.matchAll(INTERNAL_HARNESS_WRAPPER)) {
+    const raw = match[0];
+    const key = raw.toLowerCase();
+    const existing = counts.get(key);
+    counts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + 1 });
+  }
+  return counts;
+}
+
+export function findBlockingSkillLintErrorInBundle(
+  contents: readonly string[],
+  previousContent = "",
+): string | undefined {
+  const previousCounts = previousContent
+    ? countInternalHarnessWrappers(previousContent)
+    : undefined;
+  const totalCounts = new Map<string, { raw: string; count: number }>();
+  for (const content of contents) {
+    for (const [key, { raw, count }] of countInternalHarnessWrappers(content)) {
+      const existing = totalCounts.get(key);
+      totalCounts.set(key, { raw: existing?.raw ?? raw, count: (existing?.count ?? 0) + count });
+    }
+  }
+  for (const [key, { raw, count }] of totalCounts) {
+    if (count > (previousCounts?.get(key)?.count ?? 0)) {
+      return `Skill references internal harness wrapper "${raw}"; name the portable tool or CLI command instead.`;
+    }
+  }
+  return undefined;
+}
+
+export function findBlockingSkillLintError(
+  content: string,
+  previousContent = "",
+): string | undefined {
+  return findBlockingSkillLintErrorInBundle([content], previousContent);
+}
 
 function lintSkillMarkdown(content: string): { rule: string; message: string }[] {
   const { frontmatter, body } = splitSkillFrontmatter(content);

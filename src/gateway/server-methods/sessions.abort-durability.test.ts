@@ -132,6 +132,9 @@ it.each([
   { mode: "embedded-run", outcome: "persisted" },
   { mode: "embedded-session", outcome: "persisted" },
   { mode: "controller", outcome: "write-failed" },
+  { mode: "controller", outcome: "disk-full" },
+  { mode: "controller-embedded-session", outcome: "disk-full" },
+  { mode: "embedded-run", outcome: "disk-full" },
   { mode: "embedded-run", outcome: "replacement" },
   { mode: "embedded-session", outcome: "replacement" },
 ])(
@@ -195,9 +198,13 @@ it.each([
       let heldWriter: Promise<unknown> | undefined;
       let request: Promise<void> | undefined;
       let replacement: Promise<void> | undefined;
-      const writeFailure = new Error("terminal session write failed");
+      const writeFailure = Object.assign(
+        new Error("terminal session write failed"),
+        outcome === "disk-full" ? { code: "SQLITE_FULL" } : {},
+      );
       let persistenceSpy:
         | MockInstance<typeof lifecycleState.prepareGatewaySessionLifecycleEvent>
+        | MockInstance<typeof sqliteEntry.applySessionEntryTargetOperation>
         | undefined;
       const responseRows: Array<ReturnType<typeof loadSessionEntry>> = [];
       const respond = vi.fn<RespondFn>(() => {
@@ -240,6 +247,12 @@ it.each([
             .mockReturnValueOnce(async () => {
               throw writeFailure;
             });
+        } else if (outcome === "disk-full") {
+          persistenceSpy = vi
+            .spyOn(sqliteEntry, "applySessionEntryTargetOperation")
+            .mockRejectedValue(writeFailure);
+          releaseWriter.resolve();
+          await heldWriter;
         }
         request = Promise.resolve(
           stopSession(
@@ -256,7 +269,11 @@ it.each([
           clearActiveEmbeddedRun(sessionId, embedded, target.sessionKey);
         }
         await setImmediate();
-        expect.soft(respond).not.toHaveBeenCalled();
+        if (outcome === "disk-full") {
+          await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+        } else {
+          expect.soft(respond).not.toHaveBeenCalled();
+        }
         expect(loadSessionEntry(target)?.status).toBeUndefined();
         releaseWriter.resolve();
         await heldWriter;
@@ -272,6 +289,19 @@ it.each([
           true,
           expect.objectContaining({ ok: true, status: "aborted" }),
         ]);
+        if (outcome === "disk-full") {
+          expect(persistenceSpy).toHaveBeenCalled();
+          expectActiveRow();
+          persistenceSpy?.mockRestore();
+          await vi.waitFor(() =>
+            expect(loadSessionEntry(target)).toMatchObject({
+              status: "killed",
+              abortedLastRun: true,
+              lastRunId: runId,
+            }),
+          );
+          return;
+        }
         if (outcome === "replacement") {
           expectActiveRow("replacement-run");
           return;
@@ -531,6 +561,8 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const injection = beginSessionControllerSourceInjection(injecting.input);
     resources.defer(() => injection.finish(false));
     expect(await injection.admit()).toBe(true);
+    const queuedIds = Array.from({ length: 150 }, (_, i) => `queued-${i}`);
+    const queued = queuedIds.map(register);
     const startedAt = Date.now();
     await lifecycleState.persistGatewaySessionLifecycleEvent({
       sessionKey: identity.sessionKey,
@@ -548,7 +580,7 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const releaseWriter = createDeferred();
     resources.defer(releaseWriter.resolve);
     const prepareWriter = lifecycleState.prepareGatewaySessionLifecycleEvent;
-    resources.use(
+    const preparations = resources.use(
       vi
         .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
         .mockImplementation((params) => {
@@ -591,7 +623,20 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
       "Stop did not reach the claimed writer",
       signal,
     );
-    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual([injectingId, claimedId]);
+    const stoppedIds = [...queuedIds, injectingId, claimedId];
+    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual(stoppedIds);
+    expect(
+      vi.mocked(context.broadcast).mock.calls.filter(([name]) => name === "chat"),
+    ).toMatchObject(
+      stoppedIds.map((runId) => ["chat", { runId, state: "aborted" }, expect.anything()]),
+    );
+    await withinTest(
+      Promise.all(queued.map(abortLifecycle.waitForChatAbortTerminalPersistence)),
+      signal,
+    );
+    expect(
+      preparations.mock.calls.filter(([{ event }]) => queuedIds.includes(event.runId ?? "")),
+    ).toHaveLength(0);
     expect([injecting, claimed].map((source) => source.input.abortSignal.aborted)).toEqual([
       true,
       true,

@@ -43,6 +43,10 @@ enum GatewayStatusSource: Equatable {
     case notice(String, GatewaySessionPhase)
     case phase(GatewaySessionPhase)
 
+    func offersReconnect(operatorConnected: Bool) -> Bool {
+        !operatorConnected || self.displayState != .connected
+    }
+
     var displayState: GatewayDisplayState {
         switch self {
         case .problem, .progress(.awaitingTrust):
@@ -85,6 +89,29 @@ enum GatewayStatusBuilder {
             connection: appModel.connection,
             lastGatewayProblem: appModel.lastGatewayProblem,
             progress: appModel.gatewayConnectionProgress)
+    }
+
+    @MainActor
+    static func reconnectSource(
+        appModel: NodeAppModel,
+        stableID: String?,
+        pendingID: String? = nil) -> GatewayStatusSource
+    {
+        if GatewayStableIdentifier.matches(stableID, pendingID) {
+            if let progress = appModel.gatewayConnectionProgress { return .progress(progress) }
+            if appModel.isManualGatewayConnectPending { return .progress(.connecting) }
+        }
+        if let failure = appModel.lookupFailure(for: stableID) { return .problem(failure) }
+        if let failure = appModel.gatewayPreconnectProblem,
+           GatewayStableIdentifier.matches(stableID, failure.stableID)
+        {
+            return .problem(failure.problem)
+        }
+        let route = appModel.activeGatewayConnectConfig?.effectiveStableID ?? appModel.connectedGatewayID
+        guard GatewayStableIdentifier.matches(stableID, route) else { return .phase(.idle) }
+        let connection = appModel.connection
+        if let problem = connection.pausedProblem ?? connection.sessionRetryProblem { return .problem(problem) }
+        return .phase(connection.reconnectPhase)
     }
 
     /// The one precedence every surface maps from. Any pause, the operator's included, stops both

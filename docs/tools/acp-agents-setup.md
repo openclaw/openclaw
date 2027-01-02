@@ -32,7 +32,7 @@ These rules apply to every installed agent:
 - To stop new native turns and catalog discovery for one app, set `plugins.entries.acpx.config.nativeAgents.<id>` to `false`. IDs: `antigravity`, `copilot`, `grok-build`, `kilocode`, `opencode`, `pi`, `qoder`, `qwen`, `vibe`. Classic `/acp spawn` sessions and `acp.allowedAgents` are separate.
 - Images are sent directly when the agent advertises image prompts over ACP; otherwise OpenClaw saves the image and sends its path.
 - OpenClaw uses the context window the agent reports for usage and compaction, unless you configured a model context limit.
-- When an agent starts fresh or missed turns that ran elsewhere, OpenClaw sends the earlier conversation as text, shortened to fit: any compaction summary, then the newest turns. Your instructions and new message are always sent whole. For Antigravity, prompt text stays within 160 KiB.
+- When an agent joins a conversation late, OpenClaw sends the earlier turns as text, shortened to fit. Your new message is always sent whole.
 
 ## GitHub Copilot CLI in native chat
 
@@ -89,7 +89,6 @@ Then choose an `acp-antigravity/<model-id>` entry. Conversations continue after 
 - **Fixed-choice questions** that Antigravity asks through ACP permission requests are canceled, with a note that the answer needs an interactive Antigravity client.
 - **Backend failures:** after a temporary failure (HTTP 429, a 5xx status, or a 404 partway through a turn), OpenClaw waits briefly and sends `continue` once. If that fails, or the failure is not temporary, the turn fails with the provider error, and a configured fallback model can answer.
 - **`⚠ Verification Required`** fails the turn with steps to verify the Google account.
-- **Empty conversations** in `~/.gemini/antigravity-cli` can come from model list checks with a CLI older than 1.5.25 or a configured command. Later versions launched as `agy acp` leave none.
 
 ### Registry runtime fallback
 
@@ -107,7 +106,7 @@ A command in `plugins.entries.acpx.config.agents.antigravity` replaces both laun
 
 ## Agent sessions in native chat
 
-A chat that uses an `acp-…` model can continue a session the agent saved itself, for example one you started in its terminal app. These commands need an owner or an `operator.admin` connection:
+Chat owners and `operator.admin` connections can attach a saved native session to an `acp-…` chat:
 
 | Command                            | Effect                                                                                                                                                             |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -116,12 +115,16 @@ A chat that uses an `acp-…` model can continue a session the agent saved itsel
 | `/acpx resume <session-id> --fork` | Forks the session and attaches to the fork. The original stays unchanged.                                                                                          |
 
 - In a chat that has not used an agent yet, add `--agent <id>`, for example `--agent antigravity`.
-- Attaching does not send this chat's earlier messages or startup instructions to the session, or import the agent's history into the transcript.
-- `/acpx resume` refuses while a turn is running. Run it again when the turn finishes.
-- An agent that does not support ACP `session/list` or `session/fork` says so in the reply. Attaching needs `session/resume` or `session/load`.
-- The working directory is the session's own, else the OpenClaw agent's `cwd`, else its workspace. The `agents.entries` key must match the agent id exactly, including letter case; otherwise `agents.defaults.cwd` or the workspace is used.
-- When a chat's tool access is restricted, Antigravity uses a private session store instead of the attached session, and `/acpx` notes this.
+- Attaching keeps the two histories separate and skips startup instructions.
+- Run `/acpx resume` after the active turn finishes. It needs ACP `session/resume` or `session/load`.
+- The working directory comes from the session, the agent's `cwd`, or its workspace, in that order. `agents.entries` keys match agent IDs case-sensitively.
+- Restricted Antigravity chats use a private session store. `/acpx` shows when this applies.
 - `/new` and `/reset` start a fresh agent session.
+
+Chat owners can check the binding revision and refresh status with `/acpx binding`.
+Run `/acpx refresh <revision> <operation-id>` to start the next turn in a fresh
+native session with the existing chat history. Use letters, digits, underscores
+or hyphens in the operation ID.
 
 <a id="tool-profiles-for-native-chat-runtimes" />
 
@@ -186,7 +189,7 @@ Built-in acpx harness aliases for `agentId`:
 - `grok-build` is an ACP agent target. The model `xai/grok-build-0.1` belongs to OpenClaw's xAI provider route.
 - If your Cursor install exposes ACP as `agent acp`, override the `cursor` command in your acpx config.
 - `--agent <command>` for arbitrary adapters is a feature of the acpx CLI, not of OpenClaw's `agentId`.
-- Choosing a model needs adapter support: an advertised model option with `session/set_config_option`, legacy ACP `models` with `session/set_model`, or an adapter-specific startup flag. OpenClaw normalizes Codex ACP model refs. Otherwise the selection cannot be forced.
+- Choosing a model needs adapter support: an advertised model option with `session/set_config_option`, legacy ACP `models` with `session/set_model`, or an adapter-specific startup flag. Otherwise the selection cannot be forced.
 
 ## Required config
 
@@ -280,9 +283,9 @@ Keys under `plugins.entries.acpx.config`. With the default hybrid reload mode, c
 
 ### acpx runtime startup check
 
-The plugin embeds the ACP runtime; there is no separate `acpx` binary to configure. Gateway startup waits for one health check, bounded by `timeoutSeconds`. Set `OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE=0` or `OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1` only where you intentionally want the check disabled.
+There is no separate `acpx` binary to install. Gateway startup waits for one health check, up to `timeoutSeconds`. Set `OPENCLAW_ACPX_RUNTIME_STARTUP_PROBE=0` or `OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1` only where you intentionally want the check disabled.
 
-A failed check makes ACP spawns unavailable across the Gateway, and spawn attempts do not retry it. Correct the cause and run `/acp doctor`; success restores availability without a restart.
+If the check fails, ACP spawns stay unavailable. Fix the cause and run `/acp doctor`; no restart is needed.
 
 <a id="health-probe-agent-configuration" />
 
@@ -335,10 +338,9 @@ By default, ACP sessions do **not** expose OpenClaw plugin tools to the harness.
 openclaw config set plugins.entries.acpx.config.pluginToolsMcpBridge true
 ```
 
-Each turn then gets an MCP server named `openclaw-plugin-tools`, with the tools of enabled plugins that the agent's tool policy allows. Calls run inside the Gateway under that turn's authority, and access ends with the turn.
+Each turn then gets an MCP server named `openclaw-plugin-tools`, with the plugin tools that the agent's tool policy allows.
 
-- Agents without HTTP MCP support reach it through a small stdio process.
-- The agent process restarts at each turn and reloads its conversation (`session/load` or `session/resume`). Agents that cannot reload one get no OpenClaw tools.
+- The agent must support `session/load` or `session/resume`. Other agents get no OpenClaw tools.
 - A turn sent with `/acp steer` gets the tools but no memory access.
 - Custom `mcpServers` keep working.
 
@@ -354,7 +356,7 @@ Built-in OpenClaw tools are also **not** exposed by default. To offer selected o
 openclaw config set plugins.entries.acpx.config.openClawToolsMcpBridge true
 ```
 
-Each turn then gets an MCP server named `openclaw-tools`, reached the same way as above. With both settings on, the agent gets both servers.
+Each turn then gets an MCP server named `openclaw-tools`. With both settings on, the agent gets both servers.
 
 - The scheduler tool appears as `automations`; `cron` stays an accepted alias in allow and deny lists and in calls.
 - The agent's tool profile and `tools.allow`/`tools.deny` (global and per-agent) apply. A denial added while the session runs blocks the next call.
@@ -368,11 +370,11 @@ Runtime startup and control operations have 120 seconds by default. For a slower
 openclaw config set plugins.entries.acpx.config.timeoutSeconds 180
 ```
 
-Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. `sessions_spawn` has no per-call timeout; set `agents.defaults.subagents.runTimeoutSeconds`.
+Turns use OpenClaw's agent and run timeouts instead, including `/acp timeout`, and can run longer than this limit. For `sessions_spawn`, use [`runTimeoutSeconds`](/tools/acp-agents/sessions) to limit each turn, including later turns in a persistent session. Omit it to use `agents.defaults.subagents.runTimeoutSeconds`. A value of `0` leaves the normal ACP agent timeout in effect.
 
 ### Idle agent processes
 
-On macOS and Linux, OpenClaw stops an ACP chat's agent process and its helpers after 15 minutes without activity. When more than four chats are idle, it stops the oldest at once. The next message restarts the agent and reattaches the conversation. This applies only to agents that advertise `session/resume` or `session/load`, and never during a turn. On Windows, agent processes run until the Gateway stops.
+On macOS and Linux, OpenClaw stops an ACP chat's agent process and its helpers after 15 minutes without activity. When more than four chats are idle, it stops the oldest immediately. The next message restarts the agent and continues the conversation. This applies only to agents that support `session/resume` or `session/load`. On Windows, agent processes run until the Gateway stops.
 
 ### Agent process environment
 
@@ -469,7 +471,7 @@ If a session reports `SESSION_OWNER_MIGRATION_REQUIRED`:
 2. Run `openclaw doctor --fix`.
 3. Restart the Gateway.
 
-The repair keeps session history, IDs, options, and usage, and needs one unambiguous stored owner. Ambiguous, stale, conflicting, unreadable, or live records stay in place with a diagnostic. Resolve the reported problem and rerun; an interrupted repair can also be rerun. Resetting the session does not bypass it.
+The repair keeps session history. If Doctor reports a record it cannot repair, fix the reported problem and rerun it. Resetting the session does not help.
 
 ## Related
 

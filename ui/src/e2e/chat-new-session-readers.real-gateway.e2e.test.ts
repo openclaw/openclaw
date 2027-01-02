@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import type {
@@ -8,6 +9,7 @@ import type {
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { ControlUiWebSocketFrames } from "../test-helpers/control-ui-websocket-frames.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
 import { listenChatProvider, startChatGatewayServer } from "./chat-gateway-server.test-support.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
@@ -68,11 +70,18 @@ suite.define(() => {
           async ({ page }) => {
             const pending = new Map<string, RequestFrame>();
             let requestsBeforeFirstSend: Set<string> | undefined;
-            const responses: { method: string; response: ResponseFrame }[] = [];
+            const responses: {
+              method: string;
+              params: unknown;
+              requestsSent: number;
+              response: ResponseFrame;
+            }[] = [];
             let historyHold: Promise<void> | undefined;
             await page.routeWebSocket(`ws://127.0.0.1:${instance.port}/**`, (socket) => {
               const server = socket.connectToServer();
+              const observedFrames = new ControlUiWebSocketFrames();
               socket.onMessage((message) => {
+                observedFrames.sent(message);
                 const frame: GatewayFrame = JSON.parse(String(message));
                 if (frame.type === "req") {
                   if (frame.method === "chat.send") {
@@ -83,13 +92,25 @@ suite.define(() => {
                 server.send(message);
               });
               server.onMessage(async (message) => {
-                const frame: GatewayFrame = JSON.parse(String(message));
-                const request = frame.type === "res" ? pending.get(frame.id) : undefined;
-                if (frame.type === "res" && request) {
-                  responses.push({ method: request.method, response: frame });
-                  if (historyHold && request.method === "sessions.messages.subscribe") {
-                    await historyHold;
+                const observed = observedFrames.received(message);
+                const request = observed?.responseId ? pending.get(observed.responseId) : undefined;
+                const hold =
+                  request?.method === "sessions.messages.subscribe" ? historyHold : undefined;
+                if (observed?.complete) {
+                  const frame: GatewayFrame = JSON.parse(observed.text);
+                  if (frame.type === "res" && request) {
+                    responses.push({
+                      method: request.method,
+                      params: request.params,
+                      requestsSent: pending.size,
+                      response: frame,
+                    });
                   }
+                }
+                // Hold every part on the same promise, so a later reply cannot
+                // overtake a partially delivered subscription response.
+                if (hold) {
+                  await hold;
                 }
                 socket.send(message);
               });
@@ -127,21 +148,42 @@ suite.define(() => {
               .getByText("First reply.", { exact: true })
               .last()
               .waitFor({ timeout: 60_000 });
+            const completed = (response?: ResponseFrame) =>
+              response?.ok === true && asOptionalRecord(response.payload)?.computing !== true;
+            const recoveredDiff = (rpc: (typeof responses)[number]) => {
+              const error = rpc.response.error;
+              if (
+                rpc.method !== "sessions.diff" ||
+                error?.code !== "UNAVAILABLE" ||
+                error.retryable !== true
+              ) {
+                return false;
+              }
+              const retry = [...pending.values()]
+                .slice(rpc.requestsSent)
+                .filter(
+                  (req) => req.method === rpc.method && isDeepStrictEqual(req.params, rpc.params),
+                )
+                .map((req) => responses.find(({ response }) => response.id === req.id)?.response)
+                .find((response) => !response?.ok || completed(response));
+              return completed(retry);
+            };
             const failures = () =>
               responses
                 .filter(
                   (rpc) =>
                     !rpc.response.ok &&
                     asOptionalRecord(rpc.response.error?.details)?.reason !==
-                      "talk-catalog-warming",
+                      "talk-catalog-warming" &&
+                    !recoveredDiff(rpc),
                 )
                 .map((rpc) => ({ method: rpc.method, error: rpc.response.error }));
-            expect(failures()).toEqual([]);
+            await expect.poll(failures).toEqual([]);
             const succeeded = (method: string) =>
               responses.some(
                 (rpc) =>
                   rpc.method === method &&
-                  rpc.response.ok &&
+                  completed(rpc.response) &&
                   requestsBeforeFirstSend?.has(rpc.response.id) === false,
               );
             await expect
@@ -153,7 +195,7 @@ suite.define(() => {
                   succeeded("sessions.diff"),
               )
               .toBe(true);
-            expect(failures()).toEqual([]);
+            await expect.poll(failures).toEqual([]);
           },
         ),
     }));

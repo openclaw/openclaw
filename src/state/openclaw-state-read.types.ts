@@ -9,7 +9,10 @@ import type { ExecutionIdentityInspectionQuery } from "../audit/execution-identi
 import type { ChannelIngressReadCommand } from "../channels/message/ingress-queue-read-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronScratchReadCommand } from "../cron/scratch-contract.js";
-import type { CronRunReceiptCurrentReadCommand } from "../cron/store/run-receipt.types.js";
+import type {
+  CronRunReceiptCurrentReadCommand,
+  CronRunWindowsReadCommand,
+} from "../cron/store/run-receipt.types.js";
 import type { PlacementGrantReadInput } from "../gateway/operator-approval-placement-grants.read.worker.js";
 import type { CronStandingGrantLookupInput } from "../gateway/operator-approval-standing-grants.types.js";
 import type { ListTerminalOperatorApprovalsInput } from "../gateway/operator-approval-store.types.js";
@@ -17,6 +20,8 @@ import type { LocalWorkspaceManifestInput } from "../gateway/worker-environments
 import type { WorkerPlacementConflictBinding } from "../gateway/worker-environments/placement-read-projection.types.js";
 import type { WorkspaceJournalReadCommand } from "../gateway/worker-environments/placement-workspace-journal.types.js";
 import type { DevicePairingReadCommand } from "../infra/device-pairing-read.types.js";
+import type { PostgresStatementBatch } from "../infra/diagnostic-process-types.js";
+import type { PostgresTrace } from "../infra/diagnostic-trace-propagation.js";
 import type { GatewayOwnerLeaseIdentity } from "../infra/gateway-owner-lease.types.js";
 import type { ConversationRef } from "../infra/outbound/session-binding.types.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
@@ -89,6 +94,7 @@ export type OpenClawStateReadLocation = {
 };
 
 export type OpenClawStateReadAuthority = {
+  cliAdmissionDeadlineNs?: bigint;
   signal: AbortSignal;
   assertCurrent(this: void): void;
 };
@@ -163,6 +169,7 @@ export type OpenClawStateReadCommand =
           };
     }
   | CronRunReceiptCurrentReadCommand
+  | CronRunWindowsReadCommand
   | CronScratchReadCommand
   | { type: "cron.jobNames"; jobIds: string[]; storePath?: string }
   | { type: "cron.quarantine"; storeKey: string }
@@ -255,6 +262,8 @@ export type OpenClawStateReadCommand =
       conflictBindings: readonly WorkerPlacementConflictBinding[];
     };
 export type OpenClawStateReadRequest = {
+  cliAdmissionDeadlineNs?: bigint | "host";
+  postgresTrace?: PostgresTrace;
   context: SqliteWorkerStateContext;
   databasePath: string;
   location: string;
@@ -309,6 +318,7 @@ export type OpenClawStateReadReply = (
       error: OpenClawStateWorkerErrorPayload | undefined;
     }
 ) & {
+  postgres?: PostgresStatementBatch & { startedAt: number; durationMs: number };
   nativeCleanupFailure?: { error: OpenClawStateWorkerErrorPayload | undefined };
 };
 

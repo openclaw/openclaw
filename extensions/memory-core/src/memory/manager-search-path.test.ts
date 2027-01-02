@@ -113,6 +113,18 @@ describe("searchPathKeyword", () => {
       [["foo.md", 10, ["0"]]],
     ],
     [
+      "filenames with standalone underscores",
+      undefined,
+      ["memory/Finance _ Payroll.md", "memory/Exports/__/Handbook.md", "memory/Finance_Payroll.md"],
+      [
+        ["Finance _ Payroll.md", 1, ["0"], 2],
+        ["Finance _ Payroll", 1, ["0"], 1],
+        ["memory/Finance _ Payroll.md", 1, ["0"], 3],
+        ["memory/Exports/__/Handbook.md", 1, ["1"], 3],
+        ["Finance_Payroll.md", 1, ["2"], 2],
+      ],
+    ],
+    [
       "CJK and normalized exact paths",
       "trigram",
       [

@@ -250,6 +250,9 @@ function createSessionWorkerPlacementMutationCheck(
   operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
 ) {
   const assertPlacement = (current: Placement | undefined) => {
+    if (operation === "retirement" && !current) {
+      return;
+    }
     if (
       !samePlacementOwner(expected, current) ||
       (current?.turnClaim &&
@@ -276,7 +279,7 @@ export function prepareSessionWorkerPlacementMutationCheck(
 
 export async function prepareSessionWorkerPlacementMutationCheckAsync(
   params: Pick<SessionWorkerPlacementMutationParams, "context" | "sessionId">,
-  operation: "mutation" | "local-workspace-recovery" = "mutation",
+  operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
 ) {
   return createSessionWorkerPlacementMutationCheck(
     params,
@@ -381,6 +384,14 @@ export async function prepareSessionWorkerPlacementStop(params: {
   const beforeDrain: WorkerPlacementReclaimSourceCheck = (predecessor) => {
     params.authorize?.();
     const current = readSessionWorkerPlacement(params);
+    if (
+      params.action === "delete" &&
+      !current &&
+      expected &&
+      isWorkerPlacementSafeForMutation(context, expected)
+    ) {
+      return;
+    }
     const owned =
       expected && predecessor && predecessor.generation > expected.generation
         ? { ...expected, ...predecessor }
@@ -442,7 +453,8 @@ export async function ensureWorkerSessionPlacement(params: {
     signal?: AbortSignal,
   ) => Promise<unknown>;
   redispatchPlacement: WorkerPlacementRedispatch;
-  prepareWorkspace: (canPrepare: () => boolean) => Promise<void>;
+  prepareWorkspace: (canPrepare: () => boolean, options?: { reuseOnly: true }) => Promise<void>;
+  workspaceMissing?: () => boolean;
   assertCurrent: () => void;
   authorizeDispatch: () => void;
   onTransition?: Parameters<WorkerPlacementDispatchContract["dispatch"]>[1];
@@ -561,6 +573,15 @@ export async function ensureWorkerSessionPlacement(params: {
     const assertDestinationCurrent = () => {
       read();
     };
+    if (readPlacement()?.state === "active" && params.workspaceMissing?.()) {
+      await params.prepareWorkspace(
+        () => {
+          const placement = read();
+          return placement?.state === "active" && !placement.turnClaim;
+        },
+        { reuseOnly: true },
+      );
+    }
     if (await useRecorded()) {
       return { assertCurrent: assertDestinationCurrent, release };
     }

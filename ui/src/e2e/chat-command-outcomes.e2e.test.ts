@@ -62,13 +62,13 @@ suite.define(() => {
       );
       await gateway.resolveDeferred("chat.send", { runId: requestRunId, status: "started" });
       if (command === "steer") {
-        const correction = page.getByText(message, { exact: true });
-        await correction.waitFor();
-        const pending = page.locator('.chat-group.user .chat-bubble[aria-busy="true"]');
-        await expect.poll(() => pending.count()).toBe(1);
-        const announcements = page.locator(".chat-delivery-announcement > span");
-        await expect.poll(() => announcements.allTextContents()).toEqual(["Waiting to send"]);
-        const firstBubble = await pending.elementHandle();
+        const waitingGroup = page.locator('.chat-group.user[data-steering="true"]');
+        const waiting = waitingGroup.locator('.chat-bubble[data-steering="true"]');
+        const prompts = page.locator('.chat-group.user:not([data-steering="true"])');
+        await expect.poll(() => waiting.count()).toBe(1);
+        expect(await waitingGroup.textContent()).toContain("Steering…");
+        expect(await page.locator(".chat-queue__item").count()).toBe(0);
+        expect(await prompts.count()).toBe(1);
         const second = "Keep the examples short.";
         await gateway.deferNext("chat.send");
         await composer.fill("/steer " + second);
@@ -79,11 +79,18 @@ suite.define(() => {
           "second correction",
         );
         await gateway.resolveDeferred("chat.send", { runId: secondRunId, status: "started" });
-        await expect.poll(() => pending.count()).toBe(2);
-        const replies = page
-          .locator(".chat-group.user")
-          .getByRole("button", { name: "Reply to message" });
-        await expect.poll(() => replies.count()).toBe(3);
+        await expect.poll(() => waiting.count()).toBe(2);
+        expect(await waitingGroup.count()).toBe(1);
+        expect(await waitingGroup.locator(".chat-send-status").count()).toBe(1);
+        expect(await waitingGroup.locator(".chat-avatar").count()).toBeLessThanOrEqual(1);
+        expect(await waiting.first().locator('.sr-only[role="status"]').textContent()).toBe(
+          "Steering…",
+        );
+        expect(await waiting.nth(1).locator('.sr-only[role="status"]').count()).toBe(0);
+        const firstBox = await waiting.nth(0).boundingBox();
+        const secondBox = await waiting.nth(1).boundingBox();
+        expect(firstBox && secondBox ? secondBox.y - (firstBox.y + firstBox.height) : -1).toBe(8);
+        const reads = (await gateway.getRequests("chat.history")).length;
         await gateway.setMethodResponse("chat.history", {
           ...history,
           messages: history.historyMessages,
@@ -108,17 +115,17 @@ suite.define(() => {
           reason: "agent.input.steering",
           updatedAt: Date.now(),
         });
-        await expect.poll(() => replies.count()).toBe(1);
-        await expect.poll(() => pending.count()).toBe(2);
-        expect(await firstBubble?.evaluate((bubble) => bubble.isConnected)).toBe(true);
-        await expect.poll(() => announcements.count()).toBe(2);
-        expect(await correction.count()).toBe(1);
-        expect(await page.getByText(second, { exact: true }).count()).toBe(1);
-        const waitingGroups = page.locator(".chat-group.user", {
-          has: page.locator('.chat-bubble[aria-busy="true"]'),
-        });
-        expect(await waitingGroups.locator('.chat-group-footer [role="status"]').count()).toBe(0);
-        expect(await waitingGroups.locator(".chat-pending-description.sr-only").count()).toBe(2);
+        await gateway.waitForRequest("chat.history", { after: reads });
+        await expect.poll(() => waiting.count()).toBe(2);
+        for (const text of [message, second]) {
+          expect(await page.getByText(text, { exact: true }).count()).toBe(1);
+        }
+        expect(await waitingGroup.count()).toBe(1);
+        expect(await waitingGroup.locator(".chat-send-status").count()).toBe(1);
+        expect(await waitingGroup.locator(".chat-avatar").count()).toBeLessThanOrEqual(1);
+        expect(await waitingGroup.getByText("Steering…", { exact: true }).count()).toBe(2);
+        expect(await page.locator(".chat-queue__item").count()).toBe(0);
+        expect(await prompts.count()).toBe(1);
       }
       const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();

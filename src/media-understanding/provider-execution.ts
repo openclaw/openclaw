@@ -1,5 +1,7 @@
 import { findNormalizedProviderValue } from "@openclaw/model-catalog-core/provider-id";
+import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
+import { resolveAgentDir, tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import {
   collectProviderApiKeysForExecution,
   executeWithApiKeyRotation,
@@ -23,6 +25,7 @@ import {
   providerOperationRetryConfig,
   resolveTransientProviderRetryOptions,
 } from "../provider-runtime/operation-retry.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertRuntimeMediaRequestSecretOwnerAvailable } from "../secrets/runtime-media-secret-owner.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
@@ -74,17 +77,27 @@ export function resolveMediaRequestHeaders(
   );
 }
 
-export function resolveProviderRequestContext(params: {
+type ProviderRequestContextParams = {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
   config?: MediaUnderstandingConfig;
   providerId: string;
-}) {
+};
+
+function resolveProviderRequestBaseUrl(params: ProviderRequestContextParams): string | undefined {
+  return (
+    params.entry.baseUrl ??
+    params.config?.baseUrl ??
+    findNormalizedProviderValue(params.cfg.models?.providers, params.providerId)?.baseUrl
+  );
+}
+
+export function resolveProviderRequestContext(params: ProviderRequestContextParams) {
   const providerConfig = findNormalizedProviderValue(
     params.cfg.models?.providers,
     params.providerId,
   );
-  const baseUrl = params.entry.baseUrl ?? params.config?.baseUrl ?? providerConfig?.baseUrl;
+  const baseUrl = resolveProviderRequestBaseUrl(params);
   const mergedHeaders: Record<string, string> = {};
   for (const headers of [providerConfig?.headers, params.config?.headers, params.entry.headers]) {
     for (const [key, value] of Object.entries(headers ?? {})) {
@@ -124,6 +137,30 @@ const loadModelAuth = createLazyRuntimeModule(async () => {
     resolveApiKeyForProviderCore: modelAuth.resolveApiKeyForProviderCore,
   };
 });
+
+export async function resolvePinnedAudioAuthDir(
+  cfg: OpenClawConfig,
+  entry: MediaUnderstandingModelConfig,
+  sessionKey: string | undefined,
+): Promise<string | undefined> {
+  const agentId = parseAgentSessionKey(sessionKey)?.agentId;
+  const { profile, provider } = entry;
+  if (!profile || !provider || !agentId) {
+    return undefined;
+  }
+  const { resolveScopedAuthProfileStoreAsync } = await import("../agents/model-auth-provider.js");
+  const hasLogin = async (agentDir: string) =>
+    Boolean(
+      (await resolveScopedAuthProfileStoreAsync({ agentDir, cfg, provider, profileId: profile }))
+        .profiles[profile],
+    );
+  const defaultAgentId = tryResolveAmbientOwnerAgentId(cfg);
+  if (defaultAgentId && (await hasLogin(resolveAgentDir(cfg, defaultAgentId)))) {
+    return undefined;
+  }
+  const agentDir = resolveAgentDir(cfg, agentId);
+  return (await hasLogin(agentDir)) ? agentDir : undefined;
+}
 
 export async function hasProviderAuthAvailable(params: {
   capability: MediaUnderstandingCapability;
@@ -257,6 +294,7 @@ export async function isMediaModelEntryAvailable(params: {
 export async function resolveProviderExecutionAuth(params: {
   configuredModelIndex?: number;
   resolveModelBearerToken?: ResolveModelBearerToken;
+  modelId?: string;
   capability: MediaUnderstandingCapability;
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -267,10 +305,12 @@ export async function resolveProviderExecutionAuth(params: {
 }): Promise<ProviderExecutionAuth> {
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
-    apiKeys: collectProviderApiKeysForExecution({
-      provider: params.providerId,
-      primaryApiKey: apiKey,
-    }),
+    apiKeys: params.entry.profile
+      ? [apiKey]
+      : collectProviderApiKeysForExecution({
+          provider: params.providerId,
+          primaryApiKey: apiKey,
+        }),
     source,
   });
   const providerConfig = findNormalizedProviderValue(
@@ -289,6 +329,10 @@ export async function resolveProviderExecutionAuth(params: {
     const auth = await resolveApiKeyForProviderCore({
       provider: params.providerId,
       capability: params.capability,
+      modelId:
+        params.modelId && (params.providerId === "google" || params.providerId === "google-vertex")
+          ? normalizeGooglePreviewModelId(params.modelId)
+          : params.modelId,
       cfg: params.cfg,
       profileId: params.entry.profile,
       preferredProfile: params.entry.preferredProfile,
@@ -336,10 +380,22 @@ export async function resolveProviderExecutionAuth(params: {
         }
       }
     }
+    const baseUrl = params.provider?.resolveAuth
+      ? resolveProviderRequestBaseUrl({
+          cfg: params.cfg,
+          entry: params.entry,
+          config: params.cfg.tools?.media?.[params.capability],
+          providerId: params.providerId,
+        })
+      : undefined;
+    const effectiveProviderConfig =
+      baseUrl && baseUrl !== providerConfig?.baseUrl
+        ? { models: [], ...providerConfig, baseUrl }
+        : providerConfig;
     const context = {
       config: params.cfg,
       provider: params.providerId,
-      providerConfig,
+      providerConfig: effectiveProviderConfig,
     };
     const providerAuth = params.provider?.resolveAuth?.(context);
     if (providerAuth?.kind === "none") {
