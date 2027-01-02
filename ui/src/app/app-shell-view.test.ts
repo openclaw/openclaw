@@ -472,26 +472,34 @@ it("follows the latest Settings choice while the displayed page stays loaded", a
   const about = holdPage(runtime, "about");
   const title = () => query(".topbar-page-title")?.textContent;
   await waitForSolid(() => expect(currentSettingsRows(owner.element)).toEqual(["Agents"]));
-  const actions = () => query(".topnav-shell__page-actions")?.getAttribute("aria-label");
+  const slot = query(".topnav-shell__page-actions")!;
+  const actions = () => slot.getAttribute("aria-label");
+  const visibleOwner = () => query(".topbar-page-title")?.getAttribute("data-page-actions");
   expect(title()).toBe("Agents");
+  expect(visibleOwner()).toBeNull();
   expect(actions()).toBeNull();
   const first = runtime.router.navigate("model-providers", runtime.context);
   expect(owner.routeState.routeId).toBe("agents");
   await waitForSolid(() => expect(title()).toBe("Loading Models…"));
   expect(actions()).toBe("Agents actions");
+  expect(visibleOwner()).toBe("Agents actions");
+  expect(slot.getAttribute("role")).toBe("group");
   expect(currentSettingsRows(owner.element)).toEqual(["Models"]);
   const second = runtime.router.navigate("about", runtime.context);
   await waitForSolid(() => expect(title()).toBe("Loading About…"));
   models.resolve();
   await first;
   expect(title()).toBe("Loading About…");
+  expect(query(".topnav-shell__page-actions")).toBe(slot);
   expect(actions()).toBe("Agents actions");
+  expect(visibleOwner()).toBe("Agents actions");
   expect(currentSettingsRows(owner.element)).toEqual(["About"]);
   expect(owner.routeState.routeId).toBe("agents");
   about.resolve();
   await second;
   await waitForSolid(() => expect(title()).toBe("About"));
   expect(actions()).toBeNull();
+  expect(visibleOwner()).toBeNull();
   expect(owner.routeState.routeId).toBe("about");
   await runtime.router.navigate("agents", runtime.context);
   await waitForSolid(() => expect(title()).toBe("Agents"));
@@ -534,9 +542,34 @@ it.each([true, false])(
     await expect(navigation).rejects.toThrow("Logs unavailable");
     expect(owner.routeState.routeFailed).toBe(true);
     await waitForSolid(() => expect(title()).toBe(phone ? "Logs" : undefined));
+    expect(query(".topnav-shell__page-actions")?.hasAttribute("aria-label")).toBeFalsy();
     expect(currentSettingsRows(owner.element)).toEqual(["Logs"]);
   },
 );
+
+it.each([
+  { id: "missing", workboard: false },
+  { id: "board", workboard: true },
+])("resolves plugin layout for $id without selecting Settings", async ({ id, workboard }) => {
+  const { owner, gateway } = await mountShell();
+  owner.connect();
+  gateway()({
+    hello: {
+      ...GATEWAY_STORE_TEST_HELLO,
+      controlUiTabs: [
+        { pluginId: "fixture", id: "board", label: "Board", placement: "route:workboard" },
+      ],
+    },
+  });
+  owner.routeState = {
+    routeId: "plugin",
+    location: { pathname: pathForRoute("plugin"), search: `?plugin=fixture&id=${id}`, hash: "" },
+  };
+  expect(readShellView(owner)).toMatchObject({
+    workboardLayout: workboard,
+    settingsTakeover: false,
+  });
+});
 
 it("preserves a pending chat selection while a cold Settings page loads", async () => {
   const { owner, runtime } = await mountShell();
@@ -559,6 +592,7 @@ it("preserves a pending chat selection while a cold Settings page loads", async 
   expect(runtime.context.agentSelection.state.selectedId).toBe("research");
   expect(gateway.snapshot.sessionKey).toBe("agent:research:second");
   expect(readShellView(owner).activeRoute).toBe("chat");
+  expect(readShellView(owner).pageActionsLabel).toBeUndefined();
   expect(readShellView(owner).pageTitle).not.toContain("About");
   about.resolve();
   await navigation;

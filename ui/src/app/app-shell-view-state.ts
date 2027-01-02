@@ -1,7 +1,10 @@
-import { isSettingsTakeover, pageTitleForRoute, sidebarViewForPage } from "../app-navigation.ts";
+import {
+  isSettingsNavigationRoute,
+  pageTitleForRoute,
+  sidebarViewForPage,
+} from "../app-navigation.ts";
 import {
   isSessionRouteId,
-  pluginTabForLocation,
   pluginTabKey,
   pluginTabRefFromSearch,
   type RouteId,
@@ -43,7 +46,6 @@ import {
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
 import {
-  floatingSidebarAttentionVisible,
   navigationSurfaceIsHidden,
   NAVIGATION_RAIL_WIDTH,
   type NavDrawerCloseOptions,
@@ -135,52 +137,36 @@ export function readShellView(host: ShellViewHost) {
   const desktopPanelAvailable = isDesktopPanelAvailable(gatewaySnapshot);
   const homePanelAvailable = isHomePanelAvailable(context.gateway);
   const custodianPanelAvailable = isCustodianPanelAvailable(context.gateway);
+  const { routeState, onboardingMode: onboarding } = host;
+  const { location } = routeState;
   const activeRoute =
-    host.routeState.routeId === "plugins" &&
-    isPluginPromptLink(host.routeState.location, context.basePath)
+    routeState.routeId === "plugins" && isPluginPromptLink(location, context.basePath)
       ? "new-session"
-      : (host.routeState.routeId ?? "chat");
+      : (routeState.routeId ?? "chat");
   const sessionRoute = isSessionRouteId(activeRoute);
   const reloadRequired = gatewaySnapshot.phase === "reload-required";
-  const activePluginRef =
+  const tabs = gatewaySnapshot.hello?.controlUiTabs ?? [];
+  const pluginKey =
     activeRoute === "plugin"
-      ? pluginTabRefFromSearch(
-          host.routeState.location?.search ?? "",
-          host.routeState.location?.pathname,
-          context.basePath,
+      ? pluginTabKey(
+          pluginTabRefFromSearch(location?.search ?? "", location?.pathname, context.basePath),
         )
-      : null;
-  const activePluginKey = pluginPageKeyForRoute(
-    activeRoute,
-    activePluginRef ? pluginTabKey(activePluginRef) : undefined,
-    gatewaySnapshot.hello?.controlUiTabs ?? [],
-  );
-  const workboardLayout =
-    activeRoute === "workboard" ||
-    (activePluginRef !== null &&
-      (gatewaySnapshot.hello?.controlUiTabs ?? []).some(
-        (tab) =>
-          tab.pluginId === activePluginRef.pluginId &&
-          tab.id === activePluginRef.id &&
-          tab.placement === "route:workboard",
-      ));
+      : undefined;
+  const activePluginKey = pluginPageKeyForRoute(activeRoute, pluginKey, tabs);
+  const activeTab = pluginKey ? tabs.find((tab) => pluginTabKey(tab) === pluginKey) : undefined;
+  const workboardLayout = activeRoute === "workboard" || activeTab?.placement === "route:workboard";
   const nativeEmbed = isNativeEmbedHost();
   const initialGatewayConnection = host.initialConnectionPending;
   const embedSettingsRoot = nativeEmbed && activeRoute === "settings";
-  const settingsRoute = isSettingsTakeover(
-    activeRoute,
-    context.gateway.snapshot.hello?.controlUiTabs,
-    host.routeState.location,
-    context.basePath,
-  );
+  const settingsRoute =
+    isSettingsNavigationRoute(activeRoute) || activeTab?.placement === "settings";
   const embedSettings =
     nativeEmbed &&
     (activeRoute === "settings" ||
       settingsRoute ||
       activeRoute === "skills" ||
       activeRoute === "cron");
-  const settingsTakeover = settingsRoute && !host.onboardingMode && !nativeEmbed;
-  const onboarding = host.onboardingMode;
+  const settingsTakeover = settingsRoute && !onboarding && !nativeEmbed;
   const navDrawerOpen = () => {
     host.navigationRevision();
     return host.navDrawerOpen && !onboarding && !nativeEmbed;
@@ -189,7 +175,7 @@ export function readShellView(host: ShellViewHost) {
   const nativeWebChrome = isNativeWebChromeHost() && !nativeEmbed;
   const mergedChatChrome =
     !initialGatewayConnection &&
-    !host.routeState.routeFailed &&
+    !routeState.routeFailed &&
     shouldMergeChatChrome({
       mobileNavLayout,
       routeId: activeRoute,
@@ -199,14 +185,14 @@ export function readShellView(host: ShellViewHost) {
     !nativeEmbed && !mergedChatChrome && shouldFloatShellHeader({ mobileNavLayout, onboarding });
   const backTarget =
     floatingHeader && settingsTakeover
-      ? settingsParentTarget(activeRoute, host.routeState.location, context.basePath)
+      ? settingsParentTarget(activeRoute, location, context.basePath)
       : null;
   const floatingBack = backTarget
     ? () => {
-        const { routeId, ...location } = backTarget;
-        host.shellNavigation.navigate(routeId, location);
+        const { routeId, ...parentLocation } = backTarget;
+        host.shellNavigation.navigate(routeId, parentLocation);
       }
-    : floatingHeader && activeRoute === "access" && host.routeState.location?.search
+    : floatingHeader && activeRoute === "access" && location?.search
       ? () => accessPageBack.go?.()
       : undefined;
   const pageSidebar = sidebarViewForPage(
@@ -248,9 +234,7 @@ export function readShellView(host: ShellViewHost) {
     !settingsTakeover;
   const railAvailable = !nativeEmbed && !onboarding && (!settingsTakeover || !mobileNavLayout);
   const railWidth = railAvailable ? NAVIGATION_RAIL_WIDTH : 0;
-  const expandedNavWidth =
-    navigationSnapshot.navWidth +
-    (settingsTakeover && !mobileNavLayout ? NAVIGATION_RAIL_WIDTH : railWidth);
+  const expandedNavWidth = navigationSnapshot.navWidth + railWidth;
   const navigationSurfaceHidden = () =>
     navigationSurfaceIsHidden({
       onboarding,
@@ -258,14 +242,6 @@ export function readShellView(host: ShellViewHost) {
       navDrawerOpen: navDrawerOpen(),
       mobileNavLayout,
       railAvailable,
-    });
-  const floatingAttentionVisible = () =>
-    !nativeEmbed &&
-    floatingSidebarAttentionVisible({
-      navigationSurfaceHidden: navigationSurfaceHidden(),
-      mobileNavLayout,
-      onboarding,
-      compact: mergedChatChrome,
     });
   const requestedRouteAgentId = host.shellNavigation.newSessionRouteAgentId();
   const routeAgentId = requestedRouteAgentId ? normalizeAgentId(requestedRouteAgentId) : null;
@@ -285,9 +261,7 @@ export function readShellView(host: ShellViewHost) {
   });
   const newSessionDisabledReason = newSessionAccess.allowed ? undefined : newSessionAccess.reason;
   const workspacePluginsEnabled =
-    activeRoute !== "plugins" &&
-    activeRoute !== "plugin-settings" &&
-    !isFirstUseRoute(host.routeState);
+    activeRoute !== "plugins" && activeRoute !== "plugin-settings" && !isFirstUseRoute(routeState);
   const uiSettings = context.theme.settings;
   const chatLikeRoute = sessionRoute || activeRoute === "new-session" || activeRoute === "systems";
   const sidebarProperties = {
@@ -301,7 +275,7 @@ export function readShellView(host: ShellViewHost) {
       isTemplatesAvailable(context.runtimeConfig.state) === true
         ? APP_ROUTE_IDS
         : APP_ROUTE_IDS.filter((routeId) => routeId !== "templates"),
-    sessionKey: sessionRoute ? (host.routeState.renderedSessionKey ?? "") : host.activeSessionKey,
+    sessionKey: sessionRoute ? (routeState.renderedSessionKey ?? "") : host.activeSessionKey,
     connected: gatewayConnected,
     communityInviteAllowed: host.shellNavigation.communityInviteAllowed,
     connectionStatus,
@@ -346,13 +320,6 @@ export function readShellView(host: ShellViewHost) {
   };
   const embedNavigation =
     nativeEmbed && !(nativeEmbedHost()?.surface === "conversation" && activeRoute === "chat");
-  const collapsedControls = () =>
-    !nativeEmbed &&
-    navCollapsed() &&
-    !navPageHidden &&
-    !onboarding &&
-    !settingsTakeover &&
-    !mobileNavLayout;
   const shellConnectionStatus = !nativeEmbed && !initialConnection ? connectionStatus : null;
   const gatewayStatus: GatewayStatusProps = {
     kind: shellConnectionStatus ?? (!nativeEmbed && gatewayConnected ? "connected" : null),
@@ -366,11 +333,6 @@ export function readShellView(host: ShellViewHost) {
   const chromeGatewayStatus = refreshNoticeVisible
     ? { ...gatewayStatus, kind: null }
     : gatewayStatus;
-  const mobileGatewayStatus = () =>
-    refreshNoticeVisible ||
-    (mobileNavLayout && !navDrawerOpen() && !nativeEmbed && !initialGatewayConnection)
-      ? chromeGatewayStatus
-      : null;
   const floatingUpdateCard = {
     get navigationSurfaceHidden() {
       return navigationSurfaceHidden();
@@ -384,8 +346,8 @@ export function readShellView(host: ShellViewHost) {
     onRefresh: host.refreshControlUi,
     onNavigate: host.shellNavigation.navigate,
   };
-  const registeredPluginTitle = () => pluginPageLabel(context, host.routeState.location);
-  const selectedRoute = (settingsTakeover && host.routeState.pendingSettingsRouteId) || activeRoute;
+  const registeredPluginTitle = () => pluginPageLabel(context, location);
+  const selectedRoute = (settingsTakeover && routeState.pendingSettingsRouteId) || activeRoute;
   const pageTitle = (route: RouteId) =>
     route === "custodian"
       ? currentThemeBranding().brandName
@@ -397,15 +359,8 @@ export function readShellView(host: ShellViewHost) {
     },
     presentation: nativeEmbed ? (embedSettingsRoot ? "embed-list" : "embed-page") : "sidebar",
     activeRouteId: selectedRoute,
-    pluginTabs: gatewaySnapshot.hello?.controlUiTabs?.filter((tab) => tab.placement === "settings"),
-    activePluginTab:
-      selectedRoute === "plugin"
-        ? pluginTabForLocation(
-            context.gateway.snapshot.hello?.controlUiTabs,
-            host.routeState.location,
-            context.basePath,
-          )
-        : undefined,
+    pluginTabs: tabs.filter((tab) => tab.placement === "settings"),
+    activePluginTab: selectedRoute === "plugin" ? activeTab : undefined,
     connectionStatus,
     onExit: () => {
       if (!nativeEmbed) {
@@ -430,7 +385,7 @@ export function readShellView(host: ShellViewHost) {
   return {
     readOnlyConfigNotice,
     nowMs: Date.now(),
-    routeReady: host.routeState.routeId !== undefined || host.routeState.routeFailed,
+    routeReady: routeState.routeId !== undefined || routeState.routeFailed,
     initialGatewayConnection,
     browserRestoreWidth,
     contentStyle: shellContentStyle({
@@ -461,9 +416,9 @@ export function readShellView(host: ShellViewHost) {
     workboardLayout,
     sessionRoute,
     workbenchRoute:
-      !host.routeState.routeFailed &&
-      host.routeState.renderedSessionKey !== null &&
-      isSessionRouteId(host.routeState.routeId),
+      !routeState.routeFailed &&
+      routeState.renderedSessionKey !== null &&
+      isSessionRouteId(routeState.routeId),
     reloadRequired,
     nativeEmbed,
     embedSettings,
@@ -481,7 +436,7 @@ export function readShellView(host: ShellViewHost) {
       if (initialGatewayConnection) {
         return t("connection.workspace.header");
       }
-      if (host.routeState.routeFailed && !host.routeState.routeId) {
+      if (routeState.routeFailed && !routeState.routeId) {
         return "";
       }
       const title = pageTitle(selectedRoute);
@@ -502,27 +457,26 @@ export function readShellView(host: ShellViewHost) {
     get navigationSurfaceHidden() {
       return navigationSurfaceHidden();
     },
-    get floatingAttentionVisible() {
-      return floatingAttentionVisible();
-    },
     get shellWidth() {
       return Math.max(globalThis.innerWidth || 0, NAV_WIDTH_MAX);
     },
     selectedAgentId,
     newSessionDisabledReason,
     workspacePluginsEnabled,
-    uiSettings,
     chatLikeRoute,
     sidebarProperties,
     embedNavigation,
     get collapsedControls() {
-      return collapsedControls();
+      return navCollapsed() && !navPageHidden && !onboarding && !mobileNavLayout;
     },
     shellConnectionStatus,
     gatewayStatus,
     chromeGatewayStatus,
     get mobileGatewayStatus() {
-      return mobileGatewayStatus();
+      return refreshNoticeVisible ||
+        (mobileNavLayout && !navDrawerOpen() && !nativeEmbed && !initialGatewayConnection)
+        ? chromeGatewayStatus
+        : null;
     },
     connectionRecovery: host.connectionRecovery,
     floatingUpdateCard,
