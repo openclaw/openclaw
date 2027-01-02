@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
+import type { RequesterOrigin } from "./requester-origin.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 
 const REQUESTER_FIELDS = [
@@ -20,7 +21,7 @@ const REQUESTER_FIELDS = [
 
 export type SessionForkRequester = Partial<
   Record<Exclude<(typeof REQUESTER_FIELDS)[number], "senderIsOwner">, string>
-> & { senderIsOwner?: boolean };
+> & { senderIsOwner?: boolean; requesterOrigin?: RequesterOrigin };
 
 export type SessionForkTurn = {
   requester?: SessionForkRequester;

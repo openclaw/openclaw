@@ -11,7 +11,7 @@ enum RootSearchTarget: Equatable {
     /// `query` presets the Skills or Plugins search so a named item opens filtered to itself.
     case settings(SettingsRoute, query: String = "")
     case newChat
-    case session(OpenClawChatSessionEntry)
+    case session(OpenClawChatSessionEntry, messageID: String? = nil)
 }
 
 struct RootSearchPage: Identifiable, Equatable {
@@ -84,6 +84,7 @@ struct RootSearchPageResults {
 struct RootSearchMessage: Identifiable, Equatable {
     let session: OpenClawChatSessionEntry
     let snippet: String
+    var messageID: String?
 
     var id: String {
         self.session.key
@@ -184,7 +185,9 @@ enum RootSearchRanking {
         }.compactMap { hit in
             guard let session = byKey[hit.sessionKey], seen.insert(hit.sessionKey).inserted else { return nil }
             let snippet = hit.snippet.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            return RootSearchMessage(session: session, snippet: snippet)
+            let isCurrent = hit.sessionId == nil || session.sessionId == nil || hit.sessionId == session.sessionId
+            return RootSearchMessage(
+                session: session, snippet: snippet, messageID: isCurrent ? hit.messageId : nil)
         }
     }
 
@@ -196,6 +199,8 @@ enum RootSearchRanking {
 
 struct RootSearchTranscriptHit: Decodable, Equatable {
     let sessionKey: String
+    var sessionId: String?
+    var messageId: String?
     let snippet: String
     let score: Double
 }

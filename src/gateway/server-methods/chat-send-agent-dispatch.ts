@@ -35,6 +35,7 @@ import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { waitUnlessAborted } from "../../sessions/session-controller.lifecycle-observation.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -351,6 +352,11 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {
+        if (admission.pendingInputBarrier) {
+          await waitUnlessAborted(admission.pendingInputBarrier, activeRunAbort.controller.signal);
+          admission.assertWorkAdmissionCurrent();
+          admission.sourceRef.adapter.authority?.assertCurrent?.();
+        }
         admissionWait?.finish();
         phase?.mark("replyContext");
         if (replyContextFieldsPromise) {

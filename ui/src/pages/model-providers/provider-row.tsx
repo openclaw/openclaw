@@ -38,7 +38,9 @@ import type { ModelProvidersViewProps } from "./view-types.ts";
 
 type ProviderRowProps = ModelProvidersViewProps & { card: ModelProviderCard };
 
-export function configMutationDisabled(state: ModelProvidersViewProps): boolean {
+export function configMutationDisabled(
+  state: Pick<ModelProvidersViewProps, "canMutate" | "configBusy">,
+): boolean {
   return !state.canMutate || state.configBusy;
 }
 
@@ -193,7 +195,7 @@ function renderProbeResult(result: ModelsProbeResult | undefined) {
 }
 
 export function createKeyReplacement(
-  props: ModelProvidersViewProps,
+  props: Pick<ModelProvidersViewProps, "canViewProfiles" | "authStatus">,
   provider: () => string,
   target?: () => string | undefined,
 ) {
@@ -246,6 +248,7 @@ export function createKeyReplacement(
   const needsChoice = () =>
     !selected() && (target?.() !== undefined || keys().length > 1 || choice() !== undefined);
   return {
+    hasTarget: () => selected() !== undefined,
     profileId: () => (selected()?.configured ? undefined : selected()?.profileId),
     needsChoice,
     shared: () => {

@@ -28,7 +28,7 @@ export function hasSessionArchiveDescendants(
     if (row?.archived) {
       continue;
     }
-    if (!isSubagentSessionKey(key)) {
+    if (!isSubagentSessionKey(key) && row?.createdSurface !== "side-chat") {
       if (!row?.sidebarRoot && !row?.category?.trim()) {
         return true;
       }

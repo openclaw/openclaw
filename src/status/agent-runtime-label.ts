@@ -21,10 +21,14 @@ const AGENT_RUNTIME_LABELS: Readonly<Record<string, string>> = {
   "google-gemini-cli": "Gemini CLI",
 };
 
+function configuredAgentRuntimeLabel(id: string): string | undefined {
+  return Object.hasOwn(AGENT_RUNTIME_LABELS, id) ? AGENT_RUNTIME_LABELS[id] : undefined;
+}
+
 export function formatAgentRuntimeName(runtime: string, pluginLabel?: string): string {
   const id = runtime.trim().toLowerCase();
   const label = normalizeOptionalString(pluginLabel);
-  return AGENT_RUNTIME_LABELS[id] ?? sanitizeTerminalText(label ?? runtime.trim());
+  return configuredAgentRuntimeLabel(id) ?? sanitizeTerminalText(label ?? runtime.trim());
 }
 
 export function resolveAgentRuntimeLabel(args: {
@@ -67,7 +71,7 @@ export function resolveAgentRuntimeLabel(args: {
       provider &&
       (args.classifyCliProvider?.(provider) ?? isCliProvider(provider, args.config))
     ) {
-      label = AGENT_RUNTIME_LABELS[providerRuntime ?? ""] ?? `${provider} (cli)`;
+      label = configuredAgentRuntimeLabel(providerRuntime ?? "") ?? `${provider} (cli)`;
     } else {
       label = expectDefined(AGENT_RUNTIME_LABELS.openclaw, "OpenClaw runtime label");
     }

@@ -29,6 +29,17 @@ export const composerEditorTheme = EditorView.theme({
   ".agent-chat__input--submit-queued &": { color: "var(--muted)" },
   "&.cm-focused": { outline: "none" },
   "&.chat-composer-editor--disabled": { opacity: "0.5", cursor: "default" },
+  "&.chat-composer-editor .chat-composer-link": {
+    background: "color-mix(in srgb, var(--github-item-bg) 60%, var(--bg))",
+    fontWeight: "400",
+  },
+  "span.chat-composer-link": { cursor: "text" },
+  "button.chat-composer-web-link": {
+    fontFamily: "var(--font-body)",
+    verticalAlign: "text-bottom",
+    "&::before": { content: "none" },
+    "&:is(:hover, :focus-visible)": { background: "var(--github-item-hover-bg)" },
+  },
   ".cm-scroller": {
     fontFamily: "inherit",
     lineHeight: "inherit",

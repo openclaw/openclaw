@@ -1,6 +1,12 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { exactToolGrant, isExactToolGrant, type ToolGrant } from "../shared/tool-grant.js";
+import {
+  IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW,
+  pickSandboxToolPolicy,
+  type SandboxToolPolicyConfig,
+} from "./sandbox-tool-policy.js";
+import type { SandboxToolPolicy } from "./sandbox/types.js";
 import { CORE_TOOL_GROUPS } from "./tool-catalog.js";
 
 export { resolveCoreToolProfilePolicy as resolveToolProfilePolicy } from "./tool-catalog.js";
@@ -52,6 +58,34 @@ export function readToolAllowlistIntersection(
     return undefined;
   }
   return (toolsAllow as ToolAllowlistWithIntersection)[TOOL_ALLOWLIST_INTERSECTION];
+}
+
+export function intersectToolPolicies(
+  policy: SandboxToolPolicyConfig | undefined,
+  ceiling: SandboxToolPolicyConfig | undefined,
+): SandboxToolPolicy | undefined {
+  if (!policy || !ceiling) {
+    const only = policy ?? ceiling;
+    return only?.alsoAllow ? pickSandboxToolPolicy(only) : only;
+  }
+  const policies = [policy, ceiling].flatMap((entry) => pickSandboxToolPolicy(entry) ?? []);
+  const limits = policies.flatMap(({ allow }) => {
+    if (!allow) {
+      return [];
+    }
+    return (
+      readToolAllowlistIntersection(allow) ??
+      (allow.length > 0 || isToolExecutionAllowlist(allow) ? [allow] : [])
+    );
+  });
+  const deny = policies.flatMap((entry) => entry.deny ?? []);
+  return pickSandboxToolPolicy({
+    allow: limits.length > 0 ? attachToolAllowlistIntersection(limits.flat(), limits) : undefined,
+    deny: deny.length > 0 ? deny : undefined,
+    [IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW]: policies.some(
+      (entry) => IMPLICIT_ALLOW_ALL_FROM_ALSO_ALLOW in entry,
+    ),
+  });
 }
 
 export function copyToolGrant(grant: ToolGrant<readonly string[]>): ToolGrant;

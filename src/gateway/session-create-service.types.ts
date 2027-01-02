@@ -206,6 +206,8 @@ export type CreateGatewaySessionParams = {
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;
+    startedByAutomation?: true;
+    scopeLimit?: readonly string[];
     unclaimedLabel?: true;
     sandbox?: "required";
     openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;

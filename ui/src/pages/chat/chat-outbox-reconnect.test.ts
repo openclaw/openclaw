@@ -24,10 +24,7 @@ import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-supp
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
-import {
-  createStagedAttachment,
-  reloadChatDocumentStorage,
-} from "./chat-delivery-attachments.test-support.ts";
+import { reloadChatDocumentStorage } from "./chat-delivery-attachments.test-support.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -45,7 +42,6 @@ import {
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
-import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
   keepVolatileQueuedMessage,
   removeQueuedMessage,
@@ -113,20 +109,25 @@ async function saveOffline(leaf: string | null | undefined, ...messages: string[
   return prior.chatQueue;
 }
 
-function advertiseIdle(host: ReturnType<typeof makeChatHost>) {
-  host.hello = { ...host.hello!, features: { capabilities: ["chat.send.requireIdle"] } };
+function historyAt(leaf: string, sessionId = "original", hasActiveRun = false) {
+  return ({ sessionKey }: { sessionKey: string }) => {
+    const reply = idleChatHistory(sessionKey);
+    return {
+      ...reply,
+      sessionInfo: { ...reply.sessionInfo, sessionId, activeLeafEntryId: leaf, hasActiveRun },
+    };
+  };
 }
 
 function makeAnchoredHost(requestHandlers: Record<string, unknown>) {
   return makeChatHost({
     currentSessionId: "original",
     chatDisplayedLeafEntryId: "anchor",
-    requestHandlers,
+    requestHandlers: { "chat.history": historyAt("anchor"), ...requestHandlers },
   });
 }
 
-function subscribeAndResumeIdle(host: ReturnType<typeof makeChatHost>) {
-  advertiseIdle(host);
+function subscribeAndResume(host: ReturnType<typeof makeChatHost>) {
   onTestFinished(chatOutboxOwner(host).subscribe(host));
   return resumeStoredChatOutboxes(host);
 }
@@ -171,9 +172,13 @@ async function saveOfflineRecording(recordingTarget?: ChatAttachment["recordingT
   return { prior, saved, attachments, content };
 }
 
-it.each(["anchor", "later"])(
-  "keeps an interrupted recording bound to its original version when reconnecting at %s",
-  async (leaf) => {
+it.each([
+  { shown: "anchor", leaf: "anchor" },
+  { shown: "later", leaf: "later" },
+  { shown: "anchor", leaf: "later" },
+])(
+  "keeps an interrupted recording bound to its original version (shown: $shown, Gateway: $leaf)",
+  async ({ shown, leaf }) => {
     const runId = crypto.randomUUID();
     const { saved, attachments, content } = await saveOfflineRecording({
       runId,
@@ -181,9 +186,12 @@ it.each(["anchor", "later"])(
       leaf: "anchor",
     });
     reloadChatDocumentStorage(attachments);
-    const host = makeAnchoredHost({ "chat.send": ack("ok") });
-    host.chatDisplayedLeafEntryId = leaf;
-    await subscribeAndResumeIdle(host);
+    const host = makeAnchoredHost({
+      "chat.history": historyAt(leaf, "original", true),
+      "chat.send": ack("ok"),
+    });
+    host.chatDisplayedLeafEntryId = shown;
+    await subscribeAndResume(host);
     if (leaf === "later") {
       expect(host.chatQueue[0]).toMatchObject({ savedRecording: "local", sendState: "failed" });
       await retryQueuedChatMessage(host, saved.id, { source: "user" });
@@ -198,6 +206,48 @@ it.each(["anchor", "later"])(
         attachments: [{ type: "native-audio", content }],
       },
     ]);
+  },
+);
+
+it.each(["anchor", "later"])(
+  "sends an offline recording while another chat is open only if its own chat is still at %s",
+  async (leaf) => {
+    const runId = crypto.randomUUID();
+    const { prior, attachments } = await saveOfflineRecording({
+      runId,
+      sessionId: "original",
+      leaf: "anchor",
+    });
+    reloadChatDocumentStorage(attachments);
+    const host = makeChatHost({
+      sessionKey: second,
+      currentSessionId: "another",
+      requestHandlers: {
+        "chat.history": ({ sessionKey }: { sessionKey: string }) =>
+          (sessionKey === prior.sessionKey
+            ? historyAt(leaf, "original", true)
+            : historyAt("elsewhere", "another", true))({ sessionKey }),
+        "chat.send": ack("ok"),
+      },
+    });
+    await subscribeAndResume(host);
+    const sent = requestCalls(host.request, "chat.send").map(([, params]) => params);
+    if (leaf === "later") {
+      expect(sent).toEqual([]);
+      expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+        { savedRecording: "local", sendState: "failed" },
+      ]);
+    } else {
+      expect(sent).toMatchObject([
+        {
+          sessionKey: prior.sessionKey,
+          idempotencyKey: runId,
+          expectedSessionId: "original",
+          expectedLeafEntryId: "anchor",
+          queueMode: "followup",
+        },
+      ]);
+    }
   },
 );
 
@@ -260,7 +310,7 @@ it("keeps a recording playable after an uncertain storage write instead of promp
       });
     },
   });
-  await subscribeAndResumeIdle(host);
+  await subscribeAndResume(host);
   expect(host.chatQueue[0]).toMatchObject({
     sendState: "failed",
     savedRecording: "local",
@@ -319,7 +369,7 @@ it("uses a fresh submission only after the Gateway cancels a recording", async (
     }),
   );
   const host = makeAnchoredHost({ "chat.send": send });
-  await subscribeAndResumeIdle(host);
+  await subscribeAndResume(host);
   expect(send).toHaveBeenCalledOnce();
   expect(host.chatQueue[0]?.sendState).toBe("failed");
   await retryQueuedChatMessage(host, saved.id, { source: "user" });
@@ -333,7 +383,7 @@ it("keeps a saved recording without a destination until the user retries it", as
   const { saved, attachments, content } = await saveOfflineRecording();
   reloadChatDocumentStorage(attachments);
   const host = makeAnchoredHost({ "chat.send": ack("ok") });
-  await subscribeAndResumeIdle(host);
+  await subscribeAndResume(host);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
   expect(host.chatQueue[0]).toMatchObject({
     sendState: "failed",
@@ -349,37 +399,7 @@ it("keeps a saved recording without a destination until the user retries it", as
   expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
 });
 
-it("retries a stopped legacy recording only with a user click and its original receipt", async () => {
-  const { prior, saved, attachments, content } = await saveOfflineRecording();
-  const retryAbortedAttempt = crypto.randomUUID();
-  expect(
-    updateQueuedMessage(prior, saved.id, (item) => ({
-      ...item,
-      offlineTarget: "guarded",
-      sendState: "held",
-      sendAttempts: 1,
-      retryAbortedAttempt,
-    })),
-  ).toBeTruthy();
-  reloadChatDocumentStorage(attachments);
-  const host = makeAnchoredHost({ "chat.send": ack("started") });
-  await subscribeAndResumeIdle(host);
-  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", retryAbortedAttempt });
-  await retryQueuedChatMessage(host, saved.id, { source: "automatic", canDispatch: () => true });
-  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  await retryQueuedChatMessage(host, saved.id, { source: "user" });
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
-    {
-      idempotencyKey: saved.sendRunId,
-      requireIdle: true,
-      retryAbortedAttempt,
-      attachments: [{ type: "native-audio", content }],
-    },
-  ]);
-  expect(requestCalls(host.request, "chat.send")[0]?.[2]).not.toHaveProperty("resentOnReconnect");
-});
-
-it("dispatches an anchored reconnect without loading the history fallback", async () => {
+it("sends an offline message without loading the history fallback", async () => {
   const [item] = await saveOffline("anchor", "Reserved on the train");
   const winner = createDeferred<string>();
   const release = createDeferred();
@@ -392,7 +412,6 @@ it("dispatches an anchored reconnect without loading the history fallback", asyn
       },
     },
   });
-  advertiseIdle(host);
   onTestFinished(chatOutboxOwner(host).subscribe(host));
   vi.doMock("./chat-outbox-readiness.ts", async (load) => {
     winner.resolve("history");
@@ -403,7 +422,7 @@ it("dispatches an anchored reconnect without loading the history fallback", asyn
   try {
     expect(await Promise.race([winner.promise, drain.then(() => "stopped")])).toBe("send");
     expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
-      requireIdle: true,
+      queueMode: "followup",
       idempotencyKey: item!.sendRunId,
       expectedSessionId: "original",
       expectedLeafEntryId: "anchor",
@@ -415,52 +434,9 @@ it("dispatches an anchored reconnect without loading the history fallback", asyn
   }
 });
 
-it("starts the legacy idle check while loading recovery, but waits to deliver", async () => {
-  const [item] = await saveOffline("anchor", "Waiting for the connection");
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const host = makeChatHost({
-    currentSessionId: null,
-    requestHandlers: {
-      "sessions.describe": { session: history.sessionInfo },
-      "chat.send": ack("ok"),
-    },
-  });
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
-  const started = createDeferred();
-  const release = createDeferred();
-  vi.doMock("./chat-outbox-readiness.ts", async (load) => {
-    started.resolve();
-    await release.promise;
-    return load<typeof import("./chat-outbox-readiness.ts")>();
-  });
-  const drain = resumeStoredChatOutboxes(host);
-  try {
-    await Promise.race([started.promise, drain]);
-    expect(requestCalls(host.request, "sessions.describe")).toHaveLength(1);
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  } finally {
-    release.resolve();
-    await drain;
-    vi.doUnmock("./chat-outbox-readiness.ts");
-  }
-  const sends = requestCalls(host.request, "chat.send");
-  expect(sends).toHaveLength(1);
-  expect(sends[0]?.[1]).toMatchObject({
-    idempotencyKey: item!.sendRunId,
-    expectedLeafEntryId: "anchor",
-  });
-  expect(sends[0]?.[1]).not.toHaveProperty("requireIdle");
-});
-
-it.each([
-  { capable: true, leaf: "anchor", firstRequest: "chat.send" },
-  { capable: false, leaf: "anchor", firstRequest: "sessions.describe" },
-  { capable: true, leaf: null, firstRequest: "chat.history" },
-  { capable: true, leaf: undefined, firstRequest: "chat.history" },
-])(
-  "restores offline input before startup replies: capability $capable, leaf $leaf",
-  async ({ capable, leaf, firstRequest }) => {
+it.each(["anchor", null, undefined])(
+  "restores offline input before startup replies: leaf %s",
+  async (leaf) => {
     const [input] = await saveOffline(leaf, "Retained input");
     const gate = createDeferred();
     const history = idleChatHistory();
@@ -476,14 +452,9 @@ it.each([
       requestHandlers: {
         "sessions.subscribe": held({ sessions: [] }),
         "chat.startup": held(history),
-        "chat.history": heldRecovery(history),
-        "sessions.describe": heldRecovery({ session: history.sessionInfo }),
         "chat.send": heldRecovery({ runId: input!.sendRunId, status: "started", messageSeq: 1 }),
       },
     });
-    if (capable) {
-      advertiseIdle(host);
-    }
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     expect(host.chatQueue[0]?.expectedLeafEntryId).toBe(leaf);
     const subscribe = host.client!.request("sessions.subscribe", {});
@@ -494,7 +465,7 @@ it.each([
       expect(host.request.mock.calls.map(([method]) => method)).toEqual([
         "sessions.subscribe",
         "chat.startup",
-        firstRequest,
+        "chat.send",
       ]);
       expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendRunId).toBe(input!.sendRunId);
     } finally {
@@ -510,12 +481,21 @@ it.each([
       idempotencyKey: input!.sendRunId,
     });
     expect(params.expectedLeafEntryId).toBe(leaf);
-    expect(params.requireIdle).toBe(capable && leaf ? true : undefined);
+    expect(params.queueMode).toBe("followup");
     expect(listStoredChatOutboxes(host)).toEqual([]);
   },
 );
 
-it("does not request ordinary idle admission for an offline bang command", async () => {
+it("queues offline text that only looks like a bang command", async () => {
+  await saveOffline("anchor", "!! Please check this");
+  const host = makeAnchoredHost({ "chat.send": ack("started") });
+  await subscribeAndResume(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { message: "!! Please check this", queueMode: "followup" },
+  ]);
+});
+
+it("sends an offline bang command without queueing it as a follow-up", async () => {
   const [item] = await saveOffline("anchor", "!echo");
   const history = idleChatHistory();
   history.sessionInfo.sessionId = "original";
@@ -523,15 +503,15 @@ it("does not request ordinary idle admission for an offline bang command", async
     currentSessionId: "original",
     requestHandlers: { "chat.history": history, "chat.send": ack("started") },
   });
-  await subscribeAndResumeIdle(host);
+  await subscribeAndResume(host);
   const [send] = requestCalls(host.request, "chat.send");
   expect(send?.[1]).toMatchObject({ message: "!echo", idempotencyKey: item!.sendRunId });
-  expect(send?.[1]).not.toHaveProperty("requireIdle");
+  expect(send?.[1]).not.toHaveProperty("queueMode");
   expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
 });
 
 it.each(["original", "replacement", null])(
-  "keeps the original target when idle history omits its ID (visible: %s)",
+  "sends an offline message only to the conversation it was written in (visible: %s)",
   async (currentSessionId) => {
     await saveOffline(undefined, "Queued behind an attachment");
     const host = makeChatHost({
@@ -540,73 +520,178 @@ it.each(["original", "replacement", null])(
     });
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     await resumeStoredChatOutboxes(host);
-    const sends = requestCalls(host.request, "chat.send");
-    if (currentSessionId === "original") {
-      expect(sends.map(([, params]) => params)).toMatchObject([
-        { sessionId: "original", expectedSessionId: "original" },
-      ]);
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      { sessionId: "original", expectedSessionId: "original" },
+    ]);
+  },
+);
+
+it("keeps a rejected offline message ahead of the later ones until it is retried", async () => {
+  const [a, b] = await saveOffline("anchor", "A", "B");
+  const send = vi
+    .fn(ack("ok"))
+    .mockRejectedValueOnce(gatewayRequestError("INVALID_REQUEST", "Review the target"));
+  const history = idleChatHistory();
+  history.sessionInfo.sessionId = "original";
+  const host = makeAnchoredHost({ "chat.send": send, "chat.history": history });
+  await subscribeAndResume(host);
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    message: "A",
+    queueMode: "followup",
+    idempotencyKey: a!.sendRunId,
+  });
+  expect(host.chatQueue).toMatchObject([{ id: a!.id, sendState: "failed" }, { id: b!.id }]);
+  await retryQueuedChatMessage(host, a!.id, { source: "user" });
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+  expect(send).toHaveBeenCalledTimes(3);
+  const retry = requireRecord(send.mock.calls[1]?.[0], "retry");
+  expect(retry).toMatchObject({
+    message: "A",
+    sessionId: "original",
+    expectedSessionId: "original",
+    expectedLeafEntryId: "anchor",
+  });
+  expect(retry.idempotencyKey).not.toBe(a!.sendRunId);
+  expect(send.mock.calls[2]?.[0]).toMatchObject({
+    message: "B",
+    queueMode: "followup",
+    idempotencyKey: b!.sendRunId,
+  });
+});
+
+async function restoreFromEarlierPage(handlers: Record<string, unknown>) {
+  const [started, waiting] = await saveOffline("anchor", "Started before the update", "Still here");
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const key = sessionStorage.key(index)!;
+    sessionStorage.setItem(
+      key,
+      sessionStorage
+        .getItem(key)!
+        .replaceAll(',"queueMode":"followup"', "")
+        .replace('"offlineTarget":"captured"', '"offlineTarget":"guarded"')
+        .replace('"sendAttempts":0', '"sendAttempts":1'),
+    );
+  }
+  reloadChatDocumentStorage([]);
+  const host = makeAnchoredHost(handlers);
+  await subscribeAndResume(host);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  expect(host.chatQueue).toMatchObject([
+    {
+      text: "Started before the update",
+      sendState: "held",
+      sendError: expect.stringContaining("interrupted"),
+    },
+    { text: "Still here", queueMode: "followup" },
+  ]);
+  return { host, started: started!, waiting: waiting! };
+}
+
+it("keeps the ID of a message that an earlier page had started to send", async () => {
+  const { host, started, waiting } = await restoreFromEarlierPage({ "chat.send": ack("started") });
+  await retryQueuedChatMessage(host, started.id, { source: "user" });
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { message: "Started before the update", idempotencyKey: started.sendRunId },
+    { message: "Still here", queueMode: "followup", idempotencyKey: waiting.sendRunId },
+  ]);
+});
+
+it("keeps that ID on every Retry when the Gateway already knows the message", async () => {
+  const { host, started } = await restoreFromEarlierPage({
+    "chat.send": () =>
+      Promise.reject(
+        gatewayRequestError("INVALID_REQUEST", "This message ID was already used", {
+          details: { reason: "chat-request-conflict" },
+        }),
+      ),
+  });
+  for (const attempt of [1, 2, 3]) {
+    await retryQueuedChatMessage(host, started.id, { source: "user" });
+    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(attempt));
+    await waitForFast(() => expect(host.chatQueue[0]?.sendError).toContain("already used"));
+  }
+  const same = { idempotencyKey: started.sendRunId };
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    same,
+    same,
+    same,
+  ]);
+});
+
+it.each([
+  ["fails in the browser", new GatewayPayloadLimitError(1000, 500)],
+  ["is refused by the Gateway", gatewayRequestError("INVALID_REQUEST", "Refused")],
+])("keeps the ID of an unconfirmed offline message when the next attempt %s", async (_, error) => {
+  const { input } = await loseAck();
+  const send = vi.fn(ack("started")).mockRejectedValueOnce(error);
+  const host = makeAnchoredHost({ "chat.send": send });
+  await subscribeAndResume(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(host.chatQueue).toMatchObject([{ sendState: "held", sendRunId: input.sendRunId }]);
+  await retryQueuedChatMessage(host, input.id, { source: "user" });
+  expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+    { idempotencyKey: input.sendRunId },
+    { idempotencyKey: input.sendRunId },
+  ]);
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+});
+
+it.each(["original", "replacement"])(
+  "retries an interrupted message stored under a lower-case Matrix thread (%s conversation)",
+  async (sessionId) => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
+    const history = { ...idleChatHistory(sessionKey), sessionId };
+    history.sessionInfo.sessionId = sessionId;
+    const send = vi.fn(ack("ok"));
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      chatQueue: [
+        queued("retained-input", "Interrupted", 1, "held", {
+          sendRunId: "retained-matrix-send",
+          sendAttempts: 1,
+          offlineTarget: "captured",
+          sessionId: "original",
+          expectedLeafEntryId: "anchor",
+        }),
+      ],
+      requestHandlers: { "chat.history": history, "chat.send": send },
+    });
+    admitAndSubscribe(host);
+    await retryQueuedChatMessage(host, "retained-input", { source: "user" });
+    if (sessionId === "replacement") {
+      expect(send).not.toHaveBeenCalled();
+      expect(host.chatQueue).toMatchObject([{ sendState: "held" }]);
     } else {
-      expect(sends).toEqual([]);
-      expect(host.chatQueue[0]?.sendState).toBe("failed");
+      expect(send.mock.calls.map(([params]) => params)).toMatchObject([
+        { idempotencyKey: "retained-matrix-send", sessionId: "original" },
+      ]);
     }
   },
 );
 
-it.each(["busy", "rejected"] as const)(
-  "keeps the offline head ahead of later inputs after %s",
-  async (mode) => {
-    useFakeClock();
-    const [a, b] = await saveOffline("anchor", "A", "B");
-    const send = vi.fn(ack("ok")).mockRejectedValueOnce(
-      new GatewayRequestError(
-        mode === "busy"
-          ? {
-              code: "UNAVAILABLE",
-              message: "Busy",
-              retryable: true,
-              details: { reason: "chat-session-busy" },
-            }
-          : { code: "INVALID_REQUEST", message: "Review the target" },
-      ),
-    );
-    const history = idleChatHistory();
-    history.sessionInfo.sessionId = "original";
-    const host = makeAnchoredHost({ "chat.send": send, "chat.history": history });
-    await subscribeAndResumeIdle(host);
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      message: "A",
-      requireIdle: true,
-      idempotencyKey: a!.sendRunId,
-    });
-    expect(host.chatQueue.map((item) => item.id)).toEqual([a!.id, b!.id]);
-    if (mode === "busy") {
-      expect(host.chatQueue[0]?.sendAttempts).toBe(0);
-      await vi.advanceTimersByTimeAsync(500);
-      expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
-    } else {
-      expect(host.chatQueue[0]?.sendState).toBe("failed");
-      await resumeStoredChatOutboxes(host);
-      expect(send).toHaveBeenCalledOnce();
-      await retryQueuedChatMessage(host, a!.id, { source: "user" });
-      const retry = requireRecord(send.mock.calls[1]?.[0], "reviewed retry");
-      expect(retry).toMatchObject({
-        message: "A",
-        sessionId: "original",
-        expectedSessionId: "original",
-        expectedLeafEntryId: "anchor",
-      });
-      expect(retry.idempotencyKey).not.toBe(a!.sendRunId);
-    }
-    await waitForFast(() => expect(host.chatQueue).toEqual([]));
-    expect(send).toHaveBeenCalledTimes(3);
-    expect(send.mock.calls[2]?.[0]).toMatchObject({
-      message: "B",
-      idempotencyKey: b!.sendRunId,
-      requireIdle: true,
-    });
-  },
-);
+it("drops a message that an earlier page had sent once its receipt arrives", async () => {
+  const history = { ...idleChatHistory(), sessionId: "original" };
+  history.sessionInfo.sessionId = "original";
+  const runId = { current: "" };
+  const { host, started } = await restoreFromEarlierPage({
+    "chat.send": ack("started"),
+    "chat.history": () => ({
+      ...history,
+      inputReceipts: [{ runId: runId.current, state: "consumed", consumedByEventId: "turn" }],
+    }),
+  });
+  runId.current = started.sendRunId!;
+  await loadChatHistory(host, { deferBranches: true });
+  await resumeStoredChatOutboxes(host);
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { message: "Still here" },
+  ]);
+});
 
 it.each(["legacy Retry", "history Discard", "second rejection"])(
   "keeps rejected A ahead of B until a user decision (%s)",
@@ -622,7 +707,6 @@ it.each(["legacy Retry", "history Discard", "second rejection"])(
       "chat.send": send,
     });
     if (scenario === "second rejection") {
-      advertiseIdle(host);
       send.mockRejectedValueOnce(refusal);
     }
     onTestFinished(chatOutboxOwner(host).subscribe(host));
@@ -649,41 +733,8 @@ it.each(["legacy Retry", "history Discard", "second rejection"])(
   },
 );
 
-it("uses legacy checks after a definite busy refusal, with the same key", async () => {
-  useFakeClock();
-  const [input] = await saveOffline("anchor", "A");
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const send = vi.fn(ack("started")).mockRejectedValueOnce(busyRefusal());
-  const offlineHost = makeChatHost({ requestHandlers: { "chat.send": send } });
-  advertiseIdle(offlineHost);
-  const stop = chatOutboxOwner(offlineHost).subscribe(offlineHost);
-  await resumeStoredChatOutboxes(offlineHost);
-  expect(send.mock.calls[0]?.[0]).toMatchObject({
-    requireIdle: true,
-    idempotencyKey: input!.sendRunId,
-  });
-  offlineHost.connected = false;
-  stop();
-  const next = makeChatHost({
-    requestHandlers: { "chat.send": send, "sessions.describe": { session: history.sessionInfo } },
-  });
-  onTestFinished(chatOutboxOwner(next).subscribe(next));
-  await resumeStoredChatOutboxes(next);
-  expect(requestCalls(next.request, "sessions.describe")).toHaveLength(1);
-  expect(send.mock.calls[1]?.[0]).toMatchObject({
-    expectedSessionId: "original",
-    expectedLeafEntryId: "anchor",
-    idempotencyKey: input!.sendRunId,
-  });
-  expect(send.mock.calls[1]?.[0]).not.toHaveProperty("requireIdle");
-});
-
-function busyRefusal() {
-  return gatewayRequestError("UNAVAILABLE", "Busy", {
-    retryable: true,
-    details: { reason: "chat-session-busy" },
-  });
+function retryLater() {
+  return gatewayRequestError("UNAVAILABLE", "Try again shortly", { retryable: true });
 }
 
 it("lists a default steer behind a message written offline", async () => {
@@ -699,129 +750,7 @@ it("lists a default steer behind a message written offline", async () => {
   expect(host.chatQueue[1]?.waitingForInjection).toBeUndefined();
 });
 
-it("keeps a busy offline message waiting without an error and sends it once the session is idle", async () => {
-  useFakeClock();
-  const [input] = await saveOffline("anchor", "A");
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
-  await subscribeAndResumeIdle(host);
-  expect(send).toHaveBeenCalledOnce();
-  expect(host.chatError).toBeNull();
-  expect(host.chatQueue).toMatchObject([{ text: "A", sendAttempts: 0 }]);
-  expect(host.chatQueue[0]?.sendError).toBeUndefined();
-  const changed = (hasActiveRun: boolean) =>
-    resumeStoredChatOutboxes(host, {
-      type: "event",
-      event: "sessions.changed",
-      payload: { sessionKey: host.sessionKey, hasActiveRun },
-    });
-  await changed(true);
-  expect(send).toHaveBeenCalledOnce();
-  await changed(false);
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(send.mock.calls[1]?.[0]).toMatchObject({
-    message: "A",
-    idempotencyKey: input!.sendRunId,
-    requireIdle: true,
-  });
-  await vi.advanceTimersByTimeAsync(1_000);
-  expect(send).toHaveBeenCalledTimes(2);
-});
-
-it.each([false, true])(
-  "keeps a busy retry waiting when another conversation in its outbox becomes idle (legacy: %s)",
-  async (legacy) => {
-    useFakeClock();
-    const prior = makeChatHost({
-      sessionKey: first,
-      connected: false,
-      currentSessionId: "original",
-      chatDisplayedLeafEntryId: "anchor",
-      chatMessage: "A",
-      requestHandlers: {},
-    });
-    await handleSendChat(prior);
-    expect(prior.chatQueue[0]?.routingSessionKey).toBe(first);
-    if (legacy) {
-      updateQueuedMessage(prior, prior.chatQueue[0]!.id, (item) => ({
-        ...item,
-        routingSessionKey: undefined,
-        sendAttempts: 1,
-        offlineTarget: "guarded",
-      }));
-    }
-    const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-    const host = makeChatHost({
-      sessionKey: first,
-      currentSessionId: "original",
-      chatDisplayedLeafEntryId: "anchor",
-      requestHandlers: { "chat.history": idleChatHistory(first), "chat.send": send },
-    });
-    await subscribeAndResumeIdle(host);
-    expect(send).toHaveBeenCalledOnce();
-    const idle = (sessionKey: string) =>
-      resumeStoredChatOutboxes(host, {
-        type: "event",
-        event: "sessions.changed",
-        payload: { sessionKey, hasActiveRun: false },
-      });
-    const [target, other] = legacy ? [second, first] : [first, second];
-    expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionKey: target });
-    await idle(other);
-    expect(send).toHaveBeenCalledOnce();
-    await idle(target);
-    expect(send).toHaveBeenCalledTimes(2);
-  },
-);
-
-it("keeps a busy retry with its chat when the idle update reaches another open chat", async () => {
-  useFakeClock();
-  await saveOffline("anchor", "A");
-  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
-  await subscribeAndResumeIdle(host);
-  expect(send).toHaveBeenCalledOnce();
-  const sessionKey = host.sessionKey;
-  const idle = () =>
-    resumeStoredChatOutboxes(host, {
-      type: "event",
-      event: "sessions.changed",
-      payload: { sessionKey, hasActiveRun: false },
-    });
-  host.sessionKey = "agent:main:other";
-  await idle();
-  expect(send).toHaveBeenCalledOnce();
-  host.sessionKey = sessionKey;
-  await idle();
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
-});
-
-it("sends a busy replay when the session becomes idle after a lost receipt", async () => {
-  const { sent } = await loseGuardedAck();
-  useFakeClock();
-  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
-  await subscribeAndResumeIdle(host);
-  expect(send.mock.calls).toEqual([[sent]]);
-  expect(host.chatError).toBeNull();
-  expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-reconnect" });
-  expect(host.chatQueue[0]?.sendError).toBeUndefined();
-  await resumeStoredChatOutboxes(host, {
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: host.sessionKey, hasActiveRun: false },
-  });
-  expect(send.mock.calls).toEqual([[sent], [sent]]);
-});
-
-it("does not accelerate A's busy retry when B is submitted", async () => {
+it("does not accelerate A's retry when B is submitted", async () => {
   useFakeClock();
   const [input] = await saveOffline("anchor", "A");
   const history = idleChatHistory();
@@ -834,9 +763,9 @@ it("does not accelerate A's busy retry when B is submitted", async () => {
       }
       return ack("ok")(params);
     })
-    .mockRejectedValueOnce(busyRefusal());
+    .mockRejectedValueOnce(retryLater());
   const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
-  await subscribeAndResumeIdle(host);
+  await subscribeAndResume(host);
   expect(send).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(200);
   host.chatMessage = "B";
@@ -850,7 +779,6 @@ it("does not accelerate A's busy retry when B is submitted", async () => {
   expect(send.mock.calls[1]?.[0]).toMatchObject({
     message: "A",
     idempotencyKey: input!.sendRunId,
-    requireIdle: true,
   });
   expect(send.mock.calls[2]?.[0]).toMatchObject({ message: "B" });
 });
@@ -871,7 +799,7 @@ it.each(
       .fn(ack("ok"))
       .mockRejectedValueOnce(
         mode === "busy"
-          ? busyRefusal()
+          ? retryLater()
           : new GatewayRequestError({ code: "INVALID_REQUEST", message: "Review the target" }),
       );
     const host = makeChatHost({
@@ -883,7 +811,6 @@ it.each(
         "chat.history": history,
       },
     });
-    advertiseIdle(host);
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     const startup = loadChatHistory(host, { startup: true, deferBranches: true });
     await resumeStoredChatOutboxes(host);
@@ -941,7 +868,6 @@ it.each(["steer", "interrupt"] as const)(
           gate.promise.then(() => ({ messages: [], sessionId: "original", sessionInfo })),
       },
     });
-    advertiseIdle(host);
     onTestFinished(chatOutboxOwner(host).subscribe(host));
     const startup = loadChatHistory(host, { startup: true, deferBranches: true });
     await resumeStoredChatOutboxes(host);
@@ -978,7 +904,7 @@ it.each(["original", "replacement"])(
       "chat.history": () => gate.promise.then(() => ({ ...history, sessionId })),
       "sessions.branches.list": { branches: [] },
     });
-    await subscribeAndResumeIdle(host);
+    await subscribeAndResume(host);
     expect(host.chatQueue[0]?.sendState).toBe("failed");
     expect(host.chatLoading).toBe(true);
     const retry = retryQueuedChatMessage(host, input!.id, { source: "user" });
@@ -1018,7 +944,7 @@ it.each(
     [false, true].map((staleIndicator) => ({ chatFollowUpMode, staleIndicator })),
   ),
 )(
-  "waits for the active run when Retry follows a branch rejection ($chatFollowUpMode, stale indicator: $staleIndicator)",
+  "queues a retried offline message behind the active run ($chatFollowUpMode, stale indicator: $staleIndicator)",
   async ({ chatFollowUpMode, staleIndicator }) => {
     const [input] = await saveOffline("anchor", "A");
     const gate = createDeferred();
@@ -1053,7 +979,7 @@ it.each(
         "sessions.branches.list": { branches: [] },
       },
     });
-    await subscribeAndResumeIdle(host);
+    await subscribeAndResume(host);
     expect(host.chatQueue[0]?.sendState).toBe("failed");
     expect(host.chatLoading).toBe(true);
     if (staleIndicator) {
@@ -1063,38 +989,19 @@ it.each(
     gate.resolve();
     await retry;
     expect(host.chatRunId).toBe(staleIndicator ? "stale" : "current");
-    expect(send).toHaveBeenCalledOnce();
-    expect(abort).not.toHaveBeenCalled();
-    expect(host.chatQueue[0]).toMatchObject({ id: input!.id, sendState: "waiting-idle" });
-
-    host.chatRunId = null;
-    await flushChatQueueForEvent(host);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[1]?.[0]).toMatchObject({
       message: "A",
-      requireIdle: true,
+      queueMode: "followup",
       expectedSessionId: "original",
       expectedLeafEntryId: "refreshed-leaf",
     });
-    expect(send.mock.calls[1]?.[0]).not.toHaveProperty("queueMode");
     expect(abort).not.toHaveBeenCalled();
     await waitForFast(() => expect(host.chatQueue).toEqual([]));
   },
 );
 
-it("keeps the first guarded terminal timeout on the original key without admission proof", async () => {
-  const [input] = await saveOffline("anchor", "A", "B");
-  const send = vi.fn(ack("timeout"));
-  const host = makeChatHost({ requestHandlers: { "chat.send": send } });
-  await subscribeAndResumeIdle(host);
-  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", sendRunId: input!.sendRunId });
-  await retryQueuedChatMessage(host, input!.id, { source: "user" });
-  expect(send).toHaveBeenCalledTimes(2);
-  expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
-  expect(host.chatQueue).toHaveLength(2);
-});
-
-async function loseGuardedAck() {
+async function loseAck() {
   const [input] = await saveOffline("anchor", "Lost receipt");
   const offlineHost = makeChatHost({
     requestHandlers: {
@@ -1103,7 +1010,6 @@ async function loseGuardedAck() {
       },
     },
   });
-  advertiseIdle(offlineHost);
   const stop = chatOutboxOwner(offlineHost).subscribe(offlineHost);
   await resumeStoredChatOutboxes(offlineHost);
   stop();
@@ -1114,223 +1020,15 @@ async function loseGuardedAck() {
     expectedSessionId: "original",
     expectedLeafEntryId: "anchor",
     idempotencyKey: input!.sendRunId,
-    requireIdle: true,
+    queueMode: "followup",
   });
   return { input: input!, sent: before[0]![1] };
 }
 
-it.each([
-  "retry",
-  "peer stop",
-  "reload",
-  "receipt",
-  "busy",
-  "stale owner",
-  "legacy",
-  "in flight reload",
-  "live disconnect",
-  "live receipt",
-  "late proof",
-])("requires live user consent after a proven guarded stop (%s)", async (scenario) => {
-  const { input, sent } = await loseGuardedAck();
-  const retryAbortedAttempt = crypto.randomUUID();
-  const stopped = {
-    runId: input.sendRunId,
-    status: "timeout",
-    summary: "aborted",
-    stopReason: "rpc",
-    endedAt: Date.now(),
-    retryAbortedAttempt,
-  };
-  const send = vi.fn<(params: unknown) => unknown>(ack("started"));
-  if (scenario === "late proof") {
-    send.mockReturnValueOnce({ ...stopped, retryAbortedAttempt: undefined });
-  }
-  send.mockReturnValueOnce(stopped);
-  const history = {
-    ...idleChatHistory(),
-    sessionId: "original",
-    inputReceipts: [{ runId: input.sendRunId, state: "consumed", consumedByEventId: "turn" }],
-  };
-  history.sessionInfo.sessionId = "original";
-  const host = makeAnchoredHost({
-    "chat.send": send,
-    "chat.history": history,
-    "chat.abort": { aborted: true },
-  });
-  advertiseIdle(host);
-  const detach = chatOutboxOwner(host).subscribe(host);
-  onTestFinished(detach);
-  await resumeStoredChatOutboxes(host);
-  if (scenario === "late proof") {
-    expect(host.chatQueue[0]).toMatchObject({ sendState: "held", sendRunId: input.sendRunId });
-    expect(send.mock.calls).toEqual([[sent]]);
-    send.mockClear();
-    await retryQueuedChatMessage(host, input.id, { source: "user" });
-  }
-  const held = { sendRunId: input.sendRunId, sendState: "held", retryAbortedAttempt };
-  expect(host.chatQueue[0]).toMatchObject(held);
-  await retryQueuedChatMessage(host, input.id, { source: "automatic", canDispatch: () => true });
-  await resumeStoredChatOutboxes(host);
-  expect(send.mock.calls).toEqual([[sent]]);
-  if (scenario === "live disconnect" || scenario === "live receipt") {
-    const response = createDeferred();
-    send.mockImplementationOnce(() =>
-      response.promise.then(() => ({ runId: input.sendRunId, status: "started" })),
-    );
-    const waiting = retryQueuedChatMessage(host, input.id, { source: "user" });
-    try {
-      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
-      host.connected = false;
-      host.connectionEpoch += 1;
-      markQueuedChatSendsWaitingForReconnect(host);
-      host.chatSending = false;
-      host.chatSendingScopeKey = null;
-    } finally {
-      response.resolve();
-      await waiting;
-    }
-    host.connected = true;
-    await resumeStoredChatOutboxes(host);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(host.chatQueue[0]).toMatchObject(held);
-    if (scenario === "live receipt") {
-      await loadChatHistory(host, { deferBranches: true });
-      expect(listStoredChatOutboxes(host)).toEqual([]);
-      await retryQueuedChatMessage(host, input.id, { source: "user" });
-      expect(send).toHaveBeenCalledTimes(2);
-      return;
-    }
-    detach();
-    reloadChatDocumentStorage([]);
-    const next = makeChatHost({
-      currentSessionId: "original",
-      requestHandlers: { "chat.send": send },
-    });
-    onTestFinished(chatOutboxOwner(next).subscribe(next));
-    await resumeStoredChatOutboxes(next);
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(next.chatQueue[0]).toMatchObject(held);
-    await retryQueuedChatMessage(next, input.id, { source: "user" });
-    const confirmation = { ...requireRecord(sent, "original"), retryAbortedAttempt };
-    expect(send.mock.calls).toEqual([[sent], [confirmation], [confirmation]]);
-    expect(listStoredChatOutboxes(next)).toEqual([]);
-    return;
-  }
-  if (scenario === "in flight reload") {
-    const response = createDeferred();
-    send.mockImplementationOnce(() =>
-      response.promise.then(() => ({ runId: input.sendRunId, status: "started" })),
-    );
-    const waiting = retryQueuedChatMessage(host, input.id, { source: "user" });
-    try {
-      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
-      host.connected = false;
-      detach();
-      reloadChatDocumentStorage([]);
-      const next = makeChatHost({
-        currentSessionId: "original",
-        requestHandlers: { "chat.send": send },
-      });
-      onTestFinished(chatOutboxOwner(next).subscribe(next));
-      await resumeStoredChatOutboxes(next);
-      expect(send).toHaveBeenCalledTimes(2);
-      expect(next.chatQueue[0]).toMatchObject(held);
-    } finally {
-      response.resolve();
-      await waiting;
-    }
-    return;
-  }
-  if (scenario === "legacy") {
-    send.mockImplementationOnce(() => {
-      throw gatewayRequestError("INVALID_REQUEST", "unexpected property 'retryAbortedAttempt'");
-    });
-    await retryQueuedChatMessage(host, input.id, { source: "user" });
-    await resumeStoredChatOutboxes(host);
-    expect(host.chatQueue[0]).toMatchObject({ sendRunId: input.sendRunId, sendState: "held" });
-    expect(send.mock.calls).toEqual([
-      [sent],
-      [{ ...requireRecord(sent, "original"), retryAbortedAttempt }],
-    ]);
-    return;
-  }
-  if (scenario === "busy") {
-    host.chatRunId = "other";
-    await retryQueuedChatMessage(host, input.id, { source: "user" });
-    host.chatRunId = null;
-    await resumeStoredChatOutboxes(host);
-    expect(send).toHaveBeenCalledOnce();
-    expect(host.chatQueue[0]).toMatchObject(held);
-  }
-  if (
-    scenario === "peer stop" ||
-    scenario === "stale owner" ||
-    scenario === "reload" ||
-    scenario === "receipt"
-  ) {
-    const patch = createDeferred<boolean>();
-    detach();
-    const pending = makeChatHost({
-      currentSessionId: "original",
-      pendingSettingsPatches: { "agent:main": patch.promise },
-      requestHandlers: {
-        "chat.send": send,
-        "chat.history": history,
-        "chat.abort": { aborted: true },
-      },
-    });
-    const release = chatOutboxOwner(pending).subscribe(pending);
-    onTestFinished(release);
-    const waiting = retryQueuedChatMessage(pending, input.id, { source: "user" });
-    try {
-      await vi.dynamicImportSettled();
-      expect(listStoredChatOutboxes(pending)[0]?.queue[0]).toMatchObject(held);
-      if (scenario === "peer stop") {
-        const peer = makeChatHost({ currentSessionId: "original", requestHandlers: {} });
-        peer.client = pending.client;
-        onTestFinished(chatOutboxOwner(peer).subscribe(peer));
-        await handleAbortChat(peer, { scope: "session" });
-      } else if (scenario === "receipt") {
-        await loadChatHistory(pending, { deferBranches: true });
-      } else {
-        pending.connected = false;
-        if (scenario === "reload") {
-          release();
-          reloadChatDocumentStorage([]);
-        }
-      }
-    } finally {
-      patch.resolve(true);
-      await waiting;
-    }
-    const restored = makeChatHost({
-      currentSessionId: "original",
-      requestHandlers: { "chat.send": send },
-    });
-    onTestFinished(chatOutboxOwner(restored).subscribe(restored));
-    await resumeStoredChatOutboxes(restored);
-    expect(send).toHaveBeenCalledOnce();
-    if (scenario === "receipt") {
-      expect(listStoredChatOutboxes(restored)).toEqual([]);
-    } else {
-      expect(restored.chatQueue[0]).toMatchObject(held);
-    }
-    return;
-  }
-  await retryQueuedChatMessage(host, input.id, { source: "user" });
-  expect(send.mock.calls).toEqual([
-    [sent],
-    [{ ...requireRecord(sent, "original"), retryAbortedAttempt }],
-  ]);
-  expect(host.chatRunId).toBe(input.sendRunId);
-  expect(listStoredChatOutboxes(host)).toEqual([]);
-});
-
 it.each(["original", "another"])(
   "waits for the visible reply subscription after disconnecting in %s",
   async (disconnected) => {
-    const { sent } = await loseGuardedAck();
+    const { sent } = await loseAck();
     const subscribed = createDeferred<{ key: string }>();
     const host = makeChatHost({
       currentSessionId: "original",
@@ -1362,7 +1060,7 @@ it.each(["original", "another"])(
 it.each(["failed", "superseded"] as const)(
   "keeps a lost-ack replay queued for a new observer after a %s subscription",
   async (outcome) => {
-    const { input } = await loseGuardedAck();
+    const { input } = await loseAck();
     const initialReply = createDeferred<{ key: string }>();
     const replacementReply = createDeferred<{ key: string }>();
     const subscribe = vi
@@ -1409,7 +1107,7 @@ it.each(["failed", "superseded"] as const)(
 it.each(["pending", "failed"] as const)(
   "keeps the original retry when switching from a %s subscription to an unavailable chat",
   async (phase) => {
-    const { sent } = await loseGuardedAck();
+    const { sent } = await loseAck();
     const original = createDeferred<{ key: string }>();
     const other = "agent:main:other";
     const host = makeChatHost({
@@ -1453,8 +1151,8 @@ it.each(["pending", "failed"] as const)(
   },
 );
 
-it("keeps a guarded send identical after losing the ACK and reconnecting without the capability", async () => {
-  const { sent } = await loseGuardedAck();
+it("resends an offline message unchanged after losing its receipt", async () => {
+  const { sent } = await loseAck();
   const next = makeChatHost({
     currentSessionId: "different",
     chatDisplayedLeafEntryId: "different-leaf",
@@ -1466,218 +1164,47 @@ it("keeps a guarded send identical after losing the ACK and reconnecting without
   expect(listStoredChatOutboxes(next)).toEqual([]);
 });
 
-it("keeps a guarded replay under review after legacy validation until its receipt arrives", async () => {
-  const { input, sent } = await loseGuardedAck();
-  const send = vi.fn((params: unknown) => {
-    if ("requireIdle" in requireRecord(params, "legacy send")) {
-      throw gatewayRequestError(
-        "INVALID_REQUEST",
-        "invalid chat.send params: at root: unexpected property 'requireIdle'",
-      );
-    }
-    return ack("started")(params);
-  });
-  const legacy = makeChatHost({ requestHandlers: { "chat.send": send } });
-  const stop = chatOutboxOwner(legacy).subscribe(legacy);
-  await resumeStoredChatOutboxes(legacy);
-  stop();
-
-  const history = { ...idleChatHistory(), sessionId: "original" };
-  history.sessionInfo.sessionId = "original";
-  const host = makeChatHost({
+it("keeps an offline message across a reload during a picker wait", async () => {
+  const [input] = await saveOffline("anchor", "New input");
+  const patch = createDeferred<boolean>();
+  const pending = makeChatHost({
     currentSessionId: "original",
-    chatDisplayedLeafEntryId: "newer-leaf",
-    requestHandlers: {
-      "chat.send": send,
-      "chat.history": vi
-        .fn()
-        .mockReturnValueOnce(history)
-        .mockReturnValue({
-          ...history,
-          inputReceipts: [{ runId: input.sendRunId, state: "consumed", consumedByEventId: "turn" }],
-        }),
-    },
+    pendingSettingsPatches: { "agent:main": patch.promise },
+    requestHandlers: {},
   });
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
-  await resumeStoredChatOutboxes(host);
-  await loadChatHistory(host, { deferBranches: true });
-  expect(send).toHaveBeenCalledOnce();
-  await retryQueuedChatMessage(host, input.id, { source: "user" });
-  expect(send.mock.calls).toEqual([[sent], [sent]]);
-  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", sendRunId: input.sendRunId });
-  await loadChatHistory(host, { deferBranches: true });
-  expect(requestCalls(host.request, "chat.history").at(-1)?.[1]).toMatchObject({
-    inputRunIds: [input.sendRunId],
-  });
-  expect(listStoredChatOutboxes(host)).toEqual([]);
-  await retryQueuedChatMessage(host, input.id, { source: "user" });
-  expect(send).toHaveBeenCalledTimes(2);
-});
-
-it.each(["payload", "attachment", "capable peer"])(
-  "keeps the guarded request after a legacy refusal and a subsequent %s rejection",
-  async (mode) => {
-    const offlineHost = makeChatHost({
-      connected: false,
-      currentSessionId: "original",
-      chatDisplayedLeafEntryId: "anchor",
-      chatMessage: "Retained input",
-      chatAttachments: [createStagedAttachment("retained")],
-      requestHandlers: {
-        "chat.send": () => {
-          throw new Error("gateway closed (1006)");
-        },
-      },
+  const detach = chatOutboxOwner(pending).subscribe(pending);
+  const dispatch = resumeStoredChatOutboxes(pending);
+  try {
+    await waitForFast(() => expect(pending.chatQueue[0]?.sendState).toBe("waiting-model"));
+    expect(requestCalls(pending.request, "chat.send")).toEqual([]);
+    expect(listStoredChatOutboxes(pending)[0]!.queue[0]).toMatchObject({
+      sendState: "failed",
+      sendRunId: input!.sendRunId,
+      sendAttempts: 0,
     });
-    await handleSendChat(offlineHost);
-    const input = offlineHost.chatQueue[0]!;
-    advertiseIdle(offlineHost);
-    const stop = chatOutboxOwner(offlineHost).subscribe(offlineHost);
-    offlineHost.connected = true;
-    await resumeStoredChatOutboxes(offlineHost);
-    stop();
-    const sent = requestCalls(offlineHost.request, "chat.send")[0]![1];
-    expect(sent).toMatchObject({ requireIdle: true, idempotencyKey: input.sendRunId });
-
-    const send = vi
-      .fn(ack("in_flight"))
-      .mockRejectedValueOnce(
-        gatewayRequestError(
-          "INVALID_REQUEST",
-          "invalid chat.send params: at root: unexpected property 'requireIdle'",
-        ),
-      );
-    const next = makeChatHost({ requestHandlers: { "chat.send": send } });
-    const detach = chatOutboxOwner(next).subscribe(next);
-    await resumeStoredChatOutboxes(next);
-    expect(send.mock.calls).toEqual([[sent]]);
-    expect(next.chatQueue[0]?.sendState).toBe("held");
-    advertiseIdle(next);
-    if (mode === "attachment") {
-      next.hello = {
-        ...next.hello!,
-        policy: { attachments: { maxBytes: 1, maxImageBytes: 1 } },
-      };
-    } else {
-      send.mockRejectedValueOnce(
-        mode === "payload"
-          ? new GatewayPayloadLimitError(1000, 500)
-          : new GatewayRequestError({ code: "INVALID_REQUEST", message: "Review the target" }),
-      );
-    }
-    await retryQueuedChatMessage(next, input.id, { source: "user" });
-    expect(send).toHaveBeenCalledTimes(mode === "attachment" ? 1 : 2);
+    pending.connected = false;
     detach();
-
+    reloadChatDocumentStorage([]);
     const restored = makeChatHost({
-      currentSessionId: "different",
+      currentSessionId: "replacement",
       chatDisplayedLeafEntryId: "newer-leaf",
-      requestHandlers: { "chat.send": send },
+      requestHandlers: { "chat.send": ack("in_flight") },
     });
-    advertiseIdle(restored);
-    onTestFinished(chatOutboxOwner(restored).subscribe(restored));
-    await resumeStoredChatOutboxes(restored);
-    expect(send).toHaveBeenCalledTimes(mode === "attachment" ? 1 : 2);
-    expect(restored.chatQueue[0]).toMatchObject({
-      sendState: "held",
-      sendRunId: input.sendRunId,
-      sendAttempts: 1,
-      offlineTarget: "guarded",
-      sessionId: "original",
-      expectedLeafEntryId: "anchor",
-    });
-    await retryQueuedChatMessage(restored, input.id, { source: "user" });
-    expect(send).toHaveBeenCalledTimes(mode === "attachment" ? 2 : 3);
-    expect(send.mock.calls.at(-1)).toEqual([sent]);
-    expect(listStoredChatOutboxes(restored)).toEqual([]);
-  },
-);
-
-it.each(["retry", "receipt", "unattempted"])(
-  "preserves guarded custody across reload during a picker wait (%s)",
-  async (scenario) => {
-    const replay = scenario === "unattempted" ? undefined : await loseGuardedAck();
-    const input = replay?.input ?? (await saveOffline("anchor", "New input"))[0]!;
-    if (replay) {
-      const legacy = makeChatHost({
-        requestHandlers: {
-          "chat.send": () => {
-            throw gatewayRequestError(
-              "INVALID_REQUEST",
-              "invalid chat.send params: at root: unexpected property 'requireIdle'",
-            );
-          },
-        },
-      });
-      const stop = chatOutboxOwner(legacy).subscribe(legacy);
-      await resumeStoredChatOutboxes(legacy);
-      stop();
-      expect(legacy.chatQueue[0]?.sendState).toBe("held");
-    }
-    const patch = createDeferred<boolean>();
-    const pending = makeChatHost({
-      currentSessionId: "original",
-      pendingSettingsPatches: { "agent:main": patch.promise },
-      requestHandlers: {},
-    });
-    advertiseIdle(pending);
-    const detach = chatOutboxOwner(pending).subscribe(pending);
-    const dispatch = replay
-      ? retryQueuedChatMessage(pending, input.id, { source: "user" })
-      : resumeStoredChatOutboxes(pending);
-    try {
-      await waitForFast(() => expect(pending.chatQueue[0]?.sendState).toBe("waiting-model"));
-      expect(requestCalls(pending.request, "chat.send")).toEqual([]);
-      const stored = listStoredChatOutboxes(pending)[0]!.queue[0]!;
-      expect.soft(stored).toMatchObject({
-        sendState: replay ? "held" : "failed",
-        sendRunId: input.sendRunId,
-        sendAttempts: replay ? 1 : 0,
-      });
-      pending.connected = false;
-      detach();
-      reloadChatDocumentStorage([]);
-      const restored = makeChatHost({
-        currentSessionId: scenario === "receipt" ? "original" : "replacement",
-        chatDisplayedLeafEntryId: "newer-leaf",
-        requestHandlers: {
-          "chat.send": ack("in_flight"),
-          "chat.history": {
-            ...idleChatHistory(),
-            sessionId: "original",
-            inputReceipts: [
-              { runId: input.sendRunId, state: "consumed", consumedByEventId: "turn" },
-            ],
-          },
-        },
-      });
-      advertiseIdle(restored);
-      onTestFinished(chatOutboxOwner(restored).subscribe(restored));
-      await resumeStoredChatOutboxes(restored);
-      expect(requestCalls(restored.request, "chat.send")).toEqual([]);
-      if (scenario === "receipt") {
-        await loadChatHistory(restored, { deferBranches: true });
-        expect(listStoredChatOutboxes(restored)).toEqual([]);
-      }
-      await retryQueuedChatMessage(restored, input.id, { source: "user" });
-      const sends = requestCalls(restored.request, "chat.send").map(([, params]) => params);
-      if (replay) {
-        expect(sends).toEqual(scenario === "receipt" ? [] : [replay.sent]);
-      } else {
-        expect(sends).toMatchObject([
-          {
-            sessionId: "replacement",
-            expectedLeafEntryId: "newer-leaf",
-            idempotencyKey: expect.not.stringMatching(input.sendRunId!),
-          },
-        ]);
-      }
-    } finally {
-      patch.resolve(false);
-      await dispatch;
-    }
-  },
-);
+    await subscribeAndResume(restored);
+    expect(requestCalls(restored.request, "chat.send")).toEqual([]);
+    await retryQueuedChatMessage(restored, input!.id, { source: "user" });
+    expect(requestCalls(restored.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        sessionId: "replacement",
+        expectedLeafEntryId: "newer-leaf",
+        idempotencyKey: expect.not.stringMatching(input!.sendRunId!),
+      },
+    ]);
+  } finally {
+    patch.resolve(false);
+    await dispatch;
+  }
+});
 
 it.each(["failed history", "active run", "failed subscription", "an active roster entry"])(
   "checks a reviewed legacy Retry against its own thread, not a sibling with %s",
@@ -1744,63 +1271,6 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       idempotencyKey: "saved-key",
     });
     expect(host.chatRunId).toBe(siblingRunId);
-  },
-);
-
-it.each(["original", "replacement"])(
-  "replays a guarded legacy Matrix send only in the saved conversation (visible: %s)",
-  async (sessionId) => {
-    const sessionKey = "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
-    const history = { ...idleChatHistory(sessionKey), sessionId };
-    history.sessionInfo.sessionId = sessionId;
-    const send = vi.fn(ack("ok")).mockImplementationOnce(ack("timeout"));
-    const host = makeChatHost({
-      sessionKey,
-      currentSessionId: "original",
-      chatQueue: [
-        queued("retained-input", "Lost receipt", 1, "waiting-reconnect", {
-          sendRunId: "retained-matrix-send",
-          sendAttempts: 1,
-          offlineTarget: "guarded",
-          sessionId: "original",
-          expectedLeafEntryId: "anchor",
-        }),
-      ],
-      requestHandlers: { "chat.history": history, "chat.send": send },
-    });
-    advertiseIdle(host);
-    admitAndSubscribe(host);
-    await resumeStoredChatOutboxes(host);
-    await loadChatHistory(host, { deferBranches: true });
-    expect(host.currentSessionId).toBe(sessionId);
-    const saved = listStoredChatOutboxes(host)[0]?.queue[0];
-    expect(saved).toMatchObject({
-      sendState: "held",
-      offlineTarget: "guarded",
-      sessionId: "original",
-    });
-    expect(saved?.routingSessionKey).toBeUndefined();
-    expect(saved?.retryAbortedAttempt).toBeUndefined();
-    expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      sessionKey: sessionKey.toLowerCase(),
-      sessionId: "original",
-      expectedSessionId: "original",
-      requireIdle: true,
-      expectedLeafEntryId: "anchor",
-      idempotencyKey: "retained-matrix-send",
-    });
-
-    await retryQueuedChatMessage(host, "retained-input", { source: "user" });
-
-    if (sessionId === "replacement") {
-      expect(send).toHaveBeenCalledOnce();
-      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(saved);
-      return;
-    }
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
-    expect(listStoredChatOutboxes(host)).toEqual([]);
   },
 );
 
@@ -1969,7 +1439,7 @@ it.each(["idle", "active"] as const)(
       },
     });
     admitAndSubscribe(host);
-    onTestFinished(() => setChatQueuePaused(host, false));
+    onTestFinished(() => void setChatQueuePaused(host, false));
 
     await handleAbortChat(host, { scope: "session" });
     expect(parkedChatQueueRows(host)).toEqual(new Set(["sibling", "target"]));
@@ -2011,7 +1481,7 @@ it("holds an unconfirmed follow-up after an offline Stop until Resume", async ()
     requestHandlers: { "chat.send": ack("in_flight") },
   });
   admitAndSubscribe(host);
-  onTestFinished(() => setChatQueuePaused(host, false));
+  onTestFinished(() => void setChatQueuePaused(host, false));
   setChatQueuePaused(host, true);
 
   host.connected = true;

@@ -303,6 +303,7 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
         deliveryRetryOwner: ctx.deliveryRetryOwner,
         onPlatformSendDispatch: ctx.onPlatformSendDispatch,
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
+        signal: ctx.abortSignal,
         skipQueue: ctx.skipQueue,
         ...(ctx.conversationReadOrigin
           ? { conversationReadOrigin: ctx.conversationReadOrigin }

@@ -137,7 +137,7 @@ export async function runEmbeddedAttemptPromptPhase(
   let requestBoundaryCompacted = false;
   let engineCompactionRequested = false;
   const useRequestBoundary =
-    compactionEnabled &&
+    (compactionEnabled || attempt.rejectedPrompt !== undefined) &&
     attempt.operation !== "settled-tool-finalization" &&
     attempt.trigger !== "memory";
 
@@ -680,7 +680,20 @@ export async function runEmbeddedAttemptPromptPhase(
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
                 },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
+                },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
+                rejectedPrompt: attempt.rejectedPrompt,
                 ...(attempt.summaryFallback
                   ? {
                       onFallbackRequested: (failure: FailoverError) => {
