@@ -1,3 +1,4 @@
+import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import type {
   FollowupQueueDisposition,
@@ -31,6 +32,7 @@ import type { GatewayRequestContext } from "./types.js";
 
 export function createChatSendTurnAdoptionLifecycle(params: {
   requesterContext?: WebchatReplyMediaRequesterContext;
+  onStartGrant?: (grant: TurnGrant) => void;
   accountId: string | undefined;
   sourceRef: RpcSourceRef;
   context: GatewayRequestContext;
@@ -216,10 +218,10 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       ? { originatingLeafEntryId: params.originatingLeafEntryId }
       : {}),
     ownerKey: params.ownerKey,
-    onAdopted: (startsAsOwner) => {
+    onAdopted: (startGrant) => {
       params.sourceRef.input.abortSignal.throwIfAborted();
-      if (params.requesterContext && startsAsOwner === false) {
-        params.requesterContext.ownerOrigin = undefined;
+      if (startGrant) {
+        params.onStartGrant?.(startGrant);
       }
     },
     onDeferred: () => {

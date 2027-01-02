@@ -1,11 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import type { TurnGrant } from "../../agents/admitted-run-operator-authority.types.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../../agents/internal-runtime-context.js";
-import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
@@ -113,11 +113,11 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
     runId: string,
     dropPolicy: "old" | "new" = "old",
     cap = 10,
-    requesterContext?: { ownerOrigin?: RequesterOrigin },
+    onStartGrant?: (grant: TurnGrant) => void,
   ) {
     const { controller, entry: sourceRef } = register(runId);
     const adoption = createChatSendTurnAdoptionLifecycle({
-      requesterContext,
+      onStartGrant,
       accountId: undefined,
       context,
       sourceRef,
@@ -181,18 +181,17 @@ function fixture(originatingChannel = "webchat", sessionKey = defaultSessionKey)
 }
 
 it.each([
-  { scope: "operator.admin", kept: true },
-  { scope: "operator.write", kept: false },
-] as const)("keeps the owner for a queued reply only if it starts with $scope", async (row) => {
-  const requesterContext: { ownerOrigin?: RequesterOrigin } = {
-    ownerOrigin: { messageProvider: "webchat", operatorProfileId: "person" },
-  };
-  const { run } = fixture().enqueue("queued-owner", "old", 10, requesterContext);
+  { scope: "operator.admin", owner: true },
+  { scope: "operator.write", owner: false },
+] as const)("hands a queued reply the rights its turn starts with: $scope", async (row) => {
+  const onStartGrant = vi.fn();
+  const { run } = fixture().enqueue("queued-rights", "old", 10, onStartGrant);
+  expect(onStartGrant).not.toHaveBeenCalled();
   await admitFollowupRunLifecycle({
     ...run,
     operatorAuthority: createTestOperatorAuthority({ profileId: "person", scopes: [row.scope] }),
   });
-  expect(requesterContext.ownerOrigin !== undefined).toBe(row.kept);
+  expect(onStartGrant.mock.calls).toEqual([[expect.objectContaining({ owner: row.owner })]]);
 });
 
 it("settles failed progress without retiring its transferred recovery delivery", async () => {

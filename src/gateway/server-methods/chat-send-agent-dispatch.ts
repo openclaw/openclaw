@@ -219,6 +219,9 @@ function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: mediaRequester,
+    onStartGrant: (TurnGrant) => {
+      mediaRequester.ownerOrigin = captureInboundOwnerOrigin({ ...ctx, TurnGrant }, sessionKey);
+    },
     accountId,
     sourceRef: admission.sourceRef,
     context,
