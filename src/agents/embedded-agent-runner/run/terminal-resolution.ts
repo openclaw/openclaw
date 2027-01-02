@@ -211,9 +211,13 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  const toolUseWithoutCall =
+    input.attemptAssistant?.stopReason === "toolUse" &&
+    !input.attemptAssistant.content.some((block) => block.type === "toolCall");
   const groupHeartbeatAcknowledgementIsSilent =
     !terminalAborted &&
     !terminalTimedOut &&
+    !toolUseWithoutCall &&
     !collectorResultRecorded &&
     !continuationPending &&
     terminalFacts.payloadCount === 0 &&
@@ -235,9 +239,6 @@ export async function resolveEmbeddedRunTerminal(input: {
       terminalReplyExpectation: replyExpectation,
       ...terminalFacts,
     });
-  const toolUseWithoutCall =
-    input.attemptAssistant?.stopReason === "toolUse" &&
-    !input.attemptAssistant.content.some((block) => block.type === "toolCall");
   const replyRecoverySuppressed =
     continuationPending ||
     input.prepared.replyDeliveryState !== "missing" ||

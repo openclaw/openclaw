@@ -637,6 +637,7 @@ export function buildCliRunResult(params: {
   const groupHeartbeatAcknowledgementIsSilent =
     !terminalInterruption &&
     !yielded &&
+    !hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
     (payloadsForVisibleCompletion?.length ?? 0) === 0 &&
     !hasCompletedSourceReplyDeliveryEvidence(output) &&
     !hasVisibleOutboundDeliveryEvidence(output) &&

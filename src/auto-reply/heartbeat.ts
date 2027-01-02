@@ -135,7 +135,7 @@ export function stripHeartbeatToken(
   const rest = picked.text.trim();
   const shouldSkip =
     !rest ||
-    /^[\s.!?:;,，。！？、*`~_\-—…()[\]{}<>\\|“”‘’]+$/u.test(rest) ||
+    /^[.!?:;,，。！？、*`~_\-—…“”‘’]+$/u.test(rest) ||
     (mode === "heartbeat" && rest.length <= maxAckChars);
   return { shouldSkip, text: shouldSkip ? "" : rest, didStrip: true };
 }

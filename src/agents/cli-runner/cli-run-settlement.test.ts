@@ -341,6 +341,31 @@ it("preserves confirmed final delivery of an acknowledgement-only CLI result", (
   expect(result.payloads).toEqual([{ text: "HEARTBEAT_OK" }]);
 });
 
+it("preserves CLI settlement when a required group turn accepted a completion-message child", () => {
+  const context = replyContext("required");
+  context.params.trigger = "user";
+  context.params.chatType = "group";
+  context.params.inputProvenance = { kind: "external_user" };
+  const acceptedSessionSpawns = [
+    {
+      runId: "child-run",
+      childSessionKey: "agent:main:subagent:child-run",
+      expectsCompletionMessage: true,
+    },
+  ];
+  const result = testRunResult({
+    context,
+    output: { text: "HEARTBEAT_OK", acceptedSessionSpawns },
+  });
+
+  expect(result.meta.error).toBeUndefined();
+  expect(result.meta.terminalReply).toEqual({
+    disposition: "visible",
+    text: "HEARTBEAT_OK",
+  });
+  expect(result.acceptedSessionSpawns).toEqual(acceptedSessionSpawns);
+});
+
 it("preserves an accepted completion-message child over a hidden CLI acknowledgement", () => {
   const context = replyContext("result-required");
   const acceptedSessionSpawns = [

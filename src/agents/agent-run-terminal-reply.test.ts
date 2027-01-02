@@ -108,6 +108,8 @@ describe("prepareAgentRunTerminalReply", () => {
     "Everything is ready. HEARTBEAT_OK",
     "Mention HEARTBEAT_OK in an answer.",
     "HEARTBEAT_OK\n<https://example.org/report>",
+    "HEARTBEAT_OK\n{}",
+    "{}\nHEARTBEAT_OK",
   ])("keeps visible text beside a heartbeat token in %j", (rawText) => {
     expect(isHeartbeatOnlyReplyText(rawText)).toBe(false);
     expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
