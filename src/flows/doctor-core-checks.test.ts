@@ -346,8 +346,14 @@ describe("CORE_HEALTH_CHECKS", () => {
   });
 
   it("reports exec SecretRef failures when gateway auth lint explicitly allows exec checks", async () => {
-    const { findings } = await withEnvAsync({ OPENCLAW_GATEWAY_TOKEN: "fallback-token" }, () =>
-      execRef(["process.stdin.resume();", "process.stdin.on('end', () => process.exit(12));"]),
+    const { findings } = await withEnvAsync(
+      {
+        OPENCLAW_GATEWAY_TOKEN: "fallback-token",
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_PROFILE: undefined,
+      },
+      () =>
+        execRef(["process.stdin.resume();", "process.stdin.on('end', () => process.exit(12));"]),
     );
 
     expectFinding(findings, {
@@ -412,6 +418,7 @@ describe("CORE_HEALTH_CHECKS", () => {
         },
       }),
       mode: "doctor",
+      env: {},
     });
 
     for (const [source, target, severity] of migrations) {

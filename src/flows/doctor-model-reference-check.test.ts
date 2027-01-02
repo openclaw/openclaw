@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyCliProfileEnv } from "../cli/profile.js";
 import { UTILITY_MODEL_NOT_OFFERED_NOTE } from "../commands/models/list.status-utility.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gateway from "../gateway/call.js";
+import { loadParsedDotEnvFiles } from "../infra/dotenv-global-core.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { setCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata.test-support.js";
 import { resolveInstalledPluginIndexPolicyHash } from "../plugins/installed-plugin-index-policy.js";
@@ -194,4 +196,41 @@ it("does not execute Gateway secret providers without Doctor's allow-exec opt-in
   expect(findings).toContainEqual(
     expect.objectContaining({ severity: "info", fixHint: expect.stringContaining("--allow-exec") }),
   );
+});
+
+it("keeps the selected config or container in the legacy model migration hint", async () => {
+  vi.spyOn(gateway, "callGateway").mockResolvedValue({ models: [] });
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model: "openai-codex/gpt-5.6-sol" } },
+  };
+  const work = { OPENCLAW_PROFILE: "work" };
+  const ambient = { ...work };
+  const explicitWork = {};
+  const explicitDefault = { ...work };
+  applyCliProfileEnv({ profile: "work", env: explicitWork });
+  applyCliProfileEnv({ profile: "default", env: explicitDefault });
+  for (const env of [ambient, explicitWork, explicitDefault]) {
+    loadParsedDotEnvFiles(
+      [{ filePath: ".env", entries: [{ key: "OPENCLAW_CONFIG_PATH", value: "custom.json" }] }],
+      env,
+    );
+  }
+  for (const [env, command] of [
+    [work, "openclaw --profile work doctor --fix"],
+    [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+    [ambient, "openclaw doctor --fix"],
+    [{ ...work, OPENCLAW_STATE_DIR: "custom-state" }, "openclaw doctor --fix"],
+    [explicitWork, "openclaw --profile work doctor --fix"],
+    [explicitDefault, "openclaw --profile default doctor --fix"],
+    [{ ...ambient, OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+    [{}, "openclaw doctor --fix"],
+  ] as const) {
+    const findings = await detect(cfg, env);
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        target: "openai-codex/gpt-5.6-sol",
+        fixHint: `Run \`${command}\` to migrate this model reference to "openai/gpt-5.6-sol".`,
+      }),
+    );
+  }
 });
