@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, readFile, rm } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -31,6 +31,7 @@ const PRIMARY = "silent-primary";
 const BACKUP = "steady-backup";
 const REFUSING_PRIMARY = "refusing-primary";
 const REFUSING_BACKUP = "refusing-backup";
+const SHARED_PRIMARY = "shared-primary";
 const ANSWER = "The note was saved once.";
 const EARLIER_ANSWER = "Saving the note now completes your request.";
 const ANSWERING_PRIMARY = "answering-primary";
@@ -43,7 +44,13 @@ const OVERLOAD_NOTICE = /(?:is|temporarily) overloaded\b/;
 type Scenario = {
   backup: "answers" | "silent" | "refuses" | "none";
   route: "chat" | "scheduled";
+  silences?: number;
   toolOutlivesRun?: boolean;
+  limitsRetries?: boolean;
+  secondAccountAnswers?: boolean;
+  followup?: string;
+  message?: string;
+  noTool?: boolean;
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
@@ -113,7 +120,13 @@ function scenarioAgent({
   primaryUnreachable,
   overloadWaitsSeconds,
   droppedConnections,
+  limitsRetries: scenarioLimitsRetries,
+  secondAccountAnswers,
+  noTool,
 }: Scenario): string {
+  if (secondAccountAnswers) {
+    return noTool ? "two-accounts" : "two-accounts-tool";
+  }
   if (droppedConnections) {
     return backup === "none" ? "dropped-solo" : "dropped";
   }
@@ -130,7 +143,7 @@ function scenarioAgent({
     return "answered";
   }
   if (!refusal) {
-    return backup === "none" ? "solo" : "main";
+    return backup !== "none" ? "main" : scenarioLimitsRetries ? "limited" : "solo";
   }
   return backup === "none" ? "refused-solo" : backup === "refuses" ? "refused-twice" : "refused";
 }
@@ -142,9 +155,11 @@ async function startSuite() {
     env: { ...createAuthorityGatewayTestEnv(), OPENCLAW_SKIP_CRON: undefined },
   });
   const effects = path.join(state.workspaceDir, "effects.txt");
+  await writeFile(path.join(state.workspaceDir, "notes.txt"), "kept between cases\n");
   const chatEvents: unknown[] = [];
   const lifecycleErrors: unknown[] = [];
   const requests: Array<{ model: string; body: string; pausedPrograms: number }> = [];
+  const accounts: string[] = [];
   let scenario: Scenario = { route: "chat", backup: "answers" };
   const { listener, claim, releaseListener } = await reserveTestPortListener({
     offsets: [0],
@@ -227,6 +242,7 @@ async function startSuite() {
             return;
           }
           requests.push({ model, body, pausedPrograms: activeRuns.size });
+          accounts.push(String(request.headers.authorization));
           if (model === UNREACHABLE_PRIMARY) {
             response.writeHead(401, { "content-type": "application/json" });
             response.end(JSON.stringify({ error: { message: "Synthetic sign-in failure" } }));
@@ -289,7 +305,7 @@ async function startSuite() {
                     },
                   },
             ]);
-          } else if (requests.length === 1) {
+          } else if (requests.length === 1 && !scenario.noTool) {
             writeOpenAiResponsesItem(response, "response-tool", {
               type: "function_call",
               id: "fc_effect",
@@ -297,7 +313,12 @@ async function startSuite() {
               name: "exec",
               arguments: JSON.stringify(effect),
             });
-          } else if (model === BACKUP && scenario.backup === "answers") {
+          } else if (
+            (model === BACKUP && scenario.backup === "answers") ||
+            (scenario.secondAccountAnswers && accounts.at(-1) !== accounts[0]) ||
+            (scenario.followup && body.includes(scenario.followup)) ||
+            requests.length > (scenario.silences ?? Infinity) + 1
+          ) {
             writeOpenAiResponsesText(response, {
               text: ANSWER,
               messageId: "answer",
@@ -365,7 +386,28 @@ async function startSuite() {
     },
     "answered",
   );
-  for (const agentId of ["dropped", "dropped-solo"]) {
+  for (const agentId of ["two-accounts", "two-accounts-tool"]) {
+    await state.writeAuthProfiles(
+      {
+        version: 1,
+        profiles: {
+          [`${SHARED_PRIMARY}:one`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-one",
+          },
+          [`${SHARED_PRIMARY}:two`]: {
+            type: "api_key",
+            provider: SHARED_PRIMARY,
+            key: "synthetic-two",
+          },
+        },
+        order: { [SHARED_PRIMARY]: [`${SHARED_PRIMARY}:one`, `${SHARED_PRIMARY}:two`] },
+      },
+      agentId,
+    );
+  }
+  for (const agentId of ["dropped", "dropped-solo", "limited"]) {
     await state.writeJson(`agents/${agentId}/agent/settings.json`, {
       retry: { provider: { maxRetries: 1 } },
     });
@@ -378,6 +420,15 @@ async function startSuite() {
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
+        "two-accounts": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
+        "two-accounts-tool": {
+          workspace: state.workspaceDir,
+          model: { primary: `${SHARED_PRIMARY}/${SHARED_PRIMARY}`, fallbacks: [] },
+        },
+        limited: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
         refused: refusedAgent([backupRef]),
         "refused-twice": refusedAgent([refusingBackupRef]),
         "refused-solo": refusedAgent([]),
@@ -413,6 +464,7 @@ async function startSuite() {
         models: {
           [primaryRef]: params,
           [backupRef]: params,
+          [`${SHARED_PRIMARY}/${SHARED_PRIMARY}`]: params,
           [answeringPrimaryRef]: params,
           [refusingPrimaryRef]: {},
           [unreachablePrimaryRef]: params,
@@ -427,6 +479,7 @@ async function startSuite() {
       providers: {
         [PRIMARY]: provider(PRIMARY),
         [BACKUP]: provider(BACKUP),
+        [SHARED_PRIMARY]: (({ apiKey: _unused, ...rest }) => rest)(provider(SHARED_PRIMARY)),
         [UNREACHABLE_PRIMARY]: provider(UNREACHABLE_PRIMARY),
         [OVERLOADED_PRIMARY]: provider(OVERLOADED_PRIMARY),
         openai: {
@@ -504,6 +557,23 @@ async function startSuite() {
       idempotencyKey: randomUUID(),
       ...(scenario.toolOutlivesRun ? { timeoutMs: 10_000 } : {}),
     });
+    if (scenario.followup) {
+      await expect.poll(() => requests.length, { timeout: TURN_TIMEOUT_MS }).toBeGreaterThan(1);
+      const { runId } = await client.request<{ runId: string }>("chat.send", {
+        sessionKey,
+        message: scenario.message,
+        deliver: false,
+        idempotencyKey: randomUUID(),
+      });
+      await expect
+        .poll(
+          async () =>
+            (await client.request<{ status: string }>("agent.wait", { runId, timeoutMs: 1_000 }))
+              .status,
+          { timeout: 60_000 },
+        )
+        .toBe("ok");
+    }
     const completed = await client.request<{ status: string }>(
       "agent.wait",
       { runId: accepted.runId, timeoutMs: TURN_TIMEOUT_MS },
@@ -556,6 +626,7 @@ async function startSuite() {
       requests.length = 0;
       chatEvents.length = 0;
       lifecycleErrors.length = 0;
+      accounts.length = 0;
       await rm(effects, { force: true });
       const { sessionKey, status, shown, history } = await (next.route === "chat"
         ? runChat()
@@ -571,11 +642,13 @@ async function startSuite() {
         history,
         finals: chatEvents.filter((event) => (event as { state?: string }).state === "final"),
         models: requests.map((request) => request.model),
+        accounts: [...accounts],
         pausedPrograms: requests.map((request) => request.pausedPrograms),
         lastBody: requests.at(-1)?.body ?? "",
-        effects: next.primaryUnreachable
-          ? []
-          : (await readFile(effects, "utf8")).trim().split("\n"),
+        effects:
+          next.primaryUnreachable || next.noTool
+            ? []
+            : (await readFile(effects, "utf8")).trim().split("\n"),
       };
       return outcome;
     },
@@ -612,18 +685,77 @@ it.each(["chat", "scheduled"] as const)(
   },
 );
 
-it.each(["silent", "none"] as const)(
-  "stops with one plain sentence when every model stays silent (backup: %s)",
+it.each([
+  { route: "chat", backup: "none", silences: 1 },
+  { route: "chat", backup: "none", silences: 5 },
+  { route: "chat", backup: "silent", silences: 5 },
+  { route: "scheduled", backup: "none", silences: 3 },
+] as const)(
+  "answers a $route turn once by itself after $silences silent requests (backup: $backup)",
   { timeout: TURN_TIMEOUT_MS + 30_000 },
-  async (backup) => {
-    const outcome = await runSilentTurn({ route: "chat", backup });
+  async (scenario) => {
+    const outcome = await runSilentTurn(scenario);
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual(
-      backup === "none"
-        ? [PRIMARY, PRIMARY, PRIMARY, PRIMARY]
-        : [PRIMARY, PRIMARY, PRIMARY, BACKUP, BACKUP, BACKUP],
+      Array.from({ length: scenario.silences + 2 }, (_, index) =>
+        scenario.backup === "silent" && index > 2 ? BACKUP : PRIMARY,
+      ),
     );
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.lastBody.split('"function_call_output"')).toHaveLength(2);
+    expect(outcome.status).toBe("ok");
+    expect(outcome.shown).toContain(ANSWER);
+    if (scenario.route === "chat") {
+      expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    }
+    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+  },
+);
+
+it.each([{ noTool: true }, { noTool: false }])(
+  "answers on the next account when the first one stays silent (no tool: $noTool)",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ noTool }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup: "none",
+      secondAccountAnswers: true,
+      noTool,
+    });
+    expect([...new Set(outcome.accounts)]).toEqual([
+      "Bearer synthetic-one",
+      "Bearer synthetic-two",
+    ]);
+    expect(outcome.effects).toEqual(noTool ? [] : ["ran"]);
+    expect(outcome.status).toBe("ok");
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+  },
+);
+
+it.each(["/followup A separate question.", "Please also answer this."])(
+  "answers a later message while the model stays silent: %s",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async (message) => {
+    const followup = message.replace("/followup ", "");
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", followup, message });
+    expect(outcome.effects).toEqual(["ran"]);
+    for (const part of ["Save the note", followup, "function_call_output"]) {
+      expect(outcome.lastBody).toContain(part);
+    }
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+    expect(outcome.shown).not.toMatch(
+      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+    );
+  },
+);
+
+it(
+  "ends with one plain sentence when the configured retry limit is used up",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async () => {
+    const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
+    expect(outcome.shown).toContain("The AI service did not answer");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );
@@ -729,10 +861,11 @@ it(
       route: "chat",
       backup: "answers",
       toolStaysInBackground: true,
+      silences: 3,
     });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).not.toContain(BACKUP);
-    expect(outcome.shown).toContain("The AI model stopped responding");
+    expect(outcome.shown).toContain(ANSWER);
   },
 );
 

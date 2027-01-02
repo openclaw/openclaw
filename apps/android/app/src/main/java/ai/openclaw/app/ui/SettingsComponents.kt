@@ -21,11 +21,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -46,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,9 +62,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
@@ -68,6 +74,7 @@ import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.ParentDataModifier
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -78,6 +85,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
@@ -86,6 +94,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 
 private const val LARGE_TEXT = 1.6f
 
@@ -94,6 +103,7 @@ private data class SettingsDensity(
   val large: Boolean = false,
   val narrow: Boolean = false,
   val hideIcons: Boolean = false,
+  val stackSegments: Boolean = false,
   val plain: Boolean = false,
 ) {
   val rowInset: Dp get() = if (plain || large || narrow) 12.dp else 16.dp
@@ -135,41 +145,86 @@ internal fun SettingsPage(
   actions: @Composable RowScope.() -> Unit = {},
   footer: (@Composable () -> Unit)? = null,
   maxWidth: Dp = 660.dp,
+  notice: SettingsNotice? = null,
   content: @Composable () -> Unit,
 ) {
-  Column(
+  Box(
     modifier
       .fillMaxSize()
       .background(ClawTheme.colors.canvas)
       .windowInsetsPadding(WindowInsets.safeDrawing),
   ) {
-    ClawTopBar(title = title, navigation = navigation, navigationModifier = navigationModifier, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = actions)
-    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-      val fontScale = LocalDensity.current.fontScale
-      val large = fontScale >= LARGE_TEXT
-      val narrow = this.maxWidth <= 350.dp
-      val density = SettingsDensity(large = large, narrow = narrow, hideIcons = large && this.maxWidth <= 450.dp)
-      val gutter =
-        when {
-          narrow -> 0.dp
-          this.maxWidth >= 600.dp -> 16.dp
-          else -> 4.dp
-        }
-      CompositionLocalProvider(LocalSettingsDensity provides density) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-          SettingsStack(
-            Modifier
-              .padding(horizontal = 8.dp)
-              .widthIn(max = maxWidth)
-              .fillMaxWidth()
-              .padding(start = gutter, top = 4.dp, end = gutter, bottom = 36.dp),
-            content = content,
-          )
+    Column(Modifier.fillMaxSize()) {
+      ClawTopBar(title = title, navigation = navigation, navigationModifier = navigationModifier, onNavigate = onBack, titleMaxLines = Int.MAX_VALUE, actions = actions)
+      BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        val fontScale = LocalDensity.current.fontScale
+        val large = fontScale >= LARGE_TEXT
+        val narrow = this.maxWidth <= 350.dp
+        val density = SettingsDensity(large = large, narrow = narrow, hideIcons = large && this.maxWidth <= 450.dp, stackSegments = large && this.maxWidth <= 540.dp)
+        val gutter =
+          when {
+            narrow -> 0.dp
+            this.maxWidth >= 600.dp -> 16.dp
+            else -> 4.dp
+          }
+        CompositionLocalProvider(LocalSettingsDensity provides density) {
+          Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+            SettingsStack(
+              Modifier
+                .padding(horizontal = 8.dp)
+                .widthIn(max = maxWidth)
+                .fillMaxWidth()
+                .padding(start = gutter, top = 4.dp, end = gutter, bottom = 36.dp),
+              content = content,
+            )
+          }
         }
       }
+      footer?.let { ClawFooter(content = it) }
     }
-    footer?.let { ClawFooter(content = it) }
+    notice?.let { SettingsNoticeBar(it, Modifier.align(Alignment.BottomCenter).padding(bottom = 88.dp)) }
   }
+}
+
+/** A short confirmation that floats above a [SettingsPage] and leaves on its own. */
+internal class SettingsNotice {
+  internal var current by mutableStateOf<Pair<Int, String>?>(null)
+    private set
+
+  fun show(text: String) {
+    current = (current?.first ?: 0) + 1 to text
+  }
+
+  internal fun dismiss() {
+    current = null
+  }
+}
+
+@Composable
+private fun SettingsNoticeBar(
+  notice: SettingsNotice,
+  modifier: Modifier = Modifier,
+) {
+  val shown = notice.current ?: return
+  val accessibility = LocalAccessibilityManager.current
+  LaunchedEffect(shown) {
+    delay(accessibility?.calculateRecommendedTimeoutMillis(4_000L, containsIcons = false, containsText = true, containsControls = false) ?: 4_000L)
+    notice.dismiss()
+  }
+  val shape = RoundedCornerShape(ClawTheme.radii.card)
+  Text(
+    text = shown.second,
+    modifier =
+      modifier
+        .padding(horizontal = 16.dp)
+        .fillMaxWidth()
+        .semantics { liveRegion = LiveRegionMode.Polite }
+        .shadow(4.dp, shape)
+        .background(ClawTheme.colors.text, shape)
+        .padding(horizontal = 12.dp, vertical = 13.5.dp),
+    style = settingsNoteStyle(),
+    color = ClawTheme.colors.canvas,
+  )
 }
 
 /** Stacks blocks so the larger of two neighboring margins wins instead of both adding up. */
@@ -288,7 +343,7 @@ private fun SettingsRows(
   }
 }
 
-/** One setting. Give it a [value] or a [trailing] mark, and [onClick] when it opens or changes something. */
+/** One setting. Give it a [value], the name of its [action] or a [trailing] mark, and [onClick] when it opens or changes something. */
 @Composable
 internal fun SettingsRow(
   title: String,
@@ -296,7 +351,9 @@ internal fun SettingsRow(
   icon: ImageVector? = null,
   detail: String? = null,
   value: String? = null,
+  action: String? = null,
   enabled: Boolean = true,
+  titleFontFamily: FontFamily? = null,
   onClick: (() -> Unit)? = null,
   leading: (@Composable () -> Unit)? = null,
   trailing: (@Composable () -> Unit)? = null,
@@ -304,6 +361,7 @@ internal fun SettingsRow(
   val interactionSource = remember { MutableInteractionSource() }
   SettingsRowLayout(
     title = title,
+    titleFontFamily = titleFontFamily,
     detail = detail,
     icon = icon,
     leading = leading,
@@ -318,8 +376,15 @@ internal fun SettingsRow(
           .clickable(interactionSource, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
       },
     trailing =
-      trailing ?: value?.takeIf(String::isNotEmpty)?.let { text ->
-        { Text(text, style = settingsValueStyle(), color = ClawTheme.colors.textMuted, textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End) }
+      trailing ?: (action ?: value)?.takeIf(String::isNotEmpty)?.let { text ->
+        {
+          Text(
+            text,
+            style = if (action == null) settingsValueStyle() else settingsValueStyle().copy(fontWeight = FontWeight.Bold),
+            color = if (action == null) ClawTheme.colors.textMuted else ClawTheme.colors.text,
+            textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End,
+          )
+        }
       },
   )
 }
@@ -446,6 +511,7 @@ private fun SettingsRowLayout(
   enabled: Boolean,
   modifier: Modifier,
   selected: Boolean = false,
+  titleFontFamily: FontFamily? = null,
   leading: (@Composable () -> Unit)? = null,
   endInset: Dp? = null,
   leadingIsIcon: Boolean = leading != null,
@@ -474,6 +540,7 @@ private fun SettingsRowLayout(
         text = title,
         modifier = Modifier.layoutId(SettingsRowPart.Title),
         style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
+        fontFamily = titleFontFamily,
         color = if (selected) colors.selectedText else colors.text,
       )
       detail?.takeIf(String::isNotEmpty)?.let {
@@ -547,6 +614,65 @@ private fun SettingsRowLayout(
         }
       }
     }
+  }
+}
+
+/** Names a control that is not a [SettingsGroup]. */
+@Composable
+internal fun SettingsLabel(text: String) {
+  ClawSectionLabel(text, SettingsMargin(top = 18.dp, bottom = 6.dp).then(Modifier.padding(horizontal = if (LocalSettingsDensity.current.narrow) 12.dp else 16.dp)))
+}
+
+/** Two or three short exclusive choices side by side, stacked when large text needs the width. */
+@Composable
+internal fun <T> SettingsSegments(
+  options: List<T>,
+  selected: T,
+  onSelect: (T) -> Unit,
+  label: (T) -> String,
+) {
+  val stacked = LocalSettingsDensity.current.stackSegments
+  val margin = SettingsMargin(top = 2.dp, bottom = 2.dp).then(Modifier.fillMaxWidth().padding(horizontal = 4.dp).selectableGroup())
+  if (stacked) {
+    Column(margin, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      options.forEach { SettingsSegment(label(it), it == selected, RoundedCornerShape(12.dp), Modifier.fillMaxWidth()) { onSelect(it) } }
+    }
+  } else {
+    Row(margin.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+      options.forEachIndexed { index, option ->
+        val start = if (index == 0) 26.dp else 8.dp
+        val end = if (index == options.lastIndex) 26.dp else 8.dp
+        SettingsSegment(label(option), option == selected, RoundedCornerShape(start, end, end, start), Modifier.weight(1f).fillMaxHeight()) { onSelect(option) }
+      }
+    }
+  }
+}
+
+@Composable
+private fun SettingsSegment(
+  text: String,
+  selected: Boolean,
+  restingShape: Shape,
+  modifier: Modifier,
+  onClick: () -> Unit,
+) {
+  val colors = ClawTheme.colors
+  val interactionSource = remember { MutableInteractionSource() }
+  val shape = if (selected) RoundedCornerShape(26.dp) else restingShape
+  val color = if (selected) colors.selectedText else colors.text
+  Row(
+    modifier
+      .clip(shape)
+      .background(if (selected) colors.accentSoft else colors.surface)
+      .clawFocusRing(interactionSource, shape)
+      .selectable(selected, interactionSource, LocalIndication.current, role = Role.RadioButton, onClick = onClick)
+      .heightIn(min = ClawTheme.spacing.touchTarget)
+      .padding(horizontal = if (LocalSettingsDensity.current.narrow) 4.dp else 12.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    if (selected) Icon(ImageVector.vectorResource(R.drawable.ic_symbol_check), contentDescription = null, modifier = Modifier.size(18.dp), tint = color)
+    Text(text, style = ClawTheme.type.label.copy(lineHeight = 21.sp), color = color, textAlign = TextAlign.Center)
   }
 }
 

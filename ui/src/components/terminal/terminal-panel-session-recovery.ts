@@ -2,6 +2,7 @@ import { t } from "../../i18n/index.ts";
 import { registerTerminalEnglish } from "../../i18n/locales/en-terminal.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { TerminalConnection, TerminalSessionInfo } from "./terminal-connection.ts";
+import { hasUnconfirmedTerminalInput } from "./terminal-panel-session-types.ts";
 import type {
   TerminalOperation,
   TerminalPanelError,
@@ -11,13 +12,17 @@ import type {
 import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 import {
   loadPersistedTerminalSessionIds,
+  loadTerminalSessionDetails,
+  persistTerminalSessionDetails,
   persistTerminalSessionIds,
+  type TerminalSessionDetails,
 } from "./terminal-session-storage.ts";
 
 registerTerminalEnglish();
 
 type TerminalSessionRecoveryHost = {
   storageScope: () => string;
+  durable: () => boolean;
   ownerDocument: () => Document;
   tabs: () => readonly TerminalPanelSessionTab[];
   captureOperation: () => TerminalOperation | null;
@@ -42,11 +47,16 @@ type TerminalSessionRecoveryHost = {
 export class TerminalPanelSessionRecovery {
   private batch: TerminalRestoreBatch | null = null;
   private readonly unresolvedSessionIds = new Set<string>();
+  private details = new Map<string, TerminalSessionDetails>();
 
   constructor(private readonly host: TerminalSessionRecoveryHost) {}
 
   get currentBatch(): TerminalRestoreBatch | null {
     return this.batch;
+  }
+
+  detailsFor(sessionId: string): TerminalSessionDetails | undefined {
+    return this.details.get(sessionId);
   }
 
   retireBatch(): void {
@@ -56,7 +66,7 @@ export class TerminalPanelSessionRecovery {
   retireIdentity(clearStored: boolean): void {
     this.unresolvedSessionIds.clear();
     if (clearStored) {
-      persistTerminalSessionIds([], this.host.storageScope());
+      persistTerminalSessionIds([], this.host.storageScope(), this.host.durable());
     }
   }
 
@@ -125,11 +135,15 @@ export class TerminalPanelSessionRecovery {
     if (!operation) {
       return false;
     }
-    const persisted = loadPersistedTerminalSessionIds(this.host.storageScope()).filter(
-      (sessionId) => !this.host.tabs().some((tab) => tab.gatewaySessionId === sessionId),
-    );
+    const persisted = loadPersistedTerminalSessionIds(
+      this.host.storageScope(),
+      this.host.durable(),
+    ).filter((sessionId) => !this.host.tabs().some((tab) => tab.gatewaySessionId === sessionId));
     if (persisted.length === 0) {
       return false;
+    }
+    if (this.host.durable()) {
+      this.details = loadTerminalSessionDetails(this.host.storageScope());
     }
     for (const sessionId of persisted) {
       this.unresolvedSessionIds.add(sessionId);
@@ -151,14 +165,14 @@ export class TerminalPanelSessionRecovery {
       const known = new Map(listed.map((session) => [session.sessionId, session]));
       for (const sessionId of restore.pending.keys()) {
         const session = known.get(sessionId);
-        if (!session) {
+        if (!session && !this.host.durable()) {
           const { tab } = await this.host.boot(sessionId, restore);
           if (!this.host.isCurrent(restore.operation, restore) || tab.cancelled) {
             this.host.discard(tab);
           } else {
             this.markExited(tab, sessionId);
           }
-        } else {
+        } else if (session) {
           const attached = await this.host.attach(
             sessionId,
             operation,
@@ -231,6 +245,21 @@ export class TerminalPanelSessionRecovery {
     for (const sessionId of restore?.pending.keys() ?? []) {
       ids.add(sessionId);
     }
-    persistTerminalSessionIds([...ids], this.host.storageScope());
+    persistTerminalSessionIds([...ids], this.host.storageScope(), this.host.durable());
+    if (this.host.durable()) {
+      for (const tab of this.host.tabs()) {
+        if (tab.gatewaySessionId && tab.folderName) {
+          this.details.set(tab.gatewaySessionId, {
+            id: tab.gatewaySessionId,
+            name: tab.folderName,
+            inputUncertain: hasUnconfirmedTerminalInput(tab),
+          });
+        }
+      }
+      persistTerminalSessionDetails(
+        [...ids].flatMap((id) => this.details.get(id) ?? []),
+        this.host.storageScope(),
+      );
+    }
   }
 }

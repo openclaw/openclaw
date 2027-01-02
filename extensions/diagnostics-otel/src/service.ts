@@ -29,6 +29,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { cronJobSpanAttributes } from "./service-attributes.js";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
 import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
@@ -57,6 +58,7 @@ import { createOperationsRecorders, prepareRpcDispatch } from "./service-recorde
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
 import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
+import { contextForTraceContext } from "./service-trace-context.js";
 import { resolveTraceOptions } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
@@ -723,6 +725,50 @@ export function createDiagnosticsOtelService(
             startSessionObserver: startBackgroundCompletion,
             startBackgroundCompletion,
             postgresTraceComment: otel.postgresTraceComment === true,
+            startCronRun(context, startedAtMs, job) {
+              const { spanId } = context;
+              if (!spanId) {
+                return undefined;
+              }
+              const span = diagnosticsTrace.spanWithDuration(
+                "openclaw.cron.run",
+                cronJobSpanAttributes(job),
+                undefined,
+                { parentContext: ROOT_CONTEXT, startTimeMs: startedAtMs },
+              );
+              diagnosticsTrace.activeTrustedSpans.set(spanId, span);
+              diagnosticsTrace.cronRunContexts.set(context, span.spanContext());
+              return (outcome) => {
+                if (diagnosticsTrace.activeTrustedSpans.get(spanId) !== span) {
+                  return;
+                }
+                span.setAttribute("openclaw.outcome", outcome);
+                if (outcome === "failed") {
+                  span.setAttribute("error.type", "_OTHER");
+                  span.setStatus({ code: SpanStatusCode.ERROR });
+                }
+                diagnosticsTrace.completeTrackedLifecycleSpan(context, span, Date.now());
+              };
+            },
+            recordCronFailure(context, startedAtMs, durationMs, kind, jobId) {
+              const span = diagnosticsTrace.spanWithDuration(
+                kind === "check" ? "openclaw.cron.check" : "openclaw.cron.run",
+                { ...cronJobSpanAttributes({ id: jobId }), "error.type": "_OTHER" },
+                undefined,
+                {
+                  parentContext: context.parentSpanId
+                    ? contextForTraceContext({ ...context, spanId: context.parentSpanId }, "local")
+                    : ROOT_CONTEXT,
+                  startTimeMs: startedAtMs,
+                },
+              );
+              span.setStatus({ code: SpanStatusCode.ERROR });
+              diagnosticsTrace.completeTrackedLifecycleSpan(
+                context,
+                span,
+                startedAtMs + durationMs,
+              );
+            },
             startGatewayHttpSpan: diagnosticsTrace.startGatewayHttpSpan,
             shouldPrepareEvent(event) {
               return (
@@ -819,7 +865,8 @@ export function createDiagnosticsOtelService(
                       ? { traceState: spanContext.traceState?.serialize() }
                       : {}),
                     exportEligible:
-                      spanProcessor !== undefined &&
+                      (spanProcessor !== undefined ||
+                        (purpose === "restart" && sdkPreloaded && !sdkDisabled)) &&
                       traceContext.spanId !== undefined &&
                       diagnosticsTrace
                         .activeExportedSpan(traceContext.spanId, traceContext.httpRequest)

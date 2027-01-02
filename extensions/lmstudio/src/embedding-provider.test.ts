@@ -301,6 +301,33 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
     );
   });
 
+  it.each([
+    ["lmstudio", `lmstudio/${EMBEDDING_MODEL}`, EMBEDDING_MODEL],
+    ["lmstudio", `lmstudio/lmstudio/${EMBEDDING_MODEL}`, `lmstudio/${EMBEDDING_MODEL}`],
+    ["LMStudio", `LMStudio/${EMBEDDING_MODEL}`, `LMStudio/${EMBEDDING_MODEL}`],
+  ])(
+    "predicts the same cold index model that create stores for %s and %s",
+    async (provider, model, expected) => {
+      const adapter = requireEmbeddingAdapter();
+      const config = {
+        models: {
+          providers: {
+            lmstudio: {
+              baseUrl: "http://localhost:1234/v1",
+              params: { preload: false },
+              models: [],
+            },
+          },
+        },
+      } as unknown as OpenClawConfig;
+
+      const result = await adapter.create({ config, provider, model });
+
+      expect(result.runtime?.cacheKeyData).toMatchObject({ model: expected });
+      expect(adapter.resolveIndexModel?.(model, provider)).toBe(expected);
+    },
+  );
+
   it("leases the exact configured alias for preload and embedding requests", async () => {
     const release = vi.fn();
     const acquireLocalService = vi.fn(async (_target: unknown) => ({ release }));

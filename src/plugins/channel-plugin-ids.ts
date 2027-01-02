@@ -14,7 +14,6 @@ export {
 
 export {
   collectConfiguredMemoryEmbeddingStartupProviderOwners,
-  collectRegisteredEmbeddingProviderIds,
   collectUnregisteredConfiguredMemoryEmbeddingProviders,
   resolveChannelPluginIds,
   createGatewayStartupMetadataPluginIdScope,

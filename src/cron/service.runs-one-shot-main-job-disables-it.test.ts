@@ -5,6 +5,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
+import { runCronCommandJob } from "./command-runner.js";
 import { resolveStaleCronDeliveryError } from "./isolated-agent/delivery-dispatch-policy.js";
 import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
@@ -39,7 +40,12 @@ const isolatedJob = (overrides: Partial<CronJobCreate> = {}) =>
   });
 
 async function fixture(
-  options: Partial<Pick<CronServiceDeps, "runIsolatedAgentJob" | "runSessionEvent" | "nowMs">> = {},
+  options: Partial<
+    Pick<
+      CronServiceDeps,
+      "runIsolatedAgentJob" | "runSessionEvent" | "runCommandJob" | "sendCronFailureAlert" | "nowMs"
+    >
+  > = {},
 ) {
   const store = await makeStorePath();
   const clock = createGatewaySchedulerClock(Date.now());
@@ -276,6 +282,53 @@ it("keeps the re-enable attempt after Run now is skipped outside active hours", 
   expect(enabled.state.nextRunAtMs).toBe(now);
   await f.tick(now);
   expect(run).toHaveBeenCalledTimes(2);
+  expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+});
+
+it("keeps the re-enable attempt after Run now fails to start a command", async () => {
+  let now = atMs;
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+    async ({ onDeliverySettled }) => {
+      await onDeliverySettled({ delivered: true, status: "delivered" });
+    },
+  );
+  await using f = await fixture({
+    nowMs: () => now,
+    runCommandJob: runCronCommandJob,
+    sendCronFailureAlert: send,
+  });
+  const { job } = await f.run(
+    isolatedJob({
+      deleteAfterRun: false,
+      delivery: { mode: "none" },
+      payload: { kind: "command", argv: ["openclaw-command-that-does-not-exist"] },
+      failureAlert: {
+        mode: "webhook",
+        to: "https://example.test/alert",
+        after: 1,
+        cooldownMs: 3_600_000,
+      },
+    }),
+  );
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0]?.[0]).toMatchObject({
+    mode: "webhook",
+    to: "https://example.test/alert",
+  });
+  now += 60_000;
+  await f.cron.run(job.id, "force");
+  expect(send).toHaveBeenCalledOnce();
+  expect(f.history(job.id).map((entry) => entry.error)).toEqual([
+    expect.stringContaining("ENOENT"),
+    expect.stringContaining("ENOENT"),
+  ]);
+  now += 1_000;
+  await f.cron.update(job.id, {
+    payload: { kind: "command", argv: [process.execPath, "-e", "console.log('recovered')"] },
+  });
+  expect((await f.cron.update(job.id, { enabled: true })).state.nextRunAtMs).toBe(now);
+  await f.tick(now);
+  expect(f.history(job.id).map((entry) => entry.status)).toEqual(["ok", "error", "error"]);
   expect(f.cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
 });
 

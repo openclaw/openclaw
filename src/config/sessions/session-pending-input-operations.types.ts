@@ -58,11 +58,13 @@ export type PendingInputMutation =
   | (PendingInputSettlementIdentity & {
       kind: "stage";
       expected: PendingInputSnapshot;
+      recordingLeaf?: string | null;
       trackCompletion: boolean;
       inputId: string;
       messageJson: string;
       originSourceJson?: string;
       absorbedIdempotencyKeys?: readonly string[];
+      replacesIdempotencyKey?: string;
     })
   | (PendingInputSettlementIdentity & {
       kind: "complete";

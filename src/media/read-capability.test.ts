@@ -156,6 +156,21 @@ describe("resolveAgentScopedOutboundMediaAccess", () => {
     expect(result.localRoots).not.toContain("/Users/peter/Pictures");
   });
 
+  it("lets the owner attach files from web chat in a group that denies read", () => {
+    const sessionKey = "agent:main:requestchat:group:ops";
+    const result = resolveAgentScopedOutboundMediaAccess({
+      cfg: {
+        tools: { allow: ["read"] },
+        channels: { requestchat: { groups: { ops: { tools: { deny: ["read"] } } } } },
+      },
+      sessionKey,
+      mediaSources: ["/Users/peter/Pictures/photo.png"],
+      requesterOrigin: { sessionKey, messageProvider: "webchat", chatType: "direct" },
+    });
+
+    expect(result.readFile).toBeDefined();
+  });
+
   it("applies the requester's group policy in a session whose key names no group", () => {
     const cfg: OpenClawConfig = {
       tools: { allow: ["read"] },

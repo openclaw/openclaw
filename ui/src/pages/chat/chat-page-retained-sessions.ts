@@ -327,19 +327,25 @@ export class ChatPageRetainedSessions {
     return slots;
   }
 
-  discardPane(paneId: string): void {
-    for (const pane of chatPanesWithin(this.host)) {
-      if (pane.paneId === paneId) {
-        pane.discardStagedAttachments?.();
-      }
-    }
+  discardPane(paneId: string, keepStaged = false): void {
     const context = this.bindings.context();
-    context?.chatAttachmentHandoff.clearPane(paneId);
+    if (!keepStaged) {
+      for (const pane of chatPanesWithin(this.host)) {
+        if (pane.paneId === paneId) {
+          pane.discardStagedAttachments?.();
+        }
+      }
+      context?.chatAttachmentHandoff.clearPane(paneId);
+    }
     this.unbound.delete(paneId);
     if (context) {
       clearPaneSessionHandoffs(context, paneId);
     }
     this.sessionsByPane.delete(paneId);
+  }
+
+  forgetSession(paneId: string, sessionKey: string): void {
+    this.sessionsByPane.get(paneId)?.delete(sessionKey);
   }
 
   readonly removeSession = (

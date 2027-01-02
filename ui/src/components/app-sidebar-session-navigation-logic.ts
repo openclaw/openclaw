@@ -302,6 +302,7 @@ export function buildSidebarSessionNavigationState(input: {
           parentSessionKey: row.parentSessionKey,
           spawnedBy: row.spawnedBy,
           forkSource: row.forkSource,
+          isSideChat: row.createdSurface === "side-chat",
           status: row.status,
           lastRunError: row.lastRunError,
           createdAt: row.createdAt,
