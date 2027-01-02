@@ -124,6 +124,17 @@ struct CommandSessionActionsModifier: ViewModifier {
                 pinned: nil,
                 archived: archived,
                 unread: unread)
+            for chat in unread == false ? self.session.unreadSideChats : [] {
+                try await $0.patchSession(
+                    key: chat.key,
+                    expectedSessionID: chat.sessionId,
+                    label: nil,
+                    category: nil,
+                    color: nil,
+                    pinned: nil,
+                    archived: nil,
+                    unread: false)
+            }
         }
     }
 
@@ -266,12 +277,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 self.snoozeMenu
             }
             self.actionButton(
-                self.session.unread == true
+                self.session.canMarkRead
                     ? OpenClawTextValue.localized("Mark as Read")
                     : OpenClawTextValue.localized("Mark as Unread"),
-                systemImage: self.session.unread == true ? "envelope.open" : "envelope.badge")
+                systemImage: self.session.canMarkRead ? "envelope.open" : "envelope.badge")
             {
-                self.patch(unread: self.session.unread != true)
+                self.patch(unread: !self.session.canMarkRead)
             }
             self.actionButton("Rename…", systemImage: "pencil") {
                 self.beginRename()

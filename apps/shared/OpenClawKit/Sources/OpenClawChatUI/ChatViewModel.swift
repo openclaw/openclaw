@@ -488,6 +488,7 @@ public final class OpenClawChatViewModel {
 
     let haptics: OpenClawChatHaptics
     let transcriptCache: (any OpenClawChatTranscriptCache)?
+    let projectCatalog: ChatProjectCatalog
     @ObservationIgnored
     var transcriptCacheReadTask: Task<Void, Never>?
     @ObservationIgnored
@@ -904,6 +905,8 @@ public final class OpenClawChatViewModel {
         self.displayProfileID = displayProfileID
         self.haptics = haptics
         self.transcriptCache = transcriptCache
+        self.projectCatalog = (transcriptCache as? OpenClawChatSQLiteTranscriptCache)?
+            .projectCatalog ?? ChatProjectCatalog()
         self.loadCachedSessions = loadCachedSessions
         self.modelPickerStore = modelPickerStore
         self.modelPickerFavorites = modelPickerStore.favorites
@@ -1828,6 +1831,14 @@ extension OpenClawChatViewModel {
         clearPendingRuns()
     }
 
+    func clearPreviousTranscriptState() {
+        self.replyTarget = nil
+        self.runMessageScopesByRunID.removeAll()
+        self.provisionalFinalMessagesByID.removeAll()
+        self.sideQuestionIDsByReplyID.removeAll()
+        self.narration = ChatNarration()
+    }
+
     func performReset() async {
         let session = self.currentSessionSnapshot()
         self.isLoading = true
@@ -1843,12 +1854,8 @@ extension OpenClawChatViewModel {
         }
 
         guard self.isCurrentSession(session) else { return }
-        self.replyTarget = nil
-        self.runMessageScopesByRunID.removeAll()
-        self.provisionalFinalMessagesByID.removeAll()
+        self.clearPreviousTranscriptState()
         self.shownReply = nil
-        self.sideQuestionIDsByReplyID.removeAll()
-        self.narration = ChatNarration()
         self.invalidateHistoryCursor(replacingCanonicalHistory: true)
         self.startBootstrap()
     }
