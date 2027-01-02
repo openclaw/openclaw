@@ -83,7 +83,9 @@ const buildQuerySuggestions = (
   label: string;
   value: string;
 }[] => {
-  if (!query.trim()) {
+  // Suggestions complete the active (last) token, so pause once a term is
+  // finished with whitespace; otherwise picking one replaces that term.
+  if (!/\S$/u.test(query)) {
     return [];
   }
   const lastTerm = terms.at(-1);
@@ -131,13 +133,13 @@ const buildQuerySuggestions = (
 };
 
 const applySuggestionToQuery = (query: string, suggestion: string): string => {
-  const trimmed = query.trim();
-  if (!trimmed) {
-    return `${suggestion} `;
+  const suffix = /^[^:\s"]+:$/u.test(suggestion) ? "" : " ";
+  const tokens = extractQueryTerms(query).map((term) => term.raw);
+  if (!tokens.length) {
+    return `${suggestion}${suffix}`;
   }
-  const tokens = extractQueryTerms(trimmed).map((term) => term.raw);
   tokens[tokens.length - 1] = suggestion;
-  return `${tokens.join(" ")} `;
+  return `${tokens.join(" ")}${suffix}`;
 };
 
 const removeQueryToken = (query: string, token: string): string => {

@@ -110,7 +110,7 @@ export async function setAuthProfileOrder(params: {
   });
 }
 
-/** @deprecated Use upsertAuthProfileAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use upsertAuthProfileAsync. Removal is pending until published plugins have migrated. */
 export function upsertAuthProfile(params: {
   profileId: string;
   credential: AuthProfileCredential;
@@ -232,10 +232,7 @@ async function createAuthProfileRemovalTarget(params: {
   profileIds?: ReadonlySet<string>;
   provider?: string;
 }): Promise<AuthProfileRemovalTarget> {
-  const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
-    allowKeychainPrompt: false,
-    inheritedAuthDir: params.agentDir,
-  });
+  const store = await loadRemovalStore(params.agentDir);
   const profileIds =
     params.profileIds ?? new Set(listProfilesForProvider(store, params.provider ?? ""));
   return {

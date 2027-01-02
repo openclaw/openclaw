@@ -16,10 +16,14 @@ import {
   MessageInjectionAuthorityError,
   MessageInjectionTargetUnavailableError,
 } from "../auto-reply/reply/message-injection-authority.js";
+import { isDiskFull } from "../config/sessions/storage-wait.js";
+import { withdrawCronReport } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
+import { isReplyOperationOfferingReminders } from "./reply-operation-reminder-offer.js";
 import {
   noteReplyOperationSteeredUserInput,
   recordAcceptedSteeredInput,
@@ -39,7 +43,6 @@ import {
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
-import { noteSteerSource } from "./session-controller.original-reply.js";
 import {
   getSessionControllerOperation,
   getAttachedBackendAttachment,
@@ -177,7 +180,6 @@ export function captureReplyMessageInjectionTarget(
         getAttachedBackendAttachment(operation) === backendAttachment
           ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
-      recordSteerSource: (profileId) => noteSteerSource(operation, profileId),
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
@@ -200,11 +202,19 @@ export function captureReplyMessageInjectionTarget(
 }
 
 /** Sender ceiling of the agent run this operation serves, recorded on its source adapter. */
-export function readReplyOperationPermissionCeiling(operation: ReplyOperation) {
+export function readReplyOperationPermissionCeiling(
+  operation: ReplyOperation,
+  options?: { forRestart: true },
+) {
   const claim = getSessionControllerEntryForOperation(operation).mailbox?.claim;
   return claim?.operation === operation
-    ? claim.inputs.find((input) => input.sourceAdapter?.permissionCeiling)?.sourceAdapter
-        ?.permissionCeiling
+    ? claim.inputs
+        .map(
+          ({ sourceAdapter }) =>
+            sourceAdapter?.permissionCeiling ??
+            (options?.forRestart && sourceAdapter?.senderPermissionMode),
+        )
+        .find((mode) => mode !== undefined)
     : undefined;
 }
 
@@ -213,6 +223,7 @@ function resolveReplyMessageInjectionRejection(params: {
   options?: ReplyBackendQueueMessageOptions;
   requesterToolAuthority?: ReplyMessageInjectionOptions["requesterToolAuthority"];
   inboundAudio?: boolean;
+  fromChatWindow?: true;
   personalToolParticipant?: ReplyMessageInjectionOptions["personalToolParticipant"];
   allowPendingUserInputAnswer?: false;
   assertCurrent?: () => void;
@@ -299,7 +310,8 @@ function resolveReplyMessageInjectionRejection(params: {
   const directTurn = operationState.turnKind === "direct";
   if (
     directTurn &&
-    (params.inboundAudio || hasInboundAudio({ media: params.options?.media })) &&
+    (hasInboundAudio({ media: params.options?.media }) ||
+      (params.inboundAudio && backend?.kind === "cli")) &&
     !promptInputMedia(params.options).audio
   ) {
     return { reason: "audio_input_unsupported" };
@@ -307,6 +319,7 @@ function resolveReplyMessageInjectionRejection(params: {
   return resolveReplyBackendMessageInjectionRejection({
     ...params,
     directTurn,
+    offeringReminders: isReplyOperationOfferingReminders(operation),
     options:
       directTurn &&
       params.options?.isInboundUserMessage &&
@@ -391,6 +404,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   }
   const {
     canAdmit,
+    waitForAutomation,
     toolAuthorityOverlay: incomingOverlay,
     allowCollaborativeSteering,
     requesterToolAuthority,
@@ -400,7 +414,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
-    orchestratorProfileId,
+    fromChatWindow,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -423,7 +437,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     const availability =
       canAdmit?.() === false
         ? { reason: "injection_unavailable" as const }
-        : owner.resolve({ inboundAudio, assertCurrent: assertSourceCurrent });
+        : owner.resolve({ inboundAudio, fromChatWindow, assertCurrent: assertSourceCurrent });
     const acceptance = Promise.resolve(false);
     void acceptance.then((accepted) => backendOptions.onQueueAccepted?.(accepted));
     return {
@@ -501,14 +515,16 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
-    canAdmit?.() === false
+  const resolved: ReplyMessageInjectionResolution = waitForAutomation
+    ? { reason: "input_visibility_mismatch" }
+    : canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
           options: queueOptions,
           requesterToolAuthority,
           personalToolParticipant: toolAuthorityOverlay ?? personalToolParticipant,
           inboundAudio,
+          fromChatWindow,
           allowPendingUserInputAnswer,
           assertCurrent: sourceBound ? assertSourceCurrent : undefined,
           preparation:
@@ -581,6 +597,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     return { targetRunId: target.runId, acceptance, outcome };
   }
   const targetRunId = normalizeOptionalString(resolved.backend.runId);
+  withdrawCronReport(targetRunId);
   const userTurnTranscriptRecorder = queueOptions?.userTurnTranscriptRecorder;
   const idempotencyKey = userTurnTranscriptRecorder?.message?.idempotencyKey;
   let admissions = idempotencyKey
@@ -637,9 +654,6 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
-    if (accepted) {
-      owner.recordSteerSource?.(orchestratorProfileId);
-    }
     if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
       owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
     }
@@ -688,7 +702,8 @@ async function beginPreparedReplyMessageInjectionTarget(
       accepted: queueAccepted,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
     if (
-      options?.steeringTiming === "after-tool" &&
+      (options?.steeringTiming === "after-tool" ||
+        (options?.steeringTiming === "after-step" && options.isInboundUserMessage)) &&
       !queueAccepted &&
       outcome.status === "failed" &&
       outcome.error instanceof MessageInjectionAuthorityError
@@ -713,9 +728,17 @@ async function beginPreparedReplyMessageInjectionTarget(
         recordParticipant();
         settleAcceptance(true);
         if (result?.transcriptCommit === "unconfirmed") {
-          return { status: "indeterminate", errorMessage: result.errorMessage };
+          return {
+            status: "indeterminate",
+            errorMessage: result.errorMessage,
+            diskFull: isDiskFull(result.cause) || undefined,
+          };
         }
         if (targetRunId) {
+          const run = getAgentRunContext(targetRunId);
+          if (run?.peerRunJoinable && options?.mayJoinPeerRun) {
+            run.peerRunJoined = true;
+          }
           await userTurnTranscriptRecorder?.confirmSteerTargetRunIdForPersistence?.(
             targetRunId,
             nativeInputIdentity,

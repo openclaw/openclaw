@@ -22,7 +22,8 @@ function oversizedToolCallArgumentsError(): Error {
 
 type NormalizedOpenAICompletionsDelta = {
   delta: ChatCompletionChunk.Choice.Delta;
-  toolCalls: ChatCompletionToolCallDelta[];
+  toolCalls: (ChatCompletionToolCallDelta & { buffered?: true })[];
+  buffered?: true;
 };
 
 export function createOpenAIEncryptedToolCallReasoningTracker() {
@@ -102,24 +103,73 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
   );
 }
 
-export function createOpenAICompletionsToolCallDeltaNormalizer(): (
+export type OpenAICompletionsToolCallDeltaNormalizer = ((
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
-) => NormalizedOpenAICompletionsDelta[] {
+) => NormalizedOpenAICompletionsDelta[]) & { settle: () => void; discardedLegacyCall?: boolean };
+
+export function createOpenAICompletionsToolCallDeltaNormalizer(): OpenAICompletionsToolCallDeltaNormalizer {
   let sawModernToolCall = false;
   let pendingLegacyArgumentBytes = 0;
   let pendingFollowingDeltaBytes = 0;
   let pendingLegacyToolCall: ChatCompletionToolCallDelta | undefined;
-  type ModernArgumentState = { bytes: number; pendingHighSurrogate: boolean };
+  type ModernArgumentState = {
+    bytes: number;
+    pendingHighSurrogate: boolean;
+    sawArguments: boolean;
+    nullOnly: boolean;
+  };
   const modernArguments = new Map<number | string, ModernArgumentState>();
   const pendingFollowingDeltas: ChatCompletionChunk.Choice.Delta[] = [];
 
-  const takePendingFollowingDeltas = (): NormalizedOpenAICompletionsDelta[] => {
-    pendingFollowingDeltaBytes = 0;
-    return pendingFollowingDeltas.splice(0).map((delta) => ({ delta, toolCalls: [] }));
+  const discardPendingLegacyCall = () => {
+    if (pendingLegacyToolCall) {
+      normalize.discardedLegacyCall = true;
+      pendingLegacyArgumentBytes = 0;
+      pendingLegacyToolCall = undefined;
+    }
   };
 
-  return (delta, finishReason) => {
+  // `null` means "no arguments yet" while the stream is open. A call that only
+  // ever carried `null` still settles with no arguments, so keep the same
+  // malformed-arguments rejection the re-encode path produced before. Called at
+  // a finish_reason and again at the end of the stream, because managed streams
+  // may terminate on a clean [DONE] without one.
+  const settle = () => {
+    discardPendingLegacyCall();
+    if ([...new Set(modernArguments.values())].some((state) => state.nullOnly)) {
+      parseTerminalToolCallArguments(null);
+    }
+  };
+  const rejectSettledNullArguments = (
+    finishReason: ChatCompletionChunk.Choice["finish_reason"],
+  ) => {
+    if (finishReason) {
+      settle();
+    }
+  };
+
+  const takePendingFollowingDeltas = (): NormalizedOpenAICompletionsDelta[] => {
+    pendingFollowingDeltaBytes = 0;
+    return pendingFollowingDeltas
+      .splice(0)
+      .map((delta) => ({ delta, toolCalls: [], buffered: true }));
+  };
+
+  const normalize: OpenAICompletionsToolCallDeltaNormalizer = (delta, finishReason) => {
+    const normalized = normalizeDelta(delta, finishReason);
+    // Evaluate after this delta updated the per-call state, so a finish delta
+    // that carries the real arguments in the same chunk is not rejected.
+    rejectSettledNullArguments(finishReason);
+    return normalized;
+  };
+  normalize.settle = settle;
+  return normalize;
+
+  function normalizeDelta(
+    delta: ChatCompletionChunk.Choice.Delta,
+    finishReason: ChatCompletionChunk.Choice["finish_reason"],
+  ): NormalizedOpenAICompletionsDelta[] {
     const ordinaryDelta = { ...delta };
     delete ordinaryDelta.function_call;
     delete ordinaryDelta.tool_calls;
@@ -127,10 +177,11 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
       const toolCalls = delta.tool_calls.map((rawToolCall) => {
         const rawArguments: unknown = rawToolCall.function?.arguments;
         const toolCall =
-          rawArguments === undefined || typeof rawArguments === "string"
+          rawArguments === undefined || rawArguments === null || typeof rawArguments === "string"
             ? rawToolCall
             : {
                 ...rawToolCall,
+                buffered: true as const,
                 function: {
                   ...rawToolCall.function,
                   arguments: JSON.stringify(parseTerminalToolCallArguments(rawArguments)),
@@ -141,6 +192,8 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
           (toolCall.id ? modernArguments.get(toolCall.id) : undefined) ?? {
             bytes: 0,
             pendingHighSurrogate: false,
+            sawArguments: false,
+            nullOnly: false,
           };
         if (index !== undefined) {
           modernArguments.set(index, state);
@@ -149,6 +202,15 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
           modernArguments.set(toolCall.id, state);
         }
         const argumentDelta = toolCall.function?.arguments ?? "";
+        // Presence follows the normalized argument text: an object continuation
+        // is serialized before this point, so it counts as received arguments
+        // rather than leaving the call stuck in the null-only state.
+        if (rawArguments === null) {
+          state.nullOnly = !state.sawArguments;
+        } else if (argumentDelta.length > 0) {
+          state.sawArguments = true;
+          state.nullOnly = false;
+        }
         const append = measureUtf8AppendBytes(state.pendingHighSurrogate, argumentDelta);
         state.bytes += append.bytes;
         if (state.bytes > MAX_BUFFERED_TOOL_CALL_ARGUMENT_BYTES) {
@@ -161,6 +223,7 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
       sawModernToolCall = true;
       pendingLegacyArgumentBytes = 0;
       pendingLegacyToolCall = undefined;
+      rejectSettledNullArguments(finishReason);
       return [...precedingDeltas, { delta: ordinaryDelta, toolCalls }];
     }
 
@@ -223,41 +286,51 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
       pendingLegacyArgumentBytes = 0;
       return [
         ...leadingDeltas,
-        { delta: {}, toolCalls: [confirmedLegacyToolCall] },
+        { delta: {}, toolCalls: [confirmedLegacyToolCall], buffered: true },
         ...takePendingFollowingDeltas(),
       ];
     }
 
     if (finishReason) {
-      pendingLegacyArgumentBytes = 0;
-      pendingLegacyToolCall = undefined;
+      discardPendingLegacyCall();
       return [...leadingDeltas, ...takePendingFollowingDeltas()];
     }
 
     return leadingDeltas;
-  };
+  }
 }
 
 export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {
     allowSilentToolCallPromotion?: boolean;
+    preserveEmptyToolFinish?: boolean;
     onConfirmedToolCall?: (block: ToolCall, contentIndex: number) => void;
   } = {},
 ): void {
   const isToolCall = (block: AssistantMessage["content"][number]): block is ToolCall =>
     block.type === "toolCall";
   const hasToolCalls = output.content.some(isToolCall);
+  const hasVisibleText = () =>
+    output.content.some((block) => block.type === "text" && block.text.trim().length > 0);
 
   if (output.stopReason === "toolUse" && !hasToolCalls) {
-    output.stopReason = "stop";
+    if (!options.preserveEmptyToolFinish || hasVisibleText()) {
+      output.stopReason = "stop";
+    } else {
+      output.content = output.content.filter(
+        (block) =>
+          block.type !== "thinking" || block.thinking !== "" || block.thinkingSignature != null,
+      );
+    }
+    return;
   }
 
   if (
     output.stopReason === "stop" &&
     hasToolCalls &&
     options.allowSilentToolCallPromotion !== false &&
-    !output.content.some((block) => block.type === "text" && block.text.trim().length > 0)
+    !hasVisibleText()
   ) {
     output.stopReason = "toolUse";
   }

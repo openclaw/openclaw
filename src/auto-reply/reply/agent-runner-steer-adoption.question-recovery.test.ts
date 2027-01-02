@@ -17,6 +17,11 @@ import {
   withQuestionGateway,
 } from "../../agents/harness/gateway-question.test-support.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import {
+  noteReplyOperationSourceReply,
+  owesJoinedChannelReply,
+} from "../../sessions/reply-operation-steered-input.js";
+import type { ReplyBackendMessageInjectionV2 } from "../../sessions/session-controller.backend-contracts.js";
 import type { ReplyBackendQueueMessageResult } from "../../sessions/session-controller.contracts.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { captureSessionControllerSourceSettlement } from "../../sessions/session-controller.mailbox.js";
@@ -36,7 +41,8 @@ import {
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
 import { withQuestionCreator } from "./reply-run-question.test-support.js";
-import { createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { attachScheduledClaim, createQueueTestRun } from "./reply-tool-authority.test-support.js";
+import { shouldWaitForAutomation } from "./steering-delivery-preparation.js";
 
 const text = "candidate committed answer";
 type QueueOptions = Parameters<typeof steerActiveSessionWithOptionalDeliveryWait>[2];
@@ -59,12 +65,109 @@ function startSteer(
 }
 
 describe("question response custody through reply adoption", () => {
-  it.for(["hidden", "silent"])("queues DMs in order behind %s runs", async (mode, { signal }) => {
+  it("lets an announcing job answer a channel while keeping web chat separate", () => {
+    const runId = "announcing-channel";
+    registerAgentRunContext(runId, {
+      cronRunsByJobId: new Map([["job", { nextCheckEnabled: false }]]),
+    });
+    try {
+      expect(shouldWaitForAutomation(runId, "telegram")).toBe(false);
+      expect(shouldWaitForAutomation(runId, "webchat")).toBe(true);
+    } finally {
+      clearAgentRunContext(runId);
+    }
+  });
+  const chat = { channel: "telegram", to: "1001", accountId: "default" };
+  it.for([
+    { label: "the same chat", route: chat, joins: true },
+    { label: "the same topic", route: { ...chat, threadId: 7 }, threadId: 7, joins: true },
+    { label: "another chat", route: { ...chat, to: "1002" }, joins: false },
+    { label: "another topic", route: { ...chat, threadId: 7 }, threadId: 8, joins: false },
+    { label: "another bot account", route: { ...chat, accountId: "second" }, joins: false },
+    { label: "no resolved chat", route: undefined, joins: false },
+    {
+      label: "the same chat and a webhook",
+      route: chat,
+      delivery: {
+        mode: "announce" as const,
+        completionDestination: { mode: "webhook" as const, to: "https://example.invalid/hook" },
+      },
+      joins: false,
+    },
+  ])("joins=$joins when the job reports to $label", async (row) => {
+    const message = createQueueTestRun({
+      prompt: "check in",
+      messageId: row.label,
+      originatingChannel: "telegram",
+      originatingTo: "1001",
+      originatingThreadId: row.threadId,
+    });
+    await withQuestionCreator(
+      `agent:main:${row.label}`,
+      message,
+      async (operation, fingerprint) => {
+        const queueMessage = vi.fn(async () => {});
+        const state: ReplyOperationRunState = {};
+        const release = attachScheduledClaim(operation, row.route, row.delivery);
+        try {
+          attachSteerBackend(operation, fingerprint, { runId: "scheduled-work", queueMessage });
+          await startSteer(`agent:main:${row.label}`, message, operation, vi.fn(), state);
+        } finally {
+          release();
+        }
+        expect(queueMessage).toHaveBeenCalledTimes(row.joins ? 1 : 0);
+        expect(owesJoinedChannelReply(operation)).toBe(row.joins);
+        if (!row.joins) {
+          expect(state.admission).toMatchObject({ mode: "followup" });
+        }
+      },
+    );
+  });
+  it.for([
+    { label: "the job's report was still being sent", withdrawn: false },
+    { label: "the message was taken back before the agent read it", withdrawn: true },
+  ])(
+    "counts a message as joined only once the agent has it: $label",
+    async ({ label, withdrawn }) => {
+      const key = `agent:main:${label}`;
+      const message = createQueueTestRun({
+        prompt: "check in",
+        messageId: label,
+        originatingChannel: "telegram",
+        originatingTo: "1001",
+      });
+      await withQuestionCreator(key, message, async (operation, fingerprint) => {
+        let owedWhileQueued: boolean | undefined;
+        const queueMessage = vi.fn<ReplyBackendMessageInjectionV2["queueMessage"]>(
+          async (_text, options) => {
+            options?.onQueueAccepted?.(true);
+            owedWhileQueued = owesJoinedChannelReply(operation);
+            if (withdrawn) {
+              throw new MessageInjectionWithdrawnError("taken back");
+            }
+            noteReplyOperationSourceReply(operation);
+          },
+        );
+        const release = attachScheduledClaim(operation, chat);
+        try {
+          attachSteerBackend(operation, fingerprint, { runId: "scheduled-work", queueMessage });
+          await startSteer(key, message, operation, vi.fn(), {});
+        } finally {
+          release();
+        }
+        expect(queueMessage).toHaveBeenCalledOnce();
+        expect(owedWhileQueued).toBe(false);
+        expect(owesJoinedChannelReply(operation)).toBe(!withdrawn);
+      });
+    },
+  );
+  const owners = ["hidden", "silent", "checking", "no_change"];
+  it.for(owners)("queues behind %s runs", async (mode, { signal }) => {
     const key = `agent:main:${mode}-followup`;
     const first = createQueueTestRun({
       prompt: "first input",
       messageId: `${mode}-first`,
-      originatingChannel: "telegram",
+      originatingChannel: mode === "checking" || mode === "no_change" ? "webchat" : "telegram",
     });
     const firstEntered = createDeferred();
     const secondEntered = createDeferred();
@@ -93,14 +196,40 @@ describe("question response custody through reply adoption", () => {
           "accepted-backing-work",
           mode === "silent"
             ? { sessionEventDelivery: false }
-            : { isControlUiVisible: false, projectSessionMessages: false },
+            : mode === "hidden"
+              ? { isControlUiVisible: false, projectSessionMessages: false }
+              : {
+                  cronRunsByJobId: new Map([
+                    [
+                      "job",
+                      {
+                        nextCheckEnabled: false,
+                        ...(mode === "no_change"
+                          ? { result: { outcome: "no_change" as const } }
+                          : {}),
+                      },
+                    ],
+                  ]),
+                },
         );
         for (const run of [
           first,
           { ...first, prompt: "second input", messageId: `${mode}-second` },
         ]) {
           const state: ReplyOperationRunState = {};
-          await startSteer(key, run, operation, followup, state);
+          const adoption = startSteer(key, run, operation, followup, state);
+          if (mode === "checking" && run !== first) {
+            const input = run.controllerInput;
+            if (!input) {
+              throw new Error("Missing parked control input");
+            }
+            input.steer = {
+              timing: "after-tool",
+              requestedAtSequence: input.sequence,
+              retry: async () => undefined,
+            };
+          }
+          await adoption;
           expect(state.admission).toEqual({
             status: "accepted",
             mode: "followup",
@@ -194,7 +323,7 @@ describe("question response custody through reply adoption", () => {
     });
   });
 
-  it.each(["confirmed", "unconfirmed", "backend-error"] as const)(
+  it.each(["confirmed", "unconfirmed", "disk-full", "backend-error"] as const)(
     "retains accepted input until its %s outcome settles",
     async (confirmation) => {
       const key = `agent:main:accepted-steer-abort-${confirmation}`;
@@ -282,7 +411,13 @@ describe("question response custody through reply adoption", () => {
             if (confirmation === "backend-error") {
               delivery.reject(new Error("backend failed after accepting input"));
             } else {
-              delivery.resolve({ transcriptCommit: "unconfirmed", errorMessage });
+              delivery.resolve({
+                transcriptCommit: "unconfirmed",
+                errorMessage,
+                ...(confirmation === "disk-full"
+                  ? { cause: Object.assign(new Error("write failed"), { code: "ENOSPC" }) }
+                  : {}),
+              });
             }
             const result = await adoption;
             expect(state.admission).toEqual({
@@ -291,7 +426,10 @@ describe("question response custody through reply adoption", () => {
             });
             expect(result).toMatchObject({
               isError: true,
-              text: "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
+              text:
+                confirmation === "disk-full"
+                  ? "The disk is full, so OpenClaw could not confirm your last message. Free up space on the computer running OpenClaw, then check the conversation before sending it again."
+                  : "OpenClaw could not confirm that input. It was not sent again; check the conversation before retrying.",
             });
           }
           expect(adopted).toHaveBeenCalledOnce();

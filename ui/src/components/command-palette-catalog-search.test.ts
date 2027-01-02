@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   type CommandPaletteItem,
   filterCommandPaletteItems,
@@ -108,4 +108,159 @@ it("keeps a named setting before the catalog cap excludes loose matches", () => 
   const items = mergeCommandPaletteItems(commands, []);
   expect(items[0]?.id).toBe("named");
   expect(items.filter((item) => catalogItems.some(({ id }) => id === item.id))).toHaveLength(10);
+});
+
+it("preserves exact rank and stable label order across >10 ties, NFC/NFD queries, and mutated items", () => {
+  const catalogItems: CommandPaletteItem[] = [
+    {
+      id: "nfd-cafe",
+      label: "Cafe\u0301 settings",
+      icon: "settings",
+      category: "settings",
+      action: "nav:cafe",
+    },
+    ...Array.from({ length: 15 }, (_, index) => ({
+      id: `sub-${index}`,
+      label: `Run ${String(15 - index).padStart(2, "0")} alpha`,
+      icon: "settings" as const,
+      category: "settings" as const,
+      action: `nav:sub-${index}`,
+    })),
+    {
+      id: "tie-first",
+      label: "Alpha",
+      icon: "settings",
+      category: "settings",
+      action: "nav:tie-1",
+    },
+    {
+      id: "tie-second",
+      label: "Alpha",
+      icon: "settings",
+      category: "settings",
+      action: "nav:tie-2",
+    },
+    {
+      id: "prefix-a",
+      label: "Alpha beta",
+      icon: "settings",
+      category: "settings",
+      action: "nav:prefix-a",
+    },
+    {
+      id: "model-hit",
+      label: "Workspace",
+      primaryModel: "alpha-pro",
+      icon: "settings",
+      category: "models",
+      action: "nav:model",
+    },
+  ];
+  const nfcResult = filterCommandPaletteItems({
+    query: "caf\u00e9",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  expect(nfcResult.named.map((item) => item.id)).toEqual(["nfd-cafe"]);
+
+  const alphaResult = filterCommandPaletteItems({
+    query: "alpha",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+    primaryModelSearch: true,
+  });
+  expect(alphaResult.named.map((item) => item.id)).toEqual([
+    "tie-first",
+    "tie-second",
+    "prefix-a",
+    "sub-14",
+    "sub-13",
+    "sub-12",
+    "sub-11",
+    "sub-10",
+    "sub-9",
+    "sub-8",
+  ]);
+  expect(alphaResult.more).toEqual([]);
+
+  catalogItems[0]!.label = "Renamed target";
+  const mutatedResult = filterCommandPaletteItems({
+    query: "renamed",
+    includeSlashCommands: false,
+    catalogItems,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  expect(mutatedResult.named.map((item) => item.id)).toEqual(["nfd-cafe"]);
+});
+
+it("caches Unicode NFC normalization across interleaved catalogs and repeated keystrokes", () => {
+  const primaryCatalog: CommandPaletteItem[] = Array.from({ length: 250 }, (_, index) => ({
+    id: `item-${index}`,
+    label: `Alpha ${index} command`,
+    description: `Runs primary workflow ${index}`,
+    searchText: `primary-alias-${index}`,
+    primaryModel: "gpt-default",
+    icon: "settings",
+    category: "skills",
+    action: `skill:primary:${index}`,
+  }));
+  const secondaryCatalog: CommandPaletteItem[] = Array.from({ length: 250 }, (_, index) => ({
+    id: `item-${index}`,
+    label: `Bravo ${index} command`,
+    description: `Runs secondary workflow ${index}`,
+    searchText: `secondary-alias-${index}`,
+    primaryModel: "gpt-default",
+    icon: "settings",
+    category: "skills",
+    action: `skill:secondary:${index}`,
+  }));
+  filterCommandPaletteItems({
+    query: "a",
+    includeSlashCommands: false,
+    catalogItems: primaryCatalog,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  filterCommandPaletteItems({
+    query: "b",
+    includeSlashCommands: false,
+    catalogItems: secondaryCatalog,
+    desktopAvailable: false,
+    custodianAvailable: false,
+  });
+  const normalizeSpy = vi.spyOn(String.prototype, "normalize");
+  try {
+    const first = filterCommandPaletteItems({
+      query: "alpha 42",
+      includeSlashCommands: false,
+      catalogItems: primaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    const second = filterCommandPaletteItems({
+      query: "bravo 42",
+      includeSlashCommands: false,
+      catalogItems: secondaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    const returned = filterCommandPaletteItems({
+      query: "primary-alias-42",
+      includeSlashCommands: false,
+      catalogItems: primaryCatalog,
+      desktopAvailable: false,
+      custodianAvailable: false,
+    });
+    expect(first.named.map((item) => item.action)).toEqual(["skill:primary:42"]);
+    expect(second.named.map((item) => item.action)).toEqual(["skill:secondary:42"]);
+    expect(returned.more.map((item) => item.action)).toEqual(["skill:primary:42"]);
+    expect(normalizeSpy.mock.calls.length).toBeLessThan(120);
+  } finally {
+    normalizeSpy.mockRestore();
+  }
 });

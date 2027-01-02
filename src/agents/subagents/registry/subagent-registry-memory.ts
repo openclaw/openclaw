@@ -27,6 +27,7 @@ import {
 import {
   isSubagentCancellationNotice,
   runWithSubagentCompletionBatchAuthority,
+  hasSameCompletionRequester,
   selectCompletionAuthorityBatch,
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
@@ -402,6 +403,13 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     return undefined;
   }
 
+  releaseRequesterTurn(entry: SubagentRunRecord): void {
+    const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(entry));
+    if (custody) {
+      custody.requesterCompletion = undefined;
+    }
+  }
+
   recordRequesterCompletion(sessionKey: string, agentId: string, runId: string): void {
     for (const child of getSubagentRunsForRequesterSession(sessionKey)) {
       const custody = this.completionAuthorities.get(getSubagentRunRuntimeKey(child));
@@ -463,6 +471,13 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
       this.currentValue(anchor),
       this.completionAuthorities,
       this.retiredCompletionEntries,
+    );
+  }
+
+  hasSameCompletionRequester(observed: readonly SubagentRunRecord[]): boolean {
+    return hasSameCompletionRequester(
+      observed.map((entry) => this.currentValue(entry)),
+      this.completionAuthorities,
     );
   }
 

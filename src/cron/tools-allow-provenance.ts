@@ -36,8 +36,9 @@ export function normalizeCronAuthenticatedChannelRequester(
     typeof input.accountId === "string" ? input.accountId : undefined,
   );
   const senderId = normalizeOptionalString(input.senderId);
+  const { chatType } = input;
   return channel && accountId && senderId
-    ? { version: 1, channel, accountId, senderId }
+    ? { version: 1, channel, accountId, senderId, ...(chatType === "direct" && { chatType }) }
     : undefined;
 }
 

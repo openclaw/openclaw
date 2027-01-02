@@ -27,7 +27,6 @@ import { Menu, type MenuEntry } from "./solid/menu.tsx";
 import {
   SessionGlyph,
   TeamSessionSlots,
-  sessionRunVisibility,
   type TeamSessionSlotsProps,
 } from "./solid/session-presentation.tsx";
 import "../styles/sidebar-agent-roster.css";
@@ -58,6 +57,7 @@ function cachedRosterCards(host: RosterHost) {
 export function SidebarAgentRoster(props: {
   host: RosterHost;
   active: boolean;
+  roster: RosterHost["sessionData"]["rosterSnapshot"];
   sections: SidebarVisibleSections["sections"];
 }) {
   const context = useApplication();
@@ -66,7 +66,7 @@ export function SidebarAgentRoster(props: {
   const host = createParkedProjection(() => hostProjection().read(), presented);
   const agents = projectOwner(context.agents, (owner) => owner);
   const isDeleting = (id: string) => agents.read().isDeleting(id);
-  const snapshot = createParkedProjection(() => host().sessionData.rosterSnapshot, presented);
+  const snapshot = createParkedProjection(() => props.roster, presented);
   const cached = createMemo(() => cachedRosterCards(host()));
   const cards = createParkedProjection(() => {
     if (cached()) {
@@ -122,7 +122,6 @@ export function SidebarAgentRoster(props: {
     presented,
   );
   const pinnedCards = createMemo(() => cards().filter((card) => pinnedIds().has(card.id)));
-  // Groups have variable heights; only fixed-height links belong in the agent window.
   const sessionCards = createMemo(() => cards().filter((card) => sessionSection(card.id)));
   const emptyCards = createMemo(() =>
     cards().filter((card) => !pinnedIds().has(card.id) && !sessionSection(card.id)),
@@ -306,7 +305,6 @@ export function SidebarAgentRoster(props: {
                               circular
                               content={<AgentIdentityAvatar agent={card()} />}
                               running={card().activeNow}
-                              runVisibility={sessionRunVisibility}
                             />
                           </span>
                           <span class="sidebar-pinned-agent__name">{card().name}</span>
@@ -409,6 +407,8 @@ export function SidebarAgentRoster(props: {
           top: position(),
         }}
         onFocusIn={() => rosterWindow.focus(card().id)}
+        data-index={rosterWindow.index(card().id)}
+        ref={rosterWindow.measure()}
         data-agent-group={card().id}
         aria-label={card().name}
       >
@@ -441,7 +441,6 @@ export function SidebarAgentRoster(props: {
                     circular
                     content={<AgentIdentityAvatar agent={card()} />}
                     running={card().activeNow}
-                    runVisibility={sessionRunVisibility}
                   />
                 }
               >
@@ -458,6 +457,14 @@ export function SidebarAgentRoster(props: {
               </Show>
             </span>
           </a>
+          <Show when={main()?.unread}>
+            <span
+              class="session-unread-dot"
+              role="img"
+              aria-label={t("sessionsView.unread")}
+              title={t("sessionsView.unread")}
+            />
+          </Show>
           <span class="sidebar-agent-roster__signals">
             <TeamSessionSlots {...headerSummary()} />
           </span>

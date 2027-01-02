@@ -2,18 +2,26 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  DatabaseSearchCapabilityUnavailableError,
+  resolveMemorySearchStaleness,
+} from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
-import { describe, expect, it, vi } from "vitest";
+import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
+import { describe, expect, it, vi, type MockInstance } from "vitest";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import * as memoryCpuWorkerRuntime from "./manager-cpu-worker-runtime.js";
 import {
+  countMemoryIndexFtsMatches,
   createManagerIndexFixture,
   holdMemoryTestOperation as hold,
 } from "./manager-index.test-support.js";
+import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
 
 const memoryWarnings = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/memory-core-host-engine-foundation", async (original) => {
@@ -133,6 +141,34 @@ describe("memory index", () => {
     await expect(manager.search("alpha")).rejects.toBe(failure);
     expect(sync).toHaveBeenCalledOnce();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "publishes and clears unreadable-file warnings after background reconciliation",
+    async () => {
+      const manager = await syncedKeyword();
+      const locked = path.join(fixture.paths.memory, "2026-01-12.md");
+      await fs.chmod(locked, 0o000);
+      try {
+        await writeMemory("sibling.md", "A readable pangolin note.");
+        serving(manager).dirty = true;
+        await searchSync(manager);
+        const status = await manager.statusAsync();
+        expect(resolveMemorySearchStaleness(status)).toMatchObject({
+          stale: true,
+          warning: expect.stringContaining('memory file "memory/2026-01-12.md" (EACCES)'),
+          action: "Make the file readable or remove it from the memory paths.",
+        });
+        expect(await manager.search("pangolin", { minScore: 0 })).toEqual(
+          matchingHit({ path: "memory/sibling.md" }),
+        );
+      } finally {
+        await fs.chmod(locked, 0o600);
+      }
+      serving(manager).dirty = true;
+      await searchSync(manager);
+      expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    },
+  );
 
   it.each(["bootstrap", "recovery"])("keeps nested %s failure details redacted", async (mode) => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
@@ -438,11 +474,11 @@ describe("memory index", () => {
   });
 
   it("keeps remember-only session transcripts out of ordinary manager searches", async () => {
-    const manager = await getFreshManager(keywordConfig({ rememberAcrossConversations: true }));
-    if (!manager.status().fts?.available) {
+    const cfg = keywordConfig({ rememberAcrossConversations: true });
+    const idle = await getFreshManager(cfg);
+    if (!idle.status().fts?.available) {
       return;
     }
-
     await seedMemoryIndexSessionTranscript({
       sessionId: "remember-only",
       messages: [
@@ -454,6 +490,18 @@ describe("memory index", () => {
       ],
     });
 
+    await idle.sync({ reason: "test", force: true });
+    expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
+    const plugins = {
+      entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+    };
+    for (const deny of ["memory_search", "memory-core"]) {
+      const denied = await getFreshManager({ ...cfg, plugins, tools: { deny: [deny] } });
+      await denied.sync({ reason: "test", force: true });
+      expect(countMemoryIndexFtsMatches(denied.status().dbPath!, "NEBULA")).toBe(0);
+    }
+
+    const manager = await getFreshManager({ ...cfg, plugins });
     await manager.sync({ reason: "test", force: true });
 
     const query = "Recall-only canary NEBULA-47";
@@ -463,6 +511,53 @@ describe("memory index", () => {
       sources: ["sessions"],
     });
     expect(trustedResults[0]?.source).toBe("sessions");
+
+    const paused = await getFreshManager(cfg);
+    await paused.sync({ reason: "cli", force: true });
+    const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
+    expect(saved[0]?.source).toBe("sessions");
+
+    const chatsOnly = await getFreshManager(
+      keywordConfig({ rememberAcrossConversations: true, sources: ["sessions"] }),
+    );
+    await expect(chatsOnly.search(query, { minScore: 0 })).resolves.toEqual([]);
+    expect(chatsOnly.status().custom?.indexIdentity).toMatchObject({ code: "sources" });
+  });
+
+  it("refreshes the calling agent once and prunes only deleted chats afterward", async () => {
+    const manager = await getFreshManager({
+      ...createCfg({ provider: "local", rememberAcrossConversations: true }),
+      plugins: {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              agentId: "work",
+              inboundPolicy: "allowlist",
+              realtime: { enabled: true, fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+    });
+    const seed = (sessionId: string) =>
+      seedMemoryIndexSessionTranscript({
+        sessionId,
+        messages: [{ role: "assistant", timestamp: Date.now(), content: `Trip to ${sessionId}.` }],
+      });
+    await seed("paris");
+    await seed("rome");
+    const matches = (city: string) => countMemoryIndexFtsMatches(manager.status().dbPath!, city);
+    await manager.sync({ reason: "voice-fast-context" });
+    expect(matches("paris")).toBe(1);
+    await cleanupSessionLifecycleArtifacts({
+      agentId: "main",
+      sessionKey: "agent:main:memory:paris",
+      storePath: path.join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json"),
+    });
+    await seed("dublin");
+    await manager.sync({ reason: "reconcile" });
+    expect([matches("paris"), matches("rome"), matches("dublin")]).toEqual([0, 1, 0]);
   });
 
   it.each([false, true])(
@@ -634,6 +729,81 @@ describe("memory index", () => {
     }
   });
 
+  it("keeps shared build warnings separate through two queued builds", async () => {
+    const manager = await syncedKeyword();
+    const dbPath = manager.status().dbPath;
+    if (!dbPath) {
+      throw new Error("Expected a builtin memory database");
+    }
+    const unrelated = await waitForMemoryReindexLock(`${dbPath}.other`);
+    expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    const builds = [waitForMemoryReindexLock(dbPath)];
+    builds.push(waitForMemoryReindexLock(dbPath, { waitForActive: true }));
+    builds.push(waitForMemoryReindexLock(dbPath, { waitForActive: true }));
+    try {
+      for (const next of builds) {
+        const build = await next;
+        const status = await manager.statusAsync();
+        expect(status.dirty).toBe(false);
+        expect(resolveMemorySearchStaleness(status)?.warning).toBe(
+          "Memory index has pending updates. Results use the last published index.",
+        );
+        await build.release();
+      }
+      expect(resolveMemorySearchStaleness(await manager.statusAsync())).toBeNull();
+    } finally {
+      for (const build of builds) {
+        await (await build).release();
+      }
+      await unrelated.release();
+    }
+  });
+
+  it.each(["failure", "cancellation"])(
+    "clears another manager's build fact after %s",
+    async (mode) => {
+      const observer = await syncedKeyword();
+      providerFixture.forceNoProvider = false;
+      const controller = new AbortController();
+      const cfg = createCfg({ provider: "openai", model: "failed-build", cacheEnabled: false });
+      const builder = await MemoryIndexManager.get({
+        cfg,
+        agentId: "main",
+        purpose: "cli",
+        signal: controller.signal,
+      });
+      if (!builder) {
+        throw new Error("Expected a writable memory manager");
+      }
+      const entered = createDeferred<void>();
+      const release = createDeferred<void>();
+      providerFixture.beforeEmbedBatch = async () => {
+        entered.resolve();
+        await release.promise;
+        if (mode === "failure") {
+          throw new Error("fixture build failed");
+        }
+      };
+      const work = builder.sync({ reason: "test", force: true });
+      const rejected = expect(work).rejects.toThrow();
+      try {
+        await Promise.race([entered.promise, work]);
+        expect(resolveMemorySearchStaleness(await observer.statusAsync())?.stale).toBe(true);
+        if (mode === "cancellation") {
+          controller.abort(new Error("fixture build cancelled"));
+        }
+        release.resolve();
+        await rejected;
+        expect(resolveMemorySearchStaleness(await observer.statusAsync())).toBeNull();
+      } finally {
+        release.resolve();
+        await work.catch(() => undefined);
+        providerFixture.beforeEmbedBatch = null;
+        await builder.close();
+      }
+    },
+  );
+
   it("does not let a no-op sync hide a later detached failure", async () => {
     const manager = await getPersistentManager(createCfg({ provider: "none", minScore: 0 }));
     await manager.sync({ reason: "baseline" });
@@ -666,6 +836,74 @@ describe("memory index", () => {
     } finally {
       maintenanceWork.release();
       await detachedSync.catch(() => undefined);
+      getSpy.mockRestore();
+    }
+  });
+
+  it("does not restore completed maintenance while another manager builds the same index", async () => {
+    const cfg = createCfg({ cacheEnabled: false, minScore: 0 });
+    const owner = await getPersistentManager(cfg);
+    await owner.sync({ reason: "baseline", force: true });
+    const second = await getFreshManager(
+      createCfg({ cacheEnabled: false, model: "second-fixture" }),
+      "cli",
+    );
+    await writeMemory("queued.md", "A new queued memory note.");
+    const entered = [createDeferred<void>(), createDeferred<void>()];
+    const releases = [createDeferred<void>(), createDeferred<void>()];
+    let calls = 0;
+    let nextBuild: Promise<void> | undefined;
+    let takeRemaining: MockInstance<Manager["takeReindexRetryStateForMaintenance"]> | undefined;
+    providerFixture.beforeEmbedBatch = async () => {
+      const index = calls++;
+      entered[index]?.resolve();
+      await releases[index]?.promise;
+    };
+    const getSpy = interceptMaintenance((acquired) => {
+      takeRemaining = vi.spyOn(acquired, "takeReindexRetryStateForMaintenance");
+      const fields = acquired as unknown as {
+        syncBackground: (params: { reason: string; force?: boolean }) => Promise<void>;
+      };
+      const sync = fields.syncBackground.bind(acquired);
+      const close = acquired.close.bind(acquired);
+      vi.spyOn(fields, "syncBackground").mockImplementation(async (params) => {
+        const current = sync(params);
+        await Promise.race([entered[0]!.promise, current]);
+        const builds = resolveGlobalMap<string, Promise<void>>(
+          Symbol.for("openclaw.memoryCore.reindexBuilds"),
+        );
+        const queued = createDeferred<void>();
+        const set = builds.set.bind(builds);
+        const dbPath = acquired.status().dbPath;
+        using enqueued = vi.spyOn(builds, "set").mockImplementation((key, tail) => {
+          const result = set(key, tail);
+          if (key === dbPath) {
+            queued.resolve();
+          }
+          return result;
+        });
+        nextBuild = second.sync({ reason: "test", force: true });
+        await Promise.race([queued.promise, nextBuild]);
+        expect(enqueued).toHaveBeenCalled();
+        releases[0]!.resolve();
+        await current;
+        await Promise.race([entered[1]!.promise, nextBuild]);
+      });
+      vi.spyOn(acquired, "close").mockImplementation(async () => {
+        releases[1]!.resolve();
+        await nextBuild;
+        await close();
+      });
+    });
+    try {
+      markDirty(owner);
+      await searchSync(owner);
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(takeRemaining).not.toHaveBeenCalled();
+    } finally {
+      releases.forEach((release) => release.resolve());
+      providerFixture.beforeEmbedBatch = null;
+      await nextBuild?.catch(() => undefined);
       getSpy.mockRestore();
     }
   });

@@ -227,18 +227,18 @@ Workers that Workboard starts from a card do not need this. Each gets `workboard
 | `workboard_decompose`                                                                                                                            | Split a parent card into linked children; can complete the parent.                                                            |
 | `workboard_notify_subscribe` / `workboard_notify_list` / `workboard_notify_events` / `workboard_notify_advance` / `workboard_notify_unsubscribe` | Manage notification subscriptions. Event reads are replay-safe; `advance` moves the durable cursor.                           |
 | `workboard_boards` / `workboard_stats`                                                                                                           | Inspect boards and queue stats.                                                                                               |
-| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off stuck work. No claim token needed.                                                                        |
+| `workboard_promote` / `workboard_reassign` / `workboard_reclaim`                                                                                 | Recover or hand off work. A card claimed by another agent requires its token.                                                 |
 | `workboard_comment` / `workboard_proof`                                                                                                          | Add handoff notes or attach proof/artifact references.                                                                        |
 | `workboard_verify`                                                                                                                               | Record a checker's conclusion. See [Verification](#verification).                                                             |
 | `workboard_unblock`                                                                                                                              | Move blocked work back to `todo`.                                                                                             |
-| `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope.                                          |
+| `workboard_move`                                                                                                                                 | Change card status.                                                                                                           |
 | `workboard_dispatch`                                                                                                                             | Run dependency promotion and stale-claim cleanup without starting workers.                                                    |
 
-- **Claims:** other agents cannot change a claimed card without the token that `workboard_claim` returns once. Everywhere else the token shows as `[redacted]`.
-- **Partial failures:** linking and decomposition save one card at a time and do not roll back. Inspect the board before you retry.
+- **Claims:** ownership normally follows the agent ID. All owner sessions can omit the token; other agents need it to change claimed cards. `workboard_claim` returns it once; elsewhere it's `[redacted]`. `workboard_heartbeat` and `workboard_release` reject incorrect tokens even from the owner. Reassignment never transfers claims.
+- **Partial failures:** linking and decomposition save cards individually without rollback. Check the board before retrying.
 - **Promotion** only moves `todo` to `ready`. Use `workboard_unblock` first for blocked cards. `force` bypasses only dependency or schedule holds.
 - **Proof** is worker-reported, not independent verification. `workboard_proof` returns a `proofId`; pass it to `workboard_complete` to resolve that record. Without it, completion appends a new proof.
-- **Completion** fails without changing the card if its proof, artifacts, or notification do not validate. Run IDs can have up to 512 characters.
+- **Completion** rejects invalid proof, artifacts, or notifications without changing the card. Run IDs: 512 characters maximum.
 
 ### Verification
 
@@ -254,7 +254,7 @@ its 4 newest within its 24 KiB metadata budget; `workboard_verify` returns an er
 One dispatch pass:
 
 1. Promotes dependency-ready cards.
-2. Blocks expired claims or timed-out runs.
+2. Blocks timed-out runs. After a claim and its grace period expire, the Gateway moves completed sessions to review and blocks the rest.
 3. Marks board-configured triage cards as orchestration candidates.
 4. Claims a small batch of ready cards and starts workers for them.
 
@@ -325,9 +325,10 @@ openclaw workboard dispatch [--board <id>] [--json]
 id prefix.
 
 <Warning>
-`list`, `create`, `show`, and `move` access local plugin state directly. Stop the Gateway before `create`, `move`, or data-only dispatch; while it
-runs, use the Control UI or Gateway RPC for changes. Any of these commands can upgrade the local database, so run
-the first one after an update with the Gateway stopped. A connection error does not prove that the Gateway stopped.
+After an update, let the Gateway finish activation or rollback. Stop it before the first local command: even `list` can upgrade the database.
+Stop it before `create`, `move`, or data-only dispatch. A connection error does not confirm shutdown. While running, use the Control UI or RPC.
+
+Before downgrading, [restore a matching backup](/cli/update/repair-and-recovery#downgrade). An older writer can leave new session links invisible.
 </Warning>
 
 See [Workboard CLI](/cli/workboard) for full flags and JSON output.
@@ -341,7 +342,7 @@ surfaces, or a Gateway client with `operator.write`/`operator.admin`.
 Use **Add to Workboard** in a session's header or the Sessions tab to capture it as a card. Its header then shows the linked card's title and
 status; select it to open the card.
 
-While a card is active, its status follows the linked session, even with no browser open:
+Active cards follow their sessions even with the browser closed. A timed claim keeps work `running` between turns through the heartbeat grace period.
 
 | Linked session state                  | Card status |
 | ------------------------------------- | ----------- |

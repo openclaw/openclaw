@@ -12,6 +12,8 @@ OpenClaw reads usage and quota directly from each provider's usage endpoint: pla
 
 Quota windows show as `X% left`. Providers without resettable windows show a summary instead, such as a balance. Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change this (`0` disables reuse).
 
+When the current pace would use up a Claude or Codex quota window before it resets, the context ring and the provider cards also show roughly when it runs out, such as **Runs out ~1:10 PM**. The estimate is the average pace since the window opened, so heavy early use followed by a pause gives an earlier time than you'll actually reach. It appears once a tenth of the window, and at least an hour, has passed. It disappears when that time passes.
+
 ## Where it shows up
 
 | Surface                             | Shows                                                                                                                                                                              |
@@ -26,7 +28,22 @@ Quota windows show as `X% left`. Providers without resettable windows show a sum
 | Control UI context ring             | **Plan usage** for subscription providers: 5-hour, weekly, and model-scoped windows with reset times, plan, and extra-usage credits. API-billed sessions show `Est. cost` instead. |
 | macOS menu bar                      | A "Usage" section below Context. See [Menu bar](/platforms/mac/menu-bar).                                                                                                          |
 
+In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at midnight 29 days ago in the Gateway's local time.
+
 ## Account-scoped quotas
+
+With admin access, expand a provider in **Models → Providers** to see each
+supported account's limits or balance. After sign-in, the new account appears
+automatically. Use **Refresh** to update the readings. You don't need to run
+**Test access**. Read-only viewers see the provider summary.
+
+**Limits for one account** means the provider reported a single reading.
+Organization costs cover the organization. Multiple saved keys can share the
+same billing account, so don't add their balances together.
+
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
 
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
@@ -46,7 +63,7 @@ the saved credential behind a measurement. `usage.status` omits it.
 
 - **Partial totals.** A report that takes longer than 15 seconds is marked partial, and its totals are incomplete. Narrow the date range or select one session, then select **Refresh**. `usage.cost` returns an unavailable error when no summary is ready in time.
 - **Empty values.** **—** means a session has no usage summary yet. **Unpriced** means the usage has no known price; a recorded zero cost still shows as zero.
-- **Started by** groups usage by session creator, not by turn participant or provider account. Sessions without a recorded creator appear as **Unattributed**.
+- **Started by** groups usage by session creator, not by turn participant or provider account. Sessions without a recorded creator appear as **Unattributed**. To compare recorded tokens for a model or provider, select it in **Started by**. If you select both, only tokens for that exact combination count. This changes the table only. If saved usage cannot establish the selected comparison, it is unavailable. Select a model across all providers to see each provider’s token count and share when at least two providers served it. If some tokens lack a recorded provider, the creator ranking stays visible without the provider breakdown. With **All models and providers** selected, expand a creator’s token total to see each recorded model’s count and share without filtering the report. This works on complete date ranges, not individual chart-day or session selections. If the model counts don’t add up to the total, no shares are shown. The page filters still match whole sessions, including sessions that switched models.
 - **Mixed-provider sessions.** The `modelProvider` and `model` on a `sessions.usage` row name only one of the models used. Use the provider breakdown for attribution.
 
 What counts toward totals depends on the agent database:
@@ -189,6 +206,7 @@ Start from the built-in shape, then edit the parts you want to change:
         "when": "context.max_tokens",
         "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
       },
+      { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
       { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
     ],
     "surfaces": {
@@ -203,6 +221,7 @@ Start from the built-in shape, then edit the parts you want to change:
           "when": "context.max_tokens",
           "text": " | 📚[{context.pct_used|meter:5:braille}]{context.max_tokens|num}",
         },
+        { "when": "cost.turn_usd_lower_bound", "text": " 💰≥{cost.turn_usd_lower_bound|fixed:4}" },
         { "when": "cost.turn_usd", "text": " 💰{cost.turn_usd|fixed:4}" },
       ],
     },
@@ -237,28 +256,28 @@ joined with `sep`. A surface with no entry uses
 A piece reads values for the current turn by dot-path. Absent values are empty. Provider
 quota windows are not available here.
 
-| Path                                                                                | Meaning                                                                                              |
-| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                               |
-| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                  |
-| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                |
-| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                        |
-| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                       |
-| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                       |
-| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                   |
-| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`) |
-| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                   |
-| `state.compactions`                                                                 | compaction count for the session                                                                     |
-| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                         |
-| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                       |
-| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                       |
-| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                 |
-| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample      |
-| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)           |
-| `cost.turn_usd` / `cost.available`                                                  | estimated turn cost / whether a cost table resolved                                                  |
-| `timing.duration_ms`                                                                | wall-clock turn duration                                                                             |
-| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                 |
-| `session.id`                                                                        | session id                                                                                           |
+| Path                                                                                | Meaning                                                                                               |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `surface`                                                                           | channel id (`discord`/`telegram`/etc.)                                                                |
+| `agentId` / `chat_type`                                                             | owning agent id / chat surface kind                                                                   |
+| `model.id` / `model.display_name` / `model.provider`                                | model id / display name / provider id                                                                 |
+| `model.actual`, `model.resolved_ref`                                                | provider/model ref actually used for the turn                                                         |
+| `model.requested`                                                                   | provider/model ref requested (before fallback)                                                        |
+| `model.reasoning`                                                                   | effort (`off` through `xhigh`)                                                                        |
+| `model.is_fallback` / `model.is_override`                                           | bool: fallback used / model pinned                                                                    |
+| `model.override_source` / `model.auth_mode`                                         | override source label / credential mode (`oauth`, `api-key`, `token`, `mixed`, `aws-sdk`, `unknown`)  |
+| `state.fast_mode`                                                                   | bool: fast vs slow                                                                                    |
+| `state.compactions`                                                                 | compaction count for the session                                                                      |
+| `context.max_tokens` / `context.used_tokens` / `context.pct_used`                   | window budget / occupied tokens / 0-100 used                                                          |
+| `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                        |
+| `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                        |
+| `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                  |
+| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample       |
+| `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)            |
+| `cost.turn_usd` / `cost.available`                                                  | estimated total / whether a total is available; use `cost.turn_usd_lower_bound` when fees are missing |
+| `timing.duration_ms`                                                                | wall-clock turn duration                                                                              |
+| `identity.name` / `identity.emoji` / `identity.avatar`                              | agent identity name / emoji / avatar                                                                  |
+| `session.id`                                                                        | session id                                                                                            |
 
 ### Verbs
 
@@ -311,7 +330,15 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host.
+MiniMax uses the region saved by API key setup (`minimax:global` or
+`minimax:cn`) even if the last key you added changed the default region.
+A custom API proxy URL still takes precedence. OAuth checks the saved token
+endpoint against the portal region. Without an account route, MiniMax checks
+`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`,
+and defaults to MiniMax CN.
+
+OpenRouter shows a single provider reading when a proxy replaces the
+account key through `request.auth` or an explicit `Authorization` header.
 
 ## Related
 

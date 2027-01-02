@@ -82,8 +82,10 @@ read_when:
 
     - `"pairing"`: unknown senders get a one-time pairing code to approve
     - `"allowlist"`: only senders in `allowFrom` (or the paired allow store)
-    - `"open"`: allow all inbound DMs (requires `allowFrom: ["*"]`)
+    - `"open"`: allow all inbound DMs when `allowFrom` includes `"*"`; otherwise that list decides who can DM
     - `"disabled"`: ignore all DMs
+
+    See [DM policies](/channels/pairing#dm-policies) for the QQBot exception to `"open"`.
 
     For groups, use `groupPolicy` (`"allowlist" | "open" | "disabled"`) plus `groupAllowFrom` or channel-specific allowlists.
 

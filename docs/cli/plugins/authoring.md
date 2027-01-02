@@ -13,8 +13,8 @@ Create, build, check, and pack your own plugin.
 ```bash
 openclaw plugins init stock-quotes --name "Stock Quotes"
 cd stock-quotes
-npm run plugin:build
-npm run plugin:validate
+npm install
+npm run validate
 ```
 
 The first argument is the plugin id. `--name` sets the display name. `--type` selects the starter:
@@ -28,6 +28,15 @@ The first argument is the plugin id. `--name` sets the display name. `--type` se
 Feature plugin ids start with a lowercase letter and use only lowercase letters, digits, and hyphens.
 Tool and provider ids can have an npm scope: `@author/tools` creates the package
 `@author/openclaw-plugin-tools`.
+
+All three starters include `assets/icon.png` in the npm package file list. Add a PNG
+at that path (up to 512 KiB, preferably 512×512). The generated README shows how
+to check that the archive contains it.
+
+Run `npm run validate` to build the plugin, check tool or feature metadata where
+applicable, and write ClawHub reports to `.clawhub-validation`. The manual ClawHub
+Publish workflow builds and packs the plugin, then sends the archive to ClawHub's
+reusable workflow for validation. It defaults to a dry run.
 
 | Command            | Effect                                                                                                                                                                                                                            |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,7 +60,6 @@ in the same turn need.
 openclaw plugins init my-feature --type feature
 cd my-feature
 npm install
-npm run build
 npm run validate
 ```
 
@@ -74,13 +82,12 @@ See [Feature plugins](/plugins/feature-plugins) for approval, activation, and re
 openclaw plugins init acme-models --name "Acme Models" --type provider
 cd acme-models
 npm install
-npm run build
-npm test
 npm run validate
+npm test
 ```
 
-`npm run validate` runs `clawhub package validate`. Do not use `openclaw plugins build` or `validate`
-with this starter.
+For providers, `npm run validate` builds with TypeScript and runs `clawhub package validate`.
+Do not use `openclaw plugins build` or `openclaw plugins validate` with this starter.
 
 A scoped id such as `@acme/demo` gives the provider the ID `acme-demo`, so its default model is
 `acme-demo/example-chat`.

@@ -66,7 +66,9 @@ You can send up to 15 more frames, each at most 64 KiB, right after `connect` wi
 
 ### Hello response
 
-The Gateway closes the connection if the handshake takes longer than 30 seconds. To change this, set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway and use the same timeout in your client.
+After the WebSocket upgrade, the Gateway allows 65 seconds for a handshake with a nonempty `Origin` header. Worker connections and connections without an origin still have 30 seconds. The header selects a timeout, not who can sign in.
+
+Set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway to override these defaults. This does not change the timeout in your browser.
 
 ```json
 {
@@ -129,6 +131,18 @@ If the revision does not match one you hold, reconnect without these tokens.
 - File types are not advertised. The Gateway can still refuse a file or leave out extra images.
 - Read the limits again after each reconnect.
 
+### Resume a photo upload
+
+If `features.capabilities` includes `chat-image-upload-v1`, a paired client can upload one JPEG or PNG in parts for an existing chat before `chat.send`. Keep the original bytes and the same message ID in the local queue. Use the full `agent:<agentId>:<session>` key and its matching agent. For a new chat, a short alias, an incognito chat or a Gateway without this capability, send the photo inline.
+
+1. Call `chat.imageUpload` with `sessionKey`, `agentId` if used, `idempotencyKey`, `mimeType`, `sizeBytes` and `sha256` (lowercase hex). The response gives `uploadId` and the next byte `offset`.
+2. Repeat those fields with `uploadId`, `offset`, `content` (base64 for at most 32 KiB of bytes) and `partSha256`. Wait for the confirmed offset before sending the next part. After a disconnect or a lost receipt, repeat step 1. Unfinished uploads expire after 30 minutes without new bytes.
+3. When `offset` equals `sizeBytes`, use the same session and submission ID in `chat.send`. In the attachment, replace `content` with `imageUploadId` (the returned ID), `sha256` and `sizeBytes`. Keep the MIME type and filename. Only `chat.send` starts the turn. Follow the [send retry rules](/gateway/protocol/rpc-session-control#retry-a-send) if its response is lost.
+
+For `PHOTO_OFFSET_CHANGED` or `PHOTO_UPLOAD_REQUIRED`, repeat step 1 and resume from the returned offset. An expired upload starts at zero. For `PHOTO_UPLOAD_LIMIT`, finish another upload or wait for an inactive upload to expire.
+
+Keep later messages in the same conversation behind the pending send. A receipt for image bytes does not confirm delivery of the message.
+
 ### Connection lifecycle and credentials
 
 **Gateway is starting.** `connect` can return a retryable `UNAVAILABLE` with `details.reason: "startup-sidecars"` and `retryAfterMs`. Wait and retry. A call to a plugin method that is not registered yet also returns a retryable `UNAVAILABLE`, with `details.method`.
@@ -137,7 +151,7 @@ If the revision does not match one you hold, reconnect without these tokens.
 
 **Setup check.** `openclaw.setup.verify` returns `{ ok: false, status: "unavailable", error }` while saved settings or a restart are pending. Keep the selected model and retry afterwards.
 
-**Setup codes.** A QR or setup-code connection returns a node token plus one limited operator token:
+**Setup codes.** A QR or setup-code connection returns a node token and, unless the code is node-only, one operator token. This example is for a limited code; a full-access code adds `operator.admin`:
 
 ```json validate=false
 {
@@ -149,7 +163,13 @@ If the revision does not match one you hold, reconnect without these tokens.
       {
         "deviceToken": "…",
         "role": "operator",
-        "scopes": ["operator.approvals", "operator.read", "operator.talk.secrets", "operator.write"]
+        "scopes": [
+          "operator.approvals",
+          "operator.questions",
+          "operator.read",
+          "operator.talk.secrets",
+          "operator.write"
+        ]
       }
     ]
   }
@@ -162,7 +182,7 @@ See [Device tokens](/gateway/protocol/auth#device-tokens) for how to store them.
 
 ### Worker role and closed protocol
 
-Cloud workers use a separate protocol on `/__openclaw__/worker`, or on a loopback port that the Gateway reaches through its own SSH tunnel. The Gateway starts them through [`openclaw worker`](/cli/worker). You cannot register a worker by hand, and a worker connection cannot call operator, node or plugin methods.
+Cloud workers use a separate protocol on `/__openclaw__/worker`, or on a loopback port that the Gateway reaches through its own SSH tunnel. You cannot register a worker by hand, and a worker connection cannot call operator, node or plugin methods.
 
 A worker signs in with a short-lived credential, and its build must match the Gateway's. A refused worker sees only `admission-rejected`. The Gateway log has the reason.
 
@@ -176,10 +196,13 @@ A worker signs in with a short-lived credential, and its build must match the Ga
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `chat-input-custody-v1`          | Queue modes and exact input receipts. See [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).                                            |
 | `chat.send.requireIdle`          | Send only when the session is idle. See below.                                                                                                                                     |
+| `chat.send.replacesQueued`       | Edit a waiting message in one request. See [Session controller](/concepts/session-controller).                                                                                     |
 | `chat-send-routing-contract`     | See [Session control](/gateway/protocol/rpc-session-control).                                                                                                                      |
 | `session-approval-recipients-v1` | People without `operator.approvals` may subscribe with `includeApprovals: true` to see approvals they are part of. Without this entry, only clients with `operator.approvals` may. |
+| `session-message-order-v1`       | For the same session and observer ID, cleanup waits for registration, not the reply. Without this entry, do not assume that a timed-out registration ran before cleanup.           |
 | `ios-agent-finished-v1`          | [Agent completion alerts](/platforms/ios#agent-finished-alerts) for the iOS app.                                                                                                   |
 | `control-ui-browser-focus`       | The bundled Control UI can be focused.                                                                                                                                             |
+| `control-ui-dashboard-panels`    | The enabled, bundled Control UI can show plugin panels in a focused session Dashboard.                                                                                             |
 
 To send only when idle, set `requireIdle: true` with matching `sessionId` and `expectedSessionId`, and the active branch's `expectedLeafEntryId`. Omit queue modes and intents. A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the message was not accepted. Send the same request with the same key later.
 
@@ -187,25 +210,31 @@ To send only when idle, set `requireIdle: true` with matching `sessionId` and `e
 
 Declare what your client supports in `connect.params.caps`. Unknown entries are ignored. Capabilities do not grant permission.
 
-| Capability                           | Effect                                                                                                                                                                              |
-| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hello-health-on-demand`             | Hello has `snapshot.health: {}`. Use the `health` method when you need it.                                                                                                          |
-| `health-summary`                     | Leaves `agents` and `sessions` out of health events and hello.                                                                                                                      |
-| `hello-presence-self`                | Hello has only your own presence row. The [presence stream](/gateway/protocol/presence#opt-in-presence-deltas) supplies the rest.                                                   |
-| `tool-events`                        | You accept structured tool events.                                                                                                                                                  |
-| `inline-widgets`                     | You can render inline widgets.                                                                                                                                                      |
-| `no-question-input`                  | You cannot collect structured answers. The agent asks in plain text.                                                                                                                |
-| `ultrafast`                          | You accept the value `"ultrafast"`. Without it, that setting is shown as Fast (`true`).                                                                                             |
-| `chat-only-assistant-text`           | You render assistant text from `chat` events, so matching `agent` events are left out. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).      |
-| `chat-queue-status`                  | You show pending inputs, so successful queue notices are left out. `pendingInputs.items[].stuck` marks an input behind a stuck turn.                                                |
-| `chat-history-compact-delta-v1`      | Leaves repeated session snapshots out of history updates.                                                                                                                           |
-| `chat-cursor-commands-on-demand`     | You fetch cursor commands with `chat.metadata`.                                                                                                                                     |
-| `chat-history-silent-reply`          | `sessionInfo.silentReplyRunId` marks a run that ended with a silent reply. Do not infer silence from `done`.                                                                        |
-| `chat-history-queue-observation`     | Adds the [pending inputs](/gateway/protocol/rpc-session-control#chat-input-reconciliation) of the whole queue to history.                                                           |
-| `long-operation-receipts-v1`         | You keep waiting for the final response after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).                                                      |
-| `session-editor-attachment-warnings` | `sessions.fork` and `sessions.rewind` can return `editorAttachmentsIncomplete: true`. Tell the user that some attachments were not restored.                                        |
-| `model-run-output`                   | For `agent` with `modelRun: true`. If `hello-ok.features.events` also lists it, each `model-run-output` event (`{ requestId }`) means the run is alive, so restart your idle timer. |
-| `model-catalog-snapshot`             | Sends the model list after hello. See below.                                                                                                                                        |
+If the Gateway advertises `node-invoke-traceparent-v1` in `connect.challenge.payload.capabilities`, a WebSocket node that can echo trace context can set `connect.params.nodeInvokeTraceparentMaxBytes` to its maximum incoming message size in bytes. The Gateway includes `traceparent` in the `node.invoke.request` payload only if the complete event fits. Return it on the request frame for `node.invoke.progress` and `node.invoke.result`, not in the method parameters. Omit the offer if the receive limit is unknown.
+
+| Capability                           | Effect                                                                                                                                                                                                                             |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello-health-on-demand`             | Hello has `snapshot.health: {}`. Use the `health` method when you need it.                                                                                                                                                         |
+| `health-summary`                     | Leaves `agents` and `sessions` out of health events and hello.                                                                                                                                                                     |
+| `hello-presence-self`                | Hello has only your own presence row. The [presence stream](/gateway/protocol/presence#opt-in-presence-deltas) supplies the rest.                                                                                                  |
+| `tool-events`                        | You accept structured tool events.                                                                                                                                                                                                 |
+| `inline-widgets`                     | You can render inline widgets.                                                                                                                                                                                                     |
+| `no-question-input`                  | You cannot collect structured answers. The agent asks in plain text.                                                                                                                                                               |
+| `ultrafast`                          | You accept the value `"ultrafast"`. Without it, that setting is shown as Fast (`true`).                                                                                                                                            |
+| `chat-only-assistant-text`           | You render assistant text from `chat` events, so matching `agent` events are left out. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).                                                     |
+| `chat-queue-status`                  | You show pending inputs, so successful queue notices are left out. `pendingInputs.items[].stuck` marks an input behind a stuck turn.                                                                                               |
+| `chat-history-compact-delta-v1`      | Leaves repeated session snapshots out of history updates.                                                                                                                                                                          |
+| `chat-cursor-commands-on-demand`     | You fetch cursor commands with `chat.metadata`.                                                                                                                                                                                    |
+| `chat-history-silent-reply`          | `sessionInfo.silentReplyRunId` marks a run that ended with a silent reply. Do not infer silence from `done`.                                                                                                                       |
+| `chat-history-unclipped-run`         | A bounded `chat.history` page can return `inFlightRunUnclipped: true` when the full live run and history fit. If absent, do not assume the run is complete.                                                                        |
+| `chat-history-queue-observation`     | Adds the [pending inputs](/gateway/protocol/rpc-session-control#chat-input-reconciliation) of the whole queue to history.                                                                                                          |
+| `long-operation-receipts-v1`         | You keep waiting for the final response after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).                                                                                                     |
+| `session-editor-attachment-warnings` | `sessions.fork` and `sessions.rewind` can return `editorAttachmentsIncomplete: true`. Tell the user that some attachments were not restored.                                                                                       |
+| `model-run-output`                   | For `agent` with `modelRun: true`. If `hello-ok.features.events` also lists it, each `model-run-output` event (`{ requestId }`) means the run is alive, so restart your idle timer.                                                |
+| `model-catalog-snapshot`             | Sends the model list after hello. See below.                                                                                                                                                                                       |
+| `model-listing-expiry`               | You hide account-only models at `listingValidUntil` (Unix milliseconds). Without either listing capability, you receive only non-expiring rows.                                                                                    |
+| `model-listing-ttl`                  | You receive `listingValidForMs` instead of an absolute deadline. Count from the start of the request (or connect), including transit time. Discard expired rows and reread the same catalog scope.                                 |
+| `model-catalog-refresh-wait`         | `models.list` with `refresh: true` answers only after discovery finishes, or returns an error. Set a long request timeout. Without this capability, the reply can come sooner and list unfinished providers in `pendingProviders`. |
 
 Tools that need a client capability, such as `screen`, stay in the tool list on every turn. A call fails when the current client lacks the capability or has disconnected.
 

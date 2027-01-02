@@ -28,7 +28,7 @@ The command shows what it will remove and asks you to confirm.
 
 Uninstall removes:
 
-- the plugin's config and its `plugins.allow` and `plugins.deny` entries
+- the plugin's config and its `plugins.allow` and `plugins.deny` entries. For a channel plugin this includes the channel's `channels.<channel-id>` section, such as account settings and allowlists; reinstalling the plugin does not restore it
 - its install record and the `plugins.load.paths` entry that points to it
 - its installed files, unless you linked them or pass `--keep-files`
 - saved OAuth sign-ins for the plugin's MCP servers
@@ -52,8 +52,11 @@ openclaw plugins update --all
 openclaw plugins update --all --dry-run
 ```
 
-An update uses the source you installed from, for both plugins and hook packs. Changes load at the next
-Gateway start. If one package fails, the others still update.
+If you installed a copy using a plain directory or archive path, `plugins update` skips it.
+Review the updated files, then run `openclaw plugins install <path> --force` to replace the copy.
+
+For plugins and hook packs that support updates, OpenClaw uses the original install source. Changes
+load at the next Gateway start. If one package fails, the others still update.
 
 | Situation                                   | What happens                                                                                                                            |
 | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,6 +76,13 @@ Gateway start. If one package fails, the others still update.
 | On the beta channel               | The newer of the package's `beta` and `latest` releases that works with your OpenClaw version.                                                  |
 | Third-party, or with a custom tag | The version or tag you installed with.                                                                                                          |
 
+If this selects the `latest` release of a ClawHub code plugin and that release needs a newer OpenClaw, you
+get the newest stable ClawPack release that works, and a warning names the skipped one. On the beta
+channel, the same applies to the `beta` release, and older beta releases count too. It is never older
+than your installed version, or than your OpenClaw version for a saved tag that moved back to the stable
+line. If no release qualifies, or the update selects a fixed version or another tag, the plugin stays as it
+is and the update reports the compatibility error. The same applies to client bundles.
+
 To choose another version of an npm plugin, name it. OpenClaw remembers your choice:
 
 ```bash
@@ -80,7 +90,10 @@ openclaw plugins update @acme/demo@1.2.3
 openclaw plugins update @acme/demo          # back to the default release
 ```
 
-For a ClawHub plugin, use `openclaw plugins install clawhub:<package> --force`.
+Exception: if OpenClaw replaces a plugin version, updates move you to the newer one, even if you chose the
+old one.
+
+For a ClawHub plugin, use `openclaw plugins install clawhub:<package> --force --no-enable`.
 
 <a id="existing-plugin-source-choices" />
 
@@ -90,9 +103,11 @@ the newest version can differ.
 
 ### Version checks and integrity drift
 
-A plugin that is already current is not reinstalled. If a published npm version no longer matches the
-checksum from your install, `plugins update` shows both hashes and asks before it continues. Automated
-updates refuse it.
+If an npm plugin is already up to date, `plugins update` can still repair missing required dependencies
+without changing the plugin version.
+
+If a published npm version no longer matches the checksum from your install, `plugins update` shows
+both hashes and asks before it continues. Automated updates refuse it.
 
 ### --acknowledge-install-policy-warning on update
 
@@ -122,8 +137,8 @@ openclaw plugins reload <ids...> --json
 The Gateway must be running. You can reload up to 64 plugins at once. Rebuild first if the plugin runs from
 compiled output.
 
-- **Busy plugins:** without `--wait`, the reload waits 20 seconds for the plugin's work to finish. If that is not enough, the old version keeps running. Retry later or use `--wait`. With several plugins, the ready ones reload and the busy ones are listed in the warnings.
-- **Running turns:** plugins that declare `reload.turnHandover` switch at the turn's next model step. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).
+- **Busy plugins:** without `--wait`, the default ordinary drain allows 20 seconds for the plugin's work to finish. If that is not enough, the old version keeps running. Retry later or use `--wait`. With several plugins, the ready ones reload and the busy ones are listed in the warnings.
+- **Running turns:** plugins that declare `reload.turnHandover` can switch embedded turns at their next model step. Native Codex can hand over after a nonterminal tool response; finished replies are not reopened. See [Reload-safe plugins](/plugins/sdk-runtime#reload-safe-plugins).
 - **From an agent:** do not use `--wait` in a turn that uses the plugin, because each waits for the other. Agents use the `plugins` tool with `action: "reloadAndResume"` and `pluginId`.
 - **Bundled plugins:** reload returns `restartRequired: true`. Restart the Gateway to load new bundled code.
 - **OpenClaw or SDK changes:** these also need a Gateway restart.

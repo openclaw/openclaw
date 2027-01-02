@@ -350,6 +350,35 @@ describe("renderUsage", () => {
     expect(textAt(breakdown, ".cost-breakdown-legend")).toContain("$1.80");
   });
 
+  it("marks missing prices in the cost breakdown", () => {
+    const partial = usageTotals(100, 0.004, {
+      inputCost: 0.004,
+      cacheWrite: 50,
+      totalTokens: 150,
+      missingCostEntries: 1,
+    });
+    const base = usageFixture({ totals: partial });
+    base.display.chartMode = "cost";
+    const { container, setData } = mountReactiveUsage(base);
+    const total = () => textAt(container, ".cost-breakdown-total");
+    const header = () => textAt(container, ".cost-breakdown-header");
+    expect(header()).toBe("Known cost by type");
+    expect(total()).toContain("$0.0040 (Partial results)");
+    expect(textAt(container, ".cost-breakdown-legend")).toContain("$0.0040");
+    const show = (totals: typeof partial) => {
+      setData((current) => ({ ...current, totals }));
+      flush();
+    };
+    show({ ...partial, inputCost: 0, totalCost: 0 });
+    expect(total()).toContain("Unpriced");
+    expect(header()).toBe("Known cost by type");
+    // Input may be explicitly free while another type has no price.
+    expect(textAt(container, ".cost-breakdown-legend")).not.toContain("Unpriced");
+    show({ ...partial, inputCost: 0, totalCost: 0, missingCostEntries: 0 });
+    expect(total()).toContain("$0.00");
+    expect(header()).toBe("Cost by type");
+  });
+
   it("refreshes filter order and draft selections when chart mode, agent, or source changes", () => {
     const props = createUsageProps();
     props.data.sessions = [
@@ -407,6 +436,28 @@ describe("renderUsage", () => {
     expect(props.callbacks.filters.onQueryDraftChange).toHaveBeenCalledWith(
       'label:"Team  Planning" provider:second-new ',
     );
+  });
+
+  it("keeps model suggestions visible after picking a key-prefix suggestion", () => {
+    const props = usageFixture(projectUsageData([usageSession("alpha", "main", "openai")]), {
+      queryDraft: "m",
+    });
+    const { container, filters, setFilters } = mountReactiveUsage(props);
+    props.callbacks.filters.onQueryDraftChange = (queryDraft) =>
+      setFilters((current) => ({ ...current, queryDraft }));
+    openUsageFilter(container);
+    const clickSuggestion = (label: string) => {
+      [...container.querySelectorAll<HTMLButtonElement>(".usage-filter-menu__suggestion")]
+        .find((button) => button.textContent?.trim() === label)
+        ?.click();
+      flush();
+    };
+    clickSuggestion("model:");
+    expect(filters().queryDraft).toBe("model:");
+    expect(texts(container, ".usage-filter-menu__suggestion")).toEqual(["model:openai-model"]);
+    clickSuggestion("model:openai-model");
+    expect(filters().queryDraft).toBe("model:openai-model ");
+    expect(texts(container, ".usage-filter-menu__suggestion")).toEqual([]);
   });
 
   it("keeps available provider usage visible when refresh stalls", () => {

@@ -42,7 +42,7 @@ openclaw onboard --mode remote --remote-url wss://gateway-host:18789
 | Flag                  | Effect                                                                                                                                                                                      |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--classic`           | Open the full step-by-step wizard. Cannot be combined with `--non-interactive`.                                                                                                             |
-| `--flow quickstart`   | Classic wizard with few prompts. Generates a Gateway secret and keeps existing auth settings.                                                                                               |
+| `--flow quickstart`   | Short classic wizard. Keeps token/password/trusted-proxy by default, not `none`. Generates Gateway tokens when needed.                                                                      |
 | `--flow manual`       | Classic wizard with prompts for port, bind address, and secret storage. Alias: `advanced`.                                                                                                  |
 | `--flow import`       | Import from another agent into a fresh setup. Use with `--import-from <provider>`, `--import-source <path>`, and `--import-secrets`.                                                        |
 | `--tui`               | Finish in the terminal instead of opening the browser.                                                                                                                                      |
@@ -66,6 +66,7 @@ afterward and can be retried. For dry runs, overwrites, and backups, use
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--gateway-port <port>`                                  | Gateway port.                                                                                                                                                                   |
 | `--gateway-bind <mode>`                                  | `loopback`, `tailnet`, `lan`, `auto`, or `custom`.                                                                                                                              |
+| `--gateway-bind-display <mode>`                          | `onboard` only: change the QuickStart bind display, not saved settings or the setup path. Used by Docker setup.                                                                 |
 | `--gateway-auth <mode>`                                  | `token` or `password`. Tailscale Funnel requires `password`.                                                                                                                    |
 | `--gateway-token <token>`                                | Token to store as plaintext. Not with `--gateway-token-ref-env`.                                                                                                                |
 | `--gateway-token-ref-env <name>`                         | Store the token as a reference to this environment variable, which must be set.                                                                                                 |
@@ -107,7 +108,8 @@ Plain `openclaw onboard` does this:
 7. Opens the Control UI and gives that browser lasting administrator access. Over SSH or without a display it prints a dashboard URL, with an SSH port-forward command for a loopback Gateway. If the browser does not connect, it continues in the terminal.
 
 **Skip for now** prepares the workspace and Gateway config, then exits without starting the Gateway.
-Run `openclaw onboard` again when you are ready to connect a model.
+If a model is already configured, its settings are kept. If you still need to connect a model, run
+`openclaw onboard` again when you are ready.
 
 A provider marked **Setup and utility**, such as Apple Foundation Models, is saved as `utilityModel`.
 It can run the setup assistant, but choose a primary model before you chat with an agent.
@@ -140,7 +142,14 @@ Connect to an existing Gateway with `--mode remote`, or in the classic wizard. T
 leave it blank and confirm **Continue without a Gateway secret?**. If you change the host, path, or
 query, saved credentials are not reused.
 
-If the Gateway must restart, onboarding waits up to 45 seconds. If that expires, your settings are
+With `--non-interactive --mode remote`, onboarding saves the settings without checking the connection.
+Run the [Gateway probe](/cli/gateway/query#gateway-probe) command printed by onboarding to use
+the same profile or container. Check **Remote (configured)** for a direct connection or
+**Remote over SSH** for an SSH tunnel. If the tunnel uses the saved URL, only the SSH result
+appears for that URL. A local Gateway can make the overall result say **Reachable: yes** even
+when the remote Gateway is offline.
+
+If the Gateway must restart, the wizard waits up to 45 seconds. If that expires, your settings are
 already saved: check the remote Gateway, then run `openclaw` again. If the error says that the Gateway
 did not provide a boot identity, update and restart that Gateway first.
 
@@ -212,7 +221,9 @@ OPENCLAW_LOCALE=zh-CN openclaw onboard
 system access is risky.
 
 If setup would replace a working provider credential, it saves the new one inactive and prints a
-`models auth activate` command. Run that command to switch.
+`models auth activate` command. Run that command to switch. If the Gateway is running, stop it first
+and start it again afterward, even if activation fails. See
+[Running Gateway](/cli/models#running-gateway).
 
 Pass credentials with these flags or with [`openclaw models auth`](/cli/models#auth-profiles). Do not
 write `auth-profiles.json` or the database directly.
@@ -292,7 +303,7 @@ An existing `llama-server`. The key is optional and falls back to `LLAMA_SERVER_
 `--auth-choice llama-cpp` for the managed local server instead. See [llama.cpp](/plugins/llama-cpp):
 
 ```bash
-openclaw onboard --non-interactive --accept-risk \
+openclaw onboard --non-interactive --accept-risk --skip-health \
   --auth-choice llama-cpp-existing-server \
   --custom-base-url "http://127.0.0.1:8080/v1" \
   --custom-model-id "my-model" \
@@ -323,8 +334,8 @@ Arcee AI. Install the `arcee` plugin first. Use `--auth-choice arceeai-openroute
 
 ```bash
 openclaw onboard --non-interactive --accept-risk --skip-health \
-  --auth-choice arceeai-api-key \
-  --arceeai-api-key "$ARCEEAI_API_KEY"
+  --auth-choice arceeai-openrouter \
+  --openrouter-api-key "$OPENROUTER_API_KEY"
 ```
 
 Cloudflare AI Gateway also needs `--cloudflare-ai-gateway-account-id <id>` and

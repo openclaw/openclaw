@@ -3,7 +3,10 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
-import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  createControlUiMockBootstrapConfig,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { configSnapshot } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
@@ -18,6 +21,32 @@ const options = {
   viewport: { width: 1280, height: 1000 },
 } as const;
 suite.define(() => {
+  it("loads Labs on a direct load when the document already carries a display config", async () => {
+    await suite.withPage(options, async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        deferredMethods: ["connect"],
+        presenceUsers: [{ id: "reader", self: true }],
+        methodResponses: { "config.get": configSnapshot({}, "labs-direct") },
+      });
+      await page.route("**/control-ui-config.json", (route) =>
+        route.fulfill({
+          json: {
+            ...createControlUiMockBootstrapConfig({}),
+            preferences: { profileId: "reader", config: {} },
+          },
+        }),
+      );
+      const document = page.waitForResponse("**/control-ui-config.json");
+      await page.goto(suite.server.baseUrl + "settings/labs");
+      await gateway.waitForRequest("connect");
+      await document;
+      await gateway.resolveDeferred("connect");
+      const decision = page.getByRole("switch", { name: "Decision assistance" });
+      await expect.poll(() => decision.isEnabled()).toBe(true);
+      expect(await gateway.getRequests("config.get")).toHaveLength(1);
+    });
+  });
+
   it("keeps the prediction model picker and the next setting still when the choice changes", async () => {
     await suite.withPage(
       { ...options, hasTouch: true, isMobile: true, viewport: { width: 1180, height: 820 } },
@@ -157,8 +186,10 @@ suite.define(() => {
           ],
         },
       });
-      const alert = page.locator("openclaw-labs-page").getByRole("alert");
-      await alert.waitFor();
+      const failure = page
+        .getByRole("status")
+        .filter({ hasText: "Synthetic settings write refused" });
+      await failure.waitFor();
       if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
         const artifacts = createControlUiE2eArtifactDir("labs-save-readiness-review");
         const frame = await takeControlUiScreenshotFrame(page, row, [row], {
@@ -171,9 +202,8 @@ suite.define(() => {
       expect(await row.textContent()).not.toContain("Couldn’t load this setting");
       await expect.poll(() => toggle.isChecked()).toBe(true);
       await gateway.deferNext("config.patch");
-      await toggle.uncheck();
+      await failure.getByRole("button", { name: "Retry" }).click();
       await gateway.waitForRequest("config.patch", { after: 1 });
-      await expect.poll(() => alert.count()).toBe(0);
       const updated = configSnapshot(
         { agents: { defaults: { experimental: { decisionAssistance: false } } } },
         "labs-review-2",
@@ -182,6 +212,8 @@ suite.define(() => {
       await gateway.resolveDeferred("config.patch", { ok: true, ...updated });
       await expect.poll(() => toggle.isChecked()).toBe(false);
       await expect.poll(() => toggle.getAttribute("aria-disabled")).not.toBe("true");
+      await failure.waitFor({ state: "hidden" });
+      expect(await page.locator("openclaw-labs-page").getByRole("alert").count()).toBe(0);
       expect(await gateway.getRequests("config.patch")).toHaveLength(2);
     });
   });

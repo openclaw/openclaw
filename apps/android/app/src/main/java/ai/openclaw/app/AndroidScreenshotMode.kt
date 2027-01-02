@@ -17,7 +17,6 @@ enum class AndroidScreenshotScene(
   Attention("attention", HomeDestination.Chat),
   AttentionExpiry("attention-expiry", HomeDestination.Chat),
   Snooze("snooze", HomeDestination.Connect),
-  Sources("sources", HomeDestination.Chat),
   CompletedWork("completed-work", HomeDestination.Chat),
   ActiveWork("active-work", HomeDestination.Chat),
   WorkBoundaries("work-boundaries", HomeDestination.Chat),

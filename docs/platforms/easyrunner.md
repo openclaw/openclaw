@@ -42,7 +42,8 @@ services:
     labels:
       caddy: openclaw.example.com
       caddy.reverse_proxy: "{{upstreams 1455}}"
-    command: ["node", "openclaw.mjs", "gateway", "--bind", "lan", "--port", "1455"]
+    command:
+      ["node", "openclaw.mjs", "gateway", "--allow-unconfigured", "--bind", "lan", "--port", "1455"]
 
 volumes:
   openclaw-config:
@@ -52,6 +53,10 @@ volumes:
 Replace `openclaw.example.com` with your hostname. Store `OPENCLAW_GATEWAY_TOKEN` in
 EasyRunner's secret manager, not in the app definition.
 
+`--allow-unconfigured` lets the first deploy start before a config file exists. It does
+not turn off Gateway auth. Once the config below is saved, remove the flag to restore
+the startup check.
+
 ## Configure OpenClaw
 
 Inside the persistent config volume, declare the external proxy origin and
@@ -60,6 +65,7 @@ require auth:
 ```json5
 {
   gateway: {
+    mode: "local",
     bind: "lan",
     port: 1455,
     publicOrigin: "https://openclaw.example.com",
@@ -79,9 +85,14 @@ disabling auth checks.
 From your workstation:
 
 ```bash
-openclaw gateway probe --url https://openclaw.example.com --token <token>
-openclaw gateway status --url https://openclaw.example.com --token <token>
+openclaw gateway probe --url wss://openclaw.example.com --token <token>
+openclaw gateway status --url wss://openclaw.example.com --token <token>
 ```
+
+In the `gateway probe` output, look under `URL (explicit)`. `Connect: ok` means
+your server was reached. `gateway token mismatch` means your token didn't match
+the server's. For other failures, follow the reason shown on that target’s
+`Connect` or `Read check` line.
 
 From the EasyRunner host, `GET /healthz` (liveness) and `GET /readyz`
 (readiness) need no auth and back the image's built-in container health
@@ -102,8 +113,9 @@ SecretRef, plugin, or channel auth failures.
 
 - `gateway probe` cannot connect: confirm the Caddy hostname points at the app
   and that the container listens on `0.0.0.0:1455`.
-- Auth fails: rotate the token in EasyRunner secrets and the local client
-  command together.
+- `gateway token mismatch`: use the same token in EasyRunner secrets and the
+  local client command.
+- `too many failed authentication attempts`: wait and retry.
 - Files are root-owned after restore: the image runs as `node` (uid 1000);
   repair the mounted volumes so that user can write
   `/home/node/.openclaw` and `/home/node/.openclaw/workspace`.

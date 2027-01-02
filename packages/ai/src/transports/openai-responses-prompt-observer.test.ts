@@ -515,4 +515,28 @@ describe("OpenAI Responses provider prompt observer", () => {
       );
     },
   );
+
+  it("sanitizes unpaired surrogates in native ChatGPT Responses instructions", async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    mockSse(undefined, (request) => {
+      sent.push(request);
+    });
+    const apiKey = createJwt();
+    const options = { apiKey, transport: "sse" as const };
+    const observations = observe(options);
+    const run = (systemPrompt: string, runOptions = { apiKey, transport: "sse" as const }) =>
+      streamOpenAICodexResponses(
+        nativeModel(),
+        fixtures.createContext(systemPrompt),
+        runOptions,
+      ).result();
+
+    expect((await run("You are helpful.\ud800", options)).stopReason).toBe("stop");
+    expect((await run("\ud800")).stopReason).toBe("stop");
+    expect(sent.map((request) => request.instructions)).toEqual([
+      "You are helpful.",
+      "You are a helpful assistant.",
+    ]);
+    expectObservations(observations, "native-codex-sse", "You are helpful.");
+  });
 });

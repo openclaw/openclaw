@@ -65,7 +65,7 @@ type DeletionHost = {
 
 export type SessionDeletionOperationsHost = Pick<
   DeletionHost,
-  "connection" | "patchNow" | "reconcileMutation" | "reconcilePreviousConnection"
+  "connection" | "snapshot" | "patchNow" | "reconcileMutation" | "reconcilePreviousConnection"
 > & {
   owns: (deletion: Deletion) => boolean;
   rollback: (deletion: Deletion) => void;
@@ -224,6 +224,7 @@ export function createSessionDeletions(host: DeletionHost) {
   };
   const operationsHost: SessionDeletionOperationsHost = {
     connection: host.connection,
+    snapshot: host.snapshot,
     patchNow: host.patchNow,
     reconcileMutation: host.reconcileMutation,
     reconcilePreviousConnection: host.reconcilePreviousConnection,

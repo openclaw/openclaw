@@ -20,13 +20,13 @@ Open Settings with Shift-Command-Comma (Apple) or Ctrl-Shift-Comma. **Back to ap
 
 Form edits save automatically. These need **Save**: **Advanced → Raw**, **Channels**, **Team → Roles**, and **Agent settings → Files**.
 
-| Situation                                    | What to do                                                                                                 |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| **Couldn’t apply settings.**                 | Read the reason, then choose **Retry** or **Discard changes**. Discard removes all unsaved edits.          |
-| Someone else changed the same setting        | Your draft is kept. In Channels, choose **Reload** to take the newer value or **Overwrite** to keep yours. |
-| The connection drops while you edit          | Autosave pauses. After you reconnect, **Save** keeps the edits and **Reload Config** discards them.        |
-| You switch Gateways before a change is saved | The change stays with its original Gateway. Reconnect there to retry, or discard it.                       |
-| You close the tab with unsaved edits         | The browser asks for confirmation.                                                                         |
+| Situation                                    | What to do                                                                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| **Couldn’t apply settings.**                 | Read the reason, then choose **Retry** or **Discard changes**. Discard removes all unsaved edits.                   |
+| Someone else changed the same setting        | Your draft is kept. In Channels, choose **Reload** to take the newer value or **Overwrite** to keep yours.          |
+| The connection drops while you edit          | Interrupted form saves finish after reconnecting. Otherwise, **Save** keeps edits; **Reload Config** discards them. |
+| You switch Gateways before a change is saved | The change stays with its original Gateway. Reconnect there to retry, or discard it.                                |
+| You close the tab with unsaved edits         | The browser asks for confirmation.                                                                                  |
 
 ## Models and accounts
 
@@ -69,7 +69,7 @@ Expand **More settings** for these rows:
 
 ### First-run Models
 
-Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
+Without a model, the Control UI opens `/settings/model-providers?firstRun=1`. If the Gateway computer has no AI access yet, the page first asks whether you already pay for an AI subscription. You can use your subscription, [start free with OpenRouter](/providers/openrouter#start-free), enter an API key, or run a local model. Models found on the Gateway computer appear above **Connect a provider**. Nothing runs until you choose one. **Find local models** checks Ollama, LM Studio, and llama.cpp servers.
 
 Reloading the browser resumes an unfinished setup. If the Gateway restarted, choose **Check again**.
 
@@ -101,7 +101,7 @@ The label and color appear in the page, the browser title, and the favicon. They
 | Theme, theme mode, accent, fonts          | Your Gateway profile      |
 | Language, chat display                    | Gateway config            |
 | Text size, Lobster visits, Lobster sounds | This browser              |
-| Open links outside OpenClaw               | This browser, per Gateway |
+| Browser and GitHub link choices           | This browser, per Gateway |
 
 Without a profile, theme, mode, and accent are saved in Gateway config. A read-only connection changes only its own browser. See [Configuration reference](/gateway/configuration-reference#ui).
 
@@ -226,11 +226,11 @@ Drag sessions, pages, plugins, or people into the rail. The order is saved to yo
 
 ## Opening links
 
-**Settings → Appearance → Chat → Open links outside OpenClaw** (off by default) opens web links in the browser or system default browser instead of built-in readers.
+In **Appearance → Chat**, **Open links outside OpenClaw** bypasses built-in readers (default off). An explicit [GitHub choice](/plugins/github) takes precedence for supported links.
 
 ## Session sources
 
-**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and need a Gateway restart.
+**Settings → Appearance → Session sources**, or **Filter & sort → Session sources…** in the sidebar, controls discovery of external coding sessions on the Gateway and eligible paired computers. Settings apply to everyone on the Gateway, save automatically, and take effect without a Gateway restart in the default hybrid reload mode.
 
 | Source      | Plugin    | Preference                 | Fresh-install default |
 | ----------- | --------- | -------------------------- | --------------------- |
@@ -238,6 +238,8 @@ Drag sessions, pages, plugins, or people into the rail. The order is saved to yo
 | Codex       | Codex     | `sessionCatalog.enabled`   | Off                   |
 | OpenCode    | OpenCode  | `sessionCatalog.enabled`   | On                    |
 | Pi          | ACPX      | `piSessionCatalog.enabled` | On                    |
+
+For Claude Code and Codex, a new install saves `enabled: false`. An older config that leaves the setting out keeps discovery on.
 
 Only sources with an installed plugin appear; the plugin must be enabled for discovery to run. **Manage plugins** opens installation controls. **Hide from sidebar** in a catalog menu is a separate browser-only choice.
 
@@ -263,7 +265,7 @@ Open a plugin to see its description, skills, tools, MCP servers, README, and re
 | Installed, enabled  | **Ask OpenClaw**, **Disable**, **Uninstall**, **Settings** |
 | Bundled             | **Enable** or **Disable** only                             |
 
-- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled; missing required configuration keeps them disabled.
+- **Install** accepts the plugin's declared capabilities without changing your hook and model permissions. Install-policy warnings still need acknowledgment. Ready plugins become enabled and [the default for the tools they serve](/plugins/manage-plugins#install-plugins); missing required configuration keeps them disabled.
 - **Settings** opens plugin configuration and **Permissions**.
 - Search covers [ClawHub](https://clawhub.ai/plugins). **Needs setup** means installed but missing configuration.
 - Install, enable, disable, and remove apply without a Gateway restart. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
@@ -302,7 +304,7 @@ In **Ask OpenClaw**, send `explain error:` followed by the error text to get an 
 
 You can change a person's role only here, or with **Make permanent…** in a session's People section. **Make permanent…** moves the tools you allowed for that session into the person's role, or a copy of it.
 
-Pending approvals add to the **Notifications** badge. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
+New approvals add to the **Notifications** badge until you open **Notifications**. Command approvals show **Runs on** with **This computer** or the paired device name. **Approval requested by session** names the requesting session.
 
 ### Native embed mode
 
@@ -425,7 +427,7 @@ The **MCP** page edits OpenClaw-managed servers under `mcp.servers`.
 1. Add, enable, disable, or remove servers. Choose Streamable HTTP, SSE, or stdio; stdio commands accept quoted arguments.
 2. Edit the `mcp` section for environment, working directory, headers, TLS/mTLS, OAuth, tool filters, and Codex settings.
 3. Edits save automatically. You cannot undo removing a server.
-4. To check servers, use `openclaw mcp status --verbose` or `openclaw mcp doctor --probe`. To reload them, use `openclaw mcp reload`.
+4. Check servers: `openclaw mcp status --verbose`, or `openclaw mcp doctor --probe` with the Gateway stopped. Reload them: `openclaw mcp reload`.
 
 See [MCP](/cli/mcp).
 

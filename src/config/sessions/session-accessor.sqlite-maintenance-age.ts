@@ -1,16 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
 import type { EngineConnection } from "../../infra/sql-connection.js";
-import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import {
   deferSqlitePostCommitPublication,
   stageSqliteTransactionState,
 } from "../../infra/sqlite-post-commit.js";
+import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { findOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionMaintenanceAgeQueries } from "./session-accessor.sqlite-maintenance-age-queries.js";
 import { hasCanonicalSessionValidationProjection } from "./session-canonical-key.js";
-import { getSessionMaintenanceActivityAt } from "./store-maintenance-activity.js";
+import {
+  getSessionMaintenanceActivityAt,
+  isCronBaseSessionKey,
+} from "./store-maintenance-activity.js";
 import {
   shouldPreserveMaintenanceEntry,
   shouldRunSessionEntryMaintenance,
@@ -308,7 +312,7 @@ function nextEntryAgeAt(
   const activityAt = getSessionMaintenanceActivityAt(entry);
   let next = Infinity;
   for (const [timestamp, age] of [
-    [entry?.updatedAt ?? 0, maintenance.pruneAfterMs],
+    [isCronBaseSessionKey(key) ? activityAt : (entry?.updatedAt ?? 0), maintenance.pruneAfterMs],
     [activityAt, isDashboardKey(key) ? maintenance.archiveDashboardAfterMs : null],
     [activityAt, maintenance.preserveRecentMs],
   ]) {
@@ -365,30 +369,43 @@ export function recordSessionEntryMaintenanceAgeFact(
   const queries = readSessionMaintenanceAgeQueries(database.db);
   if (maintenance.pruneAfterMs > 0) {
     for (const row of queries.after(plannedAt - maintenance.pruneAfterMs - 1)) {
-      if (!shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })) {
+      if (
+        !isCronBaseSessionKey(row.session_key) &&
+        !shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })
+      ) {
         next.at = row.updated_at + maintenance.pruneAfterMs + 1;
         break;
       }
     }
   }
-  const dashboardAge = maintenance.archiveDashboardAfterMs;
-  if (dashboardAge != null && dashboardAge > 0) {
-    const dashboardMaximum = activityUpdatedAtBefore(next.at, dashboardAge);
-    const dashboardRows = hasCanonicalSessionValidationProjection(database)
-      ? dashboardMaximum === undefined
-        ? queries.dashboards(undefined)
-        : queries.dashboardsBefore(dashboardMaximum)
-      : dashboardMaximum === undefined
+  for (const [kind, age, matches] of [
+    ["cron", maintenance.pruneAfterMs, isCronBaseSessionKey],
+    ["dashboard", maintenance.archiveDashboardAfterMs, isDashboardKey],
+  ] as const) {
+    if (age == null || age <= 0) {
+      continue;
+    }
+    const maximum = activityUpdatedAtBefore(next.at, age);
+    const useNamespace =
+      hasCanonicalSessionValidationProjection(database) &&
+      (kind !== "cron" ||
+        isPostgresSqlConnection(database.db) ||
+        readSqliteTextEncoding(database.db) === "UTF-8");
+    const rows = useNamespace
+      ? maximum === undefined
+        ? queries[kind].all(undefined)
+        : queries[kind].before(maximum)
+      : maximum === undefined
         ? queries.activity(undefined)
-        : queries.activityBefore(dashboardMaximum);
-    for (const row of dashboardRows) {
+        : queries.activityBefore(maximum);
+    for (const row of rows) {
       if (
-        !isDashboardKey(row.session_key) ||
+        !matches(row.session_key) ||
         shouldPreserveMaintenanceEntry({ key: row.session_key, entry: undefined })
       ) {
         continue;
       }
-      next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), dashboardAge, plannedAt));
+      next.at = Math.min(next.at, nextAgeAt(readActivityAt(row), age, plannedAt));
     }
   }
   const recentAge = maintenance.preserveRecentMs;

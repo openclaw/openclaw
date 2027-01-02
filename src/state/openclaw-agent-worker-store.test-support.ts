@@ -25,7 +25,7 @@ function waitForPreparation(gate: string) {
 }
 
 export type AgentWorkerFixtureOperations = {
-  inspect: { input: undefined | "wal_autocheckpoint"; output: number };
+  inspect: { input: undefined | "wal_autocheckpoint" | "temp_store"; output: number };
   failWorker: { input: "crash" | "exit"; output: never };
   append: {
     input: {
@@ -121,6 +121,9 @@ export function bindSqliteWorkerBackend(
       if (command.type === "inspect") {
         if (command.input === "wal_autocheckpoint") {
           return Number(db.prepare("PRAGMA wal_autocheckpoint").get()?.wal_autocheckpoint);
+        }
+        if (command.input === "temp_store") {
+          return Number(db.prepare("PRAGMA temp_store").get()?.temp_store);
         }
         const count = db.prepare("SELECT COUNT(*) AS count FROM worker_proof").get()?.count;
         check(typeof count === "number", "Fixture count is unavailable");

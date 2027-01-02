@@ -7,15 +7,16 @@ import {
 import { formatDurationHuman } from "../../../infra/format-time/format-duration.js";
 import { ERROR_DETAILS_SEPARATOR } from "../../../shared/provider-run-failure-presentation.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { isSilentModelNotice, silentModelNotice } from "../../reply-completion.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import { log } from "../logger.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
+import { didModelStaySilent } from "./attempt-terminal-evidence.js";
 import {
   hasRunContinuationEvidence,
   resolveRunLivenessState,
 } from "./incomplete-turn-resolution.js";
-import { SILENT_MODEL_TEXT } from "./retry-limit.js";
 import {
   isEmbeddedRunTerminalTimeout,
   isEmbeddedRunTimeoutFinal,
@@ -26,7 +27,7 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export function resolveEmbeddedRunTerminalTimeout(input: {
   terminalPrepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
-  runParams: { timeoutMs: number; oneShotCliRun?: boolean };
+  runParams: { timeoutMs: number; oneShotCliRun?: boolean; cleanupMemoryOnRunEnd?: boolean };
   attempt: EmbeddedRunAttemptResult;
   terminalState: EmbeddedRunTerminalState;
   resolveReplayInvalid: (incompleteTurnText?: string | null) => boolean;
@@ -35,8 +36,9 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
 }): EmbeddedAgentRunResult | undefined {
   const timeoutFinal = isEmbeddedRunTimeoutFinal(input.attempt);
   const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
-  const { idleTimedOut, timedOutDuringToolExecution, timedOutDuringCompaction } =
-    projectAgentRunAttemptTerminal(input.attempt.terminal);
+  const { timedOutDuringToolExecution, timedOutDuringCompaction } = projectAgentRunAttemptTerminal(
+    input.attempt.terminal,
+  );
   const unfinishedWorkTimeout =
     terminalTimedOut &&
     (timedOutDuringToolExecution || timedOutDuringCompaction) &&
@@ -71,13 +73,23 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       ? replayInvalid
         ? "This request timed out. Check what already happened before trying again."
         : "Context compaction timed out before a response was generated. Please try again."
-      : idleTimedOut
-        ? SILENT_MODEL_TEXT
+      : didModelStaySilent(input.attempt)
+        ? silentModelNotice(
+            Boolean(input.terminalPrepared.runToolSummary?.calls) ||
+              input.attempt.replayMetadata.hadPotentialSideEffects,
+            input.runParams.cleanupMemoryOnRunEnd,
+          )
         : "Request timed out before a response was generated: the run reached its " +
           `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
           "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
-  const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
-  if (timeoutText === SILENT_MODEL_TEXT) {
+  const { answeredBeforeCommandTimeout } = input.terminalPrepared;
+  const timeoutText =
+    input.attempt.promptTimeoutOutcome?.message?.trim() ||
+    (answeredBeforeCommandTimeout
+      ? `The run reached its ${formatDurationHuman(input.runParams.timeoutMs)} limit before all commands finished, so the answer does not include their results. ` +
+        "Check the current state before running them again. To wait longer, raise `--timeout <seconds>`."
+      : defaultTimeoutText);
+  if (isSilentModelNotice(timeoutText)) {
     log.warn(
       `model idle timeout ended the run (run limit ${formatDurationHuman(input.runParams.timeoutMs)}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`,
     );
@@ -91,7 +103,9 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
       payloadCount:
-        unfinishedWorkTimeout || input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
+        unfinishedWorkTimeout ||
+        answeredBeforeCommandTimeout ||
+        input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
           ? 0
           : (input.terminalPrepared.payloads?.length ?? 0),
       aborted: false,
@@ -135,6 +149,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       error: {
         kind: "incomplete_turn",
         message: timeoutText,
+        ...(isSilentModelNotice(timeoutText) ? { notice: timeoutText } : {}),
         fallbackSafe: false,
       },
       toolSummary: input.terminalPrepared.runToolSummary,

@@ -246,39 +246,36 @@ describe("gateway-hosted exec approvals", () => {
       ).rejects.toThrow("exec denied: allowlist miss");
 
       await setPolicy("allowlist", "on-miss");
+      const resolveFromOlderClient = async (decision: "allow-once" | "deny") => {
+        const resolved = await operator.request("approval.resolve", {
+          id: await pendingApprovalId(),
+          kind: "exec",
+          decision,
+          note: "Use a copy instead.",
+        });
+        expect(resolved).toMatchObject({ applied: true, approval: { decision, reason: "user" } });
+      };
       const approved = tool.execute("dynamic-predicate-approved", {
         command,
         workdir: workspaceDir,
       });
-      const approvedId = await pendingApprovalId();
-      await operator.request("approval.resolve", {
-        id: approvedId,
-        kind: "exec",
-        decision: "allow-once",
-        note: "  Include the file count.  ",
-      });
+      await resolveFromOlderClient("allow-once");
       const result = await approved;
       expect(result.content).toMatchObject([
-        { type: "text", text: expect.stringContaining("Include the file count.") },
         { type: "text", text: expect.stringContaining("approved") },
       ]);
+      expect(result.details).not.toHaveProperty("approvalNote");
       expect(result.details).toMatchObject({
-        approvalNote: { decision: "allow-once", text: "Include the file count." },
         status: "completed",
         exitCode: 0,
         aggregated: "approved\n",
       });
 
       const denied = tool.execute("dynamic-predicate-declined", { command, workdir: workspaceDir });
-      await operator.request("approval.resolve", {
-        id: await pendingApprovalId(),
-        kind: "exec",
-        decision: "deny",
-        note: "Use a copy instead.",
-      });
+      await resolveFromOlderClient("deny");
       const declined = await denied;
       expect(declined.details).toMatchObject({ code: "SYSTEM_RUN_DENIED" });
-      expect(declined.content).toContainEqual({
+      expect(declined.content).not.toContainEqual({
         type: "text",
         text: expect.stringContaining("Use a copy instead."),
       });

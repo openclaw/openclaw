@@ -30,14 +30,10 @@ export const SessionsSendToolSchema = Type.Object({
   ),
 });
 
-export const WorkerReviewSendSchema = Type.Object({
-  ...SessionsSendToolSchema.properties,
-  revisionOf: Type.Optional(
-    Type.String({
-      minLength: 1,
-      description: "Only for a revision request. Use the result ID supplied in this review.",
-    }),
-  ),
+export const WorkerSendSchema = Type.Object({
+  ...Type.Omit(SessionsSendToolSchema, ["user", "mode", "timeoutSeconds", "label", "agentId"])
+    .properties,
+  mode: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("followup")])),
 });
 
 const SessionsSendDeliverySchema = Type.Object(
@@ -108,6 +104,7 @@ export const SessionsSendOutputSchema = Type.Union([
       ),
       sessionKey: Type.Optional(Type.String()),
       sentBeforeError: Type.Optional(Type.Literal(true)),
+      notSent: Type.Optional(Type.Literal(true)),
     },
     { additionalProperties: false },
   ),
@@ -118,6 +115,7 @@ export const SessionsSendOutputSchema = Type.Union([
       sessionKey: Type.String(),
       targetDisposition: Type.Union([Type.Literal("queued"), Type.Literal("steered")]),
       delivery: SessionsSendDeliverySchema,
+      note: Type.Optional(Type.String()),
       replyWait: Type.Optional(
         Type.Object(
           { status: Type.Literal("unavailable"), reason: Type.String() },

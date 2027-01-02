@@ -9,20 +9,19 @@ import {
   For,
   onSettled,
   Show,
-  useContext,
 } from "solid-js";
 import { normalizeSessionColorValue } from "../../../packages/gateway-protocol/src/session-agent-status.js";
 import { formatUiError } from "../lib/format-error.ts";
-import { handleContextMenuEvent } from "../lib/keyboard-shortcuts.ts";
+import { handleContextMenuEvent, handleMacControlClick } from "../lib/keyboard-shortcuts.ts";
 import { shouldHandleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
   canToggleSessionPin,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
+import { canMoveSidebarSession } from "../lib/sessions/sidebar-move.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import { trackSidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type {
@@ -38,12 +37,12 @@ import {
   sidebarSessionRowSubtitleParams,
 } from "./session-row-subtitle.ts";
 import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { SidebarRenameScope, orderWhileRenaming } from "./sidebar-rename-order.ts";
 import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import "./tooltip.ts";
 import { SidebarSessionSubtitle } from "./solid/session-presentation.tsx";
+import { SidebarSessionActions } from "./solid/sidebar-session-actions.tsx";
 
 const SidebarSessionRename = lazy(() => import("./sidebar-session-rename.tsx"));
 
@@ -141,9 +140,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
   const indicators = renderSidebarSessionIndicators(host, session, display, icon);
   const { running, stateId, metaId, pullRequest, childrenExpanded } = indicators;
   const controls: CatalogRowControls = {};
-  const openMenuFromEvent: JSX.EventHandler<HTMLDivElement, MouseEvent | KeyboardEvent> = (
-    event,
-  ) => {
+  const openMenuFromEvent = (event: MouseEvent | KeyboardEvent) => {
     if (event.target instanceof HTMLInputElement) {
       return;
     }
@@ -153,22 +150,11 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const movable = createMemo(() => {
-    const row = session();
-    return (
-      !row.snapshot &&
-      !row.archived &&
-      !row.incognito &&
-      Boolean(row.sessionId) &&
+  const movable = createMemo(
+    () =>
       archiveAllowed() &&
-      readSessionMethodAccess(host().sessionDataContext?.gateway.snapshot, {
-        method: "sessions.patch",
-        params: { key: row.key, sidebarParentKey: row.key },
-        sessionScope: true,
-        session: row,
-      }).allowed
-    );
-  });
+      canMoveSidebarSession(session(), host().sessionDataContext?.gateway.snapshot),
+  );
   const rowDrag = (event: DragEvent) => {
     if (params.pinReorder && !host().sessionOrganizer.isDraggingChildSession) {
       host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
@@ -180,7 +166,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
     const sessionValue = session();
     return t(sessionValue.archived ? "sessionsView.restoreSession" : "sessionsView.archiveSession");
   });
-  const menuOpen = createMemo(() => host().sidebarMenus.sessionMenu?.session.key === session().key);
+  const menuOpen = () => host().sidebarMenus.sessionMenu?.session.key === session().key;
   const highlighted = createMemo(() => host().routeFlags[session().key]?.highlighted === true);
   const color = createMemo(() => normalizeSessionColorValue(session().color ?? ""));
   const archived = createMemo(() => session().archived === true);
@@ -298,7 +284,7 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         aria-describedby={[stateId(), metaId()].filter(Boolean).join(" ") || undefined}
         aria-busy={session().titlePending ? "true" : undefined}
         onClick={(event: MouseEvent) => {
-          if (!rename()) {
+          if (!rename() && !handleMacControlClick(event, openMenuFromEvent, menuOpen)) {
             host().handleSessionRowClick(event, actionSession());
           }
         }}
@@ -344,25 +330,27 @@ function renderRecentSessionRow(params: RecentSessionParams) {
             </Show>
           </span>
           <span class="sidebar-recent-session__details">
-            <Show when={session().channelPresentation}>
-              {(channel) => (
-                <span class="sidebar-recent-session__channel">
-                  <span class="sr-only">
-                    {t("sessionHovercard.linkedChannel", {
-                      channel: channel().channelLabel,
-                    })}
+            <span class="sidebar-recent-session__preview">
+              <Show when={session().channelPresentation}>
+                {(channel) => (
+                  <span class="sidebar-recent-session__channel">
+                    <span class="sr-only">
+                      {t("sessionHovercard.linkedChannel", {
+                        channel: channel().channelLabel,
+                      })}
+                    </span>
+                    <span aria-hidden="true">{channel().channelLabel}</span>
                   </span>
-                  <span aria-hidden="true">{channel().channelLabel}</span>
-                </span>
+                )}
+              </Show>
+              {team() ? undefined : (
+                <SidebarSessionSubtitle
+                  subtitle={subtitle()}
+                  narration={narration()}
+                  toolName={toolName()}
+                />
               )}
-            </Show>
-            {team() ? undefined : (
-              <SidebarSessionSubtitle
-                subtitle={subtitle()}
-                narration={narration()}
-                toolName={toolName()}
-              />
-            )}
+            </span>
             {indicators.content}
           </span>
         </span>
@@ -393,73 +381,64 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           <span class="sidebar-child-session-toggle__count">{childCount()}</span>
         </button>
       </Show>
-      <span class="sidebar-recent-session__aside session-row-aside">
-        <span class="session-row-actions">
-          {}
-          <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
-            <button
-              class="session-action session-action--pin"
-              ref={(element) => (controls.pin = element)}
-              data-sidebar-session-pin="true"
-              type="button"
-              aria-label={t(
-                personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
-              )}
-              disabled={!canToggleSessionPin(session())}
-              onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
-            >
-              <Icon name="pin" />
-            </button>
-          </Show>
+      <SidebarSessionActions
+        label={label}
+        expanded={menuOpen}
+        disabled={Boolean(host().sidebarSnapshot)}
+        triggerRef={(element) => {
+          element.classList.add("session-action--touch-menu");
+          element.dataset.sidebarSessionMenu = "true";
+          controls.menu = element;
+        }}
+        onMenu={(trigger) => host().toggleSessionMenu(actionSession(), trigger)}
+      >
+        <Show when={session().snapshot ? session().snapshot?.pinnable !== false : pinnable()}>
           <button
-            class="session-action"
-            ref={(element) => (controls.archive = element)}
-            data-sidebar-session-archive="true"
+            class="session-action session-action--pin"
+            ref={(element) => (controls.pin = element)}
+            data-sidebar-session-pin="true"
             type="button"
-            title={(() => {
-              const access = archiveAccess();
-              return access.allowed ? archiveLabel() : access.reason;
-            })()}
-            aria-label={`${archiveLabel()}: ${label()}`}
-            disabled={!archiveAccess().allowed || !archiveAllowed() || archiving()}
-            onClick={(event: MouseEvent) => {
-              event.stopPropagation();
-              const target = actionSession();
-              if (target.archived) {
-                void host().sessionOrganizer.patchSession(
-                  target,
-                  {
-                    archived: false,
-                  },
-                  {
-                    sessionScope: true,
-                  },
-                );
-              } else {
-                void host().sessionOrganizer.archiveSessionWithUndo(target, rowElement);
-              }
-            }}
+            aria-label={t(
+              personallyPinned() ? "sessionsView.unpinSession" : "sessionsView.pinSession",
+            )}
+            disabled={!canToggleSessionPin(session())}
+            onClick={() => host().sessionOrganizer.setPersonalSessionPin(actionSession().key)}
           >
-            <Icon name={archived() ? "archiveRestore" : "archive"} />
+            <Icon name="pin" />
           </button>
-          <button
-            class="session-action session-action--touch-menu"
-            ref={(element) => (controls.menu = element)}
-            data-sidebar-session-menu="true"
-            disabled={Boolean(host().sidebarSnapshot)}
-            type="button"
-            aria-label={`${t("chat.sidebar.openSessionMenu")}: ${label()}`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen() ? "true" : "false"}
-            onClick={(event) => {
-              event.stopPropagation();
-              host().toggleSessionMenu(actionSession(), event.currentTarget);
-            }}
-          >
-            <Icon name="moreHorizontal" />
-          </button>
-        </span>
-      </span>
+        </Show>
+        <button
+          class="session-action"
+          ref={(element) => (controls.archive = element)}
+          data-sidebar-session-archive="true"
+          type="button"
+          title={(() => {
+            const access = archiveAccess();
+            return access.allowed ? archiveLabel() : access.reason;
+          })()}
+          aria-label={`${archiveLabel()}: ${label()}`}
+          disabled={!archiveAccess().allowed || !archiveAllowed() || archiving()}
+          onClick={(event: MouseEvent) => {
+            event.stopPropagation();
+            const target = actionSession();
+            if (target.archived) {
+              void host().sessionOrganizer.patchSession(
+                target,
+                {
+                  archived: false,
+                },
+                {
+                  sessionScope: true,
+                },
+              );
+            } else {
+              void host().sessionOrganizer.archiveSessionWithUndo(target, rowElement);
+            }
+          }}
+        >
+          <Icon name={archived() ? "archiveRestore" : "archive"} />
+        </button>
+      </SidebarSessionActions>
     </div>
   );
   return row;
@@ -512,19 +491,13 @@ export function renderSessionTree(params: {
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
   const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
-  const renameScope = useContext(SidebarRenameScope);
-  const visibleChildren = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(
-      visibleSessionChildren({
-        session: session(),
-        fullyShown: host().isSessionChildrenFullyShown(session().key),
-        route: () => trackSidebarRouteSelection(host()),
-      }),
-      previous,
-      renameScope?.editing,
-    ),
+  const visibleChildren = createMemo(() =>
+    visibleSessionChildren({
+      session: session(),
+      fullyShown: host().isSessionChildrenFullyShown(session().key),
+      route: () => trackSidebarRouteSelection(host()),
+    }),
   );
-  const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);
   // Involvement failures surface on the nearest rendered row; a visible child owns its own.
   const branchLoadKeys = createMemo(() => {
     const rendered = new Set<string>();
@@ -592,15 +565,12 @@ export function renderSessionTree(params: {
               </For>
             </div>
           ) : undefined}
-          {hiddenChildCount() > 0 ? (
+          {visibleChildren().length < session().children.length ? (
             <button
               class="sidebar-session-tree__show-more"
               type="button"
               data-show-more-children={session().key}
               aria-label={t("chat.selectors.loadMoreSessions")}
-              aria-description={t("sessionsView.showMoreChildren", {
-                count: String(hiddenChildCount()),
-              })}
               onClick={() => host().showMoreChildren(session().key)}
             >
               {t("chat.selectors.loadMoreSessions")}

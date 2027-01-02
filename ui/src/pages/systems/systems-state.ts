@@ -105,7 +105,7 @@ export function createSystems(context: ApplicationContext) {
   type TelemetrySource = "systemInfo" | "nodes";
   const telemetryRequests = new Map<
     TelemetrySource,
-    { controller: AbortController; selection: string | null | undefined }
+    { controller: AbortController; selection: string | null | undefined; initial: boolean }
   >();
   let active = false;
   let refreshQueued: "automatic" | "manual" | undefined;
@@ -121,6 +121,11 @@ export function createSystems(context: ApplicationContext) {
   };
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
+
+  const connecting = () =>
+    current() &&
+    context.gateway.snapshot.phase === "connecting" &&
+    context.gateway.snapshot.lastError === null;
 
   const needsInventoryRefresh = () =>
     state.inventory === null ||
@@ -217,13 +222,6 @@ export function createSystems(context: ApplicationContext) {
 
   const telemetryHistory = (id: string) => (current() ? (telemetry.get(id) ?? []) : []);
 
-  function projectRows(): void {
-    state.rows =
-      state.inventory && current()
-        ? projectSystemsInventory(state.inventory, context.sessions.state.result?.sessions ?? [])
-        : [];
-  }
-
   function appendTelemetry(id: string, samples: readonly SystemsTelemetrySample[]): void {
     telemetry.set(id, mergeTelemetry(telemetry.get(id) ?? [], samples, Date.now()));
   }
@@ -266,6 +264,22 @@ export function createSystems(context: ApplicationContext) {
     }
   }
 
+  function noteUnsupportedHistory(widen: boolean): boolean {
+    if (
+      canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
+        requireAdvertisement: true,
+      })
+    ) {
+      return false;
+    }
+    // Live samples still draw the charts; say why earlier readings are missing.
+    if (widen && state.historyError === null) {
+      state.historyError = t("systems.historyUnsupported");
+      notify();
+    }
+    return true;
+  }
+
   /** Widens the loaded window when the range needs it; otherwise, if `poll`, reads newer samples. */
   async function loadHistory(poll = true): Promise<void> {
     const windowMs = Math.max(
@@ -283,16 +297,7 @@ export function createSystems(context: ApplicationContext) {
     ) {
       return;
     }
-    if (
-      !canCallGatewayMethod(context.gateway.snapshot, "systems.history", "operator.read", {
-        requireAdvertisement: true,
-      })
-    ) {
-      // Live samples still draw the charts; say why earlier readings are missing.
-      if (widen && state.historyError === null) {
-        state.historyError = t("systems.historyUnsupported");
-        notify();
-      }
+    if (noteUnsupportedHistory(widen)) {
       return;
     }
     historyRequest?.controller.abort();
@@ -397,7 +402,7 @@ export function createSystems(context: ApplicationContext) {
       state.inventory = state.inventory
         ? { ...state.inventory, environments: inventory.environments }
         : inventory;
-      projectRows();
+      state.rows = projectSystemsInventory(state.inventory);
       recordTelemetry(true);
     },
     onError: () => {},
@@ -453,6 +458,9 @@ export function createSystems(context: ApplicationContext) {
           ? ["systemInfo"]
           : ["nodes"];
     const inventoryReady = options.inventory ? inventoryRequest.read : null;
+    if (options.inventory) {
+      noteUnsupportedHistory(historyWindowMs === 0);
+    }
     const sample = async (source: TelemetrySource) => {
       if (telemetryRequests.has(source)) {
         return;
@@ -460,6 +468,7 @@ export function createSystems(context: ApplicationContext) {
       const request = {
         controller: new AbortController(),
         selection: options.inventory ? undefined : state.selectedId,
+        initial: !inventory,
       };
       telemetryRequests.set(source, request);
       const isCurrent = () =>
@@ -528,12 +537,13 @@ export function createSystems(context: ApplicationContext) {
     sampledAtMs,
     current,
     connected,
+    connecting,
     needsInventoryRefresh,
     loading,
     telemetryLoading: (row: SystemsInventoryRow) =>
       row.environment.id === "gateway"
-        ? telemetryRequests.has("systemInfo")
-        : row.environment.type === "node" && telemetryRequests.has("nodes"),
+        ? telemetryRequests.get("systemInfo")?.initial === true
+        : row.environment.type === "node" && telemetryRequests.get("nodes")?.initial === true,
     get inventoryRead() {
       return inventoryRequest.read;
     },
@@ -637,10 +647,6 @@ export function createSystems(context: ApplicationContext) {
           } else if (event.event === "node.hostStats") {
             applyNodeHostStats(event.payload);
           }
-        }),
-        context.sessions.subscribe(() => {
-          projectRows();
-          notify();
         }),
       ];
       if (adoptPresentationScope()) {

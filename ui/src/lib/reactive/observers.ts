@@ -198,12 +198,19 @@ export function createResizeObserver(
 export function createIntersectionObserver(
   targets: () => ObserverTargets,
   callback: IntersectionObserverCallback,
-  options?: IntersectionObserverInit,
+  options?: IntersectionObserverInit | (() => IntersectionObserverInit),
 ) {
-  createEffect(mountedTargets(targets), (current) => {
-    if (current.length === 0) {
+  const resolvedTargets = mountedTargets(targets);
+  const input = createMemo(() => {
+    const current = resolvedTargets();
+    return current.length === 0
+      ? undefined
+      : { targets: current, options: typeof options === "function" ? options() : options };
+  });
+  createEffect(input, (current) => {
+    if (!current) {
       return undefined;
     }
-    return observeIntersection(current, callback, options);
+    return observeIntersection(current.targets, callback, current.options);
   });
 }

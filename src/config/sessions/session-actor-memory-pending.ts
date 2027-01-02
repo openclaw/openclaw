@@ -2,6 +2,7 @@ import { classifyAgentRunTerminalOutcome } from "@openclaw/normalization-core/ag
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import { toAgentStoreSessionKey } from "../../routing/session-key.js";
+import { assertMemoryRecordingLeaf } from "./recording-leaf.js";
 import type { SessionActorMemoryWindow } from "./session-actor-memory-state.js";
 import { attachSessionEntrySnapshots } from "./session-entry-snapshot-values.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -26,7 +27,9 @@ import {
   selectPendingInputHistoryPage,
   parseSessionPendingInputMessage,
   projectSessionPendingInputCustody,
+  readReplacedPendingInput,
   restagePendingInputMessageJson,
+  withdrawnPendingInput,
 } from "./session-pending-input-value.js";
 import type {
   SessionInputCompletion,
@@ -293,8 +296,19 @@ export function createSessionActorMemoryPending(
           ? { authority: authority(input.authorityAgentId) }
           : {}),
       };
+      const replaced =
+        input.kind === "stage" && !row && input.replacesIdempotencyKey
+          ? readReplacedPendingInput(
+              pending({ ...input, idempotencyKey: input.replacesIdempotencyKey }),
+            )
+          : undefined;
       options.admit("transaction", grant);
       if (input.kind === "stage") {
+        if (!row && input.recordingLeaf !== undefined) {
+          assertMemoryRecordingLeaf(state.events, input.recordingLeaf);
+        }
+        const nextSeq =
+          [...state.pendingInputs.values()].reduce((max, value) => Math.max(max, value.seq), 0) + 1;
         const staged: SessionPendingInputRow = row
           ? {
               ...row,
@@ -306,11 +320,7 @@ export function createSessionActorMemoryPending(
               origin_source_json: row.origin_source_json ?? input.originSourceJson ?? null,
             }
           : {
-              seq:
-                [...state.pendingInputs.values()].reduce(
-                  (max, value) => Math.max(max, value.seq),
-                  0,
-                ) + 1,
+              seq: replaced?.seq ?? nextSeq,
               input_id: input.inputId,
               session_key: input.sessionKey,
               session_id: input.sessionId,
@@ -320,7 +330,7 @@ export function createSessionActorMemoryPending(
               message_json: input.messageJson,
               lifecycle_generation: input.lifecycleGeneration,
               state: "queued",
-              accepted_at: Date.now(),
+              accepted_at: replaced?.accepted_at ?? Date.now(),
               consumed_event_id: null,
               end_cause: null,
               origin_source_json: input.originSourceJson ?? null,
@@ -329,6 +339,12 @@ export function createSessionActorMemoryPending(
         receipt.stagedInput = structuredClone(staged);
         for (const key of input.absorbedIdempotencyKeys ?? []) {
           state.pendingInputs.delete(key);
+        }
+        if (replaced) {
+          state.pendingInputs.set(replaced.idempotency_key, {
+            ...withdrawnPendingInput(replaced),
+            seq: nextSeq,
+          });
         }
       } else if (input.kind === "complete") {
         const retained = completion(input);

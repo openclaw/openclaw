@@ -226,6 +226,14 @@ export async function createBackupSqliteSnapshotPlan(params: {
           sourcePath: sourceDatabasePath,
           targetPath: sourcePath,
           deferPublishedContentCheck: true,
+          sourceIndex:
+            canonicalSource?.role === "agent"
+              ? {
+                  table: "transcript_event_identities",
+                  name: "idx_agent_transcript_event_identity_sequence",
+                  columns: ["session_id", "seq"],
+                }
+              : undefined,
           ...(params.onProgress
             ? {
                 onStage: (stage: keyof typeof stages, phase: "start" | "done", bytes: number) => {

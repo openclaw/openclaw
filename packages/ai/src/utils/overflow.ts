@@ -6,8 +6,14 @@ const CONFIGURED_CONTEXT_SIZE_OVERFLOW_RE =
 const REQUEST_BUDGET_OVERFLOW_RE =
   /context window exceeded: estimated input \d+ leaves only \d+ output tokens within the \d+-token context\./i;
 
+const COMPATIBLE_PROVIDER_OVERFLOW_PATTERNS = [
+  /\bcontext window exceeded for given call\b/i,
+  /\binput tokens exceed the model context limit\b/i,
+];
+
 const ASSISTANT_OVERFLOW_PATTERNS = [
   REQUEST_BUDGET_OVERFLOW_RE,
+  ...COMPATIBLE_PROVIDER_OVERFLOW_PATTERNS,
   /prompt is too long/i,
   /request_too_large/i,
   /input length and `?max_tokens`? exceed context limit: [\d,]+ \+ [\d,]+ > [\d,]+/i,
@@ -47,6 +53,7 @@ const CONTEXT_LIMIT_413_EVIDENCE = String.raw`(?:\btokens?\b|context|\btpm\b|req
 
 const FAILOVER_EXPLICIT_OVERFLOW_PATTERNS = [
   REQUEST_BUDGET_OVERFLOW_RE,
+  ...COMPATIBLE_PROVIDER_OVERFLOW_PATTERNS,
   /request_too_large/i,
   /context_overflow/i,
   CONFIGURED_CONTEXT_SIZE_OVERFLOW_RE,

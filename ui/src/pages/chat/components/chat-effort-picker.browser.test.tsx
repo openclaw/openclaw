@@ -70,7 +70,7 @@ afterEach(() => {
 
 async function fixture(
   levels: Array<string | { id: string; label: string; fallback?: boolean }>,
-  value: string,
+  value: string | { thinkingLevel: string; effectiveThinkingLevel: string },
   inherited = false,
   fastMode?: ChatFastModeSelectState,
   open = true,
@@ -89,8 +89,8 @@ async function fixture(
       sessionKey: "effort-preview",
       sessionsResult: null,
       session: {
-        thinkingLevel: inherited ? undefined : value,
-        thinkingDefault: inherited ? value : "low",
+        thinkingDefault: inherited && typeof value === "string" ? value : "low",
+        ...(typeof value === "string" ? { thinkingLevel: inherited ? undefined : value } : value),
         thinkingLevels: levels.map((level) =>
           typeof level === "string" ? { id: level, label: level } : level,
         ),
@@ -384,6 +384,15 @@ it("maps actual supported stops and handles a single available effort", async ()
   expect(
     host!.querySelector('[data-chat-thinking-option="medium"]')?.getAttribute("aria-pressed"),
   ).toBe("true");
+  for (const levels of [["high"], ["high", "ultra"]]) {
+    const picker = await fixture(levels, { thinkingLevel: "off", effectiveThinkingLevel: "high" });
+    host!
+      .querySelector<HTMLElement>(
+        '[data-chat-thinking-option="high"], [data-chat-thinking-slider]',
+      )!
+      .click();
+    expect(picker.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("high", "effort-preview");
+  }
 });
 
 it("keeps Default and Ultra on one slider without inventing native levels", async () => {

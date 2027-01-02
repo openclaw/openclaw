@@ -1,3 +1,7 @@
+import {
+  setReplyPayloadMetadata,
+  type ReplyPayloadMetadata,
+} from "../../../auto-reply/reply-payload.js";
 import { sanitizeAgentRunTerminalReply } from "../../agent-run-terminal-reply.js";
 import { withAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { visibleMessagingToolEvidence } from "../../embedded-agent-messaging-evidence.js";
@@ -20,6 +24,7 @@ export function buildEmbeddedRunBlockedResult(input: {
     >;
   replayInvalid: boolean;
   finalPromptText?: string;
+  providerFailure?: ReplyPayloadMetadata["providerFailure"];
 }): EmbeddedAgentRunResult {
   const agentTerminal =
     input.attempt?.terminal.kind === "failed" &&
@@ -34,9 +39,15 @@ export function buildEmbeddedRunBlockedResult(input: {
     ),
     messagingToolSentMediaUrls: input.attempt?.messagingToolSentMediaUrls,
   };
+  const payload = withAgentTerminalPayloadSnapshot(
+    { text: input.text, isError: true },
+    agentTerminal,
+  );
   return {
     payloads: [
-      withAgentTerminalPayloadSnapshot({ text: input.text, isError: true }, agentTerminal),
+      input.providerFailure
+        ? setReplyPayloadMetadata(payload, { providerFailure: input.providerFailure })
+        : payload,
     ],
     ...delivery,
     didSendViaMessagingTool: hasCommittedMessagingToolDeliveryEvidence(delivery),

@@ -84,6 +84,7 @@ it.each([
   { args: [], elapsedMs: 180_000, expires: true },
   { args: ["--timeout", "600"], elapsedMs: 180_001, expires: false },
   { args: ["--timeout", "1"], elapsedMs: 1_000, expires: true },
+  { args: ["--timeout", "2147484"], elapsedMs: 2_147_484_000, expires: true },
 ])("settles release checks for $args", async ({ args, elapsedMs, expires }) => {
   const result = { ok: true, surfaces: [] };
   const started = Promise.withResolvers<void>();
@@ -97,12 +98,24 @@ it.each([
     return completion.promise;
   });
   const exitCode = process.exitCode;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const timers = vi.spyOn(globalThis, "setTimeout");
   const running = run([...args, "check-release", "--json"]);
   try {
     await Promise.race([started.promise, running]);
     expect(mocks.checkRelease).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(elapsedMs);
+    if (args.includes("2147484")) {
+      const delays = timers.mock.calls.map((call) => call[1]);
+      expect(delays.length).toBeGreaterThan(0);
+      expect(delays.every((delay) => typeof delay === "number" && delay <= 2_147_483_647)).toBe(
+        true,
+      );
+      await vi.advanceTimersByTimeAsync(2_147_483_647);
+      expect(canceled).toBe(false);
+      await vi.advanceTimersByTimeAsync(elapsedMs - 2_147_483_647);
+    } else {
+      await vi.advanceTimersByTimeAsync(elapsedMs);
+    }
     expect(canceled).toBe(expires);
     expect(mocks.defaultRuntime.writeJson).not.toHaveBeenCalled();
   } finally {
@@ -110,6 +123,7 @@ it.each([
     try {
       await running;
     } finally {
+      timers.mockRestore();
       vi.useRealTimers();
       process.exitCode = exitCode;
     }

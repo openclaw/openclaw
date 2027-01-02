@@ -36,7 +36,7 @@ import {
   waitForTerminalOpenDeadline,
 } from "../terminal/open-deadline.js";
 import type { AgentTerminalOwner } from "../terminal/session-manager.types.js";
-import { resolveSessionCatalogProvider } from "./session-catalog.js";
+import { resolveSessionCatalogProvider } from "./session-catalog-provider-access.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
   authorizeTerminalNodeCommand,

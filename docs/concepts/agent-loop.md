@@ -108,8 +108,8 @@ block replies. See [Streaming](/concepts/streaming).
 
 - Tool start, update, and end events go to the `tool` stream.
 - Large tool results and image payloads are trimmed before they are logged or streamed.
-- A confirmed final send, reply, thread reply, or poll to the current source conversation ends the run. So does an added reaction with explicit `final: true` on the source message. Progress actions (`final: false`) do not.
-- A message that steers a running turn gets its own answer. The earlier message still gets its final reply.
+- A confirmed final send, reply, thread reply, or poll to the current source conversation can end the run. So can an added reaction with explicit `final: true` on the source message. Progress actions (`final: false`) do not.
+- [Steered messages](/concepts/queue-steering) waiting at the same step can share a reply. Others may queue separately. If an earlier request still needs an answer, the run can continue after a reply to a steer.
 
 ## Reply shaping
 
@@ -219,6 +219,16 @@ progress is reported as one of these:
 Stalled runs are stopped even when diagnostics are off, after at least 5 minutes
 and 3x the warning threshold. Waiting for a person, capacity, a tool, or a retry
 does not count as a stall.
+
+The watchdog allows one warning interval beyond the request guard's deadline for
+retry or fallback. Completed requests keep this margin for cleanup and retry
+admission, including output-limit continuations. Repeated cleanup cannot extend
+it.
+
+When a retry wait completes, the watchdog allows one warning interval to
+dispatch the next request. That interval starts no later than the end of the
+original retry allowance. Canceled waits grant no extra time. Explicit execution
+deadlines still apply.
 
 ## Where things can end early
 

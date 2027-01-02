@@ -300,6 +300,82 @@ describe("rewind composer ownership", () => {
     },
   );
 
+  it("rewinds once when the same message is confirmed twice before it returns", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "selected");
+    const second = rewind(state, "selected");
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all([first, second]);
+    expect(state.sessions.rewind).toHaveBeenCalledOnce();
+    expect(state.chatMessage).toBe("edit me");
+  });
+
+  it.each([
+    { picks: ["later", "earlier", "later"], sent: ["later", "earlier", "later"] },
+    { picks: ["earlier", "later", "earlier"], sent: ["earlier", "later", "earlier"] },
+    { picks: ["earlier", "later", "later"], sent: ["earlier", "later"] },
+  ])("only coalesces consecutive pending selections in $picks", async ({ picks, sent }) => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const changes = picks.map((entry) => rewind(state, entry));
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all(changes);
+    expect(vi.mocked(state.sessions.rewind).mock.calls.map(([, entry]) => entry)).toEqual(sent);
+  });
+
+  it("sends A again after B has already been refused", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => next(0));
+    const state = createRewindHost(pending.promise);
+    vi.mocked(state.sessions.rewind)
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("Changed history"));
+    const first = rewind(state, "a");
+    await rewind(state, "b");
+    const last = rewind(state, "a");
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all([first, last]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(3);
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("sends A again when another pane has taken the composer", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const peer = createRewindHost(pending.promise);
+    const changes = [rewind(state, "a"), rewind(peer, "a"), rewind(state, "a")];
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all(changes);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+    expect(peer.chatMessage).toBe("");
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("honors a new confirmation after typing between two choices of A", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "a");
+    state.handleChatDraftChange("new draft");
+    markChatComposerEdit(state);
+    const last = rewind(state, "a");
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all([first, last]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("lets another chat rewind the same entry ID while the first is pending", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "selected");
+    state.sessionKey = "agent:main:session-b";
+    const second = rewind(state, "selected");
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all([first, second]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+  });
+
   it("lets only the latest rewind replace the composer", async () => {
     const older = createDeferred<{ editorText: string }>();
     const newer = createDeferred<{ editorText: string }>();

@@ -4,6 +4,7 @@ import {
   type SqliteSchemaIssue,
   type SqliteTableContractReader,
 } from "../infra/sqlite-schema-contract.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import {
   ORDERED_STARTUP_ADDITIVE_STATE_COLUMNS,
   CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS,
@@ -160,4 +161,19 @@ export function isOpenClawStateFirstUseSchemaIssue(issue: SqliteSchemaIssue): bo
     issue.code === "missing-column" &&
     CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_SET.has(issue.objectName)
   );
+}
+
+export function allowWithdrawnStateIndex(
+  contentVersion: number,
+  compatibility: SqliteSchemaCompatibility,
+): SqliteSchemaCompatibility {
+  return contentVersion === WITHDRAWN_STATE_SCHEMA_VERSION
+    ? {
+        ...compatibility,
+        allowedMissingIndexes: [
+          ...(compatibility.allowedMissingIndexes ?? []),
+          "idx_meeting_transcript_sessions_id",
+        ],
+      }
+    : compatibility;
 }

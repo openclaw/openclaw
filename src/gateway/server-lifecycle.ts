@@ -522,6 +522,7 @@ export async function prepareGatewayLifecycle(params: {
     exitAfterClose = optsValue?.exitAfterClose === true;
     fenceSessionSuspensionWritesForGatewayShutdown();
     lifecycle.closePreludeStarted = true;
+    runtime.startupTrace.close();
     worktreeRunEnd.beginClose();
     sandboxRegistry.beginClose();
     void mentionInbox.dispose();
@@ -659,7 +660,6 @@ export async function prepareGatewayLifecycle(params: {
       reason: "gateway startup failed",
       exitAfterClose: params.exitAfterStartupFailure?.(error) === true,
     };
-    runtime.startupTrace.close();
     await runGatewayCloseSteps({
       owner: closeStepOwner,
       exitAfterClose: closeOptions.exitAfterClose,

@@ -3,9 +3,6 @@ kind: AgentProfile
 metadata:
   namespace: openclaw
   name: google-realtime-conversation
-  sources:
-    - uri: https://github.com/openclaw/openclaw/blob/93ed1ed07dcef725a2b5197204098efe704c8aa9/extensions/google/realtime-voice-provider.ts
-      revision: 93ed1ed07dcef725a2b5197204098efe704c8aa9
 extends: openclaw/base
 appliesTo:
   providers: [google]

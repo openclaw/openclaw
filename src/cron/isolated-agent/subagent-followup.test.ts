@@ -6,6 +6,7 @@ vi.hoisted(() => vi.stubEnv("OPENCLAW_TEST_FAST", "1"));
 
 import {
   readDescendantSubagentFallbackReply,
+  waitForDescendantSubagentResult,
   waitForDescendantSubagentSummary,
 } from "./subagent-followup.js";
 
@@ -104,13 +105,118 @@ function terminalRun(
 }
 
 describe("readDescendantSubagentFallbackReply", () => {
+  const publicChild = createDescendantRun({ resultText: "public" });
+  const privateChild = createDescendantRun({
+    runId: "private",
+    childSessionKey: "private-child",
+    completionTarget: "parent",
+    resultText: "internal",
+  });
+
+  const worker = createDescendantRun({
+    runId: "worker",
+    childSessionKey: "worker",
+    requesterSessionKey: privateChild.childSessionKey,
+    resultText: "notes",
+  });
+
+  it("keeps a failed private child visible as a failure beside a silent public child", async () => {
+    listRuns.mockResolvedValue([
+      {
+        ...privateChild,
+        execution: terminalRun({ disposition: "empty" }, "", "error").execution,
+        completion: undefined,
+      },
+      terminalRun({ disposition: "silent" }),
+    ]);
+    await expect(
+      waitForDescendantSubagentResult({
+        sessionKey: "test-session",
+        runStartedAt: 1000,
+        timeoutMs: 100,
+      }),
+    ).resolves.toEqual({ disposition: "empty" });
+  });
+
   it.each([
+    [["alert", "", "", "", ""], "alert"],
+    [["A", "B", "C", "D", null], "A\n\nB\n\nC\n\nD"],
+    [["A", "B", "C", "D", "E"], "B\n\nC\n\nD\n\nE"],
+  ] as const)("keeps the latest four visible child replies from %j", async (results, expected) => {
+    listRuns.mockResolvedValue(
+      results.map((text, index) =>
+        createDescendantRun({
+          runId: `run-${index}`,
+          childSessionKey: `child-${index}`,
+          endedAt: 2000 + index,
+          ...(text
+            ? { resultText: text }
+            : text === null
+              ? { resultText: null }
+              : { completion: { required: true, terminalReply: { disposition: "silent" } } }),
+        }),
+      ),
+    );
+    await expect(fallbackReply()).resolves.toBe(expected);
+  });
+
+  it.each([
+    [
+      "joined report followed by three ordinary reports",
+      ["old", "B", "C", "D", "E"].map((text, index) =>
+        createDescendantRun({
+          runId: `run-${index}`,
+          childSessionKey: `child-${index}`,
+          endedAt: 2000 + index,
+          resultText: text,
+          ...(text === "B"
+            ? {
+                completion: {
+                  required: true,
+                  resultText: "early\n\nB",
+                  terminalReply: { disposition: "visible", text },
+                },
+              }
+            : {}),
+        }),
+      ),
+      "early\n\nB\n\nC\n\nD\n\nE",
+    ],
+    ["private child", [privateChild], undefined],
+    ["private and public children", [privateChild, publicChild], "public"],
+    [
+      "private grandchild",
+      [publicChild, { ...privateChild, requesterSessionKey: publicChild.childSessionKey }],
+      "public",
+    ],
+    ["worker for a private child", [privateChild, publicChild, worker], "public"],
+    ["child without a completion target", [publicChild], "public"],
     ["visible", [terminalRun({ disposition: "visible", text: "brief" }, "full")], "brief"],
     ["silent", [terminalRun({ disposition: "silent" })], undefined],
     ["empty", [terminalRun({ disposition: "empty" })], undefined],
     ["token", [terminalRun({ disposition: "visible", text: "NO_REPLY" }, "NO_REPLY")], "NO_REPLY"],
     ["missing terminal token", [terminalRun(undefined, "NO_REPLY")], undefined],
     ["missing terminal answer", [terminalRun(undefined, "captured answer")], undefined],
+    [
+      "early and final answers joined",
+      [{ ...terminalRun(undefined, "early\n\nfinal"), expectsCompletionMessage: true }],
+      "early\n\nfinal",
+    ],
+    [
+      "joined answer with its final reply",
+      [terminalRun({ disposition: "visible", text: "final" }, "early\n\nfinal")],
+      "early\n\nfinal",
+    ],
+    [
+      "required run with only a silent token",
+      [{ ...terminalRun(undefined, "NO_REPLY"), expectsCompletionMessage: true }],
+      undefined,
+    ],
+    [
+      "failed run without terminal answer",
+      [{ ...terminalRun(undefined, "captured", "error"), expectsCompletionMessage: true }],
+      undefined,
+    ],
     ["null result", [createDescendantRun({ cleanup: "delete", resultText: null })], undefined],
     ["old", [createDescendantRun({ endedAt: 900, resultText: "old" })], undefined],
     [
