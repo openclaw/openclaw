@@ -235,6 +235,71 @@ describe("gateway-cli coverage", () => {
     );
   });
 
+  it.each([
+    [
+      "usage-cost",
+      "Gateway usage.cost reply did not include a valid cost summary. Try again, or contact the Gateway admin if the problem persists.",
+    ],
+    [
+      "stability",
+      "Gateway diagnostics.stability reply did not include a valid stability snapshot. Try again, or contact the Gateway admin if the problem persists.",
+    ],
+  ] as const)(
+    "rejects malformed %s Gateway replies in text and JSON modes",
+    async (command, message) => {
+      for (const reply of [null, undefined, {}, [], "summary"]) {
+        callGateway.mockResolvedValueOnce(reply);
+        await expect(runGatewayCommand([command])).rejects.toMatchObject({
+          name: "ExpectedCliError",
+          message,
+        });
+        expect(runtimeLogs.join("\n")).not.toContain("Usage cost");
+        expect(runtimeLogs.join("\n")).not.toContain("Gateway Stability");
+        expect(runtimeErrors).toEqual([]);
+
+        callGateway.mockResolvedValueOnce(reply);
+        await expectGatewayExit([command, "--json"]);
+        expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
+          ok: false,
+          error: { type: "cli_error", message },
+        });
+      }
+    },
+  );
+
+  it("preserves valid empty usage-cost and stability replies", async () => {
+    callGateway.mockResolvedValueOnce({
+      updatedAt: 1,
+      days: 7,
+      daily: [],
+      totals: createEmptyCostUsageTotals(),
+    });
+    await runGatewayCommand(["usage-cost", "--json"]);
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
+      updatedAt: 1,
+      days: 7,
+      daily: [],
+      totals: createEmptyCostUsageTotals(),
+    });
+    callGateway.mockResolvedValueOnce({
+      generatedAt: "2026-04-22T12:00:00.000Z",
+      capacity: 100,
+      count: 0,
+      dropped: 0,
+      events: [],
+      summary: { byType: {} },
+    });
+    await runGatewayCommand(["stability", "--json"]);
+    expect(defaultRuntime.writeJson).toHaveBeenCalledWith({
+      generatedAt: "2026-04-22T12:00:00.000Z",
+      capacity: 100,
+      count: 0,
+      dropped: 0,
+      events: [],
+      summary: { byType: {} },
+    });
+  });
+
   const usageTotals = {
     ...createEmptyCostUsageTotals(),
     totalTokens: 3000,
