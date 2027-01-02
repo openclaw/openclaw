@@ -2,6 +2,7 @@ type UsageQueryTerm = {
   key?: string;
   value: string;
   raw: string;
+  unclosed?: true;
 };
 
 export function formatUsageQueryToken(key: string, value: string): string {
@@ -9,17 +10,18 @@ export function formatUsageQueryToken(key: string, value: string): string {
 }
 
 export const extractQueryTerms = (query: string): UsageQueryTerm[] => {
-  const rawTokens = query.match(/(?:[^\s"]|"[^"]*")+/g) ?? [];
-  return rawTokens.map((token) => {
-    const cleaned = token.replace(/^"(.*)"$/su, "$1");
+  const rawTokens = query.matchAll(/(?<!\S)((?:[^\s":]+:)?"(?:[^"]|"")*$)|(?:[^\s"]|"[^"]*")+/gu);
+  return Array.from(rawTokens, ([raw, unfinished]): UsageQueryTerm => {
+    const quotePattern = unfinished ? /^"(.*)$/su : /^"(.*)"$/su;
+    const cleaned = raw.replace(quotePattern, "$1");
     const idx = cleaned.indexOf(":");
     if (idx > 0) {
       const key = cleaned.slice(0, idx);
       const value = cleaned
         .slice(idx + 1)
-        .replace(/^"(.*)"$/su, (_, quoted: string) => quoted.replaceAll('""', '"'));
-      return { key, value, raw: token };
+        .replace(quotePattern, (_, quoted: string) => quoted.replaceAll('""', '"'));
+      return unfinished ? { key, value, raw, unclosed: true } : { key, value, raw };
     }
-    return { value: cleaned, raw: token };
+    return unfinished ? { value: cleaned, raw, unclosed: true } : { value: cleaned, raw };
   });
 };

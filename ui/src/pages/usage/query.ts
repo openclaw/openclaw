@@ -83,12 +83,12 @@ const buildQuerySuggestions = (
   label: string;
   value: string;
 }[] => {
+  const lastTerm = terms.at(-1);
   // Suggestions complete the active (last) token, so pause once a term is
   // finished with whitespace; otherwise picking one replaces that term.
-  if (!/\S$/u.test(query)) {
+  if (!/\S$/u.test(query) && !lastTerm?.unclosed) {
     return [];
   }
-  const lastTerm = terms.at(-1);
   const key = normalizeLowercaseStringOrEmpty(lastTerm?.key);
   const value = normalizeLowercaseStringOrEmpty(lastTerm?.value);
 
@@ -143,28 +143,32 @@ const applySuggestionToQuery = (query: string, suggestion: string): string => {
 };
 
 const removeQueryToken = (query: string, token: string): string => {
-  const tokens = extractQueryTerms(query).map((term) => term.raw);
-  const next = tokens.filter((entry) => entry !== token);
-  return next.length ? `${next.join(" ")} ` : "";
+  const next = extractQueryTerms(query).filter((term) => term.raw !== token);
+  return next.length
+    ? `${next.map((term) => term.raw).join(" ")}${next.at(-1)?.unclosed ? "" : " "}`
+    : "";
 };
 
 const setQueryTokensForKey = (query: string, key: string, values: string[]): string => {
   const normalizedKey = normalizeLowercaseStringOrEmpty(key);
   const remaining = new Map(values.map((value) => [normalizeLowercaseStringOrEmpty(value), value]));
   const tokens: string[] = [];
+  let trailingUnclosed = false;
   for (const term of extractQueryTerms(query)) {
     if (
       normalizeLowercaseStringOrEmpty(term.key ?? "") !== normalizedKey ||
       remaining.delete(normalizeLowercaseStringOrEmpty(term.value))
     ) {
-      tokens.push(term.raw);
+      const closeUnclosed = remaining.size > 0 && term.unclosed;
+      tokens.push(closeUnclosed ? `${term.raw}"` : term.raw);
+      trailingUnclosed = Boolean(term.unclosed && !closeUnclosed);
     }
   }
   const next = [
     ...tokens,
     ...Array.from(remaining.values(), (value) => formatUsageQueryToken(key, value)),
   ];
-  return next.length ? `${next.join(" ")} ` : "";
+  return next.length ? `${next.join(" ")}${trailingUnclosed ? "" : " "}` : "";
 };
 
 export {
