@@ -9,13 +9,24 @@ export function ChatPaneModelControl(props: {
   const snapshot = createMemo(() => props.model.snapshot);
   const sessionKey = createMemo(() => props.model.sessionKey);
   const savedModel = createMemo(() => resolveChatModelSnapshot(snapshot(), sessionKey()));
+  const pending = () => {
+    const catalog = props.model.modelCatalogState;
+    return (
+      !snapshot() &&
+      !catalog.hasSnapshot &&
+      !catalog.retired &&
+      (catalog.status === "idle" || catalog.status === "loading")
+    );
+  };
   return (
     <div
       class="chat-composer-model-control"
+      style={{ "min-width": pending() && !props.model.modelPickerOpen ? "min(158px, 100%)" : undefined }}
       data-composer-catalog-state={props.model.snapshot ? "stale" : undefined}
     >
       <ChatModelControls
         {...props.model}
+        initialDefaultsPending={pending()}
         connected={props.model.snapshot ? false : props.model.connected}
         modelCatalog={savedModel()?.catalog ?? props.model.modelCatalog}
         modelCatalogState={savedModel()?.catalogState ?? props.model.modelCatalogState}

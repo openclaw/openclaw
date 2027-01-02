@@ -158,12 +158,12 @@ export class ShellOwner
       return false;
     }
     const { gateway, basePath } = runtime.context;
-    const { phase, offlineStable } = gateway.snapshot;
+    const { phase, lastError } = gateway.snapshot;
     return (
       phase !== "connected" &&
       !gatewayPresentationScope(gateway).readyOnce &&
       (phase !== "connecting" ||
-        offlineStable ||
+        lastError !== null ||
         sessionRefFromPath(location.pathname, basePath)?.namespace !== "chat")
     );
   }

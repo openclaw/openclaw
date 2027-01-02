@@ -52,7 +52,7 @@ import {
 import type { SidebarSnapshotModel } from "./sidebar-snapshot-model.ts";
 import { createSidebarSnapshot } from "./sidebar-snapshot.ts";
 import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
-import { GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
+import { GatewaySidebarRows, GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { PanelRefreshStatus } from "./solid/panel-refresh-status.tsx";
@@ -496,6 +496,18 @@ export class AppSidebarOwner
     const NativeList = () => (
       <>
         <SidebarReady />
+        <Show
+          when={
+            !host().sidebarSnapshot &&
+            !host().sessionData.sessionListError &&
+            !host().sessionData.sessionsStartingUp &&
+            !host().context.sessions.state.error &&
+            !groups().sections.some((section) => section.totalRowCount > 0) &&
+            (!host().context.sessions.canonicalListReady || !host().sessionData.sessionsResult)
+          }
+        >
+          <GatewaySidebarRows />
+        </Show>
         <SessionList
           host={host()}
           empty={
@@ -601,7 +613,12 @@ export class AppSidebarOwner
                           >
                             <Show
                               when={!this.sessionOwnerFilterPending}
-                              fallback={<SidebarReady />}
+                              fallback={
+                                <>
+                                  <SidebarReady />
+                                  <GatewaySidebarRows />
+                                </>
+                              }
                             >
                               <Sessions />
                             </Show>
