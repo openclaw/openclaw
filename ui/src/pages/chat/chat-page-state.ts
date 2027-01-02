@@ -7,6 +7,7 @@ import {
 } from "../../app/mobile-nav-layout.ts";
 import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
 import { loadSettings, patchSettings } from "../../app/settings.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { createMcpAppUnmountGate } from "../../components/mcp-app-unmount.ts";
 import { UI_COMMAND_EVENT, type UiCommandDetail } from "../../components/panel-toggle-contract.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
@@ -242,16 +243,16 @@ export function createChatPageState(
       }
       syncRouteBindings();
       retainedSessions.settleRoute();
-      if (!areUiSessionKeysEquivalent(arrivedSessionKey ?? "", data.sessionKey)) {
+      if (arrivedSessionKey !== data.sessionKey) {
         arrivedSessionKey = data.sessionKey;
-        arrivalPending = true;
+        arrivalPending = data.sessionKey.includes(":dashboard:");
       }
     }
-    if (arrivalPending && arrivedSessionKey && context().gateway.snapshot.phase === "connected") {
-      arrivalPending = false;
-      void showBesideMainChat(arrivedSessionKey);
-    }
     if (data) {
+      if (arrivalPending && context().gateway.snapshot.phase === "connected") {
+        arrivalPending = false;
+        void showBesideMainChat(data.sessionKey);
+      }
       const pane = retainedSessions.findPane(layout.activePaneId, data.sessionKey);
       const shownHref = routeHref;
       void pane?.updateComplete?.then(() => {
@@ -379,27 +380,20 @@ export function createChatPageState(
   };
 
   async function showBesideMainChat(sessionKey: string) {
-    const { sessions } = context();
-    const matches = (key: string | undefined) => areUiSessionKeysEquivalent(key ?? "", sessionKey);
-    const row =
-      sessions.state.result?.sessions.find((candidate) => matches(candidate.key)) ??
-      (await sessions
-        .describe({ key: sessionKey, includeDerivedTitles: true })
-        .then(({ session }) => session)
-        .catch(() => null));
+    const layout = await retryControlUiImport(() => import("./side-chat-archive.runtime.ts"))
+      .then((runtime) =>
+        runtime.besideMainChat(context().sessions, sessionKey, classicLayout(sessionKey)),
+      )
+      .catch(() => undefined);
     if (
-      row?.createdSurface !== "side-chat" ||
-      !row.parentSessionKey ||
-      disposed ||
-      state.splitLayout ||
-      !sessionSplitAvailable() ||
-      !matches(arrivedSessionKey) ||
-      !matches(paneData()?.sessionKey)
+      layout &&
+      !disposed &&
+      !state.splitLayout &&
+      sessionSplitAvailable() &&
+      paneData()?.sessionKey === sessionKey
     ) {
-      return;
+      persistLayout(layout);
     }
-    const mainChat = classicLayout(row.parentSessionKey);
-    persistLayout(insertPane(mainChat, mainChat.activePaneId, sessionKey, "right"));
   }
 
   function syncRouteToActivePane() {

@@ -275,7 +275,7 @@ export function canApplySessionListSnapshot(
         (options.boardFace !== undefined && excluded.boardFace !== options.boardFace) ||
         (options.includeGlobal === false && excluded.kind === "global") ||
         (options.excludeDock !== false && excluded.isDock === true) ||
-        (options.excludeSideChats === true &&
+        (options.excludeSideChats &&
           excluded.createdSurface === "side-chat" &&
           !excluded.archived) ||
         (options.includeUnknown === false && excluded.kind === "unknown") ||
@@ -827,7 +827,7 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
-    query.excludeSideChats !== true &&
+    !query.excludeSideChats &&
     query.includeGlobal === true &&
     query.includeUnknown === true &&
     query.configuredAgentsOnly === true

@@ -402,7 +402,7 @@ After a skill warning, choose **Cancel reply** and resend. Failed file sends kee
 
 The latest reopens; switch or archive in its header. Empty ones in wide, non-incognito chats start on first send.
 
-Side chats, including other people's, are archived, restored, and deleted with their main chat. Its sidebar row marks running or unread ones. **Move to top level** makes one an ordinary session.
+Side chats, including other people's, are archived, restored, and deleted with their main chat, whose sidebar row shows their activity. **Move to top level** makes one an ordinary session.
 
 ### Session headline
 
