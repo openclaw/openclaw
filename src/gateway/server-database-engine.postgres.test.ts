@@ -77,6 +77,7 @@ import { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
 import { startGatewayServer } from "./server.js";
+import { createSessionGoalFixture } from "./session-goal.test-support.js";
 import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
 import { startClaimedGateway } from "./test-helpers.listener.js";
 
@@ -709,6 +710,88 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     for (const statement of statements) {
       expect(statement.attributes["openclaw.postgresql.backend_pid"]).toBe(blockedPid);
       expect(statement.attributes["db.query.text"]).toBeUndefined();
+    }
+  }, 90_000);
+
+  it("saves a reaction and goal over WebSocket while another chat is blocked", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const gateway = await startSessionGateway(resources);
+    const agentId = "main";
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId, env: current.env });
+    const a = { sessionKey: "agent:main:busy", sessionId: randomUUID() };
+    const b = { sessionKey: "agent:main:editing", sessionId: randomUUID() };
+    const goal = createSessionGoalFixture("goal", "Original");
+    for (const { sessionKey, sessionId } of [a, b]) {
+      await replaceSessionEntry(
+        { agentId, storePath, sessionKey },
+        {
+          sessionId,
+          updatedAt: Date.now(),
+          lifecycleRevision: randomUUID(),
+          goal: sessionKey === b.sessionKey ? goal : undefined,
+        },
+      );
+    }
+    const inject = (sessionKey: string, message: string) =>
+      gateway.request<{ messageId: string }>("chat.inject", { sessionKey, message });
+    await inject(a.sessionKey, "First");
+    const { messageId } = await inject(b.sessionKey, "Reaction target");
+    const anchor = await readPostgresAnchor(current, storePath);
+    if (!anchor) {
+      throw new Error("Missing PostgreSQL agent anchor");
+    }
+    const schema = quoteIdentifier(anchor.namespace);
+    const blocked = async () =>
+      (
+        await client.query(
+          "select 1 from pg_stat_activity where pg_backend_pid() = any(pg_blocking_pids(pid))",
+        )
+      ).rowCount;
+    await client.query("BEGIN");
+    let pending: ReturnType<typeof inject> | undefined;
+    try {
+      const lock = `select session_id from ${schema}.session_windows where session_id=$1 for update`;
+      expect((await client.query(lock, [a.sessionId])).rowCount).toBe(1);
+      pending = inject(a.sessionKey, "Held");
+      await awaitGateBeforeSettlement(
+        expect.poll(blocked, { timeout: 10000 }).toBe(1),
+        pending,
+        "Expected a blocked transcript write",
+      );
+      const target = { agentId, sessionKey: b.sessionKey };
+      const deadline = { timeoutMs: 10_000 };
+      const replies = await Promise.allSettled([
+        gateway.request("session.reactions.set", { ...target, messageId, emoji: "👍" }, deadline),
+        gateway.request(
+          "sessions.goal.update",
+          {
+            ...target,
+            sessionId: b.sessionId,
+            goalId: goal.id,
+            operationId: "edit",
+            action: "edit",
+            objective: "Edited",
+            issuedAtMs: Date.now(),
+          },
+          deadline,
+        ),
+      ]);
+      expect(replies).toMatchObject([
+        { status: "fulfilled", value: { messageId, reactions: [{ emoji: "👍", count: 1 }] } },
+        { status: "fulfilled", value: { goal: { objective: "Edited" } } },
+      ]);
+      const sql = `select r.emoji, n.entry_json::jsonb->'goal'->>'objective' as objective
+        from ${schema}.session_nodes n join ${schema}.session_reactions r
+        on r.session_key=n.session_key and r.session_id=n.current_session_id
+        where n.session_key=$1 and r.message_id=$2`;
+      expect((await client.query(sql, [b.sessionKey, messageId])).rows).toEqual([
+        { emoji: "👍", objective: "Edited" },
+      ]);
+      expect(await blocked()).toBe(1);
+    } finally {
+      await client.query("ROLLBACK");
+      await pending;
     }
   }, 90_000);
 

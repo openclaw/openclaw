@@ -648,8 +648,11 @@ async function runCronIsolatedAgentTurnInTrace(
               if (admissionDeferredReason && !executionStarted) {
                 return deferredResult(admissionDeferredReason);
               }
-              const isCronLaneTimeout =
-                isAborted() || isCommandLaneTaskTimeoutError(err, CommandLane.CronNested);
+              const isNestedLaneTimeout = isCommandLaneTaskTimeoutError(
+                err,
+                CommandLane.CronNested,
+              );
+              const isCronLaneTimeout = isAborted() || isNestedLaneTimeout;
               const recoveryClassification = resolveRecoveryClassification();
               const channelRefusal =
                 !executionStarted &&
@@ -700,6 +703,10 @@ async function runCronIsolatedAgentTurnInTrace(
                         failover?.reason,
                         missingCreatorChannel,
                       );
+              const useLaneDiagnostic =
+                isNestedLaneTimeout &&
+                errorClassification?.kind === "reason" &&
+                errorClassification.reason === "timeout";
               const terminalAuthRecovery =
                 errorClassification?.kind === "reason" &&
                 (errorClassification.reason === "auth" ||
@@ -749,7 +756,10 @@ async function runCronIsolatedAgentTurnInTrace(
                     : undefined,
                   createCronRunDiagnosticsFromError(
                     isCronLaneTimeout ? "cron-setup" : "agent-run",
-                    isCronLaneTimeout || (failover && !recoveryClassification) ? error : err,
+                    (isCronLaneTimeout && !useLaneDiagnostic) ||
+                      (failover && !recoveryClassification)
+                      ? error
+                      : err,
                   ),
                 ),
               });
