@@ -18,12 +18,28 @@ suite.define(() => {
           { id: "short", name: "GPT 5.5", provider: "openai" },
           { id: "long", name: "A deliberately long model display name", provider: "openai" },
         ];
-        await installMockGateway(page, { agentModel: "openai/short", models });
+        const gateway = await installMockGateway(page, {
+          agentModel: "openai/long",
+          heldMethods: ["models.list"],
+          models,
+        });
         await page.goto(`${suite.server.baseUrl}new?agent=main`);
         const composer = page.locator(".new-session-page__composer");
         const trigger = composer.locator("[data-chat-model-select]");
         const label = trigger.locator(".chat-controls__inline-select-label");
-        await expect.poll(() => label.textContent()).toBe(models[0]!.name);
+        await gateway.waitForRequest("models.list");
+        await trigger.waitFor();
+        await page.evaluate(() => document.fonts.ready);
+        const modelChevron = trigger.locator(".chat-controls__inline-select-chevron");
+        const actions = composer.locator(".agent-chat__composer-actions");
+        const chevronBefore = await modelChevron.boundingBox();
+        const actionsBefore = await actions.boundingBox();
+        expect(chevronBefore).not.toBeNull();
+        expect(actionsBefore).not.toBeNull();
+        await gateway.resolveDeferred("models.list");
+        await expect.poll(() => label.textContent()).toBe(models[1]!.name);
+        expect(await modelChevron.boundingBox()).toEqual(chevronBefore);
+        expect(await actions.boundingBox()).toEqual(actionsBefore);
         await composer.locator("textarea").fill("Help me plan the next release.");
         for (const id of ["short", "long", "short"]) {
           await trigger.click();
@@ -64,7 +80,7 @@ suite.define(() => {
           });
           expect(geometry.gap).toBeGreaterThanOrEqual(0);
           expect(geometry.gap).toBeLessThanOrEqual(8);
-          expect(geometry.clipped).toBe(id === "long");
+          expect(geometry.clipped).toBe(width === 390 && id === "long");
           expect(geometry.textOverflow).toBe("ellipsis");
         }
       },

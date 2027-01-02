@@ -1885,10 +1885,6 @@ span.new-session-page__select {
   }
 }
 
-.new-session-page .chat-controls__model-trigger .chat-controls__inline-select-label {
-  max-width: 8.5em;
-}
-
 @container chat-composer (max-width: 560px) {
   .new-session-page .chat-controls__effort-picker--reserved {
     display: block;
