@@ -542,9 +542,12 @@ export async function runConfigOperations(params: {
     }
   } else {
     const application = params.onRuntimeApplication
-      ? createRuntimeConfigWriteApplication(captureGatewayRootWorkAdmissionContinuationScope()?.run, {
-          allowDeferredAcknowledgement: true,
-        })
+      ? createRuntimeConfigWriteApplication(
+          captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          {
+            allowDeferredAcknowledgement: true,
+          },
+        )
       : undefined;
     await replaceConfigFile({
       sourceConfig: authoredNextConfig,
