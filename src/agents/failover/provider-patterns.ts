@@ -10,6 +10,7 @@ export type PreparedProviderFailoverOwner = Pick<
   | "id"
   | "matchesContextOverflowError"
   | "matchesPrimaryResponseContextOverflow"
+  | "matchesRequestScopedPaymentError"
   | "classifyFailoverReason"
   | "formatUserFacingError"
 >;

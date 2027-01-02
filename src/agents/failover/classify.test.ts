@@ -37,6 +37,49 @@ const validationError = {
 
 describe("failover classification", () => {
   it.each([
+    [undefined, { kind: "reason", reason: "billing" }],
+    ["usage_limit_reached", { kind: "reason", reason: "rate_limit", sameModelRetry: false }],
+  ] as const)(
+    "keeps only an explicitly matched 402 local to the request (type=%s)",
+    (errorType, unmatchedClassification) => {
+      const providerPlugin = {
+        id: "proxy",
+        classifyFailoverReason: () => "format" as const,
+        matchesRequestScopedPaymentError: ({ code }: { code?: string }) =>
+          code === "user_budget_exceeded",
+      };
+      const signal = {
+        provider: "proxy",
+        message: "402: Payment Required: try your request again",
+        code: "user_budget_exceeded",
+        errorType,
+      };
+      const classification = classifyFailoverSignal(signal, { providerPlugin });
+      expect(classification).toMatchObject({
+        kind: "reason",
+        reason: "format",
+        requestScopedPayment: true,
+      });
+      expect(shouldRetryFailoverSignal({ classification, signal })).toBe(false);
+      expect(
+        classifyFailoverSignal(
+          { ...signal, status: 402, code: "insufficient_quota" },
+          { providerPlugin },
+        ),
+      ).toEqual(unmatchedClassification);
+      expect(classifyFailoverSignal({ ...signal, status: 402 }, noPlugin)).toEqual(
+        unmatchedClassification,
+      );
+      expect(
+        classifyFailoverSignal(
+          { ...signal, status: 429, message: "429 Too many requests" },
+          { providerPlugin },
+        ),
+      ).toMatchObject({ kind: "reason", reason: "rate_limit" });
+    },
+  );
+
+  it.each([
     "model requires more system memory (10.2 GiB) than is available (5.1 GiB)",
     "CUDA out of memory. Tried to allocate 512 MiB",
     "llama_model_load: failed to allocate memory",

@@ -1,3 +1,4 @@
+import { resolveLoadedProviderRuntimePlugin } from "../../plugins/provider-hook-runtime.js";
 import { classifyFailoverReasonCore, classifyFailoverSignalCore } from "./classify-core.js";
 import {
   classifyProviderPluginError,
@@ -22,8 +23,16 @@ export function classifyFailoverSignal(
   signal: FailoverSignal,
   opts?: { providerPlugin?: PreparedProviderFailoverOwner | null },
 ): FailoverClassification | null {
-  return classifyFailoverSignalCore(signal, (context) =>
-    classifyProviderPluginError({ ...context, providerPlugin: opts?.providerPlugin }),
+  return classifyFailoverSignalCore(
+    signal,
+    (context) => classifyProviderPluginError({ ...context, providerPlugin: opts?.providerPlugin }),
+    (provider, { code, errorType }) => {
+      const owner =
+        opts?.providerPlugin === undefined
+          ? resolveLoadedProviderRuntimePlugin({ provider })
+          : opts.providerPlugin;
+      return owner?.matchesRequestScopedPaymentError?.({ code, errorType }) === true;
+    },
   );
 }
 

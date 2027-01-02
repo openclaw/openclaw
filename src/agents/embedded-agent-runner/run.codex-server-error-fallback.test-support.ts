@@ -8,7 +8,6 @@ import {
   mockedClassifyFailoverReason,
   mockedFormatAssistantErrorText,
   mockedGlobalHookRunner,
-  mockedIsFailoverAssistantError,
   mockedRunEmbeddedAttempt,
   createOverflowRunParams,
   useOpenAIPlatformAuthFixture,
@@ -41,7 +40,6 @@ describe("runEmbeddedAgent Codex server_error fallback handoff", () => {
       'Codex error: {"type":"error","error":{"type":"server_error","code":"server_error","message":"An error occurred while processing your request."},"sequence_number":2}';
 
     mockedClassifyFailoverReason.mockReturnValue("timeout");
-    mockedIsFailoverAssistantError.mockReturnValue(true);
     mockedFormatAssistantErrorText.mockReturnValue(
       "LLM error server_error: An error occurred while processing your request.",
     );

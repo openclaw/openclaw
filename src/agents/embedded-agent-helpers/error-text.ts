@@ -54,6 +54,7 @@ import {
 import { resolveExecutionApprovalFailureMessage } from "../failover/message-patterns.js";
 import { classifySpecificProviderAccessFailure } from "../failover/provider-access-failure.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import type { FailoverClassification } from "../failover/signal.js";
 import { TEMPORARY_AUTHORIZATION_COPY } from "../failover/temporary-authorization-copy.js";
 import {
   ACCESS_PROGRAM_UNAVAILABLE_USER_TEXT,
@@ -109,6 +110,7 @@ const TOOL_CALL_INPUT_MISSING_RE =
 const TOOL_CALL_INPUT_PATH_RE =
   /messages\.\d+\.content\.\d+\.tool_(?:use|call)\.(?:input|arguments)/i;
 type AssistantErrorTextOptions = {
+  classification?: FailoverClassification | null;
   cfg?: OpenClawConfig;
   sessionKey?: string;
   agentId?: string;
@@ -130,8 +132,12 @@ function classifyAssistantErrorFacts(
     nowMs,
   });
   const providerPlugin = opts?.providerOwner ?? null;
-  const classification = classifyFailoverSignal(signal, { providerPlugin });
+  const classification =
+    opts?.classification === undefined
+      ? classifyFailoverSignal(signal, { providerPlugin })
+      : opts.classification;
   return {
+    classification,
     signal,
     provider: opts?.provider ?? msg.provider ?? opts?.providerOwner?.id,
     model: opts?.model ?? msg.model,
@@ -361,7 +367,7 @@ function isRawAssistantErrorPassthrough(params: {
 export function formatUserFacingAssistantError(
   msg: AssistantHistoryMessage,
   opts?: AssistantErrorTextOptions,
-): { text: string; providerAuthored?: true; modelLoadFailure?: true } {
+): { text: string; providerAuthored?: true; preserveUserMessage?: true } {
   const localFailure = msg.diagnostics?.find((entry) => entry.type === LOCAL_SERVICE_ERROR_CODE);
   if (localFailure?.error?.message) {
     return { text: localFailure.error.message };
@@ -395,7 +401,7 @@ export function formatUserFacingAssistantError(
     facts.storageFailure ? undefined : facts.reason,
   );
   if (modelLoadCopy) {
-    return { text: modelLoadCopy, modelLoadFailure: true };
+    return { text: modelLoadCopy, preserveUserMessage: true };
   }
   const rawError = msg.errorMessage?.trim();
   const approvalMessage = resolveExecutionApprovalFailureMessage(rawError);
@@ -444,6 +450,15 @@ export function formatUserFacingAssistantError(
     if (text) {
       return { text: redactSensitiveText(text, { mode: "tools" }), providerAuthored: true };
     }
+  }
+  const requestScopedPaymentCopy = renderAssistantRequestFailureCopy({
+    classification: facts.classification,
+  });
+  if (requestScopedPaymentCopy && !facts.storageFailure) {
+    return {
+      text: requestScopedPaymentCopy,
+      preserveUserMessage: true,
+    };
   }
   const friendlyError = formatAssistantErrorText(msg, opts, facts);
   const rawPassthrough = isRawAssistantErrorPassthrough({ friendlyError, rawError });

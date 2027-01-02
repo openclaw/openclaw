@@ -15,11 +15,10 @@ import { withAgentTerminalSnapshot } from "../../agent-terminal-snapshot.js";
 import type { AuthProfileFailureReason } from "../../auth-profiles.js";
 import {
   buildAssistantFailoverSignal,
-  classifyAssistantFailoverReason,
   isAuthAssistantError,
   isBillingAssistantError,
-  isFailoverAssistantError,
   isRateLimitAssistantError,
+  resolveAssistantFailoverFacts,
 } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   formatUserFacingAssistantError,
@@ -174,12 +173,11 @@ export async function handleEmbeddedAssistantFailure(input: {
   const authFailure = isAuthAssistantError(failedAssistant);
   const rateLimitFailure = isRateLimitAssistantError(failedAssistant);
   const billingFailure = isBillingAssistantError(failedAssistant);
-  const failoverFailure = isFailoverAssistantError(failedAssistant, {
+  const assistantFailure = resolveAssistantFailoverFacts(failedAssistant, {
     providerOwner: input.providerOwner,
   });
-  const assistantFailoverReason = classifyAssistantFailoverReason(failedAssistant, {
-    providerOwner: input.providerOwner,
-  });
+  const assistantFailoverReason = assistantFailure?.reason ?? null;
+  const failoverFailure = assistantFailoverReason !== null;
   const assistantProviderStarted =
     Boolean(currentAttemptAssistant?.provider) || terminalState.outcome.providerStarted === true;
   const assistantProfileFailoverReason =
@@ -424,6 +422,7 @@ export async function handleEmbeddedAssistantFailure(input: {
   const errorCopy =
     !listedModelRejection && failedAssistant
       ? formatUserFacingAssistantError(failedAssistant, {
+          classification: assistantFailure?.classification,
           cfg: runInput.runParams.config,
           sessionKey: runInput.runParams.sessionKey ?? runInput.runParams.sessionId,
           agentId: runInput.runParams.agentId,
@@ -442,7 +441,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       ...(errorCopy?.providerAuthored
         ? { userMessage: errorCopy.text, providerAuthoredUserMessage: true }
         : errorCopy &&
-            (errorCopy.modelLoadFailure ||
+            (errorCopy.preserveUserMessage ||
               isRefusedProviderRoute(assistantFailoverReason, assistantSignal))
           ? { userMessage: errorCopy.text }
           : {}),

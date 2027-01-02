@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
+import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { decodePostgresError } from "../../infra/postgres-sync/protocol.js";
 import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
@@ -31,6 +32,21 @@ import { isAuthErrorMessage } from "./message-patterns.js";
 import { resolveReplyFailoverFacts } from "./request-error-facts.js";
 
 describe("renderAssistantRequestFailureCopy", () => {
+  it.each(["assistant", "thrown"] as const)(
+    "does not invent an allowance limit for an unmatched 402 parameter rejection (%s)",
+    (path) => {
+      const errorMessage = "402 Unknown parameter: temperature";
+      const errorCode = "unknown_parameter";
+      const error = Object.assign(new Error(errorMessage), { code: errorCode, provider: "proxy" });
+      const assistant = makeAssistant({ provider: "proxy", errorMessage, errorCode });
+      const text =
+        path === "assistant"
+          ? formatUserFacingAssistantErrorText(assistant)
+          : buildExternalRunFailureReply({ message: errorMessage, error }).text;
+      expect(text).not.toContain("usage allowance");
+    },
+  );
+
   it("keeps gateway credential guidance after verbose HTTP diagnostics are clipped", () => {
     const projection = projectProviderError(
       Object.assign(new Error("401 status code (no body)"), {

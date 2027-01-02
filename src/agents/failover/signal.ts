@@ -60,6 +60,7 @@ export type FailoverClassification =
   | {
       kind: "reason";
       reason: FailoverReason;
+      requestScopedPayment?: true;
       sameModelRetry?: false;
       retryDelaysMs?: readonly number[];
     }

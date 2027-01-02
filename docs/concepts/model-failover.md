@@ -212,7 +212,7 @@ Billing failures, such as "insufficient credits" or "credit balance too low", **
 Adding credit does not always end the wait at once. Saved accounts for the primary provider can recover early. API keys written directly in config must wait; with no fallback model, the failed reply says how long.
 
 - Billing text counts as billing even with `401` or `403`, including OpenRouter's `403 Key limit exceeded`.
-- A temporary `402` usage or spend limit counts as `rate_limit`, for example `weekly usage limit exhausted`, `daily limit reached, resets tomorrow`, or `organization spending limit exceeded`.
+- Temporary `402` usage or spend limits count as `rate_limit`. A provider-confirmed request-only allowance refusal leaves shared sign-in usable and reports the allowance limit instead.
 - If a request needs more credits or fewer `max_tokens`, lower the maximum output tokens. The account may not be empty.
 
 ## Model fallback

@@ -257,6 +257,7 @@ function hasIndependentTransientMessage(
 export function classifyFailoverSignalCore(
   signal: FailoverSignal,
   classifyProviderError?: ProviderErrorClassifier,
+  matchesRequestScopedPaymentError?: (provider: string, signal: FailoverSignal) => boolean,
 ): FailoverClassification | null {
   if (signal.code === LOCAL_SERVICE_ERROR_CODE) {
     return { kind: "reason", reason: "route_unavailable", sameModelRetry: false };
@@ -264,10 +265,18 @@ export function classifyFailoverSignalCore(
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
+  const inferredStatus = inferSignalStatus(signal);
+  if (
+    inferredStatus === 402 &&
+    signal.provider &&
+    (signal.errorType || (signal.code && signal.code !== "402")) &&
+    matchesRequestScopedPaymentError?.(signal.provider, signal)
+  ) {
+    return { kind: "reason", reason: "format", requestScopedPayment: true, sameModelRetry: false };
+  }
   if (signal.errorType === "usage_limit_reached") {
     return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
   }
-  const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const requestBodyTooLarge =
     signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);

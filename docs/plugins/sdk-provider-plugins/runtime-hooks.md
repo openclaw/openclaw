@@ -270,6 +270,9 @@ Hook contracts:
   return `ctx.apiKey` with `exchanged: false`. Otherwise the host treats the key as exchanged and skips the configured
   `authHeader`. See
   [Model prices](/gateway/config-tools/custom-providers#model-prices).
+- `matchesRequestScopedPaymentError({ code, errorType })` runs only for typed HTTP `402` on the owning provider.
+  Return `true` only for unambiguous request/end-user limits, never shared-credential limits. Unmatched billing, temporary quota
+  windows, and every HTTP `429` retain normal handling.
 - `matchesContextOverflowError` and `classifyFailoverReason` never trigger plugin discovery during an error.
 - `formatUserFacingError(ctx)` returns only safe user text, or `undefined` for the default copy. It does not affect retries.
 - Replay hooks receive writable copies. In-place edits apply even when a hook returns `null` or `undefined`; return an array

@@ -17,7 +17,6 @@ import {
   mockedEnsureAuthProfileStore,
   mockedEnsureAuthProfileStoreWithoutExternalProfiles,
   mockedGetApiKeyForModel,
-  mockedIsFailoverAssistantError,
   mockedIsRateLimitAssistantError,
   mockedResolveAuthProfileOrder,
   mockedRunEmbeddedAttempt as attempt,
@@ -780,7 +779,6 @@ async function queueAccountRetry(
         : "HTTP 429: Monthly usage limit reached",
   });
   const isRejection = (value: unknown) => value === rejected;
-  mockedIsFailoverAssistantError.mockImplementation(isRejection);
   mockedIsRateLimitAssistantError.mockImplementation(
     (value) => rejection === "quota" && isRejection(value),
   );

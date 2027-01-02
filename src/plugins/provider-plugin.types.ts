@@ -231,6 +231,9 @@ export type ProviderPlugin = ProviderModelProfilePolicy & {
   ) => Promise<ProviderUsageSnapshot | null | undefined> | ProviderUsageSnapshot | null | undefined;
   matchesContextOverflowError?: (ctx: ProviderFailoverErrorContext) => boolean | undefined;
   matchesPrimaryResponseContextOverflow?: (code: string) => boolean;
+  matchesRequestScopedPaymentError?: (
+    error: Pick<ProviderFailoverErrorContext, "code" | "errorType">,
+  ) => boolean;
   classifyFailoverReason?: (
     ctx: ProviderFailoverErrorContext,
   ) => ProviderFailoverReason | null | undefined;

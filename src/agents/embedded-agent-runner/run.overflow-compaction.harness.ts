@@ -279,7 +279,6 @@ export const mockedFormatAssistantErrorText = vi.fn(() => "");
 const mockedIsAuthAssistantError = vi.fn(() => false);
 const mockedIsBillingAssistantError = vi.fn(() => false);
 const mockedIsCompactionFailureError = vi.fn(() => false);
-export const mockedIsFailoverAssistantError = vi.fn<MockAssistantErrorProbe>(() => false);
 function matchesCanonicalOverflowFixture(msg?: string): boolean {
   const raw = msg ?? "";
   return (
@@ -509,8 +508,6 @@ function resetRunOverflowCompactionHarnessMocks(): void {
   mockedExtractObservedOverflowTokenCount.mockImplementation(extractObservedOverflowTokenCount);
   mockedIsCompactionFailureError.mockReset();
   mockedIsCompactionFailureError.mockReturnValue(false);
-  mockedIsFailoverAssistantError.mockReset();
-  mockedIsFailoverAssistantError.mockReturnValue(false);
   mockedIsLikelyContextOverflowError.mockReset();
   mockedIsLikelyContextOverflowError.mockImplementation(matchesCanonicalOverflowFixture);
   mockedParseImageSizeError.mockReset();
@@ -633,8 +630,6 @@ export function resetSharedRunIntegrationHarnessMocks(): void {
   mockedGlobalHookRunner.runBeforeAgentReply.mockResolvedValue(undefined);
   mockedIsCompactionFailureError.mockReset();
   mockedIsCompactionFailureError.mockReturnValue(false);
-  mockedIsFailoverAssistantError.mockReset();
-  mockedIsFailoverAssistantError.mockReturnValue(false);
   mockedIsLikelyContextOverflowError.mockReset();
   mockedIsLikelyContextOverflowError.mockImplementation(matchesCanonicalOverflowFixture);
   mockedIsRateLimitAssistantError.mockReset();
@@ -811,9 +806,15 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
   vi.doMock("../embedded-agent-helpers/assistant-message-failures.js", () => ({
     ...realAssistantMessageFailures,
     classifyAssistantFailoverReason: mockedClassifyAssistantFailoverReason,
+    resolveAssistantFailoverFacts: (
+      ...args: Parameters<typeof realAssistantMessageFailures.resolveAssistantFailoverFacts>
+    ): ReturnType<typeof realAssistantMessageFailures.resolveAssistantFailoverFacts> => {
+      const facts = realAssistantMessageFailures.resolveAssistantFailoverFacts(...args);
+      const reason = mockedClassifyAssistantFailoverReason(args[0]);
+      return facts && { ...facts, reason };
+    },
     isAuthAssistantError: mockedIsAuthAssistantError,
     isBillingAssistantError: mockedIsBillingAssistantError,
-    isFailoverAssistantError: mockedIsFailoverAssistantError,
     isRateLimitAssistantError: mockedIsRateLimitAssistantError,
   }));
   vi.doMock("../embedded-agent-helpers/context-overflow-observation.js", () => ({

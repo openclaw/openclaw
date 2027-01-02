@@ -11,7 +11,6 @@ import {
   mockedEnsureAuthProfileStoreWithoutExternalProfiles,
   mockedFormatAssistantErrorText,
   mockedGlobalHookRunner,
-  mockedIsFailoverAssistantError,
   mockedIsRateLimitAssistantError,
   mockedRunEmbeddedAttempt,
   mockedResolveAuthProfileOrder,
@@ -108,7 +107,6 @@ describe("runEmbeddedAgent cross-provider fallback error handling", () => {
       const errorMessage = completed ? COMPACTION_REMOVED_ERROR_MESSAGE : DEEPSEEK_ERROR_MESSAGE;
       const current = makeCandidateAssistant({ provider, model, errorMessage });
       const matches = (value: unknown) => value === current;
-      mockedIsFailoverAssistantError.mockImplementation(matches);
       if (!completed) {
         mockedIsRateLimitAssistantError.mockImplementation(matches);
       }

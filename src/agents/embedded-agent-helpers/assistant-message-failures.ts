@@ -80,15 +80,15 @@ export function resolveAssistantFailoverFacts(
     provider: providerOwner?.id ?? opts?.provider,
     nowMs,
   });
-  const classifiedReason = failoverReasonFromClassification(
-    classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
-  );
+  const classification = classifyFailoverSignal(signal, { providerPlugin: providerOwner });
+  const classifiedReason = failoverReasonFromClassification(classification);
   const reason =
     classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
       ? "server_error"
       : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;
   return {
+    classification,
     reason,
     retryAfterMs,
     status: signal.status,
@@ -106,10 +106,4 @@ export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined
 }
 export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
-}
-export function isFailoverAssistantError(
-  msg: AssistantHistoryMessage | undefined,
-  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
-): boolean {
-  return classifyAssistantFailoverReason(msg, opts) !== null;
 }
