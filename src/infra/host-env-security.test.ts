@@ -135,14 +135,18 @@ it("reports blocked and invalid requested overrides", () => {
   expect(result.env.RSYNC_RSH).toBeUndefined();
 });
 
-it("keeps operator pager/ripgrep config while rejecting allowlist-bypass overrides", () => {
+it("keeps operator inherited and configured pager/ripgrep settings while rejecting request overrides", () => {
   const result = sanitizeHostExecEnvWithDiagnostics({
     baseEnv: {
       GH_PAGER: "cat",
       LESS: "-FRX",
-      RIPGREP_CONFIG_PATH: "/operator/.rgrc",
+      RIPGREP_CONFIG_PATH: "/operator/inherited.rgrc",
       SYSTEMD_PAGER: "cat",
       SYSTEMD_PAGERSECURE: "1",
+    },
+    configuredOverrides: {
+      RIPGREP_CONFIG_PATH: "/etc/openclaw/search.conf",
+      SYSTEMD_PAGER: "less -R",
     },
     overrides: {
       gh_pager: "/bin/sh",
@@ -162,8 +166,8 @@ it("keeps operator pager/ripgrep config while rejecting allowlist-bypass overrid
   expect(result.env).toMatchObject({
     GH_PAGER: "cat",
     LESS: "-FRX",
-    RIPGREP_CONFIG_PATH: "/operator/.rgrc",
-    SYSTEMD_PAGER: "cat",
+    RIPGREP_CONFIG_PATH: "/etc/openclaw/search.conf",
+    SYSTEMD_PAGER: "less -R",
     SYSTEMD_PAGERSECURE: "1",
   });
   expect(result.env.gh_pager).toBeUndefined();
