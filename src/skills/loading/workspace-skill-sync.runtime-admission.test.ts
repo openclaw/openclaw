@@ -1072,8 +1072,11 @@ it.each(
 );
 it.each(
   ["mounted", "remote"].flatMap((target) =>
-    ["python", "node"].flatMap((selected) =>
-      ["discovery", "verification", "cancel"].map((phase) => ({ target, selected, phase })),
+    ["python", "node", "released"].flatMap((selected) =>
+      (selected === "released"
+        ? ["discovery", "verification"]
+        : ["discovery", "verification", "cancel"]
+      ).map((phase) => ({ target, selected, phase })),
     ),
   ),
 )(
@@ -1081,8 +1084,17 @@ it.each(
   async ({ target, selected, phase }) => {
     const f = await createFixture();
     f.admission.mockRestore();
-    if (selected === "python") {
-      await seedReleased(f);
+    const released = selected === "node" ? undefined : await seedReleased(f);
+    const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+    const firstUpgrade = selected === "released";
+    const startup = firstUpgrade ? await f.sync() : undefined;
+    if (startup) {
+      expect(startup).toMatchObject([
+        { readPath: released!.readPath, sourceRevision: released!.revision },
+      ]);
+      const initial = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      expect(initial.destinations).toEqual({ '["demo","demo"]': "demo" });
+      expect(initial.runtime?.selections ?? []).toEqual([]);
     }
     const remote = target === "remote";
     const backend = guest();
@@ -1136,7 +1148,8 @@ it.each(
         sandboxRuntime: { ...options.sandboxRuntime, signal: caller.signal },
       });
     };
-    const [working] = await sync();
+    const live = f.selection.backend;
+    const [working] = startup ?? (await sync());
     expect(working).toBeDefined();
     publish.mockClear();
     testing = true;
@@ -1150,11 +1163,10 @@ it.each(
       expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
     }
     expect(budget).toHaveBeenCalledTimes(1);
-    expect(probes).toEqual(phase === "verification" ? [selected] : [selected, "search"]);
+    const runtime = released ? "python" : "node";
+    expect(probes).toEqual(phase === "verification" ? [runtime] : [runtime, "search"]);
     expect(publish).toHaveBeenCalledTimes(remote && phase !== "verification" ? 1 : 0);
-    const manifest = JSON.parse(
-      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
-    );
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
     const destination = path.basename(path.dirname(working!.readPath));
     expect(manifest.runtime.selections).toMatchObject([
       { destination: phase === "verification" ? null : destination },
@@ -1162,6 +1174,12 @@ it.each(
     if (phase !== "cancel") {
       f.selection.backend = undefined;
       expect(await sync()).toEqual(phase === "verification" ? [] : [working]);
+    }
+    if (phase === "verification" && firstUpgrade) {
+      f.selection.backend = live;
+      probes.length = 0;
+      await sync();
+      expect(probes[0]).toBe("search");
     }
   },
 );

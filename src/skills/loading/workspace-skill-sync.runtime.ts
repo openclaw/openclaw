@@ -1153,12 +1153,21 @@ export async function syncWorkspaceSkills(params: {
           const { identity } = plan;
           const source = runtimeSources.get(plan.entry);
           const slot = generationSlot({ contextKey: sandboxRuntime.contextKey, identity });
-          const destination = selections.get(slot)?.destination;
-          if (!source || !destination || !plan.destinationPath) {
+          // A released manifest has only a destination until the first live sync. An explicit
+          // null selection supersedes that destination, even when the old files remain.
+          const selection = selections.get(slot);
+          const predecessor = preservedLegacyDestinations.get(identity);
+          const destination = selection ? selection.destination : predecessor;
+          if (
+            !source ||
+            !destination ||
+            !plan.destinationPath ||
+            (!selection && manifest?.destinations[identity] !== destination)
+          ) {
             continue;
           }
           const choice =
-            preservedLegacyDestinations.get(identity) === destination
+            predecessor === destination
               ? await resolvePredecessor(plan, source)
               : await resolveGeneration(plan, source);
           if (
