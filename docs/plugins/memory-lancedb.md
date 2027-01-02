@@ -136,8 +136,9 @@ After you turn `ownerOnly` on, stop the Gateway and start it again. Until then,
 other people can still get stored memories: the automatic reload waits for running
 turns, and an older OpenClaw version can repeat an Active Memory summary made
 before the change. A restart that keeps the same process does not clear that
-summary. With `gateway.reload.mode: "off"`, the setting does nothing until you
-restart the Gateway.
+summary. Then send `/new` in shared chats that already used stored memories,
+because their history still contains them. With `gateway.reload.mode: "off"`, the
+setting does nothing until you restart the Gateway.
 
 Plugin versions without this setting have no owner-only protection. If you go
 back to one, guests can recall and delete stored memories again. Remove the
