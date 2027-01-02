@@ -98,6 +98,7 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
     private var backgroundWakeAttempt: BackgroundWakeRefreshAttempt?
     private var shareAuthUpdateLink: UIUpdateLink?
     private var didScheduleShareAuthCleanup = false
+    var needsDeferredUIKitAppearance = false
     private var pendingAPNsDeviceToken: Data?
     private var pendingCompletion: AgentFinishedNotification?
     private var pendingExecApprovalPrompts: [ApprovalNotificationPrompt] = []
@@ -260,6 +261,13 @@ final class OpenClawAppDelegate: NSObject, UIApplicationDelegate, @preconcurrenc
             guard let self, self.shareAuthUpdateLink === link else { return }
             self.shareAuthUpdateLink = nil
             self.didScheduleShareAuthCleanup = true
+            if self.needsDeferredUIKitAppearance {
+                self.needsDeferredUIKitAppearance = false
+                let windows = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap(\.windows)
+                OpenClawType.refreshUIKitAppearance(in: windows)
+            }
             Task(priority: .utility) { await GatewayConnectionController.discardLegacyShareDeviceAuth() }
         }
         link.requiresContinuousUpdates = true
@@ -659,6 +667,7 @@ struct OpenClawApp: App {
     @State private var liveActivityCoordinator: LiveActivityCoordinator
     @UIApplicationDelegateAdaptor(OpenClawAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
+    private let deferUIKitAppearance: Bool
 
     init() {
         Self.installUncaughtExceptionLogger()
@@ -669,6 +678,16 @@ struct OpenClawApp: App {
         UserDefaults.standard.removeObject(forKey: "gateway.setupCode")
         // Retired unattended deep-link key; no build reads it.
         UserDefaults.standard.removeObject(forKey: "deeplink.agent.key")
+        let earlyLaunchRestore: EarlyChatLaunchRestore? = {
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--openclaw-reset-onboarding") ||
+                Self.screenshotModeEnabled
+            {
+                return nil
+            }
+            #endif
+            return NodeAppModel.beginEarlyChatLaunchRestore()
+        }()
         let appModel = NodeAppModel(
             voiceNoteRecorder: Self.voiceNoteRecorder,
             audioAdmissionInitiallyAllowed: false,
@@ -708,10 +727,16 @@ struct OpenClawApp: App {
             }
         }
         #endif
-        let launchRestore = appModel.beginChatLaunchRestore()
+        let launchRestore = earlyLaunchRestore.flatMap { appModel.adoptEarlyChatLaunchRestore($0) }
+            ?? appModel.beginChatLaunchRestore()
         OpenClawPullRequestPillFilter.migrateLegacySwitch()
         ControlUIAppearance.shared.restore()
-        OpenClawType.installUIKitAppearance()
+        let deferUIKitAppearance = UIDevice.current.userInterfaceIdiom == .phone &&
+            launchRestore != nil && !Self.screenshotModeEnabled
+        self.deferUIKitAppearance = deferUIKitAppearance
+        if !deferUIKitAppearance {
+            OpenClawType.installUIKitAppearance()
+        }
         // Tips stay hidden until the store is configured; closing one is remembered across launches.
         try? Tips.configure()
         OpenClawAppModelRegistry.appModel = appModel
@@ -752,6 +777,7 @@ struct OpenClawApp: App {
                     }
                     self.appModel.setScenePhase(self.scenePhase)
                     self.appDelegate.appModel = self.appModel
+                    self.appDelegate.needsDeferredUIKitAppearance = self.deferUIKitAppearance
                     self.appDelegate.scenePhaseChanged(self.scenePhase)
                     self.applyWindowTint()
                     self.gatewayController.setScenePhase(self.scenePhase)
