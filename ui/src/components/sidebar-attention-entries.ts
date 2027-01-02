@@ -1,4 +1,7 @@
-import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  MentionInboxItem,
+  PluginNotificationItem,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
@@ -68,6 +71,10 @@ export type SidebarInboxEntry =
       approval: ExecApprovalRequest;
     })
   | (SidebarInboxEntryBase<"mentions", "neutral"> & { type: "mention"; mention: MentionInboxItem })
+  | (SidebarInboxEntryBase<"plugins", "neutral"> & {
+      type: "plugin";
+      notification: PluginNotificationItem;
+    })
   | (SidebarInboxEntryBase<"system"> & {
       type: "outbox";
       id: string;
@@ -89,7 +96,9 @@ export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
         ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
         : entry.type === "mention"
           ? [entry.mention.sessionKey]
-          : [];
+          : entry.type === "plugin" && entry.notification.sessionKey
+            ? [entry.notification.sessionKey]
+            : [];
   return keys.some((key) => isIncognitoSessionKey(key));
 }
 
@@ -109,6 +118,8 @@ function inboxItemIdentity(
       return JSON.stringify([entry.type, entry.approval.id]);
     case "mention":
       return JSON.stringify([entry.type, entry.mention.id]);
+    case "plugin":
+      return JSON.stringify([entry.type, entry.notification.id]);
     case "attention":
       return JSON.stringify([entry.type, entry.kind, entry.signature]);
     case "outbox":
@@ -227,6 +238,8 @@ function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
       return entry.approval.createdAtMs;
     case "mention":
       return entry.mention.createdAt;
+    case "plugin":
+      return entry.notification.alertedAt;
     case "attention":
       return entry.arrivedAtMs;
     default:
@@ -239,6 +252,7 @@ export function buildSidebarInboxEntries(params: {
   attention: readonly SidebarAttentionItem[];
   outbox?: readonly Extract<SidebarInboxEntry, { type: "outbox" }>[];
   mentions: readonly MentionInboxItem[];
+  plugins?: readonly PluginNotificationItem[];
   update: Extract<SidebarInboxEntry, { type: "update" }> | null;
 }): SidebarInboxEntry[] {
   const approvals: SidebarInboxEntry[] = params.approvals.map((approval) => ({
@@ -261,6 +275,14 @@ export function buildSidebarInboxEntries(params: {
       requiresAction: true,
       severity: "neutral",
     }));
+  const plugins: SidebarInboxEntry[] = (params.plugins ?? []).map((notification) => ({
+    type: "plugin",
+    notification,
+    category: "plugins",
+    dismissal: null,
+    requiresAction: notification.kind === "action",
+    severity: "neutral",
+  }));
   const entries: SidebarInboxEntry[] = [
     ...approvals,
     ...(params.outbox ?? []),
@@ -269,6 +291,7 @@ export function buildSidebarInboxEntries(params: {
     ...(params.update?.severity === "warning" ? [params.update] : []),
     ...warnings,
     ...mentions,
+    ...plugins,
   ];
   return entries.toSorted((left, right) => {
     const leftAt = inboxEntryArrivedAt(left) ?? Infinity;
@@ -289,6 +312,7 @@ export function sidebarInboxTabCounts(
     all: actionEntries.length,
     approvals: actionEntries.filter((entry) => entry.category === "approvals").length,
     mentions: actionEntries.filter((entry) => entry.category === "mentions").length,
+    plugins: actionEntries.filter((entry) => entry.category === "plugins").length,
     system: actionEntries.filter((entry) => sidebarInboxEntryMatchesTab(entry, "system")).length,
   };
 }

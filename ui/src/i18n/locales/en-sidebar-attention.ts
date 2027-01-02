@@ -22,6 +22,7 @@ const enSidebarAttention = {
       all: "All",
       approvals: "Approvals",
       mentions: "Mentions",
+      plugins: "Plugins",
       system: "System",
     },
     gatewayHealth: {
@@ -80,6 +81,12 @@ const enSidebarAttention = {
       unavailable: "Sign in and connect to the Gateway to see your mentions.",
       refresh: "Refresh mentions",
       error: "Couldn’t update mentions. Refresh or try dismissing again.",
+    },
+    plugins: {
+      open: "Open",
+      mute: "Mute {plugin}",
+      emptyTitle: "Nothing from your plugins.",
+      emptyBody: "Plugins can tell you here when they need you or have an update.",
     },
     outbox: {
       conversation: "Conversation",

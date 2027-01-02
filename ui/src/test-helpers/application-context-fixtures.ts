@@ -18,9 +18,16 @@ export const hiddenScopeUpgradeCapability = {
 } satisfies ApplicationContext["scopeUpgrade"];
 
 const unavailableMentionsCapability = {
-  snapshot: { phase: "unavailable", items: [], dismissing: [], error: null },
+  snapshot: {
+    phase: "unavailable",
+    items: [],
+    mutedPluginIds: [],
+    dismissing: [],
+    error: null,
+  },
   refresh: async () => undefined,
   dismiss: async () => undefined,
+  mutePlugin: async () => undefined,
   subscribe: () => () => undefined,
   dispose: () => undefined,
 } satisfies MentionsCapability;
@@ -31,6 +38,7 @@ export const emptySidebarAttentionStore = {
   markSeen: () => undefined,
   reefReviews: undefined,
   hasFailedAutomation: false,
+  pluginNotifications: undefined,
   refreshOpenClawId: () => undefined,
   activate: () => unavailableMentionsCapability,
   dismiss: () => undefined,

@@ -1,5 +1,8 @@
 import { For, Show, createMemo } from "solid-js";
-import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
+import type {
+  MentionInboxItem,
+  PluginNotificationItem,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { ExecApprovalDecision, ExecApprovalRequest } from "../app/exec-approval.ts";
@@ -108,6 +111,73 @@ export function renderSidebarMentionItem(params: {
                   >
                     {t("attention.mentions.open")}
                   </a>
+                </div>
+              </>
+            }
+          />
+        </article>
+      )}
+    </Show>
+  );
+}
+
+export function renderSidebarPluginNotificationItem(params: {
+  notification: PluginNotificationItem;
+  context: Pick<ApplicationContext, "basePath" | "gateway">;
+  dismissing: boolean;
+  onDismiss: () => void;
+  onMute: () => void;
+  onNavigate: ApplicationContext["navigate"];
+}) {
+  const notification = createMemo(() => params.notification);
+  const target = createMemo(() => {
+    const { page } = notification();
+    const tabs = params.context.gateway.snapshot.hello?.controlUiTabs;
+    return pluginPageLocation(tabs, page.pluginId, page, params.context.basePath);
+  });
+  return (
+    <Show when={notification().id} keyed>
+      {(id) => (
+        <article
+          class="sidebar-mention-row"
+          inert={params.dismissing}
+          data-attention-kind="plugin"
+          data-plugin-notification-id={id}
+          aria-label={`${notification().pluginName}: ${notification().title}`}
+        >
+          <SidebarNotificationCard
+            title={notification().title}
+            detail={notification().pluginName}
+            timestampMs={notification().alertedAt}
+            icon={<Icon name="plug" />}
+            onDismiss={params.onDismiss}
+            dismissing={params.dismissing}
+            body={
+              <>
+                <Show when={notification().body}>
+                  {(body) => <p class="sidebar-mention-row__excerpt">{body()}</p>}
+                </Show>
+                <div class="sidebar-issues-panel__actions sidebar-mention-row__actions">
+                  <a
+                    ref={sidebarAttentionFocusRef()}
+                    class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
+                    href={target().pathname + target().search}
+                    onClick={(event) =>
+                      handleNavigationClick(event, () => {
+                        params.onNavigate(target().route, target());
+                      })
+                    }
+                  >
+                    {t("attention.plugins.open")}
+                  </a>
+                  <button
+                    ref={sidebarAttentionFocusRef()}
+                    type="button"
+                    class="sidebar-issues-panel__action"
+                    onClick={() => params.onMute()}
+                  >
+                    {t("attention.plugins.mute", { plugin: notification().pluginName })}
+                  </button>
                 </div>
               </>
             }

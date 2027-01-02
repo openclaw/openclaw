@@ -49,11 +49,12 @@ import {
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
 import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
-import { createSidebarMentionExit } from "./sidebar-inbox-rows.ts";
+import { createSidebarPersonalExit } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,
   renderSidebarMentionItem as SidebarMentionItem,
+  renderSidebarPluginNotificationItem as SidebarPluginNotificationItem,
   renderSidebarUpdateSurface as SidebarUpdateSurface,
 } from "./sidebar-issue-item.tsx";
 import { ISSUE_TABS, type IssueTab } from "./sidebar-issues-tabs.ts";
@@ -303,6 +304,9 @@ function SidebarInboxItem(props: {
   dismissOpenedMention: MentionsCapability["dismiss"];
   readContext: () => ApplicationContext;
   isMentionDismissing: (id: string) => boolean;
+  dismissPlugins: (ids: readonly string[]) => void;
+  mutePlugin: (pluginId: string) => void;
+  isPluginDismissing: (id: string) => boolean;
 }) {
   const dismiss = () => {
     for (const dismissal of sidebarInboxEntryDismissals(props.entry)) {
@@ -367,6 +371,23 @@ function SidebarInboxItem(props: {
             onDismiss={() => props.dismissMentions([entry().mention.id])}
             onNavigate={(route, options) => {
               void props.dismissOpenedMention([entry().mention.id]);
+              props.panel.onNavigate(route, options);
+            }}
+          />
+        )}
+      </Match>
+      <Match when={props.entry.type === "plugin" ? props.entry : null}>
+        {(entry) => (
+          <SidebarPluginNotificationItem
+            notification={entry().notification}
+            context={props.readContext()}
+            dismissing={props.isPluginDismissing(entry().notification.id)}
+            onDismiss={() => props.dismissPlugins([entry().notification.id])}
+            onMute={() => props.mutePlugin(entry().notification.page.pluginId)}
+            onNavigate={(route, options) => {
+              if (entry().notification.kind === "info") {
+                props.dismissPlugins([entry().notification.id]);
+              }
               props.panel.onNavigate(route, options);
             }}
           />
@@ -507,11 +528,19 @@ export function SidebarAttentionPanel(
       : [],
   );
   const canDismissShown = createMemo(
-    () => visibleDismissals().length > 0 || mentionDismissals().length > 0,
+    () =>
+      visibleDismissals().length > 0 ||
+      mentionDismissals().length > 0 ||
+      visibleEntries().some((entry) => entry.type === "plugin"),
   );
   const hello = createMemo(() => gateway.read().snapshot.hello);
   const profile = createMemo(() => gateway.read().snapshot.selfUser?.identity?.id);
-  const { exits, dismissMentions, retainExits } = createSidebarMentionExit(
+  const {
+    exits,
+    dismissRows: dismissMentions,
+    retainExits,
+  } = createSidebarPersonalExit(
+    "mention",
     mentionSource,
     focus,
     () => list,
@@ -521,12 +550,32 @@ export function SidebarAttentionPanel(
       profile();
     },
   );
+  const pluginSource = context.sidebarAttention.pluginNotifications;
+  const pluginExit =
+    pluginSource &&
+    createSidebarPersonalExit(
+      "plugin",
+      pluginSource,
+      focus,
+      () => list,
+      () => {
+        selectedTab();
+        hello();
+        profile();
+      },
+    );
+  const visiblePlugins = createMemo(() =>
+    visibleEntries().flatMap((entry) => (entry.type === "plugin" ? [entry.notification.id] : [])),
+  );
   const dismissShown = () => {
     for (const dismissal of visibleDismissals()) {
       props.onDismiss(dismissal);
     }
     if (mentionDismissals().length > 0) {
       dismissMentions(mentionDismissals());
+    }
+    if (visiblePlugins().length > 0) {
+      pluginExit?.dismissRows(visiblePlugins());
     }
   };
   const headerMenuItems = createMemo((): MenuItem[] => [
@@ -593,7 +642,8 @@ export function SidebarAttentionPanel(
           currentGateway.snapshot.client?.recoveryScope,
         ),
       }));
-      return retainExits(rows, previous, mentions.read().error !== null);
+      const retained = retainExits(rows, previous, mentions.read().error !== null);
+      return pluginExit?.retainExits(retained, previous, false) ?? retained;
     },
   );
   return (
@@ -728,8 +778,17 @@ export function SidebarAttentionPanel(
                     <Icon name="inbox" />
                   </span>
                   <strong>
-                    {t(mentionsTab() ? "attention.mentions.emptyTitle" : "attention.emptyTitle")}
+                    {t(
+                      mentionsTab()
+                        ? "attention.mentions.emptyTitle"
+                        : selectedTab() === "plugins"
+                          ? "attention.plugins.emptyTitle"
+                          : "attention.emptyTitle",
+                    )}
                   </strong>
+                  <Show when={selectedTab() === "plugins"}>
+                    <span>{t("attention.plugins.emptyBody")}</span>
+                  </Show>
                   <Show when={mentionsTab()}>
                     <span>{t("attention.mentions.emptyBody")}</span>
                   </Show>
@@ -754,6 +813,9 @@ export function SidebarAttentionPanel(
                       isMentionDismissing={(id) =>
                         exits().has(id) || mentions.read().dismissing.includes(id)
                       }
+                      dismissPlugins={(ids) => pluginExit?.dismissRows(ids)}
+                      mutePlugin={(pluginId) => void pluginSource?.mutePlugin(pluginId, true)}
+                      isPluginDismissing={(id) => pluginExit?.exits().has(id) ?? false}
                     />
                   </div>
                 )}

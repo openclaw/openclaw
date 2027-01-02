@@ -7,7 +7,7 @@ import type { AgentSelectionCapability } from "./agent-selection.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway } from "./gateway.ts";
-import type { MentionsCapability } from "./mentions.ts";
+import type { MentionsCapability, PluginNotificationsCapability } from "./mentions.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
 
 export type SidebarAttentionStoreSources = {
@@ -27,6 +27,7 @@ export type SidebarAttentionStoreOwner = {
   readonly reefReviews: ChannelCapability["state"]["reefReviews"];
   readonly hasFailedAutomation: boolean;
   readonly mentions: MentionsCapability;
+  readonly pluginNotifications: PluginNotificationsCapability;
   dismiss(dismissal: SidebarAttentionDismissal): void;
   isAutomationResultRead(jobId: string, atMs: number): boolean;
   markAutomationResultRead(jobId: string, atMs: number): void;
@@ -58,6 +59,9 @@ export function createSidebarAttentionStore(sources: SidebarAttentionStoreSource
     },
     get reefReviews() {
       return owner?.reefReviews;
+    },
+    get pluginNotifications() {
+      return owner?.pluginNotifications;
     },
     get hasFailedAutomation() {
       return owner?.hasFailedAutomation ?? false;
