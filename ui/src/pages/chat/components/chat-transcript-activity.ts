@@ -78,7 +78,6 @@ export function projectTranscriptActivity(
       workingIndicator?.runId ? [...earlierRunIds, workingIndicator.runId] : [],
     ) ?? sumRunOutputTokens(props.runUsageById, earlierRunIds);
   return {
-    workingIndicator,
     activityRunId,
     activityGroupKey: activityGroup?.key ?? null,
     runningActivityGroupKey: activityGroup?.running ? activityGroup.key : undefined,

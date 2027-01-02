@@ -24,7 +24,7 @@ import { PluginSurface } from "../../plugins/control-ui-view.solid.tsx";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
 import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
-import { listSubagents } from "./chat-subagent-wait.ts";
+import { unfinishedSubagents } from "./chat-subagent-wait.ts";
 import { createChatViewFrame, type ChatProps } from "./chat-view-frame.ts";
 import {
   ChatUsageLimitDialog,
@@ -175,7 +175,7 @@ function ChatComposerView(input: ChatViewInput) {
       navigate: !input.props.mobileComposer,
       approvalPending: Boolean(input.props.inlineApproval),
       subagents: destinations.onOpenSubagents
-        ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
+        ? { rows: unfinishedSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
         goal && destinations.onOpenGoal

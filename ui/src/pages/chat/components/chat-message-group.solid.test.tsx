@@ -361,7 +361,7 @@ it("keeps frame stream options narrow and live through replacement and first-bub
     resolveLiveStream: (part) =>
       part.text === "The live answer." ? { ...part, text: part.text + tail() } : part,
     startupLabel: "Starting the first command",
-    runningSubagents: 1,
+    subagentLabel: "1 subagent running",
     onOpenSubagents: openFirst,
     firstBubbleKey: "not-the-frame-key",
     get widgetLayout() {
