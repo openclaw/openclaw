@@ -4401,6 +4401,8 @@
     {"path":"apps/ios/Sources/Settings/AppearanceThemePreviewScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.a30176635fbec2cc","source":"Preview unavailable"},
     {"path":"apps/ios/Sources/Settings/AppearanceThemePreviewScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.8633ca7374bd9f2d","source":"You can still apply this theme to your profile."},
     {"path":"apps/ios/Sources/Settings/AppearanceThemePreviewScreen.swift","kind":"ui-modifier","surface":"apple","id":"native.apple.79c6f28b30bd323f","source":"Preview"},
+    {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.a32aae275e7067b3","source":"Off"},
+    {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"conditional-branch","surface":"apple","id":"native.apple.2ee057a8faaefa15","source":"Off in iOS Settings"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.aae1c845fdd7bf19","source":"Live Activities"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.deebeb1717b97adf","source":"Notifications"},
     {"path":"apps/ios/Sources/Settings/NotificationSettingsScreen.swift","kind":"ui-call","surface":"apple","id":"native.apple.a32aae275e7067b3","source":"Off"},
