@@ -422,9 +422,7 @@ class ChatComposerLayoutTest {
       agents.value = emptyList()
       prefs.gatewayRegistry.setActive(originalGateway)
     }
-    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
-    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
-    composeRule.runOnIdle { onDisconnected("Offline") }
+    dropOperatorConnection()
     observe("offline-owner", "Message main")
     editor.performTextReplacement("Offline draft")
     editor.assertTextEquals("Offline draft")
@@ -1928,9 +1926,7 @@ class ChatComposerLayoutTest {
       )
     }
     waiting.assertIsDisplayed()
-    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
-    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
-    composeRule.runOnIdle { onDisconnected("Offline") }
+    dropOperatorConnection()
     composeRule.runOnIdle {
       assertEquals(AndroidScreenshotFixture.mainSessionKey, viewModel.chatSessionKey.value)
       assertTrue(
@@ -6459,8 +6455,19 @@ class ChatComposerLayoutTest {
       fontScale.value = 1f
       height.value = 360.dp
     }
-    composeRule.runOnUiThread { model.disconnect() }
-    composeRule.waitUntil { composeRule.runOnIdle { !model.chatHealthOk.value } }
+    val owner =
+      composeRule.runOnIdle {
+        assertTrue(model.gatewayConnectionDisplay.value.isConnected)
+        assertTrue(model.chatHealthOk.value)
+        model.captureChatShareOwner()
+      }
+    dropOperatorConnection()
+    composeRule.runOnIdle {
+      assertFalse(model.gatewayConnectionDisplay.value.isConnected)
+      assertFalse(model.chatHealthOk.value)
+      assertEquals(owner, model.captureChatShareOwner())
+      assertEquals(AndroidScreenshotFixture.mainSessionKey, model.chatSessionKey.value)
+    }
     composeRule.onNodeWithContentDescription(nativeString("Details")).assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Reconnecting")) and hasClickAction()).assertIsDisplayed()
     editor.assertIsDisplayed().assertTextEquals("Draft during retry")
@@ -6472,7 +6479,7 @@ class ChatComposerLayoutTest {
     composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed()
     composeRule.onNode(hasText(nativeString("Gateway offline")) and hasClickAction()).assertIsDisplayed().performClick()
     composeRule.onNodeWithText(nativeString("Connection settings")).assertIsDisplayed()
-    composeRule.onNodeWithText(nativeString("Retry")).assertIsDisplayed()
+    composeRule.onNode(hasText(nativeString("Retry")) and hasClickAction() and hasAnyAncestor(isDialog())).assertIsDisplayed()
     composeRule.onNodeWithText("Skipped 1 file · Unsupported file type").assertIsDisplayed()
 
     composeRule.runOnIdle { notice.value = ChatOfflineNoticeKind.None }
@@ -7402,6 +7409,12 @@ class ChatComposerLayoutTest {
   private fun modelSheetNode(matcher: SemanticsMatcher): SemanticsNodeInteraction {
     composeRule.onNode(hasAnyAncestor(isDialog()) and SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(matcher)
     return composeRule.onNode(matcher and hasAnyAncestor(isDialog()))
+  }
+
+  private fun dropOperatorConnection() {
+    val operatorSession = ReflectionHelpers.getField<GatewaySession>(runtime, "operatorSession")
+    val onDisconnected = ReflectionHelpers.getField<(String) -> Unit>(operatorSession, "onDisconnected")
+    composeRule.runOnIdle { onDisconnected("Offline") }
   }
 
   private fun composerEditor() = composeRule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("chat-viewport")))
