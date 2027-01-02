@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import okio.ByteString.Companion.encodeUtf8
 import java.io.IOException
 import java.util.Locale
 
@@ -54,7 +55,7 @@ internal fun ChatMessageContent.toAttachmentDescriptor(): ChatAttachmentDescript
   when {
     (type == "image" || type == "file") && !base64.isNullOrBlank() -> {
       source = ChatExportSource.Inline(base64)
-      key = "inline:${base64.length}:${base64.hashCode()}:${attachmentName().orEmpty()}"
+      key = "inline:${base64.encodeUtf8().sha256().hex()}:${attachmentName().orEmpty()}"
       stem = if (type == "image") "image" else "attachment"
     }
 

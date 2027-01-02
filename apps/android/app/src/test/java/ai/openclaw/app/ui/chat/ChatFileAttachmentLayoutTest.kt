@@ -321,7 +321,7 @@ class ChatFileAttachmentLayoutTest {
 
   @Test
   fun sentDocumentIsReadAndSharedWithoutTheGateway() {
-    sendPlan(SENT_NAME, SENT_COPY_NAME)
+    sendPlan(SENT_NAME to SENT_BYTES, SENT_COPY_NAME to SENT_BYTES)
     gateway.dropConnection()
     composeRule.waitUntil(FILE_READY_TIMEOUT_MS) {
       shadowOf(Looper.getMainLooper()).idle()
@@ -331,11 +331,7 @@ class ChatFileAttachmentLayoutTest {
     readAndShareSentPlan()
     readAndShareSentPlan(SENT_COPY_NAME)
 
-    composeRule.onNodeWithText("Here is my plan.").performTouchInput { longClick() }
-    composeRule.onNodeWithText("Share").performClick()
-    val send = checkNotNull(awaitLaunch().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
-    val streams = checkNotNull(send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
-    assertEquals(listOf(SENT_NAME, SENT_COPY_NAME), streams.map { it.lastPathSegment })
+    assertEquals(listOf(SENT_NAME, SENT_COPY_NAME), shareSentMessage().map { it.lastPathSegment })
 
     composeRule.onNodeWithContentDescription("Download $SENT_COPY_NAME").performClick()
     composeRule.onNodeWithText("Save").performClick()
@@ -350,14 +346,36 @@ class ChatFileAttachmentLayoutTest {
     assertTrue(gateway.inboundRequests.isEmpty() && gateway.fileDownloadIds().isEmpty())
   }
 
-  private fun sendPlan(vararg names: String = arrayOf(SENT_NAME)) {
+  @Test
+  fun sentFilesWithTheSameNameHandOverTheirOwnBytes() {
+    val files = listOf("item,count\n0vg9lh4,4\n", "item,count\n0vpllqg,4\n").map(String::toByteArray)
+    sendPlan(SENT_NAME to files[0], SENT_NAME to files[1])
+    files.forEachIndexed { index, bytes ->
+      composeRule.onAllNodesWithText(SENT_NAME, useUnmergedTree = true)[index].performClick()
+      composeRule.onNodeWithContentDescription("Share $SENT_NAME").performClick()
+      val shared = shareIntent(awaitLaunch())
+      checkExport(shared, stream(shared), "text/csv", bytes)
+      composeRule.onNodeWithContentDescription("Close").performClick()
+    }
+    val streams = shareSentMessage()
+    assertEquals(files.map(::String), streams.map { uri -> checkNotNull(app.contentResolver.openInputStream(uri)).use { String(it.readBytes()) } })
+  }
+
+  private fun shareSentMessage(): List<Uri> {
+    composeRule.onNodeWithText("Here is my plan.").performTouchInput { longClick() }
+    composeRule.onNodeWithText("Share").performClick()
+    val send = checkNotNull(awaitLaunch().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+    return checkNotNull(send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
+  }
+
+  private fun sendPlan(vararg files: Pair<String, ByteArray> = arrayOf(SENT_NAME to SENT_BYTES)) {
     val sent =
       runBlocking {
         runtime.sendChatForOwnerAwaitAcceptance(
           owner = ChatComposerOwner(gateway.endpoint.stableId, "main", FILE_CHAT),
           message = "Here is my plan.",
           thinking = "off",
-          attachments = names.map { OutgoingAttachment("file", "text/csv", it, Base64.getEncoder().encodeToString(SENT_BYTES)) },
+          attachments = files.map { (name, bytes) -> OutgoingAttachment("file", "text/csv", name, Base64.getEncoder().encodeToString(bytes)) },
           idempotencyKey = "sent-file",
         )
       }

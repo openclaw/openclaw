@@ -377,7 +377,7 @@ internal fun ChatMessageAttachmentGroup(
               loadImage = loadImage,
               slots = photoSlots,
             )
-            run.toAttachmentDescriptors().forEach { ChatAttachmentStatus(it) }
+            remember(run) { run.toAttachmentDescriptors() }.forEach { ChatAttachmentStatus(it) }
           }
         } else {
           ChatFileAttachment(run.single())
