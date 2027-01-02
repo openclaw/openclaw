@@ -1,31 +1,37 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { DiagnosticTraceContext } from "./diagnostic-trace-types.js";
 
-type ExportedSpan = { traceId: string; spanId?: string; exported?: unknown; remote?: true };
-type LocalSpan = { span: ExportedSpan; parent?: ExportedSpan };
+type ExportedSpan = { traceId: string; spanId?: string; exported?: unknown; remote: boolean };
+type SpanOrigin = { span: ExportedSpan; parent?: ExportedSpan };
 
-const localSpans = resolveGlobalSingleton(
-  Symbol.for("openclaw.diagnosticTrace.localSpans.v2"),
-  () => new WeakMap<object, LocalSpan>(),
+const origins = resolveGlobalSingleton(
+  Symbol.for("openclaw.diagnosticTrace.spanOrigins"),
+  () => new WeakMap<object, SpanOrigin>(),
 );
 
 export function isLocalDiagnosticSpan(value: unknown): boolean {
-  return typeof value === "object" && value !== null && localSpans.has(value);
+  return typeof value === "object" && value !== null && origins.get(value)?.span.remote === false;
 }
 
-function bindOrigin(context: DiagnosticTraceContext, origin?: LocalSpan) {
-  const binding = origin ?? { span: { traceId: context.traceId, spanId: context.spanId } };
-  localSpans.set(context, binding);
+function bindOrigin(context: DiagnosticTraceContext, remote: boolean) {
+  const binding: SpanOrigin = {
+    span: { traceId: context.traceId, spanId: context.spanId, remote },
+  };
+  origins.set(context, binding);
   return binding;
 }
 
 export function withSpanOrigin<const T extends DiagnosticTraceContext>(
   context: T,
-  local: boolean,
-  source?: object,
+  source: object | "local" | "remote",
 ): T {
-  if (local) {
-    bindOrigin(context, source && localSpans.get(source));
+  if (typeof source === "string") {
+    bindOrigin(context, source === "remote");
+  } else {
+    const origin = origins.get(source);
+    if (origin) {
+      origins.set(context, origin);
+    }
   }
   return context;
 }
@@ -43,14 +49,14 @@ export function withDiagnosticParent(
   parent: ExportedSpan | undefined,
 ) {
   if (parent && matchesParent(child, parent)) {
-    const origin = localSpans.get(child) ?? bindOrigin(child);
+    const origin = origins.get(child) ?? bindOrigin(child, false);
     origin.parent = parent;
   }
   return child;
 }
 
 export function diagnosticTraceHandoff(context: DiagnosticTraceContext) {
-  const origin = localSpans.get(context);
+  const origin = origins.get(context);
   if (!origin || origin.span.traceId !== context.traceId || origin.span.spanId !== context.spanId) {
     return undefined;
   }
@@ -65,9 +71,9 @@ export function copyDiagnosticTraceOrigin(source: object, snapshot: object): voi
     return;
   }
   const trace: unknown = Object.getOwnPropertyDescriptor(source, "trace")?.value;
-  const origin = typeof trace === "object" && trace !== null && localSpans.get(trace);
-  if (origin) {
+  const origin = typeof trace === "object" && trace !== null && origins.get(trace);
+  if (origin && !origin.span.remote) {
     const { traceId, spanId } = origin.span;
-    localSpans.set(snapshot.trace, { span: { traceId, spanId } });
+    origins.set(snapshot.trace, { span: { traceId, spanId, remote: false } });
   }
 }

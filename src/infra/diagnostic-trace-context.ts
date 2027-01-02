@@ -82,7 +82,6 @@ export function normalizeDiagnosticTraceContext(
       ...(candidate.httpRequest === true ? { httpRequest: true } : {}),
       ...(candidate.traceFlags ? { traceFlags: candidate.traceFlags } : {}),
     },
-    isLocalDiagnosticSpan(candidate),
     candidate,
   );
 }
@@ -123,7 +122,7 @@ export function parseDiagnosticTraceparent(
   ) {
     return undefined;
   }
-  return { traceId, spanId, traceFlags };
+  return withSpanOrigin({ traceId, spanId, traceFlags }, "remote");
 }
 
 export function formatDiagnosticTraceparent(
@@ -148,7 +147,11 @@ export function createDiagnosticTraceContext(
   const parsed = parseDiagnosticTraceparent(input.traceparent);
   let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
   let spanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId) ?? parsed?.spanId;
-  const localSpan = !spanId || isLocalDiagnosticSpan(input);
+  const origin = !spanId
+    ? "local"
+    : traceId && !input.parentSpanId && !input.httpRequest && !isLocalDiagnosticSpan(input)
+      ? "remote"
+      : input;
   const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
   traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
   spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
@@ -167,8 +170,7 @@ export function createDiagnosticTraceContext(
         parsed?.traceFlags ??
         DEFAULT_TRACE_FLAGS,
     },
-    localSpan,
-    spanId === input.spanId && traceId === input.traceId ? input : undefined,
+    origin,
   );
 }
 
@@ -195,14 +197,7 @@ export function createChildDiagnosticTraceContext(
     parentKind,
     traceFlags: input.traceFlags ?? parent.traceFlags,
   });
-  const binding = diagnosticTraceHandoff(parent)?.span;
-  return withDiagnosticParent(
-    child,
-    binding ??
-      (!parentKind && parent.spanId && !parent.parentSpanId && !isLocalDiagnosticSpan(parent)
-        ? { traceId: parent.traceId, spanId: parent.spanId, remote: true }
-        : undefined),
-  );
+  return withDiagnosticParent(child, diagnosticTraceHandoff(parent)?.span);
 }
 
 export function createDiagnosticTraceContextFromActiveScope(
@@ -227,7 +222,6 @@ export function freezeDiagnosticTraceContext(
       ...(context.httpRequest ? { httpRequest: true as const } : {}),
       ...(context.traceFlags ? { traceFlags: context.traceFlags } : {}),
     }),
-    isLocalDiagnosticSpan(context),
     context,
   );
 }
@@ -249,11 +243,7 @@ export function runWithDiagnosticSpanParent<T>(
   logScope: "caller" | "operation" = "caller",
 ): T {
   const caller = logScope === "caller" ? getActiveDiagnosticTraceContext() : undefined;
-  const effective = withSpanOrigin(
-    Object.freeze({ ...parent, traceFlags }),
-    isLocalDiagnosticSpan(parent),
-    parent,
-  );
+  const effective = withSpanOrigin(Object.freeze({ ...parent, traceFlags }), parent);
   return caller
     ? spanParent.run({ caller, parent: effective }, run)
     : runWithAsyncStore(traceContext, effective, run);

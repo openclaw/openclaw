@@ -29,7 +29,7 @@ import type { HarnessRunDiagnosticEvent } from "./service-types.js";
 
 type TurnBinding = {
   exported?: { owner: symbol; context: SpanContext; tracked: boolean };
-  remote?: true;
+  remote?: boolean;
 };
 type TraceMetadata = DiagnosticEventMetadata & {
   traceHandoff?: { span?: TurnBinding; parent?: TurnBinding };
@@ -231,6 +231,16 @@ export function createDiagnosticsTraceRuntime(
     });
   };
   const labelTurnKey = (traceId: string, spanId: string) => `label:${traceId}:${spanId}`;
+  const explicitParentAfterMiss = (evt: DiagnosticEventPayload, metadata: TraceMetadata) => {
+    if (
+      metadata.trusted &&
+      evt.type !== "diagnostic.phase.completed" &&
+      !metadata.traceHandoff?.parent?.remote
+    ) {
+      return null;
+    }
+    return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
+  };
   const ownerFor = (traceContext: DiagnosticTraceContext, spanId: string | undefined) => {
     if (!spanId) {
       return undefined;
@@ -285,9 +295,7 @@ export function createDiagnosticsTraceRuntime(
         trustedSpanAliasOwner(evt),
       ) ?? carriedSpan(metadata.traceHandoff?.parent);
     if (!spanContext) {
-      return metadata.traceHandoff?.parent?.remote
-        ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
-        : null;
+      return explicitParentAfterMiss(evt, metadata);
     }
     return trace.setSpanContext(otelContextApi.active(), spanContext);
   };
@@ -341,9 +349,7 @@ export function createDiagnosticsTraceRuntime(
       }
     }
     const parent = exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
-    return parent === null
-      ? (internalOrTrustedExplicitParentContext(evt, metadata) ?? null)
-      : parent;
+    return parent === null ? explicitParentAfterMiss(evt, metadata) : parent;
   };
   const activeInternalOrTrustedContext = (
     evt: DiagnosticEventPayload,
@@ -352,7 +358,7 @@ export function createDiagnosticsTraceRuntime(
   ) => {
     const parent = exportedInternalOrTrustedContext(evt, metadata);
     if (parent === null) {
-      return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
+      return explicitParentAfterMiss(evt, metadata);
     }
     if (parent) {
       return parent;
