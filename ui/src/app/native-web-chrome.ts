@@ -53,6 +53,13 @@ export function setNativeControlHost(value: boolean): void {
   nativeControlHost = value;
 }
 
+export function isAndroidWebViewHost(): boolean {
+  if (typeof navigator === "undefined") {
+    return false;
+  }
+  return /WebView|;\s*wv\)|Version\/4\.0/u.test(navigator.userAgent ?? "");
+}
+
 export function isNativeMobileHost(): boolean {
   if (typeof window === "undefined") {
     return false;

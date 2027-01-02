@@ -53,19 +53,40 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
                 password: gateway.read().connection.password,
               })}
             />
-            {!connected() && snapshot().lastError === null ? (
+            {!connected() && !snapshot().nativeAdmission && snapshot().lastError === null ? (
               <ConnectingSplash
                 status={snapshot().phase === "starting" ? t("common.gatewayStarting") : undefined}
               />
             ) : null}
-            {!available() && (connected() || snapshot().lastError) ? (
-              <main class="connect-splash" role="status" style="padding-inline: var(--space-4);">
+            <Show
+              when={
+                snapshot().nativeAdmission ||
+                (!available() && (connected() || snapshot().lastError))
+              }
+            >
+              <main
+                class="connect-splash"
+                role="status"
+                style={{ "padding-inline": "var(--space-4)" }}
+              >
                 <div class="stack">
-                  <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
-                  {value.renderEscape(t("common.back"))}
+                  <Show
+                    when={snapshot().nativeAdmission}
+                    fallback={
+                      <>
+                        <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
+                        {value.renderEscape(t("common.back"))}
+                      </>
+                    }
+                  >
+                    <span>{t("connection.nativeAdmission.browserPending")}</span>
+                    <a class="btn" href={value.context.basePath || "/"}>
+                      {t("connection.nativeAdmission.openDashboard")}
+                    </a>
+                  </Show>
                 </div>
               </main>
-            ) : null}
+            </Show>
           </>
         );
       }}

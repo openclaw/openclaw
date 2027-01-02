@@ -1,3 +1,4 @@
+import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import {
   normalizeGatewayClientId,
   normalizeGatewayClientMode,
@@ -14,13 +15,21 @@ import {
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { inferBasePathFromPathname, sessionRouteNamespaceFromPath } from "../app-route-paths.ts";
 import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
-import { setNativeControlHost } from "./native-web-chrome.ts";
+import { isAndroidWebViewHost, setNativeControlHost } from "./native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   resolveGatewayCredentialsForUrlEdit,
   resolvePageGatewaySettings,
+  resolvePageGatewayUrl,
   type UiSettings,
 } from "./settings.ts";
+
+type PendingNativeControlAuth = {
+  gatewayUrl: string;
+  nativeConnectAuth: ReturnType<typeof createNativeGatewayConnectAuth>;
+  admitted: Promise<string>;
+  deferBrowserStart: boolean;
+};
 
 type NativeControlAuth = {
   gatewayUrl?: string | null;
@@ -104,11 +113,33 @@ export function resolveApplicationStartupSettings(
     remoteIngress || typeof window === "undefined"
       ? undefined
       : window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
-  const nativePortGateway =
+  const requestedNativeGateway =
     !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
-  const nativeAuth =
-    injectedNativeAuth ??
-    (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
+  const pageGatewayUrl =
+    requestedNativeGateway && !injectedNativeAuth ? resolvePageGatewayUrl() : null;
+  const matchedNativeGateway =
+    requestedNativeGateway &&
+    pageGatewayUrl &&
+    gatewayCredentialScope(requestedNativeGateway) === gatewayCredentialScope(pageGatewayUrl)
+      ? pageGatewayUrl
+      : null;
+  let pendingNativeControlAuth: PendingNativeControlAuth | null = null;
+  if (matchedNativeGateway) {
+    let admit: ((gatewayUrl: string) => void) | undefined;
+    const admitted = new Promise<string>((resolve) => {
+      admit = resolve;
+    });
+    pendingNativeControlAuth = {
+      gatewayUrl: matchedNativeGateway,
+      nativeConnectAuth: createNativeGatewayConnectAuth(matchedNativeGateway, {
+        messagePort: true,
+        onMessagePort: (admittedGatewayUrl) => admit?.(admittedGatewayUrl),
+      }),
+      admitted,
+      deferBrowserStart: isAndroidWebViewHost(),
+    };
+  }
+  const nativeAuth = injectedNativeAuth;
   setNativeControlHost(Boolean(nativeAuth));
   if (nativeAuth) {
     try {
@@ -145,9 +176,7 @@ export function resolveApplicationStartupSettings(
     }
     if (nativeAuth.nativeConnectAuth === true && gatewayUrl) {
       nativeClient = {
-        nativeConnectAuth: createNativeGatewayConnectAuth(gatewayUrl, {
-          messagePort: !injectedNativeAuth && Boolean(nativePortGateway),
-        }),
+        nativeConnectAuth: createNativeGatewayConnectAuth(gatewayUrl),
       };
     }
     updateSettings({
@@ -174,6 +203,7 @@ export function resolveApplicationStartupSettings(
       pendingBootstrapToken,
       pendingBootstrapProfile,
       nativeClient,
+      pendingNativeControlAuth,
       location,
       changed,
     };
@@ -188,14 +218,22 @@ export function resolveApplicationStartupSettings(
   const gatewayUrlRaw = remoteIngress
     ? null
     : (params.get("gatewayUrl") ?? hashParams.get("gatewayUrl"));
-  const nextGatewayUrl = normalizeOptionalString(gatewayUrlRaw) ?? "";
-  const gatewayUrlChanged = Boolean(nextGatewayUrl && nextGatewayUrl !== settings.gatewayUrl);
   const queryToken = params.get("token");
   const hashToken = hashParams.get("token");
   const hasTokenParam = hashToken != null || queryToken != null;
   const token = remoteIngress ? undefined : normalizeOptionalString(hashToken ?? queryToken);
   const hasBootstrapTokenParam = !remoteIngress && hashParams.has("bootstrapToken");
   const bootstrapToken = normalizeOptionalString(hashParams.get("bootstrapToken"));
+  const explicitGatewayUrl = normalizeOptionalString(gatewayUrlRaw);
+  const rejectedImplicitNativeHint = Boolean(
+    requestedNativeGateway && !matchedNativeGateway && !explicitGatewayUrl,
+  );
+  const nextGatewayUrl =
+    explicitGatewayUrl ?? (token || bootstrapToken ? matchedNativeGateway : null);
+  const requiresConfirmation = Boolean(
+    nextGatewayUrl &&
+    (pendingNativeControlAuth?.deferBrowserStart || nextGatewayUrl !== settings.gatewayUrl),
+  );
   const bootstrapProfile = normalizeOptionalString(
     hashParams.get(CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM),
   );
@@ -203,21 +241,25 @@ export function resolveApplicationStartupSettings(
     location.pathname,
     inferBasePathFromPathname(location.pathname),
   );
-  const shouldResetSessionForToken = Boolean(token && !sessionPath && !gatewayUrlChanged);
+  const shouldResetSessionForToken = Boolean(
+    token && !rejectedImplicitNativeHint && !sessionPath && !requiresConfirmation,
+  );
   if (hasTokenParam) {
     if (queryToken != null) {
       console.warn(
         "[openclaw] Auth token passed as query parameter (?token=). Use URL fragment instead: #token=<token>. Query parameters may appear in server logs.",
       );
     }
-    if (token && gatewayUrlChanged) {
-      pendingGatewayToken = token;
-    } else if (token) {
-      updateSettings({ token });
+    if (token && !rejectedImplicitNativeHint) {
+      if (requiresConfirmation) {
+        pendingGatewayToken = token;
+      } else {
+        updateSettings({ token });
+      }
     }
   }
 
-  if (hasBootstrapTokenParam) {
+  if (hasBootstrapTokenParam && !rejectedImplicitNativeHint) {
     pendingBootstrapToken = bootstrapToken ?? null;
     pendingBootstrapProfile =
       bootstrapToken && bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT
@@ -232,9 +274,9 @@ export function resolveApplicationStartupSettings(
     });
   }
 
-  if (gatewayUrlRaw != null) {
-    pendingGatewayUrl = gatewayUrlChanged ? nextGatewayUrl : null;
-    if (!gatewayUrlChanged || pendingBootstrapToken) {
+  if (requiresConfirmation) {
+    pendingGatewayUrl = nextGatewayUrl;
+    if (pendingBootstrapToken) {
       pendingGatewayToken = null;
     }
   }
@@ -262,6 +304,7 @@ export function resolveApplicationStartupSettings(
   return {
     settings,
     password,
+    implicitPageSignIn: Boolean(pendingGatewayUrl && !explicitGatewayUrl),
     pendingGatewayUrl,
     pendingGatewayToken,
     pendingBootstrapToken,
@@ -275,5 +318,6 @@ export function resolveApplicationStartupSettings(
         }
       : location,
     changed,
+    pendingNativeControlAuth,
   };
 }

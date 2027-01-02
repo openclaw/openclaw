@@ -30,6 +30,8 @@ type ConfirmationProps = {
   pendingGatewayUrl: string | null;
   currentGatewayUrl: string;
   linkCarriesToken: boolean;
+  nativeAdmission?: "pending" | "recovery";
+  onNativeRecovery: () => void;
   onConfirm: () => void;
   onCancel: () => void;
 };
@@ -82,15 +84,33 @@ function renderConfirmation(props: () => ConfirmationProps) {
             </div>
           </div>
           <p class="gateway-switch__note">{notes()}</p>
+          <Show when={props().nativeAdmission === "pending"}>
+            <p class="gateway-switch__note">{t("connection.nativeAdmission.dialogPending")}</p>
+          </Show>
+          <Show when={props().nativeAdmission === "recovery"}>
+            <p class="gateway-switch__note">{t("connection.nativeAdmission.dialogRecovery")}</p>
+          </Show>
         </div>
         <openclaw-modal-actions class="oc-dialog__footer gateway-switch__actions">
           <button type="button" class="btn" onClick={() => props().onCancel()}>
             {t("connection.switchGateway.cancel")}
           </button>
-          <button type="button" class="btn primary" onClick={() => props().onConfirm()}>
-            {t("connection.switchGateway.confirm", {
-              host: formatGatewayHost(props().pendingGatewayUrl ?? ""),
-            })}
+          <button
+            type="button"
+            class="btn primary"
+            onClick={() =>
+              props().nativeAdmission === "pending"
+                ? props().onNativeRecovery()
+                : props().onConfirm()
+            }
+          >
+            {props().nativeAdmission === "pending"
+              ? t("connection.nativeAdmission.trouble")
+              : props().nativeAdmission === "recovery"
+                ? t("connection.nativeAdmission.browserSignIn")
+                : t("connection.switchGateway.confirm", {
+                    host: formatGatewayHost(props().pendingGatewayUrl ?? ""),
+                  })}
           </button>
         </openclaw-modal-actions>
       </div>

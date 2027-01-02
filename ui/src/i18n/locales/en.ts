@@ -1257,6 +1257,30 @@ const startupEnglish = {
       gatewayAuthorizationRejected:
         "HTTP authentication failed for this request. Check your Gateway secret and make sure the proxy forwards X-OpenClaw-Gateway-Authorization on every Gateway route.",
     },
+    nativeAdmission: {
+      title: "Connecting from the OpenClaw app",
+      summary: "This dashboard is waiting for the OpenClaw app to finish connecting it.",
+      stepOpen:
+        "Keep this page open. If it doesn’t finish, close it and reopen this dashboard from the OpenClaw app.",
+      trouble: "Having trouble?",
+      recoveryTitle: "Connect to the OpenClaw app",
+      recoverySummary:
+        "Keep waiting for the app, reload to try again, or sign in separately in this browser.",
+      recoveryStepOpen: "To retry, reopen the dashboard from the OpenClaw app.",
+      recoveryStepBrowser: "Browser sign-in may require a separate pairing approval.",
+      recoveryReload: "Reload page",
+      browserSignIn: "Browser sign-in",
+      browserPending:
+        "Waiting for the OpenClaw app. In an Android browser card, use Collapse or Close to return to chat.",
+      openDashboard: "Open dashboard",
+      terminalPending:
+        "Waiting for the OpenClaw app. To retry, use Back in the Android Settings header, then reopen Terminal.",
+      focusPending:
+        "Waiting for the OpenClaw app. If it doesn’t connect, go back and reopen this view from the app.",
+      dialogPending: "Waiting for the OpenClaw app. You can cancel the switch while it connects.",
+      dialogRecovery:
+        "Keep waiting for the app or choose Browser sign-in to connect separately to the requested Gateway.",
+    },
     connecting: "Connecting",
     starting: "Starting…",
     restoring: "Restoring…",

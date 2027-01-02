@@ -33,6 +33,7 @@ export type ApplicationGatewaySnapshot = {
   accessLost?: boolean;
   deferredIntentCount?: number;
   deferredIntentDraining?: boolean;
+  nativeAdmission?: "pending" | "recovery";
   restartPending?: boolean;
   suspensionPhase?: GatewaySuspension["phase"];
   hello: GatewayHelloOk | null;
@@ -66,6 +67,8 @@ export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnect
 
 export type ApplicationGatewayOptions = {
   persistDefaultConnectionSettings?: boolean;
+  deferConnectionStart?: boolean;
+  nativeAuthForGateway?: (url: string) => GatewayBrowserClientOptions["nativeConnectAuth"];
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;
@@ -100,6 +103,9 @@ export type ApplicationGateway = {
   readonly eventLog: readonly EventLogEntry[];
   readonly eventLogRevision: number;
   connect: (connection?: ApplicationGatewayConnectOptions) => void;
+  releaseDeferredConnection?: () => void;
+  isConnectionDeferred?: () => boolean;
+  showNativeRecovery?: () => void;
   defer: (intent: ApplicationGatewayDeferredIntent) => boolean;
   setSessionKey: (sessionKey: string) => void;
   start: () => void;

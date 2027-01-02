@@ -26,7 +26,12 @@ export function startEarlyApplicationGateway(
 ): EarlyApplicationGateway | undefined {
   const { settings, startup, applicationLocation, basePath } = initial;
   const isNewSession = routeIdFromPath(applicationLocation.pathname, basePath) === "new-session";
-  if (!initial.ownsWarmBoot || initial.hasPendingGateway || startup.nativeClient) {
+  if (
+    !initial.ownsWarmBoot ||
+    initial.hasPendingGateway ||
+    startup.nativeClient ||
+    startup.pendingNativeControlAuth?.deferBrowserStart
+  ) {
     return undefined;
   }
   if (isNewSession) {

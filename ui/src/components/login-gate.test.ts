@@ -139,6 +139,53 @@ describe("login gate failure recovery", () => {
     expect(element.props.onConnect).toHaveBeenCalledOnce();
   });
 
+  it("shows the native admission wait without browser connections or pairing", async () => {
+    const element = await mountFailure("", null);
+    element.props = {
+      ...element.props,
+      gatewayUrl: `ws://${window.location.host}`,
+      nativeAdmission: "pending",
+    };
+    await element.updateComplete;
+    expectText(element, "failure-title", true).toContain("Connecting from the OpenClaw app");
+    expect(element.querySelector(".login-gate__connect")).toBeNull();
+    expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
+  });
+
+  it("offers Browser sign-in only after a recovery request", async () => {
+    const element = await mountFailure("", null);
+    const onNativeRecovery = vi.fn();
+    element.props = {
+      ...element.props,
+      nativeAdmission: "pending",
+      onNativeRecovery,
+      onConnect: vi.fn(),
+    };
+    await element.updateComplete;
+    const help = Array.from(element.querySelectorAll("button")).find(
+      (button) => button.textContent?.trim() === "Having trouble?",
+    );
+    expect(help).toBeDefined();
+    help?.click();
+    expect(onNativeRecovery).toHaveBeenCalledOnce();
+    expect(element.props.onConnect).not.toHaveBeenCalled();
+    element.props = { ...element.props, nativeAdmission: "recovery" };
+    element.props = {
+      ...element.props,
+      gatewayUrl: `ws://${window.location.host}`,
+      onConnect: vi.fn(),
+    };
+    await element.updateComplete;
+    const connect = element.querySelector<HTMLButtonElement>(".login-gate__connect")!;
+    expect(connect.textContent?.trim()).toBe("Browser sign-in");
+    expect(element.querySelector(".login-gate__browser-pair-start")).toBeNull();
+    const credential = element.querySelector<HTMLInputElement>("#login-gate-credential")!;
+    credential.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(element.props.onConnect).not.toHaveBeenCalled();
+    connect.click();
+    expect(element.props.onConnect).toHaveBeenCalledOnce();
+  });
+
   it("explains setup codes instead of generic mismatch copy", async () => {
     const element = await mountFailure("unauthorized", Codes.AUTH_TOKEN_MISMATCH, setupCode);
     expectText(element, "failure-summary", true).toBe(

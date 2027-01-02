@@ -193,6 +193,24 @@ it.each([
   expect(wsInstances).toHaveLength(0);
 });
 
+it("defers early Gateway startup for an Android WebView native hint", () => {
+  vi.stubGlobal("navigator", {
+    language: "en-US",
+    platform: "Linux armv8l",
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+  });
+  window.history.replaceState(
+    {},
+    "",
+    `/new#nativeControlAuth=${encodeURIComponent("ws://127.0.0.1:18789/")}`,
+  );
+  const initial = prepareApplicationStartup();
+  expect(initial.startup.pendingNativeControlAuth?.deferBrowserStart).toBe(true);
+  expect(startEarlyApplicationGateway(initial)).toBeUndefined();
+  expect(wsInstances).toHaveLength(0);
+});
+
 it.each(["/dashboard/main", "/dashboard/main/abcdef12"])(
   "leaves non-literal dashboard route %s with its resolver",
   (pathname) => {

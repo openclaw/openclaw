@@ -104,6 +104,7 @@ export function createApplicationGateway(
     phase: "stopped",
     offlineStable: false,
     deferredIntentCount: 0,
+    nativeAdmission: options.deferConnectionStart ? "pending" : undefined,
     hello: null,
     pluginCapabilities: null,
     canvasPluginSurfaceUrl: null,
@@ -353,6 +354,9 @@ export function createApplicationGateway(
     overrides: ApplicationGatewayConnectOptions = {},
     accessWithdrawnClient = false,
   ) => {
+    if (snapshot.nativeAdmission) {
+      return;
+    }
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -390,9 +394,17 @@ export function createApplicationGateway(
         ? { bootstrapProfile: undefined }
         : {}),
     };
-    const credentialsChanged = (
-      ["gatewayUrl", "token", "password", "bootstrapToken", "bootstrapProfile"] as const
-    ).some((key) => nextConnection[key] !== connection[key]);
+    const transport: GatewayBrowserClientOptions = {
+      url: nextGatewayUrl,
+      clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
+      nativeConnectAuth:
+        options.clientOptions?.nativeConnectAuth ?? options.nativeAuthForGateway?.(nextGatewayUrl),
+    };
+    const credentialsChanged =
+      (client !== null && !client.matchesTransport(transport)) ||
+      (["gatewayUrl", "token", "password", "bootstrapToken", "bootstrapProfile"] as const).some(
+        (key) => nextConnection[key] !== connection[key],
+      );
     const retiredEventLog = credentialsChanged ? eventLog.resetConnection() : null;
     if (credentialsChanged) {
       connectionRevision += 1;
@@ -467,7 +479,8 @@ export function createApplicationGateway(
       get chatTimeouts() {
         return options.chatTimeouts;
       },
-      clientName: options.clientOptions?.clientName ?? "openclaw-control-ui",
+      clientName: transport.clientName,
+      nativeConnectAuth: transport.nativeConnectAuth,
       clientVersion: CONTROL_UI_BUILD_INFO.version ?? "dev",
       clientBuildId: CONTROL_UI_BUILD_INFO.buildId,
       platform: options.clientOptions?.platform,
@@ -476,7 +489,6 @@ export function createApplicationGateway(
       instanceId:
         options.clientOptions?.instanceId ?? early?.transport.client.instanceId ?? generateUUID(),
       scopes: options.clientOptions?.scopes,
-      nativeConnectAuth: options.clientOptions?.nativeConnectAuth,
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
@@ -768,6 +780,17 @@ export function createApplicationGateway(
       return eventLog.revision;
     },
     connect: (overrides) => connect(overrides),
+    releaseDeferredConnection: () => {
+      if (snapshot.nativeAdmission) {
+        setSnapshot({ nativeAdmission: undefined });
+      }
+    },
+    isConnectionDeferred: () => Boolean(snapshot.nativeAdmission),
+    showNativeRecovery: () => {
+      if (snapshot.nativeAdmission === "pending") {
+        setSnapshot({ nativeAdmission: "recovery" });
+      }
+    },
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();

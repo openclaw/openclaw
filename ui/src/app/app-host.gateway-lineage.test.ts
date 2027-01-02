@@ -2,6 +2,7 @@ import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import { flush } from "solid-js";
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createChangeListeners } from "../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { AgentsListResult } from "../api/types.ts";
 import type { LoginGateElement } from "../components/login-gate-solid.tsx";
@@ -12,6 +13,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../lib/sessions/session-capability.test-support.ts";
+import * as toast from "../lib/toast.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -30,6 +32,7 @@ import {
   updateQueuedMessageEdit,
 } from "../pages/chat/queued-message-edit.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { mountOpenClawApp } from "./app-root.tsx";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { makeBootRoster } from "./bootstrap.test-support.ts";
@@ -39,7 +42,9 @@ import {
   createGatewayStoreTestStore,
   GATEWAY_STORE_TEST_HELLO as HELLO,
 } from "./gateway-store.test-support.ts";
+import { setNativeControlHost } from "./native-web-chrome.ts";
 import { loadSettings } from "./settings.ts";
+import { bindUpdateToast } from "./update-toast.ts";
 
 // mock-isolation: Keep shell UI subscriptions out of the Gateway lineage and outbox fixture.
 vi.mock("./app-host.tsx", () => ({
@@ -106,20 +111,28 @@ async function settleRootContent(): Promise<void> {
 
 async function createGatewaySurface(
   gateway: ApplicationGateway,
-  pathname = "/chat",
-  pendingGatewayUrl: string | null = null,
+  path = "/chat",
+  initialPendingGatewayUrl: string | null = null,
 ) {
+  const { pathname, search } = new URL(path, "https://gateway.example");
+  let pendingGatewayUrl = initialPendingGatewayUrl;
   const base = bootstrapApplication();
+  const changes = createChangeListeners();
+  const consume = () => {
+    pendingGatewayUrl = null;
+    changes.publish();
+  };
   const runtime: ApplicationRuntime = {
     ...base,
     context: { ...base.context, gateway },
     documentMode: resolveControlUiDocumentMode(pathname, ""),
-    focusLocation: parseControlUiFocusLocation(pathname, ""),
-    pendingGatewayConnection: pendingGatewayUrl
-      ? { gatewayUrl: pendingGatewayUrl, token: null }
-      : null,
-    confirmPendingGatewayConnection: vi.fn(),
-    cancelPendingGatewayConnection: vi.fn(),
+    focusLocation: parseControlUiFocusLocation({ pathname, search }, ""),
+    subscribePendingGateway: changes.subscribe,
+    get pendingGatewayConnection() {
+      return pendingGatewayUrl ? { gatewayUrl: pendingGatewayUrl, token: null } : null;
+    },
+    confirmPendingGatewayConnection: vi.fn(consume),
+    cancelPendingGatewayConnection: vi.fn(consume),
     start: async () => {},
   };
   const container = document.createElement("openclaw-app");
@@ -397,6 +410,69 @@ describe("Control UI Gateway target lineage", () => {
     await vi.dynamicImportSettled();
     await settleRootContent();
     expect(container.innerHTML).toContain("<openclaw-app-shell");
+  });
+
+  it("uses Android card controls instead of web Back while Browser waits", async () => {
+    const { gateway } = createGatewayHarness();
+    const waiting = {
+      ...gateway,
+      snapshot: { ...gateway.snapshot, nativeAdmission: "pending" as const },
+    };
+    const { container } = await createGatewaySurface(
+      waiting,
+      "/focus/browser?sessionKey=agent%3Amain%3Awork&target=host&profile=work&targetId=existing",
+    );
+    await vi.waitFor(() => expect(container.textContent).toContain("Collapse or Close"));
+    expect(container.querySelector(".connect-splash button")).toBeNull();
+    const exit = container.querySelector(".connect-splash a");
+    expect(exit?.textContent).toBe("Open dashboard");
+    expect(exit?.getAttribute("href")).toBe("/");
+  });
+
+  it("suppresses app update notifications after late Android admission", async () => {
+    const { gateway } = createGatewayHarness();
+    const { runtime } = await createGatewaySurface(gateway);
+    vi.stubGlobal("navigator", { userAgent: "Android WebView" });
+    const show = vi.spyOn(toast, "showToast");
+    const overlays = runtime.context.overlays;
+    const changes = createChangeListeners();
+    const snapshot = {
+      ...overlays.snapshot,
+      updateRun: createUpdateRunFixture({ origin: { noticeSurface: "app" } }),
+      updateRunAcknowledged: false,
+    };
+    const stop = bindUpdateToast(gateway, {
+      ...overlays,
+      snapshot,
+      subscribe: (listener) => changes.subscribe(() => listener(snapshot)),
+    });
+    try {
+      expect(show).toHaveBeenCalledTimes(1);
+      const signal = show.mock.calls[0]?.[0].signal;
+      setNativeControlHost(true);
+      changes.publish();
+      expect(signal?.aborted).toBe(true);
+      snapshot.updateRun = { ...snapshot.updateRun, runId: "next" };
+      changes.publish();
+      expect(show).toHaveBeenCalledTimes(1);
+    } finally {
+      stop();
+      setNativeControlHost(false);
+    }
+  });
+
+  it("directs a fresh native Terminal to the Android header instead of the web root", async () => {
+    const { gateway } = createGatewayHarness();
+    const waiting = {
+      ...gateway,
+      snapshot: { ...gateway.snapshot, nativeAdmission: "pending" as const },
+    };
+    const { container } = await createGatewaySurface(waiting, "/focus/terminal");
+    expect(container.textContent).toContain("Back in the Android Settings header");
+    expect(container.querySelector(".terminal-view-unavailable button")).toBeNull();
+    const exit = container.querySelector(".terminal-view-unavailable a");
+    expect(exit?.textContent).toBe("Open dashboard");
+    expect(exit?.getAttribute("href")).toBe("/");
   });
 
   it.each(["desktop", "terminal"] as const)(

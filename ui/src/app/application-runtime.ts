@@ -12,11 +12,12 @@ export type ApplicationRuntime = {
   readonly readOnlyConfig?: ReadOnlyConfigNotice;
   readonly warmBoot: boolean;
   readonly focusLocation: ControlUiFocusLocation | null;
+  readonly subscribePendingGateway: (notify: () => void) => () => void;
   readonly pendingGatewayConnection: {
     readonly gatewayUrl: string;
     readonly token: string | null;
   } | null;
-  readonly confirmPendingGatewayConnection: () => void;
+  readonly confirmPendingGatewayConnection: () => boolean | void;
   readonly cancelPendingGatewayConnection: () => void;
   readonly navigateAppLink: (url: URL) => boolean;
   readonly setShell: (shell: MountedApplicationShell | undefined) => void;

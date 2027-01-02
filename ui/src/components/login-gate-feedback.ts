@@ -43,6 +43,8 @@ type LoginFailureKind =
   | "build-mismatch"
   | "protocol-mismatch"
   | "busy"
+  | "native-admission-pending"
+  | "native-admission-recovery"
   | "network";
 
 type LoginFailurePlacement = "form" | "status";
@@ -84,6 +86,7 @@ export type LoginFailureFeedbackParams = Parameters<typeof resolveAuthHintKind>[
   secret?: string;
   reconnectPending?: boolean;
   reconnectAt?: number;
+  nativeAdmission?: "pending" | "recovery";
 };
 
 type PairingCopy = { titleKey: string; summaryKey: string; params?: Record<string, string> };
@@ -162,7 +165,32 @@ function buildFeedback(
 export function resolveLoginFailureFeedback(
   params: LoginFailureFeedbackParams,
 ): LoginFailureFeedback | null {
-  if (params.connected || !params.lastError) {
+  if (params.connected) {
+    return null;
+  }
+  if (params.nativeAdmission === "recovery") {
+    return buildFeedback("", "connection.nativeAdmission", {
+      kind: "native-admission-recovery",
+      placement: "status",
+      tone: "warn",
+      titleKey: "recoveryTitle",
+      summaryKey: "recoverySummary",
+      refreshAction: { label: t("connection.nativeAdmission.recoveryReload") },
+      stepKeys: ["recoveryStepOpen", "recoveryStepBrowser"],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+
+  if (params.nativeAdmission === "pending") {
+    return buildFeedback(params.lastError ?? "", "connection.nativeAdmission", {
+      kind: "native-admission-pending",
+      placement: "status",
+      tone: "pending",
+      stepKeys: ["stepOpen"],
+      docsHref: "https://docs.openclaw.ai/web/control-ui/connect-and-pair",
+    });
+  }
+  if (!params.lastError) {
     return null;
   }
 

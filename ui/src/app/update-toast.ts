@@ -18,6 +18,7 @@ export function bindUpdateToast(
   function publish() {
     const { updateRun: run, updateRunAcknowledged } = overlays.snapshot;
     if (
+      isNativeMobileHost() ||
       run?.origin.noticeSurface !== "app" ||
       updateRunAcknowledged ||
       run.status === "succeeded"

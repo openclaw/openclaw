@@ -42,6 +42,7 @@ function writeStored(value: Record<string, unknown>, gatewayUrl = expectedGatewa
 describe("resolveApplicationStartupSettings", () => {
   beforeEach(() => {
     vi.stubGlobal("window", {});
+    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
   });
 
   afterEach(() => {
@@ -66,9 +67,116 @@ describe("resolveApplicationStartupSettings", () => {
             : "",
       });
       expect(window["__OPENCLAW_NATIVE_CONTROL_AUTH__"]).toBeUndefined();
-      expect(isNativeMobileHost()).toBe(true);
+      expect(isNativeMobileHost()).toBe(transport === "injected");
+      if (transport === "message-port") {
+        expect(
+          resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+            pathname: "/chat",
+            search: "",
+            hash: `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`,
+          }).pendingNativeControlAuth?.deferBrowserStart,
+        ).toBe(false);
+      }
     },
   );
+
+  it("ignores a cross-origin nativeControlAuth fragment", () => {
+    const gatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+      pathname: "/chat",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent("wss://other.example")}`,
+    });
+    expect(startup.settings.gatewayUrl).toBe(gatewayUrl);
+    expect(startup.changed).toBe(false);
+    expect(startup.nativeClient).toBeNull();
+    expect(startup.pendingNativeControlAuth).toBeNull();
+    expect(isNativeMobileHost()).toBe(false);
+  });
+
+  it("accepts a nativeControlAuth fragment for the page Gateway", () => {
+    vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
+    const pageGatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(
+      makeUiSettings("wss://saved.example", { token: "saved-token" }),
+      {
+        pathname: "/chat",
+        search: "",
+        hash: `#nativeControlAuth=${encodeURIComponent(`${pageGatewayUrl}/`)}`,
+      },
+    );
+    expect(startup.settings.gatewayUrl).toBe("wss://saved.example");
+    expect(startup.settings.token).toBe("saved-token");
+    expect(startup.changed).toBe(false);
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe(pageGatewayUrl);
+    expect(startup.pendingNativeControlAuth?.nativeConnectAuth).toBeTypeOf("function");
+    expect(startup.pendingNativeControlAuth?.deferBrowserStart).toBe(false);
+    expect(startup.nativeClient).toBeNull();
+    expect(isNativeMobileHost()).toBe(false);
+  });
+
+  it("defers browser startup for an Android WebView fragment hint", () => {
+    vi.stubGlobal("navigator", {
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+      platform: "Linux armv8l",
+    });
+    const gatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+      pathname: "/chat",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent(gatewayUrl)}`,
+    });
+    expect(startup.pendingNativeControlAuth?.deferBrowserStart).toBe(true);
+    expect(isNativeMobileHost()).toBe(false);
+  });
+
+  it("rejects a nativeControlAuth fragment with a different credential scope", () => {
+    const gatewayUrl = "wss://gateway.example";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(gatewayUrl), {
+      pathname: "/chat",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent(`${gatewayUrl}/?tenant=other`)}`,
+    });
+    expect(startup.settings.gatewayUrl).toBe(gatewayUrl);
+    expect(startup.changed).toBe(false);
+    expect(startup.pendingNativeControlAuth).toBeNull();
+    expect(startup.nativeClient).toBeNull();
+  });
+
+  it.each(["token", "bootstrapToken"] as const)(
+    "discards a %s from a rejected implicit native hint instead of using the saved Gateway",
+    (kind) => {
+      const saved = "wss://saved.example";
+      setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
+      const before = makeUiSettings(saved);
+      const startup = resolveApplicationStartupSettings(before, {
+        pathname: "/",
+        search: "",
+        hash: `#nativeControlAuth=${encodeURIComponent("wss://other.example")}&${kind}=synthetic-page`,
+      });
+      expect(startup.settings.gatewayUrl).toBe(saved);
+      expect(startup.settings.token).toBe(before.token);
+      expect(startup.pendingGatewayUrl).toBeNull();
+      expect(startup.pendingGatewayToken).toBeNull();
+      expect(startup.pendingBootstrapToken).toBeNull();
+      expect(startup.pendingNativeControlAuth).toBeNull();
+      expect(startup.location.hash).toBe("#nativeControlAuth=wss%3A%2F%2Fother.example");
+    },
+  );
+
+  it("accepts the Android queryless marker despite a saved query selection and route spelling", () => {
+    vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
+    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/openclaw/" });
+    const savedGatewayUrl = "wss://gateway.example/openclaw?tenant=saved";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(savedGatewayUrl), {
+      pathname: "/openclaw/",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent("wss://gateway.example/openclaw/")}`,
+    });
+    expect(startup.settings.gatewayUrl).toBe(savedGatewayUrl);
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe("wss://gateway.example/openclaw");
+  });
 
   it("clears a cached shared token when the native dashboard selects browser identity", () => {
     const gatewayUrl = "wss://gateway.example";

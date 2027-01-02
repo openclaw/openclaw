@@ -43,6 +43,7 @@ import type {
 } from "./control-ui-readiness-solid.ts";
 import type { ControlUiReadiness } from "./control-ui-readiness.ts";
 import { availableLinkReaders, availableLinkPreviewReaders } from "./link-reader-routing.ts";
+import { releaseNativeForBrowserSignIn } from "./native-admission.ts";
 import {
   isNativeAndroidHost,
   isNativeWebChromeHost,
@@ -162,12 +163,14 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
     loginConnection();
     return false;
   });
-  const [pendingGatewayUrl, setPendingGatewayUrl] = createSignal(
-    runtime.pendingGatewayConnection?.gatewayUrl ?? null,
+  const pendingGateway = projectOwner(
+    { subscribe: runtime.subscribePendingGateway },
+    () => runtime.pendingGatewayConnection,
   );
-  const cancelPendingGatewayConnection = () => {
-    runtime.cancelPendingGatewayConnection();
-    setPendingGatewayUrl(null);
+  const pendingGatewayUrl = () => pendingGateway.read()?.gatewayUrl;
+  const cancelPendingGatewayConnection = runtime.cancelPendingGatewayConnection;
+  const releaseDeferredForBrowserSignIn = () => {
+    releaseNativeForBrowserSignIn(context.gateway);
   };
   const focusDashboardRoute = Promise.withResolvers<FocusDashboardRouteState>();
   let active = true;
@@ -204,6 +207,9 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
       (snapshot().phase === "connecting" &&
         (snapshot().lastErrorCode === null || snapshot().lastErrorCode === "GATEWAY_BUSY")));
   const showLoginGate = () => {
+    if (snapshot().nativeAdmission && runtime.documentMode === null) {
+      return true;
+    }
     const browserSignInRecovery =
       connectionRoute() && (context.gateway.hasStoredDeviceToken?.() ?? false);
     return (
@@ -502,17 +508,37 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
         <Show
           when={
             !connected() &&
+            !snapshot().nativeAdmission &&
             snapshot().lastError === null &&
             !(terminal() && available() && terminalElement.read()?.toolbar)
           }
         >
           <Splash />
         </Show>
-        <Show when={!available() && (connected() || snapshot().lastError)}>
+        <Show
+          when={
+            (!available() && (connected() || snapshot().lastError)) || snapshot().nativeAdmission
+          }
+        >
           <div class={terminal() ? "terminal-view-unavailable" : "desktop-view-unavailable"}>
             <div class="stack">
               <span>{t(terminal() ? "terminal.unavailable" : "desktop.unavailable")}</span>
-              <Escape label={t("common.back")} />
+              <Show
+                when={terminal() && snapshot().nativeAdmission}
+                fallback={
+                  <>
+                    <Show when={snapshot().nativeAdmission}>
+                      <span>{t("connection.nativeAdmission.focusPending")}</span>
+                    </Show>
+                    <Escape label={t("common.back")} />
+                  </>
+                }
+              >
+                <span>{t("connection.nativeAdmission.terminalPending")}</span>
+                <a class="btn" href={context.basePath || "/"}>
+                  {t("connection.nativeAdmission.openDashboard")}
+                </a>
+              </Show>
             </div>
           </div>
         </Show>
@@ -536,6 +562,8 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               (snapshot().phase === "connecting" || snapshot().phase === "reconnecting"),
             lastErrorCode: snapshot().lastErrorCode,
             lastErrorAuthReason: snapshot().lastErrorAuthReason,
+            nativeAdmission: snapshot().nativeAdmission,
+            onNativeRecovery: () => context.gateway.showNativeRecovery?.(),
             lastErrorPairing: snapshot().lastErrorPairing,
             hasToken: Boolean(loginToken().trim()),
             hasPassword: Boolean(loginPassword().trim()),
@@ -561,10 +589,12 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
               : undefined,
             onBrowserPaired: (gatewayUrl: string) => {
               setLoginGatePinned(true);
+              releaseDeferredForBrowserSignIn();
               context.gateway.connect({ gatewayUrl, token: "", password: "", bootstrapToken: "" });
             },
             onConnect: () => {
               setLoginGatePinned(true);
+              releaseDeferredForBrowserSignIn();
               context.gateway.connect({
                 gatewayUrl: loginGatewayUrl(),
                 token: loginToken(),
@@ -655,21 +685,37 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
           </Match>
           <Match when={panelTarget}>{(target) => <FocusPanels target={target()} />}</Match>
           <Match when={focusTarget?.kind === "dashboard"}>
-            <LazyRootBoundary
-              label="dashboard document"
-              fallback={<Splash />}
-              onClose={closeDocument}
+            <Show
+              when={!snapshot().nativeAdmission}
+              fallback={
+                <main
+                  class="connect-splash"
+                  role="status"
+                  style={{ "padding-inline": "var(--space-4)" }}
+                >
+                  <div class="stack">
+                    <span>{t("connection.nativeAdmission.focusPending")}</span>
+                    <Escape label={t("common.back")} />
+                  </div>
+                </main>
+              }
             >
-              <FocusDashboard
-                route={focusDashboardRoute.promise}
-                onReady={() => readiness?.invalidate()}
-                snapshot={snapshot()}
-                renderSplash={Splash}
-                renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
+              <LazyRootBoundary
+                label="dashboard document"
+                fallback={<Splash />}
                 onClose={closeDocument}
-                onMounted={notifyMounted}
-              />
-            </LazyRootBoundary>
+              >
+                <FocusDashboard
+                  route={focusDashboardRoute.promise}
+                  onReady={() => readiness?.invalidate()}
+                  snapshot={snapshot()}
+                  renderSplash={Splash}
+                  renderEscape={() => <Escape label={t("dashboardDocument.close")} />}
+                  onClose={closeDocument}
+                  onMounted={notifyMounted}
+                />
+              </LazyRootBoundary>
+            </Show>
           </Match>
           <Match when={showLoginGate()}>
             <Login />
@@ -718,11 +764,10 @@ function OpenClawApp(host: HTMLElement, runtime: ApplicationRuntime): SolidJSX.E
                   props={{
                     pendingGatewayUrl: url(),
                     currentGatewayUrl: context.gateway.connection.gatewayUrl,
-                    linkCarriesToken: Boolean(runtime.pendingGatewayConnection?.token),
-                    onConfirm: () => {
-                      runtime.confirmPendingGatewayConnection();
-                      setPendingGatewayUrl(null);
-                    },
+                    linkCarriesToken: Boolean(pendingGateway.read()?.token),
+                    nativeAdmission: snapshot().nativeAdmission,
+                    onNativeRecovery: () => context.gateway.showNativeRecovery?.(),
+                    onConfirm: runtime.confirmPendingGatewayConnection,
                     onCancel: cancelPendingGatewayConnection,
                   }}
                 />

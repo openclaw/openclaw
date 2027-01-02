@@ -57,6 +57,7 @@ it("loads on demand, retries a failed import, and retires a pending modal withou
         pendingGatewayUrl,
         currentGatewayUrl: "https://current.example",
         linkCarriesToken: true,
+        onNativeRecovery: vi.fn(),
         onConfirm: confirm,
         onCancel: cancel,
       },
