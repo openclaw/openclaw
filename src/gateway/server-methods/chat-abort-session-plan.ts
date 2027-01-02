@@ -44,6 +44,7 @@ import { isRequestedChatStop } from "../chat-abort-diagnostics.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
+  waitForUserStopPersistence,
 } from "../chat-abort-lifecycle-internal.js";
 import { abortChatRunById, createChatAbortSignalReason } from "../chat-abort.js";
 import { captureGatewayScopeMatcher } from "../session-runtime-scope.js";
@@ -558,15 +559,18 @@ export function prepareChatSessionAbort(
       }
       params.markPhase?.("terminalPersistence");
       const abortedRunIds = new Set(result.runIds);
+      const explicitStop = isExplicitRunStopSource(params.stopSource);
       const [worker, terminal, exec, waiting] = await waitForChatAbortAcknowledgment(
         Promise.allSettled([
           workerCancellationPersistence,
-          Promise.all([
-            ...terminalWrites,
-            ...capturedTargets
-              .filter(({ runId }) => abortedRunIds.has(runId))
-              .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
-          ]),
+          Promise.all(
+            [
+              ...terminalWrites,
+              ...capturedTargets
+                .filter(({ runId }) => abortedRunIds.has(runId))
+                .map(({ entry }) => waitForChatAbortTerminalPersistence(entry)),
+            ].map((write) => (explicitStop ? waitForUserStopPersistence(write) : write)),
+          ),
           commands.settle(),
           waitingTurns.settle(),
         ]),
