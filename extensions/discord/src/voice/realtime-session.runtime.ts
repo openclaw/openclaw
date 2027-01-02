@@ -176,9 +176,11 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         throw new Error(message);
       }
       const agentContext = this.params.agentContexts.get(context.session);
-      const warm = this.warmSession?.agentContext === agentContext ? this.warmSession : undefined;
-      if (warm) {
-        this.warmSession = undefined;
+      const prepared = this.warmSession;
+      this.warmSession = undefined;
+      const warm = prepared?.agentContext === agentContext ? prepared : undefined;
+      if (prepared && !warm) {
+        void this.closeSpeaker(prepared);
       }
       if (!this.preparedProvider) {
         throw new Error("Discord realtime voice session is not ready");
