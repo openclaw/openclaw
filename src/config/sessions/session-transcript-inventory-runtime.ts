@@ -18,7 +18,11 @@ import {
 } from "./session-memory-targets.js";
 import type { MemorySessionSelectors } from "./session-memory-targets.types.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
-import type { SessionArchiveInventoryScope } from "./session-transcript-inventory.types.js";
+import type {
+  SessionArchiveIdentityScope,
+  SessionArchiveInventoryScope,
+  SessionTranscriptInventoryReaders,
+} from "./session-transcript-inventory.types.js";
 
 function captureMemoryInventory(scope: SessionArchiveInventoryScope) {
   const signal = getAsyncWorkSignal();
@@ -55,6 +59,22 @@ async function readMemoryInventory<T>(
 }
 
 export async function listSessionTranscriptArchivesInWorker(input: SessionArchiveInventoryScope) {
+  return readArchivesInWorker(input, (reader, scope) => reader.readArchiveInventory(scope));
+}
+export async function listSessionTranscriptArchiveIdentitiesInWorker(
+  input: SessionArchiveIdentityScope,
+) {
+  return readArchivesInWorker(input, (reader, { sessionIds: _unread, ...scope }) =>
+    reader.readArchiveIdentities(scope),
+  );
+}
+async function readArchivesInWorker<T>(
+  input: SessionArchiveInventoryScope,
+  read: (
+    reader: SessionTranscriptInventoryReaders,
+    scope: SessionArchiveInventoryScope & { sessionIds: string[]; archiveNames: string[] },
+  ) => Promise<T[]>,
+): Promise<T[]> {
   const memory = captureMemoryInventory(input);
   if (memory) {
     memory.authority.assertCurrent();
@@ -73,7 +93,7 @@ export async function listSessionTranscriptArchivesInWorker(input: SessionArchiv
   return withSessionStoreReaderInWorker(
     { ...scope, storePath },
     async ({ reader, database, logicalAgentId, assertCurrent }) => {
-      const archives = await reader.readArchiveInventory({
+      const archives = await read(reader, {
         ...scope,
         agentId: logicalAgentId,
         storePath: database.path,

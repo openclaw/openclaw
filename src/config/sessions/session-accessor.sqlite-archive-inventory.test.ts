@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../../infra/kysely-sync.js";
 import { ensureSessionTranscriptArchiveSchema } from "../../state/openclaw-agent-session-transcript-archive-schema.js";
@@ -96,47 +97,93 @@ describe("SQLite archive inventory", () => {
     },
   );
 
-  it.runIf(fs.existsSync("/proc/self/io"))("lists usage identities without reading blobs", () => {
-    const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
-    const writer = new DatabaseSync(file);
-    ensureSessionTranscriptArchiveSchema(writer);
-    const names = Array.from({ length: 64 }, (_, index) => `s${index}.jsonl.deleted.zst`);
-    const insert = writer.prepare(
-      `INSERT INTO session_transcript_archives (session_id, generation, session_key, reason,
+  it("filters archive identities to the logical agent", () => {
+    const names = ["late.jsonl", "foreign.jsonl", "late.jsonl"];
+    const read = (logicalAgentId?: string) =>
+      listTranscriptArchiveIdentitiesFromDatabase({ db, agentId: "main" }, names, logicalAgentId);
+    expect(read("main")).toEqual([
+      {
+        archiveName: "late.jsonl",
+        sessionId: "late",
+        sessionKey: "agent:main:late",
+        agentId: "main",
+      },
+    ]);
+    expect(read()).toHaveLength(2);
+  });
+
+  it
+    .runIf(fs.existsSync("/proc/self/io"))
+    .each([
+      "no statistics",
+      "statistics from when the table was small",
+      "fresh statistics",
+    ] as const)(
+    "lists usage identities through the name index without reading blobs with %s",
+    (statistics) => {
+      const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
+      const writer = new DatabaseSync(file);
+      ensureSessionTranscriptArchiveSchema(writer);
+      const names = Array.from({ length: 64 }, (_, index) => `s${index}.jsonl.deleted.zst`);
+      const insert = writer.prepare(
+        `INSERT INTO session_transcript_archives (session_id, generation, session_key, reason,
          encoding, archive_blob, archive_sha256, archive_name, created_at)
        VALUES (?, 'g', ?, 'deleted', 'zstd', ?, ?, ?, ?)`,
-    );
-    names.forEach((name, index) =>
-      insert.run(
-        `s${index}`,
-        `agent:main:s${index}`,
-        new Uint8Array(256 * 1024),
-        "0".repeat(64),
-        name,
-        index,
-      ),
-    );
-    writer.close();
-    const reader = new DatabaseSync(file, { readOnly: true });
-    const readBytes = () =>
-      Number(/^rchar: (\d+)$/m.exec(fs.readFileSync("/proc/self/io", "utf8"))![1]);
-    try {
-      const before = readBytes();
-      const archives = listTranscriptArchiveIdentitiesFromDatabase(
-        { db: reader, agentId: "main" },
-        names,
       );
-      expect(readBytes() - before).toBeLessThan((names.length * 256 * 1024) / 32);
-      expect(archives).toContainEqual({
-        archiveName: names[3],
-        sessionId: "s3",
-        sessionKey: "agent:main:s3",
-        agentId: "main",
+      names.forEach((name, index) => {
+        insert.run(
+          `s${index}`,
+          `agent:main:s${index}`,
+          new Uint8Array(256 * 1024),
+          "0".repeat(64),
+          name,
+          index,
+        );
+        if (index === 3 && statistics === "statistics from when the table was small") {
+          writer.exec("ANALYZE main");
+        }
       });
-      expect(archives).toHaveLength(names.length);
-    } finally {
-      clearNodeSqliteKyselyCacheForDatabase(reader);
-      reader.close();
-    }
-  });
+      if (statistics === "fresh statistics") {
+        writer.exec("ANALYZE main");
+      }
+      writer.close();
+      const reader = new DatabaseSync(file, { readOnly: true });
+      const readBytes = () =>
+        Number(/^rchar: (\d+)$/m.exec(fs.readFileSync("/proc/self/io", "utf8"))![1]);
+      const reads = observeSqliteReadSql(Object.getPrototypeOf(reader.prepare("SELECT 1")));
+      try {
+        const before = readBytes();
+        const archives = listTranscriptArchiveIdentitiesFromDatabase(
+          { db: reader, agentId: "main" },
+          names,
+        );
+        expect(readBytes() - before).toBeLessThan((names.length * 256 * 1024) / 32);
+        reads.restore();
+        const query = reads.queries.find((sql) => sql.includes(`"session_transcript_archives"`));
+        const plan = reader
+          .prepare(`EXPLAIN QUERY PLAN ${query}`)
+          .all(JSON.stringify(names))
+          .map((step) => String(step.detail));
+        expect(plan).toContainEqual(
+          expect.stringMatching(
+            /^SEARCH session_transcript_archives USING INDEX .*\(archive_name=\?\)$/u,
+          ),
+        );
+        expect(plan.filter((step) => step.startsWith("SCAN session_transcript_archives"))).toEqual(
+          [],
+        );
+        expect(archives).toContainEqual({
+          archiveName: names[3],
+          sessionId: "s3",
+          sessionKey: "agent:main:s3",
+          agentId: "main",
+        });
+        expect(archives).toHaveLength(names.length);
+      } finally {
+        reads.restore();
+        clearNodeSqliteKyselyCacheForDatabase(reader);
+        reader.close();
+      }
+    },
+  );
 });

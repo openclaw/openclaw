@@ -1,7 +1,9 @@
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   sqliteStringSet,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -22,8 +24,9 @@ export function listTranscriptArchivesFromDatabase(
 export function listTranscriptArchiveIdentitiesFromDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
   archiveNames: readonly string[],
+  logicalAgentId?: string,
 ) {
-  return readTranscriptArchiveRows(database, undefined, [], archiveNames, false).map(
+  return readTranscriptArchiveRows(database, logicalAgentId, [], archiveNames, false).map(
     ({ createdAt: _unread, ...archive }) => archive,
   );
 }
@@ -38,26 +41,44 @@ function readTranscriptArchiveRows(
   if (!tableExists(db, "session_transcript_archives")) {
     return [];
   }
-  const selected = sqliteStringSet(selectors);
-  const query = getNodeSqliteKysely<ArchiveDatabase>(db)
-    .selectFrom("session_transcript_archives")
-    .select((expression) => [
-      "archive_name as archiveName",
-      "session_id as sessionId",
-      "session_key as sessionKey",
-      (ordered ? expression.ref("created_at") : expression.lit(0)).as("createdAt"),
-    ])
-    .$if(ordered, (ordering) => ordering.orderBy("created_at").orderBy("session_id"))
-    .where((expression) =>
-      expression.or([
-        ...(selectors.length > 0
-          ? [expression("session_id", "in", selected), expression("session_key", "in", selected)]
-          : []),
-        ...(archiveNames.length > 0
-          ? [expression("archive_name", "in", sqliteStringSet(archiveNames))]
-          : []),
-      ]),
-    );
+  const kysely = getNodeSqliteKysely<ArchiveDatabase>(db);
+  const query =
+    ordered || selectors.length > 0
+      ? kysely
+          .selectFrom("session_transcript_archives")
+          .select((expression) => [
+            "archive_name as archiveName",
+            "session_id as sessionId",
+            "session_key as sessionKey",
+            (ordered ? expression.ref("created_at") : expression.lit(0)).as("createdAt"),
+          ])
+          .$if(ordered, (ordering) => ordering.orderBy("created_at").orderBy("session_id"))
+          .where((expression) => {
+            const selected = sqliteStringSet(selectors);
+            return expression.or([
+              ...(selectors.length > 0
+                ? [
+                    expression("session_id", "in", selected),
+                    expression("session_key", "in", selected),
+                  ]
+                : []),
+              ...(archiveNames.length > 0
+                ? [expression("archive_name", "in", sqliteStringSet(archiveNames))]
+                : []),
+            ]);
+          })
+      : kysely
+          .selectFrom(
+            sqliteStringSetEntries(encodeSqliteStringSet([...new Set(archiveNames)])).as("name"),
+          )
+          .crossJoin("session_transcript_archives")
+          .whereRef("archive_name", "=", "name.value")
+          .select((expression) => [
+            "archive_name as archiveName",
+            "session_id as sessionId",
+            "session_key as sessionKey",
+            expression.lit(0).as("createdAt"),
+          ]);
   const rows = executeSqliteQuerySync(db, query).rows;
   return rows
     .map((row) =>
