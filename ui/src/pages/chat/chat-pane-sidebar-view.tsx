@@ -14,6 +14,8 @@ import "../../styles/chat/mobile-host.css";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { observeResize } from "../../lib/reactive/observers.ts";
+import { reserveChatPanel } from "../../lib/right-dock-width.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
 import type {
   RegionProps,
@@ -77,6 +79,16 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
   let header!: HTMLDivElement;
   let primary!: HTMLDivElement;
   let outlet!: HTMLDivElement;
+  onSettled(() => {
+    const stop = observeResize([region, primary], () => {
+      const width = primary.offsetWidth;
+      reserveChatPanel(primary, width > 0 ? Math.max(0, region.clientWidth - width) : 0);
+    });
+    return () => {
+      stop();
+      reserveChatPanel(primary, 0);
+    };
+  });
   const elements: NonNullable<RegionProps["elements"]> = {
     get shell() {
       return region;
