@@ -341,22 +341,23 @@ impl QuickChatState {
         } else {
             None
         };
-        gateway.with_generation(generation, || {
-            self.update_retry(&identity, |_| Ok(()))?;
-            if result.run_id().is_some() {
-                *self
-                    .acknowledged_reply
-                    .lock()
-                    .map_err(|_| "Quick Chat reply is unavailable.")? = Some(result.clone());
-            }
-            self.clear_send_retry(&identity);
-            Ok(QuickChatReply {
-                send: result,
-                agent_name: identity.agent.name,
-                recovered_messages,
+        gateway
+            .with_generation(generation, || {
+                self.update_retry(&identity, |_| Ok(()))?;
+                if result.run_id().is_some() {
+                    *self
+                        .acknowledged_reply
+                        .lock()
+                        .map_err(|_| "Quick Chat reply is unavailable.")? = Some(result.clone());
+                }
+                self.clear_send_retry(&identity);
+                Ok(QuickChatReply {
+                    send: result,
+                    agent_name: identity.agent.name,
+                    recovered_messages,
+                })
             })
-        })
-        .map_err(Value::String)
+            .map_err(Value::String)
     }
 
     async fn recover_reply(
@@ -2698,7 +2699,13 @@ mod tests {
                 None,
             )))
             .unwrap();
-        assert!(retry.await.unwrap().unwrap_err().as_str().unwrap().contains("truncated"));
+        assert!(retry
+            .await
+            .unwrap()
+            .unwrap_err()
+            .as_str()
+            .unwrap()
+            .contains("truncated"));
 
         let retry = start_send(&state, &fixture, "hello");
         let (_, reply) = fixture.request("chat.history").await;
@@ -3007,7 +3014,11 @@ mod tests {
                         panic!("an invalidated A ACK must not request history");
                     }
                 };
-                assert!(result.unwrap_err().as_str().unwrap().contains("newer Quick Chat request"));
+                assert!(result
+                    .unwrap_err()
+                    .as_str()
+                    .unwrap()
+                    .contains("newer Quick Chat request"));
                 fixture.no_request().await;
             }
             let switched = matches!(
@@ -3595,7 +3606,11 @@ mod tests {
             );
         } else {
             assert!(
-                result.unwrap_err().as_str().unwrap().contains("without sending again"),
+                result
+                    .unwrap_err()
+                    .as_str()
+                    .unwrap()
+                    .contains("without sending again"),
                 "{case}"
             );
             // Even a rejected window remains terminal: retry must only load history.
@@ -3680,7 +3695,13 @@ mod tests {
         reply
             .send(Ok(json!({"runId": "different-run", "status": "ok"})))
             .unwrap();
-        assert!(first.await.unwrap().unwrap_err().as_str().unwrap().contains("different"));
+        assert!(first
+            .await
+            .unwrap()
+            .unwrap_err()
+            .as_str()
+            .unwrap()
+            .contains("different"));
         let retry = start_send(&state, &fixture, "hello");
         let (request, reply) = fixture.request("chat.send").await;
         assert_eq!(request["params"]["idempotencyKey"], key);
