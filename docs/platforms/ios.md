@@ -166,7 +166,7 @@ Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap
 
 ## Sessions
 
-In **New Chat**, tap **Project**. Choose **Current checkout**, **New worktree** (**From** sets the starting branch), or **Agent workspace**. Queued messages keep this choice.
+In **New Chat**, tap **Choose project**. Select a local project or **Agent workspace**. For a Git repository, choose **Current checkout** or **New worktree**. **From** sets the starting branch. Queued messages keep this choice.
 
 The sidebar shows pins and 15 recent chats. Eligible chats preload for offline reading.
 

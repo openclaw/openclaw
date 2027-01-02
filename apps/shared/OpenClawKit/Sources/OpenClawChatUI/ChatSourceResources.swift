@@ -95,9 +95,21 @@ public actor OpenClawChatSourceResources {
         return await self.image(url: url, maximumBytes: Self.maximumFaviconBytes, pixels: 32, cacheFailures: true)
     }
 
-    public func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
+    public func loadProjectIcon(id: String) async -> CGImage? {
+        guard let encoded = Self.resourceID(id), let snapshot = await loadContextSnapshot(),
+              let url = Self.appendResourcePath("/__openclaw__/project-icon/" + encoded, to: snapshot.resourceBaseURL)
+        else { return nil }
+        return await self.image(url: url, maximumBytes: 512 * 1024, pixels: 72, cacheFailures: false)
+    }
+
+    private static func resourceID(_ id: String) -> String? {
         guard !id.isEmpty, id != ".", id != "..", !id.contains("/"), !id.contains("\\"),
-              let encoded = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let encoded = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return nil }
+        return encoded
+    }
+
+    public func loadProfileAvatar(id: String, revision: String) async -> CGImage? {
+        guard let encoded = Self.resourceID(id),
               let snapshot = await loadContextSnapshot(),
               let base = Self.appendResourcePath("/api/users/\(encoded)/avatar", to: snapshot.resourceBaseURL),
               var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }

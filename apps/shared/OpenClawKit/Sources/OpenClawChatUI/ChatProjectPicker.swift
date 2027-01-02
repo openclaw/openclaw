@@ -78,14 +78,15 @@ struct ChatProjectPicker: View {
         return HStack(spacing: ChatActivityPillMetrics.spacing) {
             Button { self.sheet = .projects } label: {
                 ChatProjectPill(
-                    symbol: icons ? "folder" : nil,
-                    title: selection?.name ?? String(localized: "Project"),
+                    symbol: "folder",
+                    title: selection?.name ?? String(localized: "Choose project"),
+                    projectIcon: selection.map { ChatProjectIcon(viewModel: self.viewModel, id: $0.id, size: 16) },
                     minimumTitleWidth: icons ? nil : 80,
                     maximumTitleWidth: self.typeSize.isAccessibilitySize ? self.column.columnWidth * 0.35 : nil)
             }
             .padding(.vertical, ChatActivityPillMetrics.hitOutset)
             .contentShape(Rectangle())
-            .accessibilityLabel("Project")
+            .accessibilityLabel("Choose project")
             .accessibilityValue(Text(verbatim: selection?.name ?? String(localized: "Agent workspace")))
             .accessibilityIdentifier("chat-project-picker")
             if let selection {
@@ -175,9 +176,52 @@ struct ChatProjectPicker: View {
     }
 }
 
+private struct ChatProjectIcon: View {
+    let viewModel: OpenClawChatViewModel
+    let id: String
+    let size: CGFloat
+    var inList = false
+    @State private var visible = false
+    @State private var icon: (request: Request, image: CGImage)?
+
+    private struct Request: Equatable {
+        let owner: ObjectIdentifier
+        let profile: String?
+        let connection: UInt64
+        let id: String
+    }
+
+    var body: some View {
+        let online = self.viewModel.healthOK && !self.viewModel.isTransportDetached &&
+            self.viewModel.statusStrip.current?.scope != .app
+        let request = online ? Request(
+            owner: ObjectIdentifier(self.viewModel),
+            profile: self.viewModel.displayProfileID(),
+            connection: self.viewModel.transportRecoveryCount,
+            id: self.id) : nil
+        Group {
+            if let icon, icon.request == request {
+                Image(decorative: icon.image, scale: 1).resizable().scaledToFit()
+            } else {
+                Image(systemName: "folder").resizable().scaledToFit()
+            }
+        }
+        .frame(width: self.size, height: self.size)
+        .accessibilityHidden(true)
+        .onScrollVisibilityChange(threshold: 0.01) { self.visible = $0 }
+        .task(id: self.inList && !self.visible ? nil : request) {
+            guard !self.inList || self.visible, let request, self.icon?.request != request,
+                  let image = await self.viewModel.transport.loadProjectIcon(id: self.id), !Task.isCancelled
+            else { return }
+            self.icon = (request, image)
+        }
+    }
+}
+
 private struct ChatProjectPill: View {
     let symbol: String?
     let title: String
+    var projectIcon: ChatProjectIcon?
     var minimumTitleWidth: CGFloat?
     var maximumTitleWidth: CGFloat?
     var branch: String?
@@ -187,7 +231,11 @@ private struct ChatProjectPill: View {
 
     var body: some View {
         HStack(spacing: ChatActivityPillMetrics.spacing) {
-            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            if let projectIcon {
+                projectIcon
+            } else if let symbol {
+                Image(systemName: symbol).accessibilityHidden(true)
+            }
             Text(verbatim: self.title)
                 .foregroundStyle(OpenClawChatTheme.assistantText)
                 .frame(minWidth: self.minimumTitleWidth, maxWidth: self.maximumTitleWidth)
@@ -242,29 +290,48 @@ private struct ChatProjectList: View {
     }
 
     private var title: String {
-        self.isProject ? String(localized: "Project") : String(localized: "From")
+        self.isProject ? String(localized: "Choose project") : String(localized: "From")
     }
 
     private var searchPrompt: String {
         self.isProject ? String(localized: "Search projects") : String(localized: "Search branches")
     }
 
+    private var term: String {
+        self.query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
+        let branches = self.branches?.filter(self.matches)
+        let projects = self.projects?.filter { self.matches($0.name) || self.matches($0.repository ?? "") }
+        let workspace = String(localized: "Agent workspace")
+        let showWorkspace = self.matches(workspace)
+        return VStack(spacing: 0) {
             self.header
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let branches {
-                        self.branchRows(branches)
-                    } else {
-                        self.projectRows
+            if branches?.isEmpty == true {
+                self.empty("magnifyingglass", String(localized: "No matching branches"))
+                    .frame(maxHeight: .infinity)
+            } else if self.isProject, !showWorkspace, projects?.isEmpty == true {
+                self.empty("magnifyingglass", String(localized: "No local projects match"))
+                    .frame(maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let branches {
+                            self.branchRows(branches)
+                        } else {
+                            self.projectRows(projects, workspace: showWorkspace ? workspace : nil)
+                        }
                     }
+                    .disabled(self.pending != nil || !self.viewModel.canPickProject)
+                    .padding(.bottom, 16)
                 }
-                .disabled(self.pending != nil || !self.viewModel.canPickProject)
-                .padding(.bottom, 16)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
         }
+        .modifier(ChatSafeAreaBar(edge: .bottom) {
+            if !self.short { self.searchField }
+        })
         .padding(.horizontal, 10)
         .font(OpenClawChatTypography.body)
         .tracking(-0.3)
@@ -317,62 +384,66 @@ private struct ChatProjectList: View {
                     .foregroundStyle(OpenClawChatTheme.muted)
                     .padding(.bottom, 14)
             }
-            if !self.short {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").accessibilityHidden(true)
-                    TextField(
-                        "",
-                        text: self.$query,
-                        prompt: Text(verbatim: self.searchPrompt)
-                            .foregroundStyle(OpenClawChatTheme.muted))
-                        .accessibilityLabel(self.searchPrompt)
-                        .accessibilityIdentifier("chat-project-search")
-                        .foregroundStyle(Color.primary)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    if !self.query.isEmpty {
-                        Button { self.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                            .accessibilityLabel("Clear search")
-                    }
-                }
-                .foregroundStyle(OpenClawChatTheme.muted)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 48)
-                .background(Color.primary.opacity(self.scheme == .dark ? 0.11 : 0.06), in: Capsule())
-                .padding(.bottom, 18)
-            }
         }
     }
 
-    @ViewBuilder
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").accessibilityHidden(true)
+            TextField(
+                "",
+                text: self.$query,
+                prompt: Text(verbatim: self.searchPrompt)
+                    .font(OpenClawChatTypography.body)
+                    .foregroundStyle(OpenClawChatTheme.muted))
+                .font(OpenClawChatTypography.body)
+                .accessibilityLabel(self.searchPrompt)
+                .accessibilityIdentifier("chat-project-search")
+                .foregroundStyle(Color.primary)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+            if !self.query.isEmpty {
+                Button { self.query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .foregroundStyle(OpenClawChatTheme.muted)
+        .padding(.leading, 16)
+        .padding(.trailing, 4)
+        .frame(minHeight: 50)
+        .modifier(ChatActivityPillSurface())
+        .padding(.horizontal, 6)
+        .padding(.vertical, 8)
+    }
+
     private func branchRows(_ branches: [String]) -> some View {
-        let filtered = branches.filter(self.matches)
-        if filtered.isEmpty {
-            self.empty("magnifyingglass", String(localized: "No matching branches"))
-        } else {
-            self.group {
-                ForEach(filtered, id: \.self) { branch in
-                    Button {
-                        guard let project = self.options else { return }
-                        self.viewModel.chooseProject(project.destination(worktree: true, branch: branch))
-                        self.dismiss()
-                    } label: {
-                        projectRow(
-                            branch,
-                            symbol: "arrow.triangle.branch",
-                            detail: branch == self.options?.defaultBranch ? String(localized: "Default") : nil,
-                            checked: self.viewModel.selectedProject?.branch == branch)
-                    }
-                    .accessibilityIdentifier("chat-project-branch-\(branch)")
-                    if branch != filtered.last { Divider().padding(.leading, 47) }
+        self.group {
+            ForEach(branches, id: \.self) { branch in
+                Button {
+                    guard let project = self.options else { return }
+                    self.viewModel.chooseProject(project.destination(worktree: true, branch: branch))
+                    self.dismiss()
+                } label: {
+                    projectRow(
+                        branch,
+                        symbol: "arrow.triangle.branch",
+                        detail: branch == self.options?.defaultBranch ? String(localized: "Default") : nil,
+                        checked: self.viewModel.selectedProject?.branch == branch)
                 }
+                .accessibilityIdentifier("chat-project-branch-\(branch)")
+                if branch != branches.last { Divider().padding(.leading, 47) }
             }
         }
     }
 
     @ViewBuilder
-    private var projectRows: some View {
-        if self.query.isEmpty {
+    private func projectRows(_ projects: [ChatProject]?, workspace: String?) -> some View {
+        if let workspace {
             self.group {
                 Button {
                     self.viewModel.chooseProject(nil)
@@ -380,7 +451,7 @@ private struct ChatProjectList: View {
                     self.dismiss()
                 } label: {
                     projectRow(
-                        String(localized: "Agent workspace"),
+                        workspace,
                         symbol: "house",
                         checked: self.viewModel.selectedProject == nil)
                 }
@@ -389,7 +460,7 @@ private struct ChatProjectList: View {
         }
         if let projects, !projects.isEmpty {
             if let error = self.loadError { Text(verbatim: error).padding() }
-            self.sections(projects)
+            self.projectGroup(projects)
         } else if self.offline {
             self.empty("wifi.slash", String(localized: "No saved projects"))
         } else if let error = self.loadError {
@@ -400,41 +471,24 @@ private struct ChatProjectList: View {
         }
     }
 
-    @ViewBuilder
-    private func sections(_ projects: [ChatProject]) -> some View {
-        let matches = projects.filter { self.matches($0.name) || self.matches($0.repository ?? "") }
-        if matches.isEmpty {
-            self.empty("magnifyingglass", String(localized: "No matching projects"))
-        } else if !self.query.isEmpty || projects.count == 1 {
-            self.projectGroup(matches, title: self.query.isEmpty ? self.title : nil)
-        } else {
-            let recent = matches.filter { $0.recentRank != nil }
-                .sorted { ($0.recentRank ?? 0) < ($1.recentRank ?? 0) }.prefix(5)
-            let rest = matches.filter { !recent.contains($0) }
-                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            self.projectGroup(Array(recent), title: String(localized: "Recent"))
-            self.projectGroup(
-                rest,
-                title: recent.isEmpty ? String(localized: "Projects") : String(localized: "Other projects"))
-        }
-    }
-
-    @ViewBuilder
-    private func projectGroup(_ projects: [ChatProject], title: String?) -> some View {
-        if !projects.isEmpty {
-            if let title {
-                Text(verbatim: title)
-                    .font(OpenClawChatTypography.body(size: 14, weight: .semibold, relativeTo: .footnote))
-                    .foregroundStyle(OpenClawChatTheme.muted)
-                    .padding(.init(top: 23, leading: 15, bottom: 8, trailing: 15))
-                    .accessibilityAddTraits(.isHeader)
-            }
+    private func projectGroup(_ projects: [ChatProject]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Local projects")
+                .font(OpenClawChatTypography.body(size: 14, weight: .semibold, relativeTo: .footnote))
+                .foregroundStyle(OpenClawChatTheme.muted)
+                .padding(.init(top: 23, leading: 15, bottom: 8, trailing: 15))
+                .accessibilityAddTraits(.isHeader)
             self.group {
                 ForEach(projects) { project in
                     Button { self.pending = project } label: {
                         projectRow(
                             project.name,
                             symbol: "folder",
+                            projectIcon: ChatProjectIcon(
+                                viewModel: self.viewModel,
+                                id: project.id,
+                                size: 22,
+                                inList: true),
                             detail: project.repository,
                             checked: self.viewModel.selectedProject?.id == project.id,
                             loading: self.pending?.id == project.id)
@@ -461,7 +515,7 @@ private struct ChatProjectList: View {
     }
 
     private func matches(_ value: String) -> Bool {
-        self.query.isEmpty || value.localizedCaseInsensitiveContains(self.query)
+        self.term.isEmpty || value.localizedCaseInsensitiveContains(self.term)
     }
 
     private func select(_ project: ChatProject) async {
@@ -487,15 +541,20 @@ private struct ChatProjectList: View {
 private func projectRow(
     _ title: String,
     symbol: String,
+    projectIcon: ChatProjectIcon? = nil,
     detail: String? = nil,
     checked: Bool,
     loading: Bool = false) -> some View
 {
     HStack(spacing: 12) {
-        Image(systemName: symbol)
-            .font(OpenClawChatTypography.body(size: 19, weight: .regular, relativeTo: .body))
-            .frame(width: 19)
-            .accessibilityHidden(true)
+        if let projectIcon {
+            projectIcon
+        } else {
+            Image(systemName: symbol)
+                .font(OpenClawChatTypography.body(size: 19, weight: .regular, relativeTo: .body))
+                .frame(width: 19)
+                .accessibilityHidden(true)
+        }
         VStack(alignment: .leading, spacing: 3) {
             Text(verbatim: title)
             if let detail {

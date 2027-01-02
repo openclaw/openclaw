@@ -5,7 +5,6 @@ struct ChatProject: Equatable, Identifiable, Sendable {
     let id: String
     let name: String
     let repository: String?
-    var recentRank: Int?
     let current: Bool
     let worktree: Bool
     let head: String?
@@ -60,10 +59,6 @@ extension OpenClawChatViewModel {
         let result = try await route.request(
             .init(method: "projects.list", timeoutMs: 15000), as: ProjectsListResult.self)
         guard try self.projectScope(route) == scope else { throw CancellationError() }
-        let recentIDs = result.recents?.compactMap { item -> String? in
-            guard case let .project(project) = item else { return nil }
-            return project.projectid
-        } ?? self.sessions.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) }.compactMap(\.projectId)
         let previous = Dictionary(grouping: catalog.lists[scope] ?? [], by: \.project.id)
         let entries = result.projects.compactMap { record -> ChatProjectCatalog.Entry? in
             guard record.source != "workspace" else { return nil }
@@ -71,7 +66,6 @@ extension OpenClawChatViewModel {
                 id: record.id,
                 name: record.displayname,
                 repository: record.repositoryidentity,
-                recentRank: recentIDs.firstIndex(of: record.id),
                 current: false,
                 worktree: false,
                 head: nil,
