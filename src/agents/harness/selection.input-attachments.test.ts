@@ -533,7 +533,7 @@ describe("registered harness input attachment preparation", () => {
         "before_compaction",
         "after_compaction",
       ] as const
-    ).map((hook) => ({ name: hook, hook, waits: true })),
+    ).map((hook) => ({ name: hook, hook, waits: false })),
     { name: "internal bootstrap", bootstrap: true, waits: true },
     { name: "heartbeat hook on a user turn", hook: "heartbeat_prompt_contribution", waits: false },
   ])("settles attribution before builtin callback-capable dispatch: $name", async (scenario) => {

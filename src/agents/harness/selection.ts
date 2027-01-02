@@ -17,7 +17,6 @@ import {
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { promptAudioInput } from "../../media/prompt-image-input.js";
-import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { readUnsentTurnRecordings } from "../../sessions/reply-operation-steered-input.js";
 import { readRecordingDestination } from "../../sessions/user-turn-transcript-admission.js";
 import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
@@ -100,20 +99,6 @@ import {
 } from "./types.js";
 
 const log = createSubsystemLogger("agents/harness");
-const WORKSPACE_EFFECT_HOOKS = [
-  "agent_turn_prepare",
-  "before_prompt_build",
-  "before_agent_run",
-  "before_model_request",
-  "llm_input",
-  "llm_output",
-  "before_agent_finalize",
-  "agent_end",
-  "before_message_write",
-  "tool_result_persist",
-  "before_compaction",
-  "after_compaction",
-] as const;
 export { resolveAvailableAgentHarnessPolicy } from "./availability.js";
 
 type AgentHarnessSelectionDecision = Omit<AgentHarnessSelectionFact, "harness"> & {
@@ -559,10 +544,7 @@ export async function runAgentHarnessAttempt(
   if (
     recorder ||
     audio ||
-    (awaitBaseline &&
-      (!selection.builtIn ||
-        WORKSPACE_EFFECT_HOOKS.some((hook) => hasGlobalHooks(hook)) ||
-        hasInternalHookListeners("agent", "bootstrap")))
+    (awaitBaseline && (!selection.builtIn || hasInternalHookListeners("agent", "bootstrap")))
   ) {
     const assertCurrent = resolveAdmittedRunActiveAssertion(
       internalParams.admittedRunContext,
