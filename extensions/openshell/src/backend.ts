@@ -1026,18 +1026,15 @@ class OpenShellSandboxBackendImpl {
           ]),
         )
         .digest("hex");
-    // Renaming changes the directory ctime. Keep the full creation proof for
-    // the public path and the remaining inode and file stamps for a resumed move.
-    const afterMove = (state: string) => state.slice(state.indexOf("\n") + 1);
-    const ownership = (state: string) => fingerprint(state) + "-" + fingerprint(afterMove(state));
+    const withoutDirectoryCtime = (state: string) => state.slice(state.indexOf("\n") + 1);
+    const retirementReceipt = (state: string) =>
+      fingerprint(state) + "-" + fingerprint(withoutDirectoryCtime(state));
     if (receipt !== undefined) {
       const held = `.retiring-${fingerprint(receipt)}`;
       const retained = () =>
         new Error(
           `OpenShell skill changed during cleanup. Recover its files from ${path.posix.join(root, held)}.`,
         );
-      // A disconnected guest may have finished the move. Settle its exact
-      // directory first, even if someone has already reused the public name.
       const snapshot = await run([
         ...compare,
         ...stamp,
@@ -1048,12 +1045,12 @@ class OpenShellSandboxBackendImpl {
       ]);
       const moved = snapshot.startsWith("moved:");
       const state = moved ? snapshot.slice("moved:".length) : snapshot;
-      const movedState = afterMove(state);
+      const movedState = withoutDirectoryCtime(state);
       if (moved) {
         if (state === "occupied" || fingerprint(movedState) !== receipt.split("-")[1]) {
           throw retained();
         }
-      } else if (state === "occupied" || ownership(state) !== receipt) {
+      } else if (state === "occupied" || retirementReceipt(state) !== receipt) {
         return "occupied";
       }
       const changed = moved ? "retained" : "occupied";
@@ -1120,7 +1117,7 @@ class OpenShellSandboxBackendImpl {
       'else printf %s "$status"; fi',
     ]);
     if (published.startsWith("created:") && published.length > "created:".length) {
-      return { created: ownership(published.slice("created:".length)) };
+      return { created: retirementReceipt(published.slice("created:".length)) };
     }
     if (published !== "verified" && published !== "occupied") {
       throw new Error("OpenShell did not confirm remote skill publication");

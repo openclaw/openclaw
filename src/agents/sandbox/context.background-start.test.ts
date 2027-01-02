@@ -11,6 +11,7 @@ import {
 } from "../../skills/loading/bundled-sandbox-runtime.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
+import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
@@ -188,21 +189,23 @@ it.each(["docker", "podman"] as const)(
           container: backend.runtimeId,
         };
       });
+    const config = createConfig(
+      {
+        backend: engine,
+        scope: "session",
+        workspaceAccess: "ro",
+        workspaceRoot: path.join(root, "sandboxes"),
+      },
+      {
+        plugins: { enabled: false },
+        skills: { allowBundled: ["report"], load: { watch: false } },
+      },
+    );
+    const workspaceDir = path.join(root, "workspace");
     const opened = resolveSandboxContextBeforeStart({
-      config: createConfig(
-        {
-          backend: engine,
-          scope: "session",
-          workspaceAccess: "ro",
-          workspaceRoot: path.join(root, "sandboxes"),
-        },
-        {
-          plugins: { enabled: false },
-          skills: { allowBundled: ["report"], load: { watch: false } },
-        },
-      ),
+      config,
+      workspaceDir,
       sessionKey: "agent:main:packaged-" + engine,
-      workspaceDir: path.join(root, "workspace"),
     });
     await requested.promise;
     try {
@@ -215,7 +218,16 @@ it.each(["docker", "podman"] as const)(
       const planned = sandbox.skillUsagePaths;
       expect(planned).toEqual([]);
       expect(sandbox.skillsSelectionBound).toBe(true);
-      expect(sandbox.skillsPending).toContain("Reporter needs the engine");
+      const prompt = () =>
+        resolveRuntimeSkillsPrompt({
+          sandbox,
+          config,
+          skillsAnchorWorkspace: workspaceDir,
+          agentId: "main",
+        });
+      const pendingTurn = await prompt();
+      expect(pendingTurn.prompt).toContain("Reporter needs the engine");
+      expect(pendingTurn.usagePaths).toEqual([]);
       const command = sandbox.backend.runShellCommand({ script: "true" });
       expect(await pending(command)).toBe(true);
       start.resolve(startedBackend({ id: engine }));
@@ -231,6 +243,12 @@ it.each(["docker", "podman"] as const)(
       expect(await fs.readFile(sandbox.skillUsagePaths![0]!.readPath, "utf8")).toContain(
         "'/usr/bin/node'",
       );
+      const readyTurn = await prompt();
+      expect(readyTurn.prompt).not.toContain("Reporter needs the engine");
+      expect(readyTurn.usagePaths).toMatchObject([{ skillName: "report" }]);
+      const directory = path.basename(path.dirname(sandbox.skillUsagePaths![0]!.readPath));
+      expect(readyTurn.prompt).toContain("/skills/" + directory + "/SKILL.md");
+      expect(readyTurn.prompt).not.toContain(root);
       expect(packageRoot).toHaveBeenCalled();
       expect(admission).toHaveBeenCalledTimes(2);
     } finally {
