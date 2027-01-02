@@ -169,9 +169,9 @@ async function supervise(root: string, script: string, scenario: string) {
       const { role } = message;
       held.set(socket, role);
       if (role !== "descendant") {
-        const actor = readProcessIdentity(message.pid);
-        assert.ok(actor?.startTimeSinceBootMicros !== undefined && actor.parentPid === shell.pid);
-        actors.set(actor.pid, actor.startTimeSinceBootMicros);
+        const child = readProcessIdentity(message.pid);
+        assert.ok(child?.startTimeSinceBootMicros !== undefined && child.parentPid === shell.pid);
+        actors.set(child.pid, child.startTimeSinceBootMicros);
       }
       if (role === "descendant") {
         descendant = message.pid;
