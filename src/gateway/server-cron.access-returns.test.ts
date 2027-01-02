@@ -975,41 +975,38 @@ it.each(["command", "agent task"] as const)(
   "a one-time %s waits when it is refused at its time and runs once afterwards",
   { timeout: 120_000 },
   async (kind) => {
-    const runTurn = vi
-      .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
-      .mockResolvedValue({ status: "ok" });
-    try {
-      await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
-        const runs = () =>
-          kind === "agent task"
-            ? runTurn.mock.calls.length
-            : existsSync(marker)
-              ? readFileSync(marker, "utf8").trim().split("\n").length
-              : 0;
-        allow("role-denies");
-        const id = await add({
-          schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
-          payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
-        });
-        await pass(20);
-        const waiting = await read(id);
-        expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
-        expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
-        expect(waitingCause(waiting)).toBe("role-denies");
-        expect(observed.alerts).toHaveLength(1);
-        expect(runs()).toBe(0);
+    await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
+      allow("role-denies");
+      const id = await add({
+        schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
+        payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
+      });
+      await pass(20);
+      const waiting = await read(id);
+      expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
+      expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
+      expect(waitingCause(waiting)).toBe("role-denies");
+      expect(observed.alerts).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
 
+      const runTurn = vi
+        .spyOn(isolatedAgent, "runCronIsolatedAgentTurn")
+        .mockResolvedValue({ status: "ok" });
+      try {
         allow("allowed");
         await until(async () =>
           expect(await read(id)).toMatchObject({ enabled: false, state: { lastStatus: "ok" } }),
         );
         await pass(30);
         expect((await read(id)).state.nextRunAtMs).toBeUndefined();
-        expect(runs()).toBe(1);
+        expect(runTurn).toHaveBeenCalledTimes(kind === "command" ? 0 : 1);
+        if (kind === "command") {
+          expect(readFileSync(marker, "utf8")).toBe("ran\n");
+        }
         expect(observed.alerts).toHaveLength(1);
-      });
-    } finally {
-      runTurn.mockRestore();
-    }
+      } finally {
+        runTurn.mockRestore();
+      }
+    });
   },
 );
