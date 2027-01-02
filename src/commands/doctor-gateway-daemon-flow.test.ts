@@ -665,6 +665,20 @@ describe("maybeRepairGatewayDaemon", () => {
     expect(service.restart).not.toHaveBeenCalled();
   });
 
+  it("defaults to keeping a disabled systemd unit disabled", async () => {
+    mockDisabledSystemdUnit();
+    const prompter = createPrompter(() => false);
+
+    await runDoctor({ prompter });
+
+    expect(prompter.confirmRuntimeRepair).toHaveBeenCalledWith({
+      message: "Reinstall and enable gateway service now?",
+      initialValue: false,
+      requiresInteractiveConfirmation: true,
+    });
+    expect(service.install).not.toHaveBeenCalled();
+  });
+
   it("reports the disabled unit without start advice when service repair is deferred", async () => {
     mockDisabledSystemdUnit();
 
@@ -755,6 +769,7 @@ describe("maybeRepairGatewayDaemon", () => {
     await runAutoRepair();
 
     expect(findSystemGatewayServices).toHaveBeenCalledTimes(1);
+    expect(note).not.toHaveBeenCalledWith("Gateway service not installed.", "Gateway");
     expect(service.install).not.toHaveBeenCalled();
     expect(service.restart).not.toHaveBeenCalled();
     expectNote(
