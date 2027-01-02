@@ -116,11 +116,20 @@ export function isInterruptedAssistantReply(message: unknown): boolean {
   );
 }
 
+export function isProviderVoiceTranscript(message: unknown): boolean {
+  const record = asOptionalRecord(message);
+  return (
+    record?.role === "assistant" &&
+    asOptionalRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
+  );
+}
+
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
   const row = asOptionalRecord(message);
   return row?.openclawStreamFallback ||
     row?.stopReason === "error" ||
     row?.stopReason === "toolUse" ||
+    isProviderVoiceTranscript(row) ||
     isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
       !row.content.some((value) => {

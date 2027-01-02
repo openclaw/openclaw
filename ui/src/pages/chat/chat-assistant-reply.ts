@@ -3,6 +3,7 @@ import { isSessionProjectionToolContinuation } from "../../../../packages/gatewa
 import {
   extractAssistantTextForPhase,
   isInterruptedAssistantReply,
+  isProviderVoiceTranscript,
   resolveAssistantMessagePhase,
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
@@ -16,13 +17,7 @@ import { assistantGroupIsIndependentBoundary } from "./chat-turn-boundary.ts";
 import { extractMessageMediaText } from "./components/chat-message-media-projection.ts";
 import { isLiveTerminalForRun, readLiveTerminalDisposition } from "./terminal-message-identity.ts";
 
-export function isProviderVoiceTranscript(message: unknown): boolean {
-  const record = asRecord(message);
-  return (
-    record?.role === "assistant" &&
-    asRecord(record["__openclaw"])?.voiceTranscript === "provider-owned"
-  );
-}
+export { isProviderVoiceTranscript };
 
 export function explicitlyAbortedRunId(message: unknown): string | undefined {
   const disposition = readLiveTerminalDisposition(message);

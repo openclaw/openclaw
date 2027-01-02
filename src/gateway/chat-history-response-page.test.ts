@@ -71,6 +71,32 @@ it.each([
   ]);
 });
 
+it.each([8192, 2048])(
+  "keeps the chat answer ahead of a voice transcript in %i bytes",
+  (maxHistoryBytes) => {
+    const voice = {
+      role: "assistant",
+      content: [{ type: "text", text: "v".repeat(4096) }],
+      stopReason: "stop",
+      __openclaw: { ...entry(2), voiceTranscript: "provider-owned" },
+    };
+    const prompt = { role: "user", content: "Continue", __openclaw: entry(3) };
+    const page = prepareChatHistoryResponsePage(
+      { messages: [answer, voice, prompt] },
+      { ...bounded, maxHistoryBytes },
+    );
+    expect(page.messages.findLast(isSavedChatAnswer)).toMatchObject(answerReference);
+    expect(page.messages).toMatchObject([
+      answerReference,
+      maxHistoryBytes === 8192
+        ? voice
+        : { phase: "commentary", __openclaw: { id: "row-2", truncated: true } },
+      prompt,
+    ]);
+    expect(page.messagesBytes).toBeLessThanOrEqual(maxHistoryBytes);
+  },
+);
+
 it("keeps progress and the stopped reply phase on a clipped older page", () => {
   const note = { ...answer, content: "Checking", openclawStreamFallback: { itemId: "progress" } };
   const stopped = { ...answer, stopReason: "timeout", content: "x".repeat(132_000) };

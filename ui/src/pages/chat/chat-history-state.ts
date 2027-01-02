@@ -53,8 +53,10 @@ export type InterruptedHistoryTail = {
   accepted: CommittedChatHistory;
   leaf: ChatState["chatDisplayedLeafEntryId"];
   rows: object[];
+  selected?: Array<() => void>;
 };
 export const pendingTailEntries = new WeakMap<AbortSignal, () => object[] | undefined>();
+export const interruptedTailRetries = new WeakMap<AbortSignal, Array<() => void>>();
 
 type ChatHistoryLoadState =
   | { phase: "idle" }

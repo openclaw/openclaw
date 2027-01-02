@@ -57,6 +57,7 @@ import {
   acquireHistoryRead,
   chatHistoryRequests,
   getAcceptedChatHistorySession,
+  interruptedTailRetries,
   matchesChatHistoryTarget,
   pendingTailEntries,
 } from "./chat-history-state.ts";
@@ -628,7 +629,9 @@ export async function recoverTailEntries(
           const restoreRetry = () => {
             const resume = requests.acceptedHistory?.resumeTail;
             if ((!resume || resume.selected) && replace(pending, [failed], retryLeaf)) {
-              resume?.selected?.push(onRetryFullMessage);
+              (resume?.selected ?? interruptedTailRetries.get(read.signal))?.push(
+                onRetryFullMessage,
+              );
             }
           };
           const stopAbort = listen(read.signal, "abort", restoreRetry, { once: true });

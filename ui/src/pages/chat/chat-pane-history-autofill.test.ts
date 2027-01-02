@@ -71,6 +71,8 @@ it.each([
   ["Retry", 2],
   ["Retry after a failed refresh", 3],
   ["Retry across a failed refresh", 4],
+  ["Retry across a timeout", 4],
+  ["Retry across a superseding refresh", 5],
 ] as const)(
   "keeps Details and branches available during a resumed saved message read (%s)",
   async (mode, count) => {
@@ -81,10 +83,12 @@ it.each([
       () => pending.promise,
     );
     const interrupted = mode === "Retry across a failed refresh";
-    const superseding = mode === "automatic after a superseding refresh";
-    const automaticRefresh = superseding || mode === "automatic after a failed refresh";
+    const superseding = mode.endsWith("a superseding refresh");
+    const automaticRefresh = mode.startsWith("automatic after");
+    const selected =
+      mode === "Retry across a timeout" || mode === "Retry across a superseding refresh";
     const failedRefresh =
-      automaticRefresh || interrupted || mode === "Retry after a failed refresh";
+      automaticRefresh || selected || interrupted || mode === "Retry after a failed refresh";
     if (automaticRefresh) {
       lookup.mockReturnValueOnce(retired.promise);
     } else if (mode !== "automatic") {
@@ -133,9 +137,10 @@ it.each([
           await vi.waitFor(() => expect(chatHistoryRequests(state).historyRead).toBeUndefined());
         }
         if (failedRefresh) {
-          if (interrupted) {
+          if (interrupted || selected) {
             retry();
-          } else {
+          }
+          if (!interrupted) {
             useFakeClock();
           }
           const previous = lookup.mock.calls.at(-1)?.[0];
@@ -149,11 +154,11 @@ it.each([
             await vi.advanceTimersByTimeAsync(superseding ? 120_000 : 60_000);
           }
           await latest;
-          if (interrupted) {
+          if (interrupted || selected) {
             expect(previous?.aborted).toBe(true);
           }
         }
-        if (!automaticRefresh) {
+        if (!automaticRefresh && !selected) {
           retry();
         }
       }

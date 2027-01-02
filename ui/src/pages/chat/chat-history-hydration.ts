@@ -50,6 +50,7 @@ import {
   beginHistoryRequest,
   chatHistoryRequests,
   getAcceptedChatHistorySession,
+  interruptedTailRetries,
   matchesChatSendTarget,
   ownsChatInputHistory,
   ownsHistoryRequest,
@@ -333,7 +334,14 @@ export async function hydrateChatHistory(
   const startup = method === "chat.startup";
   const retry = requests.historyLoad.phase === "failed" ? requests.historyLoad : undefined;
   const pendingOwn = requests.ownInputLookup?.current() ? requests.ownInputLookup : undefined;
-  requests.historyRead?.abort();
+  const previousRead = requests.historyRead;
+  if (previousRead) {
+    if (interruptedTail) {
+      interruptedTailRetries.set(previousRead.signal, (interruptedTail.selected ??= []));
+    }
+    previousRead.abort();
+    interruptedTailRetries.delete(previousRead.signal);
+  }
   const { read, release: releaseRead } = acquireHistoryRead(requests);
   const ownership = beginHistoryRequest(state, client, connectionEpoch, sessionKey, requestAgentId);
   const switchTiming = claimControlUiSessionSwitch() ?? claimControlUiAppOpen();
@@ -1024,6 +1032,11 @@ export async function hydrateChatHistory(
         !client.offlineRecoveryRetired &&
         accepted.recoveryScope === client.recoveryScope;
       if (current()) {
+        if (failed.outcome === "timeout") {
+          for (const resumeRetry of interruptedTail.selected ?? []) {
+            resumeRetry();
+          }
+        }
         void restoreHistoryTail(state, current, undefined, rows);
       }
     }
