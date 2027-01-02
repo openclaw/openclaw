@@ -16,6 +16,7 @@ import {
 import { replaceTranscriptEventsSync as replaceEvents } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../../../src/config/sessions/session-actor-memory-owner.js";
 import { runWithSessionTranscriptReadFence as withReadFence } from "../../../../src/config/sessions/session-transcript-read-fence.js";
+import { readSessionResetRecallCutoffInProcess as readCutoffInline } from "../../../../src/config/sessions/session-transcript.worker.js";
 import { registerSecretValueForRedaction } from "../../../../src/logging/secret-redaction-registry.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../../src/state/openclaw-agent-db.paths.js";
 import {
@@ -30,7 +31,11 @@ import {
   type SessionFileEntry,
 } from "./session-files.js";
 import { readSessionResetRecallCutoff as readCutoff } from "./session-reset-recall-read.js";
-import { readSessionResetRecallCutoffInProcess as readCutoffInline } from "./session-reset-recall-read.worker.js";
+
+vi.mock("../../../../src/infra/worker-task-server.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../../src/infra/worker-task-server.js")>()),
+  serveOwnedWorkerTasks: vi.fn(),
+}));
 
 function requireSessionEntry(entry: SessionFileEntry | null): SessionFileEntry {
   assert(entry, "expected session entry");
@@ -322,7 +327,7 @@ describe("SQLite session snapshots and reset content revision", () => {
       return Reflect.apply(parse, JSON, args);
     });
     try {
-      expect(readCutoffInline(scope)).toEqual({
+      expect(await readCutoffInline(scope)).toEqual({
         state: "valid",
         cutoffLine: 3,
       });
