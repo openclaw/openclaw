@@ -68,6 +68,7 @@ import {
 } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
 import {
   assertSessionTranscriptHot,
   readSessionColdTranscript,
@@ -492,6 +493,51 @@ describe("cold transcript storage workers", () => {
       expect(files.includes(legacyName)).toBe(!expires);
     },
   );
+
+  it("yields between large search pages and restores every indexed message", async () => {
+    const fixture = await createFixture();
+    const messages = Array.from({ length: 5 }, (_, index) => ({
+      type: "message",
+      id: `large-${index}`,
+      parentId: index ? `large-${index - 1}` : null,
+      message: {
+        role: "user",
+        content: [{ type: "text", text: `message ${index} ${"x".repeat(900 * 1024)}` }],
+      },
+    }));
+    // Unindexed events must not dilute the byte cost of the five search rows.
+    const changes = Array.from({ length: 100 }, (_, index) => ({
+      type: "model_change",
+      id: `model-${index}`,
+      parentId: index ? `model-${index - 1}` : "large-4",
+      provider: "test",
+      modelId: "test",
+    }));
+    await replaceTranscriptEvents(fixture.scope, [...messages, ...changes]);
+    await waitForSessionTranscriptIndexReconcile(fixture.options);
+    setTranscriptActivity(fixture.options, historicalId);
+    const search = fixture.snapshot().search;
+    expect(search).toHaveLength(messages.length);
+    const pages: number[] = [];
+    const mutate = coldMutations.runColdMutation;
+    vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (...args) => {
+      const result = await mutate(...args);
+      const [plan] = args;
+      if (plan.kind !== "cold-sweep" || !result.sweep) {
+        return result;
+      }
+      if (plan.afterSeq === undefined) {
+        pages.push(result.sweep.rows);
+      }
+      // Keep the row controller fast even when CI is busy.
+      return { ...result, sweep: { ...result.sweep, elapsedMs: 1 } };
+    });
+    await expectCounts(maintain(fixture));
+    expect(pages).toEqual([2, 2, 1]);
+    expect(fixture.snapshot().search).toEqual([]);
+    await restoreSessionColdTranscript(fixture.scope);
+    expect(fixture.snapshot().search).toEqual(search);
+  });
 
   it("bounds aggregate archive bytes per pass and continues with the remaining large transcript", async () => {
     const root = tempDirs.make("openclaw-cold-byte-budget-");
