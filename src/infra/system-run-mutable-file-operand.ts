@@ -62,6 +62,16 @@ const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "
 
 const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
 const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+const RUBY_VALUE_OPTIONS = new Set([
+  "-E",
+  "--encoding",
+  "--external-encoding",
+  "--internal-encoding",
+  "--enable",
+  "--disable",
+]);
+const RUBY_STANDALONE_OPTION =
+  /^-(?:[acdlnpsUvw]+|W(?:[012]|:[\w-]+)?|E.+|-(?:debug|verbose|(?:external-|internal-)?encoding=.+|(?:enable|disable)[=-].+))$/u;
 const NODE_V8_INLINE_LIMITS = new Set([
   "--initial-heap-size",
   "--initial-old-space-size",
@@ -445,6 +455,7 @@ function resolveOptionFilteredPositionalIndex(params: {
   argv: string[];
   startIndex: number;
   optionsWithValue?: ReadonlySet<string>;
+  standaloneOption?: RegExp;
 }): number | null {
   let afterDoubleDash = false;
   for (let i = params.startIndex; i < params.argv.length; i += 1) {
@@ -462,6 +473,8 @@ function resolveOptionFilteredPositionalIndex(params: {
     if (token.startsWith("-")) {
       if (!token.includes("=") && params.optionsWithValue?.has(token)) {
         i += 1;
+      } else if (params.standaloneOption && !params.standaloneOption.test(token)) {
+        return null;
       }
       continue;
     }
@@ -762,8 +775,19 @@ async function resolveMutableFileOperandIndex(
       return unwrapped.baseIndex + denoIndex;
     }
   }
-  if (executable === "ruby" && hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
-    return null;
+  if (executable === "ruby") {
+    if (hasRubyUnsafeApprovalFlag(unwrapped.argv)) {
+      return null;
+    }
+    const index = resolveOptionFilteredPositionalIndex({
+      argv: unwrapped.argv,
+      startIndex: 1,
+      optionsWithValue: RUBY_VALUE_OPTIONS,
+      standaloneOption: RUBY_STANDALONE_OPTION,
+    });
+    if (index !== null) {
+      return unwrapped.baseIndex + index;
+    }
   }
   if (executable === "perl" && hasPerlUnsafeApprovalFlag(unwrapped.argv)) {
     return null;

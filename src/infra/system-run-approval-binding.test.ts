@@ -1203,6 +1203,10 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'env -u LANG env -C ./ env --chdir=. /bin/sh report.sh >out'", "report.sh"],
           ["bash -lc 'command env -C . /bin/sh ./report.sh >report.log'", "report.sh"],
           ["bash -lc 'exec /usr/bin/env -- env -uLANG -C ./ /bin/sh report.sh >out'", "report.sh"],
+          ["bash -lc 'ruby -w ./report.rb ./input.txt >report.log'", "report.rb"],
+          ["bash -lc 'ruby -W0 -- report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby -E UTF-8 -w report.rb input.txt >out'", "report.rb"],
+          ["bash -lc 'ruby --disable-gems --verbose report.rb input.txt >out'", "report.rb"],
           ["bash -lc 'exec /usr/bin/env -- /bin/sh ./report.sh >report.log'", "report.sh"],
           [
             "bash -lc 'node --max-old-space-size=512 ./report.js ./input.txt >report.log'",
@@ -2745,6 +2749,7 @@ describe("mutable file operand binding", () => {
           [["perl", "-S", "app.pl"], null],
           [["ruby", "--require=loader.rb", "app.rb"], null],
           [["ruby", "-Csub", "app.rb"], null],
+          ["bash -lc 'ruby -w -r./loader.js job.sh >out'", null],
           [["php", "-d", "auto_prepend_file=loader.php", "app.php"], runtime],
           ["bash -lc 'php -n < app.php >out'", null],
           ["bash -lc 'php -nl - >out'", null],
