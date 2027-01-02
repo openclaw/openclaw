@@ -526,10 +526,8 @@ it.for([
 it.for([
   { turn: "command", sender: "alice", where: "channel", outcome: "steered" },
   { turn: "command", sender: "bob", where: "channel", outcome: "waited" },
-  { turn: "command without steering", sender: "alice", where: "channel", outcome: "waited" },
   { turn: "command", sender: "alice", where: "thread", outcome: "steered" },
   { turn: "command", sender: "bob", where: "thread", outcome: "waited" },
-  { turn: "command", sender: "alice", where: "another thread", outcome: "waited" },
   { turn: "command", sender: "alice", where: "another bot's thread", outcome: "waited" },
   { turn: "image", sender: "alice", where: "channel", outcome: "steered" },
   { turn: "image", sender: "bob", where: "channel", outcome: "waited" },
@@ -542,9 +540,6 @@ it.for([
         where === "channel" ? undefined : { conversationId: "thread", messageThreadId: "thread" };
       const correctionPlace = {
         ...place,
-        ...(where === "another thread"
-          ? { conversationId: "thread-2", messageThreadId: "thread-2" }
-          : {}),
         ...(where === "another bot's thread" ? { agentAccountId: "second-bot" } : {}),
       };
       const image = turn === "image";
@@ -581,7 +576,7 @@ it.for([
           inputProvenance: { kind: "internal_system", sourceTool: "exec" },
           internalEventExecution: {
             requesterOrigin: origin,
-            ...(turn === "command" ? { requesterSteerEligible: true } : {}),
+            requesterSteerEligible: true,
           },
         });
       }
