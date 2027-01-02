@@ -20,6 +20,10 @@ export function createNativeSkillProbe(
     if (value !== inspected) {
       inspected = value;
       insertion = undefined;
+      if (value.trimStart().startsWith("/")) {
+        literalEnd = undefined;
+        return true;
+      }
       literalEnd = -1;
       for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
         if (lowerCase.test(match[1]!)) {
@@ -55,6 +59,7 @@ export function createNativeSkillProbe(
         event.inputType === "insertText" &&
         data &&
         !data.includes("$") &&
+        !data.includes("/") &&
         literalEnd !== undefined &&
         start > literalEnd &&
         node.value === inspected

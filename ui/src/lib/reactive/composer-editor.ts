@@ -190,16 +190,14 @@ export function createReferenceComposerBinding(
         editor.sync();
       } else if (!composing) {
         const value = node.value;
-        const slashSkill = value.trimStart().startsWith("/s_");
         if (
           mentions().length ||
           value.includes("/chat?session=") ||
           hasUrl ||
-          (skillProbe && slashSkill) ||
           hasCompletedSkill()
         ) {
           void activate();
-        } else if (!skillProbe && (value.includes("$") || slashSkill)) {
+        } else if (!skillProbe && (value.includes("$") || value.trimStart().startsWith("/"))) {
           void skillsLoader.load().catch(() => undefined);
         }
       }

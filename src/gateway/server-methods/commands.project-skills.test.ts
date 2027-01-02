@@ -282,6 +282,7 @@ test.each([
       expect(commands.map((command) => command.name)).toContain("triage");
       expect(commands.find((command) => command.name === "manual_review")).toMatchObject({
         source: "skill",
+        skillName: "manual-review",
         skillModelVisible: false,
         skillReferenceable: true,
       });

@@ -1,12 +1,13 @@
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
 } from "./composer-editor-mentions.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
-import { composerSkillExtension, readComposerSkillChips } from "./composer-editor-skills.ts";
+import { composerSkillExtension } from "./composer-editor-skills.ts";
 import {
   composerWebLinkExtension,
   orderedWebLinkFilter,
@@ -196,7 +197,7 @@ export function mountReferenceComposerEditor(
     !reason &&
     !people.length &&
     !links?.ranges.size &&
-    !readComposerSkillChips(
+    !readComposerSkillReferences(
       input.value,
       editing?.inputType === "insertText" ? editingAt : undefined,
     ).some(({ start, end }) => outsideWebLinks(start, end)) &&

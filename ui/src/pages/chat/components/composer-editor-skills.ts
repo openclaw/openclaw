@@ -7,7 +7,7 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
-import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
@@ -50,33 +50,15 @@ const noSkillDecorations = {
   maxCommandNameLength: 0,
 };
 
-export function readComposerSkillChips(
-  value: string,
-  editingAt?: number,
-): ComposerSkillReference[] {
-  const leading = /^\s*\/(s_[a-z0-9_]{1,9}_[a-f0-9]{20})(?=\s|$)/u.exec(value);
-  const start = value.search(/\S/u);
-  const end = leading?.[0].length ?? -1;
-  const command = leading
-    ? SLASH_COMMANDS.find(
-        (entry) =>
-          entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
-      )
-    : undefined;
-  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
-    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
-    : readComposerSkillReferences(value, editingAt);
-}
-
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
   if (!value.includes("$") && !value.includes("/")) {
     return noSkillDecorations;
   }
   const firstContent = value.search(/\S/u);
-  const leadingEnd = /^\s*\/\S*/u.exec(value)?.[0].length ?? -1;
+  const leadingEnd = /^\s*\/(?:skill(?=\s|$)\s*)?\S*/iu.exec(value)?.[0].length ?? -1;
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
-    readComposerSkillChips(value).flatMap((reference) => {
+    readComposerSkillReferences(value).flatMap((reference) => {
       const { start, end, name, label } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
@@ -136,7 +118,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       return value;
     }
     if (value.leadingEnd >= 0) {
-      let commandChanged = false;
+      let commandChanged = value.editing !== undefined;
       transaction.changes.iterChangedRanges((from) => {
         commandChanged ||= from <= value.leadingEnd;
       });
@@ -228,7 +210,7 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
     composerAtomicEditing(
       visibleSkillRanges,
       undefined,
-      (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
+      (state, from) => (state.sliceDoc(from, from + 1) !== "$" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,
     ),
   ];

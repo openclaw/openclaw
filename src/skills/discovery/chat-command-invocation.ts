@@ -1,7 +1,5 @@
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalLowercaseString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { findSkillCommand } from "../../shared/skill-command-lookup.js";
 import { splitPromptArgs } from "../../utils/shell-argv.js";
 import type { ExplicitSkillSelection, SkillCommandSpec } from "../types.js";
 import { resolveSkillReadPath } from "../workspace-skill-read-path.js";
@@ -40,43 +38,6 @@ export function mergeExplicitSkillSelections(
     );
   }
   return merged.size > 0 ? [...merged.values()] : undefined;
-}
-
-function normalizeSkillCommandLookup(value: string): string {
-  return normalizeLowercaseStringOrEmpty(value).replace(/[\s_]+/g, "-");
-}
-
-function findSkillCommand(
-  skillCommands: SkillCommandSpec[],
-  rawName: string,
-): SkillCommandSpec | undefined {
-  const normalized = normalizeSkillCommandLookup(rawName);
-  if (!normalized) {
-    return undefined;
-  }
-  const literal = normalizeLowercaseStringOrEmpty(rawName);
-  const exact = skillCommands.find(
-    (entry) =>
-      normalizeLowercaseStringOrEmpty(entry.name) === literal ||
-      normalizeLowercaseStringOrEmpty(entry.skillName) === literal,
-  );
-  if (exact) {
-    return exact;
-  }
-  const folded = skillCommands.find(
-    (entry) =>
-      normalizeSkillCommandLookup(entry.name) === normalized ||
-      normalizeSkillCommandLookup(entry.skillName) === normalized,
-  );
-  if (folded) {
-    return folded;
-  }
-  const slugMatches = skillCommands.filter(
-    (entry) =>
-      entry.librarySlug !== undefined &&
-      normalizeSkillCommandLookup(entry.librarySlug) === normalized,
-  );
-  return slugMatches.length === 1 ? slugMatches[0] : undefined;
 }
 
 function isEscapedReference(text: string, index: number): boolean {

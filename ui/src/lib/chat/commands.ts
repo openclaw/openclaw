@@ -45,6 +45,8 @@ export type SlashCommandDef = {
   tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
+  skillName?: string;
+  librarySlug?: string;
   skillModelVisible?: boolean;
   skillReferenceable?: boolean;
   clientPresentation?: NonNullable<CommandEntry["clientPresentation"]>;
@@ -100,6 +102,8 @@ type CommandLike = {
   tier?: string;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
+  skillName?: string;
+  librarySlug?: string;
   skillModelVisible?: boolean;
   skillReferenceable?: boolean;
   clientPresentation?: NonNullable<CommandEntry["clientPresentation"]>;
@@ -268,6 +272,8 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     argOptions: getArgOptions(command),
     tier: source === "local" ? mapTier(command) : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
+    ...(command.skillName ? { skillName: command.skillName } : {}),
+    ...(command.librarySlug ? { librarySlug: command.librarySlug } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
     ...(command.skillReferenceable !== undefined
       ? { skillReferenceable: command.skillReferenceable }
@@ -352,6 +358,8 @@ export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCom
         args,
         category: entry.category,
         source: entry.source,
+        skillName: entry.skillName,
+        librarySlug: entry.librarySlug,
         skillDisplayName: entry.skillDisplayName?.trim() || undefined,
         skillReferenceable: entry.skillReferenceable,
         clientPresentation: entry.source === "plugin" ? entry.clientPresentation : undefined,
