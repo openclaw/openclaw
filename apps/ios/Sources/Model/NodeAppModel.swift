@@ -1558,15 +1558,74 @@ final class NodeAppModel {
         return preparation
     }
 
+    nonisolated func isWatchAdmissionPaused(gatewayID: String) -> Bool {
+        self.activeChatOfflineRemovals.withLock { $0.contains(GatewayStableIdentifier.Key(gatewayID)) }
+    }
+
+    @MainActor
+    static func beginEarlyChatLaunchRestore(
+        beforeSnapshot: @escaping @Sendable () async -> Void = {}) -> EarlyChatLaunchRestore?
+    {
+        guard let gatewayID = GatewaySettingsStore.activeGatewayEntry()?.stableID,
+              !gatewayID.isEmpty,
+              let directoryURL = chatDatabaseDirectoryURL()
+        else { return nil }
+        let selectedAgentID = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+        let legacyDirectories = Self.legacyChatDatabaseDirectoryURL().map { [$0] } ?? []
+        let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+        let hooks = EarlyDatabaseHooks()
+        let preparation = (id: UUID(), task: Task.detached(priority: .userInitiated) {
+            Self.makeClientDatabases(
+                directoryURL: directoryURL,
+                legacyDirectories: legacyDirectories,
+                registeredGatewayIDs: registeredGatewayIDs,
+                isWatchAdmissionPaused: { hooks.isWatchAdmissionPaused($0) },
+                requestWatchImportIfNeeded: { hooks.requestWatchImportIfNeeded() })
+        })
+        let restore = Self.startChatLaunchRestoreSnapshot(
+            preparationTask: preparation.task,
+            gatewayID: gatewayID,
+            selectedAgentID: selectedAgentID,
+            beforeSnapshot: beforeSnapshot)
+        return EarlyChatLaunchRestore(restore: restore, preparation: preparation, hooks: hooks)
+    }
+
+    @MainActor
+    func adoptEarlyChatLaunchRestore(_ early: EarlyChatLaunchRestore) -> ChatLaunchRestore? {
+        guard !self.isLocalGatewayFixtureEnabled, self.clientDatabases == nil,
+              self.clientDatabasePreparation == nil
+        else {
+            early.restore.snapshotTask?.cancel()
+            return nil
+        }
+        early.hooks.attach(self)
+        self.clientDatabasePreparation = early.preparation
+        return early.restore
+    }
+
     func beginChatLaunchRestore(beforeSnapshot: @escaping @Sendable () async -> Void = {}) -> ChatLaunchRestore? {
         guard !self.isLocalGatewayFixtureEnabled, self.clientDatabases == nil,
               self.clientDatabasePreparation == nil,
               let gatewayID = self.chatTranscriptCacheGatewayID else { return nil }
-        let restore = ChatLaunchRestore()
         let selectedAgentID = self.selectedAgentId
         let preparation = self.startClientDatabasePreparation()
+        return Self.startChatLaunchRestoreSnapshot(
+            preparationTask: preparation.task,
+            gatewayID: gatewayID,
+            selectedAgentID: selectedAgentID,
+            beforeSnapshot: beforeSnapshot)
+    }
+
+    @MainActor
+    private static func startChatLaunchRestoreSnapshot(
+        preparationTask: Task<OpenClawClientDatabases?, Never>,
+        gatewayID: String,
+        selectedAgentID: String?,
+        beforeSnapshot: @escaping @Sendable () async -> Void) -> ChatLaunchRestore
+    {
+        let restore = ChatLaunchRestore()
         restore.snapshotTask = Task.detached(priority: .userInitiated) {
-            guard let databases = await preparation.task.value else { return restore.finish(nil) }
+            guard let databases = await preparationTask.value else { return restore.finish(nil) }
             await beforeSnapshot()
             let snapshot = await databases.chatLaunchSnapshot(gatewayID: gatewayID) { routing in
                 Self.launchTarget(routing: routing, selectedAgentID: selectedAgentID)
@@ -1616,6 +1675,30 @@ final class NodeAppModel {
         legacyDirectories: [URL],
         registeredGatewayIDs: [String]) -> OpenClawClientDatabases?
     {
+        Self.makeClientDatabases(
+            directoryURL: directoryURL,
+            legacyDirectories: legacyDirectories,
+            registeredGatewayIDs: registeredGatewayIDs,
+            isWatchAdmissionPaused: { [activeChatOfflineRemovals] id in
+                activeChatOfflineRemovals.withLock { $0.contains(GatewayStableIdentifier.Key(id)) }
+            },
+            requestWatchImportIfNeeded: { [weak self] in
+                guard WatchMessageLegacyDefaults.hasQueuedMessages else { return false }
+                Task { @MainActor [weak self] in
+                    guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
+                    _ = try? await self?.refreshWatchMessageJournal()
+                }
+                return true
+            })
+    }
+
+    private nonisolated static func makeClientDatabases(
+        directoryURL: URL?,
+        legacyDirectories: [URL],
+        registeredGatewayIDs: [String],
+        isWatchAdmissionPaused: @escaping @Sendable (String) -> Bool,
+        requestWatchImportIfNeeded: @escaping @Sendable () -> Bool) -> OpenClawClientDatabases?
+    {
         guard let directoryURL else { return nil }
         do {
             return try OpenClawClientDatabases(
@@ -1623,17 +1706,8 @@ final class NodeAppModel {
                 mediaCacheDirectoryURL: Self.chatMediaCacheDirectory,
                 legacyDirectoryURLs: legacyDirectories,
                 registeredGatewayIDs: registeredGatewayIDs,
-                isWatchAdmissionPaused: { [activeChatOfflineRemovals] id in
-                    activeChatOfflineRemovals.withLock { $0.contains(GatewayStableIdentifier.Key(id)) }
-                },
-                requestWatchImportIfNeeded: { [weak self] in
-                    guard WatchMessageLegacyDefaults.hasQueuedMessages else { return false }
-                    Task { @MainActor [weak self] in
-                        guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
-                        _ = try? await self?.refreshWatchMessageJournal()
-                    }
-                    return true
-                })
+                isWatchAdmissionPaused: isWatchAdmissionPaused,
+                requestWatchImportIfNeeded: requestWatchImportIfNeeded)
         } catch {
             clientDatabaseLogger.error(
                 "client databases unavailable: \(error.localizedDescription, privacy: .public)")

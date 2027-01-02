@@ -71,6 +71,27 @@ struct ChatLaunchRestoreTests {
         }
     }
 
+    @Test @MainActor func `early launch restore adopted by a new model restores chat and reuses database`() async throws {
+        try await self.withSavedChat { app, gatewayID in
+            let saved = GatewaySettingsStore.activeGatewayEntry()
+            let previousRegistry = GatewaySettingsStore.loadGatewayRegistry()
+            let entry = GatewaySettingsStore.GatewayRegistryEntry(
+                stableID: gatewayID, kind: .manual, name: "Launch Bench",
+                host: "127.0.0.1", port: 18789, useTLS: false, contextPath: nil, lastConnectedAtMs: nil)
+            #expect(GatewaySettingsStore.saveGatewayRegistry(.init(activeStableID: gatewayID, entries: [entry])))
+            defer {
+                _ = GatewaySettingsStore.saveGatewayRegistry(previousRegistry)
+                if let saved { _ = GatewaySettingsStore.setActiveGateway(stableID: saved.stableID) }
+            }
+            let early = try #require(NodeAppModel.beginEarlyChatLaunchRestore())
+            let restored = try #require(app.adoptEarlyChatLaunchRestore(early))
+            app.finishChatLaunchRestore(restored, within: .seconds(10))
+            let chat = try #require(app.chatPresentation.viewModel)
+            #expect(chat.messages.map(\.rawText) == ["Reply 0", "Reply 1", "Reply 2"])
+            #expect(app.chatPresentation.presentationAgentName == "Molty")
+        }
+    }
+
     @Test @MainActor func `connecting to the launch gateway keeps its chat`() async throws {
         try await self.withSavedChat { app, gatewayID in
             let restore = try #require(app.beginChatLaunchRestore())

@@ -28,3 +28,33 @@ final class ChatLaunchRestore: @unchecked Sendable {
         return self.lock.withLock { self.result }
     }
 }
+
+final class EarlyDatabaseHooks: @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var appModel: NodeAppModel?
+
+    func attach(_ appModel: NodeAppModel) {
+        self.lock.withLock { self.appModel = appModel }
+    }
+
+    func isWatchAdmissionPaused(_ id: String) -> Bool {
+        let model = self.lock.withLock { self.appModel }
+        return model?.isWatchAdmissionPaused(gatewayID: id) ?? false
+    }
+
+    func requestWatchImportIfNeeded() -> Bool {
+        guard WatchMessageLegacyDefaults.hasQueuedMessages else { return false }
+        let model = self.lock.withLock { self.appModel }
+        Task { @MainActor in
+            guard WatchMessageLegacyDefaults.hasQueuedMessages else { return }
+            _ = try? await model?.refreshWatchMessageJournal()
+        }
+        return true
+    }
+}
+
+struct EarlyChatLaunchRestore {
+    let restore: ChatLaunchRestore
+    let preparation: (id: UUID, task: Task<OpenClawClientDatabases?, Never>)
+    let hooks: EarlyDatabaseHooks
+}
