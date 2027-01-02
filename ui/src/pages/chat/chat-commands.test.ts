@@ -27,7 +27,7 @@ import { beginChatSending } from "./chat-send-state.ts";
 
 it("keeps a newer send busy when a delayed redirect is acknowledged", async () => {
   const ack = createDeferred<{ status: string; runId: string }>();
-  const sent = createDeferred<void>();
+  const sent = createDeferred();
   const host = makeChatHost({
     requestHandlers: {
       "chat.send": () => {
