@@ -313,7 +313,7 @@ export function normalizeStoredQueueItem(
     (entry.sendState === "unconfirmed" && normalizeOptionalString(entry.localCommandName))
   ) {
     item.sendState = "failed";
-    item.sendError = "Command was interrupted. Review the conversation before retrying.";
+    item.sendError = t("chat.sendErrors.commandInterrupted");
   } else if (entry.sendState === "steering") {
     item.sendState = "waiting-reconnect";
   } else if (entry.sendState === "submitting") {
@@ -392,7 +392,7 @@ export function normalizeStoredQueueItem(
   }
   if (attempted && entry.offlineTarget === "guarded") {
     item.sendState = "held";
-    item.sendError ??= "Sending was interrupted. Check the conversation before retrying.";
+    item.sendError ??= t("chat.sendErrors.sendInterrupted");
   }
   if (
     attempted &&
