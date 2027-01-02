@@ -38,7 +38,6 @@ import type { ReplyDispatchRun } from "../get-reply-options.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import { tryDispatchAcpReplyHookCore } from "./dispatch-acp-sdk.js";
-import * as acpRuntime from "./dispatch-acp.runtime.js";
 import {
   resetDeliverySettlementFixture,
   describe0BeforeEach0,
@@ -110,10 +109,10 @@ describe("dispatchReplyFromConfig reply hook scope", () => {
       const onMediaTitleSource = vi.fn();
       const retained: PluginHookReplyDispatchContext[] = [];
       using bypass = vi
-        .spyOn(acpRuntime, "shouldBypassAcpDispatchForCommand")
+        .spyOn(await import("./dispatch-acp.runtime.js"), "shouldBypassAcpDispatchForCommand")
         .mockResolvedValue(false);
       using attempt = vi
-        .spyOn(acpRuntime, "tryDispatchAcpReply")
+        .spyOn(await import("./dispatch-acp.runtime.js"), "tryDispatchAcpReply")
         .mockImplementation(async (params) => {
           params.onMediaTitleSource?.("Actual voice transcript");
           return handledReply;
