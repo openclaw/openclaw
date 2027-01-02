@@ -51,6 +51,121 @@ export type TranscriptSearchQuery = {
   ) => boolean;
 };
 
+const NON_ASCII_RE = /\P{ASCII}/u;
+const SPECIAL_UNICODE_FOLD_RE = /[\u0130\u0131\u017F\u212A]/;
+const FAST_REJECT_UNSAFE_QUERY_RE = /[\u0130\u0131\u017F\u212A\uFFFC*`~\\[\]<>#]/;
+const STRIP_INLINE_MARKDOWN_RE = /\]\((?:[^()\n]|\([^()\n]*\))*\)|<[^>]*>|[*_`~\\[\]]/g;
+const STRIP_INLINE_MARKDOWN_KEEP_UNDERSCORE_RE =
+  /\]\((?:[^()\n]|\([^()\n]*\))*\)|<[^>]*>|[*`~\\[\]]/g;
+
+type CachedRawSearchText = {
+  text: string;
+  folded: string;
+  stripped?: string;
+  strippedKeepUnderscore?: string;
+  hasComplexSyntax?: boolean;
+};
+
+const rawSearchTextCache = new WeakMap<object, CachedRawSearchText>();
+
+function foldSearchValue(text: string): string {
+  const lowered = text.toLowerCase();
+  return NON_ASCII_RE.test(lowered) ? lowered.normalize("NFC") : lowered;
+}
+
+function getCachedRawSearchText(owner: unknown, text: string): CachedRawSearchText {
+  if (owner !== null && typeof owner === "object") {
+    const cached = rawSearchTextCache.get(owner);
+    if (cached && cached.text === text) {
+      return cached;
+    }
+    const entry: CachedRawSearchText = { text, folded: foldSearchValue(text) };
+    rawSearchTextCache.set(owner, entry);
+    return entry;
+  }
+  return { text, folded: foldSearchValue(text) };
+}
+
+function hasComplexMarkdownSyntax(entry: CachedRawSearchText): boolean {
+  if (entry.hasComplexSyntax === undefined) {
+    const { text, folded } = entry;
+    entry.hasComplexSyntax =
+      folded.includes("&") ||
+      folded.includes("][") ||
+      folded.includes("\\text") ||
+      folded.includes("github.com") ||
+      text.includes("\uE200cite") ||
+      SPECIAL_UNICODE_FOLD_RE.test(text);
+  }
+  return entry.hasComplexSyntax;
+}
+
+function canFastRejectMarkdown(params: {
+  owner: unknown;
+  markdown: string;
+  queryWords: readonly string[];
+  queryHasUnderscore: boolean;
+  queryHasColon: boolean;
+  queryFastRejectSafe: boolean;
+  hasSessionTitleReader: boolean;
+  hasUserSkills: boolean;
+}): boolean {
+  if (!params.queryFastRejectSafe || !params.queryWords.length) {
+    return false;
+  }
+  const entry = getCachedRawSearchText(params.owner, params.markdown);
+  if (hasComplexMarkdownSyntax(entry)) {
+    return false;
+  }
+  const { folded } = entry;
+  if (params.queryHasColon && folded.includes('"') && folded.includes(":")) {
+    return false;
+  }
+  if (
+    params.hasSessionTitleReader &&
+    (folded.includes("agent:") ||
+      folded.includes("/chat/") ||
+      folded.includes("/dashboard/") ||
+      folded.includes("session="))
+  ) {
+    return false;
+  }
+  if (params.hasUserSkills && folded.includes("$")) {
+    return false;
+  }
+  let allInFolded = true;
+  for (const word of params.queryWords) {
+    if (!folded.includes(word)) {
+      allInFolded = false;
+      break;
+    }
+  }
+  if (allInFolded) {
+    return false;
+  }
+  let stripped = params.queryHasUnderscore ? entry.strippedKeepUnderscore : entry.stripped;
+  if (stripped === undefined) {
+    const rawStripped = folded.replace(
+      params.queryHasUnderscore
+        ? STRIP_INLINE_MARKDOWN_KEEP_UNDERSCORE_RE
+        : STRIP_INLINE_MARKDOWN_RE,
+      "",
+    );
+    stripped = NON_ASCII_RE.test(rawStripped) ? rawStripped.normalize("NFC") : rawStripped;
+    if (params.queryHasUnderscore) {
+      entry.strippedKeepUnderscore = stripped;
+    } else {
+      entry.stripped = stripped;
+    }
+  }
+  for (const word of params.queryWords) {
+    if (!folded.includes(word) && !stripped.includes(word)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function compileTranscriptSearch(
   query: string,
   readSessionTitle?: (sessionKey: string, href: string) => string | undefined,
@@ -60,15 +175,18 @@ export function compileTranscriptSearch(
   if (!literal) {
     return { query };
   }
-  const phrase = new RegExp(
-    literal.source.replace(/\P{ASCII}/gu, (symbol) => {
-      const commands = mathSymbols
-        .filter(([name, info]) => name.startsWith("\\") && info.replace === symbol)
-        .map(([name]) => escapeRegExp(name).replace(/[A-Za-z@]$/u, "$&(?![A-Za-z@])"));
-      return commands.length ? `(?:${symbol}|(?-i:${commands.join("|")}))` : symbol;
-    }),
-    literal.flags,
-  );
+  const phraseSource = literal.source.replace(/\P{ASCII}/gu, (symbol) => {
+    const commands = mathSymbols
+      .filter(([name, info]) => name.startsWith("\\") && info.replace === symbol)
+      .map(([name]) => escapeRegExp(name).replace(/[A-Za-z@]$/u, "$&(?![A-Za-z@])"));
+    return commands.length ? `(?:${symbol}|(?-i:${commands.join("|")}))` : symbol;
+  });
+  const phrase = new RegExp(phraseSource, literal.flags);
+  const queryFastRejectSafe =
+    phraseSource === literal.source && !FAST_REJECT_UNSAFE_QUERY_RE.test(normalizedQuery);
+  const queryHasUnderscore = normalizedQuery.includes("_");
+  const queryHasColon = normalizedQuery.includes(":");
+  const queryWords = queryFastRejectSafe ? normalizedQuery.split(/\s+/u).filter(Boolean) : [];
   const phraseMatches = (text: string) => text.search(phrase) >= 0;
   const titleContext = /\P{ASCII}/u.test(normalizedQuery)
     ? Infinity
@@ -90,8 +208,16 @@ export function compileTranscriptSearch(
     }
     return false;
   };
-  const sourceMatches = (markdown: string | null) =>
-    normalizeLowercaseStringOrEmpty(markdown).normalize("NFC").includes(normalizedQuery);
+  const sourceMatches = (markdown: string | null, owner?: unknown) => {
+    if (!markdown) {
+      return false;
+    }
+    return (
+      owner !== undefined
+        ? getCachedRawSearchText(owner, markdown).folded
+        : foldSearchValue(markdown)
+    ).includes(normalizedQuery);
+  };
   const matches: NonNullable<TranscriptSearchQuery["matches"]> = (
     message,
     recovery,
@@ -117,16 +243,30 @@ export function compileTranscriptSearch(
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;
-      return (
-        sourceMatches(markdown) ||
-        visibleMatches(
-          markdownVisibleTexts(expansion, markdown, {
-            mode: "document",
-            prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
-            assistant: role === "assistant",
-            userSkillCommands: role === "user" ? skillCommands : undefined,
-          }),
-        )
+      if (sourceMatches(markdown, expansion)) {
+        return true;
+      }
+      if (
+        canFastRejectMarkdown({
+          owner: expansion,
+          markdown,
+          queryWords,
+          queryHasUnderscore,
+          queryHasColon,
+          queryFastRejectSafe,
+          hasSessionTitleReader: Boolean(readSessionTitle),
+          hasUserSkills: role === "user" && Boolean(skillCommands?.length),
+        })
+      ) {
+        return false;
+      }
+      return visibleMatches(
+        markdownVisibleTexts(expansion, markdown, {
+          mode: "document",
+          prepared: expansion.message ? prepareChatMessageRender(expansion.message) : undefined,
+          assistant: role === "assistant",
+          userSkillCommands: role === "user" ? skillCommands : undefined,
+        }),
       );
     }
     const text = extractTextCached(message);
@@ -137,10 +277,24 @@ export function compileTranscriptSearch(
     if (recoveredOutput !== undefined) {
       return visibleMatches(markdownVisibleTexts(message, recoveredOutput));
     }
-    if (sourceMatches(text)) {
+    if (sourceMatches(text, message)) {
       return true;
     }
     const prepared = prepareChatMessageRender(message);
+    if (
+      canFastRejectMarkdown({
+        owner: prepared.displayMarkdown === text ? message : prepared,
+        markdown: prepared.displayMarkdown,
+        queryWords,
+        queryHasUnderscore,
+        queryHasColon,
+        queryFastRejectSafe,
+        hasSessionTitleReader: Boolean(readSessionTitle),
+        hasUserSkills: prepared.normalizedMessage.role === "user" && Boolean(skillCommands?.length),
+      })
+    ) {
+      return false;
+    }
     return visibleMatches(
       markdownVisibleTexts(message, prepared.displayMarkdown, {
         prepared,

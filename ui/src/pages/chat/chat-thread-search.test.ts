@@ -246,3 +246,28 @@ describe("recovered command output", () => {
     },
   );
 });
+
+it("matches JSON spacing and GitHub refs while skipping markdown parse for unmatched messages", () => {
+  const unmatched = assistant(
+    "### Summary\n\nChecked **service** with `code` and [link](https://example.com).",
+    1_000,
+  );
+  const spacedJson = assistant('{"status" : "ready"}', 1_001);
+  const githubRef = assistant("See openclaw/openclaw PR #1234 for context.", 1_002);
+  const formattedUnderscore = assistant("Check **rollback_plan** and `v2`.", 1_003);
+  expect(
+    messagesOf(
+      messageGroups({ messages: [unmatched, spacedJson], searchQuery: '"status": "ready"' }),
+    ),
+  ).toEqual([spacedJson]);
+  expect(
+    messagesOf(
+      messageGroups({ messages: [unmatched, githubRef], searchQuery: "openclaw/openclaw#1234" }),
+    ),
+  ).toEqual([githubRef]);
+  expect(
+    messagesOf(
+      messageGroups({ messages: [unmatched, formattedUnderscore], searchQuery: "rollback_plan" }),
+    ),
+  ).toEqual([formattedUnderscore]);
+});
