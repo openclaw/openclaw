@@ -1,0 +1,66 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, assert, expect, it } from "vitest";
+import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
+import { mkdirSafeDir, usePluginTempDir } from "../plugins/test-helpers/fs-fixtures.js";
+import { validateConfigObjectWithPluginsAsync } from "./validation.js";
+
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-bundle-validation");
+
+async function validateWithEmptyManifest(enabled: boolean, channels?: Record<string, unknown>) {
+  const root = makeTempDir();
+  const env = { HOME: root, OPENCLAW_STATE_DIR: root, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" };
+  const installPath = path.join(root, "extensions", "managed-bundle");
+  const manifestPath = path.join(installPath, ".cursor-plugin", "plugin.json");
+  mkdirSafeDir(path.dirname(manifestPath));
+  fs.writeFileSync(manifestPath, "");
+
+  const result = await validateConfigObjectWithPluginsAsync(
+    {
+      plugins: { allow: ["notes"], entries: { notes: { enabled, config: { vault: "demo" } } } },
+      channels,
+    },
+    {
+      env,
+      loadPluginMetadataSnapshotAsync: async (config) => ({
+        manifestRegistry: loadPluginManifestRegistryCore({
+          config,
+          env,
+          installRecords: {
+            notes: { source: "clawhub", clawhubFamily: "bundle-plugin", installPath },
+          },
+        }),
+        installedPluginRecordIds: new Set(["notes"]),
+      }),
+    },
+  );
+  return { result, manifestPath };
+}
+
+it.each([true, false])(
+  "warns about an empty installed bundle manifest and keeps its settings (enabled: %s)",
+  async (enabled) => {
+    const { result, manifestPath } = await validateWithEmptyManifest(enabled);
+    if (!result.ok) {
+      assert.fail(result.issues.map((issue) => `${issue.path}: ${issue.message}`).join("\n"));
+    }
+    expect(result.config.plugins).toMatchObject({
+      allow: ["notes"],
+      entries: { notes: { enabled, config: { vault: "demo" } } },
+    });
+    const warning = result.warnings.find(({ message }) => message.includes(manifestPath));
+    expect(warning?.message).toContain("notes");
+  },
+);
+
+it("still rejects an unrelated unknown channel when an installed bundle manifest is empty", async () => {
+  const { result } = await validateWithEmptyManifest(true, {
+    "missing-channel": { enabled: true },
+  });
+  expect(result).toMatchObject({
+    ok: false,
+    issues: expect.arrayContaining([
+      { path: "channels.missing-channel", message: "unknown channel id: missing-channel" },
+    ]),
+  });
+});
