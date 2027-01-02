@@ -35,6 +35,7 @@ type SessionContextReportSnapshot = {
   report: SessionSystemPromptReport | null;
   cost: SessionCostTotal | null;
   loading: boolean;
+  loaded: boolean;
   failed: boolean;
   offline: boolean;
   blockedReason?: string;
@@ -92,6 +93,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     report: null,
     cost: null,
     loading: canRead(),
+    loaded: false,
     failed: false,
     offline: gateway.snapshot.phase !== "connected",
     ...(gateway.snapshot.phase === "connected" && !canRead()
@@ -193,6 +195,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
               ? entry.snapshot.cost
               : null,
           loading: false,
+          loaded: true,
           failed: false,
           offline: false,
         };
@@ -215,6 +218,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           report: transient ? entry.snapshot.report : null,
           cost: transient ? entry.snapshot.cost : null,
           loading: false,
+          loaded: transient ? entry.snapshot.loaded : false,
           failed: true,
           offline: false,
         };
@@ -264,7 +268,12 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       const next = empty();
       entry.snapshot =
         kept && !next.blockedReason && entry.target.sessionId
-          ? { ...next, report: entry.snapshot.report, cost: entry.snapshot.cost }
+          ? {
+              ...next,
+              report: entry.snapshot.report,
+              cost: entry.snapshot.cost,
+              loaded: entry.snapshot.loaded,
+            }
           : next;
     }
     changes.publish();

@@ -736,6 +736,7 @@ it.each(["sessionId", "model", "provider"] as const)(
       report: null,
       cost: null,
       loading: false,
+      loaded: true,
       failed: false,
       offline: false,
     });

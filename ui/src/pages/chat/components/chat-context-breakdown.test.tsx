@@ -128,9 +128,11 @@ it("subtracts embedded prompt sections once, and leaves unmeasured and inconsist
 
 it("keeps total usage when session replacement rejects a report from another incarnation", async () => {
   const first = createDeferredCore<ReturnType<typeof usage>>();
+  const revalidate = createDeferredCore<ReturnType<typeof usage>>();
   const request = createGatewayRequestMock()
     .mockReturnValueOnce(first.promise)
-    .mockResolvedValue(usage("second", "retired"));
+    .mockResolvedValueOnce(usage("second", "retired"))
+    .mockReturnValueOnce(revalidate.promise);
   const { gateway } = usageGateway(request);
   const [session, setSession] = createSignal<GatewaySessionRow>({
     key: "agent:main:first",
@@ -145,6 +147,7 @@ it("keeps total usage when session replacement rejects a report from another inc
       limit={1000000}
       approximate={session().totalTokensFresh === false}
       popover
+      loadingFallback={<div data-loading-skeleton="true" />}
     />
   ));
   await expect.poll(() => request.mock.calls.length).toBe(1);
@@ -162,7 +165,12 @@ it("keeps total usage when session replacement rejects a report from another inc
   expect(view.container.querySelectorAll("[data-context-category]")).toHaveLength(0);
   setSession((current) => ({ ...current, totalTokens: 80000, totalTokensFresh: false }));
   flush();
+  await expect.poll(() => request.mock.calls.length).toBe(3);
+  expect(total.isConnected).toBe(true);
+  expect(view.container.querySelector("[data-loading-skeleton]")).toBeNull();
   expect(total.getAttribute("aria-valuetext")).toBe("~80k of 1M tokens");
+  revalidate.resolve(usage("second", "retired"));
+  await revalidate.promise;
 });
 
 it("shows context from the provider that answered after a model fallback", async () => {
@@ -591,6 +599,11 @@ it("keeps the meter without showing estimates from an older route", async () => 
     expect(meter.getAttribute("aria-valuemax")).toBe("100000");
     expect(view.container.querySelector("[data-context-category]")).toBeNull();
     expect(view.container.textContent).not.toContain("Send a message to capture one");
+    request.mockReturnValueOnce(new Promise(() => {}));
+    view.container.querySelector<HTMLButtonElement>(".chat-context__refresh")!.click();
+    await expect.poll(() => request.mock.calls.length).toBe(2);
+    expect(view.container.querySelector(".chat-context-page--loading")).toBeNull();
+    expect(view.container.querySelector("[data-context-category]")).toBeNull();
   } finally {
     view.unmount();
   }

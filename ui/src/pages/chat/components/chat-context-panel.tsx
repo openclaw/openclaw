@@ -594,7 +594,7 @@ function ChatContextPage(props: {
                       })
                     : category,
                 )
-              : result().loading
+              : result().loading && !result().loaded
                 ? (["messages", "files", "tools", "skills", "system"] as const).map((id) => ({
                     id,
                     tokens: null,
@@ -614,9 +614,10 @@ function ChatContextPage(props: {
                   ? "chat.sessionDetails.contextError"
                   : "chat.sessionDetails.contextUnavailable",
             );
+          const initialLoading = () => result().loading && !result().loaded;
           return (
             <Show
-              when={usage() || result().report || result().loading}
+              when={usage() || result().report || initialLoading()}
               fallback={
                 <ContextEmpty
                   message={reportStatus()}
@@ -626,11 +627,11 @@ function ChatContextPage(props: {
             >
               <ContextInspector
                 usage={usage()}
-                reportStatus={!result().report && !result().loading ? reportStatus() : undefined}
+                reportStatus={!result().report && !initialLoading() ? reportStatus() : undefined}
                 retryReport={result().failed}
                 categories={categories()}
                 deferred={deferred()}
-                loading={result().loading && !result().report}
+                loading={initialLoading()}
                 refreshing={result().loading}
                 connected={props.presented && !result().offline}
                 compaction={props.details}
