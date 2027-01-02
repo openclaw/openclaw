@@ -39,7 +39,6 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   const { timedOutDuringToolExecution, timedOutDuringCompaction } = projectAgentRunAttemptTerminal(
     input.attempt.terminal,
   );
-  const modelSilent = didModelStaySilent(input.attempt);
   const unfinishedWorkTimeout =
     terminalTimedOut &&
     (timedOutDuringToolExecution || timedOutDuringCompaction) &&
@@ -58,10 +57,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     }) &&
     (!hasRunContinuationEvidence(input.attempt) || input.runParams.oneShotCliRun === true);
   if (
-    (!timeoutFinal &&
-      !input.terminalPrepared.timedOutDuringPrompt &&
-      !unfinishedWorkTimeout &&
-      !modelSilent) ||
+    (!timeoutFinal && !input.terminalPrepared.timedOutDuringPrompt && !unfinishedWorkTimeout) ||
     (!unfinishedWorkTimeout &&
       !timeoutFinal &&
       (input.terminalPrepared.hasSuccessfulFinalAssistantAfterPromptTimeout ||
@@ -77,7 +73,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
       ? replayInvalid
         ? "This request timed out. Check what already happened before trying again."
         : "Context compaction timed out before a response was generated. Please try again."
-      : modelSilent
+      : didModelStaySilent(input.attempt)
         ? silentModelNotice(
             Boolean(input.terminalPrepared.runToolSummary?.calls) ||
               input.attempt.replayMetadata.hadPotentialSideEffects,

@@ -392,6 +392,27 @@ it.each([
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("timeoutSeconds"));
 });
 
+it("shows one message when the provider itself reports the timeout", async () => {
+  const assistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    errorMessage: "request timed out",
+    content: [],
+  });
+  const { result } = await resolveTerminal({
+    terminal: { kind: "ok" },
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+    replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+  });
+  expect(result.payloads).toEqual([
+    expect.objectContaining({
+      text: expect.stringContaining("The model didn't answer before this request's time limit."),
+      isError: true,
+    }),
+  ]);
+});
+
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
   const text = "Completed answer must not escape an external cancellation.";
   const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
