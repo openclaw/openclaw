@@ -68,8 +68,8 @@ it.each([
   },
 );
 
-it("does not freeze a queued reply before the actual outbound path formats it", () => {
-  const prepared = createFollowupPayloadPreparer({
+it("does not freeze a queued reply before the actual outbound path formats it", async () => {
+  const prepared = await createFollowupPayloadPreparer({
     cfg: {},
     originatingChannel: "signal",
     originatingReplyToMode: "off",

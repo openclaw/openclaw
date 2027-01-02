@@ -385,6 +385,32 @@ it("keeps surviving media and appends a named receipt for each dropped item", as
   expect(payload).toEqual(original);
 });
 
+it.each([
+  { voice: "missing", expected: undefined },
+  { voice: "surviving", expected: true },
+  { voice: "explicit", expected: true },
+])(
+  "keeps voice delivery scoped to its source after staging ($voice)",
+  async ({ voice, expected }) => {
+    const missing = "./out/missing.ogg";
+    const recording = "./out/recording.mp3";
+    const staged = "/tmp/outbound-media/recording.mp3";
+    resolveOutboundAttachmentFromUrl
+      .mockRejectedValueOnce(new LocalMediaAccessError("not-found", "missing test fixture"))
+      .mockResolvedValueOnce({ path: staged, contentType: "audio/mpeg" });
+    const payload: ReplyPayload = { mediaUrls: [missing, recording], audioAsVoice: true };
+    if (voice !== "explicit") {
+      setReplyPayloadMetadata(payload, {
+        toolVoiceMediaUrls: [voice === "missing" ? missing : recording],
+      });
+    }
+    const result = await createTestReplyMediaNormalizer()(payload);
+    expectMedia(result, staged, [staged]);
+    expect(result.audioAsVoice).toBe(expected);
+    expect(payload.audioAsVoice).toBe(true);
+  },
+);
+
 it("threads requester context into shared outbound media access", async () => {
   const requester = {
     cfg: {},

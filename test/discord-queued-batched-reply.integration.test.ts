@@ -24,7 +24,7 @@ it("quotes the source only on the first chunk of a queued Discord batch unless e
       createTestRegistry([{ pluginId: "discord", source: "test", plugin: discordPlugin }]),
     );
     for (const explicit of [false, true]) {
-      const [payload] = resolveFollowupDeliveryPayloads({
+      const [payload] = await resolveFollowupDeliveryPayloads({
         cfg,
         originatingChannel: "discord",
         originatingReplyToMode: "batched",

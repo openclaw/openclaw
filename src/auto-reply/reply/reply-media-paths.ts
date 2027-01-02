@@ -50,6 +50,7 @@ import {
   type ReplyMediaFailure,
 } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { reconcileReplyVoiceMedia } from "./reply-media-dedupe.js";
 
 const FILE_URL_RE = /^file:/i;
 const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
@@ -645,12 +646,13 @@ export function applyPreparedReplyMedia(
       : undefined,
     ...(normalizedMedia.length > 0 && hasTrustedLocalMedia ? { trustedLocalMedia: true } : {}),
   });
-  return setReplyPayloadMetadata(normalized, {
+  setReplyPayloadMetadata(normalized, {
     replyMediaSourceUrls,
     ...(mediaFailures.length > 0
       ? { assistantMediaFailures, assistantMediaFailureSources: failureSources }
       : {}),
   });
+  return reconcileReplyVoiceMedia(normalized);
 }
 
 export function createReplyMediaPathNormalizer(
