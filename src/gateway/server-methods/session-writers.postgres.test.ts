@@ -13,12 +13,6 @@ import {
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createRunToolUsageRecorder } from "../../agents/tool-usage-recorder.js";
 import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
-import { buildConversationIdentity } from "../../config/sessions/conversation-identity.js";
-import {
-  readConversation,
-  registerConversationAddresses,
-} from "../../config/sessions/conversation-registry.js";
-import { resolveConversationRouteFingerprint } from "../../config/sessions/conversation-route-fingerprint.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
@@ -30,16 +24,10 @@ import {
 import { captureSessionPendingInputWorkerCustody as capture } from "../../config/sessions/session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker as withWorker } from "../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import { createSessionActorFactory } from "../../config/sessions/session-actor-durable.js";
-import { captureSessionEntryCurrentCheckAsyncInternal } from "../../config/sessions/session-entry-current-check.js";
 import { patchSessionEntryInWorker } from "../../config/sessions/session-entry-patch.js";
 import { withSessionEntriesFromStoresInWorker as readEntries } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntrySourceAssertion } from "../../config/sessions/session-entry-source-authority.js";
 import { createUserPendingInput as userInput } from "../../config/sessions/session-pending-input.test-support.js";
-import {
-  composeSessionSourceAssertion,
-  createDynamicSessionSourceAssertion,
-  type SessionSourceAssertion,
-} from "../../config/sessions/session-source-authority.js";
 import { readSessionTranscriptCohort as readHistory } from "../../config/sessions/session-transcript-read-cohort.js";
 import { waitForSessionTranscriptIndexReconcilesInStateDir as waitForIndex } from "../../config/sessions/session-transcript-reconcile.js";
 import { appendSessionTurnInWorker } from "../../config/sessions/session-turn.js";
@@ -82,7 +70,11 @@ import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-han
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
 import { createSessionAbortPersistence } from "./session-abort-persistence.js";
-import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
+import {
+  bindGatewayRequestHandlerMutationAuthority,
+  bindInProcessRequestMutationAuthority,
+} from "./session-mutation-guards.js";
+import { capturePatchGuard, fixedEntrySources } from "./session-writers.sources.test-support.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
@@ -523,18 +515,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       [b.scope.sessionId],
     );
     const preparing = vi.fn();
-    const source = composeSessionSourceAssertion(
-      [c, d].map(({ scope }) =>
-        captureSessionEntrySourceAssertion({
-          scope,
-          expected: { sessionId: scope.sessionId },
-          fields: ["sessionId", "label"],
-          assertCurrent: checkCurrent,
-          assertHostCurrent: preparing,
-          refuse: () => expect.fail("Source changed during the patch"),
-        }),
-      ),
-    );
+    const source = fixedEntrySources([c.scope, d.scope], preparing);
     using earlier = await reserve(d);
     const write = (target: Chat, label: string) =>
       track(
@@ -581,80 +562,29 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     "separate mutation guard",
   ])("keeps the %s lookup exclusive across chats", async (lookup) => {
     const [a, b] = pair();
-    const address = {
-      channel: "slack",
-      accountId: "default",
-      kind: "channel" as const,
-      peerId: "channel:C_SYNTHETIC",
-      sessionKey: null,
-    };
-    const { agentId, sessionKey, sessionId, storePath } =
-      lookup === "cross-store" ? chat(undefined, "secondary").scope : b.scope;
-    let conversation;
-    if (lookup === "conversation guard") {
-      const identity = buildConversationIdentity({ ...address, deliveryTarget: address.peerId });
-      assert(identity);
-      await registerConversationAddresses(b.scope, [identity]);
-      const row = await readConversation(b.scope, identity.conversationRef);
-      assert(row);
-      conversation = {
-        conversationRef: identity.conversationRef,
-        expectedRouteFingerprint: resolveConversationRouteFingerprint(row),
-      };
+    const scope = lookup === "cross-store" ? chat(undefined, "secondary").scope : b.scope;
+    using guard = await capturePatchGuard(scope, lookup);
+    const blocked = await hold();
+    await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
+    using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
+    const patch = track(
+      applySessionEntryOperation(
+        b.scope,
+        { kind: "fields", patch: { label: "unbound" } },
+        { workerGuard: guard.workerGuard, skipMaintenance: true },
+      ),
+    );
+    if (earlier) {
+      await poll(pending(b.scope.storePath)).toBe(1);
+      guard.select();
+      earlier.release();
     }
-    const check = await captureSessionEntryCurrentCheckAsyncInternal({
-      agentId,
-      storePath,
-      ...(lookup.endsWith("session ID") ? { sessionId } : { sessionKey }),
-      alternatives: lookup === "unbound conversation" ? [{ conversations: [address] }] : undefined,
-    });
-    try {
-      const blocked = await hold();
-      await gate!.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-      using earlier = lookup === "dynamic session ID" ? await reserve(b) : undefined;
-      let selected: SessionSourceAssertion | undefined;
-      let source: SessionSourceAssertion = earlier
-        ? createDynamicSessionSourceAssertion(
-            () => selected,
-            () => expect.fail("Source changed during preparation"),
-          )
-        : check.source;
-      if (lookup === "mixed native source") {
-        source = composeSessionSourceAssertion([
-          source,
-          Object.assign(() => {}, { nativeSource: true }),
-        ]);
-      }
-      if (lookup === "opaque source") {
-        source = composeSessionSourceAssertion([source], (checkSource) => checkSource(), {
-          hasOpaqueCheck: true,
-        });
-      }
-      if (lookup === "custom source check") {
-        source = composeSessionSourceAssertion([source], (checkSource) => checkSource());
-      }
-      const assertMutationAllowed = lookup === "separate mutation guard" ? checkCurrent : undefined;
-      const patch = track(
-        applySessionEntryOperation(
-          b.scope,
-          { kind: "fields", patch: { label: "unbound" } },
-          { workerGuard: { source, conversation, assertMutationAllowed }, skipMaintenance: true },
-        ),
-      );
-      if (earlier) {
-        await poll(pending(storePath)).toBe(1);
-        selected = check.source;
-        earlier.release();
-      }
-      await poll(blocked).toBe(1);
-      const later = send(a, "later");
-      await poll(pending(a.scope.storePath)).toBe(1);
-      await gate!.query("ROLLBACK");
-      expect(await patch).toMatchObject({ label: "unbound" });
-      await later;
-    } finally {
-      check.release();
-    }
+    await poll(blocked).toBe(1);
+    const later = send(a, "later");
+    await poll(pending(a.scope.storePath)).toBe(1);
+    await gate!.query("ROLLBACK");
+    expect(await patch).toMatchObject({ label: "unbound" });
+    await later;
   });
   it.each(["flush", "first seen"])(
     "commits tool usage (%s) while another chat is blocked",
@@ -1075,7 +1005,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     );
     expect((await exact(target))?.activeWriterRunId).toBe(runId);
   });
-  it.each(["embedded", "whole-chat", "device"])(
+  it.each(["embedded", "whole-chat", "device", "in-process"])(
     "replies to %s Stop after saving killed while another chat is blocked",
     async (kind) => {
       const runId = randomUUID();
@@ -1093,7 +1023,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
             ? Promise.resolve(stopSession(sessionKey, respond, undefined, { runId }, null))
             : rpc.invokeChatAbortHandler({
                 handler:
-                  kind === "device"
+                  kind === "device" || kind === "in-process"
                     ? async (options) => {
                         const caller = captureGatewayDeviceRevocation(
                           options.context,
@@ -1105,6 +1035,20 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
                             ...options,
                             hasCurrentClientAuthority: caller.isCurrent,
                           };
+                          if (kind === "in-process") {
+                            const guard = captureSessionEntrySourceAssertion({
+                              scope,
+                              fields: ["sessionId"],
+                              expected: { sessionId },
+                              assertCurrent: checkCurrent,
+                              refuse: () => expect.fail("Requester changed during Stop"),
+                            });
+                            bindInProcessRequestMutationAuthority(
+                              Object.assign(request, { sessionMutationCommitGuard: guard }),
+                              undefined,
+                              undefined,
+                            );
+                          }
                           await handler(
                             bindGatewayRequestHandlerMutationAuthority(
                               request,

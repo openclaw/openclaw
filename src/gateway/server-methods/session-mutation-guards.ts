@@ -73,6 +73,20 @@ function captureDeviceSourceAssertion({
   };
 }
 
+function withRequestSignal(
+  signal: AbortSignal | undefined,
+  sources: readonly (SessionSourceAssertion | undefined)[],
+) {
+  return composeSessionSourceAssertion(
+    sources,
+    (assertSources) => {
+      signal?.throwIfAborted();
+      assertSources();
+    },
+    { hasOpaqueCheck: false },
+  );
+}
+
 export function readGatewayRequestMutationAuthority(
   options: RequestMutationOptions,
 ): GatewayRequestMutationAuthority {
@@ -82,14 +96,9 @@ export function readGatewayRequestMutationAuthority(
   }
   const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
   const assertNotAborted = processOnlySessionSource(() => signal?.throwIfAborted());
-  const assertLifetimeCurrent = composeSessionSourceAssertion(
-    [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
-    (assertSource) => {
-      assertNotAborted();
-      assertSource();
-    },
-    { hasOpaqueCheck: false },
-  );
+  const assertLifetimeCurrent = withRequestSignal(signal, [
+    captureExternalSessionCommitGuard(sessionMutationCommitGuard),
+  ]);
   const assertAdmittedInputCurrent =
     sessionMutationCommitGuard ?? captureWakeSourceAssertion(options);
   const lifetime = {
@@ -139,10 +148,7 @@ export function bindInProcessRequestMutationAuthority<T extends GatewayRequestOp
     (!options.hasCurrentClientAuthority ||
       readGatewayDeviceRevocationGuard(options.hasCurrentClientAuthority))
   ) {
-    const assertLifetimeCurrent = composeSessionSourceAssertion([commitGuard], (assertSource) => {
-      signal?.throwIfAborted();
-      assertSource();
-    });
+    const assertLifetimeCurrent = withRequestSignal(signal, [commitGuard]);
     bindRequestMutationAuthority(options, {
       family: "worker",
       assertPreparationCurrent: () => signal?.throwIfAborted(),
@@ -197,18 +203,11 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
     method === "config.set" || method === "config.apply" || method === "config.patch"
       ? captureDeviceSourceAssertion(request)
       : undefined;
-  const assertCurrent = composeSessionSourceAssertion(
-    [
-      source.family === "worker" ? source.assertWorkerCurrent : undefined,
-      assertConfigWriterCurrent,
-      captureExternalSessionCommitGuard(handler.sessionMutationCommitGuard),
-    ],
-    (assertSources) => {
-      signal?.throwIfAborted();
-      assertSources();
-    },
-    { hasOpaqueCheck: false },
-  );
+  const assertCurrent = withRequestSignal(signal, [
+    source.family === "worker" ? source.assertWorkerCurrent : undefined,
+    assertConfigWriterCurrent,
+    captureExternalSessionCommitGuard(handler.sessionMutationCommitGuard),
+  ]);
   const authority: GatewayRequestMutationAuthority = {
     assertPreparationCurrent: source.assertPreparationCurrent,
     questionCallerRead: source.questionCallerRead,
