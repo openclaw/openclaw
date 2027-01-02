@@ -338,6 +338,44 @@ it.each(["darwin", "linux"])(
   },
 );
 
+it.each([
+  { args: ["./named.sh"], commandText: '/bin/sh -lc "./named.sh"', allowed: true },
+  { args: ["./named.sh\u00a0"], commandText: '/bin/sh -lc "./named.sh\u00a0"', allowed: false },
+  { args: ["./named.sh", ""], commandText: '/bin/sh -lc ./named.sh ""', allowed: false },
+])(
+  "checks the complete prepared invocation $commandText",
+  async ({ args, commandText, allowed }) => {
+    const { request, target } = createDirectNodeRun();
+    const command = "./named.sh";
+    const argv = ["/bin/sh", "-lc", ...args];
+    callGatewayToolMock.mockResolvedValueOnce({
+      file: { version: 1, agents: { main: { allowlist: [{ pattern: "/tmp/work/named.sh" }] } } },
+    });
+    const result = await analyzeNodeApprovalRequirement({
+      request: { ...request, command },
+      target: { ...target, platform: "linux", argv: ["/bin/sh", "-lc", command] },
+      prepared: {
+        argv,
+        rawCommand: commandText,
+        cwd: request.workdir,
+        agentId: "main",
+        sessionKey: undefined,
+        plan: {
+          argv,
+          commandText,
+          commandPreview: command,
+          cwd: request.workdir ?? null,
+          agentId: "main",
+          sessionKey: null,
+        },
+      },
+      hostSecurity: "allowlist",
+      hostAsk: "on-miss",
+    });
+    expect(result.allowlistSatisfied).toBe(allowed);
+  },
+);
+
 it.each(["pwsh.exe", "powershell.exe", "bash.exe"])(
   "inspects the prepared Windows %s payload before requesting approval",
   async (shell) => {

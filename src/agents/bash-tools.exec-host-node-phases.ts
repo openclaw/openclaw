@@ -49,6 +49,7 @@ import {
 } from "../infra/exec-command-resolution.js";
 import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
+  extractBindableShellWrapperInlineCommand,
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
   resolveShellWrapperTransportArgv,
@@ -60,10 +61,7 @@ import {
   type NodeAllowAlwaysCoverage,
   type PreparedRunExecPolicy,
 } from "../infra/system-run-approval-context.js";
-import {
-  extractShellCommandFromArgv,
-  resolveSystemRunCommandRequest,
-} from "../infra/system-run-command.js";
+import { extractShellCommandFromArgv } from "../infra/system-run-command.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { matchesDeniedSshNode } from "../shared/ssh-nodes.js";
 import { resolveNodeAutoApprovalEligibility } from "./bash-tools.exec-host-node-approval-eligibility.js";
@@ -625,16 +623,17 @@ export async function analyzeNodeApprovalRequirement(params: {
 }): Promise<NodeApprovalAnalysis> {
   const approvalCommand = params.prepared.rawCommand;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
-  const preparedCommand = resolveSystemRunCommandRequest({
-    command: params.prepared.argv,
-    rawCommand: params.prepared.rawCommand,
-  });
-  const preparedShellPayload = preparedCommand.ok
-    ? preparedCommand.shellPayload
-    : extractShellCommandFromArgv(params.prepared.argv);
+  const preparedArgv = params.prepared.argv;
+  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
   const windows = isWindowsNodePlatform(params.target.platform);
-  const transportArgv =
-    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
+  const transportArgv = resolveShellWrapperTransportArgv(preparedArgv) ?? preparedArgv;
+  const posixTransport =
+    !windows && preparedArgv[0] === transport[0] && preparedArgv[1] === transport[1];
+  const preparedShellPayload = posixTransport
+    ? preparedArgv.length === transport.length
+      ? extractBindableShellWrapperInlineCommand(preparedArgv, preparedArgv[2])
+      : null
+    : extractShellCommandFromArgv(preparedArgv);
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
   const unresolvedDispatch = new Map<string, ShellLauncher>();
   const evaluateCommand = (
@@ -690,10 +689,9 @@ export async function analyzeNodeApprovalRequirement(params: {
     )?.allowlistEval ?? baseAllowlistEval;
   // The prepared shell is transport. Its analyzed payload determines whether
   // the starting directory is trustworthy, including any nested wrappers.
-  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
   const sameArgv =
-    transport.length === params.prepared.argv.length &&
-    transport.every((arg, index) => arg === params.prepared.argv[index]);
+    transport.length === preparedArgv.length &&
+    transport.every((arg, index) => arg === preparedArgv[index]);
   const isNodeTransport = preparedShellPayload === params.request.command && sameArgv;
   const uncertainCwd = isNodeTransport
     ? autoReviewBindingEval.uncertainCwd === true
@@ -707,7 +705,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   if (
     !params.target.machine &&
     !sameArgv &&
-    (dispatch.length || transportArgv.length !== params.prepared.argv.length)
+    (dispatch.length || transportArgv.length !== preparedArgv.length)
   ) {
     throw new Error(
       "The node changed the requested wrapper command. OpenClaw stopped before execution.",
@@ -936,7 +934,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     );
   }
   const autoReviewEligibility = resolveNodeAutoApprovalEligibility({
-    argv: params.prepared.argv,
+    argv: preparedArgv,
     shellPayload: preparedShellPayload,
     platform: params.target.platform,
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
