@@ -1,3 +1,4 @@
+import { SESSION_EXPANDED_PARTICIPANT_LIMIT } from "../../../packages/gateway-protocol/src/session-limits.js";
 import type { SessionsListResult } from "../api/types.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { sessionSelfOwner, type SessionOwnerOption } from "../lib/session-owner.ts";
@@ -108,6 +109,7 @@ export function applySidebarSessionOwnerFilter(input: {
   selectedOwnerId: string | null;
   selectedProfileId?: string;
   self?: { id: string; name?: string; avatarUrl?: string } | null;
+  singleSharingIdentity?: boolean;
 }): {
   rows: SidebarRecentSession[];
   ownerOptions: readonly SessionOwnerOption[];
@@ -123,8 +125,20 @@ export function applySidebarSessionOwnerFilter(input: {
   const ownerOptions = selfOwner
     ? [selfOwner, ...facetOwners.filter((owner) => owner.id !== selfOwner.id)]
     : facetOwners;
+  const soleUser =
+    input.singleSharingIdentity === true &&
+    input.ownerFacet?.every((owner) => owner.type === "human" && owner.id === selfId) === true &&
+    !findSidebarSessionInTree(input.projected, (row) => {
+      const known = row.expandedParticipants ?? row.participants ?? [];
+      const count = row.participantCount ?? known.length;
+      return (
+        count > known.length ||
+        count >= SESSION_EXPANDED_PARTICIPANT_LIMIT - 1 ||
+        known.some(({ identity }) => identity.type === "profile" && identity.id !== selfId)
+      );
+    });
   const ownershipVisibility = {
-    filters: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, false),
+    filters: !soleUser && hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, false),
     avatars: hasMultipleSidebarSessionIdentities(ownerOptions, input.projected, true),
   };
   const activeOwnerId = input.selectedOwnerId?.trim() || null;
