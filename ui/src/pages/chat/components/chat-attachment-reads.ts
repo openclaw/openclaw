@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "@openclaw/retry";
 import type { ApplicationConfigCapability } from "../../../app/config.ts";
 import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { t } from "../../../i18n/index.ts";
@@ -20,6 +21,7 @@ import {
 registerChatComposerEnglish();
 
 const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
+const CHAT_ATTACHMENT_IMPORT_TIMEOUT_MS = 30_000;
 
 type ChatAttachmentReadDestination = {
   getAttachments: () => ChatAttachment[];
@@ -417,7 +419,11 @@ export function readChatAttachmentFile(
     };
     reads.updateProgress(entry, 0);
   } else if (imageLimit !== undefined && file.type.startsWith("image/") && file.size > imageLimit) {
-    void retryControlUiImport(() => import("./chat-attachment-image-resize.ts"))
+    timer = setTimeout(onTimeout, CHAT_ATTACHMENT_IMPORT_TIMEOUT_MS);
+    void racePromiseWithAbortSignal(
+      retryControlUiImport(() => import("./chat-attachment-image-resize.ts"), preparation.signal),
+      preparation.signal,
+    )
       .then(({ resizeChatAttachmentImage }) =>
         resizeChatAttachmentImage(file, imageLimit, preparation.signal, setProcessing),
       )

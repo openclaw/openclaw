@@ -556,6 +556,31 @@ describe("chat attachment read failures", () => {
     expect(h.attachments).toHaveLength(1);
   });
 
+  it.each(["timeout", "remove"] as const)(
+    "releases Send on resize import %s and ignores late module readiness",
+    async (outcome) => {
+      fakeTimers();
+      const held = createDeferred<typeof import("./chat-attachment-image-resize.ts")>();
+      vi.spyOn(chunks, "retryControlUiImport").mockReturnValueOnce(held.promise);
+      const created = mockResizeWorker((worker) => worker.complete());
+      const h = readFixture();
+      const pending = vi.fn(h.props.onPendingReadsChange);
+      h.paste([resizePngFixture()], { onPendingReadsChange: pending });
+      expect(h.reads.pendingReads).toBe(1);
+      if (outcome === "remove") {
+        h.reads.remove(expectDefined(h.reads.project([])[0], "pending image"));
+      }
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(h.reads.pendingReads).toBe(0);
+      expect(h.reads.project([])).toHaveLength(0);
+      held.resolve(await import("./chat-attachment-image-resize.ts"));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(created).not.toHaveBeenCalled();
+      expect(h.attachments).toHaveLength(0);
+      expect(pending.mock.calls).toEqual([[1], [-1]]);
+    },
+  );
+
   it("gives each queued resize its own processing timeout", async () => {
     fakeTimers();
     const first = createDeferred<ResizeWorker>();
