@@ -941,6 +941,17 @@ describe("the emitted Astra binding", () => {
     ).rejects.toThrow("Astra wire predicates must cover the exact catalog models");
   });
 
+  it("rejects an exact wire filter on the typed Sol registration", async () => {
+    const [exportStem, route] = inventory[2];
+    const invalid = [
+      exportStem,
+      { ...route, wireModelIds: ["gpt-6-sol"] },
+    ] as unknown as ProfileRegistration;
+    await expect(
+      generateModelProfileModules([inventory[0], inventory[1], invalid], host),
+    ).rejects.toThrow("Exact OpenAI route wire filters are only supported for Astra");
+  });
+
   it("rejects a private ancestor shared by Sol", async () => {
     const [familyEntry, astraEntry, [solStem, solRoute]] = putAstraLayer();
     await expect(

@@ -109,6 +109,7 @@ function generatedSourceLists(source: string) {
 }
 
 type Profile = Record<string, unknown>;
+const astraRouteSource = "extensions/openai/model-route-contract.ts";
 const astraName = "openai-gpt-6-astra";
 const astraClass = "openclaw:" + astraName;
 const astraSymbol = "OPENAI_GPT6_ASTRA_MODEL_PROFILE";
@@ -128,25 +129,74 @@ function isAstraClassSelector(selector: Node | null | undefined) {
   );
 }
 
-function hasAstraChatScope(value: unknown) {
-  if (!record(value)) {
-    return false;
+function readAuthoredAstraRoute(source: string | undefined) {
+  if (!source) {
+    return undefined;
   }
-  const { modelIds, ...scope } = value;
-  return (
-    isDeepStrictEqual(scope, { providers: ["openai"], classes: [astraClass], tasks: ["chat"] }) &&
-    (modelIds === undefined ||
-      (Array.isArray(modelIds) &&
-        modelIds.length > 0 &&
-        modelIds.every(
-          (model) =>
-            record(model) &&
-            Object.keys(model).length === 1 &&
-            typeof model.exact === "string" &&
-            model.exact.length > 0 &&
-            model.exact.trim() === model.exact,
-        )))
-  );
+  const declaration = parse(source, { sourceType: "module", plugins: ["typescript"] })
+    .program.body.flatMap((statement) =>
+      statement.type === "ExportNamedDeclaration" &&
+      statement.declaration?.type === "VariableDeclaration" &&
+      statement.declaration.kind === "const"
+        ? statement.declaration.declarations
+        : [],
+    )
+    .find(({ id }) => id.type === "Identifier" && id.name === "OPENAI_GPT_6_ASTRA_PROFILE_ROUTE");
+  const expression =
+    declaration?.init?.type === "TSAsExpression" ? declaration.init.expression : declaration?.init;
+  if (expression?.type !== "ObjectExpression") {
+    return undefined;
+  }
+  const routeFields = new Map<string, Node>();
+  for (const property of expression.properties) {
+    if (property.type !== "ObjectProperty" || property.computed) {
+      return undefined;
+    }
+    const key =
+      property.key.type === "Identifier"
+        ? property.key.name
+        : property.key.type === "StringLiteral"
+          ? property.key.value
+          : undefined;
+    if (!key || routeFields.has(key)) {
+      return undefined;
+    }
+    routeFields.set(key, property.value);
+  }
+  const name = routeFields.get("profileName");
+  const parent = routeFields.get("parentProfileId");
+  const classId = routeFields.get("classId");
+  if (
+    name?.type !== "StringLiteral" ||
+    name.value !== astraName ||
+    parent?.type !== "StringLiteral" ||
+    classId?.type !== "StringLiteral" ||
+    classId.value !== astraClass
+  ) {
+    return undefined;
+  }
+  const wires = routeFields.get("wireModelIds");
+  const modelIds: { exact: string }[] = [];
+  if (wires) {
+    if (wires.type !== "ArrayExpression" || !wires.elements.length) {
+      return undefined;
+    }
+    for (const wire of wires.elements) {
+      if (wire?.type !== "StringLiteral" || !wire.value || wire.value.trim() !== wire.value) {
+        return undefined;
+      }
+      modelIds.push({ exact: wire.value });
+    }
+  }
+  return {
+    parent: parent.value,
+    appliesTo: {
+      providers: ["openai"],
+      classes: [classId.value],
+      tasks: ["chat"],
+      ...(wires ? { modelIds } : {}),
+    },
+  };
 }
 
 function compiledAncestors(sources: Map<string, string>, registry: Map<string, Profile>) {
@@ -155,6 +205,7 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
   if (!source?.includes("PLUGIN_MODEL_PROFILE_ANCESTORS")) {
     return ancestors;
   }
+  const authoredAstra = readAuthoredAstraRoute(sources.get(astraRouteSource));
   const symbols = new Map<string, Profile>();
   const privateSymbols = new Set<string>();
   const boundSymbols = new Set<string>();
@@ -220,9 +271,11 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
         id.name === astraSymbol &&
         namespace === "openclaw" &&
         name === astraName &&
-        !resource.requiredOwners &&
+        authoredAstra &&
+        resource.extends === authoredAstra.parent &&
+        resource.requiredOwners === undefined &&
         isDeepStrictEqual(resource.spec, {}) &&
-        hasAstraChatScope(resource.appliesTo)
+        isDeepStrictEqual(resource.appliesTo, authoredAstra.appliesTo)
       ) {
         compiledOnlyAstra = resource;
       }
@@ -314,6 +367,9 @@ function collect(sources: Map<string, string>) {
   const ancestors = compiledAncestors(sources, registry);
   const counts = new Map<string, number>();
   for (const [file, source] of sources) {
+    if (file === astraRouteSource) {
+      continue;
+    }
     const add = (rule: Rule, count = 1, owner = file) => {
       if (count > 0) {
         const key = `${rule} ${owner}`;
@@ -356,6 +412,7 @@ function readCounts(root: string, staged: boolean, ref?: string) {
         ...(staged ? [] : ["-t", "--others", "--exclude-standard"]),
         "--",
         ...inputs,
+        astraRouteSource,
         baselinePath,
       ];
   const sparse = new Set<string>();
@@ -375,7 +432,11 @@ function readCounts(root: string, staged: boolean, ref?: string) {
       }
       return file;
     })
-    .filter((file) => /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.generated\.ts$/u.test(file));
+    .filter(
+      (file) =>
+        file === astraRouteSource ||
+        /(?:^|\/)model-profiles\/[^/]+\.yml$|profile.*\.generated\.ts$/u.test(file),
+    );
   if (staged || ref) {
     return {
       counts: collect(loadRatchetSources(root, files, ref)),

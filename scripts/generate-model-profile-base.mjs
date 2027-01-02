@@ -9,6 +9,7 @@ import {
 import JSON5 from "json5";
 import { format } from "oxfmt";
 import {
+  OPENAI_GPT_6_ASTRA_MODEL_IDS,
   OPENAI_GPT_6_ASTRA_PROFILE_ROUTE,
   OPENAI_GPT_6_ASTRA_PROFILE_CLASS,
   OPENAI_SOL_PROFILE_ROUTES,
@@ -1579,7 +1580,7 @@ function collectAstraAncestors(prepared, entries) {
   ) {
     throw new Error("Astra must retain its OpenAI chat class scope on embedded and Codex");
   }
-  const catalogWireIds = new Set(OPENAI_GPT_6_ASTRA_PROFILE_ROUTE.catalogModelIds);
+  const catalogWireIds = new Set(OPENAI_GPT_6_ASTRA_MODEL_IDS);
   if (
     modelIds &&
     (modelIds.length !== catalogWireIds.size ||
@@ -1665,13 +1666,13 @@ function validateAstraHostBinding(profiles, bindings) {
       "The host inventory must emit exactly one Astra class binding to " + astraProfileId,
     );
   }
-  if (!OPENAI_GPT_6_ASTRA_PROFILE_ROUTE.catalogModelIds.length) {
+  if (!OPENAI_GPT_6_ASTRA_MODEL_IDS.length) {
     throw new Error("The Astra class binding requires OpenAI catalog models");
   }
   const registry = prepareAgentProfileRegistryV2({ schemaVersion: 2, profiles, bindings });
   const fallback = { fallbackProfileId: "openclaw/base" };
   for (const runtime of ["embedded", "codex"]) {
-    for (const wireModelId of OPENAI_GPT_6_ASTRA_PROFILE_ROUTE.catalogModelIds) {
+    for (const wireModelId of OPENAI_GPT_6_ASTRA_MODEL_IDS) {
       const context = {
         providerId: "openai",
         runtime,
@@ -1713,6 +1714,14 @@ function loadProfileSource([exportStem, input, binding]) {
     };
   }
   const { profileName, parentProfileId, classId, wireModelIds } = input;
+  if (
+    wireModelIds !== undefined &&
+    (exportStem !== "OPENAI_GPT6_ASTRA" ||
+      "openclaw/" + profileName !== astraProfileId ||
+      classId !== OPENAI_GPT_6_ASTRA_PROFILE_CLASS)
+  ) {
+    throw new Error("Exact OpenAI route wire filters are only supported for Astra");
+  }
   return {
     exportStem,
     source: openAIProfileRouteSource,

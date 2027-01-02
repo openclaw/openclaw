@@ -886,6 +886,7 @@ export function createChangedCheckPlan(
     result.paths.some(
       (file) =>
         file === SHRINK_RATCHET_OWNER_PATH ||
+        file === "extensions/openai/model-route-contract.ts" ||
         file === "config/model-profiles-lint-baseline.txt" ||
         file === "scripts/check-model-profiles-lint.mts" ||
         file === "scripts/lib/model-profile-scope.mjs" ||

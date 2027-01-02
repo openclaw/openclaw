@@ -84,16 +84,27 @@ export type ProfileSource = readonly [
       },
 ];
 
+type OpenAIProfileInput = Readonly<{
+  profileName: `openai-gpt-${string}`;
+  parentProfileId: `openclaw/${string}`;
+  classId: `openclaw:${string}`;
+}>;
+
 export type ProfileRegistration =
   | ProfileSource
   | readonly [
       exportStem: string,
-      source: Readonly<{
-        profileName: `openai-gpt-${string}`;
-        parentProfileId: `openclaw/${string}`;
-        classId: `openclaw:${string}`;
-        wireModelIds?: readonly string[];
-      }>,
+      source: OpenAIProfileInput & { wireModelIds?: never },
+      binding?: never,
+    ]
+  | readonly [
+      exportStem: "OPENAI_GPT6_ASTRA",
+      source: OpenAIProfileInput &
+        Readonly<{
+          profileName: "openai-gpt-6-astra";
+          classId: "openclaw:openai-gpt-6-astra";
+          wireModelIds?: readonly string[];
+        }>,
       binding?: never,
     ];
 

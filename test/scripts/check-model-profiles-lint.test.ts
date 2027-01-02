@@ -247,6 +247,7 @@ it("admits a matching Astra private layer through its compiled-only public route
   const { write, check, commit, git } = repo();
   const openaiDir = "extensions/openai/model-profiles";
   const generated = "src/agents/model-profiles/plugin-bindings.generated.ts";
+  const authored = "extensions/openai/model-route-contract.ts";
   const layerPath = openaiDir + "/astra-lint-layer.yml";
   const layer = {
     metadata: { namespace: "openclaw", name: "astra-lint-layer" },
@@ -259,6 +260,19 @@ it("admits a matching Astra private layer through its compiled-only public route
     appliesTo: { providers: ["openai"], classes: ["openclaw:openai-gpt-6-astra"], tasks: ["chat"] },
     spec: {},
   };
+  const astraClass = "openclaw:openai-gpt-6-astra";
+  function declareAstra(parentProfileId = astra.extends, wireModelIds?: string[]) {
+    const route = {
+      profileName: astra.metadata.name,
+      parentProfileId,
+      classId: astraClass,
+      wireModelIds,
+    };
+    write(
+      authored,
+      "export const OPENAI_GPT_6_ASTRA_PROFILE_ROUTE = " + JSON.stringify(route) + " as const;",
+    );
+  }
   function emit(classId: string, appliesTo: Record<string, unknown> = astra.appliesTo) {
     write(
       generated,
@@ -275,11 +289,11 @@ it("admits a matching Astra private layer through its compiled-only public route
   write(baseline, "profile-leaf-count-ratchet " + openaiDir + "\t1\n");
   commit();
   write(layerPath, JSON.stringify(layer));
+  declareAstra();
   emit("openclaw:wrong-class");
   const rejected = check(1);
   expect(rejected).toContain("[profile-leaf-count-ratchet]");
   expect(rejected).toContain("[no-scalar-leaf-wrapper]");
-  const astraClass = "openclaw:openai-gpt-6-astra";
   for (const invalid of [
     { ...astra.appliesTo, providers: ["clawrouter"] },
     { ...astra.appliesTo, classes: ["openclaw:openai"] },
@@ -293,12 +307,20 @@ it("admits a matching Astra private layer through its compiled-only public route
   }
   emit(astraClass);
   check(0);
+  const wireModelIds = ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"];
   emit(astraClass, {
     ...astra.appliesTo,
-    modelIds: ["gpt-6-astra", "gpt-6.2-astra", "gpt-6.3-astra"].map((exact) => ({ exact })),
+    modelIds: wireModelIds.map((exact) => ({ exact })),
   });
+  declareAstra(astra.extends, wireModelIds);
   check(0);
-  git("add", ".");
+  commit();
+  declareAstra("openclaw/openai", wireModelIds);
+  expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
+  check(0, "--staged");
+  git("add", authored);
+  expect(check(1, "--staged")).toContain("[profile-leaf-count-ratchet]");
+  git("checkout", "HEAD", "--", authored);
   write(layerPath, JSON.stringify(layer).replace('"medium"', '"high"'));
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
   check(0, "--staged");
@@ -429,6 +451,7 @@ it("preserves merge-base ancestry even when an explicit ref matches the checkout
 it("runs the profile guard once in changed, hosted central and full lint plans", () => {
   const changed = detectChangedLanes([family]);
   const scopeOnly = detectChangedLanes(["scripts/lib/model-profile-scope.mjs"]);
+  const astraRouteOnly = detectChangedLanes(["extensions/openai/model-route-contract.ts"]);
   const full = detectChangedLanes([family, "package.json"]);
   const hosted = {
     lintOnly: true,
@@ -457,6 +480,12 @@ it("runs the profile guard once in changed, hosted central and full lint plans",
     [...guard, "--staged"],
   ]);
   expect(lint(createChangedCheckPlan(scopeOnly, hosted))).toEqual([
+    [...guard, "--base", "prepared", "--no-merge-base"],
+  ]);
+  expect(lint(createChangedCheckPlan(astraRouteOnly, { staged: true }))).toEqual([
+    [...guard, "--staged"],
+  ]);
+  expect(lint(createChangedCheckPlan(astraRouteOnly, hosted))).toEqual([
     [...guard, "--base", "prepared", "--no-merge-base"],
   ]);
   expect(lint(createChangedCheckPlan(full, hosted))).toEqual([
