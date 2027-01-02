@@ -13,7 +13,10 @@ export function remoteExecEnvironment(env: Record<string, string>, pathPrepend?:
   const prefixes = omitGatewayAgentCliPath(normalizePathPrepend(pathPrepend));
   const exportedEnv =
     prefixes.length > 0
-      ? { ...env, PATH: [...prefixes, ...(env.PATH ? [env.PATH] : [])].join(":") }
+      ? {
+          ...env,
+          PATH: normalizePathPrepend([...prefixes, ...(env.PATH ?? "").split(":")]).join(":"),
+        }
       : env;
   for (const [key, value] of Object.entries(exportedEnv)) {
     if (normalizeEnvVarKey(key, { portable: true }) !== key) {

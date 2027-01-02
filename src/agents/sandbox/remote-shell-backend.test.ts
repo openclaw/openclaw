@@ -757,7 +757,7 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
-it.runIf(process.platform !== "win32").each(["default", "prefix", "override"])(
+it.runIf(process.platform !== "win32").each(["default", "prefix", "override", "per-call"])(
   "resolves remote commands with the SSH %s PATH",
   async (mode) => {
     const root = await fs.realpath(tempDirs.make("remote-exec-path-"));
@@ -770,18 +770,21 @@ it.runIf(process.platform !== "win32").each(["default", "prefix", "override"])(
     });
     const remotePath = bin + ":/usr/bin:/bin";
     const cfg = sandboxConfig(path.join(root, "remote"));
-    if (mode === "override") {
-      cfg.docker.env = { PATH: "/usr/bin:/bin" };
+    const override = `/usr/bin: ${bin} :/bin::/usr/bin`;
+    if (mode === "override" || mode === "per-call") {
+      cfg.docker.env = { PATH: mode === "override" ? override : "/usr/bin:/bin" };
     }
     const backend = await createBackend(
       workspace,
       async () => sessionFor(root, undefined, { PATH: remotePath }),
       { cfg, skillsWorkspaceDir: undefined },
     );
-    const pathPrepend = mode === "default" ? [] : [bin];
+    const explicitPath = mode === "override" || mode === "per-call";
+    const prefix = explicitPath ? path.join(root, "addons") : bin;
+    const pathPrepend = mode === "default" ? [] : [prefix];
     const command = 'set -e; remote-command; printf "%s\\n" "$PATH"';
     const { env } = resolvePreparedExecEnvironment({
-      execParams: { command },
+      execParams: { command, ...(mode === "per-call" ? { env: { PATH: override } } : {}) },
       host: "sandbox",
       defaultPathPrepend: pathPrepend,
       warnings: [],
@@ -799,7 +802,10 @@ it.runIf(process.platform !== "win32").each(["default", "prefix", "override"])(
         baseEnv: prepared.env,
         cwd: prepared.cwd,
       });
-      expect(result.stdout).toBe("remote\n" + (mode === "prefix" ? bin + ":" : "") + remotePath);
+      const expectedPath = explicitPath
+        ? `${prefix}:/usr/bin:${bin}:/bin`
+        : (mode === "prefix" ? bin + ":" : "") + remotePath;
+      expect(result.stdout).toBe("remote\n" + expectedPath);
     } finally {
       await backend.finalizeExec?.({
         token: prepared.finalizeToken,
