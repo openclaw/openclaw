@@ -173,6 +173,13 @@ describe("transient outbox delivery recovery", () => {
       await vi.advanceTimersByTimeAsync(1);
       if (mode === "same ID reset" || mode === "reset") {
         expect(send).toHaveBeenCalledTimes(mode === "reset" ? 1 : 2);
+        if (mode === "same ID reset") {
+          expect(send.mock.calls[1]?.[0]).toMatchObject({
+            expectedSessionId: sessionId,
+            expectedLeafEntryId: "original",
+            idempotencyKey: requireRecord(send.mock.calls[0]?.[0], "first send").idempotencyKey,
+          });
+        }
         expect(host.chatQueue[0]).toMatchObject(
           mode === "reset"
             ? { sendState: "held" }
@@ -227,35 +234,48 @@ describe("transient outbox delivery recovery", () => {
     },
   );
 
-  it("resends an unsaved first message once when the reader switches chats meanwhile", async () => {
-    useFakeClock();
-    failStorage();
-    const send = vi
-      .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
-      .mockRejectedValueOnce(pendingAdmission());
-    const host = makeChatHost({
-      sessionKey: "agent:main:fresh",
-      currentSessionId: null,
-      chatDisplayedLeafEntryId: null,
-      chatMessage: "Retain this input",
-      requestHandlers: { "chat.history": { messages: [] }, "chat.send": send },
-    });
-    await handleSendChat(host);
-    const subscription = Promise.withResolvers<boolean>();
-    const requests = chatHistoryRequests(host);
-    requests.subscriptionReady = subscription.promise;
-    await vi.advanceTimersByTimeAsync(500);
-    expect(send).toHaveBeenCalledTimes(1);
-    Object.assign(host, { sessionKey: "agent:main:other", currentSessionId: "other-session" });
-    requests.subscriptionReady = undefined;
-    subscription.resolve(true);
-    await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
-    expect(send.mock.calls[1]?.[0]).toMatchObject({
-      sessionKey: "agent:main:fresh",
-      idempotencyKey: requireRecord(send.mock.calls[0]?.[0], "first send").idempotencyKey,
-    });
-    await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
-  });
+  it.each(["switches chats", "learns the session"])(
+    "resends an unsaved first message once when the reader %s meanwhile",
+    async (change) => {
+      useFakeClock();
+      failStorage();
+      const send = vi
+        .fn((params: unknown) => ({ runId: started(params).runId, status: "ok" }))
+        .mockRejectedValueOnce(pendingAdmission());
+      const host = makeChatHost({
+        sessionKey: "agent:main:fresh",
+        currentSessionId: null,
+        chatDisplayedLeafEntryId: null,
+        chatMessage: "Retain this input",
+        requestHandlers: { "chat.history": { messages: [] }, "chat.send": send },
+      });
+      await handleSendChat(host);
+      const subscription = Promise.withResolvers<boolean>();
+      const requests = chatHistoryRequests(host);
+      requests.subscriptionReady = subscription.promise;
+      await vi.advanceTimersByTimeAsync(500);
+      expect(send).toHaveBeenCalledTimes(1);
+      Object.assign(
+        host,
+        change === "switches chats"
+          ? { sessionKey: "agent:main:other", currentSessionId: "other-session" }
+          : { currentSessionId: "fresh-session" },
+      );
+      requests.subscriptionReady = undefined;
+      subscription.resolve(true);
+      await waitForFast(() => expect(send).toHaveBeenCalledTimes(2));
+      const [first, second] = send.mock.calls.map(([params]) => requireRecord(params, "send"));
+      expect(first).toMatchObject({ sessionKey: "agent:main:fresh", expectedLeafEntryId: null });
+      expect(first).not.toHaveProperty("expectedSessionId");
+      expect(second).toEqual({
+        ...first,
+        ...(change === "learns the session"
+          ? { sessionId: "fresh-session", expectedSessionId: "fresh-session" }
+          : {}),
+      });
+      await waitForFast(() => expect(chatOutboxOwner(host).allItems(host)).toEqual([]));
+    },
+  );
 
   it("sends a goal waiting in another chat with the position it was written at", async () => {
     const sessionKey = "agent:main:background";

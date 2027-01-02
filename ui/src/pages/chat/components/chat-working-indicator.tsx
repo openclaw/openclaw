@@ -43,12 +43,16 @@ type ChatWorkingIndicatorOptions = {
 type WorkingProps = { part: ReadingIndicator; options: ChatWorkingIndicatorOptions };
 
 const CONTINUED_CLAW_WINDOW_MS = 400;
+let activeClawCount = 0;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
   const messageElements = useContext(TranscriptMessageElementsContext);
-  const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
+  const continued =
+    activeClawCount > 0 || performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
+  activeClawCount += 1;
   onSettled(() => () => {
+    activeClawCount = Math.max(0, activeClawCount - 1);
     clawRetiredAt = performance.now();
   });
   const waitingApproval = () => props.options.waitingApproval === true;

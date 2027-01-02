@@ -74,29 +74,28 @@ describe("chat.send persisted request identity", () => {
       accepted: false,
     },
   ] as const)("answers an accepted message once when its resend $resend", async (row) => {
+    await using fixture = await createFixture({ preserveContent: true });
+    const name = (session: "same" | "other" | undefined) => {
+      fixture.params.expectedSessionId =
+        session === "other" ? "another-session" : session && fixture.scope.sessionId;
+    };
+    name(row.first);
+    await expectStarted(fixture);
+    const recorder = await fixture.dispatchedRecorder;
+    expect((await recorder.persistApproved())?.appended).toBe(true);
+    name(row.second);
+    if (row.text) {
+      fixture.params.message = row.text;
+    }
     for (const state of ["running", "remembered", "forgotten"] as const) {
-      await using fixture = await createFixture({ preserveContent: true });
-      const name = (session: "same" | "other" | undefined) => {
-        fixture.params.expectedSessionId =
-          session === "other" ? "another-session" : session && fixture.scope.sessionId;
-      };
-      name(row.first);
-      await expectStarted(fixture);
-      const recorder = await fixture.dispatchedRecorder;
-      expect((await recorder.persistApproved())?.appended).toBe(true);
-      if (state !== "running") {
+      if (state === "remembered") {
         await fixture.finishDispatch();
-      }
-      if (state === "forgotten") {
+      } else if (state === "forgotten") {
         fixture.context.dedupe.clear();
       }
       const transcript = fixture.readTranscript();
       const receipts = await listSessionPendingInputs(fixture.scope);
       dispatchInboundMessageMock.mockClear();
-      name(row.second);
-      if (row.text) {
-        fixture.params.message = row.text;
-      }
       if (row.accepted) {
         expect((await fixture.send()).mock.calls, state).toEqual([
           [
@@ -113,9 +112,6 @@ describe("chat.send persisted request identity", () => {
         await expectConflict(fixture, undefined, row.reason);
       }
       await expectUnchanged(fixture, transcript, receipts);
-      if (state === "running") {
-        await fixture.finishDispatch();
-      }
     }
   });
 

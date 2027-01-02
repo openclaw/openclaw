@@ -88,6 +88,7 @@ export async function sendQueuedChatMessage(
   const retryOwnerIsCurrent = () => {
     if (
       queued?.admissionPending &&
+      queued.sessionId &&
       onRetryRoute() &&
       host.currentSessionId &&
       queued.sessionId !== host.currentSessionId
@@ -325,7 +326,7 @@ export async function deliverChatQueueItem(
         )
       : await drain(item);
   }
-  if (deliveryConnectionIsCurrent() && routeVisible(deliveryAgentId)) {
+  if (deliveryConnectionIsCurrent() && routeVisible(deliveryAgentId) && !item.waitingForInjection) {
     scheduleChatScroll(host, true, true);
   }
   if (result === "sent" && routeVisible(deliveryAgentId) && !host.chatRunId) {
