@@ -54,7 +54,7 @@ import {
   appendTokenSourceBits,
   buildChannelAccountLine,
   type ChatChannel,
-  NO_CONFIGURED_CHAT_CHANNELS_LINE,
+  formatNoConfiguredChatChannelsLine,
 } from "./shared.js";
 import type { ChannelsStatusOptions, MissingPluginStatusLine } from "./status.js";
 
@@ -313,7 +313,7 @@ export function formatGatewayChannelsStatusLines(
       ...formatChannelStatusHints("Configured channels without reported accounts:", missingHints),
     );
   } else if (lines.length === accountLinesStart) {
-    lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));
+    lines.push(theme.muted(formatNoConfiguredChatChannelsLine()));
   }
 
   lines.push("");
@@ -468,7 +468,7 @@ export async function renderChannelsStatusFallback(params: {
     lines.push("", ...formatChannelStatusHints("Missing official external plugins:", missingHints));
   }
   if (lines.length === statusLinesStart) {
-    lines.push(theme.muted(NO_CONFIGURED_CHAT_CHANNELS_LINE));
+    lines.push(theme.muted(formatNoConfiguredChatChannelsLine()));
   }
   lines.push(
     "",

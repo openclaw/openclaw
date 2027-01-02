@@ -3,6 +3,7 @@ import { hasConfiguredUnavailableCredentialStatus } from "../../channels/account
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { getChannelsCommandSecretTargetIds } from "../../cli/command-secret-targets.js";
+import { formatConfigRecoveryCommand } from "../../cli/config-recovery-hints.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/session-key.js";
 import type { RuntimeEnv } from "../../runtime.js";
@@ -10,8 +11,10 @@ import { requireValidConfig } from "../config-validation.js";
 
 export type ChatChannel = ChannelId;
 
-export const NO_CONFIGURED_CHAT_CHANNELS_LINE =
-  "- no configured chat channels (run `openclaw channels list --all` to see installable channels)";
+export function formatNoConfiguredChatChannelsLine(): string {
+  const command = formatConfigRecoveryCommand("openclaw channels list --all");
+  return `- no configured chat channels (run \`${command}\` to see installable channels)`;
+}
 
 export { requireValidConfigForWrite } from "../config-validation.js";
 

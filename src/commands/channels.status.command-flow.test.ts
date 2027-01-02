@@ -11,6 +11,7 @@ import { validateChannelsStatusParams } from "../../packages/gateway-protocol/sr
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import * as gatewayRpcRuntime from "../cli/gateway-rpc.runtime.js";
+import * as profile from "../cli/profile.js";
 import * as configFile from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makeMeta } from "../flows/channel-setup.test-helpers.js";
@@ -569,6 +570,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
     );
 
     it("keeps empty status when the Gateway has no configured channels", async () => {
+      using _ = vi.spyOn(profile, "getSelectedCliProfile").mockReturnValue("default");
       respondWith({ channelAccounts: {} });
       vi.mocked(configFile.readConfigFileSnapshot, { partial: true }).mockResolvedValueOnce({
         path: configPath,
@@ -578,6 +580,7 @@ describe("channelsStatusCommand SecretRef fallback flow", () => {
       const { runtime, logs } = createCapturingTestRuntime();
       await channelsStatusCommand({}, runtime);
       expect(logs.join("\n")).toContain("no configured chat channels");
+      expect(logs.join("\n")).toContain("openclaw --profile default channels list --all");
       expect(request).not.toHaveBeenCalled();
     });
 
