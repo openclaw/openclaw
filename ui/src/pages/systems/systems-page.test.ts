@@ -1031,4 +1031,39 @@ describe("Systems workspace", () => {
     expect(controller.connected()).toBe(true);
     controller.setPresented(false);
   });
+
+  it("reserves the fleet summary stats and chart height while inventory loads", async () => {
+    const pending = createDeferred<EnvironmentSummary[]>();
+    const { controller } = harness(() => pending.promise);
+    const data = { controller };
+    const mounted = mountSolid(() => routeView(() => data));
+    await waitForSolid(() =>
+      expect(mounted.container.querySelector(".systems-band--skeleton")).not.toBeNull(),
+    );
+    expect(
+      mounted.container.querySelectorAll(".systems-band--skeleton .systems-band__stats dd"),
+    ).toHaveLength(5);
+    expect(
+      mounted.container.querySelector<HTMLElement>(".systems-band--skeleton .systems-chart")?.style
+        .height,
+    ).toBe("56px");
+    pending.resolve([host]);
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    mounted.unmount();
+
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    try {
+      const androidPending = createDeferred<EnvironmentSummary[]>();
+      const androidData = { controller: harness(() => androidPending.promise).controller };
+      const androidMounted = mountSolid(() => routeView(() => androidData));
+      await waitForSolid(() =>
+        expect(androidMounted.container.querySelector(".systems-band.skeleton")).not.toBeNull(),
+      );
+      expect(androidMounted.container.querySelector(".systems-band--skeleton")).toBeNull();
+      androidPending.resolve([host]);
+      androidMounted.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

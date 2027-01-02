@@ -73,6 +73,10 @@ it.each(
           accountId,
           senderId: "123",
         });
+        const savedKind = (chatType: string) =>
+          resolveReplyCronChannelRequester(context, { ...params, chatType })?.chatType;
+        expect(savedKind("direct")).toBe("direct");
+        expect(savedKind("group")).toBeUndefined();
         expect(
           resolveReplyCronChannelRequester(context, { ...params, accountId: "other" }),
         ).toBeUndefined();

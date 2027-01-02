@@ -25,6 +25,9 @@ function runsAsModelInfoReply(commandKey: string, args: string): boolean {
 }
 
 export function builtinCommandUsesFollowingText(commandKey: string, args: string): boolean {
+  if (commandKey === "loop" && args.trim().toLowerCase() === "status") {
+    return false;
+  }
   if (commandKey === "goal") {
     const { action } = splitCommandAction(args.trim());
     if (action === "status" || action === "clear") {

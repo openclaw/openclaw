@@ -15,15 +15,15 @@ import * as providerRuntime from "../../plugins/provider-runtime.js";
 import type { ProviderResolvePromptOverlayContext } from "../../plugins/provider-runtime.types.js";
 import type { ProviderSystemPromptContributionContext } from "../../plugins/types.js";
 import { readAccessProgramFallback } from "../access-program-fallback.js";
-import {
-  GPT5_BEHAVIOR_CONTRACT,
-  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
-} from "../gpt5-prompt-overlay.js";
 import * as profilePrompts from "../model-profile-prompt.js";
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type { PreparedModelProfile } from "../model-profile.types.js";
 import * as modelProfiles from "../model-profiles/built-in.js";
+import {
+  GPT5_BEHAVIOR_CONTRACT,
+  GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
+} from "../model-profiles/openai-personality.js";
 import { buildSystemPromptReport } from "../system-prompt-report.js";
 import { buildAgentRuntimePlan } from "./build.js";
 

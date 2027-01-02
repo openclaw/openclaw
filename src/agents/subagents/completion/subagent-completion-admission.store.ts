@@ -42,6 +42,7 @@ import {
 } from "../registry/subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
+  subagentStoppedWithGateway,
   subagentWorkerOutcomeStatus,
 } from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
@@ -69,7 +70,6 @@ import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
 } from "../registry/subagent-run-generation.js";
-import { retiredCancellationEndedAt } from "./subagent-completion-mutation.kernel.js";
 import type {
   RequesterWakeCommittedWrite,
   RequesterWakeMutation,
@@ -77,6 +77,7 @@ import type {
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
 } from "./subagent-completion-mutation.types.js";
+import { retiredCancellationEndedAt } from "./subagent-completion-record.js";
 import { resolveSubagentCompletionResultText } from "./subagent-completion-result.js";
 
 export class SubagentCompletionSourceChangedError extends SubagentRegistryMutationRejectedError {}
@@ -111,7 +112,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
           : ended === "timeout"
             ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
             : ended === "error"
-              ? outcome?.error === "Gateway stopped"
+              ? subagentStoppedWithGateway(outcome)
                 ? "interrupted by Gateway restart"
                 : `failed: ${outcome?.error || "unknown error"}`
               : "ended with unknown status";

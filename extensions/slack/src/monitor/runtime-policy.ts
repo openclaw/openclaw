@@ -26,11 +26,12 @@ import {
 } from "../accounts.js";
 import {
   mergeSlackBoundChannelEntries,
+  parseSlackChannelMention,
   setSlackChannelPolicyBindings,
 } from "../channel-policy-state.js";
 import { formatSlackError } from "../errors.js";
 import { SLACK_TEXT_LIMIT } from "../limits.js";
-import { parseSlackChannelMention, resolveSlackChannelAllowlist } from "../resolve-channels.js";
+import { resolveSlackChannelAllowlist } from "../resolve-channels.js";
 import { resolveSlackUserAllowlist, type SlackUserResolution } from "../resolve-users.js";
 import type { SlackMessageEvent } from "../types.js";
 import {

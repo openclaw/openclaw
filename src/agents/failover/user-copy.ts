@@ -855,6 +855,9 @@ const AUTH_PROFILE_RECOVERY_REASONS = new Set<FailoverReason>([
   "unknown",
 ]);
 
+export const MODELS_SIGN_IN_HINT =
+  "Open Models in the OpenClaw app to sign in again or choose another login.";
+
 export function renderAuthProfileFailoverCopy(params: AuthProfileFailureCopyParams): string {
   const provider = resolveProviderDisplayName(params.provider);
   const description = params.allInCooldown

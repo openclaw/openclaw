@@ -85,6 +85,7 @@ export type AgentRunContext = {
       checks?: AutomationChecks;
     }
   >;
+  cronReport?: { jobId: string; runId?: string; withdrawn?: true };
   registeredAt?: number;
   executionActivity?: {
     tools: Array<{ id: string; name: string }>;

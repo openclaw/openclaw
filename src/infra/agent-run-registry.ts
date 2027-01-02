@@ -144,6 +144,7 @@ export function registerAgentRunContext(
   existing.execSourceRunId ??= context.execSourceRunId;
   existing.resumesRunId ??= context.resumesRunId;
   existing.wakeSource ??= context.wakeSource;
+  existing.cronReport ??= context.cronReport;
   existing.replyOrigin ??= context.replyOrigin;
   existing.iosCompletion ??= context.iosCompletion;
   existing.onRestartResumeSaved ??= context.onRestartResumeSaved;

@@ -436,6 +436,7 @@ function MessageReasoning(props: Pick<ContentProps, "state" | "options" | "messa
       <MarkdownText
         class={open() ? "chat-thinking" : "chat-thinking chat-thinking--preview"}
         inert={!open()}
+        incremental
         content={toSanitizedMarkdownHtml(props.state().reasoningMarkdown ?? "", {
           codeBlockInteraction: "interactive",
         })}

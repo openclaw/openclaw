@@ -215,7 +215,7 @@ private fun SideChatConversation(
     },
     activeRunId = activeRun.runId,
     activeRunThinking = activeRun.thinking,
-    pendingToolCalls = toolCalls,
+    pendingToolCalls = toolCalls.forOwner(owner),
     questions = questionsForSession(questions, sessionKey, mainSessionKey, owner.agentId),
     onReviewConflict = {},
     approvals = approvalRecords,
