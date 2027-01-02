@@ -10,6 +10,7 @@ enum AppHostedGatewayAuth {
     enum DotEnvFile {
         case missing
         case unreadable
+        case undecodable(String)
         case contents(String)
     }
 
@@ -69,19 +70,56 @@ enum AppHostedGatewayAuth {
     }
 
     /// Path selectors can redirect subsequent trusted dotenv reads; do not resolve those here.
-    private static let credentialSourceKeys: Set<String> = [
-        "OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD", "OPENCLAW_HOME", "HOME", "USERPROFILE",
-        "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH",
+    private static let pathSelectorKeys: Set<String> = [
+        "OPENCLAW_HOME", "HOME", "USERPROFILE", "OPENCLAW_STATE_DIR", "OPENCLAW_CONFIG_PATH",
     ]
+    private static let credentialSourceKeys = pathSelectorKeys.union([
+        "OPENCLAW_GATEWAY_TOKEN", "OPENCLAW_GATEWAY_PASSWORD",
+    ])
 
     private static func isTruthy(_ value: String?) -> Bool {
         ["true", "1", "yes", "on"].contains(value?.nonEmpty?.lowercased() ?? "")
     }
 
+    static func isConfigReadOnly(environment: [String: String], trustedDotEnvFiles: [DotEnvFile]?) -> Bool? {
+        let keys = ["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"]
+        if keys.contains(where: { environment[$0] == "1" }) { return true }
+        guard let files = trustedDotEnvFiles?.map(self.dotEnvValues),
+              !self.pathSelectorKeys.contains(where: { key in
+                  environment[key] == nil && files.contains { $0[key] != nil }
+              })
+        else { return nil }
+        return keys.contains { key in
+            environment[key] == nil && files.lazy.compactMap { $0[key] }.first == "1"
+        }
+    }
+
+    private static let dotEnvLine = try? NSRegularExpression(
+        pattern: #"^\s*(?:export\s+)?([A-Za-z0-9_.-]+)(?:\s*=\s*?|:\s+?)"# +
+            #"(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$"#,
+        options: .anchorsMatchLines)
+
+    private static func dotEnvValues(_ file: DotEnvFile) -> [String: String] {
+        let contents: String
+        switch file {
+        case .missing, .unreadable: return [:]
+        case let .undecodable(text), let .contents(text): contents = text
+        }
+        let text = [("\r\n?", "\n"), ("[\u{B}\u{C}\u{FEFF}]", " "), ("\u{85}", "\u{FFFD}")]
+            .reduce(contents) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) } as NSString
+        let matches = self.dotEnvLine?.matches(in: text as String, range: NSRange(location: 0, length: text.length))
+        return (matches ?? []).reduce(into: [:]) { values, match in
+            let range = match.range(at: 2)
+            let value = range.location == NSNotFound ? "" : text.substring(with: range)
+            values[text.substring(with: match.range(at: 1))] = value.replacingOccurrences(
+                of: #"^\s*(['"`]?)([\s\S]*?)\1\s*$"#, with: "$2", options: .regularExpression)
+        }
+    }
+
     private static func dotEnvMaySupplyCredential(_ file: DotEnvFile) -> Bool {
         switch file {
         case .missing: return false
-        case .unreadable: return true
+        case .unreadable, .undecodable: return true
         case let .contents(contents):
             for line in contents.components(separatedBy: .newlines) {
                 var line = line.trimmingCharacters(in: .whitespaces)

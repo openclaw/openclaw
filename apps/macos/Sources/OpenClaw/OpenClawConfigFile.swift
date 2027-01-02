@@ -50,43 +50,75 @@ enum OpenClawConfigFile {
 
     /// A missing file is an empty config; an existing unreadable or invalid file is not.
     static func loadDictIfReadable() -> [String: Any]? {
-        self.fileLock.withLock {
-            let url = OpenClawPaths.configURL
-            var info = stat()
-            if lstat(url.path, &info) != 0 {
-                return errno == ENOENT ? [:] : nil
+        self.fileLock.withLock { self.readConfig().root }
+    }
+
+    private static func readConfig() -> (root: [String: Any]?, isMissing: Bool) {
+        let url = OpenClawPaths.configURL
+        var info = stat()
+        if lstat(url.path, &info) != 0 {
+            return errno == ENOENT ? ([:], true) : (nil, false)
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let root = self.parseConfigData(data) else {
+                self.observeConfigRead(data: data, root: nil, configURL: url)
+                self.logger.warning("config JSON root invalid")
+                return (nil, false)
             }
-            do {
-                let data = try Data(contentsOf: url)
-                guard let root = self.parseConfigData(data) else {
-                    self.observeConfigRead(data: data, root: nil, configURL: url)
-                    self.logger.warning("config JSON root invalid")
-                    return nil
-                }
-                self.observeConfigRead(data: data, root: root, configURL: url)
-                return root
-            } catch {
-                self.logger.warning("config read failed: \(error.localizedDescription)")
-                return nil
+            self.observeConfigRead(data: data, root: root, configURL: url)
+            return (root, false)
+        } catch {
+            self.logger.warning("config read failed: \(error.localizedDescription)")
+            return (nil, false)
+        }
+    }
+
+    static func prepareAppHostedGatewayConfig(
+        environment: [String: String],
+        initializeLocalGatewayMode: Bool) throws
+    {
+        try self.fileLock.withLock {
+            let url = OpenClawPaths.configURL
+            let (root, isMissing) = self.readConfig()
+            let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)?
+                .map(self.readAuthDotEnv)
+            let createsLocalGateway = isMissing && initializeLocalGatewayMode && !self.mayHaveBackup(of: url)
+            let decision = AppHostedGatewayAuth.decision(
+                root: root, environment: environment, trustedDotEnvFiles: files ?? [.unreadable])
+            guard decision == .persist || createsLocalGateway else { return }
+            let isReadOnly = ProcessInfo.processInfo.isNixMode ? true : AppHostedGatewayAuth.isConfigReadOnly(
+                environment: environment, trustedDotEnvFiles: files)
+            if isMissing, isReadOnly != false {
+                guard createsLocalGateway, isReadOnly == true else { return }
+                throw GatewayHostingError(message: "\(url.path) is missing, and OpenClaw can't create it " +
+                    "because the configuration is read-only. Add the file where you manage the configuration, " +
+                    "then retry setup.")
+            }
+            var output = root ?? [:]
+            if decision == .persist {
+                output = try AppHostedGatewayAuth.persisting(token: AppHostedGatewayAuth.generateToken(), in: output)
+            }
+            if createsLocalGateway {
+                var gateway = output["gateway"] as? [String: Any] ?? [:]
+                gateway["mode"] = "local"
+                output["gateway"] = gateway
+            }
+            guard self.saveDict(
+                output,
+                preserveExistingKeys: true,
+                allowGatewayAuthMutation: decision == .persist,
+                createOnly: isMissing)
+            else {
+                throw GatewayHostingError(message: "Could not prepare the local Gateway configuration. " +
+                    "Check that \(url.path) is writable, then retry setup.")
             }
         }
     }
 
-    static func ensureAppHostedGatewayAuth(environment: [String: String]) throws {
-        try self.fileLock.withLock {
-            let root = self.loadDictIfReadable()
-            let files = AppHostedGatewayAuth.trustedDotEnvURLs(environment: environment)
-                .map { $0.map(self.readAuthDotEnv) } ?? [.unreadable]
-            let decision = AppHostedGatewayAuth.decision(
-                root: root, environment: environment, trustedDotEnvFiles: files)
-            guard decision == .persist else { return }
-            let token = try AppHostedGatewayAuth.generateToken()
-            let output = AppHostedGatewayAuth.persisting(token: token, in: root ?? [:])
-            guard self.saveDict(output, preserveExistingKeys: true, allowGatewayAuthMutation: true) else {
-                throw GatewayHostingError(message: "Could not save the local Gateway authentication token. " +
-                    "Check that \(OpenClawPaths.configURL.path) is writable, then retry setup.")
-            }
-        }
+    private static func mayHaveBackup(of url: URL) -> Bool {
+        var info = stat()
+        return lstat(url.appendingPathExtension("bak").path, &info) == 0 || errno != ENOENT
     }
 
     private static func readAuthDotEnv(_ url: URL) -> AppHostedGatewayAuth.DotEnvFile {
@@ -98,9 +130,9 @@ enum OpenClawConfigFile {
             defer { try? handle.close() }
             // Match the Gateway's 1 MiB bound; anything we cannot inspect keeps existing auth.
             let data = try handle.read(upToCount: 1024 * 1024 + 1) ?? Data()
-            guard data.count <= 1024 * 1024,
-                  let contents = String(data: data, encoding: .utf8)
-            else { return .unreadable }
+            guard data.count <= 1024 * 1024 else { return .unreadable }
+            guard let contents = String(data: data, encoding: .utf8)
+            else { return .undecodable(String(decoding: data, as: UTF8.self)) }
             return .contents(contents)
         } catch {
             return .unreadable
@@ -112,7 +144,8 @@ enum OpenClawConfigFile {
         _ dict: [String: Any],
         preserveExistingKeys: Bool = false,
         allowGatewayAuthMutation: Bool = false,
-        allowGatewayModeRemoval: Bool = false)
+        allowGatewayModeRemoval: Bool = false,
+        createOnly: Bool = false)
         -> Bool
     {
         self.fileLock.withLock {
@@ -132,6 +165,7 @@ enum OpenClawConfigFile {
                 }
                 configMissing = true
             }
+            if createOnly, !configMissing { return true }
             let previousData: Data?
             if configMissing {
                 previousData = nil
@@ -210,7 +244,11 @@ enum OpenClawConfigFile {
                 try FileManager().createDirectory(
                     at: url.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
-                try data.write(to: url, options: [.atomic])
+                if createOnly {
+                    guard try self.publishNewConfig(data, at: url) else { return true }
+                } else {
+                    try data.write(to: url, options: [.atomic])
+                }
                 let nextAttributes = try? FileManager().attributesOfItem(atPath: url.path)
                 if !suspicious.isEmpty {
                     self.logger.warning("config write anomaly (\(suspicious.joined(separator: ", "))) at \(url.path)")
@@ -238,6 +276,27 @@ enum OpenClawConfigFile {
                 return false
             }
         }
+    }
+
+    static func publishNewConfig(
+        _ data: Data,
+        at url: URL,
+        renameExclusively: (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_EXCL)) }) throws -> Bool
+    {
+        let staged = url.deletingLastPathComponent().appendingPathComponent(".openclaw-config-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: staged) }
+        guard FileManager.default.createFile(
+            atPath: staged.path, contents: data, attributes: [.posixPermissions: 0o600])
+        else { throw CocoaError(.fileWriteUnknown) }
+        if renameExclusively(staged.path, url.path) == 0 { return true }
+        if errno == ENOTSUP {
+            var info = stat()
+            if lstat(url.path, &info) == 0 { return false }
+            if rename(staged.path, url.path) == 0 { return true }
+        }
+        let code = errno
+        guard code == EEXIST else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+        return false
     }
 
     static func gatewayUpdateChannel() -> String? {
