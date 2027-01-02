@@ -149,6 +149,7 @@ it("preserves accepted user work while an automation backend is detached between
       sessionId: "steered-cron",
     };
     const runId = "steered-cron-attempt";
+    const traceparent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1111111111111111-01";
     replaceSessionEntrySync(scope, {
       sessionId: scope.sessionId,
       lifecycleRunId: runId,
@@ -177,6 +178,7 @@ it("preserves accepted user work while an automation backend is detached between
       runId,
       {
         ...scope,
+        harnessTraceparent: traceparent,
         cronRunsByJobId: new Map([
           [source.run.scheduledAutomation!.job.id, { nextCheckEnabled: false }],
         ]),
@@ -189,7 +191,10 @@ it("preserves accepted user work while an automation backend is detached between
       markReplyOperationUserReplyAccepted(operation, "required");
       operation.detachBackend(backend);
       await persistRunningSessionsForRestart({ cfg: {} });
-      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.sourceRunId).toBe(runId);
+      expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
+        sourceRunId: runId,
+        traceparent,
+      });
     } finally {
       operation.complete();
       releaseSessionControllerClaim(input.claim!);

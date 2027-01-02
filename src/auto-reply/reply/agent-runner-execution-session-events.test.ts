@@ -76,13 +76,16 @@ function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
   };
 }
 
-function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
-  followupRun.run.provider = "claude-cli";
+function useCliFallback(
+  followupRun: ReturnType<typeof createFollowupRun>,
+  provider = "claude-cli",
+) {
+  followupRun.run.provider = provider;
   followupRun.run.model = "claude-opus-4-6";
   state.isCliProviderMock.mockReturnValue(true);
   state.runWithModelFallbackMock.mockImplementationOnce(async (params: FallbackRunnerParams) => ({
-    result: await runInitialFallbackAttempt(params, "claude-cli", "claude-opus-4-6"),
-    provider: "claude-cli",
+    result: await runInitialFallbackAttempt(params, provider, "claude-opus-4-6"),
+    provider,
     model: "claude-opus-4-6",
     attempts: [],
   }));
@@ -753,7 +756,105 @@ describe("ordinary session event execution", () => {
     expect(redeemed.slice(1)).toEqual([undefined, undefined]);
   });
 
+  it("limits an event automation to its owner's tools without granting scheduled messaging", async () => {
+    const runId = "limited-event";
+    const ownerSender = { messageProvider: "webchat", senderId: "bob" };
+    const automation = createScheduledAutomation();
+    automation.job.payload = { kind: "systemEvent", text: "Check the queue" };
+    automation.occurrence = { ...TEST_SCHEDULED_OCCURRENCE, ownerSender: () => ownerSender };
+    automation.deliveryAttemptFence = { beforeAttempt: async () => {}, assertCurrent: vi.fn() };
+    const { resolveReplyScheduledToolPolicy } = await import("./agent-runner-run-params.js");
+    expect(resolveReplyScheduledToolPolicy({ scheduledAutomation: automation })).toEqual({
+      version: 1,
+      mode: "trusted",
+      ownerSender,
+    });
+    expect(
+      resolveReplyScheduledToolPolicy({ scheduledAutomation: automation, config: {} }),
+    ).toBeUndefined();
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          agents: {
+            entries: { work: { tools: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+        agentId: "work",
+      }),
+    ).toMatchObject({ ownerSender });
+    expect(
+      resolveReplyScheduledToolPolicy({
+        scheduledAutomation: automation,
+        config: {
+          channels: {
+            telegram: { groups: { dev: { toolsBySender: { "id:bob": { deny: ["exec"] } } } } },
+          },
+        },
+      }),
+    ).toMatchObject({ ownerSender });
+    const followupRun = createFollowupRun();
+    followupRun.run.scheduledAutomation = automation;
+    let authorization: ReturnType<typeof resolveMessageActionTurnAuthorization>;
+    state.runEmbeddedAgentMock.mockImplementationOnce(async (run) => {
+      authorization = resolveMessageActionTurnAuthorization({
+        token: run.messageActionTurnCapability,
+        agentId: "main",
+        runId,
+        sessionKey: "main",
+        sessionId: "session",
+      });
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun, opts: { runId } }));
+    expect(authorization).toMatchObject({ deliveryAttempt: {} });
+    expect(authorization?.scheduled).toBeUndefined();
+  });
+
   const declared = ["openai/gpt-5.4"];
+  it.each([
+    { label: "chat", sessionKey: "agent:main:main", expected: declared },
+    { label: "empty list", sessionKey: "agent:main:main", empty: true, expected: [] },
+    { label: "locked", sessionKey: "agent:main:main", locked: true, expected: [] },
+    { label: "visible child", sessionKey: "agent:main:task:child", spawned: true, expected: [] },
+    { label: "legacy hidden child", sessionKey: "agent:main:subagent:child", expected: [] },
+    { label: "exec stall", sessionKey: "agent:main:main", stall: true, expected: [] },
+    { label: "MCP completion", sessionKey: "agent:main:main", mcp: true, expected: [] },
+    { label: "scheduled completion", sessionKey: "agent:main:main", scheduled: true, expected: [] },
+    { label: "other event", sessionKey: "agent:main:main", otherEvent: true, expected: [] },
+  ])("keeps the selected model policy on completion: $label", async (testCase) => {
+    const { resolveModelFallbackOptions } = await import("./agent-runner-run-params.js");
+    const followupRun = createFollowupRun({
+      sessionKey: testCase.sessionKey,
+      provider: "selected",
+      model: "model",
+      hasSessionModelOverride: true,
+      modelOverrideSource: "user",
+      modelSelectionLocked: "locked" in testCase,
+      subagentSpawnLineage: "spawned" in testCase,
+      inputProvenance: {
+        kind: "internal_system",
+        sourceTool: "otherEvent" in testCase ? "plugin" : "exec",
+        mcpTask: "mcp" in testCase ? true : undefined,
+      },
+      internalEventExecution: {
+        ...createEventExecution(),
+        execCompletion: "stall" in testCase || "otherEvent" in testCase ? undefined : true,
+        scheduledOrigin: "scheduled" in testCase ? true : undefined,
+      },
+      config: {
+        agents: {
+          defaults: {
+            model: { primary: "primary/model", fallbacks: "empty" in testCase ? [] : declared },
+          },
+        },
+      },
+    });
+    expect(resolveModelFallbackOptions(followupRun.run).fallbacksOverride).toEqual(
+      testCase.expected,
+    );
+  });
+
   it.for([
     { label: "declared fallback", fallbacks: declared, locked: false, expected: declared },
     { label: "explicit empty fallback", fallbacks: [], locked: false, expected: [] },
@@ -790,6 +891,53 @@ describe("ordinary session event execution", () => {
       expect(
         state.runEmbeddedAgentEntryMock.mock.calls[0]?.[0].selection.fallbacksOverride,
       ).toEqual(expected);
+    },
+  );
+
+  it.each(
+    ["claude-cli", "fixture-sdk"].flatMap((provider) =>
+      [false, true].flatMap((scheduled) =>
+        [false, true].map((reader) => ({ provider, scheduled, reader })),
+      ),
+    ),
+  )(
+    "records session event prompt exposure before a slot refusal ($provider, scheduled: $scheduled, reader: $reader)",
+    async ({ provider, scheduled, reader }) => {
+      const followupRun = createFollowupRun();
+      const event = createEventExecution();
+      event.onCliLaunch = vi.fn();
+      followupRun.run.internalEventExecution = event;
+      if (scheduled) {
+        followupRun.run.scheduledAutomation = createScheduledAutomation();
+      }
+      useCliFallback(followupRun, provider);
+      const read = vi.fn();
+      const terminal = vi.fn<NonNullable<SessionEventExecution["onTerminalEvent"]>>();
+      event.onTerminalEvent = terminal;
+      const handoffAt = Date.now() + 2_000;
+      state.runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        await params.onExecutionStarted?.();
+        if (reader) {
+          using _ = vi.spyOn(Date, "now").mockReturnValue(handoffAt);
+          await params.beforePrompt?.();
+          read();
+        }
+        throw Object.assign(new Error("No CLI slot opened"), { code: "cli_live_session_limit" });
+      });
+      const result = await executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+      expect(state.runCliAgentMock).toHaveBeenCalledWith(expect.objectContaining({ provider }));
+      expect(event.onTerminal).toHaveBeenCalledWith(result.runId, "failed", expect.anything());
+      expect(event.onCliLaunch).not.toHaveBeenCalled();
+      expect(terminal).toHaveBeenCalledOnce();
+      const data = terminal.mock.calls[0]?.[0].data;
+      if (reader) {
+        expect(data?.startedAt).toBe(handoffAt);
+        expect(event.onStarted).toHaveBeenCalledExactlyOnceWith(result.runId);
+        expect(event.onStarted).toHaveBeenCalledBefore(read);
+      } else {
+        expect(data).not.toHaveProperty("startedAt");
+        expect(event.onStarted).not.toHaveBeenCalled();
+      }
     },
   );
 

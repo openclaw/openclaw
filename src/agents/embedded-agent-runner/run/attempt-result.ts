@@ -41,7 +41,7 @@ import { hasComposedVisibleAnswerAfterSettledTools } from "./incomplete-turn-cla
 import { shouldTreatEmptyAssistantReplyAsSilent } from "./incomplete-turn-recovery.js";
 import { readSubscriptionCompletionEvidence } from "./subscription-completion-evidence.js";
 import { shouldDeferHooksForSupersededPreparedRuntime } from "./superseded-runtime-recovery.js";
-import type { EmbeddedRunAttemptResult } from "./types.js";
+import type { EmbeddedRunAttemptInternalResult, EmbeddedRunAttemptResult } from "./types.js";
 
 type EmbeddedAttemptSubscription = ReturnType<typeof subscribeEmbeddedAgentSession>;
 
@@ -68,8 +68,9 @@ export function createAttemptCarryover() {
   };
 }
 
-export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptResult & {
+export type EmbeddedRunAttemptWithReceiptEvidence = EmbeddedRunAttemptInternalResult & {
   toolVoiceMediaUrls?: readonly string[];
+  toolCreatedMediaUrls?: readonly string[];
   answerSegments?: EmbeddedAttemptSubscription["answerSegments"];
   lastAssistantMessageStartIndex?: number;
   keptAnswer?: CompletedAssistantAnswer;
@@ -319,12 +320,14 @@ export function completeEmbeddedAttemptResult(
         (tagged.endsWith("</tool_call>") ||
           !tagged.slice(tagged.lastIndexOf("<tool_call>")).includes("</tool_call>")) &&
         /^<tool_call>\s*\{\s*"name"\s*:\s*"([^"]+)"\s*,\s*"arguments"\s*:/.exec(tagged);
-      const allowed = resolveToolCallName(
-        name ?? (taggedCall ? taggedCall[1]! : ""),
-        allowedToolNames,
-        undefined,
-        true,
+      const resolveAllowed = (candidate = "") =>
+        resolveToolCallName(candidate, allowedToolNames, undefined, true);
+      const openTools = new Set(
+        input.preparedStreamRuntime.lastReplyOpenToolNames?.().map(resolveAllowed),
       );
+      const allowed =
+        resolveAllowed(name ?? (taggedCall ? taggedCall[1] : undefined)) ??
+        (openTools.size === 1 ? [...openTools][0] : undefined);
       if (allowed) {
         textToolCall = { name: allowed };
       }

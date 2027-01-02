@@ -62,17 +62,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -122,6 +118,7 @@ import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.io.IOException
+import java.time.Duration
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import ai.openclaw.app.gateway.gatewayProxyDestination as canonicalDestination
@@ -191,7 +188,8 @@ class SetupQrSelectionTest {
   @Test
   @androidx.annotation.OptIn(ExperimentalGetImage::class)
   fun cameraIgnoresUnsuitableFramesThenDeliversTheFirstValidCandidateOnlyOnce() {
-    val accepted = mutableListOf<String>()
+    val accepted = mutableListOf<String?>()
+    val otherCode = SteadyOtherCode()
     val processing = AtomicBoolean(false)
     val handled = AtomicBoolean(false)
     val active = AtomicBoolean(true)
@@ -200,7 +198,7 @@ class SetupQrSelectionTest {
     // requiring camera hardware. Native image conversion and ML Kit are external boundaries.
     val analyze =
       Class
-        .forName("ai.openclaw.app.ui.OnboardingFlowKt")
+        .forName("ai.openclaw.app.ui.GatewaySetupScannerKt")
         .getDeclaredMethod(
           "analyzeSetupQrFrame",
           ImageProxy::class.java,
@@ -208,6 +206,7 @@ class SetupQrSelectionTest {
           AtomicBoolean::class.java,
           AtomicBoolean::class.java,
           AtomicBoolean::class.java,
+          SteadyOtherCode::class.java,
           Function1::class.java,
         ).apply { isAccessible = true }
     ImageReader.newInstance(2, 2, PixelFormat.RGBA_8888, 1).use { reader ->
@@ -230,8 +229,8 @@ class SetupQrSelectionTest {
                 closed++
               }
             }
-          val callback: (String) -> Unit = { accepted += it }
-          analyze.invoke(null, proxy, scanner, processing, handled, active, callback)
+          val callback: (GatewayScannedSetupCodeResult) -> Unit = { accepted += it.setupCode }
+          analyze.invoke(null, proxy, scanner, processing, handled, active, otherCode, callback)
           result.setResult(rawValues.map(::barcode))
           shadowOf(Looper.getMainLooper()).idle()
           // Releasing every frame is necessary for CameraX to offer the next candidate.
@@ -247,6 +246,13 @@ class SetupQrSelectionTest {
         assertEquals(listOf(valid), accepted)
         frame(valid)
         assertEquals("A successful scan must be delivered only once", listOf(valid), accepted)
+
+        handled.set(false)
+        frame("https://unrelated.invalid/menu")
+        assertEquals(listOf<String?>(valid), accepted)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        frame("https://unrelated.invalid/menu")
+        assertEquals("Another code held in the frame is explained", listOf(valid, null), accepted)
       }
     }
   }
@@ -268,12 +274,12 @@ class SetupQrSelectionTest {
     val manualHost = model.manualHost.value
 
     chooseImage(null, " ")
-    composeRule.onNodeWithText("No QR code found in the selected image.").assertIsDisplayed()
-    composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
-    chooseImage("https://unrelated.invalid/menu")
-    composeRule.onNodeWithText("QR code did not contain a valid setup code.").assertIsDisplayed()
+    composeRule.onNodeWithText("No setup code found").assertIsDisplayed()
+    composeRule.onNodeWithTag("gateway-connect").assertDoesNotExist()
+    chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     capture("gallery-invalid-only")
-    composeRule.onNodeWithTag("gateway-add-connect").assertDoesNotExist()
+    composeRule.onNodeWithTag("gateway-connect").assertDoesNotExist()
 
     val valid = setupCode("wss://gateway.invalid/openclaw")
     chooseImage(
@@ -283,19 +289,21 @@ class SetupQrSelectionTest {
       setupCode("ws://insecure.invalid:18789"),
       """{"setupCode":"$valid"}""",
       setupCode("wss://other.invalid"),
+      action = "Choose another image",
+      scroll = false,
     )
     // Capture before the assertion so an unchanged base also exports the incorrect error UI.
     capture("gallery-mixed-candidates")
-    composeRule.onNodeWithTag("gateway-add-preview").assertTextEquals("wss://gateway.invalid:443/openclaw")
-    composeRule.onNodeWithText("Connect to this gateway?").assertIsDisplayed()
-    composeRule.onNodeWithTag("gateway-add-connect").performScrollTo().assertIsEnabled()
+    composeRule.onNodeWithText("https://gateway.invalid/openclaw").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect to Gateway?").assertIsDisplayed()
+    composeRule.onNodeWithTag("gateway-connect").assertIsEnabled()
     composeRule.runOnIdle {
       assertEquals("Scanning must not save a gateway", saved, prefs.gatewayRegistry.entries.value)
       assertEquals("Scanning must not start a connection", handoff, model.gatewayConnectionHandoff.value)
       assertEquals(manualHost, model.manualHost.value)
       assertFalse(tlsAttempt.isCompleted)
     }
-    composeRule.onNodeWithText("Cancel").performScrollTo().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithTag("gateway-addition").assertDoesNotExist()
   }
 
@@ -309,11 +317,12 @@ class SetupQrSelectionTest {
       }
     }
     composeRule.onNodeWithText("Continue").performClick()
-    composeRule.onNodeWithText("Scan QR or setup code").performClick()
-    chooseImage("https://unrelated.invalid/menu", scroll = false)
-    composeRule.onNodeWithText("QR code not accepted").assertIsDisplayed()
+    chooseImage(setupCode("ws://insecure.example.com:18789"))
+    composeRule.onNodeWithText("Code not accepted").assertIsDisplayed()
+    chooseImage("https://unrelated.invalid/menu", action = "Choose another image", scroll = false)
+    composeRule.onNodeWithText("Not an OpenClaw code").assertIsDisplayed()
     composeRule.onNodeWithText("Choose another image").assertIsEnabled()
-    composeRule.onNode(hasText("Enter setup code") and hasAnyAncestor(isDialog())).assertIsEnabled()
+    composeRule.onNodeWithText("Enter setup code").assertIsEnabled()
     assertFalse(tlsAttempt.isCompleted)
     capture("onboarding-invalid-only")
 
@@ -323,10 +332,10 @@ class SetupQrSelectionTest {
       setupCode("wss://onboarding.invalid/openclaw"),
       setupCode("wss://other.invalid"),
       action = "Choose another image",
+      scroll = false,
     )
     capture("onboarding-mixed-candidates")
-    composeRule.onNodeWithText("QR code not accepted").assertDoesNotExist()
-    composeRule.onNodeWithText("Connect to this Gateway?").assertIsDisplayed()
+    composeRule.onNodeWithText("Connect to Gateway?").assertIsDisplayed()
     assertFalse(tlsAttempt.isCompleted)
     composeRule.onNodeWithText("Connect").performClick()
     composeRule.onNodeWithText("Pair Gateway").assertIsDisplayed()
@@ -405,7 +414,7 @@ class SetupQrSelectionTest {
       composeRule.runOnIdle { owner.signOut(target) }
       capture("signed-out-proxy-review")
       composeRule.onNodeWithText("Browser sign-in").assertIsSelected()
-      composeRule.onNodeWithText("Sign in with browser").assertIsDisplayed()
+      composeRule.onNodeWithText("Sign in").assertIsDisplayed()
       composeRule.onNodeWithText("None").performClick().assertIsSelected()
       composeRule.onNodeWithText("Connect").performClick()
       assertEquals(GatewayProxyAuthAction.Remove, selected)
@@ -440,12 +449,13 @@ class SetupQrSelectionTest {
     var launches = 0
     showProxyReview { _, _ -> launches++ }
     composeRule.onNodeWithText("Browser sign-in").performClick()
-    composeRule.onNodeWithText("Sign in with browser").performClick()
+    composeRule.onNodeWithText("Sign in").performClick()
+    composeRule.onNodeWithText("Open browser").performClick()
     assertEquals(0, launches)
     composeRule.onNodeWithText("unsent drafts", substring = true).assertIsDisplayed()
     composeRule.onNode(hasText("Cancel") and hasAnyAncestor(hasAnyDescendant(hasText("Sign in")))).performClick()
     assertEquals(0, launches)
-    composeRule.onNodeWithText("Sign in with browser").performClick()
+    composeRule.onNodeWithText("Open browser").performClick()
     composeRule.onNodeWithText("Sign in").performClick()
     assertEquals(1, launches)
   }
@@ -532,16 +542,20 @@ class SetupQrSelectionTest {
         activity = requireNotNull(LocalActivity.current) as ComponentActivity
         if (mounted.value) ClawDesignTheme { SettingsDetailScreen(model, SettingsRoute.Gateway, onBack = {}) }
       }
-      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().performClick()
+      composeRule.onNodeWithText("Proxy login").performClick()
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      composeRule.onNodeWithText("Review browser sign-in").performClick()
+      composeRule.onNodeWithText("https://gateway.example.test:8443").assertIsDisplayed()
       nearby.value = listOf(saved)
-      composeRule.onNodeWithText("old.example.test:443").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Sign in").assertDoesNotExist()
+      composeRule.onNodeWithText("https://old.example.test").assertIsDisplayed()
+      composeRule.onNodeWithText("Open browser").assertDoesNotExist()
       assertNoBrowserLaunch()
       nearby.value = listOf(moved)
-      composeRule.onNodeWithText("gateway.example.test:8443").performScrollTo().assertIsDisplayed()
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
-      composeRule.onNodeWithText("Sign in").performClick()
+      composeRule.onNodeWithText("https://gateway.example.test:8443").assertIsDisplayed()
+      composeRule.onNodeWithText("Browser sign-in").performClick()
+      composeRule.onNodeWithText("Review browser sign-in").performClick()
+      composeRule.onNodeWithText("Open browser").performClick()
       val login = launchedBrowserLogin(8443)
       assertEquals(moved, login.endpoint)
       assertEquals("Previous account", model.chatComposerState.textDrafts[draft])
@@ -714,20 +728,21 @@ class SetupQrSelectionTest {
       }
       val setup = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.example.test/team","bootstrapToken":"synthetic-setup"}""".toByteArray())
       composeRule.onNodeWithText("Enter setup code").performScrollTo().performClick()
-      composeRule.onNodeWithTag("gateway-add-code").performTextReplacement(setup)
-      composeRule.onNodeWithText("Continue").performScrollTo().performClick()
+      composeRule.onNodeWithTag("setup-code").performTextReplacement(setup)
+      composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Browser sign-in").performScrollTo().performClick()
+      composeRule.onNodeWithText("Sign in").performClick()
       val draftOwner = model.captureChatShareOwner()
       val acquisition = requireNotNull(model.chatComposerState.beginMediaAcquisition(draftOwner))
       val importing = requireNotNull(model.chatComposerState.beginMediaImport(draftOwner, acquisition, model.mainSessionKey.value))
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.onNodeWithText("Open browser").performClick()
       composeRule.runOnIdle {
         assertNoBrowserLaunch()
         assertEquals(current.stableId, prefs.gatewayRegistry.activeStableId.value)
         assertTrue(model.chatComposerState.hasPendingGatewaySwitchWork(draftOwner))
         model.chatComposerState.cancelMediaImport(importing)
       }
-      composeRule.onNodeWithText("Sign in with browser").performScrollTo().performClick()
+      composeRule.onNodeWithText("Open browser").performClick()
       val login = launchedBrowserLogin(443)
       assertEquals("https://gateway.example.test/team", login.target.toString())
       val entry = checkNotNull(prefs.gatewayRegistry.activeEntry())
@@ -777,8 +792,7 @@ class SetupQrSelectionTest {
       }
       composeRule.onNodeWithText("Continue").performClick()
       composeRule.onNodeWithText("Set up manually").performClick()
-      composeRule.onNode(hasSetTextAction() and hasText("https://gateway.example.test")).performTextReplacement(url)
-      composeRule.onNodeWithText("Sign in with browser").assertDoesNotExist()
+      composeRule.onNodeWithTag("gateway-address").performTextReplacement(url)
       composeRule.onNodeWithText("Test connection").performClick()
       composeRule.onNode(hasText(url) and hasAnyAncestor(isDialog())).assertIsDisplayed()
       composeRule.onNodeWithText("Browser sign-in").performClick()
@@ -789,7 +803,8 @@ class SetupQrSelectionTest {
       composeRule.onNodeWithText("Browser sign-in").performClick()
       capture("browser-confirmation")
       assertTrue(profiles.names().isEmpty())
-      composeRule.onNodeWithText("Sign in with browser").performClick()
+      composeRule.onNodeWithText("Sign in").performClick()
+      composeRule.onNodeWithText("Open browser").performClick()
       val login = launchedBrowserLogin(8443)
       assertEquals(url, login.target.toString())
       assertEquals("/team%20space", prefs.gatewayRegistry.activeEntry()?.contextPath)
@@ -819,25 +834,25 @@ class SetupQrSelectionTest {
       }
     }
     composeRule.onNodeWithText("Continue").performClick()
-    composeRule.onNodeWithText("Scan QR or setup code").performClick()
     val setup = Base64.getUrlEncoder().withoutPadding().encodeToString("""{"url":"wss://gateway.invalid","bootstrapToken":"replacement-setup"}""".toByteArray())
-    chooseImage(setup, scroll = false)
+    chooseImage(setup)
     composeRule.onNodeWithText("HTTP Basic").performClick()
+    composeRule.onNodeWithText("Configure").performClick()
     composeRule.onNodeWithTag("proxy-username").performTextReplacement("alice")
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("discarded")
-    composeRule.onAllNodesWithText("Cancel").onLast().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     assertFalse(prefs.hasGatewayProxyCredentials(endpoint.stableId))
-    composeRule.onNodeWithText("HTTP Basic").performClick()
+    composeRule.onNodeWithText("Configure").performClick()
     composeRule.onNodeWithTag("proxy-username").performTextReplacement("alice")
     composeRule.onNodeWithTag("proxy-save").assertIsNotEnabled()
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("replacement")
-    composeRule.onNodeWithTag("proxy-save").performScrollTo().performClick()
-    val draft = ChatDraft("Keep this draft", ChatDraftPlacement.Replace, ChatComposerOwner(endpoint.stableId, "main", "main"))
+    composeRule.onNodeWithTag("proxy-save").performClick()
+    val draft = ChatDraft("Keep this draft", ChatDraftPlacement.AfterExisting, ChatComposerOwner(endpoint.stableId, "main", "main"))
     composeRule.runOnIdle { model.setChatDraft(draft) }
     composeRule.onNodeWithText("Connect").performClick()
     drainWithMainLooper { withTimeout(5_000) { model.gatewayConnectionDisplay.first { it.problem?.code == "PROXY_AUTH_SAVE_FAILED" } } }
     composeRule.onNodeWithText("Could not save proxy login.", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Go back").assertIsDisplayed()
+    composeRule.onNodeWithText("Review proxy login").assertIsDisplayed()
     assertEquals(original, prefs.loadGatewayCredentials(endpoint.stableId))
     assertEquals(draft, model.chatDraft.value)
     for (role in listOf("node", "operator")) assertEquals("saved-$role", tokens.loadToken(endpoint.stableId, deviceId, role))
@@ -860,28 +875,34 @@ class SetupQrSelectionTest {
     }
     reportProblem("PROXY_AUTH_REQUIRED")
     restoration.emulateSavedInstanceStateRestore()
-    composeRule.onNodeWithText("Configure proxy login").performClick()
+    composeRule.onNodeWithText("Review proxy login").performClick()
     composeRule.onNodeWithText("HTTP Basic").performClick()
-    composeRule.onNodeWithTag("proxy-destination").assertTextEquals("https://gateway.invalid:443")
+    composeRule.onNodeWithText("Configure").performClick()
+    composeRule.onNodeWithText("https://gateway.invalid").assertIsDisplayed()
     composeRule.onNodeWithTag("proxy-password").performTextReplacement("unsaved-secret")
     restoration.emulateSavedInstanceStateRestore()
-    composeRule.onNodeWithText("Configure proxy login").performClick()
+    composeRule.onNodeWithText("Review proxy login").performClick()
     composeRule.onNodeWithText("HTTP Basic").performClick()
+    composeRule.onNodeWithText("Configure").performClick()
     composeRule.onNodeWithTag("proxy-username").performTextReplacement("alice")
     composeRule.onNodeWithTag("proxy-save").assertIsNotEnabled()
-    composeRule.onAllNodesWithText("Cancel").onLast().performClick()
+    composeRule.onNodeWithText("Cancel").performClick()
     composeRule.onNodeWithText("Cancel").performClick()
 
     reportProblem("AUTH_UNAUTHORIZED", "trusted_proxy_user_missing")
     restoration.emulateSavedInstanceStateRestore()
-    composeRule.onNodeWithText("Verified sign-in required").assertIsDisplayed()
-    composeRule.onNodeWithText("View details").performScrollTo().performClick()
-    composeRule.onNodeWithText("Chat/operator connected: false", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Node connected: true", substring = true).assertIsDisplayed()
-    composeRule.onNodeWithText("Close").performClick()
+    composeRule.onNodeWithText("Sign-in failed").assertIsDisplayed()
+    composeRule.onNodeWithText("Connection details").performScrollTo().performClick()
+    composeRule.onNodeWithText("Copy details").performScrollTo().performClick()
+    composeRule.runOnIdle {
+      val copied = app.clipboardText().orEmpty()
+      assertTrue(copied.contains("Chat/operator connected: false"))
+      assertTrue(copied.contains("Node connected: true"))
+      assertFalse(copied.contains("saved-token") || copied.contains("replacement-setup"))
+    }
     capture("onboarding-proxy-identity-recovery")
-    composeRule.onNodeWithText("Use authenticated setup code").performClick()
-    composeRule.onNodeWithText("Enter setup code").assertIsDisplayed()
+    composeRule.onNodeWithText("Use a new setup code").performClick()
+    composeRule.onNodeWithTag("setup-code").assertIsDisplayed()
     assertEquals(original, prefs.loadGatewayCredentials(endpoint.stableId))
     assertFalse(model.onboardingCompleted.value)
   }
@@ -911,7 +932,7 @@ class SetupQrSelectionTest {
 
   private fun chooseImage(
     vararg rawValues: String?,
-    action: String = "Choose from gallery",
+    action: String = "Choose an image",
     scroll: Boolean = true,
   ) {
     val result = TaskCompletionSource<List<Barcode>>()
@@ -939,7 +960,6 @@ class SetupQrSelectionTest {
     dialogAction: String? = null,
   ) {
     val directory = System.getenv("OPENCLAW_QR_PROOF_DIR") ?: return
-    if (name.startsWith("gallery-")) composeRule.onNodeWithText("Add Gateway").performScrollTo()
     val target = File(directory, "$name.png")
     requireNotNull(target.parentFile).mkdirs()
     target.outputStream().use { output ->

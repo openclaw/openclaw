@@ -8,7 +8,10 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import {
+  assertOperatorAccessProgramAllowed,
+  createOperationalRunInstanceRef,
+} from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { withAgentDeletion } from "../../agents/agent-lifecycle-registry.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
@@ -51,6 +54,9 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as gatewayWork from "../../process/gateway-work-admission.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { owe, readPendingOwed } from "../../sessions/owed.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { persistUserTurnTranscript } from "../../sessions/user-turn-transcript.persistence.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -83,6 +89,7 @@ import {
   prepareSessionEventTargetForHost as prepareTarget,
   readSessionEventTargetRequesterOrigin,
   readSessionEventTargetRequesterSteerEligible,
+  readSessionEventTargetTurnSender,
 } from "./session-event-target.js";
 import { drainFormattedSystemEvents } from "./session-system-events.js";
 const dispatch = vi.hoisted(() =>
@@ -1060,6 +1067,29 @@ describe("session event target custody", () => {
     }
   });
 
+  it("stops retrying a saved command result when the role refuses the session access program", async ({
+    receiptState: { env },
+  }) => {
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "guest",
+      scopes: ["operator.write"],
+      rolePolicy: { sessionAccessCap: "none", sandboxRequired: false, agents: "*" },
+    });
+    const target = await captureTarget("main", sessionKey, { env, operatorAuthority });
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      assertOperatorAccessProgramAllowed(replyOptions?.operatorAuthority, "daybreak_blue");
+      throw new Error("Expected the access check to refuse the turn");
+    });
+
+    const receipt = enqueueCompletion(target, { execResultStored: true });
+    await expectStopped(receipt, "failed", "Choose Standard");
+    await expect(receipt.settled).resolves.toMatchObject({
+      admissionDeferred: false,
+      retryable: false,
+    });
+    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+  });
+
   it("keeps declined private exec output with its retry owner, not the next turn", async ({
     state: { env },
   }) => {
@@ -1082,6 +1112,9 @@ describe("session event target custody", () => {
         },
       });
       await expectStopped(receipt, "failed");
+      if (options?.execResultStored) {
+        await expect(receipt.settled).resolves.toMatchObject({ retryable: true });
+      }
       const nextInput = await drainFormattedSystemEvents({
         ...eventScope,
         cfg: {},
@@ -1107,6 +1140,136 @@ describe("session event target custody", () => {
     expect(internal.deliveryContext).toBeUndefined();
     await check(internal, { execResultStored: true }, 1, false);
     await check(internal, {}, 2, false);
+  });
+
+  it.for([
+    ["reset", null],
+    ["stop", "user-stop"],
+    ["refusal", "failed"],
+    ["rpc", "user-stop"],
+    ["authority-revoked", "revoked"],
+    ["reset-revoked", "revoked"],
+    ["policy", null],
+    ["policy-stop", "user-stop"],
+    ["policy-revoked", "revoked"],
+  ] as const)(
+    "settles a staged command before admission after %s",
+    async ([cause, endCause], { receiptState: { env, storePath }, signal, onTestFinished }) => {
+      const target = await captureTarget("main", sessionKey, { env });
+      const to = chatRef({ ...eventScope, storePath });
+      const item = { to, id: "exec:staged", kind: "exec", text: "Process completed" } as const;
+      await owe(item);
+      const sessionId = target.sessionId;
+      const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+      onTestFinished(() => operation.complete());
+      const source = new AbortController();
+      const policy = cause.startsWith("policy");
+      let changed = false;
+      dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+        replyOptions!.onReplyOperationOwned?.(operation);
+        const execution = replyOptions!.internalEventExecution!;
+        const recorder = createUserTurnTranscriptRecorder({
+          message: {
+            role: "user",
+            content: item.text,
+            timestamp: 1,
+            idempotencyKey: item.id,
+            provenance: { kind: "internal_system", sourceTool: "exec" },
+          },
+          target: {
+            ...eventScope,
+            sessionId: "original-session",
+            storePath,
+            sessionEntry: loadSessionEntry({ ...eventScope, storePath }),
+          },
+          trackInputCompletion: true,
+        });
+        if (cause === "rpc" || cause === "authority-revoked") {
+          const stage = recorder.stageApproved!;
+          recorder.stageApproved = async (options) => {
+            const staged = await stage(options);
+            source.abort(createAgentRunDirectAbortError(cause));
+            return staged;
+          };
+        }
+        await execution.prepareInput!(recorder, source.signal);
+        if (policy) {
+          setRuntimeConfigSnapshot({
+            agents: { entries: { main: {} } },
+            tools: { deny: ["write"] },
+          });
+          try {
+            execution.assertCurrent!();
+          } catch (error) {
+            changed =
+              error instanceof Error &&
+              error.message.includes("Session event configuration changed");
+            if (cause === "policy-stop" || cause === "policy-revoked") {
+              source.abort(
+                createAgentRunDirectAbortError(
+                  cause === "policy-stop" ? "user-stop" : "authority-revoked",
+                ),
+              );
+            }
+            throw error;
+          }
+        }
+        if (cause === "reset-revoked") {
+          replyOptions!.onReplyOperationAdmitted?.(operation);
+        }
+        if (cause === "reset" || cause === "stop" || cause === "reset-revoked") {
+          operation.abort(createAgentRunDirectAbortError("reset"));
+        }
+        if (cause === "reset-revoked") {
+          source.abort(createAgentRunDirectAbortError("authority-revoked"));
+          operation.complete();
+        } else if (cause === "stop") {
+          source.abort(createAgentRunDirectAbortError("user-stop"));
+        }
+        return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+      });
+      const receipt = enqueueCompletion(target, { execResultStored: true, sourceTurnId: item.id });
+      const outcome = await withinTest(receipt.settled, signal);
+      const pending = endCause === null;
+      expect(outcome.executionStarted).toBe(false);
+      expect(changed).toBe(policy);
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(outcome.admissionDeferred).toBe(pending);
+      expect(await readPendingOwed(item)).toEqual(pending ? item : undefined);
+      const rows = openOpenClawAgentDatabase({ agentId: "main", env })
+        .db.prepare("SELECT state, end_cause FROM session_pending_inputs")
+        .all();
+      expect(rows).toEqual([{ state: pending ? "queued" : "cancelled", end_cause: endCause }]);
+    },
+  );
+
+  it("passes the owning reset reason through a command's adoption", async ({
+    receiptState: { env },
+    signal,
+    onTestFinished,
+  }) => {
+    const target = await captureTarget("main", sessionKey, { env });
+    const sessionId = target.sessionId;
+    const operation = createReplyOperation({ sessionKey, sessionId, resetTriggered: false });
+    onTestFinished(() => operation.complete());
+    const reset = createAgentRunDirectAbortError("reset");
+    dispatch.mockImplementationOnce(async ({ replyOptions }) => {
+      replyOptions!.onReplyOperationAdmitted?.(operation);
+      try {
+        await replyOptions!.turnAdoptionLifecycle!.onAdopted();
+      } finally {
+        operation.complete();
+      }
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    });
+    const receipt = enqueueCompletion(target, {
+      execResultStored: true,
+      onAdopted: async () => {
+        operation.abort(reset);
+      },
+    });
+    await withinTest(receipt.settled, signal);
+    await expect(dispatch.mock.results[0]?.value).rejects.toBe(reset);
   });
 
   it.for([
@@ -1302,6 +1465,18 @@ describe("session event requester origin", () => {
     messageThreadId: undefined,
   });
 
+  const threadOrigin = makeOrigin({
+    messageProvider: "discord",
+    chatType: "channel",
+    conversationId: "parent-1",
+    messageThreadId: "thread-1",
+  });
+  const threadRoute: DeliveryContext = {
+    channel: "discord",
+    to: "channel:thread-1",
+    accountId: "event-account",
+  };
+
   type OriginOpts = {
     source?: SessionEventOptions["source"];
     callerKey?: string;
@@ -1403,12 +1578,71 @@ describe("session event requester origin", () => {
       undefined,
     ],
     ["direct-DM keeps", { delivery: dmRoute, origin: discordDm }, discordDm],
+    ["Discord thread keeps", { delivery: threadRoute, origin: threadOrigin }, threadOrigin],
+    [
+      "another Discord thread drops",
+      { delivery: { ...threadRoute, to: "channel:thread-2" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "another bot in the Discord thread drops",
+      { delivery: { ...threadRoute, accountId: "second-bot" }, origin: threadOrigin },
+      undefined,
+    ],
+    [
+      "chat named like the topic drops",
+      { delivery: { ...topicRoute, to: "telegram:77" }, origin: topicOrigin },
+      undefined,
+    ],
     ["cross-session drops", { callerKey: "agent:main:other" }, undefined],
     ["private wake drops", { delivery: null }, undefined],
     ["mismatched peer drops", { delivery: { ...route, to: "1003" } }, undefined],
     ["scheduled caller drops", { runId: "s1", scheduled: true }, undefined],
     ["cron source drops", { source: "cron" }, undefined],
   ];
+
+  it("keeps the sender of a turn that has no conversation of its own", ({
+    receiptState: { env },
+  }) =>
+    withCaller({ origin: { ...noConv, senderName: "Alice" } }, async () => {
+      const target = await captureTarget("main", sessionKey, {
+        env,
+        retainRequesterOwner: true,
+      });
+      expect(readSessionEventTargetRequesterOrigin(target)).toBeUndefined();
+      expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
+    }));
+
+  it.for(["ordinary", "mcp", "scheduled"] as const)(
+    "preserves the model-policy origin facts for a completed %s result",
+    async (kind, { receiptState: { env }, signal }) => {
+      const target = await withCaller(
+        { runId: `completion-${kind}`, scheduled: kind === "scheduled" ? true : undefined },
+        () => captureTarget("main", sessionKey, { env, retainScheduledOrigin: true }),
+      );
+      const receipt = enqueueEvent("Finished result", {
+        ...eventScope,
+        source: "exec",
+        expectedTarget: target,
+        execResultStored: true,
+        mcpTask: kind === "mcp" ? true : undefined,
+      });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("Unexpected reply dispatch"),
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+      const call = dispatch.mock.calls[0]?.[0];
+      expect(call?.ctx.InputProvenance).toMatchObject({
+        kind: "internal_system",
+        sourceTool: "exec",
+      });
+      expect(call?.ctx.InputProvenance?.mcpTask).toBe(kind === "mcp" ? true : undefined);
+      expect(call?.replyOptions?.internalEventExecution?.execCompletion).toBe(true);
+      expect(call?.replyOptions?.internalEventExecution?.scheduledOrigin).toBe(
+        kind === "scheduled" ? true : undefined,
+      );
+    },
+  );
 
   it.for(originCases)(
     "%s",

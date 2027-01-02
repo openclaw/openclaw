@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
@@ -10,6 +11,7 @@ import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process
 import { addSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import type { ModelRef } from "../agents/model-ref-shared.js";
 import type { BoundParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -20,7 +22,9 @@ import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import {
   readSessionEventTargetOperatorAuthority,
   readSessionEventTargetProducingRunModel,
+  readSessionEventTargetTurnSender,
   readSessionEventTargetRuntimePolicySessionKey,
+  renewSessionEventTargetForHost,
 } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -167,7 +171,11 @@ async function wakesDuring(
   using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
   await run();
   await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
-  return turns.mock.calls.map(([text, options]) => ({ text, target: options.expectedTarget }));
+  return turns.mock.calls.map(([text, options]) => ({
+    text,
+    options,
+    target: options.expectedTarget,
+  }));
 }
 
 async function exitAfterRestart(
@@ -266,7 +274,7 @@ describe("restored process exit after a restart", () => {
       const source = { kind: "gateway", snapshot } as const;
       const admitted = await execNotify.captureOwedRequesterTarget(
         chatRef(exec.target),
-        source,
+        { operatorSource: source },
         exec.context,
         () => {},
       );
@@ -285,7 +293,7 @@ describe("restored process exit after a restart", () => {
       });
       const live = await execNotify.captureOwedRequesterTarget(
         chatRef(exec.target),
-        source,
+        { operatorSource: source },
         exec.context,
         () => {},
         held,
@@ -299,6 +307,8 @@ describe("restored process exit after a restart", () => {
         originStartGrant,
         scopes,
       });
+      const limited = { ...live.target, toolsAllow: ["read"] };
+      expect(renewSessionEventTargetForHost(limited, live.target).toolsAllow).toEqual(["read"]);
       live.release();
       expect(await exitAfterRestart(exec, source)).toEqual([
         { profileId: requester.id, owner: false },
@@ -370,7 +380,12 @@ describe("restored process exit after a restart", () => {
         createdActor: { type: "human", source: "profile", id: requester.id },
       });
       await expect(
-        execNotify.captureOwedRequesterTarget(chatRef(unrelated), source, exec.context, () => {}),
+        execNotify.captureOwedRequesterTarget(
+          chatRef(unrelated),
+          { operatorSource: source },
+          exec.context,
+          () => {},
+        ),
       ).rejects.toThrow();
       await setSessionMemberAccess(exec.target, { identityId: requester.id, access: "read" });
       for (const [destination, permission] of [
@@ -381,7 +396,7 @@ describe("restored process exit after a restart", () => {
         await expect(
           execNotify.captureOwedRequesterTarget(
             chatRef(destination),
-            source,
+            { operatorSource: source },
             exec.context,
             () => {},
             permission,
@@ -489,7 +504,12 @@ describe("restored process exit after a restart", () => {
       });
       const source = captureQueuedOperatorRecoverySource(exec.sourceAuthority);
       await expect(
-        execNotify.captureOwedRequesterTarget(chatRef(exec.target), source, exec.context, () => {}),
+        execNotify.captureOwedRequesterTarget(
+          chatRef(exec.target),
+          { operatorSource: source },
+          exec.context,
+          () => {},
+        ),
       ).rejects.toMatchObject({ refusal: "role-denies" });
       expect(await exitAfterRestart(exec, source)).toEqual([]);
       const [row] = (await pendingInputs.listSessionPendingInputs(exec.target)).items;
@@ -512,13 +532,17 @@ describe("configured channel owner's saved work after a restart", () => {
       captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => ownerConfig });
     const source = captureQueuedOperatorRecoverySource(authority);
     expect(source).toEqual({ kind: "channel-owner", sender: owner });
-    const oweExec = (id: string, operatorSource?: QueuedOperatorRecoverySource) =>
+    const oweExec = (
+      id: string,
+      operatorSource?: QueuedOperatorRecoverySource,
+      saved: { sourceRunId?: string; sourcePolicy?: unknown } = {},
+    ) =>
       owedResults.owe({
         id,
         to: chatRef(exec.target),
         kind: "exec",
         text: `Exec completed (${id}, code 0)`,
-        ...(operatorSource ? { originFacts: { operatorSource } } : {}),
+        ...(operatorSource ? { originFacts: { operatorSource, ...saved } } : {}),
       });
     const replay = async () => {
       const wakes = await wakesDuring(() => scan(exec));
@@ -586,6 +610,141 @@ describe("configured channel owner's saved work after a restart", () => {
         ["exec:first", "exec:retry", "exec:last"].map(text),
       );
     }));
+
+  it.each([
+    { name: "one run", sharedRuns: undefined, run: { runId: "launch-A" } },
+    { name: "several runs", sharedRuns: true, run: {} },
+  ])("tells plugins the run of a saved turn only when it is certain: $name", (testCase) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      const { sharedRuns, run } = testCase;
+      const shared = {
+        id: "exec:first",
+        to: chatRef(exec.target),
+        kind: "exec" as const,
+        text: [text("exec:first"), text("exec:second")].join("\n"),
+        originFacts: { sourceRunId: "launch-A", sharedRuns },
+      };
+      const second = { ...shared, id: "exec:second" };
+      await oweExec(shared.id, source, { sourceRunId: "launch-A" });
+      await oweExec(second.id, source, { sourceRunId: sharedRuns ? "launch-B" : "launch-A" });
+      await owedResults.fold(shared, [second]);
+      const [wake, ...more] = await wakesDuring(() => scan(exec));
+      expect(more).toEqual([]);
+      const { options, target } = wake!;
+      expect([wake!.text, options.sourceRunId]).toEqual([shared.text, "launch-A"]);
+      const context = buildSessionEventContext({
+        cfg: {},
+        agentId: "main",
+        sessionKey: exec.target.sessionKey,
+        text: wake!.text,
+        options,
+        occurrenceId: shared.id,
+        target: target!,
+        assertCurrent() {},
+      });
+      expect(context.InputProvenance).toEqual({
+        kind: "internal_system",
+        sourceTool: "exec",
+        ...run,
+      });
+    }),
+  );
+
+  const anna = { senderId: owner.senderId, senderName: "Anna" };
+  const bob = { senderId: owner.senderId, senderName: "Bob" };
+  const inGroup = { ...anna, chatType: "group", groupId: "ops", groupSpace: "server" };
+  const inDirect = { ...anna, chatType: "direct", conversationId: "111" };
+  it.each([
+    { name: "saved before the limit was kept", saved: [undefined], turns: [{ senderId: "111" }] },
+    {
+      name: "the same limit",
+      saved: [{ toolsAllow: ["read"] }, { toolsAllow: ["read"] }],
+      turns: [{ tools: ["read"], senderId: "111" }],
+    },
+    {
+      name: "different limits",
+      saved: [{ toolsAllow: ["read"] }, { toolsAllow: ["exec"] }],
+      turns: [
+        { tools: ["read"], senderId: "111" },
+        { tools: ["exec"], senderId: "111" },
+      ],
+    },
+    { name: "Anna, then Bob", saved: [{ sender: anna }, { sender: bob }], turns: [anna, bob] },
+    { name: "Bob, then Anna", saved: [{ sender: bob }, { sender: anna }], turns: [bob, anna] },
+    {
+      name: "a known and an unknown sender",
+      saved: [{ sender: anna }, undefined],
+      turns: [anna, { senderId: "111" }],
+    },
+    {
+      name: "a sender in a direct chat",
+      saved: [{ sender: { ...anna, chatType: "direct", conversationId: "111" } }],
+      turns: [{ ...anna, chatType: "direct", conversationId: "111" }],
+    },
+    {
+      name: "a group, then a direct chat",
+      saved: [{ sender: inGroup }, { sender: inDirect }],
+      turns: [inGroup, inDirect],
+    },
+    {
+      name: "a direct chat, then a group",
+      saved: [{ sender: inDirect }, { sender: inGroup }],
+      turns: [inDirect, inGroup],
+    },
+    {
+      name: "a chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "guarded" } }],
+      turns: [{ senderId: "111" }],
+    },
+    {
+      name: "a read-only chat whose permission mode was cleared",
+      saved: [{ settings: { permissionMode: "read-only" } }],
+      turns: [{ mode: "read-only", senderId: "111" }],
+    },
+    {
+      name: "a chat that got a permission mode",
+      saved: [{ settings: {} }],
+      current: "guarded",
+      turns: [{ mode: "guarded", senderId: "111" }],
+    },
+    {
+      name: "a limit that cannot be read",
+      saved: [{ toolsAllow: 7, sender: anna }],
+      turns: [{ tools: [], senderId: "111" }],
+    },
+    {
+      name: "a sender the sign-in contradicts",
+      saved: [{ toolsAllow: ["read"], sender: { senderId: "222" } }],
+      turns: [{ tools: [], senderId: "111" }],
+    },
+  ])("gives each turn only its own saved limit and sender: $name", ({ saved, current, turns }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec } = await ownerFixture(stateDir);
+      for (const [index, sourcePolicy] of saved.entries()) {
+        await oweExec(`exec:${index}`, source, { sourceRunId: "one-run", sourcePolicy });
+      }
+      if (current) {
+        await patchSessionEntryCore(exec.target, () => ({ permissionMode: "guarded" }), {});
+      }
+      const wakes = await wakesDuring(() => scan(exec));
+      expect(
+        wakes.map(({ target }) => ({
+          mode: target?.settings?.permissionMode,
+          tools: target?.toolsAllow,
+          sender: target && readSessionEventTargetTurnSender(target),
+          savedAgain: execNotify.captureExecSource(target).sourcePolicy?.sender,
+        })),
+      ).toEqual(
+        turns.map(
+          ({ mode, tools, ...facts }: { mode?: string; tools?: string[]; senderId: string }) => {
+            const sender = { messageProvider: "discord", accountId: "default", ...facts };
+            return { mode, tools, sender, savedAgain: sender };
+          },
+        ),
+      );
+    }),
+  );
 
   async function prepareSavedInputs(stateDir: string, inputs: string[]) {
     const { exec, source, oweExec } = await ownerFixture(stateDir);
@@ -837,6 +996,50 @@ describe("configured channel owner's saved work after a restart", () => {
         finished.resolve();
       }
       await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+    }));
+
+  it("keeps the requester when a recovered result needs another try after a second restart", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, source, oweExec, replay } = await ownerFixture(stateDir);
+      await oweExec("exec:first", source);
+      try {
+        using saved = vi.spyOn(owedResults, "owe");
+        using turns = vi
+          .spyOn(handoff, "enqueueSessionEventForHost")
+          .mockImplementation((message, options) => ({
+            id: "failed-turn",
+            cancel: () => false,
+            accepted: Promise.resolve({ ok: true }),
+            settled: owedResults
+              .withhold(
+                {
+                  id: options.sourceTurnId!,
+                  to: chatRef(exec.target),
+                  kind: "exec",
+                  text: message,
+                },
+                "failed",
+              )
+              .then(() => ({
+                status: "failed" as const,
+                executionStarted: true,
+                delivered: false,
+                error: "model unavailable",
+              })),
+          }));
+        using waiting = vi.spyOn(wakeOwner, "wakeForOwed");
+        await scan(exec);
+        await vi.waitFor(() => expect(saved).toHaveBeenCalledOnce(), { timeout: 10_000 });
+        await saved.mock.results[0]?.value;
+        expect(turns).toHaveBeenCalledOnce();
+        gatewayWork.markGatewayRestartDraining();
+        await Promise.all(waiting.mock.results.map(({ value }) => value.settled));
+      } finally {
+        gatewayWork.resetGatewayWorkAdmission();
+      }
+      expect(await replay()).toEqual([
+        [expect.stringContaining(text("exec:first")), expectedOwner],
+      ]);
     }));
 
   it("lets Stop end a result that waits for its turn after a restart", () =>
@@ -1215,7 +1418,7 @@ describe("a running command's result", () => {
         }),
       );
     }
-    const start = async (senderId?: string) => {
+    const start = async (senderId?: string, sessionEventModel: ModelRef = runModel) => {
       const process = withExecRequestOwners(
         createProcessSessionFixture({ id: randomUUID(), backgrounded: true }),
         options.job ? [createExecRequestOwner({ agentId, sessionKey, runId })] : undefined,
@@ -1232,7 +1435,7 @@ describe("a running command's result", () => {
             agentId,
             sessionKey,
             sessionEventDelivery: options.publicReply ? undefined : false,
-            sessionEventModel: runModel,
+            sessionEventModel,
           },
           () =>
             handoff.captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -1289,13 +1492,22 @@ describe("a running command's result", () => {
         await publishCanonicalUserChannelPolicy(next.gateway, undefined);
       },
       /** Starts one more command from the turn that has this permission. */
-      startFrom: async (authority: typeof exec.sourceAuthority) => {
+      startFrom: async (authority: typeof exec.sourceAuthority, model?: ModelRef) => {
         authorities.set(undefined, authority);
-        processes.push(await start());
+        processes.push(await start(undefined, model));
       },
       finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
         try {
-          return await wakesDuring(notify, duringTurn);
+          return await wakesDuring(() => {
+            if (processes.length < 2) {
+              return notify();
+            }
+            // The first scaled sleep can end before the second exit saves its result.
+            // Wait for the batch to register its wakes before either turn can start.
+            const notified = createDeferred();
+            backoffSleep?.waitBeforeNextSleep([notified.promise]);
+            return notify().finally(() => notified.resolve());
+          }, duringTurn);
         } finally {
           endTurn();
         }
@@ -1552,7 +1764,9 @@ describe("a running command's result", () => {
       (await pendingInputs.listSessionPendingInputs(exec.target)).items.map(
         ({ state, endCause }) => ({ state, endCause }),
       );
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       return readSessionEventTargetOperatorAuthority(wake.target);
     };
@@ -1608,7 +1822,7 @@ describe("a running command's result", () => {
           const saved: ReturnType<typeof rows>[] = [];
           authorize.mockImplementationOnce(() => {
             saved.push(rows(exec));
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
@@ -1705,7 +1919,9 @@ describe("a running command's result", () => {
   });
 
   describe("started by a signed-in person who has gone offline", () => {
-    const authorityOf = (wake?: Awaited<ReturnType<typeof wakesDuring>>[number]) => {
+    const authorityOf = (
+      wake?: Pick<Awaited<ReturnType<typeof wakesDuring>>[number], "text" | "target">,
+    ) => {
       assert.isDefined(wake?.target);
       const authority = readSessionEventTargetOperatorAuthority(wake.target);
       assert.isDefined(authority);
@@ -1918,6 +2134,67 @@ describe("a running command's result", () => {
         expect(readSessionEventTargetProducingRunModel(wake.target)).toEqual(runModel);
       }));
 
+    it.each([
+      { name: "share a turn when the rights are equal", change: {}, turns: 1 },
+      {
+        name: "stay apart when a fallback model started one",
+        change: {},
+        model: { provider: "test-provider", model: "fallback" },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has fewer scopes",
+        change: { scopes: ["operator.sessions.write"] },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has a smaller grant",
+        change: {
+          grant: {
+            owner: false,
+            automations: "none" as const,
+            skillAuthoring: false,
+            questionReplace: false,
+            commands: "none" as const,
+          },
+        },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one has no confirmed identity",
+        change: { canonicalIdentity: null },
+        turns: 2,
+      },
+      {
+        name: "stay apart when one can be ended on its own",
+        change: { signal: new AbortController().signal },
+        turns: 2,
+      },
+    ])("results from two permissions $name", ({ change, model, turns }) =>
+      withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+        const exec = await runningExec(stateDir, {
+          requester: true,
+          reset: false,
+          held: { source: "saved" },
+        });
+        let endTurn: (() => void) | undefined;
+        const [first] = await exec.finish((target) => {
+          endTurn = authorityOf({ text: "", target }).retain?.();
+        });
+        const authority = authorityOf(first);
+        await exec.startFrom(authority);
+        await exec.startFrom(
+          createAdmittedRunOperatorAuthority({ ...authority, ...change }),
+          model,
+        );
+        const wakes = await exec.finish();
+        expect(wakes.map(({ text }) => text.split("\n").length)).toEqual(
+          turns === 1 ? [2] : [1, 1],
+        );
+        endTurn?.();
+      }),
+    );
+
     it("shares one check between two results, and waits while it is not possible", () =>
       withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const authorize = vi.fn(() => granted(randomUUID()));
@@ -1936,7 +2213,7 @@ describe("a running command's result", () => {
                 .listSessionPendingInputs(exec.target)
                 .then(({ items }) => items.map(({ state }) => state)),
             );
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
@@ -1979,7 +2256,7 @@ describe("a running command's result", () => {
         prepareCurrent: async () => {},
         assertCurrent() {},
         assertEffectCurrent() {},
-        sourceReplyDelivered: () => false,
+        shouldSuppressFinal: () => false,
       });
       expect(delivery.channelRoute).toEqual(route);
     }),

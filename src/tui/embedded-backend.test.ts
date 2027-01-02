@@ -104,7 +104,7 @@ const buildGatewaySessionRowMock = vi.fn(
     thinkingLevel: params.entry?.thinkingLevel,
   }),
 );
-const getSessionDefaultsMock = vi.fn(() => ({
+const getSessionDefaultsMock = vi.fn((..._args: unknown[]) => ({
   modelProvider: null,
   model: null,
   contextTokens: null,
@@ -331,7 +331,7 @@ vi.mock("../gateway/session-utils-store-worker.js", () => ({
 
 // mock-isolation: Embedded-backend tests supply defaults and model facts without loading Gateway storage.
 vi.mock("../gateway/session-utils.js", () => ({
-  getSessionDefaults: () => getSessionDefaultsMock(),
+  getSessionDefaults: (...args: unknown[]) => getSessionDefaultsMock(...args),
   listAgentsForGateway: () => [],
   resolveCanonicalGatewaySessionStoreKey: ({ key }: { key: string }) => ({
     primaryKey: key,
@@ -792,6 +792,29 @@ describe("EmbeddedTuiBackend", () => {
     flushMicrotasks,
   });
 
+  it("projects thinking choices from the catalog already used to validate a patch", async () => {
+    const catalog: ModelCatalogEntry[] = [
+      { id: "model", name: "Model", provider: "fixture", api: "openai-completions" },
+    ];
+    loadPreparedModelCatalogMock.mockReturnValue(catalog);
+    projectSessionsPatchEntryMock.mockImplementationOnce(
+      async ({ loadGatewayModelCatalogSnapshot }) => {
+        await loadGatewayModelCatalogSnapshot();
+        return { ok: true, entry: { thinkingLevel: "high" } };
+      },
+    );
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await backend.patchSession({ key: "agent:work:main", thinkingLevel: "high" });
+    expect(projectSessionPatchResultMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        modelCatalog: catalog,
+        modelCatalogRouteVariants: catalog,
+      }),
+    );
+    expect(loadPreparedModelCatalogMock).toHaveBeenCalledTimes(1);
+    await backend.stop();
+  });
+
   it("rejects a missing harness-owned session before a local patch can create it", async () => {
     const sessionKey = "agent:main:harness:codex:supervision:missing-patch";
     projectSessionsPatchEntryMock.mockResolvedValueOnce({
@@ -1218,6 +1241,11 @@ describe("EmbeddedTuiBackend", () => {
         ...(input.agentId ? { agentId: input.agentId } : {}),
         includeStoreChildEntries: true,
       });
+      expect(getSessionDefaultsMock).toHaveBeenCalledWith(
+        expect.anything(),
+        undefined,
+        expect.objectContaining({ agentId: owner }),
+      );
       expect(readChatHistoryPageMock).toHaveBeenCalledWith(
         expect.objectContaining({ canonicalKey: "global", sessionAgentId: owner, entry }),
       );
@@ -1370,6 +1398,24 @@ describe("EmbeddedTuiBackend", () => {
       config: cfg,
       workspaceDir: "/tmp/openclaw-agent-main",
     });
+  });
+
+  it("lists models for the selected session override instead of the agent default", async () => {
+    const entry = { providerOverride: "fixture", modelOverride: "saved" };
+    loadSessionEntryMock.mockImplementation((key, opts) => localSessionEntry(key, opts, { entry }));
+    buildModelsListResultMock.mockImplementation(async ({ readScope }) => {
+      const id = readScope?.sessionEntry?.modelOverride ?? "default";
+      return { models: [{ provider: "fixture", id, name: id }] };
+    });
+    const backend = startBackend(new EmbeddedTuiBackend());
+    await expect(
+      backend.listModels({ agentId: "work", sessionKey: "global" }),
+    ).resolves.toMatchObject([{ id: "saved" }]);
+    expect(loadSessionEntryMock).toHaveBeenCalledWith("global", { agentId: "work" });
+    await expect(backend.listModels({ agentId: "work" })).resolves.toMatchObject([
+      { id: "default" },
+    ]);
+    await backend.stop();
   });
 
   it("waits for the newest publication before returning model choices", async () => {

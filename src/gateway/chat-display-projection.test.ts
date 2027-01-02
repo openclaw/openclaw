@@ -137,10 +137,33 @@ it("projects only the saved task destination and waiting state, not private repo
       runId: "internal",
       task: "PRIVATE_TASK",
       result: "PRIVATE_RESULT",
+      completions: [
+        {
+          runId: "child-run",
+          sessionKey: childSessionKey,
+          label: "Fix the parser",
+          outcome: "failed",
+          error: "PRIVATE_ERROR",
+        },
+      ],
     },
   };
   expect(projectStable([message])).toEqual([
-    { ...message, details: { waiting: false, childSessionKey } },
+    {
+      ...message,
+      details: {
+        waiting: false,
+        childSessionKey,
+        completions: [
+          {
+            runId: "child-run",
+            sessionKey: childSessionKey,
+            label: "Fix the parser",
+            outcome: "failed",
+          },
+        ],
+      },
+    },
   ]);
   const [waiting] = projectStable([
     { ...message, details: { waiting: true, childSessionKey: "agent:main:main" } },
@@ -333,6 +356,29 @@ it("strips attachment capabilities even after another field changed", () => {
   );
 });
 
+it("removes Claude Code signatures from thinking blocks only", () => {
+  expectSanitized(
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date.", signature: "opaque" },
+        { type: "reasoning", text: "Check the time.", signature: "opaque", data: "opaque" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+    assistant(
+      [
+        { type: "thinking", thinking: "Check the date." },
+        { type: "reasoning", text: "Check the time." },
+        { type: "redacted_thinking" },
+        { type: "custom", signature: "kept", data: "kept" },
+      ],
+      {},
+    ),
+  );
+});
+
 it("normalizes context markers independently from assistant billing", () => {
   const usage = { input: 6, output: 77, cacheRead: 54_631, totalTokens: 54_714 };
   const marker = { state: "available", promptTokens: 27_378, totalTokens: 27_379 };
@@ -393,6 +439,28 @@ describe("transcript display metadata", () => {
         },
       ]),
     ).toEqual([userRow("Visible", metadata)]);
+
+    const note = "[media attached: media://inbound/photo.png (image/png)]";
+    const image = { type: "image", artifactId: "photo" };
+    const steer = (caption: string, prompt: string) => ({
+      ...userRow("", {
+        steerTargetRunId: "turn-1",
+        media: [{ path: "media://inbound/photo.png", contentType: "image/png" }],
+        modelPromptProjection: { version: 1, text: prompt },
+      }),
+      content: [text(caption), image],
+    });
+    const ambiguous = "[User sent media without caption]";
+    for (const [caption, prompt, shown] of [
+      [note, note, ""],
+      [note, `${note}\n${note}`, note],
+      [`${note}\n${note}`, `${note}\n${note}`, note],
+      [`${note}\n${ambiguous}`, `${note}\n${ambiguous}`, ambiguous],
+    ] as const) {
+      expect(projectStable([steer(caption, prompt)])).toMatchObject([
+        { content: [text(shown), image] },
+      ]);
+    }
   });
 
   it.each([
@@ -634,6 +702,20 @@ it.each([
   expect(sanitizeChatHistoryMessages(toolRows(block({ mcpConnect, extra: "drop" })))).toEqual(
     toolRows(block(shown ? { mcpConnect } : undefined)),
   );
+});
+
+it("keeps a node permission refusal so reopened chats can still explain it", () => {
+  const permissionMissing = {
+    capabilities: ["screenRecording"],
+    state: "denied",
+    nodeId: "node-1",
+    command: "screen.snapshot",
+    nodeName: "Workshop",
+  };
+  const block = (details: object) => toolResult("nodes", { details });
+  expect(
+    sanitizeChatHistoryMessages(toolRows(block({ permissionMissing, error: "drop" }))),
+  ).toEqual(toolRows(block({ permissionMissing })));
 });
 
 it("keeps the local exec destination through history projection but not for pending approval", () => {

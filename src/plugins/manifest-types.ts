@@ -92,6 +92,7 @@ export type PluginManifestChannelCommandDefaults = {
 };
 
 export type PluginManifestModelSupport = {
+  discoveryOnlyModelIds?: string[];
   modelPrefixes?: string[];
   modelPatterns?: string[];
 };
@@ -484,6 +485,7 @@ export type PluginManifestProviderAuthChoice = {
   groupLabel?: string;
   groupHint?: string;
   onboardingFeatured?: boolean;
+  onboardingFree?: boolean;
   optionKey?: string;
   cliFlag?: string;
   cliOption?: string;

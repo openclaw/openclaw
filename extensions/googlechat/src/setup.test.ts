@@ -59,6 +59,8 @@ const googlechatSetupPlugin = {
 const googlechatConfigure = createPluginSetupWizardConfigure(googlechatSetupPlugin);
 const googlechatStatus = createPluginSetupWizardStatus(googlechatSetupPlugin);
 type GoogleChatConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["googlechat"]>;
+const INVALID_SERVICE_ACCOUNT =
+  "The Google Chat service account isn't valid JSON. Paste the full contents of the key file.";
 const audienceConfig = {
   audienceType: "app-url",
   audience: "https://example.com/googlechat",
@@ -217,6 +219,43 @@ describe("googlechat setup", () => {
       serviceAccountFile: "/tmp/googlechat-service-account.json",
       ...audienceConfig,
     });
+  });
+
+  it.each([
+    ["broken JSON", '{"private_key":"pasted-text', false],
+    ["a file path", "/tmp/pasted-text.json", false],
+    ["service account JSON", '{"client_email":"bot@example.com"}', true],
+  ])("checks %s passed as the service account", (_label, token, valid) => {
+    const error = googlechatSetupAdapter.validateInput?.({
+      cfg: {},
+      accountId: "default",
+      input: { token },
+    });
+    expect(error ?? null).toBe(valid ? null : INVALID_SERVICE_ACCOUNT);
+  });
+
+  it("asks again when the JSON entered in guided setup isn't valid", async () => {
+    const serviceAccount = '{"client_email":"bot@example.com"}';
+    const errors: unknown[] = [];
+    const result = await runSetupWizardConfigure({
+      configure: googlechatConfigure,
+      cfg: {} as OpenClawConfig,
+      prompter: createTestWizardPrompter({
+        select: vi.fn(async ({ options }: { options: Array<{ value: string }> }) =>
+          options.some(({ value }) => value === "inline") ? "inline" : options[0]?.value,
+        ) as WizardPrompter["select"],
+        text: vi.fn(async ({ message, validate }: Parameters<WizardPrompter["text"]>[0]) => {
+          if (message !== "Service account JSON (single line)") {
+            return "https://example.com/googlechat";
+          }
+          errors.push(validate?.('{"private_key":"pasted-text'), validate?.(serviceAccount));
+          return serviceAccount;
+        }) as WizardPrompter["text"],
+      }),
+      options: {},
+    });
+    expect(errors).toEqual([INVALID_SERVICE_ACCOUNT, undefined]);
+    expect(result.cfg.channels?.googlechat).toMatchObject({ serviceAccount });
   });
 
   it("uses defaultAccount for DM policy reads and writes when accountId is omitted", () => {

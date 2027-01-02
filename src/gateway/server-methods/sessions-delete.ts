@@ -25,11 +25,13 @@ import {
 } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import { validateSessionPurgePrecondition } from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
+import { listSideChats } from "../../config/sessions/session-subagent-archive.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -47,6 +49,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { handleSessionStateSessionDeleted } from "../../sessions/session-state-events.js";
 import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
+import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { resolvePluginSessionOwnershipError } from "../session-plugin-ownership.js";
 import { resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId } from "../session-request-agent.js";
 import { invalidSessionRequest } from "../session-request-error.js";
@@ -61,12 +64,14 @@ import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store
 import { prepareSessionWorkerPlacementRetirement } from "../worker-environments/session-placement-lifecycle.js";
 import { emitSessionsChanged } from "./session-change-event.js";
 import { removeDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
+import { reconcileSessionAutomations } from "./sessions-automation-lifecycle.js";
 import {
   prepareSessionLifecycleDrain,
   SessionLifecycleDrainError,
   type SessionLifecycleDrain,
 } from "./sessions-lifecycle-drain.js";
 import { isAgentMainSessionKey, requireSessionKey, sessionLog } from "./sessions-shared.js";
+import { deleteSideChats } from "./sessions-side-chats.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
@@ -82,6 +87,8 @@ type DeleteGatewaySessionOptions = Pick<
 > & {
   params: SessionsDeleteParams;
   assertCurrent?: () => void;
+  canManageCron?: boolean;
+  canDeleteEntry?: (entry: SessionEntry) => boolean;
   onDeleted?: (result: SessionsDeleteResult) => void;
 };
 type DeleteGatewaySessionResult =
@@ -114,6 +121,8 @@ async function deleteGatewaySessionInScope(
     sessionMutationAuthorization,
     expectedSessionMutationTarget,
     assertCurrent: assertCallerCurrent,
+    canManageCron = client === null || client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
+    canDeleteEntry,
     onDeleted,
   }: DeleteGatewaySessionOptions,
   memory?: SessionActorStorageBinding,
@@ -303,7 +312,8 @@ async function deleteGatewaySessionInScope(
       }
       if (
         (expectedSessionId && entry?.sessionId !== expectedSessionId) ||
-        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision)
+        (expectedLifecycleRevision && entry?.lifecycleRevision !== expectedLifecycleRevision) ||
+        (entry && canDeleteEntry?.(entry) === false)
       ) {
         return sessionChangedError();
       }
@@ -412,12 +422,14 @@ async function deleteGatewaySessionInScope(
     ];
     let drain: SessionLifecycleDrain | undefined;
     let worktreePreserved: PreservedSessionWorktree | undefined;
+    let automationPause: SessionsDeleteResult["automationPause"];
     let published = false;
     const publishDeletion = (deletion: Awaited<ReturnType<typeof deleteSessionEntryLifecycle>>) => {
       const response: SessionsDeleteResult = {
         ok: true,
         key: target.canonicalKey,
         deleted: deletion.deleted,
+        ...(automationPause ? { automationPause } : {}),
         archived: deletion.archivedTranscripts.map((entry) => entry.archivedPath),
         ...(purge
           ? {
@@ -500,6 +512,26 @@ async function deleteGatewaySessionInScope(
             ),
           );
         }
+        const mainChat = { agentId: target.agentId, sessionKey: target.canonicalKey, storePath };
+        const sideChatErrors = await deleteSideChats(
+          context,
+          mainChat,
+          {
+            ...(purge ? { purge } : { deleteTranscript }),
+            ...(p.archivedOnly === true ? { archivedOnly: true } : {}),
+          },
+          canManageCron,
+          memory ? assertCurrent : assertRefreshable,
+        );
+        if (sideChatErrors.length > 0) {
+          throw new SessionDeletionError(
+            errorShape(
+              ErrorCodes.UNAVAILABLE,
+              `Session ${key} was not deleted because a side chat could not be deleted: ${sideChatErrors.join("; ")}`,
+              { retryable: true },
+            ),
+          );
+        }
         return await runSessionMutation({
           diagnosticLabel: "delete",
           target: captureSessionTarget({
@@ -553,6 +585,15 @@ async function deleteGatewaySessionInScope(
             if (mutationCleanupError) {
               throw new SessionDeletionError(mutationCleanupError);
             }
+            if ((await listSideChats(context.getRuntimeConfig(), mainChat)).length > 0) {
+              throw new SessionDeletionError(
+                errorShape(
+                  ErrorCodes.UNAVAILABLE,
+                  `Session ${key} was not deleted because a side chat was just started from it. Try again.`,
+                  { retryable: true },
+                ),
+              );
+            }
             const postCleanupTarget = { entry: (await refreshCurrent()).entry, target };
             const postCleanupEntry = postCleanupTarget.entry;
             const deletedWorktreeId = normalizeOptionalString(postCleanupEntry?.worktree?.id);
@@ -597,6 +638,33 @@ async function deleteGatewaySessionInScope(
             }
             if (result.deleted) {
               await retirement.retire();
+              if (
+                initialDeleteEntry &&
+                result.deletedSessionId &&
+                isSameSessionOccurrence(initialDeleteEntry, {
+                  sessionId: result.deletedSessionId,
+                  lifecycleRevision: postCleanupEntry?.lifecycleRevision,
+                })
+              ) {
+                automationPause = await reconcileSessionAutomations({
+                  action: "delete",
+                  cfg,
+                  context,
+                  callerCanManageCron: canManageCron,
+                  sessions: new Map([
+                    [
+                      target.canonicalKey,
+                      {
+                        agentId: target.agentId,
+                        storePath,
+                        sessionId: initialDeleteEntry.sessionId,
+                        lifecycleRevision: initialDeleteEntry.lifecycleRevision,
+                        assertCurrent: assertExternalCurrent,
+                      },
+                    ],
+                  ]),
+                });
+              }
               emitGatewaySessionEndPluginHook({
                 cfg,
                 sessionKey: target.canonicalKey ?? key,

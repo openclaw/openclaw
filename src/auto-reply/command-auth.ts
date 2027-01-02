@@ -461,7 +461,7 @@ function retainCommandAuthorization(
   };
 }
 
-/** @deprecated Await resolveCommandAuthorizationAsync for worker-owned channel allowlists. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await resolveCommandAuthorizationAsync for worker-owned channel allowlists. Removal is pending until published plugins have migrated. */
 export function resolveCommandAuthorization(
   params: CommandAuthorizationParams,
 ): CommandAuthorization {

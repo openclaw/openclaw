@@ -9,6 +9,8 @@ import { setActiveDegradedSecretOwners } from "../../secrets/runtime-degraded-st
 import { captureFullEnv } from "../../test-utils/env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
+import { isSandboxContainerInUse } from "./container-usage.js";
+import { acquireSandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { SandboxConfig } from "./types.js";
 
 const sshMocks = vi.hoisted(() => ({
@@ -587,6 +589,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
       .mockResolvedValueOnce(commandResult())
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`));
 
     const backend = await createBackend({ skillsWorkspaceDir });
@@ -620,6 +623,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.runSshSandboxCommand
       .mockResolvedValueOnce(commandResult("1\n"))
       .mockResolvedValueOnce(commandResult())
+      .mockResolvedValueOnce(commandResult())
       .mockResolvedValueOnce(commandResult(`${skillsWorkdir}\n`))
       .mockResolvedValueOnce(commandResult());
 
@@ -641,6 +645,10 @@ describe("ssh sandbox backend", () => {
     const { skillsWorkspaceDir } = await skillsFixture();
     const backend = await createBackend({ skillsWorkspaceDir });
 
+    const { scopeKey, workspaceDir } = createBackendParams();
+    using turn = await acquireSandboxRuntimeUse({ scopeKey, workspaceDir });
+    const retire = () => turn.retireUnused(async () => {});
+    expect(await retire()).toBe(true);
     const firstExec = await backend.buildExecSpec(defaultExec);
     const secondExec = await backend.buildExecSpec(defaultExec);
     await backend.runShellCommand({
@@ -649,8 +657,13 @@ describe("ssh sandbox backend", () => {
 
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
     expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
+    expect(await retire()).toBe(false);
     await finalize(backend, firstExec);
+    expect(isSandboxContainerInUse(scopeKey)).toBe(true);
+    expect(await retire()).toBe(false);
     await finalize(backend, secondExec);
+    expect(isSandboxContainerInUse(scopeKey)).toBe(false);
+    expect(await retire()).toBe(true);
   });
 
   it("clears stale remote materialized skills when the local copy is missing", async () => {
@@ -661,7 +674,7 @@ describe("ssh sandbox backend", () => {
     const execSpec = await backend.buildExecSpec(defaultExec);
 
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    const commandParams = commandAt(1);
+    const commandParams = commandAt(2);
     expect(commandParams.remoteCommand).toContain("openclaw-sandbox-skills-publish");
     expect(commandParams.remoteCommand).toContain("/workspace/.openclaw/sandbox-skills");
     await finalize(backend, execSpec);
@@ -673,6 +686,7 @@ describe("ssh sandbox backend", () => {
     sshMocks.uploadDirectoryToSshTarget.mockRejectedValueOnce(new Error("upload failed"));
 
     await expect(backend.buildExecSpec(defaultExec)).rejects.toThrow("upload failed");
+    expect(isSandboxContainerInUse(createBackendParams().scopeKey)).toBe(false);
 
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(1);
     expect(sshMocks.disposeSshSandboxSession).toHaveBeenCalledTimes(2);

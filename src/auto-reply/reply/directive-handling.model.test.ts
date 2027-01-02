@@ -684,7 +684,9 @@ describe("/model chat UX", () => {
       'Add "openai/gpt-5.5" or its provider wildcard to agents.defaults.modelPolicy.allow.',
     );
     expect(resolved.errorText).toContain("Then retry: /model openai/gpt-5.5 --runtime codex");
-    expect(resolved.errorText).toContain("openclaw plugins enable codex");
+    expect(resolved.errorText).toContain(
+      "If the Codex runtime is missing, install it (openclaw plugins install @openclaw/codex), or enable an existing install (openclaw plugins enable codex).",
+    );
   });
 
   it.each([
@@ -1115,6 +1117,58 @@ describe("/model chat UX", () => {
     );
     expect(stickyModelMock.persistBestEffort).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { source: undefined, expectCleared: true },
+    { source: "user" as const, expectCleared: false },
+  ])(
+    "clears inferred same-provider runtime on alias switch while keeping explicit user pins (source=$source)",
+    async ({ source, expectCleared }) => {
+      const sessionEntry = createSessionEntry({
+        providerOverride: "openai",
+        modelOverride: "gpt-5.4",
+        agentRuntimeOverride: "codex",
+        ...(source ? { agentRuntimeOverrideSource: source } : {}),
+      });
+      await vi.mocked(preparePublishedModelRuntimeChoice).withImplementation(
+        async ({ runtimeId }) =>
+          runtimeId === "codex"
+            ? {
+                kind: "unavailable",
+                message: 'Runtime "codex" is not available for openai/gpt-4o.',
+              }
+            : { kind: "ready", runtimeId: runtimeId ?? "openclaw", validate: () => undefined },
+        async () => {
+          const { result } = await selectGpt("openclaw", sessionEntry);
+          if (expectCleared) {
+            expect(result).toMatchObject({
+              kind: "reply",
+              reply: { text: expect.stringContaining("Model set to gpt (openai/gpt-4o)") },
+            });
+            expect(sessionEntry).toMatchObject({
+              providerOverride: "openai",
+              modelOverride: "gpt-4o",
+            });
+            expect(sessionEntry.agentRuntimeOverride).toBeUndefined();
+          } else {
+            expect(result).toMatchObject({
+              kind: "reply",
+              reply: {
+                text: 'Runtime "codex" is not available for openai/gpt-4o.',
+                isError: true,
+              },
+            });
+            expect(sessionEntry).toMatchObject({
+              providerOverride: "openai",
+              modelOverride: "gpt-5.4",
+              agentRuntimeOverride: "codex",
+              agentRuntimeOverrideSource: "user",
+            });
+          }
+        },
+      );
+    },
+  );
 
   it("validates configured native runtime availability after implicitly clearing a pin", async () => {
     const sessionEntry = pinnedSession();

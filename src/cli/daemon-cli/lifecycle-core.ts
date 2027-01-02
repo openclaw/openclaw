@@ -29,7 +29,10 @@ import { ignoreNonCleanupCommandError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { formatCliCommand } from "../command-format.js";
-import { formatInvalidConfigRecoveryHint } from "../config-recovery-hints.js";
+import {
+  formatConfigRecoveryCommand,
+  formatInvalidConfigRecoveryHint,
+} from "../config-recovery-hints.js";
 import { resolveGatewayTokenForDriftCheck } from "./gateway-token-drift.js";
 import { resumeOperatorDisabledLaunchAgent } from "./launchd-recovery.js";
 import { getServiceActionPreflightFailure } from "./lifecycle-action-preflight.js";
@@ -138,7 +141,7 @@ function warnServiceConfig(
   const warning = [
     `Config needs repair: ${issue.message}`,
     ...(issue.hints ?? []),
-    formatCliCommand("openclaw doctor --fix"),
+    formatConfigRecoveryCommand("openclaw doctor --fix"),
   ].join("\n");
   context.warnings.push(warning);
   if (!context.json) {
@@ -551,6 +554,7 @@ export async function runServiceRestart(params: {
   const { prepare: prepareIntent, clear: clearPreparedRestartIntent } = createServiceRestartIntent({
     ...params,
     intent: restartIntent,
+    onWait: () => stdout.write("Waiting for the Gateway to finish starting...\n"),
   });
   const prepareGatewayRestartIntent = async () => {
     await params.beforeServiceMutation?.();

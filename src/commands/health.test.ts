@@ -7,6 +7,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/ind
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { ExitError } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -148,6 +149,26 @@ describe("healthCommand", () => {
     }
   });
 
+  it.each([null, undefined, {}, { sessions: {} }, { sessions: { recent: "none" } }])(
+    "rejects a health reply without a sessions.recent array: %j",
+    async (reply) => {
+      const message =
+        "Gateway health reply did not include a sessions.recent array. Try again, or contact the Gateway admin if the problem persists.";
+      for (const opts of [{ json: true }, {}]) {
+        rpc.callGateway.mockResolvedValueOnce(reply);
+        const error = await runHealth(opts).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(ExpectedCliError);
+        expect(error).toMatchObject({ message, humanOutput: message, machineOutput: message });
+        expect(runtime.log).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("preserves an empty recent session list while health is pending", async () => {
+    await renderHealth(createHealthSummary({ ts: 0 }), { json: true });
+    expect(JSON.parse(requireFirstRuntimeLog())).toMatchObject({ ts: 0, sessions: { recent: [] } });
+  });
+
   it("preserves plugin health in JSON while surfacing configured failures and unavailable warnings", async () => {
     const agentSessions = {
       path: "/tmp/sessions.json",
@@ -219,6 +240,18 @@ describe("healthCommand", () => {
     );
     expect(output).toContain("Session maintenance: " + warning);
     expect(output).toContain("Gateway health diagnostics are still pending.");
+  });
+
+  it.each([
+    ["paused", "paused"],
+    ["scheduled", "scheduled"],
+    ["disabled", "disabled"],
+    ["", "disabled"],
+  ])("keeps the projected heartbeat state %j without an interval", async (every, expected) => {
+    const snapshot = createHealthSummary({ heartbeatSeconds: 0 });
+    const agent = snapshot.agents[0]!;
+    agent.heartbeat = { ...agent.heartbeat, every, everyMs: null };
+    expect(await renderHealth(snapshot)).toContain(`Heartbeat interval: ${expected} (main)`);
   });
 
   it("preserves configured duration precision in heartbeat", async () => {

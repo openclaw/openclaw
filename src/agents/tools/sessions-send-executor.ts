@@ -13,6 +13,7 @@ import {
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
+import { readRunningCronJobId } from "../../infra/agent-run-registry.automation.js";
 import {
   logSessionOwnershipLookupFailure,
   lookupFailedDenialMessage,
@@ -102,7 +103,7 @@ export async function executeSessionsSend(
     params: Record<string, unknown>;
     mode: ReturnType<typeof readSessionsSendMode>;
     timeoutSeconds: number;
-    onAdmissionComplete: () => void;
+    onAdmissionComplete: (sessionKey: string) => void;
     onSteerPending: (sessionKey: string | undefined) => void;
   },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
@@ -493,11 +494,15 @@ export async function executeSessionsSend(
         }
       }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
+      const reportingJobId = readRunningCronJobId(opts?.requesterTurnRunId);
       const forwarded = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(reportingJobId && reportingJobId === opts?.cronSelfRemoveOnlyJobId
+          ? { jobId: reportingJobId, runId: opts?.requesterTurnRunId }
+          : {}),
         ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
         ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
@@ -626,6 +631,7 @@ export async function executeSessionsSend(
           targetAcpMeta,
         );
         const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        const nativeChild = targetIsSubagent && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
@@ -651,14 +657,13 @@ export async function executeSessionsSend(
           agentId: targetAgentId,
           sessionKey: deliveryKey,
           idempotencyKey: runId,
-          nativeChild: targetIsSubagent && !targetAcpMeta,
+          nativeChild,
           inputProvenance,
           replyDestination: opts.replyDestination,
         });
-        if (
-          !workerMessageOwner &&
-          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey
-        ) {
+        const fromOwnChild =
+          requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey;
+        if (!workerMessageOwner && fromOwnChild) {
           return await recordSessionsSendForRequester({
             cfg,
             callGateway: communication.callGateway,
@@ -711,6 +716,7 @@ export async function executeSessionsSend(
           sendParams,
           workerMessageOwner,
           workerMessageAuthority: communication.workerMessageAuthority,
+          mayCutStep: fromOwnChild || sameSession,
           targetSessionEntry,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
@@ -783,10 +789,7 @@ export async function executeSessionsSend(
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
           targetIsSubagent,
-          targetAcpMode: targetAcpMeta?.mode,
-          requesterSessionKey: requesterSession.canonicalKey,
           sameSession,
-          targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
             targetSessionKey: deliveryKey,
@@ -806,7 +809,7 @@ export async function executeSessionsSend(
             message,
             ownChild,
             persistentChildAccess,
-            nativeChild: !targetAcpMeta,
+            nativeChild,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -817,7 +820,7 @@ export async function executeSessionsSend(
         if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
-        onAdmissionComplete();
+        onAdmissionComplete(receiptKey);
         return await finishSessionsSendReply({
           start,
           completion,

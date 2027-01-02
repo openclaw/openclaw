@@ -314,18 +314,18 @@ export function createDiscordMessageDispatcher(
     const abortSignal = options?.abortSignal
       ? AbortSignal.any([options.abortSignal, dispatcherShutdown.signal])
       : dispatcherShutdown.signal;
+    const entry: DiscordDebounceEntry = {
+      data,
+      client,
+      abortSignal,
+      turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
+    };
     try {
       abortSignal.throwIfAborted();
       const msgAuthorId = data.message?.author?.id ?? data.author?.id;
       if (params.botUserId && msgAuthorId === params.botUserId) {
         return { kind: "completed" };
       }
-      const entry: DiscordDebounceEntry = {
-        data,
-        client,
-        abortSignal,
-        turnAdoptionLifecycle: options?.turnAdoptionLifecycle,
-      };
       const channelId =
         data.message &&
         resolveDiscordMessageChannelId({ message: data.message, eventChannelId: data.channel_id });
@@ -333,7 +333,7 @@ export function createDiscordMessageDispatcher(
       if (channelId && author?.id) {
         const replyTargetId = resolveDiscordReferencedReplyMessageId(data.message);
         entry.debounceKey = `discord:${params.accountId}:${channelId}:${author.id}:reply:${replyTargetId ?? "none"}`;
-        if (!data.guild_id && replyTargetId && debouncer.shouldBuffer(entry)) {
+        if (replyTargetId && debouncer.shouldBuffer(entry)) {
           const target = resolveDiscordReferencedReplyMessage(data.message);
           if (target?.channelId === channelId && target.id === replyTargetId && target.author) {
             const window = createDiscordHistoryEditWindow(client, channelId);
@@ -367,6 +367,8 @@ export function createDiscordMessageDispatcher(
       await debouncer.enqueue(entry);
       return { kind: options?.turnAdoptionLifecycle ? "deferred" : "completed" };
     } catch (err) {
+      pendingDebounceEntries.delete(entry);
+      entry.replyEdits?.stop();
       if (abortSignal.aborted) {
         if (options?.turnAdoptionLifecycle) {
           await fanInChannelIngressLifecycles([options.turnAdoptionLifecycle]).cancel();

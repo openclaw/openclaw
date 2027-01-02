@@ -463,7 +463,7 @@ struct ChatCompletedWorkTests {
                     ChatToolActivity.items(message: $0).map(\.id)
                 }.joined(separator: ",")
             #if os(iOS)
-            case .pluginViews: nil
+            case .pluginViews, .sentMessages: nil
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: nil
             }

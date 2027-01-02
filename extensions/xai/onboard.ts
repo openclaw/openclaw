@@ -13,6 +13,7 @@ import {
   XAI_BASE_URL,
   XAI_DEFAULT_MODEL_ID,
 } from "./model-definitions.js";
+import { isXaiDiscoveryOnlyModel } from "./model-id.js";
 
 export const XAI_DEFAULT_MODEL_REF = `xai/${XAI_DEFAULT_MODEL_ID}`;
 
@@ -70,11 +71,14 @@ export function applyXaiOAuthConfig(
     providers: {
       xai: {
         ...provider,
-        models: provider.models.map((model) => ({
-          ...model,
-          thinkingLevelMap: undefined,
-          compat: { ...model.compat, supportedReasoningEfforts: undefined },
-        })),
+        models: provider.models
+          .filter(({ id }) => !isXaiDiscoveryOnlyModel(id))
+          .map((model) =>
+            Object.assign({}, model, {
+              thinkingLevelMap: undefined,
+              compat: { ...model.compat, supportedReasoningEfforts: undefined },
+            }),
+          ),
         apiKey: undefined,
         authHeader: undefined,
         headers: undefined,
