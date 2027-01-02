@@ -55,6 +55,9 @@ export function registerVideoCapabilityCommands(capability: Command): void {
         const agent = resolveCapabilityAgentOption(command, opts.agent);
         const model = opts.model as string | undefined;
         const output = opts.output as string | undefined;
+        if (output !== undefined && !output.trim()) {
+          throw new Error("--output must not be blank. Omit it to use the default location.");
+        }
         const rawResolution = normalizeOptionalString(opts.resolution);
         const resolution =
           rawResolution && /^\d+[pk]$/i.test(rawResolution)
