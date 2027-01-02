@@ -216,7 +216,9 @@ test("reuses npm tarballs across isolated same-commit package installs", async (
   const manifest = {
     name: "openclaw", version: "0.0.0",
     files: ["!dist/extensions/codex/**"],
-    scripts: { postinstall: `node -e "require('node:fs').writeFileSync('installed.txt', 'fresh install')"` },
+    scripts: {
+      postinstall: `node -e "const fs = require('node:fs'); fs.writeFileSync('installed.json', JSON.stringify({ mode: fs.statSync('openclaw.mjs').mode }))"`,
+    },
     dependencies: { "@openai/codex-win32-x64": `${origin}/codex.tgz` },
   };
   write(source, "package.json", manifest);
@@ -297,8 +299,14 @@ test("reuses npm tarballs across isolated same-commit package installs", async (
     const staged = read(work, "manifest.json");
     const stagedCore = path.join(work, "package/node_modules/openclaw");
     assert.equal(fs.readFileSync(path.join(stagedCore, "openclaw.mjs"), "utf8"), entry);
-    assert.equal(fs.readFileSync(path.join(stagedCore, "installed.txt"), "utf8"), "fresh install");
-    if (process.platform !== "win32") assert.equal(fs.statSync(path.join(stagedCore, "openclaw.mjs")).mode & 0o777, 0o755);
+    // npm applies the installer's umask. Staging must preserve every resulting
+    // permission bit, including the owner's ability to run this executable.
+    const installed = read(stagedCore, "installed.json");
+    assert.ok(Number.isInteger(installed.mode));
+    if (process.platform !== "win32") {
+      assert.equal(installed.mode & 0o100, 0o100);
+      assert.equal(fs.statSync(path.join(stagedCore, "openclaw.mjs")).mode & 0o777, installed.mode & 0o777);
+    }
     assert.ok(staged.files["package/node_modules/@openai/codex-win32-x64/vendor/codex.exe"]);
     if (index === 2) assert.notDeepEqual(staged, expected);
     else if (expected) assert.deepEqual(staged, expected);
