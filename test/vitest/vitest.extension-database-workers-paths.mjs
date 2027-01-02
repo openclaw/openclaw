@@ -355,6 +355,7 @@ export const databaseWorkerExtensionTestFiles = [
   "extensions/codex/src/app-server/run-attempt.steering-authority.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering-media.test.ts",
   "extensions/codex/src/app-server/run-attempt.steering-settlement.test.ts",
+  "extensions/codex/src/app-server/run-attempt.turn-history.test.ts",
   "extensions/codex/src/app-server/run-attempt.transcript-retention.test.ts",
   "extensions/codex/src/app-server/run-attempt.turn-watches.test.ts",
   "extensions/codex/src/app-server/run-attempt.warnings.test.ts",

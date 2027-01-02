@@ -8,8 +8,10 @@ import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-lo
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
 import {
   getToolPolicyChannelPlugin,
+  isChannelAccountRetired,
   scheduledAccountStatus,
 } from "../channels/tool-policy-account.js";
+import { listRouteBindings } from "../config/bindings.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -20,6 +22,7 @@ import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../routing/account-lookup.js";
+import { resolveNormalizedRouteBindingMatch } from "../routing/binding-scope.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
@@ -481,21 +484,18 @@ export function resolveGroupToolPolicy(params: {
   if (groupIds.length === 0) {
     return undefined;
   }
+  const cfg = params.config;
+  const bindings = listRouteBindings(cfg).filter((binding) => {
+    const match = resolveNormalizedRouteBindingMatch(binding);
+    return match?.channelId !== channel || !isChannelAccountRetired(cfg, channel, match.accountId);
+  });
   const channelDefault =
     plugin && !params.accountId?.trim()
-      ? resolveChannelDefaultAccountId({ plugin, cfg: params.config })
+      ? resolveChannelDefaultAccountId({ plugin, cfg: { ...cfg, bindings } })
       : accountId;
   const policyAccountId =
-    resolveChannelAccountEntry(
-      params.config.channels?.[channel]?.accounts,
-      channelDefault,
-      channel,
-    ) &&
-    !isChannelAccountExplicitlyDisabled({
-      cfg: params.config,
-      channel,
-      accountId: channelDefault,
-    })
+    resolveChannelAccountEntry(cfg.channels?.[channel]?.accounts, channelDefault, channel) &&
+    !isChannelAccountExplicitlyDisabled({ cfg, channel, accountId: channelDefault })
       ? channelDefault
       : accountId;
   for (const groupId of groupIds) {

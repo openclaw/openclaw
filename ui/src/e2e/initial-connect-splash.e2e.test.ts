@@ -399,8 +399,9 @@ suite.define(() => {
       await gateway.waitForRequest("openclaw.setup.detect");
       expect(await gateway.getRequests("openclaw.setup.detect")).toHaveLength(1);
       await page.getByRole("heading", { name: "Models", exact: true }).waitFor();
-      const catalog = page.locator("[data-models-catalog]");
-      await catalog.getByRole("heading", { name: "Connect a provider", exact: true }).waitFor();
+      const catalog = page.locator("#settings-model-providers");
+      await catalog.getByRole("button", { name: "+ Add provider", exact: true }).waitFor();
+      expect(await page.locator("[data-models-catalog]").count()).toBe(0);
       expect(await page.locator(".model-setup-discovery").count()).toBe(0);
       expect(await page.locator(".connect-splash").count()).toBe(0);
       expect([...requestedWorkspaceModules]).toEqual([]);

@@ -25,9 +25,13 @@ export type OtelDiagnosticEventPrivateData = DiagnosticEventPrivateData &
       failed?: true;
       omitted?: true;
       dropped: number;
+      bridgeMs?: number;
+      roundTrips?: number;
+      statementMs?: number;
       statements: ReadonlyArray<{
         operation: string;
         store: string;
+        backendPid?: number;
         namespace?: string;
         collection?: string;
         startedAt: number;

@@ -508,6 +508,7 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
           : undefined,
     );
     getChannelPlugin.mockReturnValue({
+      config: { listAccountIds: () => ["default"] },
       groups: { resolveToolPolicy },
     });
 

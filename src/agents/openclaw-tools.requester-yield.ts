@@ -197,6 +197,20 @@ export function createRequesterYieldCallback(params: {
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
       await awaitExecsForYield(execs, runId, wakeOwners);
+      if (pendingWork && requesterChat && runId && intent?.waitFor && intent.acknowledgment) {
+        const { claimSubagentYield } = await import("./subagents/registry/subagent-registry.js");
+        const claim = await claimSubagentYield({
+          runId,
+          ...requesterChat,
+          waitForMessage: true,
+          commandsAwaited: true,
+          acknowledgment: intent.acknowledgment,
+          hasPendingWork: () => false,
+        });
+        if (typeof claim === "object" && claim.messageWaitRegistered) {
+          return { execWakeArmed: true, questionRegistered: true };
+        }
+      }
       return { execWakeArmed: true };
     }
     if (completionClaimed) {

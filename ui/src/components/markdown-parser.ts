@@ -583,7 +583,7 @@ export function createMarkdownParser(
       }
       const color = new state.Token("hex_color", "", 0);
       color.content = match[0];
-      if (!hasPalette && /[a-f]/i.test(color.content)) {
+      if (/[a-f]/i.test(color.content)) {
         hasPalette = true;
         color.markup = "hex-palette";
       }

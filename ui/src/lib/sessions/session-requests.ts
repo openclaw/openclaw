@@ -86,6 +86,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "excludeCron",
     "excludeCronKeys",
     "excludeSystem",
+    "excludeSideChats",
     "hasBoard",
   ] as const) {
     if (options[key] !== undefined) {

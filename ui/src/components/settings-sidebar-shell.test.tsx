@@ -362,7 +362,7 @@ it("saves an unconfirmed draft again only after returning to the Gateway that ow
     expect(button("Retry")).toBeUndefined();
     expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
 
-    publish(true);
+    publish(true, createTestGatewayClient(page.request));
     const saves = () => page.request.mock.calls.filter(([method]) => method === "config.set");
     await waitForSolid(() => expect(saves()).toHaveLength(2), { timeout: 5_000 });
     expect(saves()[1]?.[1]).toEqual(saves()[0]?.[1]);
@@ -370,6 +370,27 @@ it("saves an unconfirmed draft again only after returning to the Gateway that ow
     expect(button("Retry")).toBeUndefined();
     expect(view.container.textContent).not.toContain("a different Gateway");
     expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+  } finally {
+    await page.dispose();
+  }
+});
+
+it("does not send an unconfirmed draft again as another person on the same Gateway", async () => {
+  const page = await setup();
+  const retry = () =>
+    [...page.view.container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === "Retry",
+    );
+  const otherPerson = createTestGatewayClient(page.request);
+  Object.defineProperty(otherPerson, "recoveryScope", { get: () => "another-person" });
+  try {
+    page.publish(true, otherPerson);
+    await waitForSolid(() => expect(retry()).toBeDefined(), { timeout: 5_000 });
+    const saves = () => page.request.mock.calls.filter(([method]) => method === "config.set");
+    expect(saves()).toHaveLength(1);
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+    retry()?.click();
+    await waitForSolid(() => expect(saves()).toHaveLength(2));
   } finally {
     await page.dispose();
   }

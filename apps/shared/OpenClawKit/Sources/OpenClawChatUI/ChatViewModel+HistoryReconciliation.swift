@@ -8,6 +8,13 @@ extension OpenClawChatViewModel {
         var canonicalReadID: UUID?
     }
 
+    static func decodeMessages(from payload: OpenClawChatHistoryPayload) async -> [OpenClawChatMessage] {
+        if let messages = payload.decodedMessages {
+            return await self.ingestHistoryRows(messages, activity: payload.activity) ?? []
+        }
+        return await self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+    }
+
     static func decodeMessages(
         _ raw: [AnyCodable],
         activity: [OpenClawChatHistoryActivity]? = nil) async -> [OpenClawChatMessage]
@@ -48,6 +55,14 @@ extension OpenClawChatViewModel {
                 return nil
             }
         }
+        return await self.ingestHistoryRows(decoded, activity: activity)
+    }
+
+    @concurrent
+    private nonisolated static func ingestHistoryRows(
+        _ decoded: [OpenClawChatMessage],
+        activity: [OpenClawChatHistoryActivity]?) async -> [OpenClawChatMessage]?
+    {
         let byID = Dictionary(
             (activity ?? []).lazy.map { ($0.messageId, $0.items) },
             uniquingKeysWith: { _, next in next })

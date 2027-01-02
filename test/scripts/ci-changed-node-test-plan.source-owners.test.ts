@@ -893,7 +893,12 @@ describe("CI changed Node test plan", () => {
       [["scripts/lib/ci-test-tier-policy.mts"], ["test/vitest-pr-exempt-retention.test.ts"]],
       [
         ["src/plugins/plugin-instance.ts"],
-        ["test/scripts/eager-import-closure.test.ts", "test/scripts/pr-worktree-provision.test.ts"],
+        [
+          "test/scripts/eager-import-closure.test.ts",
+          "test/scripts/pr-worktree-provision.hooks.test.ts",
+          "test/scripts/pr-worktree-provision.setup.test.ts",
+          "test/scripts/pr-worktree-provision.test.ts",
+        ],
       ],
       [
         ["scripts/e2e/lib/upgrade-survivor/run.sh"],
