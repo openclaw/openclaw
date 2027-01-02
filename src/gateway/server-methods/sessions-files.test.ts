@@ -1710,7 +1710,7 @@ describe("sessions.files touched-file folds", () => {
     const filePath = "large-local.bin";
     const payload = Buffer.alloc(600 * 1024);
     for (let index = 0; index < payload.length; index += 1) {
-      payload[index] = index & 0xff;
+      payload[index] = (index + (index >> 9)) & 0xff;
     }
     fs.writeFileSync(workspacePath(filePath), payload);
     mockVisibleMessages([assistantToolCall("read", { path: filePath })]);
@@ -1719,6 +1719,8 @@ describe("sessions.files touched-file folds", () => {
 
     const head = await connection.fetch(url, "HEAD");
     expect(head.response.statusCode).toBe(200);
+    expect(head.response.getHeader("content-length")).toBe(String(payload.length));
+    expect(head.response.getHeader("accept-ranges")).toBe("bytes");
     expect(head.body?.length ?? 0).toBe(0);
 
     const full = await connection.fetch(url);

@@ -146,11 +146,14 @@ export async function* streamLocalSessionFile(
   signal.throwIfAborted();
   assertCurrent();
   const result = await openSessionFileDownloadHandle(params);
-  if (result.status !== "ok" || result.identity !== identity) {
+  if (result.status !== "ok") {
     throw new Error("Session file became unavailable during download.");
   }
   const { opened } = result;
   await using handle = opened.handle;
+  if (result.identity !== identity) {
+    throw new Error("Session file became unavailable during download.");
+  }
   for (let offset = start; offset < end;) {
     signal.throwIfAborted();
     assertCurrent();
@@ -159,13 +162,13 @@ export async function* streamLocalSessionFile(
     if ((await readFileWindowFully(handle, bytes, offset)) !== chunkBytes) {
       throw new Error("Session file changed during download; retry the download.");
     }
+    const afterStat = await handle.stat();
+    if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
+      throw new Error("Session file changed during download; retry the download.");
+    }
     signal.throwIfAborted();
     assertCurrent();
     yield bytes;
     offset += chunkBytes;
-  }
-  const afterStat = await handle.stat();
-  if (sessionFileIdentity(opened.realPath, afterStat) !== identity) {
-    throw new Error("Session file changed during download; retry the download.");
   }
 }
