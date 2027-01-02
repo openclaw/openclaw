@@ -26,6 +26,14 @@ The `openclaw` profile has its own data directory and never touches your persona
 browser profile. It also avoids CDP port `9222`, so it does not collide with other
 development tools.
 
+Each managed profile keeps its own cookies and sign-ins. If you sign in to a site in
+`openclaw`, another managed profile such as `work` stays signed out of it. You can sign
+in there with a different account.
+
+A profile that attaches to a browser uses that browser's sign-ins. `user` and `chrome`
+use the sign-ins of the Chrome profile they connect to. Two OpenClaw profiles attached to
+the same browser profile share its sign-ins.
+
 ## Sign in to sites
 
 <a id="manual-login-recommended" />
