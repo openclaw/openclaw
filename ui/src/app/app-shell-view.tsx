@@ -545,7 +545,7 @@ export function ApplicationShell(props: {
             />
           </ShellLayoutProvider>
         </main>
-        <Show when={view().settingsTakeover}>
+        <Show when={view().settingsPage}>
           <div class="settings-save-status" inert={settingsSaveStatusInert()}>
             <LazySettingsFeedback host={props.host} />
           </div>

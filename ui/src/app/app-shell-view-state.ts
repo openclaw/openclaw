@@ -171,7 +171,8 @@ export function readShellView(host: ShellViewHost) {
       settingsRoute ||
       activeRoute === "skills" ||
       activeRoute === "cron");
-  const settingsTakeover = settingsRoute && !host.onboardingMode && !nativeEmbed;
+  const settingsPage = settingsRoute && !host.onboardingMode;
+  const settingsTakeover = settingsPage && !nativeEmbed;
   const onboarding = host.onboardingMode;
   const navDrawerOpen = () => {
     host.navigationRevision();
@@ -461,6 +462,7 @@ export function readShellView(host: ShellViewHost) {
     nativeEmbed,
     embedSettings,
     settingsTakeover,
+    settingsPage,
     onboarding,
     get navDrawerOpen() {
       return navDrawerOpen();

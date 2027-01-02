@@ -1,7 +1,8 @@
-import { createMemo, onSettled } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import { isSettingsTakeover } from "../app-navigation.ts";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import type { ShellViewHost } from "../app/app-shell-view-state.ts";
+import { isNativeEmbedHost } from "../app/native-web-chrome.ts";
 import { hasOperatorReadAccess } from "../app/operator-access.ts";
 import {
   currentConfigConnectionEpoch,
@@ -94,15 +95,21 @@ function useSaveIndicatorProps(host: () => ShellViewHost) {
   });
 }
 
-export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
+function ShellSettingsSaveIndicator(props: { host: ShellViewHost }) {
   const indicator = useSaveIndicatorProps(() => props.host);
+  return <SettingsSaveIndicator {...indicator()} />;
+}
+
+export function ShellSettingsFeedback(props: { host: ShellViewHost }) {
   return (
     <>
       <SettingsTargetArrival
         router={props.host.context!.router}
         host={() => props.host.routeOutlet}
       />
-      <SettingsSaveIndicator {...indicator()} />
+      <Show when={!isNativeEmbedHost()}>
+        <ShellSettingsSaveIndicator host={props.host} />
+      </Show>
     </>
   );
 }

@@ -74,6 +74,8 @@ type ConfigViewOptions = Partial<
     | "nativeNotifications"
     | "onNativeNotificationsRequestPermission"
     | "onNativeNotificationsSendTest"
+    | "iosAppSettings"
+    | "onOpenIosAppNotifications"
     | "notificationAgents"
     | "onNotificationAgentsLoad"
     | "onWebPushSubscribe"

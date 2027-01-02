@@ -15,6 +15,7 @@ import type {
   WebPushDevicePreferences,
   WebPushNotificationPreferences,
 } from "../../../../packages/gateway-protocol/src/schema/push.js";
+import { deviceSettingsGroupLabelKey } from "../../app-navigation.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { SettingsPage, SettingsRow, SettingsStatus } from "../../components/solid/settings-ui.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
@@ -40,6 +41,8 @@ type NotificationsSectionProps = Pick<
   | "nativeNotifications"
   | "onNativeNotificationsRequestPermission"
   | "onNativeNotificationsSendTest"
+  | "iosAppSettings"
+  | "onOpenIosAppNotifications"
   | "webPush"
   | "onWebPushSubscribe"
   | "onWebPushUnsubscribe"
@@ -196,6 +199,28 @@ function NativeNotificationSection(props: {
       <Show when={testPending() || props.native.test?.state === "sent"}>
         <NativeTestStatus state={testPending() ? "pending" : "sent"} />
       </Show>
+    </NotificationSection>
+  );
+}
+
+function IosAppNotificationSection(props: {
+  snapshot: NonNullable<NotificationsSectionProps["iosAppSettings"]>;
+  actions: NotificationsSectionProps;
+}) {
+  return (
+    <NotificationSection title={t("configView.notifications.title")}>
+      <SettingsRow
+        info
+        title={t("configView.notifications.iosAppTitle")}
+        description={t("configView.notifications.iosAppHint")}
+        control={
+          <button class="btn" onClick={() => props.actions.onOpenIosAppNotifications?.()}>
+            {t("configView.notifications.iosAppOpen", {
+              page: t(deviceSettingsGroupLabelKey(props.snapshot)),
+            })}
+          </button>
+        }
+      />
     </NotificationSection>
   );
 }
@@ -433,25 +458,35 @@ export function NotificationsSection(props: NotificationsSectionProps) {
         when={props.nativeNotifications}
         fallback={
           <Show
-            when={props.webPush}
+            when={props.iosAppSettings}
             fallback={
-              <NotificationSection
-                title={t("configView.notifications.title")}
-                status={
-                  <SettingsStatus kind="muted" label={t("configView.notifications.unavailable")} />
+              <Show
+                when={props.webPush}
+                fallback={
+                  <NotificationSection
+                    title={t("configView.notifications.title")}
+                    status={
+                      <SettingsStatus
+                        kind="muted"
+                        label={t("configView.notifications.unavailable")}
+                      />
+                    }
+                  >
+                    <div class="settings-row" data-settings-info>
+                      <div class="settings-row__text">
+                        <span class="settings-row__desc">
+                          {t("configView.notifications.unavailableHint")}
+                        </span>
+                      </div>
+                    </div>
+                  </NotificationSection>
                 }
               >
-                <div class="settings-row" data-settings-info>
-                  <div class="settings-row__text">
-                    <span class="settings-row__desc">
-                      {t("configView.notifications.unavailableHint")}
-                    </span>
-                  </div>
-                </div>
-              </NotificationSection>
+                {(push) => <WebPushSection push={push()} actions={props} />}
+              </Show>
             }
           >
-            {(push) => <WebPushSection push={push()} actions={props} />}
+            {(snapshot) => <IosAppNotificationSection snapshot={snapshot()} actions={props} />}
           </Show>
         }
       >

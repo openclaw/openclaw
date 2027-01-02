@@ -9,6 +9,8 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import { createApplicationTheme } from "../../app/bootstrap-theme.ts";
 import type { ApplicationContext } from "../../app/context.ts";
+import { createNativeDeviceSettingsCapability } from "../../app/native-device-settings.ts";
+import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import { mountRouterOutlet } from "../../app/router-outlet.test-support.tsx";
 import { changedServerUiPrefs } from "../../app/server-prefs-intent.ts";
 import { canSyncAppearancePreference } from "../../app/server-prefs-profile-runtime.ts";
@@ -26,6 +28,10 @@ import { loadSettings, patchSettings } from "../../app/settings.ts";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
 import { mockDocumentVisibility } from "../../test-helpers/mock-cleanup.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import {
+  createIosNativeDeviceSettingsSnapshot,
+  createNativeDeviceSettingsSnapshot,
+} from "../../test-helpers/native-device-settings.ts";
 import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -1003,4 +1009,71 @@ it("loads replacement sources and clears sensitive reveal state", async () => {
     envRevealed: false,
   });
   expect(state.configProps().viewState.revealedSensitivePaths.size).toBe(0);
+});
+
+it.each([
+  { host: "iOS app", snapshot: createIosNativeDeviceSettingsSnapshot(), native: true },
+  { host: "Mac app", snapshot: createNativeDeviceSettingsSnapshot(), native: false },
+  { host: "Safari", snapshot: null, native: false },
+])("offers the matching notification setup in $host", async ({ snapshot, native }) => {
+  if (snapshot) {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawDeviceSettings: { postMessage: vi.fn().mockResolvedValue(snapshot) },
+      },
+    });
+    vi.stubGlobal("__OPENCLAW_NATIVE_DEVICE_SETTINGS__", snapshot);
+  }
+  const mac = snapshot?.device.platform === "macos";
+  if (mac) {
+    vi.stubGlobal("webkit", {
+      messageHandlers: {
+        openclawDeviceSettings: { postMessage: vi.fn().mockResolvedValue(snapshot) },
+        openclawNotifications: { postMessage: vi.fn() },
+      },
+    });
+    vi.stubGlobal("__OPENCLAW_NATIVE_NOTIFICATIONS__", { permission: "granted", test: null });
+  }
+  const nativeDeviceSettings = createNativeDeviceSettingsCapability();
+  const nativeNotifications = createNativeNotificationsCapability();
+  onTestFinished(() => {
+    nativeNotifications?.dispose();
+    nativeDeviceSettings?.dispose();
+    vi.unstubAllGlobals();
+  });
+  const context = configContext();
+  const navigate = vi.fn();
+  const webPush: WebPushSnapshot = {
+    supported: false,
+    canManage: true,
+    canReadPreferences: true,
+    permission: "install-required",
+    subscription: "unknown",
+    loading: false,
+  };
+  Object.assign(context, {
+    nativeDeviceSettings,
+    nativeNotifications,
+    navigate,
+    webPush: { snapshot: webPush, subscribe: () => () => {} },
+  });
+  const { container } = mountConfigPage(context, { pageId: "notifications" });
+  await waitForSolid(() =>
+    expect(container.querySelector("#settings-communications-notifications")).not.toBeNull(),
+  );
+  const buttons = () =>
+    Array.from(container.querySelectorAll("button"), (button) => button.textContent?.trim());
+  expect(buttons().includes("Send test")).toBe(mac);
+
+  const openDevice = Array.from(container.querySelectorAll("button")).find(
+    (button) => button.textContent?.trim() === "Open This iPhone",
+  );
+  const browser = !native && !mac;
+  expect(container.textContent?.includes("Add to Home Screen")).toBe(browser);
+  expect(container.textContent?.includes("Unsupported")).toBe(browser);
+  expect(openDevice !== undefined).toBe(native);
+  openDevice?.click();
+  expect(navigate.mock.calls).toEqual(
+    native ? [["device", { hash: "#device.app.notificationsEnabled" }]] : [],
+  );
 });
