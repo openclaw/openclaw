@@ -205,8 +205,12 @@ function SystemsWorkspace(props: {
     if (overview()) {
       return (
         <span class="systems-subtitle">
-          <i class="systems-dot" data-status="available" aria-hidden="true" />
-          {t("systems.liveHint")}
+          <i
+            class="systems-dot"
+            data-status={loadingOverview() ? undefined : "available"}
+            aria-hidden="true"
+          />
+          {loadingOverview() ? t("connection.connecting") : t("systems.liveHint")}
         </span>
       );
     }

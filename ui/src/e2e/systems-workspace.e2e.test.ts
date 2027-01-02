@@ -418,6 +418,7 @@ suite.define(() => {
           const gateway = await installSystemsGateway(page, 0, {
             "system.info": {
               ...systemInfo,
+              loadAverage: diskCount === 1 ? undefined : systemInfo.loadAverage,
               disks: Array.from({ length: diskCount }, (_, index) => ({
                 path: `/volume-${index}`,
                 totalBytes: 1024 ** 4,
@@ -425,6 +426,7 @@ suite.define(() => {
               })),
             },
           });
+          await gateway.deferNext("system.info");
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
           const inventoryRead = { includeDesktopSetup: true };
@@ -474,6 +476,10 @@ suite.define(() => {
           await gateway.resolveDeferred("environments.list");
           await workspace.locator("button.systems-card").first().waitFor();
           expect(await skeleton.count()).toBe(0);
+          expect(await firstCardTop()).toBe(skeletonCardTop);
+          await gateway.waitForRequest("system.info");
+          await gateway.resolveDeferred("system.info");
+          await workspace.locator(".systems-card__percent").first().waitFor();
           await expect.poll(position).toBe(initialY);
           expect(await fleetTop(), "the fleet replaces its skeleton in place").toBe(skeletonTop);
           expect(

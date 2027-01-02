@@ -42,8 +42,14 @@ function FleetCaption(props: { controller: Systems }) {
   );
 }
 
-function PendingPeak() {
-  return <span class="systems-num skeleton skeleton-line" style={fleetSkeletonBar("19ch")} />;
+function PeakSlot(props: { loading: boolean }) {
+  return (
+    <span
+      aria-hidden="true"
+      class={["systems-num", { "skeleton skeleton-line": props.loading }]}
+      style={fleetSkeletonBar("132px")}
+    />
+  );
 }
 
 export function FleetSkeleton(props: { controller: Systems; compact?: boolean }) {
@@ -71,7 +77,7 @@ export function FleetSkeleton(props: { controller: Systems; compact?: boolean })
           <div class="systems-band__chart">
             <div class="systems-band__caption" aria-hidden="true">
               <FleetCaption controller={props.controller} />
-              <PendingPeak />
+              <PeakSlot loading />
             </div>
             <div class="systems-chart skeleton" style={{ height: "56px" }} aria-hidden="true" />
             <HistoryError controller={props.controller} />
@@ -207,9 +213,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
             <Show
               when={peak()}
               fallback={
-                <Show when={online().some((row) => controller().telemetryLoading(row))}>
-                  <PendingPeak />
-                </Show>
+                <PeakSlot loading={online().some((row) => controller().telemetryLoading(row))} />
               }
             >
               {(point) => (

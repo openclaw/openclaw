@@ -125,7 +125,7 @@ export function createSystems(context: ApplicationContext) {
   const connecting = () =>
     current() &&
     context.gateway.snapshot.phase === "connecting" &&
-    !context.gateway.snapshot.offlineStable;
+    context.gateway.snapshot.lastError === null;
 
   const needsInventoryRefresh = () =>
     state.inventory === null ||
