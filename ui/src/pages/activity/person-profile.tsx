@@ -324,7 +324,12 @@ function axisLabels(dates: readonly string[], phone: boolean) {
   return labels;
 }
 
-function UsageSummary(props: { usage: PersonUsage; days: number; collapsed: boolean }) {
+function UsageSummary(props: {
+  usage: PersonUsage;
+  days: number;
+  collapsed: boolean;
+  updating: boolean;
+}) {
   const parts = createMemo(() => {
     getLocale();
     const tokens = t("activity.profile.tokens", {
@@ -357,7 +362,17 @@ function UsageSummary(props: { usage: PersonUsage; days: number; collapsed: bool
     nodes.push(rest);
     return nodes;
   });
-  return <span class="activity-profile__usage-summary">{parts()}</span>;
+  return (
+    <span class="activity-profile__usage-summary">
+      {parts()}
+      <Show when={props.updating}>
+        <span class="activity-profile__usage-status" role="status" aria-live="polite">
+          <span class="btn__spinner" aria-hidden="true" />
+          {t("activity.profile.usageUpdating")}
+        </span>
+      </Show>
+    </span>
+  );
 }
 
 function UsageAxis(props: { usage: PersonUsage; phone: boolean }) {
@@ -537,6 +552,10 @@ function UsagePlot(props: { usage: PersonUsage; phone: boolean }) {
   );
 }
 
+const USAGE_REFRESH_MS = 5_000;
+const USAGE_REFRESH_MAX_POLLS = 12;
+const USAGE_REFRESH_MAX_STALLED = 2;
+
 /** Tokens per day for one person; decorative, so hovering shows numbers and never filters. */
 export function PersonUsageBlock(props: {
   person: PresenceViewer | null;
@@ -563,17 +582,46 @@ export function PersonUsageBlock(props: {
   // One report covers every period; switching periods only slices it.
   const reportDates = periodDates(PERSON_USAGE_REPORT_DAYS, Date.now());
   const [attempt, setAttempt] = createSignal(0);
+  const [poll, setPoll] = createSignal(0);
+  type Report = NonNullable<ReturnType<typeof findPersonUsage>>;
+  let state = { scope: "", key: "", polls: 0, stalled: 0, data: undefined as Report | undefined };
   const report = createMemo(async () => {
     const initialClient = client();
     const id = personId();
-    attempt();
+    const scope = `${id ?? ""}:${attempt()}`;
+    poll();
     if (!initialClient || !id) {
       return undefined;
     }
+    if (state.scope !== scope) {
+      state = { scope, key: "", polls: 0, stalled: 0, data: undefined };
+    }
     let active = true;
+    let timer: ReturnType<typeof globalThis.setTimeout> | undefined;
     onCleanup(() => {
       active = false;
+      globalThis.clearTimeout(timer);
     });
+    const schedule = (current: Report | undefined, fallback?: Report) => {
+      if (state.polls >= USAGE_REFRESH_MAX_POLLS || state.stalled >= USAGE_REFRESH_MAX_STALLED) {
+        const settled = current ?? fallback;
+        return settled ? { ...settled, incomplete: false } : null;
+      }
+      state.polls += 1;
+      timer = globalThis.setTimeout(() => {
+        if (active) {
+          setPoll((count) => count + 1);
+        }
+      }, USAGE_REFRESH_MS);
+      return current;
+    };
+    const retainOrFail = () => {
+      if (!state.data) {
+        return null;
+      }
+      state.stalled += 1;
+      return schedule(state.data);
+    };
     try {
       const creatorKey = JSON.stringify(["profile", id]);
       const startDate = reportDates[0]!;
@@ -588,26 +636,35 @@ export function PersonUsageBlock(props: {
         ...buildSessionUsageDateParams("local"),
       });
       if (!active) {
-        return undefined;
+        return state.data;
       }
-      const usage = findPersonUsage(result, id, reportDates);
-      if (usage) {
-        return usage;
+      let next = findPersonUsage(result, id, reportDates);
+      if (state.polls === 0 && !state.data && (!next || (next.incomplete && !next.creator))) {
+        const retry = await requestSessionUsage(
+          initialClient,
+          { startDate, endDate, scope: "instance", timeZone: "local", creatorKey },
+          { projection: "overview", limit: 1 },
+        );
+        if (!active) {
+          return state.data;
+        }
+        next = findPersonUsage(retry, id, reportDates);
       }
-      const retry = await requestSessionUsage(
-        initialClient,
-        {
-          startDate,
-          endDate,
-          scope: "instance",
-          timeZone: "local",
-          creatorKey,
-        },
-        { projection: "overview", limit: 1 },
-      );
-      return findPersonUsage(retry, id, reportDates);
+      if (!next) {
+        return retainOrFail();
+      }
+      if (!next.incomplete) {
+        state.data = next;
+        return next;
+      }
+      state.stalled = state.key === next.progressKey ? state.stalled + 1 : 0;
+      state.key = next.progressKey;
+      if (next.creator) {
+        state.data = next;
+      }
+      return schedule(state.data, next);
     } catch {
-      return null;
+      return retainOrFail();
     }
   });
   const days = () => timeFilterDays(props.time);
@@ -694,7 +751,12 @@ export function PersonUsageBlock(props: {
               }
             >
               {(current) => (
-                <UsageSummary usage={current()} days={days()} collapsed={collapsed()} />
+                <UsageSummary
+                  usage={current()}
+                  days={days()}
+                  collapsed={collapsed()}
+                  updating={report()?.incomplete === true}
+                />
               )}
             </Show>
           </Loading>

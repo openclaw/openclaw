@@ -898,6 +898,19 @@ openclaw-activity-page {
   font-weight: 500;
 }
 
+.activity-profile__usage-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.activity-profile__usage-status::before {
+  content: "·";
+  margin: 0 1px 0 6px;
+}
+
 .activity-profile__plot {
   position: relative;
   height: var(--activity-profile-plot-height, 40px);

@@ -1168,6 +1168,68 @@ suite.define(() => {
     ),
   );
 
+  it("shows partial usage immediately, updates past three ticks, and stops when stalled", () =>
+    suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1280, height: 900 } },
+      async ({ page }) => {
+        const { usage } = fixture(Date.now());
+        const reply = (id: string, tokens: number, sessions: number, pendingFiles: number) => ({
+          ...usage,
+          aggregates: {
+            ...usage.aggregates,
+            byCreator: usage.aggregates.byCreator!.map((row) =>
+              row.actor?.identity?.id === id
+                ? Object.assign({}, row, {
+                    daily: [{ date: usage.endDate, totalTokens: tokens }],
+                    sessionActivity: [{ dates: [usage.endDate], sessionCount: sessions }],
+                  })
+                : row,
+            ),
+          },
+          cacheStatus: {
+            status: pendingFiles > 0 ? "refreshing" : "fresh",
+            cachedFiles: 10 - pendingFiles,
+            pendingFiles,
+            staleFiles: 0,
+          },
+        });
+        const gateway = await openProfile(page, null, "light");
+        await page.clock.install();
+        await gateway.setMethodResponse("sessions.usage", reply(priya.id, 484_500, 4, 4));
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${priya.id}"]`).click();
+        await page.locator(".activity-profile__curve-line").waitFor();
+        const summary = page.locator(".activity-profile__usage-summary");
+        await expect.poll(() => summary.textContent()).toContain("484.5k tokens");
+        await expect.poll(() => summary.textContent()).toContain("Updating…");
+        expect(await gateway.getRequests("sessions.usage")).toHaveLength(1);
+        for (let step = 1; step <= 4; step += 1) {
+          await gateway.setMethodResponse(
+            "sessions.usage",
+            reply(priya.id, 484_500 + step * 7_500, 4 + step, 4 - step),
+          );
+          await page.clock.runFor(5_000);
+          await gateway.waitForRequest("sessions.usage", { after: step });
+        }
+        await expect.poll(() => summary.textContent()).toContain("514.5k tokens");
+        await expect.poll(() => summary.textContent()).not.toContain("Updating…");
+        await page.locator(".activity-profile__crumb a").click();
+        await gateway.setMethodResponse("sessions.usage", reply(maya.id, 120_000, 3, 1));
+        const beforeStalled = (await gateway.getRequests("sessions.usage")).length;
+        await page.locator(".activity-feed__people-trigger").click();
+        await page.locator(`[data-activity-person="${maya.id}"]`).click();
+        await expect.poll(() => summary.textContent()).toContain("120k tokens");
+        for (let tick = 1; tick <= 2; tick += 1) {
+          await page.clock.runFor(5_000);
+          await gateway.waitForRequest("sessions.usage", { after: beforeStalled + tick });
+        }
+        await expect.poll(() => summary.textContent()).not.toContain("Updating…");
+        const stopped = (await gateway.getRequests("sessions.usage")).length;
+        await page.clock.runFor(10_000);
+        expect(await gateway.getRequests("sessions.usage")).toHaveLength(stopped);
+      },
+    ));
+
   async function resetWithPendingThumbnails(
     page: Page,
     gateway: Awaited<ReturnType<typeof openProfile>>,
