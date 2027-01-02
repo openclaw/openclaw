@@ -11,6 +11,7 @@ import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import { resolveFastModeState } from "../../agents/fast-mode.js";
 import type { ModelAuthAvailabilityEvaluation } from "../../agents/model-auth-availability.js";
 import { projectModelCatalogAccessPrograms } from "../../agents/model-catalog-access-programs.js";
+import { createPickerListingPolicy } from "../../agents/model-catalog-account-outcomes.js";
 import {
   createModelCatalogDecisions,
   prepareModelCatalogDecisions,
@@ -61,6 +62,7 @@ import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
+import { resolveModelProviderCapabilities } from "../../plugins/provider-login-options.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { withCurrentReadAuthority } from "../../shared/current-read-authority.js";
@@ -75,12 +77,12 @@ import {
   previewSessionCatalogEntry,
   resolveSessionCatalogProfiles,
 } from "./chat-metadata-session-projection.js";
-import { resolveModelProviderCapabilities } from "./model-provider-capabilities.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
 import {
   preparedRecordingCatalog,
   type BuildModelsListResultParams,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
@@ -97,6 +99,7 @@ type StatedRuntimeModelChoice = ModelChoice & {
 };
 
 type PreparedModelsListResult = {
+  listingRenewalAt?: number;
   read: () => ModelsListResult;
   isCurrent: () => boolean;
 };
@@ -133,7 +136,6 @@ export async function prepareModelsListResult({
           },
         }
       : publicationScope);
-  const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
@@ -273,10 +275,9 @@ export async function prepareModelsListResult({
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
         : ownerSnapshot?.catalogComplete === true,
-      requesterProfileId:
-        view === "provider-config" || !useRequesterDefaults
-          ? undefined
-          : (draft?.owner ?? params.requesterProfileId),
+      requesterProfileId: usesRequesterModelDefaults(params)
+        ? (draft?.owner ?? params.requesterProfileId)
+        : undefined,
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
@@ -284,9 +285,12 @@ export async function prepareModelsListResult({
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
-      : await prepareModelCatalogDecisions(projectorParams, authority);
+      : await prepareModelCatalogDecisions(projectorParams, authority, params.bindAccountLinks);
+    let selectedListings:
+      | Awaited<ReturnType<typeof projector.prepareSelectedAccountCatalog>>
+      | undefined;
     if (view !== "provider-config") {
-      await projector.prepareSelectedAccountCatalog(
+      selectedListings = await projector.prepareSelectedAccountCatalog(
         () => {
           draft?.assertCurrent();
           publicationScope?.assertCurrent?.();
@@ -298,6 +302,7 @@ export async function prepareModelsListResult({
         },
         {
           refresh: refresh && !params.preloadedOnly && !params.params.preparedOnly,
+          renewListings: !params.preloadedOnly && !params.params.preparedOnly,
           withCurrent: authority?.withCurrent,
           beforeRequest: publicationScope?.beforeRequest,
         },
@@ -305,7 +310,11 @@ export async function prepareModelsListResult({
     }
     await withCurrentReadAuthority(authority, () => {});
     const { routeVariants, providerOutcomes, entries: snapshotEntries } = projector.snapshot;
-    const allRows = dedupeModelCatalogEntries([...preparedCatalog.catalog, ...snapshotEntries]);
+    const pickerListing = createPickerListingPolicy(metadataSnapshot);
+    const allRows = dedupeModelCatalogEntries([
+      ...preparedCatalog.catalog.filter((entry) => pickerListing(entry)),
+      ...snapshotEntries,
+    ]);
     const catalog = allRows.filter((entry) => entry.inference?.chat !== false);
     const { evaluateNative } = projector;
     const { normalizeProvider, providerFilter, matchesProvider } = createModelsListProviderFilter({
@@ -352,6 +361,7 @@ export async function prepareModelsListResult({
         ? undefined
         : await withCurrentReadAuthority(authority, () =>
             prepareChatAccountSelection({
+              cfg,
               authStore: projector.authStore,
               sessionEntry: draft ? sessionEntry : scope?.sessionEntry,
               requesterProfileId:
@@ -370,6 +380,7 @@ export async function prepareModelsListResult({
         ...outcomeProjection,
         ...projectModelCatalogRefreshStatus({
           snapshot,
+          failedListingProviders: selectedListings?.failedListingProviders,
           pendingProviders: projector.snapshot.pendingProviders,
           isVisibleProvider,
         }),
@@ -686,9 +697,13 @@ export async function prepareModelsListResult({
       return {
         isCurrent: () => isCurrent() && inventoryProjector.isCurrent(),
         read: () => ({
-          models: entries
-            .filter(({ entry }) => matchesProvider(entry))
-            .map(({ entry, host }) => projectPublic(entry, evaluateNative(entry, host))),
+          models: entries.flatMap(({ entry, host }) => {
+            const listing =
+              matchesProvider(entry) && pickerListing(entry, snapshot, host, providerOutcomes);
+            return listing
+              ? [Object.assign(projectPublic(entry, evaluateNative(entry, host)), listing)]
+              : [];
+          }),
           ...readOutcomeProjection(),
         }),
       };
@@ -774,6 +789,7 @@ export async function prepareModelsListResult({
     );
 
     return {
+      listingRenewalAt: selectedListings?.listingRenewalAt,
       isCurrent: () => isCurrent() && projector.isCurrent(),
       read: () => {
         const currentCatalog = readCatalog();
@@ -782,18 +798,24 @@ export async function prepareModelsListResult({
         const result: ModelsListResult = {
           ...(modelSelectionPolicy ? { modelSelectionPolicy } : {}),
           models: omitCliRuntimeAliasTwins(
-            currentCatalog.filter(matchesProvider).map((entry) => {
+            currentCatalog.flatMap((entry) => {
               const key = keyOf(entry);
               const evaluation = evaluations.get(key);
+              const listing =
+                matchesProvider(entry) &&
+                pickerListing(entry, snapshot, evaluation, providerOutcomes);
+              if (!listing) {
+                return [];
+              }
               if (!evaluation) {
                 throw new Error("Model catalog publication omitted prepared auth evaluation");
               }
-              const projected = projectPublic(entry, evaluation);
+              const projected = Object.assign(projectPublic(entry, evaluation), listing);
               projectRuntimes.get(key)?.(projected);
               if (recommendationRank(entry) !== undefined) {
                 projected.recommended = true;
               }
-              return { row: projected, twin: twinRoutes.get(key) };
+              return [{ row: projected, twin: twinRoutes.get(key) }];
             }),
             selectionPolicies,
           ),

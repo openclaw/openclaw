@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   normalizeOptionalString,
@@ -94,15 +95,16 @@ export async function agentsSetIdentityCommand(opts: {
   }
 
   if (!agentId) {
-    const resolvedWorkspace = expectDefined(workspaceDir, "agent workspace");
+    const resolvedWorkspace = normalizeWorkspacePath(
+      expectDefined(workspaceRaw ?? workspaceDir, "agent workspace"),
+    );
     const list = listAgentEntries(cfg);
     const ids =
       list.length > 0
         ? list.map((entry) => normalizeAgentId(entry.id))
         : [resolveDefaultAgentId(cfg)];
-    const normalizedTarget = normalizeWorkspacePath(resolvedWorkspace);
     const matches = ids.filter(
-      (id) => normalizeWorkspacePath(resolveAgentWorkspaceDir(cfg, id)) === normalizedTarget,
+      (id) => normalizeWorkspacePath(resolveAgentWorkspaceDir(cfg, id)) === resolvedWorkspace,
     );
     if (matches.length === 0) {
       throwExpectedCliError(
@@ -157,11 +159,14 @@ export async function agentsSetIdentityCommand(opts: {
     agentId: resolvedAgentId,
     identity: incomingIdentity,
   });
-  const committed = await replaceConfigFile({
-    ...writeSnapshot,
-    sourceConfig: nextConfig,
-    writeOptions: { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true },
-  });
+  const unchanged = isDeepStrictEqual(nextConfig, writeSnapshot.snapshot.sourceConfig);
+  const committed = unchanged
+    ? { nextConfig }
+    : await replaceConfigFile({
+        ...writeSnapshot,
+        sourceConfig: nextConfig,
+        writeOptions: { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true },
+      });
 
   const committedEntry = expectDefined(
     listAgentEntries(committed.nextConfig).find(
@@ -190,7 +195,9 @@ export async function agentsSetIdentityCommand(opts: {
     return;
   }
 
-  logConfigUpdated(runtime);
+  if (!unchanged) {
+    logConfigUpdated(runtime);
+  }
   runtime.log(`Agent: ${sanitizeTerminalText(resolvedAgentId)}`);
   for (const [field, label] of [
     ["name", "Name"],

@@ -86,6 +86,14 @@ export class PublicationFiles {
       ? null
       : new TextDecoder("utf-8", { fatal: true, ignoreBOM: role === "artifact" }).decode(bytes);
   }
+  isUntouchedUpdate(change: Pick<FileChange, "path" | "stage" | "backup" | "before">): boolean {
+    return (
+      change.before !== null &&
+      this.readBytes(change.path)?.equals(Buffer.from(change.before)) === true &&
+      this.read(change.stage) === null &&
+      this.read(change.backup) === null
+    );
+  }
   readBytes(relative: string, allowRetainedLink = false, role = publicationRole(relative)) {
     const maxBytes = byteLimit(role);
     let filename: string;

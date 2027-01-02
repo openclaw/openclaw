@@ -38,7 +38,11 @@ describe("cron service wake() origin capture", () => {
       const { state, enqueueSessionEvent } = makeStateWithMocks();
       const result = await wake(state, { mode, text, sessionKey, agentId });
       expect(result).toEqual({ ok: true });
-      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(text, { sessionKey, agentId });
+      expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(text, {
+        sessionKey,
+        agentId,
+        replyExpectation: "allow-silence",
+      });
     });
   }
 
@@ -48,6 +52,7 @@ describe("cron service wake() origin capture", () => {
     expect(result).toEqual({ ok: true });
     expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("agent only", {
       agentId: "ops",
+      replyExpectation: "allow-silence",
     });
   });
 
@@ -63,6 +68,7 @@ describe("cron service wake() origin capture", () => {
     expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith("x", {
       createIfMissing: undefined,
       assertAcceptanceCurrent: undefined,
+      replyExpectation: "allow-silence",
     });
   });
 });

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import OpenClaw
 
@@ -39,10 +40,11 @@ struct BundledGatewayEnvironmentTests {
             recoveryPending: recoveryPending)
 
         #expect(status.gatewayVersion == version)
-        guard case .error = status.kind else {
-            Issue.record("Expected a repairable preparation failure, got \(status.kind)")
-            return
-        }
+        let message = recoveryPending
+            ? String(localized: "Gateway update needs help")
+            : "The managed runtime does not match the updated Mac app."
+        #expect(status.kind == .error(message))
+        #expect(status.message == message)
     }
 
     @Test func `bundled availability does not claim a missing Gateway is installed`() {

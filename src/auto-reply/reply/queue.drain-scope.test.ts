@@ -150,6 +150,17 @@ it.each([
             : kind === "cleared before formatting"
               ? "Thursday"
               : target.body,
+      ReplyToStructuredContext: [
+        { label: "Quoted card", source: "fixture", type: "contact", payload: { name: "Rae Card" } },
+      ],
+      ChannelStructuredContext: [
+        {
+          label: "Current card",
+          source: "fixture",
+          type: "contact",
+          payload: { name: "Current Card" },
+        },
+      ],
     },
     undefined,
     undefined,
@@ -175,6 +186,10 @@ it.each([
           : entry.body,
     },
   );
+  if (kind === "answered") {
+    expect(text).toContain('"body":"Friday"');
+    expect(text).not.toContain("Thursday");
+  }
   const projected =
     kind === "omitted from submission"
       ? text.replace(pendingGroupHistory?.ownBlock ?? "", "")
@@ -194,11 +209,16 @@ it.each([
     ).toBe(true);
     const rendered = consumePendingGroupHistory(run)?.text;
     expect(rendered).toContain('"message_id":"900","sender_label":"Ada"');
+    expect(rendered).toContain("Current Card");
     expect(rendered?.match(/Thursday|Friday/g)).toEqual(
       cleared ? null : kind === "unchanged" ? ["Thursday", "Thursday"] : ["Friday"],
     );
+    if (kind === "unchanged") {
+      expect(rendered).toContain("Rae Card");
+    }
     if (cleared) {
       expect(rendered).toContain("#900 [reply target] Ada");
+      expect(rendered).not.toContain("Rae Card");
     }
     if (rich) {
       expect(rendered).toContain(JSON.stringify(edited));

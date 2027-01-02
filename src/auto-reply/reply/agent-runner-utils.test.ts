@@ -25,6 +25,7 @@ vi.mock("../../utils/provider-utils.js", () => ({
 }));
 
 const {
+  buildRunEntryThinking,
   buildThreadingToolContext,
   buildEmbeddedRunExecutionParams,
   mintReplyMessageActionTurnCapability,
@@ -182,14 +183,36 @@ describe("agent-runner-utils", () => {
 
     it("keeps native Discord context when dashboard options are present", () => {
       const turn = makeTurn();
+      const hasRepliedRef = { value: false };
+      turn.opts = { ...turn.opts, hasRepliedRef };
       turn.sessionCtx = { Provider: "discord", To: "channel:123", AccountId: "work" };
+      hoisted.getChannelPluginMock.mockReturnValue({
+        threading: {
+          buildToolContext: () => ({
+            currentChannelId: "channel:123",
+            currentMessagingTarget: "channel:source-alias",
+            currentThreadTs: "thread-456",
+            replyToMode: "first",
+            hasRepliedRef,
+            sameChannelThreadRequired: true,
+          }),
+        },
+      });
       const token = mintReplyMessageActionTurnCapability(turn, source.runId);
       try {
         const authority = resolveMessageActionTurnAuthorization({ ...source, token });
         expect(authority).toMatchObject({
           requesterAccountId: "work",
-          toolContext: { currentChannelProvider: "discord", currentChannelId: "channel:123" },
+          toolContext: {
+            currentChannelProvider: "discord",
+            currentChannelId: "channel:123",
+            currentMessagingTarget: "channel:source-alias",
+            currentThreadTs: "thread-456",
+            replyToMode: "first",
+            sameChannelThreadRequired: true,
+          },
         });
+        expect(authority?.toolContext?.hasRepliedRef).toBe(hasRepliedRef);
         expect(authority?.assertDashboardReadCurrent).toBeUndefined();
         expect(resolveCurrentPromptReaction({ ...source, token })).toBeUndefined();
         expect(turn.opts?.dashboardReadAdmission?.assertCurrent).not.toHaveBeenCalled();
@@ -389,5 +412,86 @@ describe("agent-runner-utils", () => {
         currentMessageId: undefined,
       }),
     );
+  });
+
+  it("marks turnExplicit only when thinking came from a per-turn override", () => {
+    const turnExplicit = buildRunEntryThinking(
+      makeRun({ thinkLevel: "off", thinkLevelOverride: "off", thinkingExplicit: true }),
+      "medium",
+    );
+    expect(turnExplicit.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: true,
+    });
+
+    const sessionCarried = buildRunEntryThinking(
+      makeRun({ thinkLevel: "off", thinkingExplicit: true }),
+      "off",
+    );
+    expect(sessionCarried.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
+
+    const normalizedOverride = buildRunEntryThinking(
+      makeRun({
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        normalizeThinkingLevelOverride: true,
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(normalizedOverride.selected).toMatchObject({
+      provider: "openai",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
+
+    const retargetedOverride = buildRunEntryThinking(
+      makeRun({
+        provider: "acp-antigravity",
+        model: "selected",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "gpt-4.1" },
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(retargetedOverride.selected).toMatchObject({
+      provider: "acp-antigravity",
+      model: "selected",
+      level: "off",
+      explicit: true,
+      turnExplicit: false,
+    });
+
+    const matchingTargetOverride = buildRunEntryThinking(
+      makeRun({
+        provider: "OpenAI",
+        model: "gpt-4.1",
+        thinkLevel: "off",
+        thinkLevelOverride: "off",
+        thinkLevelOverrideTarget: { provider: "openai", model: "gpt-4.1" },
+        thinkingExplicit: true,
+      }),
+      "medium",
+    );
+    expect(matchingTargetOverride.selected).toMatchObject({
+      provider: "OpenAI",
+      model: "gpt-4.1",
+      level: "off",
+      explicit: true,
+      turnExplicit: true,
+    });
   });
 });

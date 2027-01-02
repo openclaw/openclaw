@@ -29,7 +29,7 @@ openclaw plugins install @openclaw/twitch
     Use [Twitch Token Generator](https://twitchtokengenerator.com/):
 
     - Select **Bot Token**
-    - Verify scopes `chat:read` and `chat:write` are selected
+    - Verify scopes `chat:read` and `chat:edit` are selected
     - Copy the **Client ID** and **Access Token**
 
   </Step>
@@ -236,7 +236,7 @@ openclaw channels status --probe
     "Failed to connect" or authentication errors:
 
     - Verify `accessToken` is the OAuth access token value (the `oauth:` prefix is optional)
-    - Check the token has `chat:read` and `chat:write` scopes
+    - Check the token has `chat:read` and `chat:edit` scopes
     - If using token refresh, verify `clientSecret` and `refreshToken` are set
 
   </Accordion>
@@ -263,7 +263,7 @@ openclaw channels status --probe
   Bot username (the authenticating account).
 </ParamField>
 <ParamField path="accessToken" type="string" required>
-  OAuth access token with `chat:read` and `chat:write` (config or env for the default account).
+  OAuth access token with `chat:read` and `chat:edit` (config or env for the default account).
 </ParamField>
 <ParamField path="clientId" type="string" required>
   Twitch Client ID (from Token Generator or your app). Optional in the schema but required to connect.
@@ -324,7 +324,7 @@ When replying in a Twitch conversation, omit `to` to use the current conversatio
 
 ## Safety and ops
 
-- Never commit tokens to git. Request only `chat:read` and `chat:write`.
+- Never commit tokens to git. Request only `chat:read` and `chat:edit`.
 - Use automatic token refresh for long-running bots.
 - Use user IDs, not usernames, for access control.
 

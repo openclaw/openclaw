@@ -3,6 +3,7 @@ import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-ar
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -83,6 +84,9 @@ suite.define(() => {
           expect(await root.locator("#sidebar-people-sort").textContent()).toContain("Name");
           await page.keyboard.press("Escape");
           await page.locator('[data-navigation-view="sessions"]').click();
+          if (width >= 1000) {
+            await waitForControlUiRoute(page, { routeId: "chat" });
+          }
           await page.locator(".sidebar-panel-header .sidebar-session-sort").click();
           const sessions = page.locator(".sidebar-session-sort-menu");
           const panel = sessions.locator(".sidebar-session-filter-panel");

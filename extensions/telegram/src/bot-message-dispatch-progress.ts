@@ -12,6 +12,7 @@ import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-s
 import type { ReplyPayload } from "openclaw/plugin-sdk/reply-payload";
 import { deliverFallback } from "./bot-message-dispatch-delivery.js";
 import {
+  canSharePartialAnswerPreview,
   enqueueDraftEvent,
   prepareAnswerLaneForToolProgress,
   retireAnswerLane,
@@ -156,18 +157,20 @@ export async function settleTelegramReplyNotice(
 ): Promise<void> {
   if (
     turn.isSuperseded() ||
-    turn.previewLifecycle.finalSucceeded ||
     turn.finalHandoff !== undefined ||
     turn.context.ctxPayload.InboundEventKind === "room_event" ||
-    (!resumesAfterRestart && !turn.previewLifecycle.finalFailed)
+    (resumesAfterRestart
+      ? turn.previewLifecycle.finalSucceeded
+      : !turn.previewLifecycle.finalFailed && !turn.finalReplyLost)
   ) {
     return;
   }
+  const lost = turn.previewLifecycle.finalSucceeded ? "one of my replies" : "my reply";
   const text = resumesAfterRestart
     ? "Restarting. I'll finish this reply when I'm back."
     : hasTelegramNetworkErrorCode(turn.finalDeliveryError)
-      ? "I couldn't deliver my reply because of a network problem. Please ask again."
-      : "I couldn't deliver my reply. Please ask again.";
+      ? `I couldn't deliver ${lost} because of a network problem. Please ask again.`
+      : `I couldn't deliver ${lost}. Please ask again.`;
   const stream = turn.answerLane.stream;
   const messageId = stream?.messageId();
   if (
@@ -261,6 +264,15 @@ export function retainProgressDraft(turn: Turn, stream: TelegramDraftStream) {
         await stream.clear();
       });
     },
+    fail: (text?: string) =>
+      enqueue(async () => {
+        compositor.cancel();
+        if (text !== undefined) {
+          stream.updatePreview({ text }, assertNotRetired);
+        }
+        await stream.stop();
+        retired = true;
+      }),
   };
 }
 
@@ -385,7 +397,9 @@ export async function handleItemEvent(
       turn.streamMode !== "progress" &&
       !turn.activeAnswerDraftIsToolProgressOnly
     ) {
-      await rotateAnswerLaneForNewMessage(turn);
+      if (!canSharePartialAnswerPreview(turn)) {
+        await rotateAnswerLaneForNewMessage(turn);
+      }
       turn.progressCompositor.resetActivity();
     }
     rendered =

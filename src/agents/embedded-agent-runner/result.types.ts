@@ -142,15 +142,13 @@ export type EmbeddedAgentRunMeta = {
   providerStarted?: boolean;
   modelFallbackTranscriptToModel?: string;
   ultrafastFallbackNotice?: "transcript" | "live";
-  modelFallbackStopReason?:
-    | "agent_run_terminal_timeout"
-    | "idle_timeout_circuit_breaker"
-    | "provider_review_continuation";
+  modelFallbackStopReason?: "agent_run_terminal_timeout" | "provider_review_continuation";
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
   intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   suppressErrorNotice?: boolean;
+  workspaceConflictNotice?: string;
   yielded?: boolean;
   yieldAcknowledgment?: string;
   continuationPending?: true;
@@ -186,6 +184,8 @@ export type EmbeddedAgentRunMeta = {
     attempts?: TraceAttempt[];
     fallbackUsed?: boolean;
     runner?: "embedded" | "cli";
+    /** CLI backend that ran the turn; unlike the winner, it survives a failed terminal. */
+    cliBackendId?: string;
     providerPolicyRetry?: {
       category: "cyber";
       provider: string;

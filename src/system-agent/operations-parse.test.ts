@@ -36,6 +36,7 @@ describe("operation grammar", () => {
       { model: "openai/gpt-5.2", agentId: "агент✨" },
     ],
     ["configure model provider", "model-setup", {}],
+    ["configure model provider fireworks", "model-setup", { provider: "fireworks" }],
     ["model setup workspace /tmp/work", "model-setup", { workspace: "/tmp/work" }],
     ["talk to work agent", "open-tui", { agentId: "work" }],
     ["gateway status", "gateway-status", {}],
@@ -82,6 +83,12 @@ describe("operation grammar", () => {
     ],
     ["channels", "channel-list", {}],
     ["connect to WhatsApp", "channel-setup", { channel: "whatsapp" }],
+    ["connect Fireworks", "model-setup", { provider: "fireworks" }],
+    ["connect to fireworks-ai", "model-setup", { provider: "fireworks-ai" }],
+    ["connect Z.AI", "model-setup", { provider: "z.ai" }],
+    ["connect channel fireworks", "channel-setup", { channel: "fireworks" }],
+    ["link fireworks channel", "channel-setup", { channel: "fireworks" }],
+    ["connect custom-chat", "channel-setup", { channel: "custom-chat" }],
     ["configure skills", "skills-setup", {}],
     ["web search provider setup", "search-setup", {}],
     ["configure gateway", "gateway-config-setup", {}],
@@ -106,6 +113,8 @@ describe("operation grammar", () => {
     "import memory from codex",
     "please open the setup wizard soon",
     "channel info slack please",
+    "connect unknown.example",
+    "connect channel z.ai",
   ])("does not guess an operation for %s", (input) => {
     expect(parseOperation(input).kind).toBe("none");
   });
@@ -120,11 +129,20 @@ describe("operation grammar", () => {
   });
   it.each([
     ["gateway.port", "19001"],
+    ["env.vars.OPTIONS", "--debug"],
+    ["env.vars.OPTIONS", "--provider-name=demo"],
+    ["env.vars.OPTIONS", '"--ref-source env"'],
+    ["env.vars.OPTIONS", '"try --dry-run once"'],
+    ["env.vars.OPTIONS", "read about --dry-run before proceeding"],
+    ["env.vars.OPTIONS", "use --dry-run to preview"],
+    ["env.vars.OPTIONS", '["--dry-run", "--ref-source"]'],
     ['channels.modelByChannel["token=prod"].chat', '"openai/gpt-5.5"'],
     ['channels.synology-chat.accounts["prod.guild"].webhookUrl', '"secret"'],
     [String.raw`channels.synology-chat.accounts.prod\ guild.webhookUrl`, '"secret"'],
     ['plugins.entries.codex.config.appServer.headers["X-Test"]', '"secret"'],
     ['broadcast["token=prod"]', '["telegram"]'],
+    ['broadcast["demo --dry-run group"]', '["telegram"]'],
+    [String.raw`broadcast.demo\ --dry-run`, '["telegram"]'],
     ["proxy.proxyUrl", "http://127.0.0.1:3128"],
     ["models.providers.openai.request.proxy.url", "http://127.0.0.1:3128"],
   ])("preserves config write path %s", (path, value) => {
@@ -132,6 +150,28 @@ describe("operation grammar", () => {
       kind: "config-set",
       path,
       value,
+    });
+  });
+  it.each([
+    "config set models.providers.fireworks.apiKey --ref-source env --ref-id SAVED_KEY",
+    "config set-ref models.providers.fireworks.apiKey --dry-run store SAVED_KEY",
+    "config set models.providers.fireworks.apiKey --ref-id=SAVED_KEY --ref-source=env",
+    "config set secrets.providers.local --provider-source store",
+    "config set secrets.providers.local --provider-no-output-timeout-ms 1000",
+    "config set secrets.providers.local --provider-json-only",
+    "config set gateway.port --batch-file changes.json",
+    "config set models.providers.fireworks.apiKey --dry-run --ref-source env --ref-provider default --ref-id SAVED_KEY",
+    "config set models.providers.fireworks.apiKey --expect-current-absent --ref-id SAVED_KEY",
+    "config set gateway.port 19001 --strict-json --expect-current-json 18789",
+    "config set env.vars.LABEL release candidate --dry-run",
+    "config set env.vars.LABEL release candidate --strict-json --dry-run",
+    "config set env.vars.LABEL release candidate --expect-current-json null",
+    'config set agents.defaults.model "existing/model" --dry-run',
+    'config set agents.defaults.model {"primary": "existing/model"} --dry-run',
+  ])("rejects CLI builder flags after a path in %s", (input) => {
+    expect(parseOperation(input)).toMatchObject({
+      kind: "none",
+      message: expect.stringContaining("config set-ref"),
     });
   });
   it.each(["env", "store"])("parses a %s SecretRef", (source) => {
@@ -243,9 +283,10 @@ it.each([
   [
     { kind: "model-setup" },
     [
-      "Settings → Models → Connect provider",
+      "Settings → Models",
+      "select Connect",
       "selected System or agent scope",
-      "replacing credentials for a provider already in use",
+      "Replacing credentials for a provider already in use",
     ],
   ],
 ] satisfies Array<[SystemAgentOperation, string[]]>)(

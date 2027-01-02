@@ -1,15 +1,14 @@
 import { readFileSync } from "node:fs";
 import type { Page } from "playwright";
+import tauri from "../../../apps/linux/src-tauri/tauri.conf.json" with { type: "json" };
+
+const tauriRoot = new URL("../../../apps/linux/src-tauri/", import.meta.url);
 
 export async function serveCompanion(page: Page) {
   await page.route("**/companion/**", (route) => {
     const { pathname } = new URL(route.request().url());
     const file = pathname.slice(pathname.indexOf("/companion/") + "/companion/".length);
-    const sharedFont = [
-      "instrument-sans-latin.woff2",
-      "instrument-sans-latin-ext.woff2",
-      "instrument-sans-OFL.txt",
-    ].includes(file);
+    const bundledFile = tauri.build.frontendDist.find((asset) => asset.endsWith(`/${file}`));
     return route.fulfill({
       contentType: file.endsWith(".js")
         ? "text/javascript"
@@ -22,12 +21,7 @@ export async function serveCompanion(page: Page) {
               : file.endsWith(".txt")
                 ? "text/plain"
                 : "text/html",
-      body: readFileSync(
-        new URL(
-          sharedFont ? `../../public/fonts/${file}` : `../../../apps/linux/ui/${file}`,
-          import.meta.url,
-        ),
-      ),
+      body: readFileSync(new URL(bundledFile ?? `../ui/${file}`, tauriRoot)),
     });
   });
 }

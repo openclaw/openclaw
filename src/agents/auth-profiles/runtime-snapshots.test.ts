@@ -432,6 +432,33 @@ describe("runtime auth profile snapshots", () => {
     expect(read(original)).toBe(original);
   });
 
+  it.each([
+    { change: "a renewed token", accountId: "account-1", visible: true },
+    { change: "another account", accountId: "account-2", visible: false },
+  ])("reads the current cooldown after $change: $visible", ({ accountId, visible }) => {
+    const profileId = "test:primary";
+    const store = (account: string, access: string): AuthProfileStore => ({
+      version: 1,
+      profiles: {
+        [profileId]: {
+          type: "oauth",
+          provider: "test",
+          accountId: account,
+          access,
+          refresh: `${access}-refresh`,
+          expires: 1,
+        },
+      },
+    });
+    const worker = store("account-1", "before");
+    setSnapshot(worker, agentDir);
+    const read = createUsageReader(agentDir, agentDir);
+    setUsage(store(accountId, "after"), agentDir, { [profileId]: { cooldownUntil: 30_000 } });
+    const current = read(worker);
+    expect(current.usageStats?.[profileId]?.cooldownUntil).toBe(visible ? 30_000 : undefined);
+    expect(current.profiles).toBe(worker.profiles);
+  });
+
   it("refreshes inherited usage without crossing an agent-local profile override", () => {
     const inherited = withProfile(
       apiStore("inherited-not-real"),

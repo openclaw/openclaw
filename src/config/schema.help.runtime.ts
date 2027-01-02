@@ -122,8 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "tools.exec.allowMachines":
+    'Saved SSH machines that agents can use by default. List machine names, matching capital letters exactly, or use ["*"] for all saved machines, including ones added later. Unset or [] allows none. An agent’s own list replaces this one. Does not restrict paired nodes. Command rules still apply.',
   "agents.entries.*.tools.exec.allowMachines":
-    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+    'Saved SSH machines this agent can use, replacing tools.exec.allowMachines. List machine names, matching capital letters exactly, or use ["*"] for all saved machines. Use [] to allow none. Leave unset to use the default for all agents. Does not restrict paired nodes. Command rules still apply.',
   "gateway.nodes.ssh":
     "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
@@ -240,7 +242,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "gateway.controlUi.experimental":
     "Web app experiments and retained advanced overrides. Experiments are disabled by default unless their setting documents otherwise.",
   "gateway.controlUi.experimental.audioRecordings":
-    "Use the Chat and New Session microphone to record audio for the model instead of dictating text (default: false).",
+    "Send microphone recordings instead of dictating text in Chat and New Session, and let agents use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model (default: false). This setting does not affect file drops.",
   "gateway.controlUi.experimental.customPlugins":
     "Allow enabled user-installed plugins to execute native JavaScript in the web app (default: true). Retained as an advanced config-only opt-out; existing false values remain off. Bundled plugin views are unaffected. Native UI shares the signed-in operator's Gateway permissions; install only trusted plugins. Changes apply without a Gateway restart. After disabling, reload open web app pages to clear previously loaded plugin code.",
   "gateway.controlUi.experimental.templates":
@@ -356,9 +358,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "nodeHost.agentRuns.claude.enabled":
     "Advertise paired-node Claude session continuation when the local claude binary is available (default: false). Runs still require node exec approval.",
   "nodeHost.workerRuns":
-    "Opt in to full OpenClaw worker session hosting from Gateway-managed bundles. Disabled by default.",
+    "Full OpenClaw session hosting on this paired node. Enabled by default, except on Windows.",
   "nodeHost.workerRuns.enabled":
-    "Allow this paired node to host sessions from exact bundles installed by its Gateway (default: false).",
+    "Allow this paired node to host sessions (default: true, except on Windows). Set false for a node that only runs commands.",
   "nodeHost.workerRuns.folders":
     "Optional directory roots restricting in-place sessions to those roots and their subdirectories. Unset allows any existing directory except filesystem roots and private worker storage; [] disables device-folder sessions. Use absolute or ~/ paths. Existing files stay on the device; session deletion never removes these folders. Requires workerRuns.enabled.",
   "nodeHost.workerRuns.capacity":
@@ -473,6 +475,12 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.captureModelServerAddress":
+    "Include the transport-selected endpoint hostname or IP address in model request spans when known (default: false). This can reveal private network addresses to trace readers. Independent of content capture.",
+  "diagnostics.otel.httpTraceparentProxies":
+    "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
+  "diagnostics.otel.postgresTraceComment":
+    "Prefix traced PostgreSQL store queries with a traceparent SQL comment (default: false). This exposes trace IDs in database logs and bypasses prepared statement reuse for these queries.",
   "diagnostics.otel.controlUi":
     "Opt-in Control UI browser tracing (default: false). When true and traces are enabled, the Control UI loads Grafana Faro and relays its click, request and Gateway RPC spans, JS errors and web vitals through this exporter, so one trace links a click to the Gateway work it started. Browser sessions are sampled at diagnostics.otel.sampleRate; errors and web vitals also need diagnostics.otel.logs.",
   "diagnostics.cacheTrace.enabled":
@@ -484,7 +492,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.applyPatch.allowModels":
     'Optional allowlist of model ids (e.g. "gpt-5.4" or "openai/gpt-5.4").',
   "tools.loopDetection.enabled":
-    "Controls the tool repeat guard. The guard adds a redirect note on the third identical consecutive tool call and ends the turn at the twentieth. Omit or set true to keep it on; set false to disable it.",
+    "Controls the tool repeat guard. The guard adds a redirect note on the third identical consecutive tool call and blocks the twentieth. Omit or set true to keep it on; set false to disable it.",
+  "tools.loopDetection.recoveryAttempts":
+    "Extra model requests per user message for in-process embedded turns, including the Gateway and openclaw agent --local (0 to 2, default: 0). Worker-hosted turns ignore this setting and still stop when the repeat guard blocks every call in a batch. Blocked tools do not run. Extra requests can increase cost and latency.",
   "tools.exec.notifyOnExit":
     "When true (default), backgrounded exec sessions on exit and node exec lifecycle events enqueue a follow-up for the originating session.",
   "tools.exec.notifyOnExitEmptySuccess":
@@ -507,7 +517,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.alsoAllow":
     "Extra tool allowlist entries merged on top of the selected tool profile and default policy. Keep this list small and explicit so audits can quickly identify intentional policy exceptions.",
   "tools.byProvider":
-    'Per-provider tool allow/deny overrides keyed by channel/provider ID to tailor capabilities by surface. Use this when one provider needs stricter controls than global tool policy. exec.mode sets a restrict-only host exec ceiling for turns on that provider or provider/model (it never drops mandatory approvals or loosens a stricter mode), so mode "auto" puts only that model\'s exec misses behind the exec reviewer.',
+    'Per-provider tool allow/deny overrides keyed by model provider ID or provider/model. Use this when one provider needs stricter controls than global tool policy. exec.mode sets a restrict-only host exec ceiling for turns on that provider or provider/model (it never drops mandatory approvals or loosens a stricter mode), so mode "auto" puts only that model\'s exec misses behind the exec reviewer.',
   "agents.entries.*.tools.profile":
     "Per-agent override for tool profile selection when one agent needs a different capability baseline. Use this sparingly so policy differences across agents stay intentional and reviewable.",
   "agents.entries.*.tools.alsoAllow":
@@ -519,7 +529,7 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "agents.entries.*.tools.swarm":
     "Per-agent swarm override. Values merge over the top-level tools.swarm configuration.",
   "agents.entries.*.tools.byProvider":
-    "Per-agent provider-specific tool policy overrides for channel-scoped capability control. Use this when a single agent needs tighter restrictions on one provider than others.",
+    "Per-agent provider-specific tool policy overrides keyed by model provider ID or provider/model. Use this when a single agent needs tighter restrictions on one provider than others.",
   "agents.entries.*.tools.message.crossContext.allowWithinProvider":
     "Per-agent message guard for sending to other conversations on the same provider. Set both this and allowAcrossProviders to false for current-conversation-only public agents.",
   "agents.entries.*.tools.message.crossContext.allowAcrossProviders":

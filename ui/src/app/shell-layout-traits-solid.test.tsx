@@ -118,28 +118,36 @@ it("releases replaced footer refs and the retained surface when their renderer r
   expect(owner.footerControlsOverlap(bounds)).toBe(false);
 });
 
-it("reserves the Models page column before its body finishes loading", () => {
-  const { content, mount } = createShell();
-  const [loaded, setLoaded] = createSignal(false);
-  mount(() =>
-    renderModelProvidersPageShell({
-      get body() {
-        return (
-          <Show when={loaded()} fallback={<span>Loading models</span>}>
-            <SettingsPage>Models ready</SettingsPage>
-          </Show>
-        );
-      },
-      login: undefined,
-    }),
-  );
-  expect(content.classList.contains("content--settings-page")).toBe(true);
-  expect(content.textContent).toContain("Loading models");
-  setLoaded(true);
-  flush();
-  expect(content.classList.contains("content--settings-page")).toBe(true);
-  expect(content.textContent).toContain("Models ready");
-});
+it.each([false, true])(
+  "reserves the Models page column before its body finishes loading (first run: %s)",
+  (firstRun) => {
+    const { content, mount } = createShell();
+    const [loaded, setLoaded] = createSignal(false);
+    const view = mount(() =>
+      renderModelProvidersPageShell({
+        firstRun,
+        get body() {
+          return (
+            <Show when={loaded()} fallback={<span>Loading models</span>}>
+              <SettingsPage>Models ready</SettingsPage>
+            </Show>
+          );
+        },
+        login: undefined,
+      }),
+    );
+    expect(content.classList.contains("content--settings-page")).toBe(true);
+    expect(content.textContent).toContain("Loading models");
+    expect(content.classList.contains("content--model-providers-first-run")).toBe(firstRun);
+    setLoaded(true);
+    flush();
+    expect(content.classList.contains("content--settings-page")).toBe(true);
+    expect(content.textContent).toContain("Models ready");
+    expect(content.classList.contains("content--model-providers-first-run")).toBe(firstRun);
+    view.unmount();
+    expect(content.classList.contains("content--model-providers-first-run")).toBe(false);
+  },
+);
 
 it("publishes settings layout before mounted descendants measure updates", () => {
   const { content, mount } = createShell(true);

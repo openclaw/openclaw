@@ -1,4 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { emitTrustedDiagnosticEventWithPrivateData } from "../infra/diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import {
   agentCommandFromGatewayIngress,
   compactionTestState as state,
@@ -58,13 +61,14 @@ beforeEach(() => {
 async function runIngress(
   agentMeta: Partial<EmbeddedAgentMeta> = {},
   opts: Partial<AgentCommandIngressOpts> = {},
+  duringAttempt?: (runId: string) => void,
 ) {
   const result = makeCompactionResult({
     sessionId: "sess-abc",
     text: "Test answer",
     runner: "embedded",
   });
-  state.runAgentAttemptMock.mockResolvedValueOnce({
+  const attempt = {
     ...result,
     meta: {
       ...result.meta,
@@ -80,8 +84,12 @@ async function runIngress(
         ...agentMeta,
       },
     },
+  };
+  state.runAgentAttemptMock.mockImplementationOnce(async ({ runId }) => {
+    duringAttempt?.(runId);
+    return attempt;
   });
-  await agentCommandFromGatewayIngress(
+  const completed = await agentCommandFromGatewayIngress(
     {
       message: "hello",
       sessionId: "sess-abc",
@@ -93,6 +101,7 @@ async function runIngress(
     },
     ...GATEWAY_INGRESS_ARGS,
   );
+  expect(completed?.payloads).toContainEqual(expect.objectContaining({ text: "Test answer" }));
   expect(state.runAgentAttemptMock).toHaveBeenCalledOnce();
   return mocks.emitTrustedDiagnosticEvent.mock.calls
     .map(([event]) => event)
@@ -100,6 +109,44 @@ async function runIngress(
 }
 
 describe("agent command ingress usage diagnostics", () => {
+  it.each([true, false])(
+    "parents usage to the completed run only with tracing=%s",
+    async (tracing) => {
+      if (tracing) {
+        onTestFinished(
+          registerDiagnosticTracePropagationBridge({
+            resolveTraceContext: (trace) => trace,
+            prepareEvent: () => {},
+          }),
+        );
+      }
+      const run = createDiagnosticTraceContext();
+      const [usage] = await runIngress({}, { runId: "ingress" }, (runId) => {
+        for (const [id, trace] of [
+          [runId, run],
+          ["other", createDiagnosticTraceContext()],
+        ] as const) {
+          emitTrustedDiagnosticEventWithPrivateData(
+            { type: "run.completed", runId: id, trace, outcome: "completed", durationMs: 1 },
+            {},
+          );
+        }
+      });
+      if (tracing) {
+        expect(usage.trace).toMatchObject({ traceId: run.traceId, parentSpanId: run.spanId });
+      } else {
+        expect(usage.trace).toBeUndefined();
+      }
+    },
+  );
+
+  it("returns the answer even if usage reporting fails", async () => {
+    mocks.emitTrustedDiagnosticEvent.mockImplementationOnce(() => {
+      throw new Error("usage reporting unavailable");
+    });
+    expect(await runIngress()).toEqual([expect.objectContaining({ type: "model.usage" })]);
+  });
+
   it("emits turn usage with the current run channel", async () => {
     const events = await runIngress({}, { runContext: { messageChannel: "discord" } });
     expect(events).toEqual([

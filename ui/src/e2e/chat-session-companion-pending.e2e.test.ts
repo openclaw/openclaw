@@ -1,6 +1,10 @@
 import { expect, it } from "vitest";
 import type { MockGatewayRequest } from "../test-helpers/control-ui-e2e.ts";
-import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import {
+  controlUiSessionPath,
+  controlUiSessionUrl,
+  installMockGateway,
+} from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { chatInputs, visibleChats } from "./chat-side-fork.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
@@ -56,7 +60,7 @@ suite.define(() => {
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => pending.count()).toBe(0);
       await expect.poll(() => chatInputs(page).count()).toBe(2);
-      await expect.poll(() => page.url()).toContain(key.split(":").at(-1)!);
+      await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
       expect(await parent.inputValue()).toBe("Keep this draft");
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
@@ -154,8 +158,7 @@ suite.define(() => {
       const key = requestedKey(await gateway.waitForRequest("sessions.create"));
       const pending = page.locator(pendingPane);
       await pending.locator(".chat-working-indicator").click();
-      const location = page.url();
-      expect(location).not.toContain(key.split(":").at(-1)!);
+      expect(new URL(page.url()).pathname).not.toBe(controlUiSessionPath(key));
       expect(
         (await gateway.getRequests("sessions.resolve")).filter((request) =>
           JSON.stringify(request.params).includes(key),
@@ -166,7 +169,7 @@ suite.define(() => {
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => pending.count()).toBe(0);
       await expect.poll(() => chatInputs(page).count()).toBe(2);
-      await expect.poll(() => page.url()).toContain(key.split(":").at(-1)!);
+      await expect.poll(() => new URL(page.url()).pathname).toBe(controlUiSessionPath(key));
     });
   });
 
@@ -209,7 +212,7 @@ suite.define(() => {
         .poll(() => page.locator("openclaw-chat-pane.chat-pane-cache__pane--visible").count())
         .toBe(2);
       expect(page.url()).toContain("side-pending-other");
-      expect(page.url()).not.toContain(key.split(":").at(-1)!);
+      expect(new URL(page.url()).pathname).not.toBe(controlUiSessionPath(key));
       expect(await parent.evaluate((el) => el === document.activeElement)).toBe(true);
       expect(await parent.inputValue()).toBe("Still typing here");
     });

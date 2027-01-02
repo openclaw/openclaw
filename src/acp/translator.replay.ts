@@ -10,6 +10,7 @@ import type { GatewayClient } from "../gateway/client.js";
 type GatewayTranscriptMessage = {
   __openclaw?: {
     id?: string;
+    seq?: number;
     kind?: string;
     truncated?: boolean;
     truncatedField?: "activity" | "details";
@@ -29,9 +30,11 @@ export type GatewayChatContentBlock = {
 type ReplayChunk = {
   sessionUpdate: "user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk";
   text: string;
+  messageId: string;
+  fallbackKey?: string;
 };
 
-function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
+function extractReplayChunks(message: GatewayTranscriptMessage, messageId: string): ReplayChunk[] {
   const role = typeof message.role === "string" ? message.role : "";
   if (role !== "user" && role !== "assistant") {
     return [];
@@ -42,6 +45,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
           {
             sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk",
             text: message.content,
+            messageId,
           },
         ]
       : [];
@@ -60,6 +64,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
       replayChunks.push({
         sessionUpdate: role === "user" ? "user_message_chunk" : "agent_message_chunk",
         text: typedBlock.text,
+        messageId,
       });
       continue;
     }
@@ -72,6 +77,7 @@ function extractReplayChunks(message: GatewayTranscriptMessage): ReplayChunk[] {
       replayChunks.push({
         sessionUpdate: "agent_thought_chunk",
         text: typedBlock.thinking,
+        messageId,
       });
     }
   }
@@ -145,6 +151,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     return result;
   };
   const pages: ReplayChunk[][] = [];
+  let syntheticMessageCount = 0;
   let narrationRows: Map<ReplayChunk, GatewayTranscriptMessage> | undefined;
   let page = first;
   let offset = 0;
@@ -166,6 +173,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     const chunks: ReplayChunk[] = [];
     for (let message of rows) {
       const id = message["__openclaw"]?.id;
+      const seq = message["__openclaw"]?.seq;
       if (id && references.has(id)) {
         if (emitted.has(id)) {
           continue;
@@ -191,7 +199,21 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
         emitted.add(id);
         readFullMessage = true;
       }
-      const parts = extractReplayChunks(message);
+      const transcriptId = message["__openclaw"]?.id ?? id;
+      const transcriptSeq = message["__openclaw"]?.seq ?? seq;
+      const parts = extractReplayChunks(
+        message,
+        transcriptId && transcriptId.length > 0 ? transcriptId : "",
+      );
+      if (parts.length > 0 && !parts[0]?.messageId) {
+        const fallbackKey =
+          typeof transcriptSeq === "number" && Number.isInteger(transcriptSeq)
+            ? `seq:${transcriptSeq}`
+            : `pending:${++syntheticMessageCount}`;
+        for (const part of parts) {
+          part.fallbackKey = fallbackKey;
+        }
+      }
       if (message.endTurn === false && message.excludeFromContext === true) {
         narrationRows ??= new Map();
         for (const part of parts) {
@@ -241,6 +263,31 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
     }
   }
   const replay = pages.toReversed().flat();
+  const takenIds = new Set(replay.map((chunk) => chunk.messageId).filter(Boolean));
+  const fallbackIds = new Map<string, string>();
+  let positionalCount = 0;
+  for (const chunk of replay) {
+    if (!chunk.fallbackKey) {
+      continue;
+    }
+    let fallbackId = fallbackIds.get(chunk.fallbackKey);
+    if (!fallbackId) {
+      if (chunk.fallbackKey.startsWith("seq:")) {
+        fallbackId = `openclaw-replay-seq-${chunk.fallbackKey.slice(4)}`;
+        while (takenIds.has(fallbackId)) {
+          fallbackId = `${fallbackId}-2`;
+        }
+      } else {
+        do {
+          fallbackId = `openclaw-replay-${++positionalCount}`;
+        } while (takenIds.has(fallbackId));
+      }
+      takenIds.add(fallbackId);
+      fallbackIds.set(chunk.fallbackKey, fallbackId);
+    }
+    chunk.messageId = fallbackId;
+    delete chunk.fallbackKey;
+  }
   if (!narrationRows) {
     return replay;
   }

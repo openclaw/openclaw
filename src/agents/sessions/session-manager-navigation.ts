@@ -7,26 +7,24 @@ import {
   isIndexedSessionEntry,
   migrateToCurrentVersion,
   prepareSessionManagerEntries,
-  prepareSessionManagerBoundedIndexes,
 } from "./session-manager-codec.js";
 import type { FileEntry, PreservedOpaqueFileEntry, SessionEntry } from "./session-manager-types.js";
-import type { SessionManagerBoundedView } from "./session-manager-view-types.js";
 
 export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntry> {
   migrated = false;
   protected fileEntries: FileEntry[] = [];
   protected opaqueFileEntries: PreservedOpaqueFileEntry[] = [];
-  protected boundedFirstKeptById = new Map<string, string>();
+  protected boundedFirstKeptById = new Map<string, { entryId: string; truncated: boolean }>();
   protected pendingDeliberateAppend = false;
 
-  constructor(input?: { events: readonly unknown[]; bounded?: SessionManagerBoundedView }) {
+  constructor(input?: { events: readonly unknown[] }) {
     super();
     if (!input) {
       return;
     }
-    const { events, bounded } = input;
+    const { events } = input;
     const partitioned = prepareSessionManagerEntries(events);
-    if (!bounded && events.length > 0) {
+    if (events.length > 0) {
       assertCurrentSessionTranscriptHeader(
         partitioned.fileEntries.find((entry) => entry.type === "session"),
       );
@@ -38,20 +36,7 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
       partitioned.fileEntriesByOriginalIndex,
     );
     this.buildIndex();
-    if (!bounded) {
-      this.adoptLoadedTranscriptPath();
-      return;
-    }
-    for (const [id, parentId] of bounded.opaqueParents) {
-      this.opaqueParentsById.set(id, parentId);
-    }
-    this.adoptSelectedTranscriptPath(bounded.activeLeafEntryId, bounded.parents);
-    this.boundedFirstKeptById = prepareSessionManagerBoundedIndexes(
-      bounded,
-      partitioned.fileEntriesByOriginalIndex,
-      () => this.getBranch(),
-      this.byId,
-    ).boundedFirstKeptById;
+    this.adoptLoadedTranscriptPath();
   }
 
   protected adoptLoadedTranscriptPath(): void {
@@ -94,7 +79,7 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
 
   protected override normalizeEntryParent(entry: SessionEntry): SessionEntry {
     let normalized = super.normalizeEntryParent(entry);
-    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id);
+    const boundedFirstKept = this.boundedFirstKeptById.get(normalized.id)?.entryId;
     if (
       boundedFirstKept !== undefined &&
       (normalized.type === "compaction" || normalized.type === "reset")

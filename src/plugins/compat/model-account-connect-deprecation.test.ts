@@ -36,7 +36,7 @@ it("warns once per plugin and account method, including after a plugin reload", 
       );
       expect(calls).toHaveLength(1);
       expect(calls[0]?.[0]).toContain(`modelAccountConnectService.${method}Async`);
-      expect(calls[0]?.[0]).toContain("Final compatibility day: 2026-12-31");
+      expect(calls[0]?.[0]).toContain("removal is pending until published plugins have migrated");
       expect(calls[0]?.[1]).toMatchObject({
         code: "DEP_SESSION_PERSISTENCE",
         type: "DeprecationWarning",

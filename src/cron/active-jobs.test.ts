@@ -9,11 +9,13 @@ import { importFreshModule } from "../plugin-sdk/test-helpers/import-fresh.js";
 import {
   advanceCronActiveJobGeneration,
   bindCronJobAdmittedRun,
+  bindCronReportRemovalCommitGuard,
   bindCronSelfRemovalCommitGuard,
   clearCronJobActive,
   getActiveCronJobCount,
   isCronActiveJobMarkerCurrent,
   isCronJobActive,
+  isCronSelfRemovalCurrent,
   markCronJobActive,
   noteActiveCronJobRemoval,
   noteActiveCronJobScheduleMutation,
@@ -295,4 +297,16 @@ describe("active cron schedule ownership", () => {
     mutate("idle-job");
     expect(getActiveCronJobCount()).toBe(0);
   });
+});
+
+it.each([
+  ["lets the reporting run finish", "run", undefined],
+  ["cancels another run", "earlier-run", "requested"],
+] as const)("%s when its report removes the job", async (_name, reportingRunId, cancellation) => {
+  const { jobId, marker } = await activeRun();
+  const commitGuard = () => {};
+  bindCronReportRemovalCommitGuard(jobId, reportingRunId, commitGuard);
+  noteActiveCronJobRemoval(jobId, commitGuard);
+  expect(marker.cancellation?.kind).toBe(cancellation);
+  expect(isCronSelfRemovalCurrent(marker)).toBe(cancellation === undefined);
 });

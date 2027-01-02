@@ -1,14 +1,14 @@
 ---
-summary: "Connect Drex Max v1.1 as a native Decision model"
+summary: "Connect Drex Max v2.5 as a native Decision model"
 title: "Nace"
 read_when:
   - Configuring Nace credentials for native decisions
-  - Selecting Drex Max v1.1 for typed decisions
+  - Selecting Drex Max v2.5 for typed decisions
 ---
 
 # Nace
 
-Drex Max v1.1 answers typed questions with probabilities instead of
+Drex Max v2.5 answers typed questions with probabilities instead of
 generating chat text.
 
 ## Setup
@@ -26,10 +26,14 @@ Select the [Decision model](/concepts/decision-models):
 ```json5
 {
   agents: {
-    defaults: { decisionModel: "nace/drex-max-v1.1" },
+    defaults: { decisionModel: "nace/drex-max-v2.5" },
   },
 }
 ```
+
+Nace retired Drex Max v1.1 on 2026-11-25. If a config still selects
+`nace/drex-max-v1.1`, run `openclaw doctor --fix` to replace it with
+`nace/drex-max-v2.5`. Until then, that selection returns `unsupported-input`.
 
 ## Supported decisions
 

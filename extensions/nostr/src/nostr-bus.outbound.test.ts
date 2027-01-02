@@ -1,19 +1,14 @@
-import fs from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
 import { getPublicKey, SimplePool } from "nostr-tools";
 import { decrypt } from "nostr-tools/nip04";
 import type { ChannelOutboundContext } from "openclaw/plugin-sdk/channel-contract";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import {
   createPluginRuntimeMock,
   createStartAccountContext,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { useSessionStoreTempDirs } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { awaitGateBeforeSettlement } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { nostrPlugin } from "./channel.js";
@@ -108,9 +103,41 @@ async function startRegisteredAccount(urls: string[]) {
 }
 
 describe("Nostr outbound relay failover", () => {
-  beforeEach(async () => {
-    const created = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-nostr-outbound-"));
-    stateDir = await fs.realpath(created);
+  const dirs = useSessionStoreTempDirs(
+    (cleanup) =>
+      afterEach(async () => {
+        effectInput.current = undefined;
+        for (const entry of relays) {
+          entry.releaseUpgrades();
+        }
+        const busResults = await Promise.allSettled(stops.map((stop) => stop()));
+        const relayResults = await Promise.allSettled(relays.map((entry) => entry.close()));
+        const failures = [...busResults, ...relayResults].flatMap((result) =>
+          result.status === "rejected" ? [result.reason] : [],
+        );
+        if (!failures.length) {
+          try {
+            for (const entry of relays) {
+              expect(entry.endpoints()).toEqual({ listening: false, connections: 0, clients: 0 });
+              expect(entry.errors).toEqual([]);
+            }
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+        try {
+          await cleanup();
+        } catch (error) {
+          failures.push(error);
+        }
+        if (failures.length) {
+          throw new AggregateError(failures, "Nostr outbound cleanup failed");
+        }
+      }),
+    "openclaw-nostr-outbound-",
+  );
+  beforeEach(() => {
+    stateDir = dirs.make();
     stops = [];
     relays = [];
     setNostrRuntime(
@@ -133,30 +160,6 @@ describe("Nostr outbound relay failover", () => {
         },
       }),
     );
-  });
-
-  afterEach(async () => {
-    effectInput.current = undefined;
-    for (const entry of relays) {
-      entry.releaseUpgrades();
-    }
-    const busResults = await Promise.allSettled(stops.map((stop) => stop()));
-    const relayResults = await Promise.allSettled(relays.map((entry) => entry.close()));
-    try {
-      const failures = [...busResults, ...relayResults].flatMap((result) =>
-        result.status === "rejected" ? [result.reason] : [],
-      );
-      if (failures.length > 0) {
-        throw new AggregateError(failures, "Nostr outbound cleanup failed");
-      }
-      for (const entry of relays) {
-        expect(entry.endpoints()).toEqual({ listening: false, connections: 0, clients: 0 });
-        expect(entry.errors).toEqual([]);
-      }
-    } finally {
-      closeOpenClawStateDatabaseForTest();
-      await fs.rm(stateDir, { recursive: true, force: true });
-    }
   });
 
   it.each([false, true])(

@@ -80,6 +80,7 @@ vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
 }));
 
 const baseConfig: OpenClawConfig = {
+  plugins: { allow: ["openai"] },
   agents: { entries: { main: {} } },
   tools: {
     profile: "coding",
@@ -132,6 +133,7 @@ async function prepareTools(
     runTrace: { traceId: "1234567890abcdef1234567890abcdef" },
     skillUsagePaths: [],
     skillsSnapshot: undefined,
+    skillEnv: undefined,
     codeModeSkills: [],
     toolSearchCatalogExecutor: async () => ({ content: [], details: {} }),
   });
@@ -790,7 +792,6 @@ describe("embedded current-session status fallback chain", () => {
   ) {
     const config: OpenClawConfig = {
       ...baseConfig,
-      plugins: { enabled: false },
       agents: {
         entries: { main: {} },
         defaults: {

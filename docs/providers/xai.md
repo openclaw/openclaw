@@ -57,6 +57,7 @@ OAuth login refreshes tokens automatically.
 
 | Family         | Model ids                                                    | Thinking levels                            |
 | -------------- | ------------------------------------------------------------ | ------------------------------------------ |
+| Grok 5 Beta    | `grok-5-beta`                                                | `low`, `medium` (default), `high`, `max`   |
 | Grok 4.7       | `grok-4.7` (alias: `grok-4.7-latest`)                        | `low`, `medium`, `high` (default), `xhigh` |
 | Grok 4.6       | `grok-4.6`                                                   | `low`, `medium`, `high` (default), `xhigh` |
 | Grok 4.5       | `grok-4.5` (aliases: `grok-4.5-latest`, `grok-build-latest`) | `low`, `medium`, `high` (default)          |
@@ -64,6 +65,7 @@ OAuth login refreshes tokens automatically.
 | Grok 4.3       | `grok-4.3` (aliases: `grok-4.3-latest`, `grok-latest`)       | `none`, `low` (default), `medium`, `high`  |
 | Grok 4.20      | `grok-4.20-0309-reasoning`, `grok-4.20-0309-non-reasoning`   | No effort control                          |
 
+- [Grok 5 Beta](https://docs.grok.com/developers/grok-5-beta) appears in the picker only when xAI lists it for the selected account. Setting `xai/grok-5-beta` directly does not grant beta access. The global Responses API supports 576k context and 128k output. Rates double at 256k prompt tokens. [Grok Build](https://docs.grok.com/build/agents-window/models/grok-5-beta) defaults to 256k context and requires the larger window for `max`.
 - Reasoning cannot be turned off on Grok 4.5 and later. On models without effort control, `off` does not disable reasoning.
 - With OAuth, models and thinking levels come from your account's listing.
 - Newer releases such as `grok-4.8` work without an OpenClaw update; variants such as `-fast` get no effort control.

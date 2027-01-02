@@ -13,7 +13,7 @@ import { StrokeIcon } from "../../../components/solid/stroke-icon.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import "../../../components/tooltip.ts";
 import { sessionParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
-import { redactLoginFailureError } from "../../../lib/connection-hints.ts";
+import { redactLoginFailureError } from "../../../lib/format-error.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
@@ -38,6 +38,7 @@ import {
   ChatSessionSharing,
   ChatSessionSharingPlaceholder,
 } from "./chat-session-sharing.solid.tsx";
+import { SideChatSwitcher } from "./side-chat-switcher-lazy.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
@@ -493,6 +494,7 @@ function ChatPaneHeaderChrome(
           </Show>
         </div>
         {}
+        <SideChatSwitcher model={!mobile() && props.sideChats ? props.sideChats : undefined} />
         <Show when={!props.mergedChrome && props.onClosePane}>
           <IconButton
             class="chat-pane__close"

@@ -338,6 +338,11 @@ export const en = {
       laneCustomLabel: "Custom setup",
       laneCustomHint: "Walk through every setup option.",
       quickstartKeepRunningQuestion: "Keep OpenClaw running in the background?",
+      quickstartKeepRunningTitle: "Background service",
+      quickstartKeepRunningDetailsForeground:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Keeps the Gateway in this terminal until you press Ctrl+C. You can install the background service later.",
+      quickstartKeepRunningDetails:
+        "Yes: Installs and starts the Gateway as a background service so your apps and browser stay connected.\nNo: Skips installing the background service. Install it later with the command below.",
       quickstartDashboard: "Dashboard: {url}",
       quickstartForeground: "Gateway is running in the foreground. Press Ctrl+C to stop.",
       quickstartBackground: "To keep the Gateway running in the background later: {command}",
@@ -362,6 +367,8 @@ export const en = {
       browserHandoffContinuing: "Dashboard connected — continuing in your browser.",
       browserHandoffCopy:
         "Open this URL in your browser:\n\n{url}\n\nWaiting for the dashboard to connect…",
+      browserHandoffCopyTerminal:
+        "Open this URL in your browser:\n\n{url}\n\nWaiting up to {duration} for the dashboard, then setup continues in this terminal.",
       browserHandoffOpening: "Opening the Control UI dashboard and waiting for it to connect…",
       browserHandoffReady: "Your browser is ready — I'll be in Settings.",
       browserHandoffTitle: "Continue in your browser",
@@ -394,7 +401,7 @@ export const en = {
       failureAuth: "Authentication failed. Sign in again or check the key.",
       failureBilling: "Billing is not active for this model or account.",
       failureFormat: "The model did not return a usable reply.",
-      failureRateLimit: "The provider is rate-limiting requests. Try again shortly.",
+      failureRateLimit: "The provider is limiting requests.",
       failureTimeout: "The completion timed out.",
       failureUnavailable: "This AI route is not available right now.",
       failureUnknown: "The completion failed for an unknown reason.",
@@ -403,6 +410,20 @@ export const en = {
       savedSignInModelNoProfile: "Enter only the model ID. The saved sign-in stays the same.",
       savedSignInModelNotFound:
         'This model was not found. To try another model with a saved sign-in, choose "{group}" below.',
+      howToStart: "Do you already pay for an AI subscription?",
+      howToStartSubscription: "Yes, use my subscription",
+      howToStartSubscriptionHint: "ChatGPT, Claude, Copilot and others",
+      howToStartFree: "No, start free",
+      howToStartFreeHint: "{provider} sign-in, no card needed",
+      howToStartApiKey: "I have an API key",
+      howToStartLocal: "Run a model on this computer",
+      howToStartSkip: "Skip for now",
+      freeStartTitle: "Start free",
+      freeStartDetails:
+        "You will sign in to {provider} in your browser. No card is needed.\nFree models have a daily limit, and some may use your messages for training. Avoid sending anything private.\nYou can connect a subscription or another provider at any time.",
+      savedFreeSignIn: "You already signed in to {provider}. How do you want to continue?",
+      savedFreeSignInCheck: "Reuse my existing account",
+      savedFreeSignInNew: "Sign in with a different account",
       foundNothing: "No existing AI access was detected on this machine.",
       recommendedInstall: "{label} — {hint}\n  {website}",
       recommendedInstallsTitle: "Recommended installs",
@@ -725,6 +746,8 @@ export const en = {
         "OpenClaw hasn't received your Start message. Open the link and tap Start again, or skip and use a pairing code later.",
       linkOffer: "Connect your own Telegram account to @{bot} now?",
       linkOpen: "Scan the code with your phone, or open this link, then tap Start:\n{url}",
+      linkPairedUnknown:
+        "OpenClaw couldn't check who is already paired: {reason}\nSetup will continue without connecting your account. Run `openclaw doctor` afterwards, then DM your bot for a pairing code.",
       linkPrompt: "Open @{bot} in Telegram and tap Start. Then continue here.",
       linkQueueFull:
         "Too many messages are already waiting for this bot, so yours can't be seen yet.",
@@ -1146,7 +1169,7 @@ export const en = {
       helpCopyToken: "3. Copy the token (starts with 'oauth:') and Client ID",
       helpCreateApp: "1. Create a Twitch application at https://dev.twitch.tv/console",
       helpEnvVars: "Env vars supported: OPENCLAW_TWITCH_ACCESS_TOKEN",
-      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:write",
+      helpGenerateToken: "2. Generate a token with scopes: chat:read and chat:edit",
       helpRequiresBot: "Twitch requires a bot account with OAuth token.",
       helpTokenTools: "   Use https://twitchtokengenerator.com/ or https://twitchapps.com/tmi/",
       oauthTokenPrompt: "Twitch OAuth token (oauth:...)",

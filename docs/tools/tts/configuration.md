@@ -14,6 +14,11 @@ TTS config lives under `tts` in `~/.openclaw/openclaw.json`. Pick a
 preset and adapt the provider block. The `speakerVoice`/`speakerVoiceId`
 fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still work.
 
+Google and OpenRouter speech fallbacks resolve saved Models accounts when the
+speech and Models endpoints match. If the account cannot be resolved, the
+configured value is used unchanged. For a different speech endpoint, configure
+its key explicitly in `tts.providers.<provider>.apiKey`.
+
 <Tabs>
   <Tab title="Azure Speech">
 ```json5
@@ -133,7 +138,7 @@ fields replace the legacy names `voice`, `voiceId`, and `voiceName`, which still
     providers: {
       "tts-local-cli": {
         command: "say",
-        args: ["-o", "{{OutputPath}}", "{{Text}}"],
+        args: ["-o", "{{OutputPath}}", "--data-format=LEI16@22050", "{{Text}}"],
         outputFormat: "wav",
         timeoutMs: 120000,
       },

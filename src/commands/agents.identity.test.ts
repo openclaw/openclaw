@@ -123,6 +123,17 @@ describe("agents set-identity command", () => {
     },
   );
 
+  it("reports the current identity without rewriting an unchanged profile", async () => {
+    const identity = { name: "Pip", theme: "Garden" };
+    setAgents({ entries: { main: { identity } } });
+
+    expect(await jsonIdentity({ agent: "main", name: "Pip" })).toMatchObject({
+      agentId: "main",
+      identity,
+    });
+    expect(configMocks.writeConfigFile).not.toHaveBeenCalled();
+  });
+
   it("resolves --from-identity against the selected agent workspace", async () => {
     const { root, workspace } = await createIdentityWorkspace();
     await writeIdentityFile(workspace, ["- Name: Workspace Agent"]);
@@ -155,6 +166,44 @@ describe("agents set-identity command", () => {
           : `No agent workspace matches ${workspace}. Pass --agent to target a specific agent.`,
       );
       await expect(fs.readFile(identityPath, "utf8")).resolves.toBe(originalIdentity);
+    },
+  );
+
+  it("targets --workspace when --identity-file belongs to another agent", async () => {
+    const { root, workspace } = await createIdentityWorkspace();
+    const identityFile = await writeIdentityFile(root, ["- Theme: Customer help"]);
+    const writer = { workspace: root, identity: { name: "Writer" } };
+    setAgents({ entries: { writer, support: { workspace } } });
+
+    const result = await jsonIdentity({ workspace, identityFile, name: "Support Desk" });
+
+    const identity = { name: "Support Desk", theme: "Customer help" };
+    expect(result).toEqual({
+      agentId: "support",
+      identity,
+      workspace: root,
+      storedWorkspace: workspace,
+      identityFile,
+    });
+    expect(writtenAgent("support")).toMatchObject({ workspace, identity });
+    expect(writtenAgent("writer")).toEqual(writer);
+  });
+
+  it.each(["unmatched", "shared"])(
+    "rejects %s workspaces even when --identity-file has a unique owner",
+    async (target) => {
+      const { root, workspace } = await createIdentityWorkspace();
+      const identityFile = await writeIdentityFile(root, ["- Name: Editor"]);
+      const writer = { workspace: root };
+      const shared = target === "shared";
+      setAgents({
+        entries: shared ? { writer, support: { workspace }, ops: { workspace } } : { writer },
+      });
+
+      await expectIdentityCommandFailure(
+        { workspace, identityFile },
+        shared ? /Multiple agents match/ : /No agent workspace matches/,
+      );
     },
   );
 

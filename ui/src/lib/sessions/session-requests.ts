@@ -86,6 +86,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "excludeCron",
     "excludeCronKeys",
     "excludeSystem",
+    "excludeSideChats",
     "hasBoard",
   ] as const) {
     if (options[key] !== undefined) {
@@ -125,6 +126,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
   }
   for (const key of [
     "agentId",
+    "subagentRequesterAgentId",
     "spawnedBy",
     "search",
     "ownerId",
@@ -229,6 +231,15 @@ export async function requestSessionListWindow(
       : sharedFacts
         ? expandSessionRowFacts(list.sessions, sharedFacts)
         : list.sessions;
+    if (!rowsUnchanged && sharedFacts) {
+      let receivedAt: number | undefined;
+      for (const row of sessions) {
+        if (row.subagentRunState === "active" && row.runtimeMs != null) {
+          receivedAt ??= Date.now();
+          row.runtimeSampledAt = receivedAt;
+        }
+      }
+    }
     if (rowsDelta) {
       if (!previous || rowsDelta.baseRevision !== previous.revision) {
         throw new Error("The session query returned an unknown row revision. Try again.");

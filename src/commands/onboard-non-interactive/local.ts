@@ -39,7 +39,7 @@ import {
   waitForGatewayReachable,
 } from "../onboard-helpers.js";
 import { enableDefaultOnboardingInternalHooks } from "../onboard-hooks.js";
-import { rejectOnboardingOption } from "../onboard-options.js";
+import { existingRosterMessage, rejectOnboardingOption } from "../onboard-options.js";
 import type { OnboardOptions } from "../onboard-types.js";
 import { commitNonInteractiveOnboardConfig } from "./config-write.js";
 import { applyNonInteractiveGatewayConfig } from "./local/gateway-config.js";
@@ -343,11 +343,7 @@ export async function commitNonInteractiveLocalSetup(params: {
   );
   const hasAuthoredRoster = listAgentEntries(sourceConfigBeforeMigrations).length > 0;
   if (opts.team && hasAuthoredRoster) {
-    rejectOnboardingOption(
-      opts,
-      runtime,
-      "An agent roster already exists. Use `openclaw agents team create` to add a team.",
-    );
+    rejectOnboardingOption(opts, runtime, existingRosterMessage(opts));
     return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");
@@ -528,7 +524,7 @@ export async function finishNonInteractiveLocalSetup(
         message:
           daemonInstall.skippedReason === "systemd-user-unavailable"
             ? "Gateway service install is unavailable because systemd user services are not reachable in this Linux session."
-            : "Gateway service install did not complete successfully.",
+            : (daemonInstall.message ?? "Gateway service install did not complete successfully."),
         installDaemon: true,
         daemonInstall: daemonInstallStatus,
         daemonRuntime: daemonRuntimeRaw,
@@ -538,7 +534,9 @@ export async function finishNonInteractiveLocalSetup(
                 "Fix: rerun without `--install-daemon` for one-shot setup, or enable a working user-systemd session and retry.",
                 "If your auth profile uses env-backed refs, keep those env vars set in the shell that runs `openclaw gateway run` or `openclaw agent --local`.",
               ]
-            : [`Run \`${formatCliCommand("openclaw gateway status --deep")}\` for more detail.`],
+            : (daemonInstall.hints ?? [
+                `Run \`${formatCliCommand("openclaw gateway status --deep")}\` for more detail.`,
+              ]),
       });
       runtime.exit(1);
       return;

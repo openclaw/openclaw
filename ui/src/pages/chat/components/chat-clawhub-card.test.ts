@@ -497,14 +497,16 @@ describe("ClawHub chat recommendations", () => {
   });
 
   it("waits for the authorization URL before opening a tab and offers a primary link if blocked", async () => {
+    await import("../../../components/wizard-step-controls.tsx");
     const open = vi.spyOn(window, "open").mockReturnValue(null);
     const progress = deferred<unknown>();
     const prompt = deferred<unknown>();
+    const completion = deferred<unknown>();
     const next = vi
       .fn()
       .mockReturnValueOnce(progress.promise)
       .mockReturnValueOnce(prompt.promise)
-      .mockResolvedValue({ done: true, status: "done" });
+      .mockReturnValue(completion.promise);
     const url = "https://authorization.example/connect";
     const { card, harness, client } = mount(async (method) => {
       if (method === "plugins.inspect") {

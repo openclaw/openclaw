@@ -1,4 +1,4 @@
-import { getRuntimeConfigSnapshot } from "../config/config.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { truncateDiagnosticContent } from "../infra/diagnostic-content.js";
 import {
   emitInternalDiagnosticEvent,

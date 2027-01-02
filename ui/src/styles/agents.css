@@ -52,6 +52,7 @@
 
 .agent-file-tabs {
   display: flex;
+  min-width: 0;
   align-items: flex-end;
   gap: var(--space-2);
 }

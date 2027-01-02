@@ -16,6 +16,7 @@ export type CreateTypingCallbacksParams = {
   onStartError: (err: unknown) => void;
   onStopError?: (err: unknown) => void;
   keepaliveIntervalMs?: number;
+  resolveNextKeepaliveDelayMs?: () => number | undefined;
   maxConsecutiveFailures?: number;
   maxDurationMs?: number;
 };
@@ -72,6 +73,7 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
   const keepaliveLoop = createTypingKeepaliveLoop({
     intervalMs: keepaliveIntervalMs,
     onTick: fireStart,
+    resolveNextDelayMs: params.resolveNextKeepaliveDelayMs,
   });
 
   const startTtlTimer = () => {
@@ -97,12 +99,13 @@ export function createTypingCallbacks(params: CreateTypingCallbacksParams): Typi
     consecutiveFailures = 0;
     tripped = false;
     clearTtlTimer();
+    const startedAt = Date.now();
     const startPromise = fireStart();
     void startPromise.then(() => {
       if (closed || tripped) {
         return;
       }
-      keepaliveLoop.start();
+      keepaliveLoop.start(startedAt);
       startTtlTimer();
     });
     await Promise.resolve();

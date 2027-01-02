@@ -38,7 +38,6 @@ import {
 } from "./browser/config.js";
 import { withBrowserRequestScope } from "./browser/request-scope.js";
 import type { CloseParams } from "./browser/session-tab-cleanup-claim.js";
-import { trackSessionBrowserTab } from "./browser/session-tab-registry.js";
 import {
   deleteBrowserDashboardStopIntent,
   persistBrowserDashboardStopIntent,
@@ -46,7 +45,10 @@ import {
   readBrowserDashboardStopIntents,
   readBrowserDashboardTabs,
 } from "./browser/session-tab-store.js";
-import { withBrowserDashboardRegistration } from "./browser/session-tab-tracking.js";
+import {
+  trackSessionBrowserTab,
+  withBrowserDashboardRegistration,
+} from "./browser/session-tab-tracking.js";
 
 export type BrowserDashboardAuthority = BrowserSessionTabAuthority & { signal?: AbortSignal };
 

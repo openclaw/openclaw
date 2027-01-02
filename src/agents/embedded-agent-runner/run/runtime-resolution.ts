@@ -2,7 +2,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { prepareThinkingPolicy, type ThinkLevel } from "../../../auto-reply/thinking.js";
+import type { prepareThinkingPolicy, ThinkLevel } from "../../../auto-reply/thinking.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import { isCatalogOnlyProfileDefault } from "../../../plugins/provider-manifest-defaults.js";
@@ -28,7 +28,7 @@ import type { AgentRuntimePlan } from "../../runtime-plan/types.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
-export const CODEX_HARNESS_ID = "codex";
+const CODEX_HARNESS_ID = "codex";
 const OPENAI_RESPONSES_API = "openai-responses";
 const OPENAI_CODEX_RESPONSES_API = "openai-chatgpt-responses";
 
@@ -130,7 +130,7 @@ type InitialThinkLevelParams = {
   >;
   agentRuntime?: string;
   preparedModelProfile?: PreparedCandidateModelProfile;
-  policy?: ReturnType<typeof prepareThinkingPolicy>;
+  policy: ReturnType<typeof prepareThinkingPolicy>;
 };
 
 export function resolveAttemptThinkLevel(
@@ -138,11 +138,13 @@ export function resolveAttemptThinkLevel(
     admittedLevel?: ThinkLevel;
     rotated: boolean;
     modelSelectionChangedByHook: boolean;
-    policy: ReturnType<typeof prepareThinkingPolicy>;
   },
 ): ThinkLevel {
   const { requested, admittedLevel, policy } = params;
   const embedded = params.agentRuntime === "openclaw";
+  if (embedded && requested === "off") {
+    return policy.select(requested, { foregroundExplicitOff: true }).level;
+  }
   // A standalone call has no admitted catalog choice to discard on rotation.
   // Reapply its own default, then constrain it to the active account.
   const reselect = params.rotated && admittedLevel !== undefined;
@@ -189,25 +191,7 @@ function resolveInitialThinkLevel(params: InitialThinkLevelParams): ThinkLevel {
   if (configured !== undefined) {
     return configured;
   }
-  const policy =
-    params.policy ??
-    prepareThinkingPolicy({
-      ...identity,
-      agentRuntime: params.agentRuntime,
-      preparedModelProfile: params.preparedModelProfile,
-      catalogResolver: () => ({
-        provider: params.provider,
-        id: params.model.id ?? params.modelId,
-        api: params.model.api,
-        baseUrl: params.model.baseUrl,
-        compat: params.model.compat,
-        parameterCount: params.model.parameterCount,
-        params: params.model.params,
-        reasoning: params.model.reasoning,
-        thinkingLevelMap: params.model.thinkingLevelMap,
-      }),
-    });
-  const thinking = policy.select();
+  const thinking = params.policy.select();
   return thinking.requestedProfileDefault ? thinking.level : resolveLegacyDefault();
 }
 

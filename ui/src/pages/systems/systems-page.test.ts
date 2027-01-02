@@ -193,6 +193,76 @@ function nodeStats(
 }
 
 describe("Systems workspace", () => {
+  it("ignores a clipboard write that settles after the selected machine disappears", async () => {
+    let inventory = [host, offline];
+    const { controller } = harness(
+      async () => inventory,
+      () => [],
+    );
+    const { page } = await mount(controller);
+    await waitForSolid(() => expect(controller.loading()).toBe(false));
+    controller.select(offline.id);
+    await waitForContent(page, "h1", "Offline laptop");
+    const pending = Promise.withResolvers<void>();
+    const writeText = vi.fn(() => pending.promise);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      page.querySelector<HTMLButtonElement>(".systems-copy")!.click();
+      expect(writeText).toHaveBeenCalledOnce();
+      inventory = [host];
+      await controller.refresh("manual");
+      await waitForSolid(() => expect(page.querySelector(".systems-copy")).toBeNull());
+      pending.resolve();
+      await pending.promise;
+      await waitForSolid(() => expect(page.textContent).not.toContain("Couldn’t copy"));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports a blocked identifier copy and clears the warning after a successful retry", async () => {
+    const { controller } = harness();
+    const { page } = await mount(controller);
+    await waitForSolid(() => expect(controller.loading()).toBe(false));
+    controller.select(offline.id);
+    await waitForContent(page, "h1", "Offline laptop");
+    const writeText = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("blocked"))
+      .mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      const button = page.querySelector<HTMLButtonElement>(".systems-copy")!;
+      button.click();
+      await waitForSolid(() => expect(page.textContent).toContain("Couldn’t copy"));
+      button.click();
+      await waitForSolid(() => expect(page.textContent).not.toContain("Couldn’t copy"));
+      expect(writeText.mock.calls).toEqual([["offline"], ["offline"]]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    { includeGateway: false, expected: "—", online: 1 },
+    { includeGateway: true, expected: "≥4", online: 2 },
+  ])(
+    "reports only known cores for $online online machines without full telemetry",
+    async ({ includeGateway, expected, online }) => {
+      const laptop = environment("node:laptop", "node", "Laptop");
+      const { controller } = harness(
+        async () => (includeGateway ? [host, laptop] : [laptop]),
+        () => [{ nodeId: "laptop", connected: true, paired: true }],
+      );
+      const { page, sidebar } = await mount(controller);
+      const row = sidebar.querySelector<HTMLButtonElement>(".systems-machine--overview")!;
+      await waitForSolid(() => {
+        expect(text(row, ".systems-machine__meta")).toBe(`${online} online · ${expected} cores`);
+        expect(page.querySelectorAll(".systems-band__stats dd")[1]?.textContent).toBe(expected);
+      });
+    },
+  );
+
   it("opens on the command center with fleet totals, machine cards and offline devices", async () => {
     const laptop = environment("node:laptop", "node", "Laptop");
     const { controller } = harness(
@@ -246,6 +316,7 @@ describe("Systems workspace", () => {
     const { page, sidebar } = await mount(controller);
     await waitForContent(page, ".systems-fleet", "Cedar");
     expect(text(page, ".systems-band__stats dd")).toBe("1of 2");
+    expect(page.querySelectorAll(".systems-band__stats dd")[1]?.textContent).toBe("4");
     sidebarButton(sidebar, "Cedar")!.click();
     await waitForContent(page, "h1", "Cedar");
     expect(page.textContent).toContain("Connects when a command runs");
@@ -911,6 +982,38 @@ describe("Systems workspace", () => {
     expect(replacement.controller.state.selectedId).toBe("overview");
   });
 
+  it("lists and searches devices in the Android app, opens a screen in its viewer, and closes one on native Back", async () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      const { page, unmount } = await mount(harness().controller);
+      const back = () =>
+        window.dispatchEvent(new Event("openclaw:native-file-back", { cancelable: true }));
+      await waitForContent(page, ".systems-sidebar__list", "Offline laptop");
+      sidebarButton(page, "Cloud worker")!.click();
+      await waitForContent(page, "h1", "Cloud worker");
+      page.querySelector<HTMLButtonElement>(".systems-focus")!.click();
+      expect(new URL(String(open.mock.calls[0]?.[0])).pathname).toBe(
+        "/focus/desktop/source/worker-one",
+      );
+      expect(page.querySelector("openclaw-desktop-panel")).toBeNull();
+      expect(back()).toBe(false);
+      await waitForSolid(() => expect(page.querySelector('input[type="search"]')).not.toBeNull());
+      const search = page.querySelector<HTMLInputElement>('input[type="search"]')!;
+      search.value = "offline";
+      search.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      await waitForSolid(() => expect(page.querySelectorAll(".systems-machine")).toHaveLength(1));
+      sidebarButton(page, "Offline laptop")!.click();
+      await waitForContent(page, "h1", "Offline laptop");
+      expect(back()).toBe(false);
+      await waitForSolid(() => expect(page.querySelector('input[type="search"]')).not.toBeNull());
+      expect(back()).toBe(true);
+      unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("reloads instead of going dark when sign-in replaces the Gateway scope", async () => {
     const { controller, gateway, request } = harness();
     controller.setPresented(true);
@@ -927,5 +1030,40 @@ describe("Systems workspace", () => {
     expect(inventoryReads()).toBe(2);
     expect(controller.connected()).toBe(true);
     controller.setPresented(false);
+  });
+
+  it("reserves the fleet summary stats and chart height while inventory loads", async () => {
+    const pending = createDeferred<EnvironmentSummary[]>();
+    const { controller } = harness(() => pending.promise);
+    const data = { controller };
+    const mounted = mountSolid(() => routeView(() => data));
+    await waitForSolid(() =>
+      expect(mounted.container.querySelector(".systems-band--skeleton")).not.toBeNull(),
+    );
+    expect(
+      mounted.container.querySelectorAll(".systems-band--skeleton .systems-band__stats dd"),
+    ).toHaveLength(5);
+    expect(
+      mounted.container.querySelector<HTMLElement>(".systems-band--skeleton .systems-chart")?.style
+        .height,
+    ).toBe("56px");
+    pending.resolve([host]);
+    await waitForSolid(() => expect(controller.state.inventory).not.toBeNull());
+    mounted.unmount();
+
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    try {
+      const androidPending = createDeferred<EnvironmentSummary[]>();
+      const androidData = { controller: harness(() => androidPending.promise).controller };
+      const androidMounted = mountSolid(() => routeView(() => androidData));
+      await waitForSolid(() =>
+        expect(androidMounted.container.querySelector(".systems-band.skeleton")).not.toBeNull(),
+      );
+      expect(androidMounted.container.querySelector(".systems-band--skeleton")).toBeNull();
+      androidPending.resolve([host]);
+      androidMounted.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

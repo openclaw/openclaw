@@ -224,10 +224,19 @@ suite.define(() => {
     );
   });
 
-  it("wraps long file paths and keeps the actions at the trailing edge", async () => {
+  it("keeps long paths and editor actions inside the phone card beside Add file", async () => {
     const workspace = "/worktrees/" + "0123456789abcdef".repeat(4) + "/review";
     const content = "# Example file";
     const file = { name: "AGENTS.md", path: workspace + "/AGENTS.md", missing: false };
+    const files = [
+      file,
+      ...["SOUL.md", "USER.md", "BOOTSTRAP.md"].map((name) => ({
+        name,
+        path: `${workspace}/${name}`,
+        missing: false,
+      })),
+      { name: "MEMORY.md", path: workspace + "/MEMORY.md", missing: true, expectedAbsent: true },
+    ];
     await withFilePage(
       content,
       async ({ page, editor, save }) => {
@@ -253,7 +262,8 @@ suite.define(() => {
         expect(
           await editor.evaluate((element) => {
             const card = element.closest(".settings-group")!.getBoundingClientRect();
-            return element.getBoundingClientRect().right <= card.right;
+            const bounds = element.getBoundingClientRect();
+            return bounds.left >= card.left && bounds.right <= card.right;
           }),
         ).toBe(true);
         const editorBounds = (await editor.boundingBox())!;
@@ -264,7 +274,7 @@ suite.define(() => {
       },
       {
         methodResponses: {
-          "agents.files.list": { agentId: "main", workspace, files: [file] },
+          "agents.files.list": { agentId: "main", workspace, files },
           "agents.files.get": { agentId: "main", workspace, file: { ...file, content } },
         },
       },

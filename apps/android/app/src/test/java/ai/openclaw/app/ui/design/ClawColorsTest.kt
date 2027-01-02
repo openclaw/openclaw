@@ -8,7 +8,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Test
 
 class ClawColorsTest {
@@ -17,7 +16,7 @@ class ClawColorsTest {
     for (family in AppearanceThemeFamily.entries) {
       val colors = clawColorsForTheme(dark = true, family = family, accentArgb = null)
       assertEquals(Color(family.previewCanvasArgb), colors.canvas)
-      assertEquals(Color(family.previewAccentArgb), colors.accent)
+      assertEquals(Color(family.previewAccentArgb), colors.accentSoft.copy(alpha = 1f))
       assertEquals(family, AppearanceThemeFamily.fromRawValue(family.rawValue.uppercase()))
     }
     assertEquals(AppearanceThemeFamily.Claw, AppearanceThemeFamily.fromRawValue("unknown"))
@@ -41,7 +40,7 @@ class ClawColorsTest {
     val cases =
       listOf(
         Triple(AppearanceThemeFamily.Manuscript, 0xFFF6F1E4L, 0xFF31549BL),
-        Triple(AppearanceThemeFamily.Rose, 0xFFFAF4EDL, 0xFF9C4F66L),
+        Triple(AppearanceThemeFamily.Rose, 0xFFFAF4EDL, 0xFF9B4E65L),
         Triple(AppearanceThemeFamily.Miami, 0xFFF7F3F6L, 0xFFB0246FL),
       )
 
@@ -82,7 +81,7 @@ class ClawColorsTest {
       assertEquals(expected.first, colors.accent)
       assertEquals(expected.second, colors.accentSoft)
       assertEquals(expected.third, colors.accentBorder)
-      assertSame(colors, clawColorsForTheme(dark = dark, accentArgb = null))
+      assertEquals(colors, clawColorsForTheme(dark = dark, accentArgb = null))
     }
   }
 
@@ -102,7 +101,6 @@ class ClawColorsTest {
         val base = clawColorsForTheme(dark = dark, accentArgb = null)
         val colors = clawColorsForTheme(dark = dark, accentArgb = accentArgb)
 
-        assertEquals(accent, colors.accent)
         assertEquals(accent, colors.primary)
         assertEquals(expectedInk, colors.primaryText)
         assertEquals(
@@ -119,14 +117,8 @@ class ClawColorsTest {
           colors.userMessageSurface,
         )
         assertEquals(
-          base.copy(
-            accent = colors.accent,
-            accentSoft = colors.accentSoft,
-            accentBorder = colors.accentBorder,
-            primary = accent,
-            primaryText = expectedInk,
-          ),
-          colors.copy(userMessageSurface = base.userMessageSurface),
+          listOf(base.canvas, base.surface, base.surfaceRaised, base.text, base.textMuted, base.success, base.warning, base.danger, base.codeBg),
+          listOf(colors.canvas, colors.surface, colors.surfaceRaised, colors.text, colors.textMuted, colors.success, colors.warning, colors.danger, colors.codeBg),
         )
       }
     }

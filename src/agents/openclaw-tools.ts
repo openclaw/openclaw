@@ -263,7 +263,9 @@ function* createOpenClawToolsSteps(
   );
   const scheduledCaller = Boolean(options?.gatewayCallerScheduled || options?.scheduledToolTargets);
   const widgetClientCaps = scheduledCaller ? options?.clientCaps : options?.listingClientCaps;
-  const inlineWidgetClientAvailable = widgetClientCaps?.includes("inline-widgets") === true;
+  const inlineWidgetClientAvailable = [widgetClientCaps, options?.clientCaps].some((caps) =>
+    caps?.includes("inline-widgets"),
+  );
   const sessionKey = normalizeOptionalString(options?.runSessionKey ?? options?.agentSessionKey);
   const projectRouting = { config: availabilityConfig ?? {}, agentId: sessionAgentId };
   const gatewayCallerAccountId = options?.gatewayCallerAccountId ?? options?.agentAccountId;
@@ -460,6 +462,7 @@ function* createOpenClawToolsSteps(
   const inventoryScan = options?.toolBindings?.knowledge_conversation_scan;
   const compactList = options?.toolBindings?.knowledge_conversation_compact;
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const historySkipWindow = options?.toolBindings?.knowledge_conversation_skip_window;
   const recoveryExhausted = options?.toolBindings?.knowledge_conversation_exhausted;
   const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
@@ -540,6 +543,7 @@ function* createOpenClawToolsSteps(
             agentId: sessionAgentId,
             agentAccountId: gatewayCallerAccountId,
             currentDeliveryContext: deliveryContext,
+            repairsAutomation: options?.inputProvenance?.sourceTool === "cron_failure_repair",
             sandboxContext: options?.cronSandboxContext,
             creatorToolAllowlist: options?.cronCreatorToolAllowlist,
             creatorToolAllowlistCaptureRef: options?.cronCreatorToolAllowlistCaptureRef,
@@ -704,8 +708,25 @@ function* createOpenClawToolsSteps(
     }),
     createSessionsHistoryTool({
       ...sessionLookupToolOptions,
+      modelContextWindowTokens: options?.modelContextWindowTokens,
+      getToolResultMaxBytes: options?.getToolResultMaxBytes,
+      adaptiveRead: sessionReadAgentOnly && options?.toolBindings?.knowledge_adaptive_read === true,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            historySkipWindow:
+              typeof historySkipWindow === "function"
+                ? (key: string) => {
+                    const value = historySkipWindow(key);
+                    return value &&
+                      typeof value === "object" &&
+                      "after" in value &&
+                      "through" in value &&
+                      typeof value.after === "number" &&
+                      typeof value.through === "number"
+                      ? { after: value.after, through: value.through }
+                      : undefined;
+                  }
+                : undefined,
             recoveryExhausted:
               typeof recoveryExhausted === "function"
                 ? (key: string, offset: number) => recoveryExhausted(key, offset)

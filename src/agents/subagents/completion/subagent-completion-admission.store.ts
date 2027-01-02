@@ -25,6 +25,8 @@ import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
+import { createKeyedPendingPromiseTracker } from "../../../shared/pending-promises.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -40,6 +42,7 @@ import {
 } from "../registry/subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
+  subagentStoppedWithGateway,
   subagentWorkerOutcomeStatus,
 } from "../registry/subagent-lifecycle-events.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
@@ -60,13 +63,13 @@ import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import {
   captureRequesterSettleWakeProgress,
   sameRequesterSettleRunIdentity,
+  settledCompletions,
 } from "../registry/subagent-requester-settle-identity.js";
 import { isSubagentPausedByYield } from "../registry/subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRunOwner,
 } from "../registry/subagent-run-generation.js";
-import { retiredCancellationEndedAt } from "./subagent-completion-mutation.kernel.js";
 import type {
   RequesterWakeCommittedWrite,
   RequesterWakeMutation,
@@ -74,6 +77,7 @@ import type {
   SubagentCompletionMutationResult,
   SubagentCompletionRecord,
 } from "./subagent-completion-mutation.types.js";
+import { retiredCancellationEndedAt } from "./subagent-completion-record.js";
 import { resolveSubagentCompletionResultText } from "./subagent-completion-result.js";
 
 export class SubagentCompletionSourceChangedError extends SubagentRegistryMutationRejectedError {}
@@ -100,7 +104,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const status = pauseNotice
     ? "waiting for instructions"
     : killed
-      ? "killed"
+      ? `killed${outcome?.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : ""}`
       : ended === "interrupted"
         ? (outcome?.error ?? "Gateway tracking interrupted; worker outcome unknown")
         : ended === "ok"
@@ -108,7 +112,7 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
           : ended === "timeout"
             ? `timed out${outcome?.error ? `: ${outcome.error}` : ""}`
             : ended === "error"
-              ? outcome?.error === "Gateway stopped"
+              ? subagentStoppedWithGateway(outcome)
                 ? "interrupted by Gateway restart"
                 : `failed: ${outcome?.error || "unknown error"}`
               : "ended with unknown status";
@@ -249,6 +253,16 @@ function hasRunningRequester(child: SubagentRunRecord): boolean {
   );
 }
 
+const historyWrites = createKeyedPendingPromiseTracker<unknown>();
+
+function trackHistoryWrite<T>(children: readonly SubagentRunRecord[], append: () => Promise<T>) {
+  const write = runWithoutOwnedSessionTranscriptWrites(append);
+  for (const child of children) {
+    void historyWrites.track(child.runId, write);
+  }
+  return write;
+}
+
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
@@ -289,7 +303,7 @@ async function appendChildStatusToRequester(
   const target = childStatusTarget(scope, current);
   const status = await prepareChildStatus(shown);
   const { runId, content } = status;
-  const result = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const result = await trackHistoryWrite(shown, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -321,6 +335,15 @@ async function appendChildStatusToRequester(
   return undefined;
 }
 
+function isVisibleChild(child: SubagentRunRecord): boolean {
+  const privateInput = child.requesterSettleWake?.privateInput;
+  return (
+    child.completionTarget !== "parent" &&
+    (!privateInput || privateInput.privateOnly === false) &&
+    !isIncognitoSessionKey(child.childSessionKey)
+  );
+}
+
 async function appendChildStatusNotice(
   target: ChildStatusTarget,
   { runId, noticeChildren }: Awaited<ReturnType<typeof prepareChildStatus>>,
@@ -330,7 +353,7 @@ async function appendChildStatusNotice(
   if (!noticeChildren.length || isSessionRunActive(target.sessionId)) {
     return;
   }
-  const shownNotice = await runWithoutOwnedSessionTranscriptWrites(() =>
+  const shownNotice = await trackHistoryWrite(noticeChildren, () =>
     withSessionTranscriptWriteAssertion(target, assertCurrent, () =>
       appendSessionTranscriptReport(target, {
         kind: "custom",
@@ -361,22 +384,25 @@ async function appendChildStatusNotice(
               return undefined;
             }
           }
-          const wake = child.requesterSettleWake;
           const childSessionKey =
             singleChild &&
-            (wake?.batchRunIds?.length ?? 1) === 1 &&
+            (child.requesterSettleWake?.batchRunIds?.length ?? 1) === 1 &&
             child.cleanup === "keep" &&
-            child.completionTarget !== "parent" &&
-            (!wake?.privateInput || wake.privateInput.privateOnly === false) &&
-            !isIncognitoSessionKey(child.childSessionKey)
+            isVisibleChild(child)
               ? child.childSessionKey
               : undefined;
+          const completions = waiting ? [] : settledCompletions(unresolved.filter(isVisibleChild));
           return {
             customType: CHILD_STATUS_NOTICE_CUSTOM_TYPE,
             display: true,
             excludeFromContext: true,
             content: waiting ? "A task needs your input." : "Task update saved.",
-            details: { runId, waiting, ...(childSessionKey ? { childSessionKey } : {}) },
+            details: {
+              runId,
+              waiting,
+              ...(childSessionKey ? { childSessionKey } : {}),
+              ...(completions.length ? { completions } : {}),
+            },
           };
         },
       }),
@@ -750,8 +776,32 @@ function assertHistoryDeliveryGeneration(
   }
 }
 
+const historySaves = createKeyedPendingPromiseTracker<unknown>();
+
+export function listPendingSubagentHistorySaveRunIds(): string[] {
+  return [...new Set([...historyWrites.keys(), ...historySaves.keys()])];
+}
+
+export async function waitForSubagentHistorySaves(
+  runIds: Iterable<string>,
+  onWriteWait?: (write: Promise<unknown>) => void,
+): Promise<void> {
+  const ids = [...runIds];
+  const writes = ids.flatMap((runId) => historyWrites.pending(runId));
+  if (writes.length > 0) {
+    onWriteWait?.(Promise.allSettled(writes));
+  }
+  await Promise.allSettled([...writes, ...ids.flatMap((runId) => historySaves.pending(runId))]);
+}
+
 /** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
-export async function settleSubagentCompletionInHistory(
+export function settleSubagentCompletionInHistory(
+  params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
+): Promise<boolean | "requesterBusy"> {
+  return historySaves.track(params.subagent.runId, settleCompletionInHistory(params));
+}
+
+async function settleCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
 ): Promise<boolean | "requesterBusy"> {
   const context = params.context ?? captureOpenClawStateWorkerContext();

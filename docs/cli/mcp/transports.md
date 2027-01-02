@@ -52,6 +52,8 @@ Connects to a remote server with HTTP Server-Sent Events. This is the default fo
 | `clientCert`, `clientKey`   | Certificate and key paths for mutual TLS.                                                   |
 | `supportsParallelToolCalls` | The server can handle several tool calls at once.                                           |
 
+For [trace propagation from the built-in agent](/gateway/opentelemetry/privacy-and-trace-context#mcp-tool-calls), set `mcp.traceparentOrigins` for HTTP trace IDs only or `mcp.traceContextTargets` for full HTTP or stdio trace context in the Gateway config, not in the server record.
+
 Do not write tokens directly in the config. Use `${MCP_TOKEN}` and set the
 environment variable. `openclaw mcp doctor` warns about literal secrets in `headers`
 and `env`.
@@ -87,6 +89,20 @@ If you have `type: "http"` from another MCP client, `openclaw mcp set` accepts i
 OpenClaw supports servers that use MCP `2026-07-28` and older servers that use the
 `initialize` handshake. A tool call that needs a form is refused unless the server
 uses the older handshake and [MCP Apps](/cli/mcp/apps) is on.
+
+### Long-running jobs
+
+A server that uses MCP `2026-07-28` can answer a tool call with a job instead of a result ([MCP Tasks extension](https://github.com/modelcontextprotocol/ext-tasks)). OpenClaw follows the job for you:
+
+- A job that takes longer than a few seconds moves to the background and appears under **Processes** in the chat. You can keep using the chat.
+- When the job ends, the agent replies with the outcome, unless you stopped it. OpenClaw treats the result as outside content, like any other MCP result.
+- A [Code Mode](/tools/code-mode) script that starts such a job stops with an error instead of getting a result. The result still arrives in the chat, where the agent can carry on with it.
+- Stopping the request in the chat, or stopping the job under **Processes**, asks the server to cancel it. If the server does not confirm that the job stopped, OpenClaw says that it could not confirm it.
+- If you press **Stop** too late, the MCP server may report that the job already succeeded or failed. If you still have access, **Processes** shows **Completed** or **Failed** and the process log keeps the result or error. The agent doesn’t reply.
+- If the Gateway restarts or you change that server's settings, OpenClaw loses track of the job and says so in the chat. The server may still finish it, but the result does not arrive.
+- If the job asks for input, OpenClaw cancels it.
+
+Incognito chats, hidden subagents, automations, agents without the `process` tool, servers that each person signs in to separately, and tools that open an [MCP App](/cli/mcp/apps) wait for the job to finish instead of moving it to the background. A Codex or CLI runtime that connects to the server itself handles jobs in its own way.
 
 ## OAuth workflow
 
@@ -218,6 +234,33 @@ authorization code. `openclaw mcp login` and separate accounts do not use the re
 
 For servers that Codex connects to, `connectionTimeoutMs` limits startup and
 `requestTimeoutMs` limits tool calls. Without them, Codex uses its own defaults.
+
+For a local Codex app-server using OpenClaw operator OAuth, you can keep the same
+thread when the access token renews. Codex keeps the HTTP headers it received
+when the thread started, even after an MCP reload. Until Codex supports resolving
+credentials before each request, OpenClaw uses an authenticated loopback adapter
+for that server and sign-in only. Codex 0.180.0 or newer uses a direct,
+authenticated local connection even when outbound proxies are configured. Older
+custom app-servers keep their previous connection behavior.
+
+An existing saved thread adopts the adapter only when its server, account and
+tool policy still match and Codex confirms that the old configuration unloaded.
+If another native client keeps the thread loaded, close that subscription and
+retry; OpenClaw preserves the saved thread. Changed server or tool policy keeps
+the normal new-thread or approval behavior. Existing incognito threads retain
+their previous connection until they are replaced.
+
+For same-origin startup or event-stream redirects, use HTTPS unless the server
+URL uses `localhost` or an IP address. Redirects apply only to that request. If
+the server redirects tool calls, configure the final MCP URL directly. OpenClaw
+never retries redirected or rejected tool calls automatically. Each JSON-RPC
+request can contain up to 10 MiB, including any encoded attachments.
+
+Signing out or replacing the grant stops delivery on the old connection. If a
+separate process changes the grant, an idle stream can stay open until the next
+event arrives. OpenClaw checks the grant again and closes the stream without
+delivering that event. Removing the server from the session or disconnecting
+the app-server also closes its streams.
 
 ## Related
 
