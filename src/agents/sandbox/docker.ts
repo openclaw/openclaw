@@ -29,6 +29,7 @@ import {
 } from "./docker-persistent-target.js";
 import {
   compareSandboxMountPlan,
+  execSandboxMountInspection,
   prepareSandboxMountPlan,
   type SandboxMountPlan,
 } from "./mount-plan.js";
@@ -52,6 +53,7 @@ import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
 import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
+import type { PreparedTemporarySkills } from "./workspace-layout.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -101,6 +103,7 @@ type EnsureSandboxContainerParams = {
   engine: SandboxContainerEngine;
   podmanTarget?: SandboxContainerEngineTarget;
   dockerTarget?: DockerPersistentExecTarget;
+  temporarySkills?: PreparedTemporarySkills;
   scopeKey: string;
   workspaceDir: string;
   agentWorkspaceDir: string;
@@ -145,7 +148,9 @@ export async function ensureSandboxContainer<T>(
   prepare?: (allocation: SandboxContainerAllocation) => Promise<T>,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.backend.lifecycle_wait");
-  const containerName = resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
+  const containerName =
+    params.temporarySkills?.containerName ??
+    resolveSandboxContainerName(params.engine.id, params.cfg, params.scopeKey);
 
   return await withSandboxContainerLifecycle(
     containerName,
@@ -230,19 +235,21 @@ async function ensureSandboxContainerLifecycle<T>(
     }
   }
   phases.mark("attempt.setup.sandbox.backend.mount_prepare");
-  const mountPlan = await prepareSandboxMountPlan({
-    engine,
-    workspaceDir: params.workspaceDir,
-    workspaceSource: params.workspaceSource,
-    assertCurrent: params.assertCurrent,
-    agentWorkspaceDir: params.agentWorkspaceDir,
-    skillsWorkspaceDir: params.skillsWorkspaceDir,
-    workdir: params.cfg.docker.workdir,
-    workspaceAccess: params.cfg.workspaceAccess,
-    binds: params.cfg.docker.binds,
-    tmpfs: params.cfg.docker.tmpfs,
-    readOnlyResourceMounts: params.readOnlyResourceMounts,
-  });
+  const mountPlan =
+    params.temporarySkills?.mountPlan ??
+    (await prepareSandboxMountPlan({
+      engine,
+      workspaceDir: params.workspaceDir,
+      workspaceSource: params.workspaceSource,
+      assertCurrent: params.assertCurrent,
+      agentWorkspaceDir: params.agentWorkspaceDir,
+      skillsWorkspaceDir: params.skillsWorkspaceDir,
+      workdir: params.cfg.docker.workdir,
+      workspaceAccess: params.cfg.workspaceAccess,
+      binds: params.cfg.docker.binds,
+      tmpfs: params.cfg.docker.tmpfs,
+      readOnlyResourceMounts: params.readOnlyResourceMounts,
+    }));
   phases.mark("attempt.setup.sandbox.backend.config_hash");
   const genericConfigHash = computeSandboxConfigHash({
     docker: params.cfg.docker,
@@ -277,7 +284,9 @@ async function ensureSandboxContainerLifecycle<T>(
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
     existingRegistryEntry?.runtimeState === "pending";
   phases.mark("attempt.setup.sandbox.backend.container_inspect");
-  const state = await containerState(engine, containerName, { strict: needsSetupReservation });
+  const state = await containerState(engine, containerName, {
+    strict: needsSetupReservation || Boolean(params.temporarySkills),
+  });
   phases.mark("attempt.setup.sandbox.backend.config_match");
   let containerId = state.exists ? state.id : "";
   const readOnlyRoot = state.exists && state.readOnlyRoot;
@@ -294,6 +303,27 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     currentHash = state.configHash ?? registryEntry?.configHash ?? null;
     hashMismatch = !currentHash || currentHash !== expectedHash;
+    const compareMounts = async () => {
+      const mounts = await compareSandboxMountPlan({
+        engine,
+        containerName: containerId,
+        plan: mountPlan,
+        mounts: state.mounts,
+      });
+      if (params.temporarySkills && (mounts !== "match" || hashMismatch)) {
+        const changed = mounts !== "match" ? "mounts" : "config";
+        const recovery = params.temporarySkills.sourceInaccessible
+          ? "The reusable skills directory is inaccessible. Check its ownership and restore write access to the original source before retrying."
+          : "Verify the container and its mounts, then back up any files you need before replacing it.";
+        throw new Error(
+          `Sandbox ${changed} changed for ${containerName}. The ${running ? "running" : "stopped"} container was preserved. ${recovery} See https://docs.openclaw.ai/cli/agent#recover-a-retained-container`,
+        );
+      }
+      return mounts;
+    };
+    if (!hashMismatch && params.temporarySkills) {
+      await compareMounts();
+    }
     if (hashMismatch) {
       const lastUsedAtMs = registryEntry?.lastUsedAtMs;
       phases.mark("attempt.setup.sandbox.backend.persistent_import");
@@ -311,20 +341,16 @@ async function ensureSandboxContainerLifecycle<T>(
       let isHot =
         preserveForNetworkPolicy ||
         persistent ||
+        (Boolean(params.temporarySkills) && (running || !readOnlyRoot)) ||
         (running &&
           (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_CONTAINER_WINDOW_MS));
       if (isHot) {
         phases.mark("attempt.setup.sandbox.backend.mount_compare");
-        const mounts = params.requireCurrentConfig
-          ? "match"
-          : await compareSandboxMountPlan({
-              engine,
-              containerName: containerId,
-              plan: mountPlan,
-              mounts: state.mounts,
-            });
+        const mounts =
+          params.requireCurrentConfig && !params.temporarySkills ? "match" : await compareMounts();
         if (
           mounts === "protected-mounts-added" &&
+          !params.temporarySkills &&
           !preserveForNetworkPolicy &&
           !persistent &&
           readOnlyRoot &&
@@ -361,6 +387,36 @@ async function ensureSandboxContainerLifecycle<T>(
         running = false;
       }
     }
+  }
+  if (params.temporarySkills) {
+    params.assertCurrent?.();
+    if (running && params.temporarySkills.verifyLiveSource) {
+      const signal = params.temporarySkills.abortSignal ?? params.operatorAuthority?.signal;
+      const visible = await params.temporarySkills.verifyLiveSource(async (guestPath) => {
+        const { stdout } = await execSandboxMountInspection(
+          { engine, containerName: containerId, signal },
+          [
+            "/bin/sh",
+            "-c",
+            'if test -d "$1"; then printf present; else printf absent; fi',
+            "sh",
+            guestPath,
+          ],
+        );
+        if (stdout !== "present" && stdout !== "absent") {
+          throw new Error(`Unexpected skills mount inspection result for ${containerName}.`);
+        }
+        return stdout === "present";
+      });
+      if (!visible) {
+        throw new Error(
+          `Sandbox mounts changed for ${containerName}. The running container cannot see the current skills directory. Verify the container, save temporary files, then stop it when idle and retry without removing it.`,
+        );
+      }
+      params.assertCurrent?.();
+    }
+    await params.temporarySkills.sync();
+    params.assertCurrent?.();
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
   const readyEntry = {

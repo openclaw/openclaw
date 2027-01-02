@@ -174,6 +174,8 @@ export function resolveIncludeRoots(
 }
 
 export let STATE_DIR = resolveStateDir();
+type TemporaryExecSandbox = { stateDir: string; lifetime: AsyncDisposableStack };
+export let TEMPORARY_EXEC_SANDBOX: TemporaryExecSandbox | undefined;
 
 export function resolveCanonicalConfigPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -203,13 +205,17 @@ export function resolveConfigPath(
 
 export let CONFIG_PATH = resolveConfigPathCandidate();
 
-export function pinRuntimePaths(env: NodeJS.ProcessEnv = process.env): {
+export function pinRuntimePaths(
+  env: NodeJS.ProcessEnv = process.env,
+  temporaryExecSandbox?: TemporaryExecSandbox,
+): {
   configPath: string;
   stateDir: string;
 } {
   normalizeStateDirEnv(env);
   isNixMode = resolveIsNixMode(env);
   STATE_DIR = resolveStateDir(env);
+  TEMPORARY_EXEC_SANDBOX = temporaryExecSandbox;
   CONFIG_PATH = resolveConfigPathCandidate(env);
   return { configPath: CONFIG_PATH, stateDir: STATE_DIR };
 }

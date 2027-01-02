@@ -62,6 +62,24 @@ async function inspectSandboxMounts(params: {
   return parseInspectedSandboxMounts(data.Mounts, data.Tmpfs);
 }
 
+export async function execSandboxMountInspection(
+  params: { engine: SandboxContainerEngine; containerName: string; signal?: AbortSignal },
+  command: string[],
+) {
+  const deadline = mountInspectionSignal(params.signal);
+  params.signal?.throwIfAborted();
+  try {
+    return await execContainer(params.engine, ["exec", params.containerName, ...command], {
+      signal: deadline,
+    });
+  } catch (error) {
+    if (deadline.aborted && !params.signal?.aborted && isAbortError(error)) {
+      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
+    }
+    throw error;
+  }
+}
+
 type ContainerMountInfo = {
   id: string;
   parent: string;
@@ -79,17 +97,7 @@ export async function resolveSandboxContainerOnlyMounts(params: {
   params.assertCurrent?.();
   const inspected = params.mounts ?? (await inspectSandboxMounts(params));
   params.assertCurrent?.();
-  const deadline = mountInspectionSignal();
-  const { stdout } = await execContainer(
-    params.engine,
-    ["exec", params.containerName, "cat", "/proc/self/mountinfo"],
-    { signal: deadline },
-  ).catch((error: unknown) => {
-    if (deadline.aborted && isAbortError(error)) {
-      throw new Error("Sandbox container mount inspection timed out.", { cause: error });
-    }
-    throw error;
-  });
+  const { stdout } = await execSandboxMountInspection(params, ["cat", "/proc/self/mountinfo"]);
   const entries = new Map<string, ContainerMountInfo>();
   for (const line of stdout.split("\n")) {
     if (!line) {

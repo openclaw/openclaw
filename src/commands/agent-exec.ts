@@ -105,6 +105,7 @@ export async function prepareAgentExecCommand(
   });
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
+  const sandboxLifetime = new AsyncDisposableStack();
   let temporaryStateDir: string | undefined;
   let physicalTemporaryStateDir: string | undefined;
   let temporaryIdentity: BigIntStats | undefined;
@@ -223,7 +224,12 @@ export async function prepareAgentExecCommand(
     delete process.env.OPENCLAW_CONFIG_PATH;
     process.env.OPENCLAW_WORKSPACE_DIR = cwd;
     restoreEnvironment = () => applyProcessEnvKeys(Object.keys(previous), previous);
-    runtimePaths.pinRuntimePaths();
+    runtimePaths.pinRuntimePaths(
+      process.env,
+      temporaryStateDir && pluginInstallRoots
+        ? { stateDir: pluginInstallRoots.stateDir, lifetime: sandboxLifetime }
+        : undefined,
+    );
     if (temporaryStateDir) {
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");
@@ -388,6 +394,9 @@ export async function prepareAgentExecCommand(
   }
   if (!cleanupError) {
     await temporaryDatabaseScope?.close().catch(recordCleanupError);
+  }
+  if (!cleanupError) {
+    await sandboxLifetime.disposeAsync().catch(recordCleanupError);
   }
   const runCleanupStep = (step: () => void) => {
     try {

@@ -721,6 +721,188 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
       "/tmp/podman-machine-default",
     ]);
   });
+
+  async function prepareTemporarySkills(sync: () => Promise<void>) {
+    const { prepareSandboxMountPlanFilesystem } = await import("./mount-plan.prepare.js");
+    const mountPlan = await prepareSandboxMountPlanFilesystem({
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      workdir: cfg.docker.workdir,
+      workspaceAccess: cfg.workspaceAccess,
+      tmpfs: cfg.docker.tmpfs,
+    });
+    return { containerName: "test-prepared-sandbox", mountPlan, sync };
+  }
+
+  it("leaves temporary skills intact when Docker cannot inspect the existing container", async () => {
+    const marker = path.join(workspaceDir, "marker");
+    fs.writeFileSync(marker, "previous");
+    const syncSkills = vi.fn(async () => fs.promises.unlink(marker));
+    spawnState.inspectError = "permission denied";
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    await expect(ensure({ temporarySkills })).rejects.toThrow("Unable to inspect Docker sandbox");
+    expect(syncSkills).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, "utf8")).toBe("previous");
+    expectNoMutation();
+  });
+
+  it("checks the live bind even if a previous process recreated the source before exiting", async () => {
+    prepareCreation(true);
+    const sync = vi.fn(async () => {});
+    const verifyLiveSource = vi.fn(async () => false);
+    const temporarySkills = { ...(await prepareTemporarySkills(sync)), verifyLiveSource };
+    const first = await ensure({ temporarySkills });
+    expect(verifyLiveSource).not.toHaveBeenCalled();
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.calls.length = 0;
+    sync.mockClear();
+    await expect(ensure({ temporarySkills })).rejects.toThrow(
+      /Sandbox mounts changed.*stop.*retry/,
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expectNoMutation();
+    spawnState.inspectRunning = false;
+    const restarted = await ensure({ temporarySkills });
+    expect(restarted.containerId).toBe(first.containerId);
+    expect(calls("start")).toHaveLength(1);
+    expect(calls("rm")).toHaveLength(0);
+    expect(calls("create")).toHaveLength(0);
+    expect(sync).toHaveBeenCalledOnce();
+    expect(verifyLiveSource).toHaveBeenCalledOnce();
+  });
+
+  it("uses the mount inspection budget and preserves Docker diagnostics on live bind checks", async () => {
+    prepareCreation(true);
+    const sync = vi.fn(async () => {});
+    const initial = await prepareTemporarySkills(sync);
+    await ensure({ temporarySkills: initial });
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.calls.length = 0;
+    sync.mockClear();
+    const caller = new AbortController();
+    const failure = new Error("Container is paused");
+    const engine = await import("./container-engine.js");
+    const temporarySkills = {
+      ...initial,
+      abortSignal: caller.signal,
+      verifyLiveSource: async (visible: (path: string) => Promise<boolean>) => {
+        using exec = vi.spyOn(engine, "execContainer");
+        exec.mockRejectedValueOnce(failure);
+        return await visible("/workspace/probe");
+      },
+    };
+    using deadline = vi.spyOn(AbortSignal, "timeout");
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.mount-inspect": 20_000 }));
+    try {
+      await expect(ensure({ temporarySkills })).rejects.toBe(failure);
+      expect(deadline).toHaveBeenCalledWith(20_000);
+      caller.abort();
+      await expect(ensure({ temporarySkills })).rejects.toMatchObject({ name: "AbortError" });
+      expect(sync).not.toHaveBeenCalled();
+      expectNoMutation();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("preserves a stopped writable sandbox without starting it under stale isolation", async () => {
+    const sync = vi.fn(async () => {});
+    const temporarySkills = await prepareTemporarySkills(sync);
+    prepareCreation();
+    spawnState.containerExists = true;
+    spawnState.readOnlyRoot = false;
+    spawnState.labelHash = "previous-isolation";
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    cfg.docker.network = "none";
+    const rejected = ensure({ temporarySkills });
+    await expect(rejected).rejects.toThrow(
+      /Sandbox config changed.*stopped.*agent#recover-a-retained-container/,
+    );
+    await expect(rejected).rejects.not.toThrow("sandbox recreate");
+    expectNoMutation();
+    expect(calls("start")).toHaveLength(0);
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it.each(["disposable", "persistent", "writable"])(
+    "checks custody before replacing a stopped %s temporary sandbox with obsolete mounts",
+    async (kind) => {
+      const sync = vi.fn(async () => {});
+      const temporarySkills = await prepareTemporarySkills(sync);
+      prepareCreation();
+      spawnState.containerExists = true;
+      spawnState.readOnlyRoot = kind !== "writable";
+      spawnState.labelHash = "legacy-hash";
+      spawnState.mounts = JSON.stringify([mount("/previous", "/workspace")]);
+      using custody = vi.spyOn(
+        await import("./persistent-exec.js"),
+        "hasSandboxPersistentExecCustody",
+      );
+      custody.mockResolvedValue(kind === "persistent");
+      if (kind !== "disposable") {
+        const rejected = ensure({ temporarySkills });
+        await expect(rejected).rejects.toThrow(
+          /Sandbox mounts changed.*stopped.*agent#recover-a-retained-container/,
+        );
+        await expect(rejected).rejects.not.toThrow("sandbox recreate");
+        expectNoMutation();
+        expect(sync).not.toHaveBeenCalled();
+        return;
+      }
+      await ensure({ temporarySkills });
+      expect(calls("rm")).toHaveLength(1);
+      expect(calls("create")).toHaveLength(1);
+      expect(sync).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("explains a private fallback without replacing a retained sandbox", async () => {
+    const sync = vi.fn(async () => {});
+    const temporarySkills = {
+      ...(await prepareTemporarySkills(sync)),
+      sourceInaccessible: true,
+    };
+    spawnState.mounts = JSON.stringify([mount("/previous", "/workspace")]);
+    await expect(ensure({ temporarySkills })).rejects.toThrow(
+      /Sandbox mounts changed.*restore write access/,
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expectNoMutation();
+  });
+
+  it("refreshes temporary skills only after accepting the actual Docker mounts", async () => {
+    const syncSkills = vi.fn(async () => {});
+    prepareCreation(true);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    const temporarySkills = await prepareTemporarySkills(syncSkills);
+    const first = await ensure({ temporarySkills });
+    expect(first.containerName).toBe(temporarySkills.containerName);
+    expect(first.mountPlan).toBe(temporarySkills.mountPlan);
+    expect(syncSkills).toHaveBeenCalledOnce();
+    spawnState.mounts = JSON.stringify([mount(workspaceDir, "/workspace")]);
+    spawnState.tmpfs = { "/tmp": "size=32m" };
+    cfg.docker.tmpfs = ["/tmp:size=64m"];
+    await expect(
+      ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) }),
+    ).rejects.toThrow(/Sandbox config changed.*running.*agent#recover-a-retained-container/);
+    expect(syncSkills).toHaveBeenCalledOnce();
+    expect(calls("rm")).toHaveLength(0);
+    cfg.docker.tmpfs = ["/tmp:size=32m"];
+    await ensure({ temporarySkills: await prepareTemporarySkills(syncSkills) });
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    spawnState.mounts = JSON.stringify([
+      mount(workspaceDir, "/workspace"),
+      mount("/data", "/alias"),
+    ]);
+    const rejected = ensure({ temporarySkills });
+    await expect(rejected).rejects.toThrow(
+      /Sandbox mounts changed.*running.*agent#recover-a-retained-container/,
+    );
+    await expect(rejected).rejects.not.toThrow("sandbox recreate");
+    expect(syncSkills).toHaveBeenCalledTimes(2);
+    expect(calls("create")).toHaveLength(1);
+  });
+
   it.each(["Docker source change", "Podman tmpfs removal"])(
     "preserves hot %s and replaces it only after stopping",
     async (change) => {

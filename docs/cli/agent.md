@@ -240,6 +240,32 @@ Without `--json`, stdout has only the final text. With `--json`:
 
 `openclaw agent --json` returns a different shape. It reports the same statistics in `result.meta.agentMeta` (`meta.agentMeta` with `--local`), with `toolSummary` beside it. `agentMeta.sessionFile` is not a file path; to export a session, use [`openclaw sessions export-trajectory`](/cli/sessions#export-a-trajectory-bundle).
 
+### Reuse a local Docker sandbox
+
+Temporary runs can reuse a writable agent or shared sandbox on a known local Docker daemon without a sandbox browser. OpenClaw refreshes the read-only skills mount and clears its contents on normal exit. If busy, retry later.
+
+If writable mounts expose the skills source, OpenClaw uses a private copy. For repeated runs, choose a `--state-dir` outside writable mounts. This retains sessions.
+
+#### Recover a retained container
+
+For `Sandbox mounts changed` or `Sandbox config changed`, inspect the named container on the same daemon. The temporary registry may be gone, so `openclaw sandbox recreate` can miss it.
+
+```bash
+docker inspect --type container --format '{{.Id}} {{.State.Status}} {{index .Config.Labels "openclaw.sandbox"}} {{json .Mounts}}' "$container_name"
+```
+
+Verify label `1`, your workspace source and the read-only mount at `<workdir>/.openclaw/sandbox-skills/skills` (default workdir `/workspace`). Check its source on the Docker host. If unsure, leave the container untouched. Set `verified_id` to the full inspected ID.
+
+- **Permission change.** Restore read, write and search access to the original skills directory and lock parent. Keep the mount read-only. Retry.
+- **Deleted reusable source.** Once idle, save temporary files, run `docker stop "$verified_id"` if running, then retry with unchanged settings. Restarting rebinds the source while preserving the writable layer.
+- **Changed configuration, missing legacy source or unrecoverable permissions.** OpenClaw preserves the container. If running, wait until idle, save temporary files and run `docker stop "$verified_id"`. Leave stopped containers stopped. Copy needed files from the writable layer into an empty host backup directory.
+
+  ```bash
+  docker cp "$verified_id:$file_in_container" "$backup_dir/"
+  ```
+
+  Verify each backup. Removal discards the writable layer. Only when safe to discard it, run `docker rm "$verified_id"` and retry with current settings.
+
 ## JSON follow-up payloads
 
 When the agent yields to subagents, `openclaw agent --json` adds a top-level `followUpPayloads` field with the follow-up turn's replies, in the same shape as `result.payloads`. The other fields describe the first turn, which has `result.meta.yielded: true` (`meta.yielded` with `--local`).
