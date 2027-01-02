@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { discordPlugin } from "../extensions/discord/api.js";
+import { slackPlugin } from "../extensions/slack/api.js";
 import {
   buildTelegramRoutingTarget,
   normalizeTelegramMessagingTarget,
   resolveTelegramGroupRequireMention,
   telegramPlugin,
 } from "../extensions/telegram/api.js";
+import { whatsappPlugin } from "../extensions/whatsapp/api.js";
 import {
   buildGroupIntro,
   defaultGroupActivation,
@@ -13,6 +16,7 @@ import {
 import {
   prepareReplyConversation,
   resolveConversationSystemPrompt,
+  selectSystemPromptConversation,
 } from "../src/auto-reply/reply/prompt-session-context.js";
 import { deriveSessionMetaPatch } from "../src/config/sessions/metadata.js";
 import type { SessionEntry } from "../src/config/sessions/types.js";
@@ -384,6 +388,213 @@ describe("configured Telegram prompt", () => {
       }
     },
   );
+});
+
+describe("system prompt conversation for an event", () => {
+  const plugins = [
+    ["telegram", telegramPlugin],
+    ["discord", discordPlugin],
+    ["slack", slackPlugin],
+    ["whatsapp", whatsappPlugin],
+  ] as const;
+  beforeEach(() => {
+    setActivePluginRegistry(
+      createTestRegistry(
+        plugins.map(([pluginId, plugin]) => ({ pluginId, source: "test", plugin })),
+      ),
+    );
+  });
+  afterEach(() => resetPluginRuntimeStateForTest());
+  const cfg = {
+    channels: {
+      telegram: {
+        groups: { "-1001": { systemPrompt: "Group", topics: { "77": { systemPrompt: "Topic" } } } },
+        direct: { "42": { systemPrompt: "A" }, "43": { systemPrompt: "B" } },
+      },
+      whatsapp: {
+        groups: { "1203630@g.us": { systemPrompt: "Group" } },
+        direct: { "+15550000001": { systemPrompt: "A" }, "+15550000002": { systemPrompt: "B" } },
+      },
+      slack: { channels: { "#ops": { systemPrompt: "Ops" } } },
+      discord: {
+        guilds: {
+          "900": {
+            channels: {
+              "501": { systemPrompt: "Parent one" },
+              "502": { systemPrompt: "Parent two" },
+              ops: { systemPrompt: "Ops" },
+            },
+          },
+        },
+      },
+    },
+  };
+  type Chat = {
+    channel: string;
+    to: string;
+    chatType: "direct" | "group" | "channel";
+    threadId?: string | number;
+    parent?: string;
+    name?: string;
+  };
+  const telegram = (to: string, threadId?: number): Chat => ({
+    channel: "telegram",
+    to,
+    chatType: to.includes("-") ? "group" : "direct",
+    threadId,
+  });
+  const whatsapp = (to: string): Chat => ({
+    channel: "whatsapp",
+    to,
+    chatType: to.endsWith("@g.us") ? "group" : "direct",
+  });
+  const slack: Chat = {
+    channel: "slack",
+    to: "channel:C1",
+    chatType: "channel",
+    threadId: "7.1",
+    name: "#ops",
+  };
+  const discord = (to: string, parent?: string): Chat => ({
+    channel: "discord",
+    to: `channel:${to}`,
+    chatType: "channel",
+    name: "#ops",
+    ...(parent ? { threadId: to, parent } : {}),
+  });
+  type Event = { channel?: string; to?: string; threadId?: string | number; accountId?: string };
+  it.each<[string, Chat, Event, string | undefined]>([
+    [
+      "another Telegram sender",
+      telegram("telegram:43"),
+      { channel: "telegram", to: "telegram:42" },
+      "A",
+    ],
+    [
+      "a Telegram sender after a group",
+      telegram("telegram:-1001", 77),
+      { channel: "telegram", to: "telegram:42" },
+      "A",
+    ],
+    [
+      "a Telegram topic after a sender",
+      telegram("telegram:43"),
+      { channel: "telegram", to: "telegram:-1001", threadId: 77 },
+      "Group\n\nTopic",
+    ],
+    [
+      "a Telegram group after one of its topics",
+      telegram("telegram:-1001", 77),
+      { channel: "telegram", to: "telegram:-1001" },
+      "Group",
+    ],
+    [
+      "an unknown Telegram address",
+      telegram("telegram:43"),
+      { channel: "telegram", to: "@operations" },
+      undefined,
+    ],
+    [
+      "another WhatsApp sender",
+      whatsapp("+15550000002"),
+      { channel: "whatsapp", to: "+15550000001" },
+      "A",
+    ],
+    [
+      "a WhatsApp group after a sender",
+      whatsapp("+15550000002"),
+      { channel: "whatsapp", to: "1203630@g.us" },
+      "Group",
+    ],
+    [
+      "a WhatsApp sender after a group",
+      whatsapp("1203630@g.us"),
+      { channel: "whatsapp", to: "+15550000001" },
+      "A",
+    ],
+    ["its own Slack channel by name", slack, { channel: "slack", to: "channel:C1" }, "Ops"],
+    [
+      "its own Slack channel from another thread",
+      slack,
+      { channel: "slack", to: "channel:C1", threadId: "7.2", accountId: "default" },
+      "Ops",
+    ],
+    [
+      "its own Discord channel by name",
+      discord("500"),
+      { channel: "discord", to: "channel:500" },
+      "Ops",
+    ],
+    [
+      "its own Discord thread",
+      discord("602", "502"),
+      { channel: "discord", to: "channel:602", threadId: "602" },
+      "Parent two",
+    ],
+    [
+      "another Discord thread",
+      discord("602", "502"),
+      { channel: "discord", to: "channel:601", threadId: "601" },
+      undefined,
+    ],
+    ["a turn without an address", whatsapp("+15550000002"), {}, "B"],
+    [
+      "an internal target",
+      whatsapp("+15550000002"),
+      { channel: "heartbeat", to: "heartbeat" },
+      "B",
+    ],
+    [
+      "the Control UI",
+      whatsapp("+15550000002"),
+      { channel: "webchat", to: "agent:main:main" },
+      "B",
+    ],
+  ])("uses the right rule for %s", (_name, latest, event, expected) => {
+    const sessionEntry: SessionEntry = {
+      sessionId: "conversation",
+      updatedAt: 1,
+      chatType: latest.chatType,
+      groupChannel: latest.name,
+      space: latest.channel === "discord" ? "900" : undefined,
+      delivery: normalizeSessionDeliveryState({
+        context: {
+          channel: latest.channel,
+          to: latest.to,
+          accountId: "default",
+          threadId: latest.threadId,
+        },
+        origin: {
+          provider: latest.channel,
+          chatType: latest.chatType,
+          threadId: latest.threadId,
+          threadParentId: latest.parent,
+        },
+      }),
+    };
+    const conversation = prepareReplyConversation({
+      ctx: {
+        InternalTurnSource: "event",
+        Provider: event.channel,
+        OriginatingChannel: event.channel,
+        OriginatingTo: event.to,
+        AccountId: event.accountId,
+        MessageThreadId: event.threadId,
+      },
+      sessionEntry,
+    });
+    const recorded = prepareReplyConversation({
+      ctx: { InternalTurnSource: "event" },
+      sessionEntry,
+    });
+    expect(
+      resolveConversationSystemPrompt({
+        cfg,
+        conversation: selectSystemPromptConversation(conversation, recorded, sessionEntry),
+        recorded: true,
+      }),
+    ).toBe(expected);
+  });
 });
 
 describe("Telegram test target classification", () => {

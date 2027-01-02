@@ -86,6 +86,7 @@ import { normalizeInboundTextNewlines } from "./inbound-text.js";
 import {
   prepareReplyConversation,
   resolveConversationSystemPrompt,
+  selectSystemPromptConversation,
 } from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -323,7 +324,10 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const groupSystemPrompt =
     resolveConversationSystemPrompt({
       cfg,
-      conversation: recorded ?? conversation,
+      conversation:
+        recorded && !isInternalPromptChannel && !opts?.scheduledAutomation
+          ? selectSystemPromptConversation(conversation, recorded, sessionEntry)
+          : (recorded ?? conversation),
       recorded: isSyntheticTurn || isInternalPromptChannel,
       messagePrompt: promptSessionCtx.GroupSystemPrompt,
     }) ?? "";

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { text as readBody } from "node:stream/consumers";
-import { startWhatsAppServer } from "@openclaw/crabline";
+import { startTelegramServer, startWhatsAppServer } from "@openclaw/crabline";
 import { afterEach, expect, it, vi } from "vitest";
 import { createWhatsAppQaAuthState } from "../extensions/whatsapp/api.js";
 import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
@@ -227,6 +227,8 @@ async function startWhatsAppChannel(target: string) {
   return {
     replies,
     sendFrom,
+    user: WA_USER,
+    otherUser: WA_OTHER_USER,
     id: "whatsapp",
     owner: `whatsapp:${WA_USER}`,
     env: { OPENCLAW_WHATSAPP_WEB_SOCKET_URL: endpoints.baileysWebSocketUrl },
@@ -257,6 +259,59 @@ async function startWhatsAppChannel(target: string) {
       };
     },
     send: (_gatewayUrl: string, text: string) => sendFrom(WA_USER, text),
+  };
+}
+
+const TG_USER = "42000001";
+const TG_OTHER_USER = "42000002";
+
+async function startTelegramChannel() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-telegram-rule-"));
+  cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+  const posts: unknown[] = [];
+  const replies: string[] = [];
+  const telegram = await startTelegramServer({
+    recorderPath: path.join(root, "wire.jsonl"),
+    onEvent: (event) => {
+      const sent = event as { type?: string; path?: string; body?: { chat_id?: unknown } };
+      if (sent.type === "api" && /\/send(?:Rich)?Message$/u.test(sent.path ?? "")) {
+        posts.push(sent.body);
+        replies.push(String(sent.body?.chat_id));
+      }
+    },
+  });
+  cleanups.push(() => telegram.close());
+  const { adminToken, botToken, endpoints } = telegram.manifest;
+  const sendFrom = async (user: string, text: string) => {
+    const response = await fetch(endpoints.adminInboundUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-crabline-admin-token": adminToken },
+      body: JSON.stringify({ chatId: user, fromId: Number(user), chatType: "private", text }),
+    });
+    expect(response.ok, `Telegram message refused: ${response.status}`).toBe(true);
+  };
+  return {
+    replies,
+    sendFrom,
+    user: TG_USER,
+    otherUser: TG_OTHER_USER,
+    id: "telegram",
+    owner: `telegram:${TG_USER}`,
+    env: {},
+    posts,
+    ready: "starting provider",
+    recordsReplies: true,
+    diagnostics: () => "",
+    config: (key: string, { systemPrompt }: { enabled: boolean; systemPrompt?: string }) => ({
+      enabled: true,
+      botToken,
+      apiRoot: endpoints.apiRoot,
+      dmPolicy: "allowlist",
+      allowFrom: [TG_USER, TG_OTHER_USER],
+      streaming: { mode: "off" },
+      direct: { [TG_OTHER_USER]: { systemPrompt: OTHER_CHAT }, [key]: { systemPrompt } },
+    }),
+    send: (_gatewayUrl: string, text: string) => sendFrom(TG_USER, text),
   };
 }
 
@@ -305,6 +360,14 @@ it.skipIf(process.platform === "win32").each([
     update: "interrupted",
   },
   {
+    name: "Telegram direct chat after another sender wrote in the shared session",
+    channel: "telegram",
+    target: TG_USER,
+    ...kept,
+    key: TG_USER,
+    update: "interrupted",
+  },
+  {
     name: "WhatsApp direct chat wildcard across a restart",
     ...whatsappDirect,
     ...restarted,
@@ -332,7 +395,9 @@ it.skipIf(process.platform === "win32").each([
       ? startSlackChannel()
       : channel === "discord"
         ? startDiscordChannel(target)
-        : startWhatsAppChannel(target));
+        : channel === "telegram"
+          ? startTelegramChannel()
+          : startWhatsAppChannel(target));
     const gate = path.join("/tmp", `openclaw-channel-rule-${randomUUID()}`);
     cleanups.push(() => fs.rm(gate, { force: true }));
     const model = await startModel(
@@ -394,8 +459,8 @@ it.skipIf(process.platform === "win32").each([
     }
 
     if (update === "interrupted" && "sendFrom" in chat) {
-      await chat.sendFrom(WA_OTHER_USER, "Any news?");
-      await vi.waitFor(() => expect(chat.replies.at(-1), evidence()).toBe(WA_OTHER_USER), {
+      await chat.sendFrom(chat.otherUser, "Any news?");
+      await vi.waitFor(() => expect(chat.replies.at(-1), evidence()).toBe(chat.otherUser), {
         timeout: 60_000,
       });
     }
@@ -437,7 +502,7 @@ it.skipIf(process.platform === "win32").each([
       )[0];
       expect({ rule: latest, repliedTo: chat.replies.slice(repliesBefore) }).toEqual({
         rule: INSTRUCTION,
-        repliedTo: [WA_USER],
+        repliedTo: [chat.user],
       });
       return;
     }
