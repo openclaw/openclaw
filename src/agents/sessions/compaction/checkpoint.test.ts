@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import {
   createAssistantMessageEventStream,
@@ -24,7 +25,11 @@ import {
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { makeProviderModel } from "../../../../packages/ai/src/providers/provider-model.test-support.js";
+import { buildAnthropicRequest } from "../../../../packages/ai/src/transports/anthropic-messages.js";
+import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { transformTransportMessages } from "../../transport-message-transform.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
@@ -939,7 +944,7 @@ describe("checkpoint compaction", () => {
   async function sendCold(
     messages: AgentMessage[],
     options: {
-      api?: "openai-completions" | "anthropic-messages";
+      api?: Model["api"];
       compat?: Record<string, unknown>;
       tools?: string[];
       parameters?: Record<string, Record<string, unknown>>;
@@ -1019,6 +1024,62 @@ describe("checkpoint compaction", () => {
     content: [{ type: "text", text }],
     isError: false,
     timestamp,
+  });
+
+  it.each([
+    ["x".repeat(201), "x".repeat(64)],
+    ["", "unknown"],
+    ["git status --short", "git_status_--short"],
+    ["functions.exec", "functions.exec"],
+    ["c".repeat(100), "c".repeat(100)],
+    ["read", "read"],
+  ])("projects saved tool name %j as %j", async (name, expected) => {
+    const history: AgentMessage[] = [
+      { role: "user", content: "Check status.", timestamp: 1 },
+      toolCall(name, 2),
+      toolOutput(name, "STATUS", 3),
+    ];
+    const stored = structuredClone(history);
+    const tools = [{ name: "c".repeat(100), description: "", parameters: { type: "object" } }];
+    const host = createAiTransportHost({ transformTransportMessages });
+    await runWithAiTransportHost(host, async () => {
+      for (const cold of [true, false]) {
+        const context = async (api: Model["api"]) => ({
+          tools,
+          messages: convertToLlm(cold ? await sendCold(history, { api }) : history),
+        });
+        const claude = makeProviderModel("anthropic-messages", "anthropic", "claude");
+        const ctx = await context(claude.api);
+        for (const oauth of [false, true]) {
+          const { params } = await buildAnthropicRequest(
+            claude,
+            ctx,
+            {},
+            "transport",
+            oauth,
+            false,
+          );
+          const wireName = oauth && name === "read" ? "Read" : expected;
+          expect
+            .soft(params.messages[1]?.content)
+            .toMatchObject([{ type: "tool_use", id: "call_1", name: wireName }]);
+          expect
+            .soft(params.messages[2]?.content)
+            .toMatchObject([{ type: "tool_result", tool_use_id: "call_1", content: "STATUS" }]);
+        }
+        const model = makeProviderModel("openai-responses", "openai", "test-model");
+        const input = convertResponsesMessages(
+          model,
+          await context(model.api),
+          new Set(["openai"]),
+        );
+        expect.soft(input.slice(1, 3)).toMatchObject([
+          { type: "function_call", call_id: "call_1", name: expected },
+          { type: "function_call_output", call_id: "call_1", output: "STATUS" },
+        ]);
+      }
+    });
+    expect(history).toEqual(stored);
   });
 
   function coldPayload(messages: AgentMessage[]) {

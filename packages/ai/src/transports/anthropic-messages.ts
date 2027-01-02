@@ -58,6 +58,7 @@ import {
   formatReplayToolResults,
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
+import { replayName } from "../tool-arguments-replay.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
 import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
@@ -256,6 +257,7 @@ export async function buildAnthropicRequest(
       isOAuthToken ? toClaudeCodeToolName(name) : name,
     );
   }
+  const toolNames = toolProjection?.tools.map((tool) => tool.originalName) ?? [];
   const cacheBreakpointOptOutMessageIndexes = new Set<number>();
   const transformed = managed
     ? getAiTransportHost().transformTransportMessages(
@@ -432,10 +434,11 @@ export async function buildAnthropicRequest(
             blocks.push({ type: "text", text: formatReplayToolCall(block) });
             continue;
           }
+          const name = replayName(block.name, () => toolNames);
           blocks.push({
             type: "tool_use",
             id: block.id,
-            name: isOAuthToken ? toClaudeCodeToolName(block.name) : block.name,
+            name: isOAuthToken ? toClaudeCodeToolName(name) : name,
             input: managed
               ? coerceTransportToolCallArguments(block.arguments)
               : (block.arguments ?? {}),
@@ -563,6 +566,7 @@ export async function buildAnthropicRequest(
     inHistorySystemUpdates,
     // The same immutable history can be replayed after model capabilities change.
     supportsTools,
+    toolNames,
   ]);
   const activeProjectionKey = `${projectionKey}:active`;
   const canReuse = (message: Context["messages"][number]) =>

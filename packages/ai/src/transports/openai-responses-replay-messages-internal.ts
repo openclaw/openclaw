@@ -33,11 +33,13 @@ import {
   type ProviderModel,
   type ProviderStreamOptions,
 } from "../provider-types.js";
+import { projectOpenAITools } from "../providers/openai-tool-projection.js";
 import {
   describeToolResultMediaPlaceholder,
   extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { isStandardToolName, replayName } from "../tool-arguments-replay.js";
 import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
 import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
@@ -227,8 +229,12 @@ export function bindResponsesInputMessage(
     Reflect.get(input, responsesInputSource) === identity;
 }
 
-function isMediaBlock(block: { type: string }) {
-  return block.type === "image" || block.type === "audio";
+function isUncacheableBlock(block: { type: string; name?: unknown }) {
+  return (
+    block.type === "image" ||
+    block.type === "audio" ||
+    (block.type === "toolCall" && !isStandardToolName(block.name))
+  );
 }
 
 function appendResponsesUserContent(
@@ -443,6 +449,9 @@ function convertResponsesMessagesWithStyle(
     recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
   const appendAssistant = createResponsesInputReplay(replayContext);
   const completed = options?.completedReplies;
+  let toolNames: string[] | undefined;
+  const acceptedNames = () =>
+    (toolNames ??= projectOpenAITools(context.tools ?? []).tools.map((tool) => tool.name));
   const convertMessage = (
     msg: Context["messages"][number],
     messageIndex: number,
@@ -586,11 +595,12 @@ function convertResponsesMessagesWithStyle(
             providerStyle,
             msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
           );
+          const name = replayName(block.name, acceptedNames);
           output.push({
             type: "function_call",
-            ...(itemId && !args.rewritten ? { id: itemId } : {}),
+            ...(itemId && !args.rewritten && name === block.name ? { id: itemId } : {}),
             call_id: replayCallId(callId),
-            name: block.name,
+            name,
             ...(block.async ? { async: true } : {}),
             arguments: args.value,
           });
@@ -695,7 +705,7 @@ function convertResponsesMessagesWithStyle(
       !preparedRequestSuffix.has(context) &&
       (projections ||
         (immutable.isDeeplyFrozenPlainData(msg) &&
-          (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
+          (typeof msg.content === "string" || !msg.content.some(isUncacheableBlock))));
     const key = recoveryAnchor
       ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
       : `${projectionKey}:${msgIndex}`;
