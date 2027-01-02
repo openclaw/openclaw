@@ -463,15 +463,15 @@ export async function createCapturedChatSession({
       recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
     });
     send = (destination) => {
-      const isCurrent = () => ownsConnection() && destination.sessionKey === nextSessionKey;
+      const ownsSubmission = () => ownsConnection() && destination.sessionKey === nextSessionKey;
       return sendCapturedChatSessionMessage({
         state: destination,
         text,
         submittedAttachments,
         gateway,
-        isCurrent,
+        isCurrent: ownsSubmission,
       }).catch((error: unknown) => {
-        if (isCurrent()) {
+        if (ownsSubmission()) {
           setChatError(destination, formatUiError(error));
         }
       });
