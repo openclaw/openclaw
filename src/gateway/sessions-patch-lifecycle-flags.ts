@@ -100,6 +100,11 @@ export function applySessionPatchLifecycleFlags(params: {
     }
     next.$sidebarParentKey = parent;
     delete next.sidebarRoot;
+    if (patch.reportsToParent) {
+      next.$reportsToParent = true;
+    } else {
+      delete next.$reportsToParent;
+    }
   }
   if ("sidebarRoot" in patch) {
     if (patch.sidebarRoot === true) {
@@ -109,6 +114,7 @@ export function applySessionPatchLifecycleFlags(params: {
       }
       next.sidebarRoot = true;
       delete next.$sidebarParentKey;
+      delete next.$reportsToParent;
     } else {
       delete next.sidebarRoot;
     }

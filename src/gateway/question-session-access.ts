@@ -656,8 +656,12 @@ export function prepareQuestionRequester(
     return undefined;
   }
   const source = getRpcSourceForGateway(run.runId, context.resolveGatewayContext)?.adapter;
+  const asker = worker?.target;
   const route =
-    source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester;
+    (source?.operationalRunInstance?.instanceId === run.instanceId && source.questionRequester) ||
+    (asker?.entry.$reportsToParent && asker.entry.$sidebarParentKey
+      ? { agentId: asker.agentId, sessionKey: asker.entry.$sidebarParentKey }
+      : undefined);
   if (!route) {
     return undefined;
   }

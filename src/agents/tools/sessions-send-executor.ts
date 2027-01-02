@@ -625,8 +625,12 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
-        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
-        const nativeChild = targetIsSubagent && !targetAcpMeta;
+        const reportsHere =
+          targetSessionEntry?.$reportsToParent === true &&
+          targetSessionEntry.$sidebarParentKey === requesterSession.canonicalKey;
+        const ownChild =
+          targetSessionEntry?.spawnedBy === requesterSession.canonicalKey || reportsHere;
+        const nativeChild = (targetIsSubagent || reportsHere) && !targetAcpMeta;
         // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
         const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
         if (deliveryMode === "notify") {
@@ -783,7 +787,7 @@ export async function executeSessionsSend(
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           sameSession,
           context: {
             callGateway: gatewayCall,
@@ -805,6 +809,7 @@ export async function executeSessionsSend(
             ownChild,
             persistentChildAccess,
             nativeChild,
+            reportsHere,
             requesterSessionKey: requesterSession.canonicalKey,
             requesterAgentId,
             requesterTurnRunId: opts?.requesterTurnRunId,
@@ -830,7 +835,7 @@ export async function executeSessionsSend(
           timeoutSeconds,
           deadlineAtMs: Date.now() + timeoutMs,
           signal: opts.signal,
-          targetIsSubagent,
+          targetIsSubagent: targetIsSubagent || reportsHere,
           isIsolatedCronRequester,
         });
       } finally {

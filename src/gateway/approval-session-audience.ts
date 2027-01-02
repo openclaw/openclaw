@@ -95,6 +95,9 @@ async function resolveApprovalSessionAudience(
           clone: false,
           hydrateSkillPromptRefs: false,
         });
+    if (storedLineage?.$reportsToParent) {
+      enqueue(canonicalize(storedLineage.$sidebarParentKey, sessionKey));
+    }
     const parentSessionKey = storedLineage?.parentSessionKey?.trim()
       ? storedLineage.parentSessionKey
       : storedLineage?.spawnedBy;

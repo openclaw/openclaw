@@ -97,6 +97,7 @@ export async function dispatchSessionsSendFollowup(
     ownChild: boolean;
     persistentChildAccess?: boolean;
     nativeChild: boolean;
+    reportsHere?: boolean;
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
@@ -208,6 +209,7 @@ export async function dispatchSessionsSendFollowup(
               childSessionKey,
               sessionEntry: options.targetSession,
               childAgentId: params.sessionStoreTarget.agentId,
+              ...(options.reportsHere ? { controllerSessionKey: childSessionKey } : {}),
               requesterSessionKey: options.requesterSessionKey,
               requesterDisplayKey: options.requesterSessionKey,
               requesterAgentId: options.requesterAgentId,
@@ -218,7 +220,7 @@ export async function dispatchSessionsSendFollowup(
               cleanup: "keep",
               spawnMode: "session",
               expectsCompletionMessage: Boolean(completionTurn),
-              completionTarget: completionTurn ? "parent" : undefined,
+              completionTarget: completionTurn && !options.reportsHere ? "parent" : undefined,
               completionRequesterSessionId: replyContext.requesterSession?.sessionId,
               completionRequesterLifecycleRevision:
                 replyContext.requesterSession?.lifecycleRevision,
