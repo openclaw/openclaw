@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-retained.test/"} */
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished as afterTest, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionWorkspaceGetResult } from "../../api/types.ts";
@@ -819,15 +819,17 @@ describe("chat pane retained presentation lifecycle", () => {
     async (scenario) => {
       installOutboxBrowserStorage();
       vi.stubGlobal("sessionStorage", createStorageMock());
-      onTestFinished(() => {
+      afterTest(() => {
         vi.restoreAllMocks();
       });
       const target = "agent:main:new-chat";
+      const history = { ...idleChatHistory(target), sessionId: "created-session" };
+      history.sessionInfo.sessionId = history.sessionId;
       const fallback = versionsClient();
       const client = createGatewayBrowserClientFixture({
         request: (method, ...args) =>
           method === "chat.history" || method === "chat.startup"
-            ? idleChatHistory(target)
+            ? history
             : method === "chat.send"
               ? { status: "ok" }
               : fallback.request(method, ...args),
