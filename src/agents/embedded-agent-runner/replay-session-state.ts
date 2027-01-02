@@ -1,5 +1,4 @@
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
-import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import type {
   ProviderReplaySessionEntry,
   ProviderReplaySessionStateV2,
@@ -57,8 +56,11 @@ export function createProviderReplaySessionState(sessionManager: SessionManager)
       async appendCustomEntryAsync(customType: string, data: unknown) {
         assertCurrent();
         const append = () => sessionManager.appendCustomEntryAsync(customType, data);
-        return await withSessionManagerWriteAssertion(sessionManager, assertCurrent, () =>
-          target ? withSessionTranscriptWriteAssertion(target, assertCurrent, append) : append(),
+        return await withSessionManagerWriteAssertion(
+          sessionManager,
+          assertCurrent,
+          append,
+          target,
         );
       },
     },

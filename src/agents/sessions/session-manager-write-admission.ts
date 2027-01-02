@@ -20,7 +20,9 @@ import {
 import {
   captureOwnedTranscriptWriteAssertion,
   getOwnedSessionTranscriptActor,
+  SessionTranscriptWriterClaimReboundError,
   withOwnedSessionTranscriptWriterFence,
+  withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
 import type { Message } from "../../llm/types.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
@@ -61,29 +63,63 @@ const managerWriterQueues = resolveGlobalSingleton(
   () => new WeakMap<object, Map<string, StoreWriterQueue>>(),
 );
 
+type ManagerWriteScope = {
+  readonly parent: ManagerWriteScope | undefined;
+  readonly assertions: WeakMap<object, { current: () => void; bound: () => void }>;
+};
+
 const managerWriteAssertions = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionManagerWriteAssertions"),
-  () => new AsyncLocalStorage<ReadonlyMap<object, () => void>>(),
+  () => new AsyncLocalStorage<ManagerWriteScope>(),
 );
+
+function captureManagerCommitGuard(manager: object, assertions: ManagerWriteScope["assertions"]) {
+  const owner = new WeakRef(manager);
+  return () => {
+    const live = owner.deref();
+    const assertion = live && assertions.get(live);
+    if (!assertion) {
+      throw new SessionTranscriptWriterClaimReboundError();
+    }
+    assertion.current();
+  };
+}
 
 export function withSessionManagerWriteAssertion<T>(
   manager: Pick<SessionManagerCore, "getSessionTarget">,
   assertCurrent: () => void,
   run: () => T,
+  transcriptTarget?: SessionTranscriptRuntimeTarget,
 ): T {
-  const assertions = new Map(managerWriteAssertions.getStore());
-  const parent = assertions.get(manager);
+  const parent = captureSessionManagerWriteAssertion(manager);
   const assertBound = () => {
     parent?.();
     assertCurrent();
   };
   assertBound();
-  assertions.set(manager, assertBound);
-  return managerWriteAssertions.run(assertions, run);
+  const assertions: ManagerWriteScope["assertions"] = new WeakMap();
+  assertions.set(manager, { current: assertCurrent, bound: assertBound });
+  const scope = { parent: managerWriteAssertions.getStore(), assertions };
+  if (!transcriptTarget) {
+    return managerWriteAssertions.run(scope, run);
+  }
+  return managerWriteAssertions.run(
+    scope,
+    withSessionTranscriptWriteAssertion<T>,
+    transcriptTarget,
+    captureManagerCommitGuard(manager, assertions),
+    run,
+  );
 }
 
 export function captureSessionManagerWriteAssertion(manager: object): (() => void) | undefined {
-  return managerWriteAssertions.getStore()?.get(manager);
+  for (let scope = managerWriteAssertions.getStore(); scope; scope = scope.parent) {
+    const assertion = scope.assertions.get(manager);
+    if (assertion) {
+      return assertion.bound;
+    }
+  }
+  return undefined;
 }
 
 export type SessionManagerWriteAdmission = {

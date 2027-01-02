@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { AsyncResource } from "node:async_hooks";
 import { inspect } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -22,6 +23,7 @@ import {
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runner/transcript-rewrite.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
@@ -207,6 +209,42 @@ it("keeps a pending background result between trimmed replies", async () => {
       [result, user],
     ]);
     expect(view.getLeafId()).toBe(result);
+  }
+});
+
+it("releases an unused manager while delayed writes still check the live manager's callers", async () => {
+  const { target } = await create("write-scope");
+  const live = await SessionManager.openAsync(target);
+  const outer = revocable("outer revoked");
+  const inner = revocable("inner revoked");
+
+  async function finishScope() {
+    const manager = await SessionManager.openAsync(target);
+    const check = () => assert.equal(manager.getSessionId(), target.sessionId);
+    const child = withSessionManagerWriteAssertion(live, outer.assertCurrent, () =>
+      withSessionManagerWriteAssertion(manager, check, () =>
+        withSessionManagerWriteAssertion(
+          live,
+          inner.assertCurrent,
+          () => new AsyncResource("delayed-write"),
+        ),
+      ),
+    );
+    return { child, manager: new WeakRef(manager), check: new WeakRef(check) };
+  }
+
+  const { child, manager, check } = await finishScope();
+  try {
+    await expectCollected(manager, check);
+    const append = () => child.runInAsyncScope(() => live.appendCustomEntryAsync("refused"));
+    inner.revoke();
+    await expect(append()).rejects.toThrow("inner revoked");
+    outer.revoke();
+    await expect(append()).rejects.toThrow("outer revoked");
+    expect(live.getEntries()).toEqual([]);
+    await live.appendCustomEntryAsync("outside");
+  } finally {
+    child.emitDestroy();
   }
 });
 
