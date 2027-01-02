@@ -84,6 +84,7 @@ export const uiE2ePrivateServerTestFiles = [
   "ui/src/e2e/composer-recovery-memory.e2e.test.ts",
   "ui/src/e2e/composer-skill-highlights.e2e.test.ts",
   "ui/src/e2e/config-form.real-gateway.e2e.test.ts",
+  "ui/src/e2e/config-patch-reconnect.real-gateway.e2e.test.ts",
   "ui/src/e2e/config-raw-save.e2e.test.ts",
   "ui/src/e2e/connected-apps-settings.e2e.test.ts",
   "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
