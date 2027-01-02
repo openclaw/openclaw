@@ -123,6 +123,7 @@ function dockerFixture(scenario: string) {
 async function supervise(root: string, script: string, scenario: string) {
   const { becomeChildSubreaper, isChildSubreaper, inspectChildWaitState, reapChild } =
     await import("@openclaw/proc-safe/reaper");
+  const { readProcessIdentity } = await import("@openclaw/proc-safe/identity");
   becomeChildSubreaper();
   assert.ok(isChildSubreaper());
   const docker = dockerFixture(scenario);
@@ -146,6 +147,8 @@ async function supervise(root: string, script: string, scenario: string) {
   const terminated: Role[] = [];
   const emergency: string[] = [];
   const held = new Map<Socket, Role>();
+  const actors = new Map<number, number>();
+  let exitCheck: NodeJS.Timeout | undefined;
   const pending = new Map<Socket, "cleanup" | "gateway">();
   const connections = new Set<Socket>();
   const address = "openshell-" + randomUUID();
@@ -165,6 +168,11 @@ async function supervise(root: string, script: string, scenario: string) {
     if ("role" in message) {
       const { role } = message;
       held.set(socket, role);
+      if (role !== "descendant") {
+        const actor = readProcessIdentity(message.pid);
+        assert.ok(actor?.startTimeSinceBootMicros !== undefined && actor.parentPid === shell.pid);
+        actors.set(actor.pid, actor.startTimeSinceBootMicros);
+      }
       if (role === "descendant") {
         descendant = message.pid;
         socket.write("ready\n");
@@ -211,6 +219,29 @@ async function supervise(root: string, script: string, scenario: string) {
       }
     }
   }
+  function actorsExited() {
+    if (held.size || descendant !== undefined) {
+      return false;
+    }
+    for (const [pid, birth] of actors) {
+      let current;
+      try {
+        current = readProcessIdentity(pid);
+      } catch (error) {
+        stop(error);
+        return false;
+      }
+      if (current?.startTimeSinceBootMicros === birth && !current.exited) {
+        exitCheck ??= setTimeout(() => {
+          exitCheck = undefined;
+          settle();
+        }, 5);
+        return false;
+      }
+      actors.delete(pid);
+    }
+    return true;
+  }
   function settle() {
     let state = inspectChildWaitState();
     while (state.kind === "exited" && state.pid !== shell.pid) {
@@ -230,10 +261,7 @@ async function supervise(root: string, script: string, scenario: string) {
       }
     }
     for (const [socket, gate] of pending) {
-      if (
-        failure ||
-        (gate === "gateway" ? gatewayReady : held.size === 0 && descendant === undefined)
-      ) {
+      if (failure || (gate === "gateway" ? gatewayReady : actorsExited())) {
         reply(socket);
         pending.delete(socket);
       }
@@ -322,6 +350,7 @@ async function supervise(root: string, script: string, scenario: string) {
       }),
     );
   } finally {
+    clearTimeout(exitCheck);
     process.off("SIGCHLD", settle);
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
