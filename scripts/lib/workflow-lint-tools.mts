@@ -1039,8 +1039,6 @@ export function preCommitPythonVersion(
     return undefined;
   }
 
-  // Match pre-commit's implementation-specific lookup before trying the launcher
-  // names. A versioned POSIX target already identifies both without a subprocess.
   const named = !windows && /^(python|pypy)(\d+\.\d+)t?$/u.exec(resolved);
   const runtime = named
     ? { prefix: named[1]!, minor: named[2]! }
@@ -1131,8 +1129,6 @@ function protectedNodeBinLink(checkout: string, file: string, selected?: string)
   return stat.isFile() && (windows || (stat.mode & 0o111) !== 0);
 }
 
-// Portable PyPy virtualenvs link runtime libraries from the same installation
-// as bin/python. A matching basename alone cannot establish their origin.
 function protectedPyPyLibrary(env: string, file: string) {
   const directory = basename(dirname(file));
   const name = basename(file);
@@ -1305,9 +1301,31 @@ function isHookEnvironment(name: string, prefix: string) {
 type ScriptCheckout = Pick<HookSettings, "dependencies"> & { script: string };
 type HookTree = ReturnType<typeof hookEnvironment> | ScriptCheckout;
 
+function repositoryScript(
+  root: string,
+  { entry, dependencies }: HookSettings,
+): ScriptCheckout | undefined {
+  const first = /^[ \t\r\n]*(?:'([^']+)'|"([^"\\]+)"|([^ \t\r\n"'\\]+))(?=[ \t\r\n]|$)/u.exec(
+    entry ?? "",
+  );
+  const command = first?.[1] ?? first?.[2] ?? first?.[3];
+  if (!command || isAbsolute(command) || command.split(/[\\/]/u).includes("..")) {
+    return undefined;
+  }
+  const path = join(root, command);
+  if (!cachePathAllowed(path, root) || !lstatSync(path).isFile()) {
+    return undefined;
+  }
+  const resolved = realpathSync.native(path);
+  if (!resolved.startsWith(root + sep)) {
+    return undefined;
+  }
+  return { script: relative(root, resolved).split(sep, 1)[0]!, dependencies };
+}
+
 function isInactiveHookSibling(root: string, name: string, selection: HookTree) {
   if ("script" in selection) {
-    if (selection.script.includes(name.normalize().toLowerCase())) {
+    if (selection.script === name) {
       return false;
     }
   } else {
@@ -2358,19 +2376,9 @@ function configuredPreCommitHome(
         continue;
       }
       const prefix = preCommitEnvironmentPrefixes.get(language);
-      // Scripts run from the checkout. Keep any named path in scope even when
-      // quotes or escapes split a directory name in the shlex entry.
       const environment =
         requirement === "script"
-          ? effective.entry?.trim()
-            ? {
-                script: effective.entry
-                  .replace(/['"\\]/gu, "")
-                  .normalize()
-                  .toLowerCase(),
-                dependencies,
-              }
-            : undefined
+          ? repositoryScript(row.checkout, effective)
           : prefix
             ? hookEnvironment(hook, prefix)
             : "all";

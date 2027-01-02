@@ -2103,7 +2103,9 @@ describe("check-workflows", () => {
               companion.hooks = pair;
               expect(run()).toMatch(/^private /u);
             }
-            // Even an untracked, marked installation can contain the script itself.
+            expect(
+              overrides({ ...relativeScript, entry: "py_env-python3.14/bin/lint-other" }),
+            ).toMatch(/^private /u);
             expect(
               overrides({ ...relativeScript, entry: "'py_env-'python3.14/bin/lint-other" }),
             ).toMatch(/^private /u);
