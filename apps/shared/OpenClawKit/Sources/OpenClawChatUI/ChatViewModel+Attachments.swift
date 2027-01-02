@@ -611,41 +611,81 @@ extension OpenClawChatViewModel {
             id: preparation ?? UUID())
     }
 
-    private nonisolated static let maxConcurrentImageSourceBytes =
-        maxImageSourceBytes / maxConcurrentAttachmentPreparations
+    actor AttachmentSourceByteBudget {
+        private let limit: Int
+        private var used = 0
+        private var waiters: [(id: UUID, bytes: Int, continuation: CheckedContinuation<Bool, Never>)] = []
+
+        init(limit: Int) {
+            self.limit = max(1, limit)
+        }
+
+        func acquire(_ rawBytes: Int) async -> Bool {
+            let bytes = min(max(0, rawBytes), self.limit)
+            guard bytes > 0 else { return !Task.isCancelled }
+            if !Task.isCancelled, self.waiters.isEmpty, self.used + bytes <= self.limit {
+                self.used += bytes
+                return true
+            }
+            guard !Task.isCancelled else { return false }
+            let id = UUID()
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume(returning: false)
+                        return
+                    }
+                    if self.waiters.isEmpty, self.used + bytes <= self.limit {
+                        self.used += bytes
+                        continuation.resume(returning: true)
+                        return
+                    }
+                    self.waiters.append((id: id, bytes: bytes, continuation: continuation))
+                }
+            } onCancel: {
+                Task { await self.cancelWaiter(id: id) }
+            }
+        }
+
+        func release(_ rawBytes: Int) {
+            let bytes = min(max(0, rawBytes), self.limit)
+            self.used = max(0, self.used - bytes)
+            self.drainWaiters()
+        }
+
+        private func cancelWaiter(id: UUID) {
+            guard let index = self.waiters.firstIndex(where: { $0.id == id }) else { return }
+            let waiter = self.waiters.remove(at: index)
+            waiter.continuation.resume(returning: false)
+            self.drainWaiters()
+        }
+
+        private func drainWaiters() {
+            while let first = self.waiters.first, self.used + first.bytes <= self.limit {
+                self.waiters.removeFirst()
+                self.used += first.bytes
+                first.continuation.resume(returning: true)
+            }
+        }
+    }
 
     private enum PreparedURLAttachment: Sendable {
         case image(PreparedImageOutcome, fileName: String)
-        case requiresSerial
+        case tooLarge(fileName: String)
         case unreadable(fileName: String)
+        case cancelled
     }
 
-    nonisolated static func canPrepareImageURLConcurrently(_ url: URL) -> Bool {
-        guard url.isFileURL else { return false }
-        let hasSecurityScope = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
-        }
-        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
-              values.isRegularFile == true,
-              let fileSize = values.fileSize,
-              fileSize > 0,
-              fileSize <= Self.maxConcurrentImageSourceBytes
-        else { return false }
-        return true
-    }
-
-    private nonisolated static func prepareImageURLAttachment(url: URL) -> PreparedURLAttachment {
-        let fileName = url.lastPathComponent
-        let hasSecurityScope = url.startAccessingSecurityScopedResource()
-        defer {
-            if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
-        }
+    private nonisolated static func readAndPrepareImageURL(
+        url: URL,
+        fileName: String,
+        maximumBytes: Int) -> PreparedURLAttachment
+    {
         let data: Data
         do {
-            data = try self.readBoundedData(from: url, maximumBytes: Self.maxConcurrentImageSourceBytes)
+            data = try self.readBoundedData(from: url, maximumBytes: maximumBytes)
         } catch ChatAttachmentReadError.tooLarge {
-            return .requiresSerial
+            return .tooLarge(fileName: fileName)
         } catch {
             return .unreadable(fileName: fileName)
         }
@@ -655,10 +695,65 @@ extension OpenClawChatViewModel {
             fileName: fileName)
     }
 
+    private nonisolated static func prepareImageURLAttachment(
+        url: URL,
+        budget: AttachmentSourceByteBudget,
+        maximumSourceBytes: Int = maxImageSourceBytes) async -> PreparedURLAttachment
+    {
+        let fileName = url.lastPathComponent
+        guard url.isFileURL else { return .unreadable(fileName: fileName) }
+        let hasSecurityScope = url.startAccessingSecurityScopedResource()
+        defer {
+            if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
+        }
+        let initialEstimate: Int
+        do {
+            let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile == true else { return .unreadable(fileName: fileName) }
+            if let fileSize = values.fileSize {
+                if fileSize > maximumSourceBytes {
+                    return .tooLarge(fileName: fileName)
+                }
+                initialEstimate = max(1, fileSize)
+            } else {
+                initialEstimate = maximumSourceBytes
+            }
+        } catch {
+            return .unreadable(fileName: fileName)
+        }
+
+        guard await budget.acquire(initialEstimate) else { return .cancelled }
+        if Task.isCancelled {
+            await budget.release(initialEstimate)
+            return .cancelled
+        }
+        let firstAttempt = self.readAndPrepareImageURL(
+            url: url,
+            fileName: fileName,
+            maximumBytes: initialEstimate)
+        await budget.release(initialEstimate)
+
+        guard case .tooLarge = firstAttempt, initialEstimate < maximumSourceBytes else {
+            return firstAttempt
+        }
+        guard await budget.acquire(maximumSourceBytes) else { return .cancelled }
+        if Task.isCancelled {
+            await budget.release(maximumSourceBytes)
+            return .cancelled
+        }
+        let fullAttempt = self.readAndPrepareImageURL(
+            url: url,
+            fileName: fileName,
+            maximumBytes: maximumSourceBytes)
+        await budget.release(maximumSourceBytes)
+        return fullAttempt
+    }
+
     func loadAttachments(
         urls: [URL],
         expectedSession: SessionSnapshot? = nil,
-        preparations: [UUID?] = []) async
+        preparations: [UUID?] = [],
+        sourceByteBudgetLimit: Int = maxImageSourceBytes) async
     {
         // One selection owns one policy snapshot. Reacquiring route-dependent
         // limits between files can strand a partially staged batch during recovery.
@@ -666,6 +761,8 @@ extension OpenClawChatViewModel {
         var unreadable: [String] = []
         var oversized: [String] = []
         let limits = advertisedLimits ?? .legacyClientFallback
+        let budgetLimit = max(1, sourceByteBudgetLimit)
+        let budget = AttachmentSourceByteBudget(limit: budgetLimit)
         await self.runOrderedConcurrentBatch(
             count: urls.count,
             preparations: preparations,
@@ -675,21 +772,26 @@ extension OpenClawChatViewModel {
                 if self.isAttachmentPreparationRemoved(preparation) { return .skip }
                 let url = urls[index]
                 let mimeType = Self.mimeType(for: url) ?? "application/octet-stream"
-                guard mimeType.hasPrefix("image/"), Self.canPrepareImageURLConcurrently(url) else {
-                    return .deferSequential
+                guard mimeType.hasPrefix("image/") else { return .deferSequential }
+                return .run {
+                    await Self.prepareImageURLAttachment(
+                        url: url,
+                        budget: budget,
+                        maximumSourceBytes: Self.maxImageSourceBytes)
                 }
-                return .run { Self.prepareImageURLAttachment(url: url) }
             },
             commit: { index, outcome in
                 let preparation = index < preparations.count ? preparations[index] : nil
                 guard !self.isAttachmentPreparationRemoved(preparation) else { return }
                 switch outcome {
-                case .skipped:
+                case .skipped, .value(.cancelled):
                     return
-                case .deferred, .value(.requiresSerial):
+                case .deferred:
                     let url = urls[index]
                     let fileName = url.lastPathComponent
                     let mimeType = Self.mimeType(for: url) ?? "application/octet-stream"
+                    guard await budget.acquire(budgetLimit) else { return }
+                    let result: Result<Void, Error>
                     do {
                         try await self.addFileAttachment(
                             url: url,
@@ -698,22 +800,28 @@ extension OpenClawChatViewModel {
                             advertisedLimits: advertisedLimits,
                             expectedSession: expectedSession,
                             preparation: preparation)
-                    } catch ChatAttachmentReadError.tooLarge {
-                        guard self.ownsAttachmentSession(expectedSession) else { return }
-                        self.recordURLAttachmentFailure(
-                            .tooLarge,
-                            fileName: fileName,
-                            preparation: preparation,
-                            oversized: &oversized,
-                            unreadable: &unreadable)
+                        result = .success(())
                     } catch {
+                        result = .failure(error)
+                    }
+                    await budget.release(budgetLimit)
+                    if case let .failure(error) = result {
                         guard self.ownsAttachmentSession(expectedSession) else { return }
-                        self.recordURLAttachmentFailure(
-                            .unreadable,
-                            fileName: fileName,
-                            preparation: preparation,
-                            oversized: &oversized,
-                            unreadable: &unreadable)
+                        if case ChatAttachmentReadError.tooLarge = error {
+                            self.recordURLAttachmentFailure(
+                                .tooLarge,
+                                fileName: fileName,
+                                preparation: preparation,
+                                oversized: &oversized,
+                                unreadable: &unreadable)
+                        } else {
+                            self.recordURLAttachmentFailure(
+                                .unreadable,
+                                fileName: fileName,
+                                preparation: preparation,
+                                oversized: &oversized,
+                                unreadable: &unreadable)
+                        }
                     }
                 case let .value(prepared):
                     self.commitPreparedURLAttachment(
@@ -785,8 +893,13 @@ extension OpenClawChatViewModel {
                 case nil: break
                 }
             }
-        case .requiresSerial:
-            break
+        case let .tooLarge(fileName):
+            self.recordURLAttachmentFailure(
+                .tooLarge,
+                fileName: fileName,
+                preparation: preparation,
+                oversized: &oversized,
+                unreadable: &unreadable)
         case let .unreadable(fileName):
             self.recordURLAttachmentFailure(
                 .unreadable,
@@ -794,6 +907,8 @@ extension OpenClawChatViewModel {
                 preparation: preparation,
                 oversized: &oversized,
                 unreadable: &unreadable)
+        case .cancelled:
+            break
         }
     }
 

@@ -1005,33 +1005,74 @@ final class ChatViewModelAttachmentTests: XCTestCase {
     }
 
     @MainActor
-    func testBatchURLAttachmentsSkipRemovedLeadingPreparationAndDeferNonImagesAndOversizedOriginals() async throws {
+    func testBatchURLAttachmentsPreserveOrderUnderTightSourceByteBudgetAndSkipRemovedLead() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let jpeg = try makeChatAttachmentJPEG(width: 400, height: 300)
+        let jpeg = try makeChatAttachmentJPEG(width: 800, height: 600)
         let img0 = dir.appendingPathComponent("removed-0.jpg")
         let doc1 = dir.appendingPathComponent("note-1.txt")
         let img2 = dir.appendingPathComponent("keep-2.jpg")
-        let largeImg = dir.appendingPathComponent("huge-3.tiff")
+        let img3 = dir.appendingPathComponent("keep-3.jpg")
         try jpeg.write(to: img0)
         try Data("hello".utf8).write(to: doc1)
         try jpeg.write(to: img2)
-        try Data(count: 17 * 1024 * 1024).write(to: largeImg)
-
-        XCTAssertTrue(OpenClawChatViewModel.canPrepareImageURLConcurrently(img2))
-        XCTAssertFalse(OpenClawChatViewModel.canPrepareImageURLConcurrently(largeImg))
+        try jpeg.write(to: img3)
 
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
         defer { viewModel.detachTransport() }
-        let preps: [UUID?] = [UUID(), nil, nil]
-        await viewModel.loadAttachments(urls: [img0, doc1, img2], preparations: preps)
-        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["note-1.txt", "keep-2.jpg"])
+        let preps: [UUID?] = [UUID(), nil, nil, nil]
+        await viewModel.loadAttachments(
+            urls: [img0, doc1, img2, img3],
+            preparations: preps,
+            sourceByteBudgetLimit: jpeg.count)
+        XCTAssertEqual(viewModel.attachments.map(\.fileName), ["note-1.txt", "keep-2.jpg", "keep-3.jpg"])
+
+        let budget = OpenClawChatViewModel.AttachmentSourceByteBudget(limit: 100)
+        let firstAcquired = await budget.acquire(70)
+        XCTAssertTrue(firstAcquired)
+        let secondTask = Task { await budget.acquire(60) }
+        try await Task.sleep(for: .milliseconds(20))
+        await budget.release(70)
+        let secondAcquired = await secondTask.value
+        XCTAssertTrue(secondAcquired)
+        await budget.release(60)
     }
 
     @MainActor
     func testOrderedConcurrentBatchReleasesRemovedWorkerAndBoundsWindow() async throws {
+        final class UncancellableGate: @unchecked Sendable {
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var released = false
+            private(set) var workerExited = false
+
+            func wait() async {
+                await withCheckedContinuation { continuation in
+                    let shouldResume = self.lock.withLock { () -> Bool in
+                        if self.released { return true }
+                        self.continuation = continuation
+                        return false
+                    }
+                    if shouldResume { continuation.resume() }
+                }
+            }
+
+            func markExited() {
+                self.lock.withLock { self.workerExited = true }
+            }
+
+            func release() {
+                let continuation = self.lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    self.released = true
+                    defer { self.continuation = nil }
+                    return self.continuation
+                }
+                continuation?.resume()
+            }
+        }
+
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: AttachmentProcessingTransport())
         defer { viewModel.detachTransport() }
 
@@ -1048,7 +1089,7 @@ final class ChatViewModelAttachmentTests: XCTestCase {
         XCTAssertEqual(retiredLaunches, 0)
 
         let removedPrepID = UUID()
-        let (stalledStream, stalledGate) = AsyncStream<Void>.makeStream()
+        let stalledGate = UncancellableGate()
         let (stalledStartedStream, stalledStartedGate) = AsyncStream<Void>.makeStream()
         var removedBatchCommitted: [String] = []
         let removedTask = Task { @MainActor in
@@ -1062,9 +1103,8 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                     return .run {
                         stalledStartedGate.yield()
                         stalledStartedGate.finish()
-                        for await _ in stalledStream {
-                            break
-                        }
+                        await stalledGate.wait()
+                        stalledGate.markExited()
                         return 1
                     }
                 },
@@ -1084,7 +1124,8 @@ final class ChatViewModelAttachmentTests: XCTestCase {
                 })
         }
         await removedTask.value
-        stalledGate.finish()
+        XCTAssertFalse(stalledGate.workerExited)
+        stalledGate.release()
         XCTAssertEqual(removedBatchCommitted, ["defer-0", "skip-1"])
 
         var launched: [Int] = []
