@@ -2,11 +2,14 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { resolveActiveEmbeddedRunSessionId } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
+  createMockPluginRegistry,
   createPluginRecord,
   createPluginRegistry,
   createPluginRuntimeMock,
   disposePluginRegistryInstances,
+  resetGlobalHookRunner,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
@@ -197,6 +200,7 @@ beforeEach(async () => {
   await f.start();
 });
 afterEach(async () => {
+  resetGlobalHookRunner();
   await cleanup();
 });
 
@@ -369,13 +373,17 @@ async function streamDraft() {
 async function expectTextsAroundTool(before: string[], after: string) {
   await f.run;
   const messages = await f.readMessages();
-  const texts = messages.map(messageText);
-  const call = messages.findIndex(({ content }) => JSON.stringify(content).includes('"toolCall"'));
-  const tool = messages.findIndex((message) => message.role === "toolResult");
-  expect(call).toBeGreaterThan(0);
-  expect(tool).toBeGreaterThan(call);
-  expect(texts.slice(0, call).filter((text) => [...before, after].includes(text))).toEqual(before);
-  expect(texts.slice(tool).filter((text) => [...before, after].includes(text))).toEqual([after]);
+  const order = messages.flatMap((message) => {
+    const text = messageText(message);
+    return message.role === "toolResult"
+      ? ["result"]
+      : JSON.stringify(message.content).includes('"toolCall"')
+        ? ["call"]
+        : [...before, after].includes(text)
+          ? [text]
+          : [];
+  });
+  expect(order).toEqual([...before, "call", "result", after]);
 }
 
 it.each([false, true])(
@@ -561,6 +569,33 @@ describe("when nobody sees the reply", () => {
       expect(answer).toMatchObject({ display: false, excludeFromContext: true });
     }
   });
+});
+
+it("keeps an answer when a plugin drops the steps of a turn", async () => {
+  const dropped: string[] = [];
+  const handler = (event: unknown) => {
+    const { message } = event as { message: Record<string, unknown> };
+    if (message.role !== "assistant" || message.stopReason !== "toolUse") {
+      return undefined;
+    }
+    dropped.push(messageText(message));
+    return { block: true };
+  };
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([{ hookName: "before_message_write", handler }]),
+  );
+  const note = { id: "note", type: "agentMessage", phase: "commentary", text: "Just a note." };
+  const second = { ...note, id: "second-note", text: "Another note." };
+  await f.item(note);
+  await f.item(second);
+  await f.complete([prefix, note, second]);
+  expect((await f.run).assistantTexts).toEqual([prefixText]);
+  const answers = (await f.readMessages()).filter(
+    (message) => messageText(message) === prefixText && message.display !== false,
+  );
+  expect(answers).toHaveLength(1);
+  expect(answers[0]).toMatchObject({ stopReason: "stop" });
+  expect(dropped.filter((text) => text === prefixText)).toHaveLength(1);
 });
 
 it("keeps an answer whose save was skipped", async () => {
