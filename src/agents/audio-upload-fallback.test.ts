@@ -15,12 +15,11 @@ vi.mock("../auto-reply/reply/get-reply-preprocessing.js", async (importOriginal)
 }));
 
 describe("withAudioUploadPrompt", () => {
-  it("keeps the note of a remote attachment on text fallback", async () => {
-    const original: MediaFact = {
-      url: "https://files.example.test/voice.ogg",
-      contentType: "audio/ogg",
-      kind: "audio",
-    };
+  it.each([
+    { name: "remote", ref: { url: "https://files.example.test/voice.ogg" } },
+    { name: "unmanaged local", ref: { path: "/srv/allowed/voice.ogg" } },
+  ])("keeps the note of a $name attachment on text fallback", async ({ ref }) => {
+    const original: MediaFact = { ...ref, contentType: "audio/ogg", kind: "audio" };
     const clip: MediaFact = {
       url: "media://inbound/converted.mp3",
       contentType: "audio/mpeg",
@@ -36,7 +35,7 @@ describe("withAudioUploadPrompt", () => {
       modelId: "text-only",
       assertCurrent: () => {},
     });
-    expect(result.prompt).toContain("https://files.example.test/voice.ogg");
+    expect(result.prompt).toContain(ref.url ?? ref.path);
     expect(result.prompt).not.toContain("converted.mp3");
   });
 

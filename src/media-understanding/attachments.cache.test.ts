@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import * as fsSafe from "../infra/fs-safe.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import * as logger from "../logger.js";
+import * as mediaReference from "../media/media-reference.js";
 import { saveMediaBuffer } from "../media/store.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -469,6 +470,29 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.mocked(resolvePreferredOpenClawTmpDir).mockReset();
   readRemoteMediaBufferMock.mockReset();
+});
+
+it("rejects cancellation while an attachment reference is still being resolved", async ({
+  base,
+}) => {
+  const file = await mediaFile(base, "resolving.png");
+  const started = createDeferred();
+  const finish = createDeferred<null>();
+  vi.spyOn(mediaReference, "resolveInboundMediaReference").mockImplementationOnce(async () => {
+    started.resolve();
+    return await finish.promise;
+  });
+  const controller = new AbortController();
+  const reason = new Error("deadline");
+  const cache = localCache(file, base);
+  const result = cache
+    .getBuffer({ ...request, signal: controller.signal })
+    .catch((error: unknown) => error);
+  await started.promise;
+  controller.abort(reason);
+  expect(await Promise.race([result, nextTick()])).toBe(reason);
+  finish.resolve(null);
+  await expect(cache.getBuffer(request)).resolves.toMatchObject({ localPath: expect.any(String) });
 });
 
 it("rejects cancellation before a pending local read settles and closes once afterwards", async ({

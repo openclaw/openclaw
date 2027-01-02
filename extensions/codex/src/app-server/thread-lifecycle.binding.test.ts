@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import {
   AgentHarnessPreflightError,
   type AgentHarnessAttemptParamsV2,
@@ -42,6 +43,10 @@ import {
   tempDir,
   threadStartResult,
 } from "./run-attempt-test-harness.js";
+import {
+  readNativeSkillIsolation,
+  validateBindingForWrite,
+} from "./session-binding-record-codec.js";
 import {
   createCodexTestBindingStore,
   readCodexAppServerBinding,
@@ -2708,6 +2713,30 @@ describe("Codex app-server thread lifecycle bindings", () => {
     const binding = await startOrResumeThread({ client, params, dynamicTools: [] });
     expect(binding.threadId).toBe(testCase.threadId);
   });
+
+  it.each([undefined, '{"version":1,"disabledUserSkillPaths":[]}'])(
+    "makes older releases replace a thread that holds recordings (skill isolation %s)",
+    async (isolation) => {
+      const { sessionFile, workspaceDir } = createPaths();
+      const write = (nativeAudioPolicyFingerprint?: string) =>
+        writeCodexAppServerBinding(sessionFile, {
+          threadId: "thread-existing",
+          cwd: workspaceDir,
+          nativeSkillIsolationFingerprint: isolation,
+          nativeAudioPolicyFingerprint,
+        });
+      await write();
+      expect((await readCodexAppServerBinding(sessionFile))?.nativeSkillIsolationFingerprint).toBe(
+        isolation,
+      );
+      await write("audio-policy");
+      const marked = expectDefined(await readCodexAppServerBinding(sessionFile), "binding");
+      // Older releases compare the stored value directly and start a new thread when it differs.
+      expect(marked.nativeSkillIsolationFingerprint).not.toBe(isolation);
+      expect(readNativeSkillIsolation(marked)).toBe(isolation);
+      expect(readNativeSkillIsolation(validateBindingForWrite(marked))).toBe(isolation);
+    },
+  );
 
   it.each([
     { channel: "telegram", expected: "thread-existing" },

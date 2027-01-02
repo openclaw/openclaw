@@ -164,7 +164,11 @@ export class MediaAttachmentCache {
     timeoutMs: number;
     signal?: AbortSignal;
   }): Promise<MediaBufferResult> {
-    const entry = await this.ensureEntry(params.attachmentIndex);
+    const entry = await racePromiseWithAbortSignal(
+      () => this.ensureEntry(params.attachmentIndex),
+      params.signal,
+      (signal) => signal.reason,
+    );
     params.signal?.throwIfAborted();
     const url = remoteFetchUrl(entry.attachment.url);
     if (entry.bufferResult) {

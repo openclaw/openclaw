@@ -17,6 +17,7 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
+import { readNativeSkillIsolation } from "./session-binding-record-codec.js";
 import {
   assertCodexBindingMayBeReplaced,
   bindingStoreKey,
@@ -374,7 +375,7 @@ export async function startOrResumeThread(
           { threadId: binding.threadId },
         );
         stageBindingReplacement("rotating a thread that holds recordings after a policy change");
-      } else if (binding.nativeSkillIsolationFingerprint !== nativeSkillIsolationFingerprint) {
+      } else if (readNativeSkillIsolation(binding) !== nativeSkillIsolationFingerprint) {
         embeddedAgentLog.debug(
           "codex app-server native skill isolation changed; starting a new thread",
           { threadId: binding.threadId },

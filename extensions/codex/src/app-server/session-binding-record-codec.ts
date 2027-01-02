@@ -220,6 +220,29 @@ const threadBindingSchema = z
   });
 
 export type CodexAppServerThreadBinding = z.infer<typeof threadBindingSchema>;
+
+const RETAINED_AUDIO_PREFIX = "retained-audio:";
+
+/**
+ * Releases without the audio marker would resume a thread that holds recordings. They replace a
+ * thread whose skill isolation value differs, so a marked thread always stores a different one.
+ */
+function guardRetainedAudio(binding: CodexAppServerThreadBinding): CodexAppServerThreadBinding {
+  const isolation = binding.nativeSkillIsolationFingerprint;
+  return binding.nativeAudioPolicyFingerprint === undefined ||
+    isolation?.startsWith(RETAINED_AUDIO_PREFIX)
+    ? binding
+    : { ...binding, nativeSkillIsolationFingerprint: `${RETAINED_AUDIO_PREFIX}${isolation ?? ""}` };
+}
+
+export function readNativeSkillIsolation(
+  binding: Pick<CodexAppServerThreadBinding, "nativeSkillIsolationFingerprint">,
+): string | undefined {
+  const isolation = binding.nativeSkillIsolationFingerprint;
+  return isolation?.startsWith(RETAINED_AUDIO_PREFIX)
+    ? isolation.slice(RETAINED_AUDIO_PREFIX.length) || undefined
+    : isolation;
+}
 export type CodexAppServerPendingSupervisionBranch = z.infer<typeof pendingSupervisionBranchSchema>;
 
 export function matchesPendingSupervisionBranch(
@@ -296,7 +319,7 @@ export function validateBindingForWrite(
   if (!validated) {
     throw new Error("Invalid Codex app-server thread binding");
   }
-  return stripUndefinedBinding(validated);
+  return stripUndefinedBinding(guardRetainedAudio(validated));
 }
 
 export function readCodexAppServerThreadBinding(

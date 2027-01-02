@@ -736,7 +736,14 @@ describe("WhatsApp main route", () => {
     expect(media[0]?.replyTarget).toBeUndefined();
     expect(media.slice(1)).toEqual(
       testCase.quoted
-        ? [expect.objectContaining({ path: "/tmp/quoted.ogg", kind: "audio", replyTarget: true })]
+        ? [
+            expect.objectContaining({
+              path: "/tmp/quoted.ogg",
+              kind: "audio",
+              source: "quote",
+              replyTarget: true,
+            }),
+          ]
         : [],
     );
   });
