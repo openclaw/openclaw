@@ -311,6 +311,78 @@ describe("promptCustomApiConfig", () => {
     expect(config).toEqual({});
   });
 
+  it.each([
+    {
+      allow: ["openai/existing"],
+      defaultAllow: ["custom/*"],
+      blockedBy: "agents.entries.Main.modelPolicy.allow",
+    },
+    { allow: ["custom/fixture-model"], defaultAllow: ["openai/existing"] },
+    { allow: ["custom/*"], defaultAllow: ["openai/existing"] },
+    {
+      allow: ["anthropic/claude-sonnet-4-6"],
+      defaultAllow: ["openai/existing"],
+      providerId: "anthropic",
+      modelId: "sonnet-4.6",
+    },
+    {
+      allow: ["openai/existing"],
+      defaultAllow: ["custom/*"],
+      modelId: "Local Chat",
+      suggestion: "Fixture",
+      blockedBy: "agents.entries.Main.modelPolicy.allow",
+    },
+    { allow: [], defaultAllow: ["openai/existing"] },
+    { defaultAllow: ["openai/existing"], blockedBy: "agents.defaults.modelPolicy.allow" },
+  ])(
+    "reports the effective custom model restriction: $allow / $defaultAllow",
+    async ({
+      allow,
+      defaultAllow,
+      blockedBy,
+      providerId = "custom",
+      modelId = "fixture-model",
+      suggestion,
+    }) => {
+      vi.stubEnv("OPENCLAW_LOCALE", "en");
+      const prompter = createTestPrompter({
+        text: ["https://provider.example/v1", "fixture-key", modelId, providerId, "Fixture"],
+      });
+      const entry = { model: "openai/existing", ...(allow ? { modelPolicy: { allow } } : {}) };
+      const result = await runPromptCustomApi(prompter, {
+        config: {
+          agents: {
+            defaults: { modelPolicy: { allow: defaultAllow } },
+            entries: { Main: entry },
+          },
+        },
+        target: {
+          agentId: "main",
+          agentDir: "/tmp/main-agent",
+          workspaceDir: "/tmp/main-workspace",
+        },
+        verification: "deferred",
+        setAsPrimary: false,
+      });
+
+      expect(result.config.agents?.entries?.Main).toEqual(entry);
+      expect(result.config.agents?.defaults?.modelPolicy).toEqual({ allow: defaultAllow });
+      expect(Object.values(result.config.agents?.defaults?.models ?? {})).toContainEqual({
+        alias: "Fixture",
+      });
+      if (blockedBy) {
+        expect(prompter.note).toHaveBeenCalledWith(
+          expect.stringContaining(
+            `Add "${suggestion ?? `${providerId}/${modelId}`}" to ${blockedBy}`,
+          ),
+          "Model allowlist",
+        );
+      } else {
+        expect(prompter.note).not.toHaveBeenCalledWith(expect.any(String), "Model allowlist");
+      }
+    },
+  );
+
   it.each(["OpenGVLab/InternVL3-8B", "OpenGVLab/InternVL2_5-8B", "zai-org/GLM-4.6V-Flash"])(
     "enables image input for %s without confirmation",
     async (modelId) => {
