@@ -296,6 +296,29 @@ export function closeSqliteAdmissionDescriptors(
   return true;
 }
 
+// Closing any descriptor of a file drops every POSIX lock this process holds on it,
+// including SQLite's, so a linked file another descriptor still has open must keep its anchor.
+export function isSqliteAdmissionFileSharedInProcess(owner: SqliteAdmissionDescriptors): boolean {
+  if (process.platform !== "linux") {
+    return false;
+  }
+  const racing = Atomics.load(owner.racingDescriptor, 0);
+  if (racing === CLOSED_DESCRIPTOR || racing === CLOSING_DESCRIPTOR) {
+    return false;
+  }
+  let file: BigIntStats;
+  try {
+    file = fs.fstatSync(owner.descriptor, { bigint: true });
+  } catch {
+    return false;
+  }
+  if (file.nlink === 0n) {
+    return false;
+  }
+  const descriptors = racing === EMPTY_DESCRIPTOR ? [owner.descriptor] : [owner.descriptor, racing];
+  return !ownsAllDatabaseFileDescriptors(descriptors, file);
+}
+
 function ownsAllDatabaseFileDescriptors(
   ownedDescriptors: readonly number[],
   file: BigIntStats,
