@@ -295,6 +295,19 @@ struct QuickChatPresentationTests {
     }
 
     func checkShortcutPresentsAnEditorWithoutRequiringForegroundOwnership() async throws {
+        // Force Smart Dashes on so the editor assertions below cannot pass
+        // vacuously on a machine that has them switched off system-wide; a
+        // new NSTextView takes its initial value from this key.
+        let dashSubstitutionKey = "NSAutomaticDashSubstitutionEnabled"
+        let previousDashSubstitution = UserDefaults.standard.object(forKey: dashSubstitutionKey)
+        UserDefaults.standard.set(true, forKey: dashSubstitutionKey)
+        defer {
+            if let previousDashSubstitution {
+                UserDefaults.standard.set(previousDashSubstitution, forKey: dashSubstitutionKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: dashSubstitutionKey)
+            }
+        }
         let application = AppKitTestSupport.application
         #expect(AppKitTestSupport.hasAccessoryActivationPolicy)
         var shortcut: (() -> Void)?
@@ -335,7 +348,11 @@ struct QuickChatPresentationTests {
         #expect(panel.isVisible)
         #expect(!panel.hidesOnDeactivate)
         try await TestWait.state("Quick Chat editor focus") { panel.firstResponder is NSTextView }
-        #expect(panel.firstResponder is NSTextView)
+        let editor = try #require(panel.firstResponder as? NSTextView)
+        // Typed commands must stay literal: no smart dashes (`--` to an em
+        // dash, `...` to an ellipsis) or curly quotes in the composer.
+        #expect(editor.isAutomaticDashSubstitutionEnabled == false)
+        #expect(editor.isAutomaticQuoteSubstitutionEnabled == false)
         print(
             "Quick Chat presented: visible=\(panel.isVisible), active=\(application.isActive), key=\(panel.isKeyWindow), editorReady=\(panel.firstResponder is NSTextView)")
 
