@@ -19,6 +19,7 @@ import { hasSubagentKill, isSubagentCompletionCancelled } from "./subagent-contr
 import { hasSubagentControllerInput } from "./subagent-controller-inputs.js";
 import {
   hasQueuedSubagentCompletion,
+  isDeliveryTerminalForRequesterSettle,
   isRequesterAnnouncementWithheld,
   isSubagentRetirementSettled,
   isTerminalDiscardedSubagentRun,
@@ -412,30 +413,24 @@ export function readAbandonedRequesterYield(
     !entry?.requesterTurnRunId ||
     !hasRequesterTurnYielded(entry) ||
     !hasSubagentRunEnded(entry) ||
-    isTerminalDiscardedSubagentRun(entry) ||
+    !owesRequesterCompletion(entry) ||
+    isDeliveryTerminalForRequesterSettle(entry) ||
     entry.requesterSettleWake?.batchRunIds !== undefined ||
     isClaimedByLiveRequesterTurn(entry) ||
     (instance && getActiveAgentRunDelegatedAuthority(instance))
   ) {
     return undefined;
   }
-  const retired: SubagentRunRecord[] = [];
-  const children = selectRequesterTurnChildren(
-    runs,
-    entry.requesterSessionKey,
-    entry.requesterAgentId,
-    entry.requesterTurnRunId,
-    retired,
-  );
+  const lookup = getSubagentSessionReadLookup(runs);
+  const children = lookup.selectRequesterTurn(entry.requesterTurnRunId).map((id) => runs.get(id)!);
   return {
     requesterSessionKey: entry.requesterSessionKey,
     requesterAgentId: entry.requesterAgentId,
     requesterTurnRunId: entry.requesterTurnRunId,
     requesterYielded: true,
-    acceptedSessionSpawns: [...children, ...retired].map((child) => ({
+    acceptedSessionSpawns: children.map((child) => ({
       runId: child.taskRunId ?? child.runId,
       childSessionKey: child.childSessionKey,
-      expectsCompletionMessage: true,
     })),
   };
 }
@@ -502,6 +497,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   requesterAgentId?: string;
   requesterTurnRunId: string;
   requesterYielded: boolean;
+  abandoned?: boolean;
   acceptedSessionSpawns: readonly AcceptedSessionSpawn[];
   progressPresentation?: ProgressContinuationState;
   runs: Map<string, SubagentRunRecord>;
@@ -540,8 +536,12 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   if (acceptedSessionSpawns.some((s) => s.expectsCompletionMessage && !received.has(s.runId))) {
     return false;
   }
+  const isRecoverable = (entry: SubagentRunRecord) =>
+    !params.abandoned ||
+    (owesRequesterCompletion(entry) && !isDeliveryTerminalForRequesterSettle(entry));
   const selectedEntries = boundEntries.filter(
     (entry) =>
+      isRecoverable(entry) &&
       !isTerminalDiscardedSubagentRun(entry) &&
       (owesRequesterCompletion(entry) || (requesterYielded && hasRequesterTurnYielded(entry))),
   );
@@ -549,7 +549,7 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
     return true;
   }
 
-  const childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
+  let childRunIds = new Set(selectedEntries.map((entry) => entry.runId));
   let batchRunIds: string[];
   let rearmGeneration: number | undefined;
   const getRequesterGenerations = () =>
@@ -579,7 +579,8 @@ export async function settleRequesterTurnAfterSessionSpawns(params: {
   await params.transfer({
     entries: selectedMembers,
     mutate: (members) => {
-      const entries = children(members);
+      const entries = children(members).filter(isRecoverable);
+      childRunIds = new Set(entries.map((entry) => entry.runId));
       if (!entries.length) {
         return undefined;
       }

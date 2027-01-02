@@ -65,7 +65,6 @@ import {
   settleLastRequesterWake,
   type RequesterWakeMutationReceipt,
 } from "./subagent-registry-requester-wake-mutation.js";
-import { readAbandonedRequesterYield } from "./subagent-registry-requester-yield.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import {
   captureRequesterSettleRunIdentity,
@@ -512,8 +511,7 @@ export function scheduleRequesterSettleWake(
     entry.execution.status === "running" ||
     !hasSubagentRunEnded(entry) ||
     awaitsStoppedPauseRetirement(entry) ||
-    isClaimedByLiveRequesterTurn(entry) ||
-    readAbandonedRequesterYield(params.runs, entry)
+    isClaimedByLiveRequesterTurn(entry)
   ) {
     return;
   }

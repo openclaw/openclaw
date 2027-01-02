@@ -763,6 +763,7 @@ export class SubagentLifecycleController {
   ) =>
     settleRequesterTurnAfterSessionSpawns({
       ...args,
+      abandoned: source === "restore",
       runs: this.options.runs,
       transfer: this.prepareRequesterInitialTransfer(args.assertCurrent, args.stateContext),
       schedule: (runId, entry, kind) => {
