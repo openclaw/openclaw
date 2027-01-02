@@ -1310,7 +1310,9 @@ final class NodeAppModel {
     }
 
     func clearLocalMediaCache() async throws -> Int64 {
-        try await self.requireMediaCache().clear()
+        let cache = try await self.requireMediaCache()
+        self.chatPresentation.clearInfoMedia()
+        return try await cache.clear()
     }
 
     private func requireMediaCache() async throws -> OpenClawChatMediaCache {

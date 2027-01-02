@@ -6,6 +6,7 @@ import {
 } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
+import { isWaitingSubagentNotice } from "../../../../src/shared/subagent-completion.js";
 import {
   isOpenClawAutomationResultMessage,
   isOpenClawDeliveryMirrorAssistantMessage,
@@ -144,11 +145,13 @@ export function projectChatSystemNotice(
   if (raw?.role === "custom" && raw.customType === "subagent-delivery-failed") {
     return [readNoticeContent().subagentDeliveryFailure(item, showToolCalls)];
   }
-  if (raw?.role === "custom" && raw.customType === "subagent-completion-notice") {
+  if (
+    raw?.role === "custom" &&
+    raw.customType === "subagent-completion-notice" &&
+    !isWaitingSubagentNotice(raw)
+  ) {
     const update = readNoticeContent().savedSubagentUpdate(item);
-    if (update) {
-      return [update];
-    }
+    return update ? [update] : [];
   }
   if (raw?.role === "custom" && raw.customType === "session-model-change") {
     const details = asRecord(raw.details);

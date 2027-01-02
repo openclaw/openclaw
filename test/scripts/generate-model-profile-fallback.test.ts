@@ -477,7 +477,7 @@ it.each([
     },
   ],
   [
-    "extensions/deepseek/model-profiles/v4-pro.yml",
+    "extensions/deepseek/model-profiles/v4-flash.yml",
     { defaults: { reasoning: { level: "high", budgetTokens: 64 } } },
   ],
   [
@@ -497,6 +497,114 @@ it.each([
     );
   },
 );
+
+it.each([
+  ["deepseek", "deepseek-v4-flash", "Invalid named catalog profile binding"],
+  ["openrouter", "deepseek-v4-pro", "Invalid named catalog profile binding"],
+  ["deepseek", "deepseek-v4-pro-preview", "Invalid profile-to-manifest default association"],
+])(
+  "rejects an invalid named catalog profile for %s/%s",
+  async (catalogProvider, model, message) => {
+    await expect(
+      generateModelProfileModules([
+        [
+          "DEEPSEEK_NAMED",
+          { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+          { provider: catalogProvider, model, scope: "catalog" },
+        ],
+      ]),
+    ).rejects.toThrow(message);
+  },
+);
+
+it("requires the named catalog profile's manifest to belong to its source plugin", async () => {
+  const recipe = [
+    "DEEPSEEK_NAMED",
+    { profileFile: "extensions/deepseek/model-profiles/v4-flash.yml" },
+    { provider: "deepseek", model: "deepseek-v4-pro", scope: "catalog" },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/deepseek/openclaw.plugin.json";
+  const sourceManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  put(source, { ...sourceManifest, id: "other-plugin" });
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Invalid profile-to-manifest default association",
+  );
+});
+
+it.each([
+  {
+    description: "a different provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { provider: "google-vertex" },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "multiple models",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: ["gemini-3.8-flash"] },
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an ID from another provider",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "mistral-large-latest" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "an unregistered Google model",
+    profileName: "google-gemini-3-8-flash",
+    target: { canonicalModelId: "gemini-unregistered-flash" },
+    message: "Named host profile binding must match one catalog row",
+  },
+  {
+    description: "the source profile's own name",
+    profileName: "google-gemini-3-5-flash",
+    target: {},
+    message: "Invalid named host profile binding",
+  },
+  {
+    description: "an unaccepted default level",
+    profileName: "google-gemini-3-8-flash",
+    target: { defaultThinkingLevels: ["high"] },
+    message: "Unsupported default thinking level",
+  },
+])("rejects a named host profile with $description", async ({ profileName, target, message }) => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    { profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml", profileName },
+    {
+      provider: "google",
+      canonicalModelId: "gemini-3.8-flash",
+      defaultThinkingLevels: ["medium"],
+      ...target,
+    },
+  ] as const;
+  await expect(Reflect.apply(generateModelProfileModules, undefined, [[recipe]])).rejects.toThrow(
+    message,
+  );
+});
+
+it("requires a named host profile's catalog model to be unique", async () => {
+  const recipe = [
+    "GOOGLE_GEMINI_3_8_FLASH",
+    {
+      profileFile: "extensions/google/model-profiles/gemini-3-5-flash.yml",
+      profileName: "google-gemini-3-8-flash",
+    },
+    { provider: "google", canonicalModelId: "gemini-3.8-flash", defaultThinkingLevels: ["medium"] },
+  ] as const satisfies ProfileRegistration;
+  await expect(generateModelProfileModules([recipe])).resolves.toBeInstanceOf(Map);
+  const source = "extensions/google/openclaw.plugin.json";
+  const googleManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  const models = googleManifest.modelCatalog.providers.google.models;
+  const flash = models.find((row: { id: string }) => row.id === "gemini-3.8-flash");
+  models.push(expectDefined(flash, "Google Gemini 3.8 Flash catalog row"));
+  put(source, googleManifest);
+  await expect(generateModelProfileModules([recipe])).rejects.toThrow(
+    "Named host profile binding must match one catalog row: google/gemini-3.8-flash",
+  );
+});
 
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
@@ -565,7 +673,7 @@ function setBuiltinLevel(plugin: string, leafName: string, level: string) {
 it.each([
   ["google", "gemini-4-argon", "high"],
   ["google", "gemini-3-5-flash", "off"],
-  ["google", "gemini-3-6-flash", "high"],
+  ["google", "gemini-3-5-flash", "high"],
   ["minimax", "m3", "max"],
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
