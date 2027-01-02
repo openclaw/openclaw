@@ -341,6 +341,17 @@ it.each(["manual", "folded"] as const)(
       expect(retries()[0]?.getAttribute("aria-label")).toBe("Retry: Review notes");
       await change();
       expect(read).toHaveBeenCalledTimes(2);
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      childToggle(sidebar, parentKey)!.click();
+      await settleLitElement(sidebar);
+      expect(childToggle(sidebar, parentKey)?.getAttribute("aria-expanded")).toBe("false");
+      sidebar.toggleRunningSessions();
+      await settleLitElement(sidebar);
+      expect(retries()).toHaveLength(1);
+      expect(retries()[0]?.getAttribute("aria-label")).toBe("Retry: Review notes");
+      expect(sidebar.textContent).not.toContain(empty);
+      expect(read).toHaveBeenCalledTimes(2);
       calls.length = 0;
       retries()[0]!.click();
       await vi.advanceTimersByTimeAsync(0);
@@ -358,6 +369,58 @@ it.each(["manual", "folded"] as const)(
     }
   },
 );
+
+it("keeps a folded read retryable after collapse even when its first response failed", async () => {
+  const follow: GatewaySessionRow = {
+    key: "agent:main:follow",
+    kind: "direct",
+    label: "Follow up",
+    spawnedBy: "agent:main:subagent:review",
+    hasActiveRun: true,
+    status: "running",
+  };
+  const worker: GatewaySessionRow = {
+    key: "agent:main:subagent:review",
+    kind: "direct",
+    spawnedBy: parentKey,
+    childSessions: [follow.key],
+  };
+  const parent = { ...parentRow, label: "Review notes", childSessions: [worker.key] };
+  const calls: (string | undefined)[] = [];
+  let failed = false;
+  const mounted = await mountChildren([parent, worker], async ({ spawnedBy }) => {
+    calls.push(spawnedBy);
+    if (spawnedBy !== worker.key) {
+      return result([worker]);
+    }
+    if (!failed) {
+      failed = true;
+      throw new Error("Cannot load child sessions");
+    }
+    return result([follow]);
+  });
+  const { sidebar } = mounted;
+  const retry = () => sidebar.querySelector<HTMLButtonElement>("[data-retry-child-sessions]");
+  try {
+    sidebar.connected = true;
+    expandCollapsed(sidebar);
+    await waitForFast(() => expect(retry()).not.toBeNull());
+    childToggle(sidebar, parentKey)!.click();
+    await settleLitElement(sidebar);
+    expect(childToggle(sidebar, parentKey)?.getAttribute("aria-expanded")).toBe("false");
+    calls.length = 0;
+    sidebar.toggleRunningSessions();
+    await settleLitElement(sidebar);
+    expect(retry()?.getAttribute("aria-label")).toBe("Retry: Review notes");
+    expect(calls).toEqual([]);
+    retry()!.click();
+    await waitForFast(() => expect(rowElement(sidebar, follow.key)).not.toBeNull());
+    expect(calls).toEqual([worker.key]);
+    expect(retry()).toBeNull();
+  } finally {
+    disposeRoster(mounted);
+  }
+});
 
 it("keeps a selected child query across unrelated publications", async () => {
   vi.useFakeTimers();

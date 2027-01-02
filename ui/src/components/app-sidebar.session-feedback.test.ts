@@ -5,7 +5,7 @@ import type { SessionsCatalogListResult } from "../../../packages/gateway-protoc
 import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { type GatewayBrowserClient, GatewayRequestError } from "../api/gateway.ts";
-import type { GatewaySessionRow } from "../api/types.ts";
+import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { makeBootRoster } from "../app/bootstrap.test-support.ts";
 import { patchSettings } from "../app/settings.ts";
 import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
@@ -1164,6 +1164,54 @@ describe("sidebar session feedback", () => {
     await vi.waitFor(() => expect(sidebar.textContent).toContain(hint));
     expect(sidebar.querySelector(".sidebar-session-catalog-load-more")).toBeNull();
     expect(sidebar.textContent).not.toContain("Cannot reach source");
+  });
+
+  it("shows a pending native child read beside an idle catalog pager", async () => {
+    const key = "agent:main:project";
+    const parent: GatewaySessionRow = {
+      key,
+      kind: "direct",
+      agentId: "main",
+      label: "Review notes",
+      hasActiveSubagentRun: true,
+    };
+    const { sidebar, sessions, gatewayHarness, request } = await mountRoster(undefined, [parent]);
+    const catalog = matchingCatalog();
+    catalog.catalogs[0]!.hosts[0]!.nextCursor = "older";
+    const requestImpl = request.getMockImplementation()!;
+    request.mockImplementation((method, ...args) =>
+      method === "sessions.catalog.list" ? Promise.resolve(catalog) : requestImpl(method, ...args),
+    );
+    gatewayHarness.publish({
+      hello: {
+        ...gatewayHarness.gateway.snapshot.hello!,
+        features: { methods: ["sessions.catalog.list"] },
+      },
+    });
+    await pageButton(sidebar, catalogMore);
+    const child = createDeferred<SessionsListResult>();
+    const list = sessions.list.getMockImplementation()!;
+    sessions.list.mockImplementation((options) =>
+      options?.spawnedBy === key ? child.promise : list(options),
+    );
+    try {
+      sidebar.toggleRunningSessions();
+      await vi.waitFor(() =>
+        expect(sidebar.sessionData.loadingChildSessionKeys.has(key)).toBe(true),
+      );
+      await expectHint(sidebar);
+      expect(sessionKeys(sidebar)).toEqual([]);
+      expect((await pageButton(sidebar, catalogMore)).disabled).toBe(false);
+      expect(
+        sidebar.querySelector('.sidebar-session-empty-hint[role="status"]')?.textContent,
+      ).toContain("Loading");
+    } finally {
+      child.resolve({ ...sessions.result, sessions: [], count: 0 });
+    }
+    await vi.waitFor(() => expect(sidebar.sessionData.loadedChildSessionKeys.has(key)).toBe(true));
+    await expectHint(sidebar);
+    expect(sidebar.querySelector(".sidebar-session-empty-hint")).toBeNull();
+    expect((await pageButton(sidebar, catalogMore)).disabled).toBe(false);
   });
 
   it("does not offer or wait for pages in a hidden source", async () => {

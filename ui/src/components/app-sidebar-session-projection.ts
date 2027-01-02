@@ -190,7 +190,8 @@ export function runningChildFeedback(
   data: Pick<
     SessionDataOwner,
     "childSessionErrorsByParent" | "loadingChildSessionKeys" | "loadedChildSessionKeys"
-  >,
+  > &
+    Partial<Pick<SessionDataOwner, "childSessionRowsByParent">>,
   reads?: SidebarVisibleSections["runningChildParents"],
 ) {
   if (!reads) {
@@ -253,8 +254,15 @@ export function runningChildFeedback(
     if (!remaining.size) {
       break;
     }
-    if (remaining.delete(session.key)) {
-      failed.push({ label: session.label, keys: [session.key] });
+    const readBranch =
+      data.childSessionErrorsByParent.has(session.key) ||
+      data.childSessionRowsByParent?.[session.key] !== undefined;
+    const keys = sidebarChildReadKeys(session).branch.filter(
+      (key) =>
+        (readBranch || data.childSessionRowsByParent?.[key] !== undefined) && remaining.delete(key),
+    );
+    if (keys.length) {
+      failed.push({ label: session.label, keys });
     }
   }
   return { failed, pending };

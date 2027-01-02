@@ -231,7 +231,7 @@ export function renderSessionList(params: {
         parents={params.runningChildParents}
         empty={
           (params.empty || host().sessionsRunningOnly) &&
-          runningCatalogs().length === 0 &&
+          runningCatalogs().every((catalog) => catalog.visibleHosts.length === 0) &&
           params.sections.every((section) => section.totalRowCount === 0)
         }
         settled={
