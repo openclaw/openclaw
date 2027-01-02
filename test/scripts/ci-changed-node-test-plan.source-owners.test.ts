@@ -207,6 +207,14 @@ describe("CI changed Node test plan", () => {
     ["skills/model-usage/scripts/model_usage.mjs", "test/scripts/model-usage.test.ts"],
     ["scripts/prepare-skill-helpers.mjs", "test/scripts/model-usage.test.ts"],
     [
+      "scripts/perf/projection-write-cost/campaign.mjs",
+      "test/scripts/projection-write-cost.test.ts",
+    ],
+    [
+      "scripts/perf/projection-write-cost/wait-for-deletions.c",
+      "test/scripts/projection-write-cost.test.ts",
+    ],
+    [
       "test/scripts/fixtures/openshell-workflow-lifecycle.ts",
       "test/scripts/openshell-workflow.lifecycle.test.ts",
     ],

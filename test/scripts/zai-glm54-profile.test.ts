@@ -153,6 +153,14 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
     }
   }
   const configured = { ...cfg, agents: { defaults: { thinkingDefault: "high" as const } } };
+  const context = {
+    ...completionContext("Continue the fixture."),
+    systemPrompt: "Stable GLM prefix.",
+  };
+  const promptBytes = JSON.stringify([
+    { role: "system", content: context.systemPrompt },
+    { role: "user", content: "Continue the fixture." },
+  ]);
   for (const [overrides, level, effort, fromProfile] of [
     [{ preparedModelProfile: authored }, "max", "max", true],
     [{}, "low", "medium", true],
@@ -195,7 +203,7 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
       },
     });
     const result = await runWithAiTransportHost(host, async () => {
-      const stream = await wrapped(model, completionContext(), {
+      const stream = await wrapped(model, context, {
         apiKey: "synthetic-key",
         reasoning: thinkingLevel,
       });
@@ -203,7 +211,9 @@ it("carries the admitted Z.AI GLM-5.4 default through selection to managed reque
     });
     expect(result.stopReason, result.errorMessage).toBe("stop");
     expect(requests).toHaveLength(1);
-    const body: unknown = await requests[0]!.json();
+    const bytes = await requests[0]!.text();
+    expect(bytes).toContain(`"messages":${promptBytes}`);
+    const body: unknown = JSON.parse(bytes);
     expect(body).toMatchObject({ model: "glm-5.4", tool_stream: true });
     if (effort) {
       expect(body).toHaveProperty("reasoning_effort", effort);

@@ -1648,3 +1648,28 @@ describe("Ollama runtime thinking map precedence", () => {
     });
   });
 });
+
+describe("Ollama cache-TTL pruning eligibility", () => {
+  it.each([
+    ["ollama", "qwen-tool"],
+    ["ollama-cloud", "kimi-k2.5:cloud"],
+  ] as const)("arms cache-TTL pruning for native %s models", (providerId, modelId) => {
+    const provider = registerProviders({}).find((entry) => entry.id === providerId);
+    const eligible = provider?.isCacheTtlEligible?.({
+      provider: providerId,
+      modelId,
+      modelApi: "ollama",
+    });
+    expect(eligible).toBe(true);
+  });
+
+  it("leaves other API families to the existing eligibility checks", () => {
+    const provider = registerProvider();
+    const eligible = provider?.isCacheTtlEligible?.({
+      provider: "ollama",
+      modelId: "qwen-tool",
+      modelApi: "openai-completions",
+    });
+    expect(eligible).toBeUndefined();
+  });
+});

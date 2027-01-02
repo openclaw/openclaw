@@ -16,6 +16,7 @@ export function isIdleTranscript(input: BuildChatItemsProps): boolean {
     !input.reasoning?.items.length &&
     !input.queue?.length &&
     !input.pendingInputs?.length &&
+    !input.steeringInputs?.length &&
     !input.guardianNotices?.length &&
     // An older page can supply the saved receipt for the fallback in the retained tail.
     !input.fallbackRunError &&

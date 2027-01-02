@@ -1,20 +1,14 @@
-import { type EditorState, Facet, StateEffect, StateField } from "@codemirror/state";
-import {
-  Decoration,
-  type DecorationSet,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-} from "@codemirror/view";
+import { StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { getSkillDisplayName, SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
+import { skillOutsideWebAddresses } from "../../../lib/chat/skill-reference-token.ts";
 import {
   readComposerSkillReferences,
   subscribeSlashCommands,
   type ComposerSkillReference,
 } from "../../../lib/chat/skill-references.ts";
 import { composerAtomicEditing } from "./composer-editor-atomic.ts";
-import { composerWebLinkExtension, orderedWebLinkFilter } from "./composer-editor-web-links.ts";
 import "../../../styles/chat/composer-skill-reference.css";
 
 class SkillChip extends WidgetType {
@@ -45,6 +39,7 @@ const noSkillDecorations = {
   hasSkillSyntax: false,
   plain: true,
   images: false,
+  webProse: undefined,
   firstContent: -1,
   leadingEnd: -1,
   maxCommandNameLength: 0,
@@ -63,9 +58,27 @@ export function readComposerSkillChips(
           entry.name === leading[1] && entry.source === "skill" && entry.skillReferenceable,
       )
     : undefined;
-  return command && (editingAt === undefined || editingAt <= start || editingAt > end)
-    ? [{ start, end, name: command.name, label: getSkillDisplayName(command) }]
-    : readComposerSkillReferences(value, editingAt);
+  if (command && (editingAt === undefined || editingAt <= start || editingAt > end)) {
+    return [{ start, end, name: command.name, label: getSkillDisplayName(command) }];
+  }
+  const skills = readComposerSkillReferences(value, editingAt);
+  return skills.length ? skills.filter(skillOutsideWebAddresses(value)) : skills;
+}
+
+function proseEdges(text: string) {
+  if (!text.includes("$") || !text.includes("//")) {
+    return undefined;
+  }
+  const first = text.search(/[^a-zA-Z0-9 ]/u);
+  let last = text.length;
+  while (last && /[a-zA-Z0-9 ]/u.test(text[last - 1]!)) {
+    last--;
+  }
+  const space = text.indexOf(" ", last);
+  return {
+    prefixEnd: /^[a-zA-Z]/u.test(text) ? text.lastIndexOf(" ", first) : -1,
+    suffixStart: space < 0 || text.includes("]:") ? text.length + 1 : space + 1,
+  };
 }
 
 function decorations(value: string, editingAt?: number, maxCommandNameLength?: number) {
@@ -91,6 +104,7 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
     hasSkillSyntax: true,
     plain: !/[`~\t]| {4}/u.test(value),
     images: value.includes("!["),
+    webProse: proseEdges(value),
     firstContent,
     leadingEnd,
     maxCommandNameLength:
@@ -100,10 +114,6 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
 }
 
 const skillCatalogChanged = StateEffect.define<number | undefined>();
-
-const visibleSkills = Facet.define<DecorationSet, DecorationSet>({
-  combine: ([ranges]) => ranges ?? Decoration.none,
-});
 
 const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
   create: (state) => decorations(state.doc.toString()),
@@ -159,6 +169,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
     }
     let reparse = value.images || value.editing !== undefined;
+    let webProse = value.webProse;
     transaction.changes.iterChanges((from, to, newFrom, newTo, inserted) => {
       if (reparse) {
         return;
@@ -166,6 +177,25 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       const doc = transaction.startState.doc;
       const removed = doc.sliceString(from, to);
       const added = inserted.toString();
+      if (webProse) {
+        if (
+          from !== to ||
+          !/^[a-zA-Z0-9 ]+$/u.test(added) ||
+          transaction.newDoc.length !== doc.length + added.length
+        ) {
+          reparse = true;
+          return;
+        }
+        if (from <= webProse.prefixEnd && (from > 0 || /^[a-zA-Z]/u.test(added))) {
+          webProse = {
+            prefixEnd: webProse.prefixEnd + added.length,
+            suffixStart: webProse.suffixStart + added.length,
+          };
+        } else if (from < webProse.suffixStart) {
+          reparse = true;
+          return;
+        }
+      }
       const line = !value.plain ? doc.lineAt(from) : undefined;
       reparse =
         from <= value.firstContent ||
@@ -175,7 +205,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
             /^[ \t]/u.test(line.text) ||
             /^ {0,3}(?:[\d>#*+_=:-]|`{3,}|~{3,})/u.test(line.text) ||
             /[\r\n]/u.test(removed + added))) ||
-        /[$`~\\[\]!|]/u.test(
+        /[$/`~\\[\]!|]/u.test(
           doc.sliceString(Math.max(0, from - 1), from) + doc.sliceString(to, to + 1),
         ) ||
         / {4}/u.test(transaction.newDoc.sliceString(Math.max(0, newFrom - 3), newTo + 3));
@@ -189,7 +219,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
       }
     });
     if (!reparse) {
-      return { ...value, ranges: value.ranges.map(transaction.changes) };
+      return { ...value, webProse, ranges: value.ranges.map(transaction.changes) };
     }
     const text = transaction.newDoc.toString();
     return decorations(
@@ -199,19 +229,10 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
     );
   },
   provide: (field) => [
-    visibleSkills.compute([field, composerWebLinkExtension], (state) => {
-      const { ranges } = state.field(field);
-      const links = state.field(composerWebLinkExtension, false);
-      return ranges.size && links ? ranges.update({ filter: orderedWebLinkFilter(links) }) : ranges;
-    }),
-    EditorView.decorations.compute([visibleSkills], visibleSkillRanges),
-    EditorView.atomicRanges.of((view) => visibleSkillRanges(view.state)),
+    EditorView.decorations.from(field, (value) => value.ranges),
+    EditorView.atomicRanges.of((view) => view.state.field(field).ranges),
   ],
 });
-
-function visibleSkillRanges(state: EditorState): DecorationSet {
-  return state.facet(visibleSkills);
-}
 
 export function composerSkillExtension(input: HTMLTextAreaElement) {
   return [
@@ -226,7 +247,7 @@ export function composerSkillExtension(input: HTMLTextAreaElement) {
       }),
     })),
     composerAtomicEditing(
-      visibleSkillRanges,
+      (state) => state.field(skillDecorations, false)?.ranges ?? Decoration.none,
       undefined,
       (state, from) => (state.sliceDoc(from, from + 1) === "/" ? /^\S/u : /^[-a-zA-Z0-9_:]/u),
       () => !input.disabled && !input.readOnly,

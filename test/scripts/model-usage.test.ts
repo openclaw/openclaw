@@ -67,6 +67,41 @@ const report = {
 
 describe("bundled model-usage helper", () => {
   const python = process.env.PYTHON;
+  const imported = JSON.stringify({
+    provider: "claude",
+    projects: [{ name: "東京支店" }],
+    daily: [
+      { date: "2026-11-20", modelBreakdowns: [{ modelName: "claude-sonnet-4-6", cost: 1.25 }] },
+    ],
+  });
+  const stdinArgs = ["--provider", "claude", "--input", "-", "--mode", "all", "--format", "json"];
+  const importedModels = [{ model: "claude-sonnet-4-6", totalCostUSD: 1.25 }];
+  for (const [encoding, input] of [
+    ["UTF-8", imported],
+    ["UTF-8 with BOM", "\uFEFF" + imported],
+  ] as const) {
+    it(`reads ${encoding} from a pipe without external commands`, () => {
+      const result = run(stdinArgs, input);
+      expect(result.status, result.stderr).toBe(0);
+      expect(JSON.parse(result.stdout).models).toEqual(importedModels);
+    });
+    it.runIf(python && path.isAbsolute(python))(
+      `reads ${encoding} in saved Python jobs with cp1252 standard streams`,
+      () => {
+        const cwd = createTempDir("saved utf8 report ");
+        const script = path.join(path.dirname(reader), "model_usage.py");
+        const result = spawnSync(python!, ["-B", "-S", script, ...stdinArgs], {
+          cwd,
+          env: { ...process.env, PATH: cwd, PYTHONIOENCODING: "cp1252" },
+          encoding: "utf8",
+          input,
+          timeout: 5000,
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout).models).toEqual(importedModels);
+      },
+    );
+  }
   it.runIf(python && path.isAbsolute(python))(
     "runs a saved Python report without JavaScript on PATH",
     () => {

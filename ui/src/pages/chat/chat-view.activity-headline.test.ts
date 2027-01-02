@@ -267,13 +267,14 @@ it.each(["server", "session", "second session"])(
           bubble.compareDocumentPosition(progress) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     };
-    const expectInListOnly = () => {
-      expect(container.querySelector(".chat-queue__item")?.textContent).toContain(
-        correction.content,
-      );
-      expect(texts(".chat-group.user .chat-bubble").join("\n")).not.toContain(correction.content);
+    const expectSteeringInThreadOnly = () => {
+      expect(container.querySelector(".chat-queue__item")).toBeNull();
+      expect(
+        container.querySelector('.chat-group.user .chat-bubble[data-steering="true"]')?.textContent,
+      ).toContain(correction.content);
+      expectProgressAfterCorrection();
     };
-    await waitForSolid(expectInListOnly);
+    await waitForSolid(expectSteeringInThreadOnly);
     if (source !== "server") {
       const acknowledged = nativeMessage("user", correction.content, 3, {
         kind: "pending-send",
@@ -281,7 +282,7 @@ it.each(["server", "session", "second session"])(
         idempotencyKey: `${target}:user`,
       });
       draw([...prior, completed, acknowledged]);
-      expectInListOnly();
+      expectSteeringInThreadOnly();
       expect(headline()).toBe(before);
     }
     const received = nativeMessage("user", "Focus on search.", 3, {

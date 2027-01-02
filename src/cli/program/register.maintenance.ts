@@ -397,6 +397,12 @@ export function registerMaintenanceCommands(
       if (opts.nonInteractive === true && opts.run === true) {
         return exitDoctorError("triage --non-interactive cannot be combined with --run.", false);
       }
+      if (opts.updateResult === "") {
+        return exitDoctorError(
+          "triage --update-result requires a non-empty path.",
+          opts.json === true,
+        );
+      }
       const requestedAgent: unknown = opts.agent;
       const agent = TRIAGE_EXTERNAL_AGENTS.find((name) => name === requestedAgent);
       if (opts.run === true && requestedAgent !== undefined) {

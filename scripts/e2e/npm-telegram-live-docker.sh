@@ -229,9 +229,6 @@ npm_prefix_host="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-pref
 
 chmod a+rwx "$npm_prefix_host"
 harness_root="$(mktemp -d "$ROOT_DIR/.artifacts/qa-e2e/npm-telegram-live-harness.XXXXXX")"
-harness_package_json="$harness_root/package.json"
-cp "$ROOT_DIR/package.json" "$harness_package_json"
-node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
 cleanup() {
   local rc=$?
   trap - EXIT
@@ -260,7 +257,9 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
-
+harness_package_json="$harness_root/package.json"
+cp "$ROOT_DIR/package.json" "$harness_package_json"
+node --import tsx "$ROOT_DIR/scripts/e2e/lib/npm-telegram-live/prepare-package.mts" "$harness_package_json"
 
 
 if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
@@ -268,6 +267,18 @@ if ! docker_e2e_docker_with_timeout 30s run --rm --network none --user 0:0 \
   echo "Could not prepare Telegram artifacts for the container user." >&2
   exit 1
 fi
+
+runtime="$harness_root/runtime"
+skill_runtime=".agents/skills/telegram-e2e-userbot/runtime"
+mkdir -m 755 "$runtime"
+for manifest in package.json package-lock.json; do
+  cp "$ROOT_DIR/$skill_runtime/$manifest" "$runtime/$manifest"
+  chmod 644 "$runtime/$manifest"
+done
+run_logged_print_heartbeat "telegram-userbot-runtime" 60 docker_e2e_docker_cmd run --rm \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -v "$runtime:/runtime" --workdir /runtime "$IMAGE_NAME" \
+  npm ci --include=optional --ignore-scripts --no-fund --no-audit
 
 docker_env=(
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0
@@ -493,6 +504,7 @@ run_logged_print_heartbeat "npm-telegram-live-suite" 60 docker_e2e_run_with_harn
   -v "$ROOT_DIR/packages:/app/packages:ro" \
   -v "$ROOT_DIR/extensions:/app/extensions:ro" \
   -v "$ROOT_DIR/.agents:/app/.agents:ro" \
+  -v "$runtime:/app/$skill_runtime:ro" \
   -v "$ROOT_DIR/taxonomy.yaml:/app/taxonomy.yaml:ro" \
   -v "$ROOT_DIR/qa/scenarios:/app/qa/scenarios:ro" \
   ${command_scenario_mount_args[@]+"${command_scenario_mount_args[@]}"} \

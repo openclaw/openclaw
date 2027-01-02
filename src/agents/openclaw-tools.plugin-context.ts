@@ -55,6 +55,8 @@ export type OpenClawPluginToolOptions = Pick<
   | "conversationRecall"
   | "skillLibraryAuthoring"
   | "oneShotCliRun"
+  | "runTrigger"
+  | "scheduledRun"
   | "sandboxBrowserBridgeUrl"
   | "allowHostBrowserControl"
   | "allowLocalBrowserLoopback"
@@ -243,6 +245,8 @@ export function resolveOpenClawPluginToolInputs(params: {
       sandboxed: options?.sandboxed,
       sandboxWorkspaceWritable,
       oneShotCliRun: options?.oneShotCliRun,
+      runTrigger: options?.runTrigger,
+      scheduledRun: options?.scheduledRun,
     },
     allowGatewaySubagentBinding: options?.allowGatewaySubagentBinding,
   };
