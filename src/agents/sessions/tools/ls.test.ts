@@ -74,6 +74,14 @@ it("lists empty directories and links, resuming from a deleted directory's raw n
   });
 });
 
+it("reports an exhausted after cursor instead of an empty directory", async () => {
+  const cwd = tempDirs.make("openclaw-ls-cursor-");
+  await fs.writeFile(path.join(cwd, "alpha"), "");
+  const tool = createLsTool(cwd);
+
+  expectText(await tool.execute("exhausted", { after: "zzzz" }), '(no more entries after "zzzz")');
+});
+
 it("cancels a pending listing and releases its listener", async () => {
   const listing = createDeferredCore<DirectoryEntry[]>();
   const reading = createDeferredCore<AbortSignal | undefined>();
