@@ -586,6 +586,50 @@ printf "%s" '\''part*'\'''`;
     );
   });
 
+  it("maps Git Bash arguments back to the submitted PowerShell literal", async () => {
+    const prefix = "echo one | cat | head\ncat - <<EOF && printf suffix\n";
+    const tail = "bash +c -- ''$0 \"$@\"'' /usr/bin/printf ''[%s]\\n'' ''part*'' ''''";
+    const source = "bash.exe -c '" + prefix + "\\\\\nordinary\nEOF\n" + tail + "'";
+    const result = await explainShellCommand(source, { posixSource: false });
+    expectCommand(result.topLevelCommands, [
+      "bash.exe",
+      "-c",
+      prefix + "\\\nordinary\nEOF\nbash +c -- '$0 $@' /usr/bin/printf '[%s]\\n' 'part*' ''",
+    ]);
+    expect(result.nestedCommands.map((step) => step.argv)).toEqual([
+      ["echo", "one"],
+      ["cat"],
+      ["head"],
+      ["cat", "-"],
+      ["printf", "suffix"],
+      ["bash", "+c", "--", "$0 $@", "/usr/bin/printf", "[%s]\\n", "part*", ""],
+    ]);
+    const last = result.nestedCommands.at(-1)!;
+    expect(source.slice(last.span.startIndex, last.span.endIndex)).toBe(tail);
+    expect(last.argvSpans?.map((span) => source.slice(span.startIndex, span.endIndex))).toEqual([
+      "bash",
+      "+c",
+      "--",
+      "''$0 \"$@\"''",
+      "/usr/bin/printf",
+      "''[%s]\\n''",
+      "''part*''",
+      "''''",
+    ]);
+    expect(result.risks.map((risk) => risk.kind)).not.toContain("ambiguous-token-separator");
+  });
+
+  it("inspects the alternate command after a single bracket in a PowerShell literal", async () => {
+    const source = "bash.exe -c '[ a = ${HOME}# || node -e ''console.log(314)'' ]'";
+    const result = await explainShellCommand(source, { posixSource: false });
+    expect(result.nestedCommands.map((step) => step.argv)).toEqual([
+      ["[", "a", "=", "${HOME}#"],
+      ["node", "-e", "console.log(314)", "]"],
+    ]);
+    expect(result.operators?.map((op) => op.kind)).toEqual(["or"]);
+    expectRisk(result.risks, { kind: "inline-eval", command: "node" });
+  });
+
   it("marks redirects heredocs and here-strings as risks", async () => {
     const source = "echo hi > out.txt";
     const redirect = await explainShellCommand(source);

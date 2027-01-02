@@ -20,6 +20,7 @@ import {
 } from "../host-env-security.js";
 import {
   advancePosixInlineOptionScan,
+  isDirectShellPositionalCarrierCommand,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
   resolvePosixShellOptions,
@@ -32,7 +33,12 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { commandSpanHasSeparator, type CommandSpanSourceRange } from "./command-span-scan.js";
-import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
+import {
+  decodeShellText,
+  hasEscapedLineContinuation,
+  hasUnescapedDynamicPattern,
+  shellWordValue,
+} from "./shell-text.js";
 import {
   resolveCommandOperators,
   type LocatedCommand,
@@ -73,6 +79,7 @@ type CommandArgument = {
   span: SourceSpan;
   node: ArgumentNode;
   fragments?: ArgumentNode[];
+  nativeOffsets?: number[];
 };
 
 type CommandArgv = {
@@ -149,6 +156,7 @@ type RedirectedCommand = {
 };
 
 type WalkState = {
+  gitBash?: boolean;
   inspectRedirects?: boolean;
   redirected?: RedirectedCommand;
   posixSource: boolean;
@@ -236,6 +244,9 @@ function advancePosition(
 function decodedSourceOffsets(argument: CommandArgument) {
   const offsets: number[] = [];
   const fragmentEnds = new Map<number, number>();
+  if (argument.nativeOffsets) {
+    return { offsets: argument.nativeOffsets, fragmentEnds };
+  }
   const parts = (argument.fragments ?? [argument.node]).flatMap((node) =>
     node.type === "concatenation" ? node.children : [node],
   );
@@ -336,6 +347,44 @@ function isZeroDescriptor(word: ArgumentNode, source: string, redirected: boolea
   return source[offset] === "<" || source[offset] === ">";
 }
 
+function decodePowerShellBashPattern(source: string, payload: CommandArgument) {
+  const { node, text } = payload;
+  if (
+    node.type !== "concatenation" ||
+    node.endIndex !== source.length ||
+    !/^bash(?:\.exe)?[ \t]+-c[ \t]+$/iu.test(source.slice(0, node.startIndex)) ||
+    !hasUnescapedDynamicPattern(text, false) ||
+    /[‘’‚‛]/u.test(text) ||
+    node.children.some(
+      (part) =>
+        part.type !== "raw_string" ||
+        (part.text.includes('"') && !isDirectShellPositionalCarrierCommand(part.text.slice(1, -1))),
+    )
+  ) {
+    return;
+  }
+  const offsets: number[] = [];
+  let value = "";
+  for (let index = 1; index < text.length - 1; index++) {
+    const ch = text[index];
+    if (ch === '"') {
+      continue;
+    }
+    offsets.push(index);
+    value += ch;
+    if (ch === "'") {
+      index++;
+    } else if (text.startsWith("\\\\", index)) {
+      if (text[index - 1] !== "\n" || text[index + 2] !== "\n") {
+        return;
+      }
+      index++;
+    }
+  }
+  offsets.push(text.length - 1);
+  return { value, offsets };
+}
+
 function argvFromCommand(
   node: TreeSitterNode,
   source: string,
@@ -398,6 +447,21 @@ function argvFromCommand(
       }
       appendCommandArgument(child, parsed, state, adjacent);
       previous = child;
+    }
+    const [flag, payload] = parsed.arguments;
+    if (
+      !state.posixSource &&
+      !state.wrapperPayloadDepth &&
+      flag?.text === "-c" &&
+      payload &&
+      !node.hasError
+    ) {
+      const native = decodePowerShellBashPattern(source, payload);
+      if (native) {
+        parsed.argv[2] = native.value;
+        payload.value = native.value;
+        payload.nativeOffsets = native.offsets;
+      }
     }
     return parsed;
   }
@@ -478,22 +542,22 @@ function parserOwnedCommandSpanRanges(node: TreeSitterNode): CommandSpanSourceRa
   return ranges;
 }
 
-function restoreHeredocBoundary(source: string, start: TreeSitterNode): string {
+function restoreHeredocBoundary(source: string, start: TreeSitterNode, gitBash = false): string {
   const newline = source.indexOf("\n", start.endIndex);
   if (newline < 0 || !source.startsWith("\\", newline + 1)) {
     return source;
   }
   const word = start.parent?.descendantForIndex(newline);
   const end = start.parent?.lastNamedChild;
-  if (
-    word?.type !== "word" ||
-    word.startIndex !== newline ||
-    end?.type !== "heredoc_end" ||
-    end.text.startsWith("\\")
-  ) {
+  if (end?.type !== "heredoc_end" || end.text.startsWith("\\")) {
     return source;
   }
-  const escape = /^\n(\\[^\n])/u.exec(word.text)?.[1];
+  const escape =
+    gitBash && source.startsWith("\\\n", newline + 1)
+      ? "\\"
+      : word?.type === "word" && word.startIndex === newline
+        ? /^\n(\\[^\n])/u.exec(word.text)?.[1]
+        : undefined;
   if (!escape) {
     return source;
   }
@@ -520,7 +584,9 @@ function parseShellInput(source: string, state: WalkState, structure?: string) {
   ) {
     return original;
   }
-  const restored = start.parent?.hasError ? source : restoreHeredocBoundary(source, start);
+  const restored = start.parent?.hasError
+    ? source
+    : restoreHeredocBoundary(source, start, state.gitBash);
   if (restored !== source) {
     tree.delete();
     return { tree: state.parse(source, restored), structure: restored };
@@ -1797,8 +1863,11 @@ function visitNode(
               },
             });
           }
+          const gitBash = Boolean(parsed.arguments[1]?.nativeOffsets);
           walkShellSource(wrapperPayload.command, output, "wrapper-payload", {
             ...state,
+            gitBash,
+            posixSource: state.posixSource || gitBash,
             redirected: undefined,
             actions,
             inFunction: Boolean(trapBody) || state.inFunction,
@@ -2189,7 +2258,11 @@ function walkShellSource(
   context: CommandContext,
   state: WalkState,
 ): void {
-  const parsed = parseShellSource(source, output, state);
+  const structure =
+    state.gitBash && /^\[[ \t]/u.test(source) && /&&|\|\|/u.test(source)
+      ? "x" + source.slice(1)
+      : undefined;
+  const parsed = parseShellSource(source, output, state, structure);
   try {
     walk(source, parsed.tree.rootNode, output, context, parsed.state);
   } finally {

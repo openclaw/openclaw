@@ -104,11 +104,26 @@ describe("exec control command guard", () => {
     "cat - <<EOF extra.txt && printf done\nhello\nEOF",
     "cat - <<EOF extra.txt && printf first || printf second\nhello\nEOF",
     "cat - <<EOF\n\\\\\nhello\nEOF",
+    "cat - <<EOF && printf suffix\n\\\\\nEO\\\nF\nprintf benign\nEOF\nprintf ''part*''",
   ])("keeps ambiguous Git Bash wrappers blocked on Windows: %s", async (script) => {
     await expect(
       detectUnsafeExecControlShellCommand(`bash.exe -c '${script}'`, { platform: "win32" }),
     ).resolves.toBe("ambiguous-command");
   });
+
+  it.each([
+    ["node.exe reviewed.cjs ''part*''", null],
+    ["printf ''part?'' && bash -c ''openclaw channels login''", "channel-login"],
+    ["printf ''part*'' && /approve abc deny", "approve"],
+  ] as const)(
+    "inspects PowerShell-quoted arguments after a Git Bash heredoc: %s",
+    async (tail, kind) => {
+      const command = "bash.exe -c 'echo one | cat | head\ncat - <<EOF\nheader\nEOF\n" + tail + "'";
+      await expect(
+        detectUnsafeExecControlShellCommand(command, { platform: "win32" }),
+      ).resolves.toBe(kind);
+    },
+  );
 
   it("preserves ordinary Git Bash heredocs and recovers dashed POSIX payloads", async () => {
     await expect(
@@ -136,6 +151,7 @@ describe("exec control command guard", () => {
     "bash.exe -c 'echo one | cat | head\ntrue && bash -c ''echo alpha beta'''",
     "bash.exe -c 'echo one | cat | head\nnode -p 1 && echo ok'",
     "bash.exe -c 'bash -c \"echo one | cat | head\ntrue && echo ok\"'",
+    "bash.exe -c 'cat - <<EOF\nhello\nEOF\nnode -e ''console.log(42)'''",
   ])("keeps uncertain Windows wrapper boundaries blocked in %s", async (command) => {
     await expect(detectUnsafeExecControlShellCommand(command, { platform: "win32" })).resolves.toBe(
       "ambiguous-command",

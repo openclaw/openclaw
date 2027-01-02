@@ -4,7 +4,7 @@ export function hasEscapedLineContinuation(text: string): boolean {
   return /\\(?:\r\n|[\r\n])/.test(text);
 }
 
-function hasUnescapedDynamicPattern(text: string): boolean {
+export function hasUnescapedDynamicPattern(text: string, braces = true): boolean {
   for (let index = 0; index < text.length; index += 1) {
     const ch = text[index];
     if (ch === "\\") {
@@ -17,7 +17,7 @@ function hasUnescapedDynamicPattern(text: string): boolean {
     if (ch === "[" && text.indexOf("]", index + 1) > index + 1) {
       return true;
     }
-    if (ch === "{" && text.indexOf("}", index + 1) > index + 1) {
+    if (braces && ch === "{" && text.indexOf("}", index + 1) > index + 1) {
       return true;
     }
   }
