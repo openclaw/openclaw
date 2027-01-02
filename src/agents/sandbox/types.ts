@@ -144,6 +144,8 @@ export type SandboxContext = {
   skillsWorkspaceDir?: string;
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
   workspaceAccess: SandboxWorkspaceAccess;
   runtimeId: string;
@@ -156,17 +158,28 @@ export type SandboxContext = {
   browser?: SandboxBrowserContext;
   fsBridge?: SandboxFsBridge;
   backend?: SandboxBackendHandle;
+  /** Copies sandbox changes to the project folder. Without `defer`, every operation waits for it. */
+  workspaceSync?: {
+    defer: () => void;
+    /** Resolves when the project folder has all changes. Rejects as long as they cannot be copied. */
+    settle: () => Promise<void>;
+    /** Ends `defer`, waits, and reports a failure in the chat. */
+    finish: () => Promise<void>;
+  };
   placement?: true;
   /** Paired node hosting a placed session; its commands are reviewed as host=node commands. */
   placementNodeId?: string;
 };
 
 export type SandboxWorkspaceInfo = {
+  backendId?: SandboxBackendId;
   workspaceDir: string;
   containerWorkdir?: string;
   skillsWorkspaceDir?: string;
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
+  skillsSelectionBound?: boolean;
+  skillsPending?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
   workspaceAccess?: SandboxWorkspaceAccess;
 };

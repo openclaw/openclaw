@@ -13,6 +13,7 @@ final class StatusMenuSessions: NSObject {
     private final class SessionMenu: NSMenu {
         var source: GatewayConnection.ServerLease?
         var sessionKey = ""
+        var agentId: String?
         var previews: [(item: NSMenuItem, title: String, maxLines: Int)] = []
     }
 
@@ -100,7 +101,8 @@ final class StatusMenuSessions: NSObject {
 
         let submenu: SessionMenu
         if let existing = item.submenu as? SessionMenu,
-           existing.source == self.currentCache?.lease, existing.sessionKey == row.key
+           existing.source == self.currentCache?.lease, existing.sessionKey == row.key,
+           row.key != "global" || existing.agentId == row.agentId
         {
             submenu = existing
             self.updateSessionSubmenu(submenu, row: row)
@@ -170,6 +172,7 @@ extension StatusMenuSessions {
         let menu = SessionMenu()
         menu.source = self.currentCache?.lease
         menu.sessionKey = row.key
+        menu.agentId = row.key == "global" ? row.agentId : nil
         menu.autoenablesItems = false
         menu.delegate = StatusMenuHighlightDelegate.shared
         StatusMenuAppearance.pin(menu)
@@ -453,12 +456,13 @@ extension StatusMenuSessions {
               let key = payload["key"],
               let value = payload["value"]
         else { return }
+        let agentId = self.sessionAgentId(for: sender)
         Task {
             await self.performSessionAction(
                 sender,
                 request: OpenClawChatGatewayRequests.patchSession(
                     sessionKey: key,
-                    agentID: nil,
+                    agentID: agentId,
                     label: nil,
                     category: nil,
                     color: .some(value.isEmpty ? nil : value),
@@ -483,12 +487,13 @@ extension StatusMenuSessions {
               let value = payload["value"]
         else { return }
 
+        let agentId = self.sessionAgentId(for: sender)
         Task {
             await self.performSessionAction(
                 sender,
                 request: OpenClawChatGatewayRequests.patchSessionSettings(
                     sessionKey: key,
-                    agentID: nil,
+                    agentID: agentId,
                     thinkingLevel: thinking ? .some(value) : nil,
                     verboseLevel: thinking ? nil : .some(value)),
                 errorTitle: thinking
@@ -505,10 +510,11 @@ extension StatusMenuSessions {
 
     @objc private func resetSession(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
+        let agentId = self.sessionAgentId(for: sender)
         Task {
             await self.performSessionAction(
                 sender,
-                request: OpenClawChatGatewayRequests.resetSession(sessionKey: key, agentID: nil),
+                request: OpenClawChatGatewayRequests.resetSession(sessionKey: key, agentID: agentId),
                 errorTitle: String(localized: "Reset failed"))
             {
                 await SessionActions.confirmDestructiveAction(
@@ -521,10 +527,11 @@ extension StatusMenuSessions {
 
     @objc private func compactSession(_ sender: NSMenuItem) {
         guard let key = sender.representedObject as? String else { return }
+        let agentId = self.sessionAgentId(for: sender)
         Task {
             await self.performSessionAction(
                 sender,
-                request: OpenClawChatGatewayRequests.compactSession(sessionKey: key, agentID: nil, maxLines: 400),
+                request: OpenClawChatGatewayRequests.compactSession(sessionKey: key, agentID: agentId, maxLines: 400),
                 errorTitle: String(localized: "Compact failed"))
             {
                 await SessionActions.confirmDestructiveAction(
@@ -555,6 +562,14 @@ extension StatusMenuSessions {
                     action: String(localized: "Delete"))
             }
         }
+    }
+
+    func sessionAgentId(for sender: NSMenuItem) -> String? {
+        var menu = sender.menu
+        while let current = menu, !(current is SessionMenu) {
+            menu = current.supermenu
+        }
+        return (menu as? SessionMenu)?.agentId
     }
 
     func performSessionAction(

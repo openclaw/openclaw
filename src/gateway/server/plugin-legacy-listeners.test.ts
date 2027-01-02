@@ -9,8 +9,12 @@ import {
 import { text } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { registerDiagnosticTracePropagationBridge } from "../../infra/diagnostic-trace-propagation.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { getWebhookLegacyListener } from "../../plugin-sdk/webhook-ingress.js";
+import {
+  getWebhookLegacyListener,
+  registerWebhookTargetWithPluginRoute,
+} from "../../plugin-sdk/webhook-ingress.js";
 import { readRequestBodyWithLimit } from "../../plugin-sdk/webhook-request-guards.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import {
@@ -302,6 +306,66 @@ describe("legacy channel webhook ports", () => {
     await expectReply(send(1), { status: 503 });
     await retire(server, handoff.release);
     expect(httpServers).toEqual([gatewayServer]);
+  });
+
+  it("omits http.route when a webhook owns target matching and keeps listener descriptors unchanged", async () => {
+    const ends = vi.fn();
+    cleanups.push(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startGatewayHttpSpan: () => (status, _failed, route) => ends(status, route),
+      }),
+    );
+    register({
+      path: "/callback",
+      handler: (req, res) => {
+        res.writeHead(req.url === "/callback?tenant=one" ? 200 : 404).end();
+      },
+    });
+    const targetsByPath = new Map<string, { path: string }[]>();
+    for (const path of ["/Shared-Key/", "/shared-key"]) {
+      const target = registerWebhookTargetWithPluginRoute({
+        targetsByPath,
+        target: { path },
+        route: {
+          registry,
+          pluginId: "fixture",
+          source: "hosted-media",
+          auth: "plugin",
+          match: "prefix",
+          handler: (_req, res) => {
+            res.writeHead(200).end("shared callback");
+          },
+        },
+      });
+      cleanups.push(target.unregister);
+    }
+    await listening();
+    expect(
+      registry.httpRoutes.find((entry) => entry.path === "/callback")?.legacyListeners,
+    ).toEqual([endpoint(1)]);
+    for (const offset of [0, 1]) {
+      for (const [target, status] of [
+        ["/callback?tenant=one", 200],
+        ["/callback", 404],
+        ["/other", 404],
+      ] as const) {
+        ends.mockClear();
+        await expectReply(send(offset, target, { method: "POST" }), { status });
+        expect.soft(ends.mock.calls, target).toEqual([[status, undefined]]);
+      }
+    }
+    ends.mockClear();
+    for (const path of ["/Shared-Key", "/shared-key"]) {
+      await expectReply(send(0, path, { method: "POST" }), {
+        status: 200,
+        body: "shared callback",
+      });
+    }
+    expect(ends.mock.calls).toEqual([
+      [200, undefined],
+      [200, undefined],
+    ]);
   });
 
   it("delivers absolute-form callback targets unchanged to their legacy handler", async () => {

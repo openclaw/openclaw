@@ -12,16 +12,21 @@ export async function createMemoryScopeMatcher(params: {
     excludePaths?: readonly string[];
   };
   files?: Pick<MemoryWorkspaceFiles, "listFiles">;
+  signal?: AbortSignal;
 }): Promise<(indexedPath: string, size?: number) => boolean> {
   const { workspaceDir, settings } = params;
   const key = (relPath: string) => (process.platform === "win32" ? relPath.toLowerCase() : relPath);
+  params.signal?.throwIfAborted();
   const listed = await (params.files?.listFiles ?? listMemoryFiles)(
     workspaceDir,
     settings.extraPaths,
     settings.multimodal,
     undefined,
     settings.excludePaths,
+    undefined,
+    () => params.signal?.throwIfAborted(),
   );
+  params.signal?.throwIfAborted();
   const indexable = new Set(
     listed.map((file) => key(path.relative(workspaceDir, file).replace(/\\/g, "/"))),
   );

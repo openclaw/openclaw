@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { buildConversationRef } from "../../../../src/routing/conversation-ref.ts";
 import {
   resolveChannelSenderAvatarUrl,
   type ChannelSenderAvatarSource,
 } from "./channel-sender-avatar.ts";
-import type { SenderIdentity } from "./sender-label.ts";
+import { resolveMessageSender, type SenderIdentity } from "./sender-label.ts";
 
 const sender: SenderIdentity = {
+  nativeDirectThreadId: null,
   name: "Riley Adams",
   identity: {
     type: "observation",
@@ -41,6 +43,8 @@ describe("observed sender channel portraits", () => {
 
   it.each([
     { provider: "slack" },
+    { threadId: 42 },
+    { accountId: "another-bot" },
     { from: "telegram:1000000002" },
     { chatType: "group" },
     { from: undefined },
@@ -64,6 +68,94 @@ describe("observed sender channel portraits", () => {
     "/__openclaw__/channel-avatar/agent%3Amain%3Amain",
   ])("rejects a noncanonical or unbound route: %s", (channelAvatarUrl) => {
     expect(resolveChannelSenderAvatarUrl(sender, { ...session, channelAvatarUrl })).toBeNull();
+  });
+
+  it("checks the original turn even when a shared session last received a DM from the same sender", () => {
+    const source = {
+      channel: "telegram",
+      accountId: "sample-bot",
+      peerId: "1000000001",
+      kind: "direct" as const,
+    };
+    const direct = { channel: source.channel, conversationRef: buildConversationRef(source) };
+    const photo = (transport: unknown, senderId = source.peerId) =>
+      resolveChannelSenderAvatarUrl(
+        resolveMessageSender({
+          senderId,
+          senderName: sender.name,
+          senderIdentity: sender.identity,
+          transport,
+        })!,
+        session,
+      );
+    expect(photo(direct)).toContain("sender=1000000001");
+    expect(photo(direct, "1000000002")).toBeNull();
+    for (const transport of [
+      undefined,
+      {},
+      { ...direct, threadId: "42" },
+      { ...direct, accountId: "other" },
+      { ...direct, channel: "other" },
+      { ...direct, conversationRef: buildConversationRef({ ...source, kind: "group" }) },
+      { ...direct, conversationRef: buildConversationRef({ ...source, peerId: "1000000002" }) },
+      { ...direct, conversationRef: buildConversationRef({ ...source, accountId: "other" }) },
+      { ...direct, conversationRef: buildConversationRef({ ...source, threadId: "42" }) },
+    ]) {
+      expect(photo(transport)).toBeNull();
+    }
+  });
+
+  it("matches a private topic only when the turn, direct reference and origin agree", () => {
+    const source = {
+      channel: "telegram",
+      accountId: "sample-bot",
+      peerId: "1000000001",
+      kind: "direct" as const,
+      threadId: "42",
+    };
+    const topic = {
+      channel: source.channel,
+      threadId: source.threadId,
+      conversationRef: buildConversationRef(source),
+    };
+    const photo = (
+      transport: unknown,
+      threadId?: string | number,
+      chatType: "direct" | "group" = "direct",
+    ) =>
+      resolveChannelSenderAvatarUrl(
+        resolveMessageSender({
+          senderId: source.peerId,
+          senderIdentity: sender.identity,
+          transport,
+        })!,
+        { ...session, origin: { ...session.origin, threadId, chatType } },
+      );
+    expect(photo(topic, 42)).toContain("sender=1000000001");
+    expect(photo(topic, "42")).toEqual(photo(topic, 42));
+    expect(photo(topic)).toBeNull();
+    expect(photo(topic, 43)).toBeNull();
+    expect(photo(topic, 42, "group")).toBeNull();
+    const rootRef = buildConversationRef({ ...source, threadId: undefined });
+    expect(photo({ ...topic, threadId: "", conversationRef: rootRef }, "")).toBeNull();
+    for (const transport of [
+      { ...topic, threadId: undefined },
+      { ...topic, threadId: 42 },
+      { ...topic, threadId: "43" },
+      { ...topic, conversationRef: undefined },
+      { ...topic, conversationRef: rootRef },
+      { ...topic, conversationRef: buildConversationRef({ ...source, threadId: "43" }) },
+      {
+        ...topic,
+        conversationRef: buildConversationRef({
+          ...source,
+          kind: "group",
+          peerId: "-123:topic:42",
+        }),
+      },
+    ]) {
+      expect(photo(transport, 42)).toBeNull();
+    }
   });
 
   it("never substitutes a channel photo for a profile or unattributed sender", () => {

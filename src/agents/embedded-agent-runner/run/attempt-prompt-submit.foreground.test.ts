@@ -142,6 +142,7 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
       },
       prepareSystemPromptUpdate,
     });
+    const onForegroundRequest = vi.fn();
     let reloaded = false;
     session.agent.subscribe(async (event) => {
       if (event.type !== "turn_end" || reloaded) {
@@ -181,12 +182,14 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
       activeSession: session,
       prependContext: undefined,
       appendContext: undefined,
+      onForegroundRequest,
       persistToolResultProjections: () =>
         persistSessionSystemPrompt(input.sessionPromptState, (kind, data) =>
           sessionManager.appendCustomEntryAsync(kind, data),
         ),
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
     });
+    expect(onForegroundRequest).toHaveBeenCalledTimes(2);
     expect(reloaded).toBe(true);
     expect(requests).toEqual([pinnedPrompt, pinnedPrompt]);
   } finally {

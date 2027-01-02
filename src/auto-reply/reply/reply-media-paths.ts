@@ -144,6 +144,7 @@ type ReplyMediaSourcePreparationParams = {
   messageProvider?: string;
   accountId?: string;
   requesterOrigin?: RequesterOrigin;
+  requesterIsOwner?: boolean;
   requesterSenderId?: string;
   requesterSenderName?: string;
   requesterSenderUsername?: string;
@@ -154,6 +155,7 @@ type ReplyMediaSourcePreparationParams = {
   workspaceMediaAccess?: OutboundMediaAccess;
   htmlPublication?: "explicit";
   workspaceMediaRoot?: string;
+  sourceRoot?: string;
   localMediaMaxBytes?: number;
 };
 
@@ -268,6 +270,7 @@ export function createReplyMediaSourcePreparer(
       requesterSenderUsername: params.requesterSenderUsername,
       requesterSenderE164: params.requesterSenderE164,
       requesterOrigin: params.requesterOrigin,
+      requesterIsOwner: params.requesterIsOwner,
     });
     const localMediaMaxBytes = params.localMediaMaxBytes;
     const persistPromise = (async () => {
@@ -324,7 +327,7 @@ export function createReplyMediaSourcePreparer(
     media: string,
     sessionWorkspaceDir?: string,
     workspaceDir?: string,
-    sourceRoot?: string,
+    sourceRoot = params.sourceRoot,
   ): Promise<PreparedReplyMediaSource> => {
     const persisted = await persistLocalReplyMedia(
       media,

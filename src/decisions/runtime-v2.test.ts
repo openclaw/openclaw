@@ -147,10 +147,7 @@ it.each([1, 2] as const)(
         ...(version === 2 ? { costUsd: 0 } : {}),
       }),
     ]);
-    expect(result).toMatchObject({
-      shouldPruneTools: true,
-      status: "proposed",
-    });
+    expect(result).toBe("text-only");
     const status = host.registry.decisionProviders[0]!.host.inspect(assistanceConfig);
     expect(status).toMatchObject({ activeRequests: 0, callable: true });
     if (version === 2) {
@@ -200,7 +197,7 @@ it.each([1, 2] as const)(
         expect(calls).toBe(index + 1);
       }
       await expectOverloaded("optional");
-      expect(await prefilter()).toMatchObject({ status: "unavailable", shouldPruneTools: false });
+      expect(await prefilter()).toBe("unavailable");
       expect(calls).toBe(3);
       const fourth = evaluate(providerVersion, {
         ...options(),
@@ -215,7 +212,7 @@ it.each([1, 2] as const)(
       const rejected = expect(pending[0]!).rejects.toBe(reason);
       cancelled.abort(reason);
       expect(providerHost.inspect(config).activeRequests).toBe(4);
-      expect(await prefilter()).toMatchObject({ status: "unavailable", shouldPruneTools: false });
+      expect(await prefilter()).toBe("unavailable");
       expect(calls).toBe(4);
       await expect(evaluate(2, options())).resolves.toEqual(overloaded);
       release[0]!.resolve();

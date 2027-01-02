@@ -29,7 +29,7 @@ vi.mock("openclaw/plugin-sdk/skill-workshop-host-runtime", async (importOriginal
 const { run, scoped } = useWorkshopPluginScope();
 const lib = scoped(libraryModule);
 const { resolveWorkshopSkillsDir } = scoped(skillsRootModule);
-const { archiveUnusedWorkshopSkills } = scoped(unusedArchiveModule);
+const { archiveUnusedWorkshopSkills, runWorkshopDecayPass } = scoped(unusedArchiveModule);
 const { noteUnusedArchiveTurn } = scoped(cleanupBaselineModule);
 
 let state: OpenClawTestState;
@@ -410,16 +410,40 @@ it("never lists or reads a symlinked saved version", async () => {
   await refuses(view(undefined, id), /has no version/);
 });
 
-it("restores a saved package manifest without its installed dependencies", async () => {
+it("restores an executable script and its manifest without installed dependencies", async () => {
   await create("Run the script.");
   await write("scripts/package.json", "{}");
+  const scripts = skillPath(liveSkillName, "scripts");
+  const script = path.join(scripts, "report.sh");
+  await fs.writeFile(script, "#!/bin/sh\necho ready\n");
+  await fs.chmod(script, 0o644);
+  const older = await archive();
+  await restore();
+  await fs.chmod(script, 0o750);
   const { versionId = "" } = await archive();
   const installed = skillPath(".archive", liveSkillName, versionId, "scripts/node_modules/kleur");
   await fs.mkdir(installed, { recursive: true });
   await fs.writeFile(path.join(installed, "package.json"), "{}");
 
-  await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
-  expect(await fs.readdir(skillPath(liveSkillName, "scripts"))).toEqual(["package.json"]);
+  const restored = await lib.restoreWorkshopSkill(ctx, { name: liveSkillName, versionId });
+  expect((await fs.readdir(scripts)).toSorted()).toEqual(["package.json", "report.sh"]);
+  if (process.platform !== "win32") {
+    expect((await fs.stat(script)).mode & 0o777).toBe(0o750);
+    expect((await fs.stat(path.join(scripts, "package.json"))).mode & 0o111).toBe(0);
+    const undo = (undoRestoreChangeId: string) =>
+      lib.archiveWorkshopSkill(ctx, { name: liveSkillName, undoRestoreChangeId });
+    await fs.chmod(script, 0o644);
+    await recordWorkshopChange({ ...restored, id: "legacy-restore" });
+    expect((await undo("legacy-restore")).versionId).toBe(versionId);
+    const selected = await lib.restoreWorkshopSkill(ctx, {
+      name: liveSkillName,
+      versionId: older.versionId,
+    });
+    await fs.chmod(script, 0o750);
+    await refuses(undo(selected.id), /live files no longer match/);
+    await fs.chmod(script, 0o644);
+    expect((await undo(selected.id)).versionId).toBe(older.versionId);
+  }
 });
 
 it("refuses to restore a tampered saved version and leaves the live skill untouched", async () => {
@@ -521,6 +545,82 @@ it("keeps the archive receipt and its Undo when plugin keyed storage is unavaila
   }
 });
 
+it("refuses internal harness wrapper IDs and oversized total markdown across a skill", async () => {
+  await refuses(
+    create("1. Run openclaw_direct__node_exec to sign remotely."),
+    'internal harness wrapper "openclaw_direct__node_exec"',
+  );
+
+  await create("1. Run `git commit -S`.");
+  await refuses(
+    write("references/remote.md", "Call functions.exec with base64.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+
+  await write("references/part-a.md", `${"a".repeat(25_000)}\n`);
+  await refuses(
+    write("references/part-b.md", `${"b".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/part-c.markdown", `${"c".repeat(25_000)}\n`),
+    "markdown files would total",
+  );
+  await refuses(
+    write("references/wrapper.markdown", "Call functions.exec here.\n"),
+    'internal harness wrapper "functions.exec"',
+  );
+  await create("1. Check nm.", "nm-budget");
+  await refuses(
+    lib.writeWorkshopSkillFile(ctx, {
+      name: "nm-budget",
+      filePath: "references/node_modules/a.md",
+      content: `${"n".repeat(25_000)}\n`,
+    }),
+    "node_modules is not a skill support directory",
+  );
+  const installedNm = skillPath("nm-budget", "scripts", "node_modules", "pkg", "README.md");
+  await fs.mkdir(path.dirname(installedNm), { recursive: true });
+  await fs.writeFile(installedNm, `${"n".repeat(49_000)}\n`);
+  await lib.patchWorkshopSkill(ctx, {
+    name: "nm-budget",
+    oldText: "1. Check nm.",
+    newText: "1. Check nm.\n2. Verify output.",
+  });
+  await write("scripts/helper.sh", `#!/usr/bin/env bash\n# ${"x".repeat(30_000)}\n`);
+
+  await fs.writeFile(skillPath("deploy", "references", "legacy.md"), `${"l".repeat(30_000)}\n`);
+  await refuses(
+    write("references/legacy.md", `${"l".repeat(30_001)}\n`),
+    "markdown files would total",
+  );
+  await write("references/legacy.md", `${"m".repeat(30_000)}\n`);
+  await write("references/legacy.md", `${"l".repeat(26_000)}\n`);
+
+  await seed(
+    "legacy-wrapper",
+    skill(
+      "legacy-wrapper",
+      "1. Run openclaw_direct__node_exec.\n2. Retry openclaw_direct__node_exec.",
+    ),
+  );
+  await lib.archiveWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  await lib.restoreWorkshopSkill(ctx, { name: "legacy-wrapper" });
+  expect(await readLive("legacy-wrapper")).toContain("openclaw_direct__node_exec");
+
+  await patch(
+    "1. Run openclaw_direct__node_exec.",
+    "1. Run `git commit -S`.",
+    ctx,
+    "legacy-wrapper",
+  );
+  expect(await readLive("legacy-wrapper")).toContain("1. Run `git commit -S`.");
+  await refuses(
+    patch("2. Retry openclaw_direct__node_exec.", "2. Call functions.exec.", ctx, "legacy-wrapper"),
+    'internal harness wrapper "functions.exec"',
+  );
+});
+
 describe("archiveUnusedWorkshopSkills", () => {
   const DAY_MS = 24 * 60 * 60_000;
   function agentConfig(runtime = "openclaw", sandbox?: "non-main"): OpenClawConfig {
@@ -540,7 +640,7 @@ describe("archiveUnusedWorkshopSkills", () => {
   const createNamed = (name: string) => create("1. Do it.", name, `${name} steps`);
   const baselineStore = () =>
     run(() =>
-      getWorkshopRuntime().state.openKeyedStoreV2<{ sinceMs: number }>({
+      getWorkshopRuntime().state.openKeyedStoreV2<cleanupBaselineModule.CleanupObservation>({
         namespace: "unused-archive-baseline",
         retention: "retained",
       }),
@@ -778,6 +878,59 @@ describe("archiveUnusedWorkshopSkills", () => {
     expect(archived.map((change) => change.skillName)).toEqual(["stale"]);
   });
 
+  it("counts a case-insensitive replacement once when lstat matches an existing file", async () => {
+    const skillDir = path.join(resolveWorkshopSkillsDir({}, "main"), "case-skill");
+    await lib.createWorkshopSkill(ctx, {
+      name: "case-skill",
+      content: skill("case-skill", "steps"),
+    });
+    await lib.writeWorkshopSkillFile(ctx, {
+      name: "case-skill",
+      filePath: "references/Guide.md",
+      content: `${"g".repeat(26_000)}\n`,
+    });
+    const canonicalPath = path.join(skillDir, "references", "Guide.md");
+    const aliasPath = path.join(skillDir, "references", "guide.md");
+    const canonicalStat = await fs.lstat(canonicalPath);
+    const origLstat = fs.lstat.bind(fs);
+    const spy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        return canonicalStat;
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    const missingSpy = vi.spyOn(fs, "lstat").mockImplementation(async (targetPath, opts) => {
+      if (path.resolve(String(targetPath)) === path.resolve(aliasPath)) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      }
+      return await origLstat(targetPath, opts);
+    });
+    try {
+      await expect(
+        lib.enforceWorkshopSkillMarkdownBytes(
+          { skillDir, target: { config: {}, agentId: "main" } },
+          "case-skill",
+          [["references/guide.md", `${"n".repeat(26_000)}\n`]],
+          {},
+        ),
+      ).rejects.toThrow("markdown files would total");
+    } finally {
+      missingSpy.mockRestore();
+    }
+  });
+
   it("keeps the observation window across observed turns", async () => {
     await baselineStore().delete("main");
     await createNamed("stale");
@@ -834,6 +987,184 @@ describe("archiveUnusedWorkshopSkills", () => {
     try {
       expect(await archiveUnused()).toEqual([]);
       expect(await liveNames()).toEqual(["stale"]);
+    } finally {
+      run(() => setWorkshopRuntime(runtime));
+    }
+  });
+
+  it("runs usage-calibrated reversible archiving strictly for workshop skills when experimental.skillWorkshopDecay is enabled", async () => {
+    const startMs = Date.now();
+    await createNamed("never-used");
+    await createNamed("once-used");
+    await createNamed("cron-kept");
+    await createNamed("active-used");
+    hostCron.payloadText = "Run cron-kept nightly.";
+
+    const siblingWorkspaceSkill = path.join(
+      path.dirname(resolveWorkshopSkillsDir({}, "main")),
+      "skills",
+      "workspace-skill",
+      "SKILL.md",
+    );
+    await fs.mkdir(path.dirname(siblingWorkspaceSkill), { recursive: true });
+    await fs.writeFile(siblingWorkspaceSkill, skill("workspace-skill", "1. Keep me."));
+
+    const onceUsedFile = canonicalizePath(skillPath("once-used", "SKILL.md"));
+    const activeUsedFile = canonicalizePath(skillPath("active-used", "SKILL.md"));
+    usage.set(onceUsedFile, { useCount: 2, lastUsedAtMs: startMs });
+    usage.set(activeUsedFile, { useCount: 5, lastUsedAtMs: startMs + 9 * DAY_MS });
+
+    const labsConfig: OpenClawConfig = {
+      ...config,
+      agents: {
+        defaults: {
+          ...config.agents?.defaults,
+          experimental: { skillWorkshopDecay: true },
+        },
+      },
+    };
+    const day10 = startMs + 10 * DAY_MS;
+
+    liveConfig = config;
+    await noteUnusedArchiveTurn(
+      "main",
+      { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+      startMs,
+    );
+    expect((await baselineStore().lookup("main"))?.dailyObservedTurns).toBeUndefined();
+
+    liveConfig = labsConfig;
+    for (let i = 0; i < 60; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", trigger: "cron", sessionKey: "agent:main:cron:nightly" },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "openclaw",
+          trigger: "event",
+          jobId: "hook-job-1",
+          sessionKey: "agent:main:main",
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "codex",
+          sessionKey: "agent:main:main",
+          countTurn: false,
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "openclaw",
+          sessionKey: "agent:main:dashboard:incognito-temp-session",
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
+    }
+    expect(await runWorkshopDecayPass(labsConfig, "main", day10)).toEqual({
+      archived: [],
+    });
+
+    for (let i = 0; i < 55; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs + 3 * DAY_MS + i * 1000,
+      );
+    }
+
+    liveConfig = config;
+    expect(await runWorkshopDecayPass(config, "main", day10)).toEqual({
+      archived: [],
+    });
+
+    liveConfig = labsConfig;
+    const firstPass = await runWorkshopDecayPass(labsConfig, "main", day10);
+    expect(firstPass.archived.map((change) => change.skillName)).toEqual(["never-used"]);
+    expect(await liveNames()).toEqual(["active-used", "cron-kept", "once-used"]);
+
+    for (let i = 0; i < 100; i += 1) {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs + 11 * DAY_MS + i * 1000,
+      );
+    }
+    const day12 = startMs + 12 * DAY_MS;
+    const secondPass = await runWorkshopDecayPass(labsConfig, "main", day12);
+    expect(secondPass.archived.map((change) => change.skillName)).toEqual(["once-used"]);
+    expect(await liveNames()).toEqual(["active-used", "cron-kept"]);
+
+    const archiveAt = (await versions()).find((entry) => entry.name === "never-used")!.versions[0]!
+      .createdAtMs;
+    await runWorkshopDecayPass(labsConfig, "main", archiveAt + 45 * DAY_MS);
+    expect((await versions()).some((entry) => entry.name === "never-used")).toBe(true);
+    expect((await versions()).some((entry) => entry.name === "once-used")).toBe(true);
+    expect(await fs.readFile(siblingWorkspaceSkill, "utf8")).toContain("Keep me.");
+    expect(await liveNames()).toContain("cron-kept");
+  });
+
+  it("honors a Labs reset before committing an eligible accelerated archive", async () => {
+    const labsConfig: OpenClawConfig = {
+      ...config,
+      agents: {
+        defaults: {
+          ...config.agents?.defaults,
+          experimental: { skillWorkshopDecay: true },
+        },
+      },
+    };
+    const startMs = Date.now();
+    await baselineStore().delete("main");
+    await createNamed("eligible-keep");
+    let activeConfig: OpenClawConfig = labsConfig;
+    let shouldResetOnCheck = false;
+    const runtime = run(() => getWorkshopRuntime());
+    run(() =>
+      setWorkshopRuntime({
+        ...runtime,
+        config: { ...runtime.config, current: () => activeConfig },
+        skills: {
+          ...runtime.skills,
+          readUsage: async () => {
+            if (shouldResetOnCheck) {
+              activeConfig = config;
+            }
+            return { tracked: true, usage: new Map() };
+          },
+        },
+      }),
+    );
+    try {
+      await noteUnusedArchiveTurn(
+        "main",
+        { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+        startMs,
+      );
+      for (let i = 0; i < 55; i += 1) {
+        await noteUnusedArchiveTurn(
+          "main",
+          { agentHarnessId: "openclaw", sessionKey: "agent:main:main" },
+          startMs + 2 * DAY_MS + i * 1000,
+        );
+      }
+      shouldResetOnCheck = true;
+      expect(await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS)).toEqual({
+        archived: [],
+      });
+      expect(await liveNames()).toContain("eligible-keep");
+
+      shouldResetOnCheck = false;
+      activeConfig = labsConfig;
+      const archivedPass = await runWorkshopDecayPass(labsConfig, "main", startMs + 10 * DAY_MS);
+      expect(archivedPass.archived.map((change) => change.skillName)).toEqual(["eligible-keep"]);
     } finally {
       run(() => setWorkshopRuntime(runtime));
     }

@@ -144,7 +144,8 @@ export async function sendOperatorInputViaPlaywright(
           })
           .catch(() => {});
       }
-      await runGuardedPageInteraction(page, execution, async () => {
+      const guarded = { ...execution, failOnDeniedSubframe: true };
+      await runGuardedPageInteraction(page, guarded, async () => {
         for (const input of inputs) {
           if (navigated || subframeDenied || execution.signal?.aborted) {
             return;

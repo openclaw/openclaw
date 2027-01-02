@@ -16,7 +16,7 @@ Manage isolated agents. Each agent has its own workspace, credentials, and routi
 openclaw agents list
 openclaw agents list --bindings
 openclaw agents add work --workspace ~/.openclaw/workspace-work
-openclaw agents add work --workspace ~/.openclaw/workspace-work --bind telegram:*
+openclaw agents add work --workspace ~/.openclaw/workspace-work --bind "telegram:*"
 openclaw agents add ops --workspace ~/.openclaw/workspace-ops --bind telegram:ops --non-interactive
 openclaw agents add research --role researcher --non-interactive
 openclaw agents team create --non-interactive
@@ -93,9 +93,9 @@ Create a chief of staff with a researcher, writer, and reviewer. Stop the local 
 | Flag                     | Default                     | Description                                                             |
 | ------------------------ | --------------------------- | ----------------------------------------------------------------------- |
 | `--preset <name>`        | `team`                      | Team preset. `team` is the only one.                                    |
-| `--coordinator <id>`     | `coordinator`               | Coordinator agent ID.                                                   |
+| `--coordinator <id>`     | `coordinator`               | Coordinator ID. Omit for the default. A blank value fails.              |
 | `--prefix <p>`           | none                        | Prefix for all four IDs, such as `editorial-researcher`.                |
-| `--workspace-root <dir>` | default workspace directory | Parent directory for the four workspaces.                               |
+| `--workspace-root <dir>` | default workspace directory | Parent of all four workspaces. Omit for the default. Blank values fail. |
 | `--non-interactive`      |                             | Do not prompt.                                                          |
 | `--json`                 |                             | Print the created agents, paths, `coordinatorId`, and `ambientOwnerId`. |
 

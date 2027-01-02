@@ -112,6 +112,31 @@ describe("memory actor pending input custody", () => {
     expect([...state.pendingInputs.keys()]).toEqual(["key-1", scope.idempotencyKey]);
   });
 
+  it("stores an edited message in the original's place and keeps only one of them", () => {
+    const { state, pending, stageInput, stageMany } = fixture();
+    stageMany(2);
+    const original = state.pendingInputs.get("key-1");
+    const replace = (name: string) =>
+      pending.mutate(
+        stageInput({
+          idempotencyKey: name,
+          inputId: name,
+          runId: name,
+          replacesIdempotencyKey: "key-1",
+        }),
+      );
+    replace("edited");
+    const rows = () => [...state.pendingInputs.values()].toSorted((a, b) => a.seq - b.seq);
+    expect(rows()).toMatchObject([
+      { run_id: "edited", state: "queued", accepted_at: original?.accepted_at },
+      { run_id: "run-2", state: "queued" },
+      { run_id: "run-1", state: "cancelled", end_cause: "delete" },
+    ]);
+    const before = structuredClone(rows());
+    expect(() => replace("second-edit")).toThrow("no longer waiting");
+    expect(rows()).toEqual(before);
+  });
+
   it("reads its writes and adopts the canonical input when a retry proposes new bytes", () => {
     const { state, pending, stageInput, source } = fixture();
     const before = stageInput();

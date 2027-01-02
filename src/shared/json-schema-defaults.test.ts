@@ -30,6 +30,21 @@ it("validates primitive keyword shapes in their established error order", () => 
   shapeError({ title: undefined, maximum: undefined, minLength: undefined, readOnly: undefined });
 });
 
+it("rejects non-finite numeric schema keywords", () => {
+  for (const [schema, expected] of [
+    [{ maximum: Number.NaN }, "maximum: expected number"],
+    [{ minimum: Number.POSITIVE_INFINITY }, "minimum: expected number"],
+    [{ exclusiveMinimum: Number.NEGATIVE_INFINITY }, "exclusiveMinimum: expected number"],
+    [{ exclusiveMaximum: Number.NEGATIVE_INFINITY }, "exclusiveMaximum: expected number"],
+    [{ multipleOf: Number.NaN }, "multipleOf: expected number"],
+    [{ multipleOf: Number.POSITIVE_INFINITY }, "multipleOf: expected number"],
+    [{ multipleOf: 0 }, "multipleOf: expected positive number"],
+  ] as const) {
+    shapeError(schema, expected);
+  }
+  shapeError({ minimum: 0, maximum: 10, multipleOf: 0.5 });
+});
+
 const readPollution = () => (Object.prototype as Record<string, unknown>).polluted;
 const polluting = { type: "object", properties: { polluted: { default: "yes" } } };
 

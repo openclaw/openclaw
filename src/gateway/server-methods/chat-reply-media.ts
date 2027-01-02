@@ -1,7 +1,10 @@
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { isAudioFileName } from "@openclaw/media-core/mime";
 import { isCloudWorkerPlacementState } from "../../../packages/gateway-protocol/src/schema/session-placement-state.js";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-operator-authority.types.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
+import { participationAllowsTool } from "../../agents/participation-ceiling.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionPermissionCoreToolPolicy } from "../../agents/session-permission-exec-mode.js";
 import { resolveEffectiveToolFsWorkspaceOnly } from "../../agents/tool-fs-policy.js";
 import {
@@ -60,7 +63,12 @@ export type WebchatReplyMediaRequesterContext = Pick<
   | "GroupSpace"
   | "Provider"
   | "Surface"
-> & { workerPermissions?: Pick<SessionEntry, "permissionMode"> };
+> &
+  Pick<Partial<AdmittedRunOperatorAuthority>, "participationCeiling"> & {
+    ownerOrigin?: RequesterOrigin;
+    workerPermissions?: Pick<SessionEntry, "permissionMode">;
+    startConfig?: OpenClawConfig;
+  };
 
 type WebchatReplyMediaScope = {
   workerPermissions?: Pick<SessionEntry, "permissionMode">;
@@ -76,6 +84,8 @@ type WebchatReplyMediaScope = {
 
 function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterContext) {
   return {
+    requesterOrigin: requester?.ownerOrigin,
+    requesterIsOwner: requester?.ownerOrigin !== undefined,
     requesterSenderId: requester?.SenderId,
     requesterSenderName: requester?.SenderName,
     requesterSenderUsername: requester?.SenderUsername,
@@ -99,7 +109,7 @@ function webchatReplyMediaAuthority(
       entry?.lifecycleRevision,
       entry?.execNode,
       entry?.repositoryWorkspaceId,
-      workspace.remote,
+      workspace.managedOnly,
       workspace.workspaceDir,
       ...(scope.workerPermissions
         ? []
@@ -126,11 +136,12 @@ export function captureWebchatReplyMediaAuthority(
 }
 
 export async function captureWebchatReplyMediaScope(
-  params: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
+  request: Omit<WebchatReplyMediaScope, "sessionEntry"> & {
     sessionKey: string;
     sessionLoadOptions?: Parameters<typeof loadIncognitoGatewaySessionEntryReadOnly>[1];
   },
 ) {
+  const params = { ...request, cfg: request.requesterContext?.startConfig ?? request.cfg };
   const workerPermissions = params.workerPermissions ?? params.requesterContext?.workerPermissions;
   const readPlacement = (entry: SessionEntry | undefined) =>
     entry?.sessionId && !entry.execNode && !entry.repositoryWorkspaceId
@@ -328,23 +339,29 @@ function resolveWebchatReplyWorkspace(
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
   const entry = params.sessionEntry;
-  const remote = Boolean(
+  const participation = params.requesterContext?.participationCeiling;
+  const managedOnly = Boolean(
+    (participation && !participationAllowsTool(participation, "read")) ||
     entry?.execNode ||
     entry?.deviceFolder ||
     entry?.repositoryWorkspaceId ||
     isCloudWorkerPlacementState(placement?.state),
   );
   return {
-    remote,
+    managedOnly,
     workspaceDir:
-      !remote && entry
-        ? (entry.sessionRoot ??
+      !managedOnly && entry
+        ? (participation?.source?.root ??
+          entry.sessionRoot ??
           resolveSessionWorkspaceRoots(params.cfg, params.agentId, entry).root)
         : resolveAgentWorkspaceDir(params.cfg, params.agentId),
   };
 }
 
 function resolveWebchatReplyWorkspaceOnly(params: WebchatReplyMediaScope): boolean {
+  if (params.requesterContext?.participationCeiling) {
+    return true;
+  }
   const mode = params.sessionEntry?.permissionMode;
   return mode
     ? resolveSessionPermissionCoreToolPolicy({ mode }).workspaceOnly
@@ -354,8 +371,8 @@ function resolveWebchatReplyWorkspaceOnly(params: WebchatReplyMediaScope): boole
 export function getWebchatReplyMediaLocalRoots(
   params: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> & { storePath?: string },
 ): readonly string[] {
-  const { remote, workspaceDir } = params.workspace;
-  if (remote) {
+  const { managedOnly, workspaceDir } = params.workspace;
+  if (managedOnly) {
     return [getMediaDir()];
   }
   const workspaceRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId, workspaceDir);
@@ -409,30 +426,50 @@ export async function normalizeWebchatReplyMediaPathsForDisplay(
     ) {
       return params.payloads;
     }
-    const { remote, workspaceDir } = params.workspace;
+    const { managedOnly, workspaceDir } = params.workspace;
     if (!workspaceDir) {
       return params.payloads;
     }
     const assertCurrent = captureChannelReadAuthority();
-    const { createReplyMediaPathNormalizer } =
+    const { applyPreparedReplyMedia, createReplyMediaSourcePreparer } =
       await import("../../auto-reply/reply/reply-media-paths.js");
     assertCurrent?.();
     const workspaceOnly = resolveWebchatReplyWorkspaceOnly(params);
-    const normalizeMediaPaths = createReplyMediaPathNormalizer(
-      {
-        cfg: params.cfg,
-        sessionKey: params.sessionKey,
-        agentId: params.agentId,
-        workspaceDir,
-        sessionWorkspaceDir: workspaceOnly && !remote ? workspaceDir : undefined,
-        workspaceOnly,
-        allowHostWorkspace: !remote,
-        accountId: params.accountId,
-        ...resolveRequesterPolicyContext(params.requesterContext),
-        localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
-      },
-      params.readSource,
-    );
+    const createPreparer = (sourceRoot?: string) =>
+      createReplyMediaSourcePreparer(
+        {
+          sourceRoot,
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          workspaceDir,
+          sessionWorkspaceDir: workspaceOnly && !managedOnly ? workspaceDir : undefined,
+          workspaceOnly,
+          allowHostWorkspace: !managedOnly,
+          accountId: params.accountId,
+          ...resolveRequesterPolicyContext(params.requesterContext),
+          localMediaMaxBytes: WEBCHAT_LOCAL_MEDIA_MAX_BYTES,
+        },
+        params.readSource,
+      );
+    const prepareCreated = createPreparer();
+    const prepareNamed = params.requesterContext?.participationCeiling
+      ? createPreparer(workspaceDir)
+      : undefined;
+    const normalizeMediaPaths = async (payload: ReplyPayload) => {
+      const urls = resolveSendableOutboundReplyParts(payload).mediaUrls;
+      const created = getReplyPayloadMetadata(payload)?.toolCreatedMediaUrls;
+      const named =
+        prepareNamed && !payload.trustedLocalMedia
+          ? collectReplyMediaEntries(payload, urls).flatMap(({ url, attachment }) =>
+              attachment?.trustedLocalMedia || created?.includes(url) ? [] : [url],
+            )
+          : [];
+      return applyPreparedReplyMedia(payload, [
+        ...(await prepareCreated(urls.filter((url) => !named.includes(url)))),
+        ...((await prepareNamed?.(named)) ?? []),
+      ]);
+    };
     const normalized: ReplyPayload[] = [];
     for (const payload of params.payloads) {
       if (payload.sensitiveMedia === true) {

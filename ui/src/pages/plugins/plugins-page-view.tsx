@@ -17,6 +17,7 @@ import {
   pathForPluginSettings,
   pathForRoute,
 } from "../../app-route-paths.ts";
+import { ShellComponentBoundary } from "../../app/app-shell-component-boundary.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import {
   SettingsLoadingSkeleton,
@@ -24,7 +25,6 @@ import {
   SettingsPageHeader,
 } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { WizardLogin } from "../../components/wizard-login-controller.tsx";
 import {
   currentConfigRead,
   resolveEditableSnapshotConfig,
@@ -54,6 +54,9 @@ import { PluginRetryError } from "./settings-retry-error.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { PluginSkillPreview, renderPluginSkillsSection } from "./skill-preview.tsx";
 
+const WizardLogin = lazy(() => import("../../components/wizard-login-controller.tsx"), {
+  export: "WizardLogin",
+});
 const PluginSettingsDetail = lazy(() => import("./settings-view.tsx"), {
   export: "renderPluginSettingsDetail",
 });
@@ -117,6 +120,7 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     return `${location.pathname}${location.search}`;
   };
   let catalogPanel!: HTMLDivElement;
+  let installedOrigin: { id: string; epoch: number } | undefined;
   let returnPosition: { top: number; selection: string } | undefined;
   const catalogSelection = () => {
     const state = discovery();
@@ -274,25 +278,40 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
   }));
 
   function CatalogInventory() {
+    const origin = installedOrigin;
+    installedOrigin = undefined;
     const catalogRead = createMemo(() => props.page.catalogRead());
     const loading = () => {
       latest(catalogRead);
       return page().routeLoading() || isPending(catalogRead);
     };
-    return <Inventory loading={loading()} />;
+    return (
+      <Inventory
+        loading={loading()}
+        returnPluginId={
+          origin?.epoch === page().gateway.epoch && !page().routeData?.location.hash
+            ? origin.id
+            : undefined
+        }
+      />
+    );
   }
 
-  function Inventory(inventoryProps: { loading: boolean }) {
+  function Inventory(inventoryProps: { loading: boolean; returnPluginId?: string }) {
     return (
       <PluginSettingsInventory
         {...shared()}
         loading={inventoryProps.loading}
+        returnPluginId={inventoryProps.returnPluginId}
         tab={page().settingsTab()}
         query={query()}
         onTabChange={actions.selectSettingsTab}
         onQueryChange={setQuery}
         pluginHref={(pluginId) => pathForPluginSettings(pluginId, page().context.basePath)}
-        onOpenPlugin={(pluginId) => actions.openPluginSettings(pluginId)}
+        onOpenPlugin={(id) => {
+          installedOrigin = { id, epoch: page().gateway.epoch };
+          actions.openPluginSettings(id);
+        }}
       />
     );
   }
@@ -617,24 +636,32 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
         preview={props.page.skillPreview}
         state={props.page.skillPreview.read()}
       />
-      <WizardLogin
-        controller={props.page.mcpLogin.dialog}
-        browserSignIn
-        signInIcon={
-          <Show when={page().mcpLogin.subject() ?? detailPluginId()}>
-            {(pluginId) => (
-              <PluginArtTile
-                registerIcon={page().icons.register}
-                slug={pluginId()}
-                name={page().mcpLogin.dialog.state().authLabel ?? pluginId()}
-                iconUrl={page().state.iconUrls[pluginId()]}
-                loading={page().icons.installed.isLoading(pluginId())}
-                onIconError={() => page().icons.installed.handleError(pluginId())}
-              />
-            )}
-          </Show>
-        }
-      />
+      <Show when={props.page.mcpLogin.dialog.state().phase !== "idle"}>
+        <ShellComponentBoundary
+          label={t("modelSetup.wizard.dialogLabel")}
+          onClose={() => props.page.mcpLogin.reset()}
+          showLoading
+        >
+          <WizardLogin
+            controller={props.page.mcpLogin.dialog}
+            browserSignIn
+            signInIcon={
+              <Show when={page().mcpLogin.subject() ?? detailPluginId()}>
+                {(pluginId) => (
+                  <PluginArtTile
+                    registerIcon={page().icons.register}
+                    slug={pluginId()}
+                    name={page().mcpLogin.dialog.state().authLabel ?? pluginId()}
+                    iconUrl={page().state.iconUrls[pluginId()]}
+                    loading={page().icons.installed.isLoading(pluginId())}
+                    onIconError={() => page().icons.installed.handleError(pluginId())}
+                  />
+                )}
+              </Show>
+            }
+          />
+        </ShellComponentBoundary>
+      </Show>
       <Show when={page().consent.read().consent}>
         {(consent) => {
           const icon = createMemo(() => {

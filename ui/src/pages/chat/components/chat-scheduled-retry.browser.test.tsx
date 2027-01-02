@@ -1,11 +1,13 @@
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import { i18n } from "../../../i18n/index.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { makeChatPageHost } from "../chat-pending-inputs.test-support.ts";
 import { ChatNotice } from "./chat-notice-view.tsx";
 import { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
+
+beforeAll(() => import("./chat-failed-reply.tsx"));
 
 afterEach(() => vi.useRealTimers());
 

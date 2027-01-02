@@ -17,7 +17,7 @@ import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-s
 import type { ChatRunError } from "../../../lib/chat/chat-types.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { usePresentedTime } from "../../../lib/solid/presentation.ts";
 import { openModelProviderSettings } from "../../model-providers/navigation.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
@@ -120,14 +120,10 @@ function FallbackRunFailure(props: ChatNoticeProps & { error: ChatRunError }) {
 }
 
 function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
+  const readTime = usePresentedTime();
   const failure = () => props.failure;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
-  const retiredTitle = createMemo(() =>
-    retired()
-      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
-      : undefined,
-  );
   const activeRecovery = () => {
     const recovery = props.recovery;
     return recovery?.failureActionsRunId === failure().runId && !recovery.runActive && !retired()
@@ -146,7 +142,7 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
       deadline !== undefined &&
       Boolean(activeRecovery()) &&
       deadline > Date.now() &&
-      deadline > readVisibleTime(1_000)
+      deadline > readTime(1_000)
     );
   });
   const retryDay = createMemo(() => {
@@ -154,7 +150,7 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
     if (deadline === undefined || !resetPending()) {
       return undefined;
     }
-    const today = new Date(readVisibleTime(1_000));
+    const today = new Date(readTime(1_000));
     const reset = new Date(deadline);
     return reset.toDateString() === today.toDateString()
       ? undefined
@@ -202,6 +198,16 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
       openModels: () => Boolean(modelsAction()),
       chooseModel: Boolean(activeRecovery()?.onChooseRunFailureModel),
     }),
+  );
+  const retiredTitle = createMemo(() =>
+    retired()
+      ? readRetiredChatFailureTitle(
+          failure(),
+          props.item.repeatCount,
+          retirement() === "inline",
+          resolvedPresentation(),
+        )
+      : undefined,
   );
   const feedback = () => {
     const recovery = retired() ? undefined : props.recovery;
@@ -334,7 +340,9 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
-          usageDetails={props.recovery?.readUsageLimitDetails?.(failure().runId)}
+          usageDetails={
+            retired() ? undefined : props.recovery?.readUsageLimitDetails?.(failure().runId)
+          }
           feedback={feedback()}
           title={
             retiredTitle() ??
@@ -342,9 +350,9 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
               ? claudeLimitTitle()
               : readChatFailureTitle(failure(), resolvedPresentation()))
           }
-          card={claudeRateLimit()}
-          description={description()}
-          details={oldLimit() ? undefined : detail()}
+          card={!retired() && claudeRateLimit()}
+          description={retired() ? undefined : description()}
+          details={retired() || oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

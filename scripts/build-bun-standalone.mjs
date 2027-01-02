@@ -139,6 +139,8 @@ copyStandaloneRuntime(sourceRoot, runtimeRoot);
 const prunedSourceDirs = pruneStandalonePluginDirectories(runtimeRoot, plugins);
 const { preparePackagedWorkerBundle } = await import("./package-worker-bundle.mts");
 await preparePackagedWorkerBundle(runtimeRoot);
+const { preparePackagedSandboxRuntime } = await import("./package-sandbox-runtime.mts");
+await preparePackagedSandboxRuntime(runtimeRoot);
 const declaredPluginAssets = new Set(
   listPackagedStaticExtensionAssetOutputs({ rootDir: runtimeRoot }),
 );

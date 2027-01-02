@@ -2,7 +2,10 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import type { CurrentInboundPromptContext } from "../../agents/internal-runtime-context.js";
+import type {
+  CurrentInboundPromptContext,
+  RuntimeContextFragment,
+} from "../../agents/internal-runtime-context.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveSessionGoalDisplayState } from "../../config/sessions/goals.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -148,8 +151,56 @@ export function formatThreadStarterNote(body: string) {
   return `[Thread starter - for context]\n${body}`;
 }
 
+export function refreshQueuedReplyContext(
+  context: CurrentInboundPromptContext | undefined,
+  original: TemplateContext,
+  updated: TemplateContext,
+  envelope?: EnvelopeFormatOptions,
+): CurrentInboundPromptContext | undefined {
+  if (!context) {
+    return context;
+  }
+  const before = formatConversationInfo(original, envelope);
+  if (!before) {
+    return context;
+  }
+  const after = formatConversationInfo(updated, envelope);
+  const updateText = (text: string) => text.replace(before, () => after);
+  const updateFragment = (fragment: RuntimeContextFragment) =>
+    fragment.kind === "conversation-data"
+      ? { ...fragment, text: updateText(fragment.text) }
+      : fragment;
+  return {
+    ...context,
+    text: updateText(context.text),
+    fragments: context.fragments?.map(updateFragment),
+    participationAssessed: context.participationAssessed
+      ? {
+          text: updateText(context.participationAssessed.text),
+          fragments: context.participationAssessed.fragments.map(updateFragment),
+        }
+      : undefined,
+    resumableText: context.resumableText ? updateText(context.resumableText) : undefined,
+  };
+}
+
 export function formatThreadHistoryNote(body: string) {
   return `[Thread history - for context]\n${body}`;
+}
+
+function insertBeforeFragment(
+  text: string,
+  anchor: RuntimeContextFragment | undefined,
+  insert: string,
+  first: boolean,
+): string {
+  if (first && anchor && text.startsWith(anchor.text)) {
+    return `${insert}\n\n${text}`;
+  }
+  const position = anchor ? text.lastIndexOf(`\n\n${anchor.text}`) : -1;
+  return position < 0
+    ? `${text}\n\n${insert}`
+    : `${text.slice(0, position)}\n\n${insert}${text.slice(position)}`;
 }
 
 export async function refreshQueuedThreadStarter(
@@ -160,10 +211,13 @@ export async function refreshQueuedThreadStarter(
   const captured = starter.body.trim();
   const formatNote = starter.history ? formatThreadHistoryNote : formatThreadStarterNote;
   const original = formatNote(captured);
+  const slot = captured ? undefined : context.threadContextSlot;
   if (
-    !context.fragments?.some(
-      (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
-    )
+    captured
+      ? !context.fragments?.some(
+          (fragment) => fragment.kind === "conversation-data" && fragment.text === original,
+        )
+      : !slot
   ) {
     return;
   }
@@ -179,6 +233,45 @@ export async function refreshQueuedThreadStarter(
     return;
   }
   const replacement = body ? formatNote(normalizeInboundTextNewlines(body)) : "";
+  if (slot) {
+    if (!replacement) {
+      return;
+    }
+    const inserts: Array<{ at: number; fragment: RuntimeContextFragment }> = [
+      { at: slot.at, fragment: { kind: "conversation-data", text: replacement } },
+      ...(slot.marker
+        ? [
+            {
+              at: slot.marker.at + 1,
+              fragment: { kind: "runtime-instruction" as const, text: slot.marker.text },
+            },
+          ]
+        : []),
+    ];
+    const insertText = (text: string, fragments: RuntimeContextFragment[]) =>
+      inserts.reduce(
+        (state, { at, fragment }) => ({
+          text: insertBeforeFragment(state.text, state.fragments[at], fragment.text, at === 0),
+          fragments: state.fragments.toSpliced(at, 0, fragment),
+        }),
+        { text, fragments },
+      );
+    const fragments = context.fragments ?? [];
+    const updated = insertText(context.text, fragments);
+    context.text = updated.text;
+    context.fragments = updated.fragments;
+    if (context.participationAssessed) {
+      context.participationAssessed = insertText(
+        context.participationAssessed.text,
+        context.participationAssessed.fragments,
+      );
+    }
+    if (context.resumableText) {
+      context.resumableText = insertText(context.resumableText, fragments).text;
+    }
+    delete context.threadContextSlot;
+    return;
+  }
   const labelField = (value?: string) => {
     const label = normalizePromptMetadataString(value);
     return label && `"thread_label":${formatContextJson(label)}`;
@@ -275,12 +368,13 @@ function snapshotHistoryParts(parts: readonly HistoryPart[]): HistoryPart[] {
   const bodies = parts.map(({ body }) => sanitizePromptBody(body) ?? "");
   const length = bodies.reduce((sum, text) => sum + text.length + 1, -1);
   let offset = 0;
-  return parts.map(({ id, timestamp, structuredContext, omission }, i) => {
+  return parts.map(({ id, forwarded, timestamp, structuredContext, omission }, i) => {
     const text = bodies[i]!;
     const clipped = clipHistoryPart(text, offset, length);
     offset += text.length + 1;
     return {
       id: sanitizeTranscriptText(id) === id ? id : undefined,
+      ...(forwarded ? { forwarded: true as const } : {}),
       timestamp,
       body: clipped.body,
       omission: clipped.omission ?? omission,
@@ -391,8 +485,6 @@ export function buildInboundMetaSystemPrompt(
   cfg: OpenClawConfig,
   options?: { includeFormattingHints?: boolean },
 ): string {
-  const chatType = normalizeChatType(ctx.ChatType);
-
   const channelValue = resolveInboundChannel(ctx);
 
   const payload = {
@@ -401,7 +493,7 @@ export function buildInboundMetaSystemPrompt(
     channel: channelValue,
     provider: normalizePromptMetadataString(ctx.Provider),
     surface: normalizePromptMetadataString(ctx.Surface),
-    chat_type: chatType ?? "direct",
+    chat_type: normalizeChatType(ctx.ChatType),
   };
   const deliveryFormat =
     options?.includeFormattingHints === false
@@ -424,17 +516,11 @@ export function buildInboundMetaSystemPrompt(
   return deliveryFormat ? `${messageContext}\n${deliveryFormat}` : messageContext;
 }
 
-export function buildInboundUserContext(
+function formatConversationInfo(
   ctx: TemplateContext,
   envelope?: EnvelopeFormatOptions,
-  sessionEntry?: SessionEntry,
-  pending?: GetReplyOptions["pendingGroupHistory"],
-): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
-  const blocks: string[] = [];
-  let hasHistory = false;
-  const appendJsonContext = (label: string, payload: unknown) => {
-    blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
-  };
+  { boundedHistory, truncated } = selectInboundHistoryContext(ctx),
+): string {
   const chatType = normalizeChatType(ctx.ChatType);
   const isDirect = !chatType || chatType === "direct";
   const directChannelValue = resolveInboundChannel(ctx);
@@ -451,65 +537,7 @@ export function buildInboundUserContext(
     ctx.Timestamp,
     senderTimeZone ? { ...envelope, timezone: senderTimeZone } : envelope,
   );
-  const { boundedHistory, historyLabel, truncated, limit } = selectInboundHistoryContext(ctx);
-  const replyChainPayload =
-    ctx.ReplyChain?.flatMap((entry) => {
-      const rawBody = sanitizePromptBody(entry.body);
-      const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
-      const mediaType = normalizePromptMetadataString(entry.mediaType);
-      const mediaPath = normalizePromptMediaPath(entry.mediaPath);
-      const mediaRef = normalizePromptMetadataString(entry.mediaRef);
-      if (!body && !mediaType && !mediaPath && !mediaRef) {
-        return [];
-      }
-      return [
-        {
-          message_id: normalizePromptMetadataString(entry.messageId),
-          thread_id: normalizePromptMetadataString(entry.threadId),
-          sender: normalizePromptMetadataString(entry.sender),
-          sender_id: normalizePromptMetadataString(entry.senderId),
-          sender_username: normalizePromptMetadataString(entry.senderUsername),
-          timestamp: formatChatWindowTimestamp(entry.timestamp, envelope),
-          body,
-          is_quote: entry.isQuote === true ? true : undefined,
-          media_type: mediaType,
-          media_path: mediaPath,
-          media_ref: mediaRef,
-          reply_to_id: normalizePromptMetadataString(entry.replyToId),
-          forwarded_from: normalizePromptMetadataString(entry.forwardedFrom),
-          forwarded_from_id: normalizePromptMetadataString(entry.forwardedFromId),
-          forwarded_from_username: normalizePromptMetadataString(entry.forwardedFromUsername),
-          forwarded_date: formatChatWindowTimestamp(entry.forwardedDate, envelope),
-        },
-      ];
-    }) ?? [];
-  const structuredContext = ctx.ChannelStructuredContext ?? [];
-  const chatWindowMessageIds = new Set<string>();
-  for (const entry of structuredContext) {
-    if (!isChatWindowStructuredContext(entry)) {
-      continue;
-    }
-    const messages = Array.isArray(entry.payload["messages"]) ? entry.payload["messages"] : [];
-    for (const message of messages) {
-      if (!isRecord(message)) {
-        continue;
-      }
-      const id = normalizePromptMetadataString(message["message_id"]);
-      if (id) {
-        chatWindowMessageIds.add(id);
-      }
-    }
-  }
   const replyToId = normalizePromptMetadataString(ctx.ReplyToId);
-  const chatWindowCoversReplyContext =
-    replyChainPayload.length > 0
-      ? replyChainPayload.every((entry) => {
-          const messageIdLocal = normalizePromptMetadataString(entry["message_id"]);
-          return messageIdLocal ? chatWindowMessageIds.has(messageIdLocal) : false;
-        })
-      : Boolean(replyToId && chatWindowMessageIds.has(replyToId));
-  const chatWindowCoversHistory = structuredContext.some(isChatWindowHistoryContext);
-  const currentMessageContext = formatTelegramCurrentMessageContext(ctx);
   const senderId = normalizePromptMetadataString(ctx.SenderId);
   const senderE164 = normalizePromptMetadataString(ctx.SenderE164);
   const senderIdDigits = senderId?.replace(/\D/gu, "");
@@ -576,8 +604,85 @@ export function buildInboundUserContext(
     history_count: boundedHistory.length > 0 ? boundedHistory.length : undefined,
     history_truncated: truncated ? true : undefined,
   };
-  if (Object.values(conversationInfo).some((v) => v !== undefined)) {
-    appendJsonContext("Conversation info:", conversationInfo);
+  return Object.values(conversationInfo).some((v) => v !== undefined)
+    ? formatContextJsonBlock(markInboundContextLabel("Conversation info:"), conversationInfo)
+    : "";
+}
+
+export function buildInboundUserContext(
+  ctx: TemplateContext,
+  envelope?: EnvelopeFormatOptions,
+  sessionEntry?: SessionEntry,
+  pending?: GetReplyOptions["pendingGroupHistory"],
+): { text: string; hasHistory: boolean; pendingGroupHistory?: QueuedGroupHistory } {
+  const blocks: string[] = [];
+  let hasHistory = false;
+  const appendJsonContext = (label: string, payload: unknown) => {
+    blocks.push(formatContextJsonBlock(markInboundContextLabel(label), payload));
+  };
+  const history = selectInboundHistoryContext(ctx);
+  const { boundedHistory, historyLabel, truncated, limit } = history;
+  const replyChainPayload =
+    ctx.ReplyChain?.flatMap((entry) => {
+      const rawBody = sanitizePromptBody(entry.body);
+      const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
+      const mediaType = normalizePromptMetadataString(entry.mediaType);
+      const mediaPath = normalizePromptMediaPath(entry.mediaPath);
+      const mediaRef = normalizePromptMetadataString(entry.mediaRef);
+      if (!body && !mediaType && !mediaPath && !mediaRef) {
+        return [];
+      }
+      return [
+        {
+          message_id: normalizePromptMetadataString(entry.messageId),
+          thread_id: normalizePromptMetadataString(entry.threadId),
+          sender: normalizePromptMetadataString(entry.sender),
+          sender_id: normalizePromptMetadataString(entry.senderId),
+          sender_username: normalizePromptMetadataString(entry.senderUsername),
+          timestamp: formatChatWindowTimestamp(entry.timestamp, envelope),
+          body,
+          is_quote: entry.isQuote === true ? true : undefined,
+          media_type: mediaType,
+          media_path: mediaPath,
+          media_ref: mediaRef,
+          reply_to_id: normalizePromptMetadataString(entry.replyToId),
+          forwarded_from: normalizePromptMetadataString(entry.forwardedFrom),
+          forwarded_from_id: normalizePromptMetadataString(entry.forwardedFromId),
+          forwarded_from_username: normalizePromptMetadataString(entry.forwardedFromUsername),
+          forwarded_date: formatChatWindowTimestamp(entry.forwardedDate, envelope),
+        },
+      ];
+    }) ?? [];
+  const structuredContext = ctx.ChannelStructuredContext ?? [];
+  const chatWindowMessageIds = new Set<string>();
+  for (const entry of structuredContext) {
+    if (!isChatWindowStructuredContext(entry)) {
+      continue;
+    }
+    const messages = Array.isArray(entry.payload["messages"]) ? entry.payload["messages"] : [];
+    for (const message of messages) {
+      if (!isRecord(message)) {
+        continue;
+      }
+      const id = normalizePromptMetadataString(message["message_id"]);
+      if (id) {
+        chatWindowMessageIds.add(id);
+      }
+    }
+  }
+  const replyToId = normalizePromptMetadataString(ctx.ReplyToId);
+  const chatWindowCoversReplyContext =
+    replyChainPayload.length > 0
+      ? replyChainPayload.every((entry) => {
+          const messageIdLocal = normalizePromptMetadataString(entry["message_id"]);
+          return messageIdLocal ? chatWindowMessageIds.has(messageIdLocal) : false;
+        })
+      : Boolean(replyToId && chatWindowMessageIds.has(replyToId));
+  const chatWindowCoversHistory = structuredContext.some(isChatWindowHistoryContext);
+  const currentMessageContext = formatTelegramCurrentMessageContext(ctx);
+  const conversationInfo = formatConversationInfo(ctx, envelope, history);
+  if (conversationInfo) {
+    blocks.push(conversationInfo);
   }
 
   const threadStarterBody = sanitizePromptBody(ctx.ThreadStarterBody);
@@ -653,8 +758,7 @@ export function buildInboundUserContext(
         const body = rawBody ? truncateBodyHeadTail(rawBody) : rawBody;
         return { quote: formatReply(body), historyWithoutCaption: edited.historyWithoutCaption };
       };
-      const initialEdit =
-        pendingGroupHistory?.retainQueuedRows && target.retainedEntry ? readEdit() : undefined;
+      const initialEdit = pendingGroupHistory?.retainQueuedRows ? readEdit() : undefined;
       initialReplyEdit = initialEdit;
       replyTarget = {
         entry: target.entry,

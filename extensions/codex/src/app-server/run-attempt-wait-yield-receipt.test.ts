@@ -703,6 +703,26 @@ it.each([
   },
 );
 
+it("opens the wait input window through a symlinked home", async () => {
+  const home = await fs.realpath(tempDirs.make("codex-wait-home-"));
+  const alias = nodePath.join(tempDirs.make("codex-wait-link-"), "alias");
+  await fs.symlink(home, alias, "junction");
+  const threadId = "native-thread";
+  const rolloutPath = nodePath.join(home, "sessions", `rollout-${threadId}.jsonl`);
+  await fs.mkdir(nodePath.dirname(rolloutPath));
+  await fs.writeFile(rolloutPath, "");
+  const readInput = await openNativeWaitInputWindow({
+    appServer: {
+      start: { transport: "stdio", command: "codex", args: [], headers: {}, codexHome: alias },
+    },
+    agentDir: undefined,
+    actualHome: home,
+    threadId,
+    rolloutPath,
+  });
+  expect(readInput).toBeTypeOf("function");
+});
+
 it.each([
   ["sessions_yield", "sessions_yield", undefined],
   ["message", "message", "openclaw_direct"],

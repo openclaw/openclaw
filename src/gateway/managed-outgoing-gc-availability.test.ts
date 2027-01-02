@@ -131,10 +131,13 @@ describe("cleanupManagedOutgoingMediaRecords availability fail-safe", () => {
       controller.abort();
       await sweep;
       expect(first).toBe("paused");
-      expect(fs.existsSync(newest)).toBe(false);
+      expect(fs.existsSync(newest)).toBe(true);
       expect(fs.existsSync(oldest)).toBe(true);
       await cleanup({ sessionKey: "agent:main:older" });
       expect(fs.existsSync(oldest)).toBe(false);
+      expect(fs.existsSync(newest)).toBe(true);
+      await cleanup();
+      expect(fs.existsSync(newest)).toBe(false);
     } finally {
       controller.abort();
       spy.mockRestore();

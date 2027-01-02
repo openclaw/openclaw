@@ -12,8 +12,7 @@ import { resolveToolDisplayIcon } from "../../lib/chat/tool-display-icon.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../../lib/session-owner.ts";
 import {
-  childShowsParentWorking,
-  summarizeSidebarSessionAttention,
+  summarizeTeamSessionSlots,
   type SidebarRecentSession,
   type SidebarSessionAttention,
 } from "../app-sidebar-session-types.ts";
@@ -111,21 +110,85 @@ export function SessionGlyph(props: {
           when={props.ring === "pair"}
           fallback={
             <span
-              class={["session-glyph__ring", { "session-glyph__ring--queued": props.queued }]}
+              class={[
+                "spinner-art",
+                "session-glyph__ring",
+                { "session-glyph__ring--queued": props.queued },
+              ]}
               role="img"
               aria-label={label()}
             />
           }
         >
-          <svg
+          <span
             class={["session-glyph__trace", { "session-glyph__trace--queued": props.queued }]}
-            viewBox="-16 -11 32 22"
             role="img"
             aria-label={label()}
           >
-            <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} />
-          </svg>
+            <svg viewBox="-16 -11 32 22" aria-hidden="true">
+              <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
+              <Show when={props.queued}>
+                <path
+                  class="session-glyph__trace-run"
+                  d={PAIR_TRACE_PATH}
+                  pathLength="100"
+                  stroke-dasharray="42 58"
+                  stroke-linecap="round"
+                />
+              </Show>
+            </svg>
+            <Show when={!props.queued}>
+              <span class="session-glyph__trace-run" style="left:16px;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 -7px;rotate:-113.578deg;animation-delay:-0.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:16px;top:11px">
+                <svg viewBox="-11 -11 22 22" style="margin:-11px 0 0 -7px;animation-delay:-0.3647s">
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:11px">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:-11px 0 0 1px;rotate:66.422deg;animation-delay:-1.8647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+              <span class="session-glyph__trace-run" style="left:0;top:0">
+                <svg
+                  viewBox="-11 -11 22 22"
+                  style="margin:0 0 0 1px;rotate:180deg;animation-delay:-1.3647s"
+                >
+                  <circle
+                    r="10"
+                    pathLength="360"
+                    stroke-dasharray="190.8 169.2"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </span>
+            </Show>
+          </span>
         </Show>
       </Show>
       {props.badge}
@@ -248,35 +311,6 @@ export function renderSessionOwnerAvatar(
   owner: Pick<SessionOwnerOption, "id" | "label" | "avatarUrl" | "identity">,
 ): JSX.Element {
   return <SessionOwnerAvatar owner={owner} />;
-}
-
-export function summarizeTeamSessionSlots(
-  rows: readonly SidebarRecentSession[],
-  includeChildren: boolean,
-) {
-  const attention = summarizeSidebarSessionAttention(
-    rows.flatMap((row) =>
-      includeChildren
-        ? [row.attention]
-        : [
-            row.ownAttention ?? row.attention,
-            ...(row.subagentSummary ? [row.subagentSummary.attention] : []),
-          ],
-    ),
-  );
-  let active = 0;
-  let queued = 0;
-  let unread = 0;
-  let failed = false;
-  for (const row of rows) {
-    const children = includeChildren ? row : row.subagentSummary;
-    const visuallyActive = row.isRunVisuallyActive ?? row.hasActiveRun;
-    active += Number(childShowsParentWorking(row)) + (children?.runningChildCount ?? 0);
-    queued += Number(visuallyActive && row.status === "queued") + (children?.queuedChildCount ?? 0);
-    unread += Number(row.unread) + (children?.unreadChildCount ?? 0);
-    failed ||= row.status === "failed" || row.status === "timeout";
-  }
-  return { attention, active, queued, unread, failed };
 }
 
 export type TeamSessionSlotsProps = {
@@ -498,7 +532,13 @@ export function renderSessionLeadingState(props: {
       </Match>
     </Switch>
   );
-  const unreadBadge = createMemo(() => session().unread && !running() && !props.trailingState);
+  const unreadBadge = createMemo(
+    () =>
+      (session().unread ||
+        session().subagentSummary?.unreadHiddenRuns?.some((run) => run.isSideChat)) &&
+      !running() &&
+      !props.trailingState,
+  );
   const leadingIndicator = (
     <Show
       when={showGlyph()}

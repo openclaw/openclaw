@@ -145,7 +145,7 @@ export async function controlRealtimeVoiceAgentRun(
 }
 
 export async function controlTalkAgentRun(
-  params: Parameters<typeof controlRealtimeVoiceAgentRun>[0],
+  params: Parameters<typeof controlRealtimeVoiceAgentRun>[0] & { fromChatWindow?: true },
   providedDeps?: RealtimeVoiceAgentControlDeps,
 ): Promise<RealtimeVoiceAgentControlResult> {
   const sessionKey = params.sessionKey.trim();
@@ -308,6 +308,7 @@ export async function controlTalkAgentRun(
     toolAuthorityOverlay,
     inputRequesterDeviceId: toolAuthorityOverlay?.approvalReviewerDeviceId,
     taskSuggestionDeliveryMode: undefined,
+    ...(params.fromChatWindow ? { fromChatWindow: true as const } : {}),
   };
   const steerText = deferMessagePreparation ? text : prepareMessage();
   const prepareCurrent = async () => {
