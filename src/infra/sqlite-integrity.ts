@@ -434,6 +434,8 @@ function readTaskDeliveryCascadeForeignKeyId(database: DatabaseSync): bigint | u
 }
 
 export class SqliteIntegrityError extends Error {
+  readonly summary: string;
+
   constructor(
     message: string,
     cause?: unknown,
@@ -446,6 +448,7 @@ export class SqliteIntegrityError extends Error {
       cause === undefined ? undefined : { cause },
     );
     this.name = "SqliteIntegrityError";
+    this.summary = message;
   }
 }
 

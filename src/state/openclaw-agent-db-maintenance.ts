@@ -87,9 +87,10 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
     env?: NodeJS.ProcessEnv;
     register?: boolean;
     integrityCheck?: "quick" | "full";
+    rebuildAllIndexes?: boolean;
   },
   maintenance: OpenClawStateLeaseContext,
-): Promise<void> {
+): Promise<boolean> {
   const agentId = normalizeAgentId(options.agentId);
   const pathname = options.pathname;
   const env = { ...(options.env ?? process.env) };
@@ -112,7 +113,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }
-      return;
+      return false;
     }
     assertExistingAgentSchemaOwner(metadata, agentId, pathname);
     const userVersion = assertSupportedAgentSchemaVersion(database, pathname);
@@ -127,12 +128,20 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       if (options.register) {
         assertOpenClawAgentDatabaseForMaintenance(database, { agentId, pathname });
       }
-      return;
+      return false;
     }
     const repairIndexes = async () => {
       const changes = await repairDoctorSqliteIndexCorruptionAsync(database, pathname, {
         ftsSchemas: AGENT_FTS_SCHEMAS,
+        rebuildAllIndexes: options.rebuildAllIndexes,
         label: `agent ${agentId}`,
+        describeRepair: options.rebuildAllIndexes
+          ? (indexes) =>
+              `Warning: Rebuilt ${indexes.length} agent ${agentId} SQLite indexes after page damage.`
+          : options.rebuildAllIndexes === false
+            ? (indexes) =>
+                `Warning: Rebuilt corrupt agent ${agentId} SQLite indexes: ${indexes.join(", ")}.`
+            : undefined,
         assertCurrent: () => {
           assertOwned();
           assertOpenClawAgentDatabaseOwner(database, { agentId, pathname });
@@ -171,6 +180,7 @@ export async function migrateOpenClawAgentDatabaseForMaintenance(
       agentId,
       pathname,
     });
+    return true;
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
     database.close();

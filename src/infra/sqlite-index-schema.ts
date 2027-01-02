@@ -1,11 +1,13 @@
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
+import { sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import {
   assertSqliteIntegrity,
   assertSqliteTableIntegrity,
   classifySqliteFtsIntegrityFindings,
   isTerminalSqliteIntegrityError,
   readSqliteIntegrityFindings,
+  SqliteIntegrityError,
   sqliteIntegrityCheckSteps,
   type SqliteIntegrityCheckOptions,
   type SqliteIntegrityDiagnostics,
@@ -268,7 +270,72 @@ type SqliteIndexCorruptionPlan = {
 type IndexCorruptionInspectionOptions = {
   ftsSchemas?: readonly string[];
   ftsOnly?: boolean;
+  rebuildAllIndexes?: boolean;
 };
+
+function readSqliteIndexTables(database: DatabaseSync): Map<string, string> {
+  const rows = database
+    .prepare("SELECT name, tbl_name FROM main.sqlite_schema WHERE type = 'index'")
+    .all();
+  return new Map(rows.map((row) => [String(row.name), String(row.tbl_name)]));
+}
+
+export function assertSqliteIndexRowsPresent(database: DatabaseSync, findings: readonly unknown[]) {
+  const missingEntries = new Set(
+    findings.map((finding) =>
+      typeof finding === "string"
+        ? /^row [0-9]+ missing from index (.+)$/u.exec(finding)?.[1]
+        : undefined,
+    ),
+  );
+  const { tables } = createSqliteTableContractReader(database).readCatalog([], []);
+  for (const { name, indexes, columns, withoutRowid } of tables) {
+    const table = quoteSqliteIdentifier(name);
+    const primary = withoutRowid ? indexes.find((index) => index.origin === "pk") : undefined;
+    const source = primary ? `INDEXED BY ${quoteSqliteIdentifier(primary.name)}` : "NOT INDEXED";
+    for (const index of indexes) {
+      if (index.partial || index === primary) {
+        continue;
+      }
+      const indexed = `main.${table} i INDEXED BY ${quoteSqliteIdentifier(index.name)}`;
+      let suspect;
+      try {
+        const count = database.prepare(`
+          SELECT count(1) FROM ${indexed}
+          HAVING count(1) > (SELECT count(1) FROM main.${table} ${source})
+        `);
+        suspect = count.get();
+        if (!suspect && missingEntries.has(index.name)) {
+          const keys = primary
+            ? columns
+                .filter((column) => column.pk)
+                .map((column) => quoteSqliteIdentifier(column.name))
+            : ["_rowid_"];
+          const join = keys.map((key) => `i.${key} = t.${key}`).join(" AND ");
+          const missing = database.prepare(`
+            SELECT 1 FROM ${indexed} LEFT JOIN main.${table} t ${source} ON ${join}
+            WHERE t.${keys[0]} IS NULL LIMIT 1
+          `);
+          suspect = missing.get();
+        }
+      } catch (error) {
+        if (sqlitePrimaryResultCode(error) === 11) {
+          continue;
+        }
+        throw error;
+      }
+      if (suspect) {
+        throw new SqliteIntegrityError(
+          `A table row may be missing from ${table} (index ${index.name}). ${String(findings[0])}`,
+        );
+      }
+    }
+  }
+}
+
+export function planFullSqliteIndexRebuild(database: DatabaseSync): SqliteIndexCorruptionPlan {
+  return { indexes: [...readSqliteIndexTables(database).keys()], fts: false };
+}
 
 export function inspectSqliteIndexCorruption(
   database: DatabaseSync,
@@ -286,7 +353,11 @@ export function inspectSqliteIndexCorruption(
     if (options.ftsOnly && !ftsTables) {
       throw new Error("Startup repair requires only canonical FTS integrity findings");
     }
-    for (const finding of ftsTables ? [] : findings) {
+    if (ftsTables) {
+      return { indexes: ftsTables, fts: true };
+    }
+    let hasPageDamage = false;
+    for (const finding of findings) {
       if (finding === "ok") {
         continue;
       }
@@ -298,19 +369,25 @@ export function inspectSqliteIndexCorruption(
           : null;
       const name = match?.[1];
       if (!name) {
+        if (options.rebuildAllIndexes) {
+          hasPageDamage = true;
+          continue;
+        }
         throw new Error(`Unrecognized SQLite integrity finding: ${String(finding)}`);
       }
       names.add(name);
     }
+    if (options.rebuildAllIndexes !== undefined) {
+      assertSqliteIndexRowsPresent(database, findings);
+    }
+    const indexTables = readSqliteIndexTables(database);
     const tables = new Set<string>();
     for (const name of names) {
-      const index = database
-        .prepare("SELECT tbl_name FROM main.sqlite_schema WHERE type = 'index' AND name = ?")
-        .get(name);
-      if (typeof index?.tbl_name !== "string") {
+      const table = indexTables.get(name);
+      if (table === undefined) {
         throw new Error(`SQLite index repair refused unknown index ${name} for ${pathname}.`);
       }
-      tables.add(index.tbl_name);
+      tables.add(table);
     }
     for (const table of tables) {
       const statement = database.prepare(
@@ -320,7 +397,7 @@ export function inspectSqliteIndexCorruption(
       const rows = statement.iterate();
       while (!rows.next().done) {}
     }
-    return { indexes: ftsTables ?? [...names].toSorted(), fts: ftsTables !== undefined };
+    return { indexes: hasPageDamage ? [...indexTables.keys()] : [...names].toSorted(), fts: false };
   });
 }
 

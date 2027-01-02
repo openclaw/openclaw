@@ -155,7 +155,7 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
   const migrate = agentMaintenance.migrateOpenClawAgentDatabaseForMaintenance;
   vi.spyOn(agentMaintenance, "migrateOpenClawAgentDatabaseForMaintenance").mockImplementationOnce(
     async (options, maintenance) => {
-      await migrate(options, maintenance);
+      const maintained = await migrate(options, maintenance);
       const removed = openOpenClawStateDatabase({ env })
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
@@ -164,6 +164,7 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
       close.mockClear();
       startAdmission.resolve();
       await newerAdmission.catch(() => {});
+      return maintained;
     },
   );
   try {

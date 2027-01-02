@@ -2,6 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { formatRecoveryCommand } from "../cli/command-format.js";
+import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
 import { hasDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { readErrorName } from "../infra/errors.js";
@@ -22,10 +25,19 @@ import {
   resolveTargetSqliteOptions,
   resolveTargetSqlitePath,
 } from "../infra/session-sqlite-migration-readers.js";
-import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteCorruptionError,
+} from "../infra/sqlite-error-diagnostics.js";
+import {
+  applySqliteIndexCorruptionRepair,
+  assertSqliteIndexRowsPresent,
+  planFullSqliteIndexRebuild,
+} from "../infra/sqlite-index-schema.js";
 import {
   assertSqliteIntegrity,
   classifySqliteFtsIntegrityFindings,
+  isTerminalSqliteIntegrityError,
   SqliteIntegrityError,
 } from "../infra/sqlite-integrity.js";
 import {
@@ -68,6 +80,10 @@ type SessionSqliteRecoverTargetValidator = (
 const CANONICAL_AGENT_INDEX_NAMES = getCanonicalSqliteNamedIndexContracts(
   OPENCLAW_AGENT_SCHEMA_SQL,
 ).map((index) => index.name);
+
+const MAX_REPORTED_DAMAGE_LENGTH = 1_000;
+
+type IndexRebuildTrial = { ok: true } | { error: unknown; ok: false };
 
 export async function recoverDoctorSessionSqliteTargets(params: {
   env: NodeJS.ProcessEnv;
@@ -326,20 +342,29 @@ async function recoverCorruptSqliteTargets(
       : {
           ok: false,
           ftsOnly: false,
+          trial: undefined,
           error: new Error(`SQLite sidecars exist without their main database: ${sqlitePath}`),
         };
     if (inspection.ok) {
       continue;
     }
-    if (
-      hasDatabase &&
-      !isSqliteCorruptionError(inspection.error) &&
-      !["SqliteIntegrityError", "SqliteRepairableForeignKeyError"].includes(
-        readErrorName(inspection.error),
-      )
-    ) {
+    if (hasDatabase && !isConfirmedSqliteDamage(inspection.error)) {
       reports.push(
-        createRecoverInspectionFailureTargetReport(target, sqlitePath, inspection.error),
+        createRecoverInspectionFailureTargetReport(
+          target,
+          sqlitePath,
+          describeUnfinishedCheck(inspection.error),
+        ),
+      );
+      continue;
+    }
+    if (inspection.trial && !inspection.trial.ok) {
+      reports.push(
+        createRecoverInspectionFailureTargetReport(
+          target,
+          sqlitePath,
+          describeRefusedRepair(inspection.trial.error),
+        ),
       );
       continue;
     }
@@ -358,6 +383,8 @@ async function recoverCorruptSqliteTargets(
       databaseOptions,
       sqlitePath,
       maintenance,
+      inspection.trial?.ok === true,
+      inspection.error,
     );
     reports.push(
       repair.ok
@@ -372,18 +399,39 @@ async function repairCanonicalIndexesForRecovery(
   databaseOptions: OpenClawAgentDatabaseOptions,
   sqlitePath: string,
   maintenance: OpenClawStateLeaseContext,
+  rebuildAllIndexes: boolean,
+  damage: unknown,
 ): Promise<{ ok: true } | { error: unknown; ok: false }> {
   try {
     // Index drift (rows missing from an index) is only found and repaired by a full integrity check.
-    await migrateOpenClawAgentDatabaseForMaintenance(
-      { agentId: databaseOptions.agentId, pathname: sqlitePath, integrityCheck: "full" },
+    const maintained = await migrateOpenClawAgentDatabaseForMaintenance(
+      {
+        agentId: databaseOptions.agentId,
+        pathname: sqlitePath,
+        integrityCheck: "full",
+        rebuildAllIndexes,
+      },
       maintenance,
     );
     maintenance.assertOwned();
+    if (!maintained) {
+      return { ok: false, error: describeRefusedRepair(damage) };
+    }
     const sourcePaths = inspectSqliteRecoveryFiles(sqlitePath).existing;
-    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths);
+    const inspection = inspectSqliteForRecovery(sqlitePath, sourcePaths, false);
     if (!inspection.ok) {
-      return inspection;
+      const doctor = formatRecoveryCommand("openclaw doctor", databaseOptions.env);
+      const quote = process.platform === "win32" ? quotePowerShellArg : quoteCliArg;
+      return isConfirmedSqliteDamage(inspection.error)
+        ? inspection
+        : {
+            ok: false,
+            error: describeUnfinishedCheck(
+              inspection.error,
+              "Maintenance of the original database finished and its full integrity check passed",
+              `run \`${doctor} --session-sqlite compact --session-sqlite-store ${quote(sqlitePath)} --session-sqlite-agent ${quote(databaseOptions.agentId)}\` to release any quarantine. Reuse the previous selection only if you specified --session-sqlite-store`,
+            ),
+          };
     }
     if (!clearOpenClawAgentDatabaseOpenFailure(sqlitePath, { env: databaseOptions.env })) {
       throw new Error(
@@ -399,11 +447,13 @@ async function repairCanonicalIndexesForRecovery(
 function inspectSqliteForRecovery(
   sqlitePath: string,
   sourcePaths: readonly string[],
-): { ok: true } | { error: unknown; ok: false; ftsOnly?: boolean } {
+  tryRebuild = true,
+): { ok: true } | { error: unknown; ok: false; ftsOnly?: boolean; trial?: IndexRebuildTrial } {
   let inspectionDir: string | undefined;
   let database: DatabaseSync | undefined;
   let inspectionError: unknown;
   let ftsOnly = false;
+  let trial: IndexRebuildTrial | undefined;
   try {
     inspectionDir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-sqlite-recovery-"));
     const inspectionPath = path.join(inspectionDir, path.basename(sqlitePath));
@@ -425,6 +475,16 @@ function inspectSqliteForRecovery(
           classifySqliteFtsIntegrityFindings(database, error.findings, AGENT_FTS_SCHEMAS),
         );
       } catch {}
+      if (tryRebuild && !ftsOnly && isCanonicalAgentIndexCorruptionError(error)) {
+        try {
+          assertSqliteIndexRowsPresent(database, error.findings);
+          if (error.findings.some((finding) => String(finding).startsWith("*** in database "))) {
+            trial = tryIndexRebuild(database, sqlitePath);
+          }
+        } catch (cause) {
+          trial = { ok: false, error: cause };
+        }
+      }
     }
   }
   try {
@@ -441,7 +501,56 @@ function inspectSqliteForRecovery(
   }
   return inspectionError === undefined
     ? { ok: true }
-    : { error: inspectionError, ok: false, ftsOnly };
+    : { error: inspectionError, ok: false, ftsOnly, trial };
+}
+
+function tryIndexRebuild(database: DatabaseSync, sqlitePath: string): IndexRebuildTrial {
+  try {
+    applySqliteIndexCorruptionRepair(
+      database,
+      `the temporary copy of ${sqlitePath}`,
+      planFullSqliteIndexRebuild(database),
+      () => {},
+    );
+    return { ok: true };
+  } catch (error) {
+    return { error, ok: false };
+  }
+}
+
+function isConfirmedSqliteDamage(error: unknown): boolean {
+  return (
+    isSqliteCorruptionError(error) ||
+    (error instanceof Error && isTerminalSqliteIntegrityError(error)) ||
+    readErrorName(error) === "SqliteRepairableForeignKeyError"
+  );
+}
+
+function describeRefusedRepair(error: unknown): unknown {
+  if (!isConfirmedSqliteDamage(error)) {
+    return describeUnfinishedCheck(error);
+  }
+  const damage = error instanceof SqliteIntegrityError ? error.summary : String(error);
+  const reported = truncateUtf16Safe(damage, MAX_REPORTED_DAMAGE_LENGTH);
+  return new Error(
+    `The original database stayed in place and was not repaired. Keep it together with any -wal file and restore a verified backup. ${reported}${reported === damage ? "" : "… [shortened]"}`,
+    { cause: error },
+  );
+}
+
+function describeUnfinishedCheck(
+  error: unknown,
+  state = "The original database stayed in place and was not repaired",
+  nextStep = "run the same command again. If the error repeats, keep the database with any -wal file and resolve the reported error first",
+): Error {
+  const storageAdvice =
+    classifyGatewayStorageFailure(error) === undefined
+      ? "To continue"
+      : `Make sure the temporary folder ${os.tmpdir()} is writable and has free space, or check the disk that holds the database. Then`;
+  return new Error(
+    `${state}, but recovery could not finish processing a temporary copy. ${storageAdvice}, ${nextStep}. ${String(error)}`,
+    { cause: error },
+  );
 }
 
 function recoverCorruptSqliteTarget(
