@@ -27,6 +27,15 @@ extension OpenClawChatViewModel {
         if resubscribe, !self.isTransportDetached { self.watchSessionPullRequests() }
     }
 
+    #if os(iOS)
+    var pullRequestDiskCache: ChatPRReader.DiskCache? {
+        guard let store = self.transcriptCache as? OpenClawChatSQLiteTranscriptCache,
+              let binding = self.pullRequestCacheCredentialBinding?(), !binding.isEmpty
+        else { return nil }
+        return .sqlite(store: store, credentialBinding: binding, profileID: self.displayProfileID())
+    }
+    #endif
+
     /// Watches the current chat's PRs. One watch per key per connection; the transport says when it has no feed.
     func watchSessionPullRequests() {
         let key = self.sessionKey

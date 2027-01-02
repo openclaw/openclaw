@@ -27,7 +27,7 @@ struct ChatActivityPullRequestPage: View {
         let failure = request.flatMap { reader.failures[$0.url] }
         // A linked PR keeps its subscription's status; any other PR has the status of its last read.
         let status = linked == nil ? failure?.status ?? "ready" : snapshot?.status ?? "ready"
-        let confirming = linked == nil && request.map { reader.reading[$0.url] != nil } == true
+        let confirming = linked == nil && self.retries > 0 && request.map { reader.reading[$0.url] != nil } == true
         let url = request.flatMap { URL(string: $0.url) }
         let page = ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -61,7 +61,7 @@ struct ChatActivityPullRequestPage: View {
                             checks: linked == nil || entry?.request.details == pr.details
                                 ? entry?.overview.checks : nil,
                             read: read,
-                            confirming: confirming || read == .loading,
+                            confirming: confirming,
                             onRetry: { self.retries += 1 })
                     }
                 } else if let request {
@@ -106,11 +106,16 @@ struct ChatActivityPullRequestPage: View {
         })
         .task(id: ReadID(request: request, generation: reader.generation, retries: self.retries)) {
             guard let request, let transport = self.viewModel.transport as? any ChatPRReaderTransport else { return }
-            await reader.load(
+            let diskCache = self.viewModel.pullRequestDiskCache
+            if reader.entries[request.url] == nil {
+                reader.hydrateFromDisk(request, diskCache: diskCache)
+            }
+            await reader.loadOrJoin(
                 request,
                 sessionKey: self.viewModel.sessionKey,
                 transport: transport,
-                retry: self.retries > 0)
+                retry: self.retries > 0,
+                diskCache: diskCache)
         }
         .navigationTitle(Text("Pull request"))
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -316,28 +321,38 @@ private struct ChatPRHeader: View {
     let entry: ChatPRReader.Entry?
     var confirming = false
     var loading = false
+    @ScaledMetric(relativeTo: .title2) private var headlineMinHeight: CGFloat = 54
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 9) {
-                self.badge
                 self.reference
-                Spacer(minLength: 3)
+                Spacer(minLength: 8)
                 if self.loading {
                     ProgressView().controlSize(.small).accessibilityIdentifier("chat-activity-loading")
-                } else if let date = self.entry?.overview.date {
-                    Text(date, format: .dateTime.month(.abbreviated).day())
-                        .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary).fixedSize()
+                } else {
+                    HStack(spacing: 8) {
+                        self.badge
+                        if let date = self.entry?.overview.date {
+                            Text(date, format: .dateTime.month(.abbreviated).day())
+                                .font(OpenClawChatTypography.footnote).foregroundStyle(.secondary).fixedSize()
+                        }
+                    }
                 }
             }
+            .frame(minHeight: 24)
             self.headline
+                .frame(minHeight: self.headlineMinHeight, alignment: .topLeading)
             if self.loading {
                 self.bylinePlaceholder
+                    .frame(minHeight: 24)
             } else {
-                HStack(spacing: 10) { self.byline
+                HStack(spacing: 10) {
+                    self.byline
                     Spacer(minLength: 8)
                     self.totals
                 }
+                .frame(minHeight: 24)
             }
             self.branch
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -347,7 +362,7 @@ private struct ChatPRHeader: View {
         if let title = self.pr.title, !title.isEmpty {
             Text(verbatim: title).font(OpenClawChatTypography.body(size: 22, weight: .bold, relativeTo: .title2))
                 .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("chat-activity-pr-title")
+                .accessibilityIdentifier(self.loading ? "chat-activity-pr-link-title" : "chat-activity-pr-title")
         } else if self.loading {
             VStack(alignment: .leading, spacing: 10) {
                 self.bar(width: 300, height: 18)

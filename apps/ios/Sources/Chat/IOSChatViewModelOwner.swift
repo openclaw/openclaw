@@ -231,6 +231,7 @@ final class IOSChatViewModelOwner {
         viewModel.statusStrip.toasts = appModel.toasts
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         viewModel.onCurrentSessionArchived = { [weak appModel] in appModel?.openChatWasArchived() }
+        viewModel.pullRequestCacheCredentialBinding = Self.ownerCredentialBinding(appModel: appModel, ownerID: ownerID)
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)
@@ -240,6 +241,16 @@ final class IOSChatViewModelOwner {
             viewModel.showRestoredTranscript(transcript)
         } else {
             viewModel.load()
+        }
+    }
+
+    private static func ownerCredentialBinding(
+        appModel: NodeAppModel,
+        ownerID: String) -> @MainActor () -> String?
+    {
+        { [weak appModel] in
+            guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
+            return appModel.sidebarCredentialBinding
         }
     }
 

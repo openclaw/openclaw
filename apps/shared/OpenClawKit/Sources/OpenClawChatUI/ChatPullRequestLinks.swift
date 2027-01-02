@@ -89,8 +89,8 @@ struct ChatPullRequestLink: Equatable {
     static func title(of url: URL, in messages: some Sequence<String>) -> String? {
         guard let item = ChatMarkdownInlineChips.githubItem(url) else { return nil }
         let link = #"(?:\[[^\[\]\n]*\]\()?https?://[^\s()<>\[\]"'`]+"#
-        let number = #"^\[(?:[A-Za-z0-9_./-]+)?#\#(item.number)[\s:–—-]+(?=\S)"#
-        var titles: Set<String?> = []
+        let number = #"^\[(?:(?:PR|pull\s+request)\s+)?(?:[A-Za-z0-9_./-]+)?#\#(item.number)[\s:–—-]+(?=\S)"#
+        var titles: Set<String> = []
         for message in messages where message.contains("/\(item.number)") {
             var rest = message[...]
             while let range = rest.range(of: link, options: [.regularExpression, .caseInsensitive]) {
@@ -100,9 +100,11 @@ struct ChatPullRequestLink: Equatable {
                 guard let named = URL(string: address).flatMap(ChatMarkdownInlineChips.githubItem),
                       named.reference.caseInsensitiveCompare(item.reference) == .orderedSame else { continue }
                 let label = parts.count > 1 ? parts[0] : ""
-                titles.insert(label.range(of: number, options: .regularExpression).map {
+                if let extracted = label.range(of: number, options: [.regularExpression, .caseInsensitive]).map({
                     label[$0.upperBound...].trimmingCharacters(in: .whitespaces)
-                })
+                }), !extracted.isEmpty {
+                    titles.insert(extracted)
+                }
             }
         }
         guard titles.count == 1, let title = titles.first else { return nil }
@@ -173,6 +175,20 @@ struct ChatPRReaderPullRequest: Decodable {
     static func decode(_ data: Data, for url: String) -> Self? {
         guard let result = try? JSONDecoder().decode(Self.self, from: data), result.url == url else { return nil }
         return result
+    }
+
+    /// Strips markdown body and inline base64 avatar before retaining an overview in memory or SQLite.
+    static func compactOverviewData(_ data: Data, url: String) -> Data {
+        guard var document = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              document["url"] as? String == url
+        else { return data }
+        var changed = false
+        if document.removeValue(forKey: "body") != nil { changed = true }
+        if document.removeValue(forKey: "imageUrl") != nil { changed = true }
+        if document.removeValue(forKey: "comments") != nil { changed = true }
+        if document.removeValue(forKey: "files") != nil { changed = true }
+        guard changed, let compact = try? JSONSerialization.data(withJSONObject: document) else { return data }
+        return compact
     }
 
     /// The overview with the "checks" of a checks-section read for the same URL, or nil when that read has none.
@@ -306,9 +322,24 @@ struct ChatPullRequestLinkSheet: ViewModifier {
         if ChatPullRequestOpener.openOutside(url) { return true }
         let address = link.url.absoluteString
         let cache = self.viewModel.pullRequestWatch.reader
+        let diskCache = self.viewModel.pullRequestDiskCache
+        let isLinked = linked.contains(where: { $0.id == link.id })
+        let unlinkedRequest = isLinked ? nil : ChatActivityPullRequest.unlinked(id: link.id)
+        if let unlinkedRequest, cache.entries[address] == nil {
+            cache.hydrateFromDisk(unlinkedRequest, diskCache: diskCache)
+        }
         guard let reader = self.viewModel.transport as? any ChatPRReaderTransport,
-              !linked.contains(where: { $0.id == link.id }), cache.entries[address] == nil
+              !isLinked, cache.entries[address] == nil
         else {
+            if let transport = self.viewModel.transport as? any ChatPRReaderTransport,
+               let request = linked.first(where: { $0.id == link.id }) ?? unlinkedRequest
+            {
+                cache.startLoad(
+                    request,
+                    sessionKey: self.viewModel.sessionKey,
+                    transport: transport,
+                    diskCache: diskCache)
+            }
             self.sheet = .pullRequest(link.id)
             return true
         }
@@ -318,8 +349,16 @@ struct ChatPullRequestLinkSheet: ViewModifier {
             })
         // A Gateway without a GitHub reader can't describe a PR the chat doesn't link; the link opens as usual.
         let id = link.id
+        let sessionKey = self.viewModel.sessionKey
         Task {
             if await reader.canReadPullRequest(url: address) {
+                if let unlinkedRequest {
+                    cache.startLoad(
+                        unlinkedRequest,
+                        sessionKey: sessionKey,
+                        transport: reader,
+                        diskCache: diskCache)
+                }
                 if self.sheet == nil { self.sheet = .pullRequest(id) }
             } else {
                 self.openURL(url)

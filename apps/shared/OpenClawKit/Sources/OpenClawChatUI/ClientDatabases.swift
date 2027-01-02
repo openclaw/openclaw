@@ -36,10 +36,18 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
     public static let clientStateFilename = "client-state.sqlite"
     static let gatewayCacheFormatVersion = 1
 
+    struct PullRequestCacheKey: Hashable, Sendable {
+        let gatewayID: String
+        let credentialBinding: String
+        let profileID: String
+        let url: String
+    }
+
     public let directoryURL: URL
     let cacheQueue: DatabaseQueue
     let cacheDecoder = JSONDecoder()
     let decodedTranscriptMessages = DecodedTranscriptMessages()
+    let cachedPullRequests = OSAllocatedUnfairLock<[PullRequestCacheKey: OpenClawCachedPullRequest]>(initialState: [:])
     public let mediaCache: OpenClawChatMediaCache?
     let historyPageQueue: DatabaseQueue?
     let stateQueue: DatabaseQueue
@@ -87,6 +95,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             self.historyPageQueue = nil
             databaseLogger.error("history page cache unavailable")
         }
+        self.loadCachedPullRequestsIntoMemory()
         self.cacheQueue.add(transactionObserver: self.decodedTranscriptMessages)
         let exactRegisteredGatewayIDs = registeredGatewayIDs.map(RegisteredGatewayIDs.init)
         self.resolvePendingGatewayRemovals(registeredGatewayIDs: exactRegisteredGatewayIDs)
@@ -131,10 +140,12 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 DELETE FROM cached_transcripts;
                 DELETE FROM cached_agent_identities;
                 DELETE FROM cached_settings_accounts;
+                DELETE FROM cached_pull_requests;
                 """)
                 return .commit
             }
             self.decodedTranscriptMessages.entries.removeAllObjects()
+            self.cachedPullRequests.withLock { $0.removeAll() }
             // Deletion committed even if a full disk prevents compaction.
             do {
                 try db.execute(sql: "VACUUM")
@@ -153,6 +164,7 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
             OR EXISTS (SELECT 1 FROM cached_agent_sessions)
             OR EXISTS (SELECT 1 FROM cached_session_rosters WHERE sidebar_json IS NOT NULL)
             OR EXISTS (SELECT 1 FROM cached_settings_accounts)
+            OR EXISTS (SELECT 1 FROM cached_pull_requests)
         """) ?? false
         let filename = Self.gatewayCacheFilename
         let files = [filename, filename + "-wal", filename + "-shm", Self.historyPageCacheFilename]
@@ -338,6 +350,10 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
                 sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
                 arguments: [gatewayID])
             try db.execute(sql: "DELETE FROM cached_settings_accounts WHERE gateway_id = ?", arguments: [gatewayID])
+            try db.execute(sql: "DELETE FROM cached_pull_requests WHERE gateway_id = ?", arguments: [gatewayID])
+            self.cachedPullRequests.withLock { entries in
+                entries = entries.filter { $0.key.gatewayID != gatewayID }
+            }
         }
         try self.mediaCache?.remove(gatewayID: gatewayID)
         if let historyPageQueue = self.historyPageQueue {
@@ -673,6 +689,18 @@ extension OpenClawClientDatabases {
                 avatar_revision INTEGER,
                 avatar BLOB
             );
+            CREATE TABLE IF NOT EXISTS cached_pull_requests(
+                gateway_id TEXT NOT NULL,
+                credential_binding TEXT NOT NULL,
+                profile_id TEXT NOT NULL,
+                url TEXT NOT NULL,
+                document_json BLOB NOT NULL,
+                avatar_data BLOB,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY(gateway_id, credential_binding, profile_id, url)
+            );
+            CREATE INDEX IF NOT EXISTS cached_pull_requests_recency
+                ON cached_pull_requests(gateway_id, credential_binding, profile_id, updated_at DESC);
             CREATE TABLE IF NOT EXISTS cached_sessions(
                 gateway_id TEXT NOT NULL,
                 session_key TEXT NOT NULL,
