@@ -559,6 +559,22 @@ describe("agent group thread dispatch", () => {
   });
 });
 describe("group thread entry compatibility", () => {
+  it.each(["toString", "constructor", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited WhatsApp peer %s",
+    (peerId) => {
+      const cfg: Config = { broadcast: { strategy: "parallel" } };
+      expect(resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId })).toBeUndefined();
+    },
+  );
+
+  it("falls back to the own WhatsApp entry for an inherited qualified key", () => {
+    const broadcast = { "1203@g.us": ["alice"] };
+    Object.setPrototypeOf(broadcast, { "whatsapp:1203@g.us": ["bob"] });
+    const cfg = { agents: roster, broadcast };
+    const group = resolveGroupThreadConfig({ cfg, channel: "whatsapp", peerId: "1203@g.us" });
+    expect(group).toMatchObject({ agents: ["alice"], qualified: false });
+  });
+
   it("prefers a qualified WhatsApp entry and keeps unqualified arrays single-pass and WhatsApp-only", () => {
     const legacy: Config = { agents: roster, broadcast: { "1203@g.us": ["alice", "bob"] } };
     const cfg: Config = {
