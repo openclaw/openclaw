@@ -263,10 +263,22 @@ final class StatusMenuSummaries: NSObject {
         self.reconcileSubmenu(for: item, entries: entries)
     }
 
+    static func gatewayRole(_ gateway: DashboardGatewayMenuItem) -> String? {
+        switch gateway.target {
+        case .primary:
+            String(localized: "Primary")
+        case .profile:
+            String(localized: "Saved")
+        case .local:
+            nil
+        }
+    }
+
     func configureGateway(_ item: NSMenuItem, gateway: DashboardGatewayMenuItem, isAlternate: Bool) {
         item.identifier = NSUserInterfaceItemIdentifier(gateway.id)
         item.target = self
         item.isAlternate = isAlternate
+        item.subtitle = nil
         if isAlternate {
             item.title = String(format: String(localized: "Set %@ as Primary…"), gateway.name)
             item.action = #selector(Self.setPrimary(_:))
@@ -274,7 +286,17 @@ final class StatusMenuSummaries: NSObject {
             item.image = nil
             item.state = .off
         } else {
-            item.title = gateway.name
+            if let role = Self.gatewayRole(gateway) {
+                let labeled = gateway.name + " · " + role
+                if StatusMenuMetrics.fittedTitle(labeled) == labeled {
+                    item.title = labeled
+                } else {
+                    item.title = gateway.name
+                    item.subtitle = role
+                }
+            } else {
+                item.title = gateway.name
+            }
             item.action = #selector(Self.openGateway(_:))
             item.keyEquivalentModifierMask = []
             item.image = Self.gatewayImage(health: gateway.health, name: gateway.name)

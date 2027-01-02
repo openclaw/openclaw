@@ -8452,6 +8452,8 @@
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d27deeaca7cba68d","source":"Paired: No"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.85a511d47e03c73c","source":"Paired: Yes"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.12167481812fdb9f","source":"Platform"},
+    {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5d2e7a0747751ddc","source":"Primary"},
+    {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9007a27383cd4a1f","source":"Saved"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.5c8c0b3985a26d38","source":"Set %@ as Primary…"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.d2396f0db2f4fb82","source":"Status"},
     {"path":"apps/macos/Sources/OpenClaw/StatusMenuSummaries.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a13096a68a6c17c6","source":"Usage"},
