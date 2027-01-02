@@ -459,6 +459,7 @@ export function createSessionCapability(
   const stopGateway = gateway.subscribe((next) => {
     const previousClient = connectionClient;
     const connected = next.phase === "connected";
+    const retired = !next.client || next.accessLost || next.client.offlineRecoveryRetired;
     const presentationScope = gatewayPresentationScope(gateway);
     const selfUserId = presentationScope.displayUser?.id.trim() || null;
     const samePresentationScope = presentationKey === presentationScope.key;
@@ -480,8 +481,10 @@ export function createSessionCapability(
         notifySubscribers();
       }
       presentationProfileId = selfUserId;
-    } else if (!connected) {
+    } else if (!connected && (retired || presentation.resultCached)) {
       retirePresentation();
+    } else if (!connected && presentation.result && reconnectListRevision === null) {
+      reconnectListRevision = canonicalListRevision + 1;
     }
     roster.observeGateway(next, connectionChanged);
     cacheLifecycle.synchronize(next);
@@ -684,7 +687,20 @@ export function createSessionCapability(
       return publishedErrorSource === "list" ? state.error : null;
     },
     get presentation() {
-      return presentation.result || reconnectListRevision !== null
+      if (reconnectListRevision !== null && !presentation.resultCached) {
+        const { result, agentId: owner } = presentation;
+        const sessions = result?.sessions.flatMap(({ key, kind, agentId, sessionId }) => {
+          const target = { key, kind, agentId, sessionId };
+          const edit = mutations.applyRow(target, owner);
+          return edit === target ? [] : [edit];
+        });
+        if (!result || !sessions?.length || gateway.snapshot.phase === "connected") {
+          return { result: null, agentId: null };
+        }
+        const { ts, path, defaults } = result;
+        return { agentId: owner, result: { ts, path, defaults, count: sessions.length, sessions } };
+      }
+      return presentation.result
         ? presentation
         : (roster.selectionPresentation(agentSelection.state.selectedId) ?? presentation);
     },

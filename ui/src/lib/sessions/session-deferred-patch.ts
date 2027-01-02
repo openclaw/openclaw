@@ -22,13 +22,14 @@ type MetadataFieldOwner = ReturnType<typeof createOptimisticRowField<MetadataFie
 type ArchiveOwner = ReturnType<typeof createOptimisticArchivePatches>;
 export type SessionPatchPreview = {
   target: PendingRowTarget;
+  discardOfflineMetadata?: boolean;
   claims: Array<readonly [Pick<MetadataFieldOwner, "settle"> | ArchiveOwner, symbol | null]>;
 };
 
 export function releaseSessionPatchPreview(preview: SessionPatchPreview) {
   for (const [owner, token] of preview.claims) {
     if (token) {
-      owner.settle(preview.target, token, false, true);
+      owner.settle(preview.target, token, false, !preview.discardOfflineMetadata);
     }
   }
 }
@@ -111,6 +112,7 @@ export function deferSessionPatch(
     (runtime) => runtime.runSessionDeferredPatch(host, patch, preview, patchParams, options),
     host.connection,
     () => {
+      preview.discardOfflineMetadata = archived === undefined && !host.connection.capture();
       releaseSessionPatchPreview(preview);
       options.onDeferredSettled?.();
     },

@@ -98,6 +98,9 @@ async function setup(archived = false, scopes = ["operator.admin"], metadata = f
         });
       }
       const patch = params as Partial<GatewaySessionRow>;
+      if (patch.key === "agent:main:other") {
+        return { ok: true, key: patch.key, path: "", entry: { ...patch, sessionId: "other-id" } };
+      }
       row = {
         ...row,
         ...patch,
@@ -448,18 +451,31 @@ it.each(["deleted", "delete rejected", "connection replaced", "already gone"] as
 
 it("discards metadata before hiding a delete, and restores it when archive replaces delete", async () => {
   const h = await setup();
+  const scope = { agentId: "main", search: "Original" };
+  const labels: Array<string | undefined> = [];
+  const observe = () => labels.push(h.row()?.label);
+  onTestFinished(h.sessions.subscribeList(scope, observe));
+  await h.sessions.refreshList(scope);
   h.offline();
   const rename = h.sessions.patch("agent:main:offline", { label: "Unsent name" }, h.target);
   expect(h.row()?.label).toBe("Unsent name");
+  labels.length = 0;
+  const stop = h.sessions.subscribe(observe);
   const deletion = h.delete();
+  stop();
+  expect(labels.length).toBeGreaterThan(0);
+  expect(labels).not.toContain("Original");
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   expect(h.row()).toBeUndefined();
   const archive = h.patch(true);
-  expect(h.row()).toMatchObject({ label: "Original", archived: true });
+  expect(h.row()?.archived).toBe(true);
+  expect(h.row()?.label).toBeUndefined();
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   await Promise.all([rename, deletion, archive]);
   h.reconnect();
   await vi.waitFor(() => expect(h.gateway.snapshot.deferredIntentDraining).toBe(false));
+  await vi.waitFor(() => expect(h.sessions.canonicalListReady).toBe(true));
+  expect(h.row()).toMatchObject({ label: "Original", archived: true });
   expect(h.writes()).toHaveLength(1);
   expect(h.writes()[0]?.[0]).toBe("sessions.patch");
 });
@@ -543,16 +559,23 @@ it("releases a dispatched archive when transport replacement rejects the old req
   );
   h.reconnect();
   await dispatched.promise;
+  expect(h.sessions.archiveVisibility("agent:main:offline")).toBe("archived");
+  await vi.waitFor(() => expect(h.sessions.canonicalListReady).toBe(true));
   expect(h.row()?.archived).toBe(true);
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   vi.spyOn(h.current(), "stop").mockImplementationOnce(() =>
     reply.reject(new Error("gateway client stopped")),
   );
   h.replace();
-  await vi.waitFor(() => expect(h.row()?.archived).toBe(false));
-  expect(h.sessions.archiveVisibility("agent:main:offline")).toBeUndefined();
+  await vi.waitFor(() =>
+    expect(h.sessions.archiveVisibility("agent:main:offline")).toBeUndefined(),
+  );
+  expect(h.row()).toBeUndefined();
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   expect(showToast).not.toHaveBeenCalled();
+  h.reconnect();
+  await vi.waitFor(() => expect(h.sessions.canonicalListReady).toBe(true));
+  expect(h.row()).toMatchObject({ sessionId: "incarnation", archived: false });
 });
 
 it("retires an old client's in-flight delete even when unrelated metadata is queued", async () => {
@@ -577,10 +600,18 @@ it("retires an old client's in-flight delete even when unrelated metadata is que
   expect(h.gateway.snapshot.deferredIntentCount).toBe(1);
   h.replace();
   expect(h.sessions.deletionState("agent:main:offline", "main", "incarnation")).toBeUndefined();
-  expect(h.row()).toMatchObject({ label: "Original", archived: false });
+  expect(h.row()).toBeUndefined();
+  h.reconnect();
+  await vi.waitFor(() => expect(h.sessions.canonicalListReady).toBe(true));
+  const restored = { sessionId: "incarnation", label: "Original", archived: false };
+  expect(h.row()).toMatchObject(restored);
+  expect(h.patches().map(([, params]) => params)).toMatchObject([
+    { key: "agent:main:other", expectedSessionId: "other-id", label: "Other" },
+  ]);
   reply.resolve({ deleted: true });
   await deletion;
   expect(h.sessions.deletionState("agent:main:offline", "main", "incarnation")).toBeUndefined();
+  expect(h.row()).toMatchObject(restored);
 });
 
 it("reports a preserved worktree after deferred deletion without removing it", async () => {
@@ -658,6 +689,62 @@ it.each([false, true])(
     expect(showToast).not.toHaveBeenCalled();
   },
 );
+
+it("shows only the edited row offline and retires it when access is lost", async () => {
+  const h = await setup(false, undefined, true);
+  const row = {
+    key: "agent:main:offline",
+    sessionId: h.target.expectedSessionId,
+    kind: "direct",
+  } as const;
+  h.current().request.mockResolvedValueOnce(
+    sessionsResult([
+      {
+        ...row,
+        label: "Old label",
+        derivedTitle: "Private title",
+        lastMessagePreview: "Earlier reply",
+      },
+      { ...row, key: "agent:main:sibling", sessionId: "other", label: "Private" },
+    ]),
+  );
+  await h.sessions.refresh({ agentId: "main", force: true });
+  expect(h.sessions.presentation.result?.sessions).toHaveLength(2);
+  h.offline();
+  expect(h.sessions.presentation.result).toBeNull();
+  await h.patchMetadata({ icon: "heart" });
+  expect(h.sessions.presentation.result?.sessions).toEqual([{ ...row, icon: "heart" }]);
+  await h.patchMetadata({ label: "Edited" });
+  expect(h.sessions.presentation.result?.sessions.map((item) => item.label)).toEqual(["Edited"]);
+  h.current().testOptions.onClose?.({ code: 4001, reason: "access lost", willRetry: true });
+  expect(h.sessions.presentation.result).toBeNull();
+  expect(h.patches()).toHaveLength(0);
+});
+
+it("withholds an offline rename through reconnect until the current list answers", async () => {
+  const h = await setup(false, undefined, true);
+  await h.sessions.refresh({ agentId: "main" });
+  h.offline();
+  await h.patchMetadata({ label: "Local edit" });
+  expect(h.row()?.label).toBe("Local edit");
+  const list = createDeferred<ReturnType<typeof sessionsResult>>();
+  const request = h.current().request.getMockImplementation()!;
+  h.current().request.mockImplementation((method, params) =>
+    method === "sessions.list" ? list.promise : request(method, params),
+  );
+  try {
+    h.reconnect();
+    const refresh = h.sessions.refresh({ agentId: "main", force: true });
+    expect(h.sessions.canonicalListReady).toBe(false);
+    expect(h.sessions.presentation.result).toBeNull();
+    list.resolve(sessionsResult([]));
+    await refresh;
+    expect(h.sessions.canonicalListReady).toBe(true);
+    expect(h.sessions.presentation.result?.sessions).toEqual([]);
+  } finally {
+    list.resolve(sessionsResult([]));
+  }
+});
 
 it.each([false, true])("retains offline metadata on replacement=%s", async (replace) => {
   const h = await setup(false, undefined, true);

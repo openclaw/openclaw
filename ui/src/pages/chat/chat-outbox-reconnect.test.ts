@@ -28,6 +28,7 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -43,6 +44,7 @@ import {
   idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
 import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { shouldRenderQueuedSendInThread } from "./chat-progress.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
@@ -79,6 +81,7 @@ import {
   getPendingStoredChatPickerPatch,
   patchChatSessionSettings,
 } from "./chat-settings-patches.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import {
   admitStoredChatComposerQueueItemResult,
@@ -801,25 +804,38 @@ it("keeps a busy retry with its chat when the idle update reaches another open c
   expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
 });
 
-it("sends a busy replay when the session becomes idle after a lost receipt", async () => {
-  const { sent } = await loseGuardedAck();
-  useFakeClock();
-  const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
-  const history = idleChatHistory();
-  history.sessionInfo.sessionId = "original";
-  const host = makeAnchoredHost({ "chat.history": history, "chat.send": send });
-  await subscribeAndResumeIdle(host);
-  expect(send.mock.calls).toEqual([[sent]]);
-  expect(host.chatError).toBeNull();
-  expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-reconnect" });
-  expect(host.chatQueue[0]?.sendError).toBeUndefined();
-  await resumeStoredChatOutboxes(host, {
-    type: "event",
-    event: "sessions.changed",
-    payload: { sessionKey: host.sessionKey, hasActiveRun: false },
-  });
-  expect(send.mock.calls).toEqual([[sent], [sent]]);
-});
+it.each([null, "sessions.changed", "session.message"] as const)(
+  "wakes a busy replay after a lost receipt on idle (denied pane event: %s)",
+  async (deniedEvent) => {
+    const { sent } = await loseGuardedAck();
+    useFakeClock();
+    const send = vi.fn(ack("ok")).mockRejectedValueOnce(busyRefusal());
+    const history = idleChatHistory();
+    history.sessionInfo.sessionId = "original";
+    const host = createTestPageState(
+      makeAnchoredHost({ "chat.history": history, "chat.send": send }),
+    );
+    await subscribeAndResumeIdle(host);
+    expect(send.mock.calls).toEqual([[sent]]);
+    expect(host.chatError).toBeNull();
+    expect(host.chatQueue[0]).toMatchObject({ sendAttempts: 1, sendState: "waiting-reconnect" });
+    expect(host.chatQueue[0]?.sendError).toBeUndefined();
+    const sessionKey = host.sessionKey;
+    if (deniedEvent) {
+      host.sessionKey = "agent:main:other";
+      chatHistoryRequests(host).accessDenied = true;
+    }
+    handlePageGatewayEvent(
+      host,
+      gatewayEventFrame(deniedEvent ?? "sessions.changed", { sessionKey, hasActiveRun: false }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.calls).toEqual([[sent], [sent]]);
+    if (deniedEvent) {
+      expect([chatHistoryRequests(host).accessDenied, host.chatMessages]).toEqual([true, []]);
+    }
+  },
+);
 
 it("does not accelerate A's busy retry when B is submitted", async () => {
   useFakeClock();

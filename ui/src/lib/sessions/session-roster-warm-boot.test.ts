@@ -177,7 +177,7 @@ async function connectCached(h: ReturnType<typeof harness>) {
 
 describe("session capability warm roster", () => {
   it.each(["client", "profile", "credentials", "gateway", "stop"])(
-    "retains canonical display identity through transport loss, then retires it on %s",
+    "hides the canonical roster on transport loss and keeps it hidden on %s",
     async (retirement) => {
       const h = harness({ withBootRecord: false });
       h.connect();
@@ -190,8 +190,9 @@ describe("session capability warm roster", () => {
       const requestCount = h.request.mock.calls.length;
       h.publish({ phase: "reconnecting", selfUser: undefined });
       expect(h.sessions.state.result).toBeNull();
-      expect(h.sessions.presentation.result).toEqual(live);
-      expect(h.sessions.presentation.profileId).toBe("profile-one");
+      expect(h.sessions.presentation.result).toBeNull();
+      expect(h.sessions.presentation.profileId).toBeUndefined();
+      expect(h.sessions.canonicalListReady).toBe(false);
       expect(h.request).toHaveBeenCalledTimes(requestCount);
       if (retirement === "client") {
         h.publish({ client: createTestGatewayClient(h.request) });

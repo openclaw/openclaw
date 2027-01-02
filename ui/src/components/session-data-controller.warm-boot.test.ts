@@ -237,11 +237,13 @@ it.each([
       expect(controller.sessionsResult?.sessions).toEqual(live.sessions);
 
       gateway.publish({ phase: "reconnecting" });
-      expect(controller.sessionsResult?.sessions).toEqual(live.sessions);
+      expect(controller.sessionsResult).toBeNull();
+      expect(controller.sessionResultsByAgent).toEqual({});
       gateway.publish({ phase: "connected" });
       sessions.reconcile(row("partial", 3, { sessionId: "partial-session" }), live.defaults);
       expect(sessions.canonicalListRevision).toBe(1);
-      expect(controller.sessionsResult?.sessions).toEqual(live.sessions);
+      expect(controller.sessionsResult).toBeNull();
+      expect(controller.sessionResultsByAgent).toEqual({});
 
       const refreshed = sessionsResult([row("replacement", 4)], 4);
       reconnectList.resolve(refreshed);

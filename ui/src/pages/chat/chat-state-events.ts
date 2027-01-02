@@ -469,14 +469,8 @@ export function handlePageGatewayEvent(
   isPresented: ChatPanePresentation = () => true,
   sessionResult: SessionChangedRowResult = { applied: false },
 ): void {
-  if (chatHistoryRequests(state).accessDenied) {
-    if (
-      event.event === "sessions.changed" &&
-      asNullableRecord(event.payload)?.reason === "sharing"
-    ) {
-      handleSessionsChangedEvent(state, event.payload, isPresented, sessionResult);
-    }
-    return;
+  if (chatHistoryRequests(state).accessDenied && event.event !== "sessions.changed") {
+    return void (event.event === "session.message" && resumeStoredChatOutboxes(state, event));
   }
   if (isChatLiveEvent(event)) {
     dispatchChatLiveEvent(state, event, isPresented);

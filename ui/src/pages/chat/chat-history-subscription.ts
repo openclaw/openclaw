@@ -45,11 +45,7 @@ import {
 } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { requestsLiveToolOutput } from "./chat-live-tool-output-demand.ts";
-import {
-  loadOwnCancelledInputs,
-  mayRestoreOwnCancelledInputs,
-  readChatInputRunIds,
-} from "./chat-pending-inputs.ts";
+import * as inputs from "./chat-pending-inputs.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   projectSessionApprovalReplay,
@@ -223,6 +219,7 @@ async function synchronizeSelectedSessionMessageSubscription(
   if (selectedAgentChanged) {
     state.chatSessionApprovalQueue = [];
   }
+  const { loadOwnCancelledInputs, mayRestoreOwnCancelledInputs, readChatInputRunIds } = inputs;
   const paneRequests = chatHistoryRequests(state);
   const generation = ++paneRequests.subscriptionGeneration;
   const selectedKeyChanged = previousSelectedKey !== null && previousSelectedKey !== nextKey;
@@ -253,16 +250,12 @@ async function synchronizeSelectedSessionMessageSubscription(
     }
   };
   let requestedSessionId: ChatState["currentSessionId"];
-  let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const publishError = (error: unknown) => {
-    if (isHiddenChatSession(error) && state.currentSessionId !== requestedSessionId) {
+    const { currentSessionId } = state;
+    if (isHiddenChatSession(error) && currentSessionId !== requestedSessionId) {
       const initial = initialHistoryReceipt?.result;
       const opening = initial?.ok && asOptionalRecord(initial.payload);
-      if (
-        !state.currentSessionId ||
-        !opening ||
-        historySessionId(opening) !== state.currentSessionId
-      ) {
+      if (!currentSessionId || !opening || historySessionId(opening) !== currentSessionId) {
         return;
       }
     }
@@ -292,15 +285,11 @@ async function synchronizeSelectedSessionMessageSubscription(
     setChatHistoryLoad(state, failed);
     if (denied && mayRestoreOwnCancelledInputs(state)) {
       const version = paneRequests.historyVersion;
-      void loadOwnCancelledInputs(
-        state,
-        () =>
-          isCurrent() &&
-          paneRequests.historyVersion === version &&
-          paneRequests.historyLoad === failed,
-      );
+      const ownsRead = () => isCurrent() && paneRequests.historyVersion === version;
+      void loadOwnCancelledInputs(state, () => ownsRead() && paneRequests.historyLoad === failed);
     }
   };
+  let initialHistoryReceipt: InitialChatHistoryReceipt | undefined;
   const subscribe = async () => {
     let attempt = 0;
     while (isCurrent()) {
