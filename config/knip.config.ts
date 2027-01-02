@@ -35,6 +35,12 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
   return `${BUNDLED_PLUGIN_ROOT_DIR}/${pluginId}/${relativePath}${suffix}`;
 }
 
+// Linux App CI runs the Omarchy bridge suite, which symlinks its executable CLI fixture.
+const omarchyBridgeTestEntries = [
+  "apps/linux/omarchy/test-bridge.mjs",
+  "apps/linux/omarchy/fixture-cli.mjs",
+];
+
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
@@ -44,9 +50,12 @@ const repositoryScriptEntries = [
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/ci-xcodebuild.mjs!",
+  "scripts/aot-artifact/verify-output.mjs!",
+  "test/scripts/aot-artifact.node.mjs!",
   "scripts/swift-build-cache-metadata.mjs!",
   "apps/android/scripts/capture-session-snooze.mjs!",
   "apps/android/scripts/verify-snooze-emulator-exit.mjs!",
+  "apps/macos/scripts/audit-async-sleep-frames.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
@@ -72,6 +81,7 @@ const repositoryScriptEntries = [
   // Performance drivers and their preloads are invoked directly from documented commands.
   "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
   "scripts/check-agent-selection-retention.mjs!",
+  "test/scripts/fixtures/ios-access-restart.mjs!",
   // Spawned directly by native-allocation-profile.test.ts.
   "test/scripts/fixtures/native-profile-census.mjs!",
   // Spawned directly by mantis-telegram-failure.test.ts.
@@ -138,6 +148,7 @@ const repositoryScriptEntries = [
   "apps/linux/scripts/test-inline-browser.mjs!",
   // Linux App CI executes the injected native-auth bridge tests through Node.
   "apps/linux/scripts/test-native-control-auth.mjs!",
+  ...omarchyBridgeTestEntries,
   // The proof-video skill invokes these image and video CLIs by path.
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
@@ -301,6 +312,8 @@ const repositoryScriptEntries = [
   "test/helpers/macos-mlx-settings-producer.ts!",
   "scripts/check-composite-action-input-interpolation.mjs!",
   "scripts/check-control-ui-performance.mts!",
+  "scripts/check-source-comments.mts!",
+  "scripts/check-model-profiles-lint.mts!",
   "scripts/check-control-ui-setting-ids.mts!",
   "scripts/check-configurable-timeouts.mts!",
   "scripts/generate-operation-timeout-catalog.mts!",
@@ -476,6 +489,7 @@ const repositoryScriptEntries = [
   "scripts/lib/gateway-heap-rig-soak-preload.mjs!",
   // The diagnostics guide invokes this offline snapshot comparison CLI by path.
   "scripts/heap-snapshot-diff.mjs!",
+  "scripts/ios-access-restart-proof.mjs!",
   // CI executes screenshot evidence from the workflow-owned harness copy.
   "scripts/ios-screenshot-evidence.mjs!",
   "scripts/ios-release-cut.ts!",
@@ -648,6 +662,15 @@ function compileWorkflowConsumers(source: string, filePath: string): string {
     ]
       .filter((match) => match[2] === stagedToolingRoot)
       .map((match) => `import {${match[1]}} from ${JSON.stringify(`../../${match[3]}`)};`)
+      .join("\n");
+  }
+  if (path.resolve(filePath) === path.resolve(".github/workflows/ci-planner-benchmark.yml")) {
+    return [
+      ...source.matchAll(/\bimport\s*\{([^}]+)\}\s*from\s*["']\.\/(scripts\/[^"'\r\n]+)["']/gu),
+    ]
+      .map(
+        ([, names, specifier]) => `import {${names}} from ${JSON.stringify(`../../${specifier}`)};`,
+      )
       .join("\n");
   }
   if (path.resolve(filePath) === path.resolve(".github/workflows/labeler.yml")) {
@@ -893,6 +916,7 @@ const rootEntries = [
   "apps/android/app/src/main/assets/live-camera/session.js!",
   // The vendored updater registers this asset through Rust global_api_script_path.
   "apps/linux/src-tauri/updater-plugin/api-iife.js!",
+  "apps/linux/ui/brand.js!",
   "apps/linux/ui/main.js!",
   "apps/linux/ui/provider-rejection-text.generated.js!",
   "apps/linux/ui/quickchat.js!",
@@ -1481,6 +1505,7 @@ const config = {
       project: [
         ".github/actions/**/*.{js,mjs,cjs,ts,mts,cts}!",
         "apps/**/*.{js,mjs,cjs,ts,mts,cts}!",
+        ...omarchyBridgeTestEntries,
         // The full-tree scan follows the installer workflows; their verifier is not shipped.
         "apps/linux/tests/windows_installer_smoke.mjs",
         "config/**/*.{ts,mts,cts}!",
@@ -1725,26 +1750,22 @@ const config = {
       "src/mxc-spawn-launcher.mjs!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/nvidia`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: {
-      ...bundledPluginWorkspace([
-        // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
-        // contracts to runtime/plugin integration paths that Knip cannot trace.
-        "embedding-batch.ts!",
-        "media-understanding-provider.ts!",
-        "model-route-contract.ts!",
-        "native-web-search.ts!",
-        "openai-chatgpt-oauth-flow.runtime.ts!",
-        "openai-chatgpt-oauth.runtime.ts!",
-        "openai-chatgpt-provider.runtime.ts!",
-        "openai-provider.ts!",
-        "prompt-overlay.ts!",
-        "realtime-provider-shared.ts!",
-        "tts.ts!",
-        "usage.ts!",
-      ]),
-      // Werift loads the packaged binary codec through its runtime dependency graph.
-      ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "@shinyoshiaki/binary-data"],
-    },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/openai`]: bundledPluginWorkspace([
+      // OpenAI exposes provider, OAuth, overlay, media, usage, and realtime
+      // contracts to runtime/plugin integration paths that Knip cannot trace.
+      "embedding-batch.ts!",
+      "media-understanding-provider.ts!",
+      "model-route-contract.ts!",
+      "native-web-search.ts!",
+      "openai-chatgpt-oauth-flow.runtime.ts!",
+      "openai-chatgpt-oauth.runtime.ts!",
+      "openai-chatgpt-provider.runtime.ts!",
+      "openai-provider.ts!",
+      "prompt-overlay.ts!",
+      "realtime-provider-shared.ts!",
+      "tts.ts!",
+      "usage.ts!",
+    ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/onepassword`]: bundledPluginWorkspace([
       // Shipped resolver child process declared as a static plugin artifact.
       "onepassword-secret-ref-resolver.js!",

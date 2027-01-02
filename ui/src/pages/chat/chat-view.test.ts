@@ -297,6 +297,13 @@ describe("retained input navigation", () => {
     expect(historyState.chatMessages).toEqual([]);
   });
 
+  it("keeps the queue's announcement region ready before the first message waits", () => {
+    const container = renderChatView({ messages: [], queue: [] });
+    const region = container.querySelector('.chat-queue-live[aria-live="polite"]');
+    expect(region).not.toBeNull();
+    expect(region?.childElementCount).toBe(0);
+  });
+
   it("hides the retained queue copy represented by pending custody without hiding an identical new send", async () => {
     const historyState = makeChatHost({ currentSessionId: "retained-input-session" });
     const message = {
@@ -343,6 +350,7 @@ describe("retained input navigation", () => {
       "before",
       "new",
     ]);
+    expect(rows[0]?.closest('[aria-live="polite"]')?.classList).toContain("chat-queue-live");
     const grips = [...container.querySelectorAll<HTMLButtonElement>(".chat-queue__grip")];
     expect(grips).toHaveLength(2);
     expect(grips.every((grip) => grip.disabled)).toBe(true);

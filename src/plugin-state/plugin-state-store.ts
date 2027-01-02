@@ -176,9 +176,9 @@ function createKeyedStoreForPluginId<T>(
         moduleSource,
       );
     },
-    /** @deprecated Use observe and compareAndApply; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use observe and compareAndApply; removal is pending until published plugins have migrated. */
     update: async (...args) => getLegacyStore().update(...args),
-    /** @deprecated Use observe and compareAndApply; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+    /** @deprecated Use observe and compareAndApply; removal is pending until published plugins have migrated. */
     deleteIf: async (...args) => getLegacyStore().deleteIf(...args),
   };
   return bindPluginStateNativeBindingStore(
@@ -511,7 +511,7 @@ export function createPluginStateRuntimeStores(
 /**
  * Named adapter for the plugin-state-sync-keyed-store compatibility contract.
  * @deprecated Use createPluginStateKeyedStoreV2 or api.runtime.state.openKeyedStoreV2
- * and await its operations. This adapter will be removed in the first January 2027 stable release, after the final compatibility day 2026-12-31.
+ * and await its operations. Removal of this adapter is pending until published plugins have migrated.
  */
 export function createPluginStateSyncKeyedStore<T>(
   pluginId: string,

@@ -26,6 +26,7 @@ ORIGINAL_CANDIDATE_PACKAGE=/tmp/openclaw-update-first-hop-original.tgz
 NEGATIVE_PACKAGE=/tmp/openclaw-update-first-hop-negative.tgz
 FUTURE_PACKAGE=/tmp/openclaw-update-first-hop-future.tgz
 UNSUPPORTED_ADMISSION_PACKAGE=/tmp/openclaw-update-first-hop-unsupported-admission.tgz
+TARGET_BUILDS=/tmp/openclaw-update-first-hop-builds
 ARTIFACT_DIR="${OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR:-/tmp/openclaw-update-first-hop-artifacts}"
 EXPECTED_MISSING_CHUNK="${OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK-}"
 ADMISSION_PROTOCOL="${OPENCLAW_UPDATE_FIRST_HOP_ADMISSION_PROTOCOL-}"
@@ -276,8 +277,16 @@ record_service_state() {
 
 assert_installed_build() {
   local expected_package="$1" output="$2"
-  if [ -n "${3:-}" ]; then
-    cp "$3" "$output.expected" 2>"$output.tar.stderr"
+  local expected_build="${3:-}"
+  if [ -z "$expected_build" ]; then
+    if [ "$expected_package" = "$CANDIDATE_PACKAGE" ]; then
+      expected_build="$TARGET_BUILDS/candidate-build-info.json"
+    elif [ "$expected_package" = "$FUTURE_PACKAGE" ] && [ "$ADMISSION_PROTOCOL" = 1 ] && [ "$SCENARIO" != missing-load-path ]; then
+      expected_build="$TARGET_BUILDS/future-archive.json"
+    fi
+  fi
+  if [ -n "$expected_build" ]; then
+    cp "$expected_build" "$output.expected" 2>"$output.tar.stderr"
   else
     tar -xOf "$expected_package" package/dist/build-info.json \
       >"$output.expected" 2>"$output.tar.stderr"

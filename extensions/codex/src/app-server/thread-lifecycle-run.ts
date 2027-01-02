@@ -9,6 +9,7 @@ import {
 } from "./client-runtime.js";
 import { injectCodexHistoryDelta } from "./context-engine-history.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
+import { prepareNativeCodexMcpOAuthProjection } from "./mcp-oauth-projection.js";
 import { hasCodexNativeToolCatalog, loadCodexNativeToolCatalog } from "./native-tool-catalog.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
@@ -18,6 +19,7 @@ import {
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import {
   assertCodexBindingMayBeReplaced,
+  bindingStoreKey,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
   sessionBindingIdentity,
@@ -40,6 +42,7 @@ import {
   prepareCodexThreadResume,
   withCodexThreadLifecycleBinding,
 } from "./thread-lifecycle-adoption.js";
+import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
 import { resumeExistingCodexThread, startFreshCodexThread } from "./thread-lifecycle-io.js";
 import {
   buildCodexThreadBindingPolicy,
@@ -115,7 +118,21 @@ export async function startOrResumeThread(
         );
       }
     }
-    const preflight = await prepareCodexThreadLifecyclePreflight(params);
+    if (
+      params.userMcpServersEnabled !== false &&
+      !(incognito && binding && binding.mcpOAuthIdentityVersion !== 1)
+    ) {
+      params.mcpOAuthProjection ??= await prepareNativeCodexMcpOAuthProjection(
+        params.client,
+        bindingStoreKey(bindingIdentity),
+        binding?.threadId,
+      );
+    }
+    using _ = { [Symbol.dispose]: () => params.mcpOAuthProjection?.dispose() };
+    const legacyMcpBinding =
+      !incognito && Boolean(binding && binding.mcpOAuthIdentityVersion !== 1);
+    const preflight = await prepareCodexThreadLifecyclePreflight(params, legacyMcpBinding);
+    const migratingMcpOAuth = legacyMcpBinding && params.mcpOAuthProjection?.hasRoutes;
     const callerConfig = params.config;
     const {
       contextEngineBinding,
@@ -133,6 +150,7 @@ export async function startOrResumeThread(
       restrictedToolSurface,
       restrictedToolSurfaceInheritedMcpServerNames,
       userMcpServersFingerprint,
+      mcpOAuthFingerprint,
       webSearchThreadConfigFingerprint,
     } = preflight;
     let retainBackgroundPredecessor = false;
@@ -185,6 +203,9 @@ export async function startOrResumeThread(
           ? params.onPrewriteHandoffWait
           : undefined;
       wait?.(true);
+      if (phase === "resume") {
+        params.mcpOAuthProjection?.preserveForResume(threadId);
+      }
       const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
@@ -539,16 +560,26 @@ export async function startOrResumeThread(
       );
       binding = undefined;
     }
+    const verifiedRenewal =
+      migratingMcpOAuth &&
+      !binding?.mcpOAuthFingerprint &&
+      preflight.migrationFingerprint !== undefined &&
+      binding?.userMcpServersFingerprint === preflight.migrationFingerprint;
     if (binding?.threadId) {
+      const compareManaged =
+        binding.mcpOAuthIdentityVersion === 1 || Boolean(binding.mcpOAuthFingerprint);
       if (
         !(
           binding.connectionScope === "supervision" &&
           binding.userMcpServersFingerprint === undefined
         ) &&
+        !verifiedRenewal &&
         !areUserMcpServersFingerprintsCompatible({
-          previous: binding.userMcpServersFingerprint,
-          next: userMcpServersFingerprint,
-          nextLegacy: legacyUserMcpServersFingerprint,
+          previous: compareManaged
+            ? (binding.mcpOAuthFingerprint ?? binding.userMcpServersFingerprint)
+            : binding.userMcpServersFingerprint,
+          next: compareManaged ? mcpOAuthFingerprint : userMcpServersFingerprint,
+          nextLegacy: compareManaged ? undefined : legacyUserMcpServersFingerprint,
         })
       ) {
         rotateStaleBinding(binding, "user MCP config", "tools");
@@ -631,15 +662,31 @@ export async function startOrResumeThread(
           rotateStaleBinding(binding, "dynamic tool catalog", "tools");
         }
       } else {
+        if (verifiedRenewal && mcpOAuthFingerprint) {
+          const retained = await params.bindingStore.mutate(
+            bindingIdentity,
+            { kind: "patch", threadId: binding.threadId, patch: { mcpOAuthFingerprint } },
+            assert,
+            authority,
+          );
+          if (!retained) {
+            throw new CodexThreadBindingConflictError(
+              binding.threadId,
+              "preserving a verified MCP renewal",
+            );
+          }
+        }
         const requestContext = await prepareRequestContext();
-        const warmReuse = await tryReuseCodexLiveThread({
-          ...requestContext,
-          params,
-          binding,
-          clientId,
-          requireRestrictedThreadConfigFingerprint: restrictedResumeCandidate,
-          buildLoadedPluginThreadConfig,
-        });
+        const warmReuse: Awaited<ReturnType<typeof tryReuseCodexLiveThread>> = migratingMcpOAuth
+          ? { kind: "resume" as const }
+          : await tryReuseCodexLiveThread({
+              ...requestContext,
+              params,
+              binding,
+              clientId,
+              requireRestrictedThreadConfigFingerprint: restrictedResumeCandidate,
+              buildLoadedPluginThreadConfig,
+            });
         if (warmReuse.kind === "ready") {
           cleanupWarmBinding = warmReuse.cleanupOnFailure;
           await injectCodexHistoryDelta(params, {
@@ -694,14 +741,17 @@ export async function startOrResumeThread(
 
     assertReplacementAllowed("starting a fresh native thread");
     const requestContext = await prepareRequestContext();
+    const keepBackgroundRoutes = Boolean(
+      initialBoundThreadId &&
+      retainBackgroundPredecessor &&
+      !configuredMcpOwnershipChanged &&
+      isCodexAppServerLiveThreadBackgroundOnly(params.client, initialBoundThreadId),
+    );
     if (
       initialBoundThreadId &&
       !preserveExistingBinding &&
       !configuredMcpOwnershipChanged &&
-      !(
-        retainBackgroundPredecessor &&
-        isCodexAppServerLiveThreadBackgroundOnly(params.client, initialBoundThreadId)
-      )
+      !keepBackgroundRoutes
     ) {
       const protectedRestrictedPredecessor =
         initialBoundRestrictedThread &&
@@ -725,6 +775,7 @@ export async function startOrResumeThread(
       preserveExistingBinding,
       rotatedContextEngineBinding,
       replacementPredecessor,
+      keepBackgroundRoutes,
     });
     if (replacementPredecessor && !preserveExistingBinding && configuredMcpOwnershipChanged) {
       await releaseRetainedThread(

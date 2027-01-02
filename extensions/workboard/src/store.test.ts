@@ -1795,6 +1795,82 @@ describe("WorkboardStore", () => {
     });
   });
 
+  it("keeps blocked age and history while refreshing observations", async () => {
+    const store = createStore();
+    const card = await createCard(store, "Blocked", { status: "blocked" });
+    const firstSeenAt = card.updatedAt + 25 * 60 * 60 * 1000;
+    for (const count of [1, 2]) {
+      const lastSeenAt = firstSeenAt + (count - 1) * 60_000;
+      const result = await store.refreshDiagnostics(lastSeenAt);
+      const current = await store.get(card.id);
+      expect(result.count).toBe(1);
+      expect(result.diagnostics[0]?.card).toEqual(current);
+      expect(current?.updatedAt).toBe(card.updatedAt);
+      expect(current?.events).toEqual(card.events);
+      expect(current?.metadata?.diagnostics).toMatchObject([
+        { kind: "blocked_too_long", firstSeenAt, lastSeenAt, count },
+      ]);
+    }
+    await store.move(card.id, "todo", undefined);
+    expect(await store.refreshDiagnostics(firstSeenAt + 120_000)).toEqual({
+      count: 0,
+      diagnostics: [],
+    });
+    expect((await store.get(card.id))?.metadata?.diagnostics).toBeUndefined();
+  });
+
+  it("returns warnings that cannot fit beside stored comments", async () => {
+    const store = createStore();
+    const comments = Array.from({ length: 12 }, (_, index) => ({
+      id: String(index),
+      createdAt: index + 1,
+      body: "x".repeat(2000),
+    }));
+    const card = await createCard(store, "Full card", {
+      status: "blocked",
+      metadata: { comments },
+    });
+    const result = await store.refreshDiagnostics(card.updatedAt + 25 * 60 * 60 * 1000);
+    expect(result.diagnostics[0]?.diagnostics).toMatchObject([{ kind: "blocked_too_long" }]);
+    expect(card.metadata?.comments).toEqual(comments);
+    await expect(store.get(card.id)).resolves.toEqual(card);
+  });
+
+  it("keeps a racing edit and rebuilds diagnostics after the edit commits", async () => {
+    await using harness = createConcurrentSqliteHarness("openclaw-workboard-diagnostics-");
+    const { operation, host, paused } = harness;
+    const card = await createCard(host, "Review", { status: "done" });
+    const pause = paused.pauseNextWrite();
+    const editing = operation.update(
+      card.id,
+      { title: "Edited", notes: "Keep these notes" },
+      { expectedUpdatedAt: card.updatedAt },
+    );
+    await pause.reached;
+    try {
+      await host.refreshDiagnostics();
+      expect((await host.get(card.id))?.metadata?.diagnostics).toMatchObject([
+        { kind: "missing_proof", count: 1 },
+      ]);
+    } finally {
+      pause.resume();
+    }
+    const edited = await editing;
+    expect(edited.updatedAt).toBeGreaterThan(card.updatedAt);
+    expect(edited.events).toHaveLength((card.events?.length ?? 0) + 1);
+    expect(edited.metadata?.diagnostics).toBeUndefined();
+    await expect(host.get(card.id)).resolves.toEqual(edited);
+    await host.refreshDiagnostics();
+    const refreshed = await host.get(card.id);
+    expect(refreshed).toMatchObject({
+      title: "Edited",
+      notes: "Keep these notes",
+      updatedAt: edited.updatedAt,
+      events: edited.events,
+      metadata: { diagnostics: [{ kind: "missing_proof", count: 1 }] },
+    });
+  });
+
   it.each(["done", "ready"] as const)(
     "keeps archived %s diagnostics transient without rewriting history",
     async (status) => {

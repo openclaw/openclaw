@@ -995,15 +995,21 @@ it.skipIf(process.platform === "win32")(
         client = undefined;
         const interrupted = readRestartSession(instance.state.agentDir("other"), sessionKey);
         expect(interrupted?.lifecycleRunId).toEqual(expect.any(String));
-        expect(interrupted?.resumeAfterRestart).toBeUndefined();
+        expect(interrupted?.resumeAfterRestart).toMatchObject({
+          admittedSource: { kind: "gateway" },
+        });
         const staleRun = await seedUnfinished(staleKey, staleStartedAt);
         provider.restart();
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await waitFinal(sessionKey, MISSING_REQUESTER_NOTICE);
-        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toEqual([]);
+        await provider.wait("resume:0:stream");
+        provider.release(0);
+        await waitFinal(sessionKey, "RESUMED_0_stream");
+        expect(provider.calls.filter((call) => call.cycle === 0 && call.resumeInput)).toHaveLength(
+          1,
+        );
         expect(JSON.stringify((await history(sessionKey)).messages)).toContain(marker(0, "stream"));
-        elapsedMs.crashRefusalCompleted = Math.round(performance.now() - proofStartedAt);
+        elapsedMs.crashResumeCompleted = Math.round(performance.now() - proofStartedAt);
         expect(JSON.stringify((await history(staleKey)).messages)).not.toContain(RESUME);
         await vi.waitFor(() => expectSettled(staleKey, staleRun), { timeout: 15_000 });
         expect(provider.calls.filter((call) => call.cycle === 9 && call.resumeInput)).toEqual([]);
@@ -1084,7 +1090,10 @@ it.skipIf(process.platform === "win32")(
             .filter((call) => call.resumeInput)
             .map(({ cycle, name }) => ({ cycle, name }))
             .toSorted((left, right) => left.cycle - right.cycle),
-        ).toEqual([{ cycle: 1, name: "stream" }]);
+        ).toEqual([
+          { cycle: 0, name: "stream" },
+          { cycle: 1, name: "stream" },
+        ]);
         await client.stopAndWait();
         client = undefined;
         await instance.stopGateway();
@@ -2208,9 +2217,19 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           assert(child?.pid, "Owned Gateway process unavailable");
           const closed = once(child, "close");
           const shutdownLogStart = (await readFile(logPath, "utf8")).length;
-          expect(
-            readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore),
-          ).not.toHaveProperty("resumeAfterRestart");
+          const beforeShutdown = readRestartSession(
+            instance.state.agentDir("other"),
+            key(cycle, "stream"),
+            sharedStore,
+          );
+          if (cycle === 0 && !suspended) {
+            expect(beforeShutdown).not.toHaveProperty("resumeAfterRestart");
+          } else {
+            expect(beforeShutdown?.resumeAfterRestart).toMatchObject({
+              admittedSource: { kind: "gateway" },
+            });
+            expect(beforeShutdown?.resumeAfterRestart).not.toHaveProperty("operatorSource");
+          }
           provider.restart();
           const started = Date.now();
           if (mode === "managed") {
@@ -2360,7 +2379,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           expect(
             readRestartSession(instance.state.agentDir("other"), key(cycle, "stream"), sharedStore)
               ?.resumeAfterRestart,
-          ).toBeDefined();
+          ).toHaveProperty("operatorSource");
           await client.stopAndWait();
           client = undefined;
           if (suspended) {
@@ -2553,9 +2572,16 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await client.stopAndWait();
         client = undefined;
         provider.restart();
+        model.config.models[0].contextWindow = 128_000;
+        await instance.state.writeConfig({
+          ...config,
+          ...restartResumeConfig(model, sharedStore),
+        });
         await instance.startGateway();
         client = await connectRestartClient(instance, {}, signal);
-        await waitFinal(crashKey, MISSING_REQUESTER_NOTICE);
+        await waitProvider("resume:2:stream");
+        provider.release(2);
+        await waitFinal(crashKey, "RESUMED_2_stream");
         await send(crashKey, AFTER_CRASH);
         await waitFinal(crashKey, `HANDLED_${CRASH_QUEUED}`);
         await waitFinal(crashKey, `HANDLED_${AFTER_CRASH}`);
@@ -2568,7 +2594,7 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
           crashQueuedIndex,
         );
         expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
-          0,
+          1,
         );
         const crashHistory = await history(crashKey);
         expect(
@@ -2579,14 +2605,8 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
               JSON.stringify(message.content).includes(marker(2, "stream")),
           ),
         ).toHaveLength(1);
-        const crashNotices = crashHistory.messages.filter(
-          (message) => isRecord(message) && message.customType === "run-failed-before-reply",
-        );
-        expect(crashNotices).toHaveLength(1);
-        expect(JSON.stringify(crashNotices[0])).toContain(MISSING_REQUESTER_NOTICE);
-        expectCleanHistory(
-          crashHistory.messages.filter((message) => !crashNotices.includes(message)),
-        );
+        expect(JSON.stringify(crashHistory.messages)).not.toContain("run-failed-before-reply");
+        expectCleanHistory(crashHistory.messages);
         provider.prepare();
         await send(crashKey, `${marker(2, "stream")} GRACEFUL_AFTER_CRASH`);
         await waitProvider("ready:graceful-after-crash");
@@ -2610,6 +2630,9 @@ it.skipIf(process.platform === "win32").for(["suspend-reopened", "SIGTERM", "man
         await waitProvider("resume:2:stream");
         provider.release(2);
         await waitFinal(crashKey, `HANDLED_${queued(2, 1)}`);
+        expect(provider.calls.filter((call) => call.cycle === 2 && call.resumeInput)).toHaveLength(
+          2,
+        );
         expect(
           provider.calls.filter(
             (call) => call.cycle === 2 && !call.resumeInput && call.current.includes(CRASH_QUEUED),

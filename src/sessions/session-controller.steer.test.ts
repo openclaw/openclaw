@@ -175,6 +175,23 @@ function startTurn(
   return { operation, input, injected };
 }
 
+function queueSteer(input: SessionControllerInput, prompt: string, timing?: "after-tool") {
+  const source = createQueueTestRun({ prompt });
+  bindSessionControllerSource(input, source);
+  const enqueued = enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    ...(timing ? { timing } : {}),
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  return enqueued;
+}
+
 function steer(
   input: SessionControllerInput,
   options: ReplyMessageInjectionOptions = { steeringMode: "all" },
@@ -330,6 +347,47 @@ it("starts incompatible corrections in click order before ordinary sends", async
   expect(delivered).toEqual(["venue", "budget", "dates"]);
 });
 
+it.each([undefined, "after-tool"] as const)(
+  "keeps a paused message held unless the running reply takes it (timing %s)",
+  async (timing) => {
+    const { input } = startTurn({
+      queueMessage: async ({ onQueueAccepted }) => {
+        onQueueAccepted?.(true);
+      },
+    });
+    queueSteer(input, "Change the label", timing);
+    const queuedSteer = expectDefined(input.steer, "queued steer");
+    const { retry } = queuedSteer;
+    input.paused = true;
+    queuedSteer.retry = async () => ({ status: "rejected", reason: "incompatible" });
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({
+      status: "queued",
+      reason: "incompatible",
+    });
+    expect(input.paused).toBe(true);
+    expect(queuedSteer.requestedAtSequence).toBeUndefined();
+    queuedSteer.retry = retry;
+    expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+    await input.injection?.settled;
+    expectNoInput(input);
+  },
+);
+
+it("keeps a paused message held when the reply accepts it but ends without reading it", async () => {
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      onQueueAccepted?.(true);
+      throw new MessageInjectionWithdrawnError("exact queued input removed at session end");
+    },
+  });
+  queueSteer(input, "Change the label");
+  input.paused = true;
+  expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
+  await input.injection?.settled;
+  expect(input.phase).toBe("waiting");
+  expect(input.paused).toBe(true);
+});
+
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();
   const { input } = startTurn({
@@ -338,20 +396,7 @@ it("reports a promoted queue row while it waits without granting tool interrupti
       await release.promise;
     },
   });
-  const source = createQueueTestRun({ prompt: "Change the label" });
-  bindSessionControllerSource(input, source);
-  expect(enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false)).toBe(
-    true,
-  );
-  input.steer = {
-    retry: (target, assertCurrent) =>
-      beginSessionControllerQueuedSteer({
-        input,
-        target,
-        text: source.prompt,
-        options: { assertCurrent },
-      }),
-  };
+  expect(queueSteer(input, "Change the label")).toBe(true);
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
   try {
     expect(await sendSessionControllerSteer(input, () => {})).toEqual({ status: "accepted" });
@@ -372,19 +417,7 @@ it("keeps a clicked message steering until the runtime reads it after the runnin
       onQueueAccepted?.(true);
     },
   });
-  const source = createQueueTestRun({ prompt: "Change the label" });
-  bindSessionControllerSource(input, source);
-  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
-  input.steer = {
-    timing: "after-tool",
-    retry: (target, assertCurrent) =>
-      beginSessionControllerQueuedSteer({
-        input,
-        target,
-        text: source.prompt,
-        options: { assertCurrent },
-      }),
-  };
+  queueSteer(input, "Change the label", "after-tool");
   const sent = sendSessionControllerSteer(input, () => {});
   try {
     await vi.waitFor(() => expect(input.phase).toBe("injecting"));
@@ -410,18 +443,7 @@ it.each(["before", "after"])("keeps queued custody on withdrawal %s admission", 
       },
     },
   });
-  const source = createQueueTestRun({ prompt: "Change the label" });
-  bindSessionControllerSource(input, source);
-  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
-  input.steer = {
-    retry: (target, assertCurrent) =>
-      beginSessionControllerQueuedSteer({
-        input,
-        target,
-        text: source.prompt,
-        options: { assertCurrent },
-      }),
-  };
+  queueSteer(input, "Change the label");
   const sent = sendSessionControllerSteer(input, () => {});
   const pending = expectDefined(input.injection, "pending steer");
   if (when === "before") {
@@ -538,19 +560,7 @@ it.each([
       },
     }),
   });
-  const source = createQueueTestRun({ prompt: "Use the blue label" });
-  bindSessionControllerSource(input, source);
-  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
-  input.steer = {
-    timing: "after-tool",
-    retry: (target, assertCurrent) =>
-      beginSessionControllerQueuedSteer({
-        input,
-        target,
-        text: source.prompt,
-        options: { assertCurrent },
-      }),
-  };
+  queueSteer(input, "Use the blue label", "after-tool");
   const sent = sendSessionControllerSteer(input, () => {});
   await preparing.promise;
   const { withdrawal } = expectDefined(input.injection, "pending steer");

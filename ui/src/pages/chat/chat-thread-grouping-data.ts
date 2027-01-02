@@ -18,6 +18,7 @@ import {
   sessionParticipantIdentityKey,
   type SenderIdentity,
 } from "../../lib/chat/sender-label.ts";
+import { readSentTo } from "../../lib/chat/sent-session-messages.ts";
 import { prepareMessagesForGrouping } from "./chat-thread-duplicates.ts";
 import { persistedMessageEntryId } from "./chat-thread-item-identity.ts";
 import { transcriptRunId } from "./chat-thread-run-identity.ts";
@@ -285,6 +286,12 @@ export function groupPreparedChatMessages(
           }
         }
       }
+      const sentTo = readSentTo(item.messages[0]?.message);
+      if (sentTo) {
+        item.recipientSession = sentTo.recipient;
+        directAnswer = undefined;
+        continue;
+      }
       if (shared) {
         item.replyShared = true;
       }
@@ -471,8 +478,7 @@ function groupChatItemSegment(
     const timestamp = normalized.timestamp || Date.now();
     const runId =
       role === "assistant" || role === "tool" ? transcriptRunId(item.message) : undefined;
-    const steerTarget = role === "user" ? persistedSteerTargetRunId(item.message) : null;
-    const userTurnIdentity = role === "user" ? (steerTarget ?? userTurnRunId(item.message)) : null;
+    const userTurnIdentity = role === "user" ? userTurnRunId(item.message) : null;
     const replyTargetKey =
       role === "assistant" ? JSON.stringify(normalized.replyTarget ?? null) : null;
     const shouldSplitBySender = role === "user" || role === "assistant";
@@ -488,10 +494,11 @@ function groupChatItemSegment(
     const splitsAssistantKind =
       role === "assistant" &&
       currentGroup?.role === "assistant" &&
-      preparation.assistantMessageKind(
-        currentGroup.messages[0]?.message,
-        currentGroup.visibleContent,
-      ) !== preparation.assistantMessageKind(item.message, visibleContent);
+      (Boolean(readSentTo(item.message) ?? readSentTo(currentGroup.messages[0]?.message)) ||
+        preparation.assistantMessageKind(
+          currentGroup.messages[0]?.message,
+          currentGroup.visibleContent,
+        ) !== preparation.assistantMessageKind(item.message, visibleContent));
 
     const next = preparedItems[index + 1];
     const nextMessage = next?.kind === "message" ? next : undefined;
@@ -529,6 +536,7 @@ function groupChatItemSegment(
           currentGroup.senderSession?.sessionKey !== normalized.senderSession?.sessionKey ||
           currentGroup.senderSession?.label !== normalized.senderSession?.label ||
           currentGroup.senderSession?.agentId !== normalized.senderSession?.agentId ||
+          currentGroup.sender?.nativeDirectThreadId !== sender?.nativeDirectThreadId ||
           senderIdentityKey(currentGroup.sender) !== senderIdentityKey(sender) ||
           senderIdentityKey(currentGroup.suggestedBy) !== senderIdentityKey(suggestedBy)))
     ) {

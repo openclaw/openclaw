@@ -190,6 +190,10 @@ link unlinked claims later.
 `expectedRevision`, and `expectedHash`. `aliases`, `tags`, and `dependencies`
 (at most 100 each) and `fields` replace their collections when supplied; an empty
 collection clears, and omission preserves. Unknown authored frontmatter survives.
+To cite lines of a source that is already saved, add
+`{source, start_line, end_line}` to `attachments`, using the `source` ID from
+`knowledge_record` evidence. Knowledge fills in the rest of the citation from the
+saved source.
 
 `knowledge_edit_body` changes one range of an active page body without
 resending it:

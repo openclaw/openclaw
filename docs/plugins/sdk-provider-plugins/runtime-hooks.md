@@ -180,6 +180,14 @@ pass it to token requests and release resources when it aborts.
 Custom `StreamFn` factories may return a producer stream, or a read-only stream with an async iterator and `result()`,
 directly or through a Promise.
 
+For external plugins, yield each live fragment as it arrives. OpenClaw uses delivery time when the iterator supplies no producer timestamp. A slow reader can increase that time. Forward the original event when possible so wrappers preserve any producer timestamp.
+
+On `text_delta`, `thinking_delta` and `toolcall_delta`, set `buffered: true` when replaying held output or reconstructing a delta from a complete message, argument snapshot or final parser flush. Omit it for live fragments. Unmarked deltas count as live. If the first output is buffered, [request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing) reports only an upper bound.
+
+Set `buffered: true` on `toolcall_start` if the opening event already contains populated tool arguments. Leave an empty start unmarked. This records an upper bound without executing the tool or changing when the adapter validates its arguments.
+
+Bundled providers use `createAssistantMessageEventStream()` from `openclaw/plugin-sdk/llm` to timestamp events before queueing when timing is enabled. Bundled wrappers that copy an event should call `copyAssistantEventTimes(original, copy)` from `openclaw/plugin-sdk/provider-stream-shared` before yielding the copy. The package ships these runtime modules for bundled plugins but excludes their TypeScript declarations. The built-in stream makes `buffered` non-enumerable so the keys seen by existing consumers do not change. External plugins should forward the original event. A spread or JSON copy loses the flag and the producer timestamp. If you must rebuild a marked event, restore the flag with `Object.defineProperty(copy, "buffered", { value: true, enumerable: false })`. Timing then uses delivery time.
+
 | Registration flag                         | Set only when                                                                                                                                                                                                                                                                                      |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `supportsSystemPromptCacheBoundary: true` | Your `createStreamFn` transport handles the stable/dynamic prompt marker. Split it with `splitSystemPromptCacheBoundary` from `openclaw/plugin-sdk/provider-transport-runtime`, or `stripSystemPromptCacheBoundary` when caching is off, and never send the marker. By default OpenClaw strips it. |
@@ -188,7 +196,7 @@ directly or through a Promise.
 Google-family transports can use `buildGoogleSimpleThinking` and `buildGoogleGenerationConfig` from
 `openclaw/plugin-sdk/provider-transport-runtime`. Pass the caller's original `maxTokens` once, before serializing.
 
-Transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
+Bundled transports that accumulate JSON tool arguments should call `createToolArgumentPreviewSchedule()` from
 `openclaw/plugin-sdk/llm` once per tool call, and pass the accumulated length to it before `parseStreamingJson`. Keep
 emitting every raw delta and validate the complete arguments at the end.
 

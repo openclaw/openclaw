@@ -38,7 +38,7 @@ Main-chat reminders can still reply to the last chat saved for that session even
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event. Without an event, a [failure alert](#failure-notifications) can still use the same URL.
 - HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
@@ -110,7 +110,7 @@ Channel announcements retry temporary failures only when nothing may have reache
 ### Automations editor
 
 - **Runs in → Its own session** starts with fresh history; choose a chat under **Report to** to send the result there. Choosing a chat under **Runs in** continues that chat with its history.
-- **Send results → To a chat** takes a **Recipient**, or **The owner’s direct messages** when offered. To redirect, use **Advanced → Results → Send to → A chat or person**. Pick a channel and **Account ID** under **Advanced** to see suggested recipients; you can still enter any target.
+- **Send results → To a chat** takes a **Recipient**, or **The owner’s direct messages** when offered. To redirect, use **Advanced → Results → Send to → A chat or person**. Pick a channel and **Account ID** under **Advanced** for suggested recipients, or enter any target.
 - Changing the agent, delivery mode, channel, account, or recipient clears the previous topic on save.
 
 ### Message tool sends
@@ -151,11 +151,11 @@ The job owner is its `agentId`, else the agent in its session key, else the defa
 - Changing a default moves future results of every job that relies on it.
 - A default's `channel` must name an installed channel plugin. `openclaw doctor` lists defaults whose plugin is not active. `cron.agents` keys that differ only by case are rejected.
 
-Failure alerts have the same layers. `cron.creators.<profileId>.failureAlert` and `cron.agents.<agentId>.failureAlert` set the route fields (`mode`, `channel`, `to`, `threadId`, `accountId`); the creator route wins, and either replaces the `cron.failureAlert` route fields whole. Threshold, cooldown, skipped-run counting, and `enabled` stay Gateway-wide in `cron.failureAlert`. For Telegram topics, use `to: "-100123456789", threadId: 1` or `to: "-100123456789:topic:1"`. With no failure route, alerts use the job's primary announce destination, including a default. A `none` job still gets failure alerts through a configured failure route.
+Failure alerts follow the same order: `cron.creators.<profileId>.failureAlert` overrides `cron.agents.<agentId>.failureAlert`, which overrides `cron.failureAlert`. Each route replaces `mode`, `channel`, `to`, `threadId` and `accountId` together. Threshold, cooldown, skipped-run counting and `enabled` stay Gateway-wide. Without a failure route, alerts follow the report, including its default. A `none` job can still use a configured failure route.
 
 ### Owner delivery and direct messages
 
-Set `delivery.target: "owner"` (`--delivery-target owner`) to deliver to the owner's DM. If the owner cannot be identified, the job still runs and records the unavailable destination; the result does not go anywhere else. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DM delivery for the job; the default is `allow`.
+Set `delivery.target: "owner"` (`--delivery-target owner`) to send results to the owner’s DM. If no owner is found, the job runs but records the unavailable destination without redirecting. `delivery.directPolicy: "block"` (`--direct-policy block`) blocks DMs, including saved `delivery.failureDestination` chats. The default is `allow`.
 
 ```bash
 openclaw automations edit <job-id> \
@@ -170,15 +170,15 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 Jobs with a failure destination or primary announce target alert on the first failure. Others need a per-job or global `failureAlert`.
 
-- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). Success clears the failure silently.
+- The same unresolved failure repeats at most once daily. A different failure can alert after the cooldown (default 1 hour). A stream without an owner alerts right away. Success clears the failure silently.
 - A reply reporting a blocked task counts as success and follows normal delivery without a failure alert. Provider failures and timeouts trigger alerts.
 - When delivery is requested, chat alerts say whether any message reached the primary channel. Progress updates count.
-- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the raw error and start time (`runAtMs`).
+- Chat alerts give the cause and next step. Commands, paths, provider bodies, secrets, and stack traces stay in automation history. Failure webhooks include the start time (`runAtMs`) and raw error, with adapted advice for a stream without an owner.
 - The "times in a row" count covers failures with the same cause. `failureAlert.after` counts every consecutive failure.
 - Sign-in failures can post a notice in the agent's conversation even without an alert route.
-- A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. An `on-exit` job ends on any execution error.
+- A timed one-shot alerts on its final failure regardless of threshold or cooldown. An `on-exit` job ends on any execution error.
 - Failure webhooks require HTTP or HTTPS. A lost response records **Unknown** without an in-app notice. A rejection normally records **Not delivered** and triggers an in-app notice.
-- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** means posted, and **Not delivered** confirms the notice wasn’t posted.
+- If a webhook rejects a notice about a missing creator channel, the HTTP error remains visible. Status tracks the creator's notice. **Unknown** means pending or unconfirmed, **Delivered** posted, **Not delivered** not posted.
 
 Failure notification routes resolve in this order:
 
@@ -188,8 +188,8 @@ Failure notification routes resolve in this order:
 
 | Setting                               | Effect                                                                                                  |
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `job.failureAlert: false`             | Disables execution and required-delivery failure alerts for the job                                     |
-| `cron.failureAlert.enabled: false`    | Disables inherited notifications; a per-job `failureAlert` object re-enables the job                    |
+| `job.failureAlert: false`             | Disables start, execution and required-delivery failure alerts. Renewal reminders still arrive.         |
+| `cron.failureAlert.enabled: false`    | Disables inherited alerts, not renewal reminders. A job’s `failureAlert` object re-enables alerts.      |
 | `failureAlert` object (job or global) | Activates and tunes the policy even without an existing route                                           |
 | `failureAlert.after`                  | Consecutive-failure threshold                                                                           |
 | `failureAlert.cooldownMs`             | Cooldown between alerts for changed failures (default 1 hour)                                           |
@@ -199,7 +199,7 @@ Failure notification routes resolve in this order:
 
 If a local model provider is unreachable, the skipped run can alert even without `includeSkipped`. Start the provider or check its endpoint. Recurring jobs resume on their own. For a paused job or a one-shot with no remaining run, use **Run Now** or reschedule.
 
-A required delivery failure is not an execution failure: the run records `status: "ok"` with `completionStatus: "failed"`, and retry backoff does not change. It can alert a separate failure destination at once, and still honors `failureAlert.cooldownMs`. The alert is never sent to the route that just failed.
+Failed required delivery records `status: "ok"` and `completionStatus: "failed"` without changing retry backoff. Only a separate destination can receive the immediate alert, subject to `failureAlert.cooldownMs`.
 
 `openclaw automations edit` tunes alerts per job:
 
@@ -213,7 +213,9 @@ A required delivery failure is not an execution failure: the run records `status
 | `--failure-alert-account-id`                                         | Channel account                    |
 | `--failure-alert-include-skipped`, `--failure-alert-exclude-skipped` | Count skipped runs, or ignore them |
 
-Changing a failure destination's channel clears its account. Set the account in the same edit; in `cron.update`, use `delivery.failureDestination.accountId`. Alerts that follow the report move with it when you change the report's chat.
+Changing the failure channel clears its account unless you set `delivery.failureDestination.accountId`. Switching to chat saves the report chat if a webhook would otherwise take over, even with `to: null`. Use `threadId: null` to drop an embedded topic.
+
+Changing defaults won’t move a saved alert. For new automatic selections, repeating `cron.add` with the same `declarationKey` and delivery settings keeps the chat across restarts and prompt changes. Different delivery settings replace it. Manual pins and older selections still follow the next declaration.
 
 In the Control UI, leave threshold or cooldown blank, or choose **Default** mode, to use Gateway defaults. A cooldown of `0` means no cooldown.
 

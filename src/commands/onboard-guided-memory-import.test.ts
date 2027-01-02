@@ -11,6 +11,7 @@ describe("guided onboarding post-inference steps", () => {
     acceptGatewayService,
     candidate,
     detection,
+    existingModelCandidate,
     localOnboarding,
     makeRuntime,
     promptAuthChoiceGrouped,
@@ -226,6 +227,28 @@ describe("guided onboarding post-inference steps", () => {
     expect(memoryIndex).toBeGreaterThan(appliedIndex);
     expect(runSetupMemoryImportStep.mock.invocationCallOrder[0]).toBeLessThan(
       deps.launchHatchTui.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  it("keeps the setup owner for memory import when setup runs again with several agents", async () => {
+    localOnboarding.persisted.config = {
+      agents: {
+        ownership: "explicit",
+        defaults: { workspace: "/tmp/work", systemAgent: { agentId: "ops" } },
+        entries: { ops: {}, work: {} },
+      },
+      gateway: { mode: "local" },
+    };
+    const deps = setupDeps({
+      prompter: createWizardPrompter(),
+      detect: async () =>
+        detection({ candidates: [existingModelCandidate()], setupComplete: true }),
+    });
+
+    await runGuidedOnboarding({ acceptRisk: true, tui: true }, makeRuntime(), deps);
+
+    expect(deps.runSetupMemoryImportStep).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: "ops" }),
     );
   });
 });

@@ -169,6 +169,14 @@ function drag(
 }
 
 describe("personal navigation rail", () => {
+  it("moves keyboard focus into Pages when the links are still loading", async () => {
+    const { sidebar } = await fixture();
+    const button = sidebar.querySelector<HTMLButtonElement>("[data-rail-more]")!;
+    button.focus();
+    button.click();
+    expect(document.activeElement).toBe(sidebar.querySelector("#sidebar-pages-menu"));
+  });
+
   it("shows only running or unread on rail Home, even with a draft and held inputs", async () => {
     const key = "agent:main:main";
     const { sidebar, publish, dom } = await fixture({
@@ -906,7 +914,15 @@ describe("personal navigation rail", () => {
     await sidebar.updateComplete;
     const navigate = vi.fn();
     sidebar.onNavigate = navigate;
-    link(sidebar, "session-rail:agent:main:mine").click();
+    const shortcut = link(sidebar, "session-rail:agent:main:mine");
+    vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+    const init = { bubbles: true, cancelable: true };
+    expect(shortcut.dispatchEvent(new MouseEvent("click", { ...init, metaKey: true }))).toBe(true);
+    expect(shortcut.dispatchEvent(new MouseEvent("click", { ...init, ctrlKey: true }))).toBe(false);
+    await sidebar.updateComplete;
+    expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
+    expect(navigate).not.toHaveBeenCalled();
+    shortcut.click();
     expect(navigate).toHaveBeenCalledWith(
       "dashboard",
       expect.objectContaining({ pathname: expect.stringContaining("dashboard") }),

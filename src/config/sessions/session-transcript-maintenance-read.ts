@@ -50,8 +50,9 @@ export function readSessionTranscriptMaintenance(
   request: SessionTranscriptMaintenanceRead,
 ): SessionTranscriptMaintenanceFacts {
   if (request.operation === "custom-branch" || request.operation === "code-mode-store") {
-    return readWithCanonicalSessionAdmission(database, () =>
-      runSqliteReadSnapshotSync(database.db, () => {
+    return readWithCanonicalSessionAdmission(database, () => {
+      const diagnosticContext: { codeModeReplay?: string } = {};
+      const read = () => {
         const fence = resolveSqliteSessionTranscriptReadFence({ database, ...target });
         assertSessionTranscriptHot(database.db, target.sessionId);
         const version = readTranscriptContextVersionInTransaction(database, target.sessionId);
@@ -93,6 +94,14 @@ export function readSessionTranscriptMaintenance(
             request.leafEntryId,
             customType,
           );
+          diagnosticContext.codeModeReplay =
+            events === undefined ? "suffix-rejected" : "incremental";
+        } else if (request.operation === "code-mode-store") {
+          diagnosticContext.codeModeReplay = !checkpoint
+            ? "no-checkpoint"
+            : checkpoint.generation !== version.generation
+              ? "generation-changed"
+              : "checkpoint-out-of-range";
         }
         const incremental = events !== undefined;
         if (!events) {
@@ -154,8 +163,9 @@ export function readSessionTranscriptMaintenance(
               }
             : { events: events && [...events] }),
         };
-      }),
-    );
+      };
+      return runSqliteReadSnapshotSync(database.db, read, { diagnosticContext });
+    });
   }
   if (request.operation === "previous") {
     return {

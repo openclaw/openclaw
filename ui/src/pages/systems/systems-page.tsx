@@ -1,6 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { Errored, For, Loading, Show, createEffect, createMemo, latest, onSettled } from "solid-js";
+import { nativeEmbedHost } from "../../app/native-web-chrome.ts";
+import { openDesktopFocus } from "../../components/desktop/desktop-focus-window.ts";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -15,8 +17,14 @@ import { projectOwner } from "../../lib/reactive/projection.ts";
 import { SystemsMachinePage } from "./systems-machine.tsx";
 import { FleetOverview, FleetSkeleton } from "./systems-overview.tsx";
 import { createSystemsRead } from "./systems-read.ts";
-import { isSshMachine, systemKindLabel, systemName, systemStatus } from "./systems-sidebar.tsx";
-import type { Systems } from "./systems-state.ts";
+import {
+  SystemsInventory,
+  isSshMachine,
+  systemKindLabel,
+  systemName,
+  systemStatus,
+} from "./systems-sidebar.tsx";
+import { SYSTEMS_OVERVIEW_ID, type Systems } from "./systems-state.ts";
 import { SYSTEMS_RANGES } from "./systems-telemetry.ts";
 import "../../styles/systems.css";
 
@@ -86,15 +94,24 @@ export function SystemsPage(props: { controller: Systems; presented: boolean }) 
         }
       }
     };
+    const nativeBack = (event: Event) => {
+      const active = controller();
+      if (props.presented && active.current() && !active.overviewSelected()) {
+        event.preventDefault();
+        active.select(SYSTEMS_OVERVIEW_ID);
+      }
+    };
     if (document.visibilityState !== "hidden") {
       timer = setInterval(tick, REFRESH_MS);
     }
     const stopVisibility = listen(document, "visibilitychange", visibility);
     const stopToggle = listen(window, DESKTOP_PANEL_TOGGLE_EVENT, desktopToggle);
+    const stopNativeBack = listen(window, "openclaw:native-file-back", nativeBack);
     return () => {
       clearInterval(timer);
       stopVisibility();
       stopToggle();
+      stopNativeBack();
     };
   });
   return (
@@ -156,6 +173,14 @@ function SystemsWorkspace(props: {
   const row = () => controller().selected();
   const overview = () => controller().overviewSelected();
   const inventoryKnown = () => controller().state.inventory !== null;
+  const listsDevices = nativeEmbedHost()?.platform === "android";
+  const toggleScreen = () => {
+    if (listsDevices) {
+      openDesktopFocus(controller().context.basePath, controller().state.selectedId);
+    } else {
+      controller().updatePresentation({ screenOpen: !controller().state.screenOpen });
+    }
+  };
   const readStatus = () => {
     latest(props.inventoryRead.read);
     return null;
@@ -223,11 +248,7 @@ function SystemsWorkspace(props: {
                   type="button"
                   class="btn btn--sm systems-focus"
                   aria-pressed={controller().state.screenOpen ? "true" : "false"}
-                  onClick={() =>
-                    controller().updatePresentation({
-                      screenOpen: !controller().state.screenOpen,
-                    })
-                  }
+                  onClick={toggleScreen}
                 >
                   <Icon name="monitor" />
                   {t(controller().state.screenOpen ? "systems.hideScreen" : "systems.viewScreen")}
@@ -279,7 +300,13 @@ function SystemsWorkspace(props: {
           >
             <Show
               when={!overview()}
-              fallback={<FleetOverview controller={controller()} now={now()} />}
+              fallback={
+                listsDevices ? (
+                  <SystemsInventory controller={controller()} inPage />
+                ) : (
+                  <FleetOverview controller={controller()} now={now()} />
+                )
+              }
             >
               <Show
                 when={row()}

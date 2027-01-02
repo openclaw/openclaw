@@ -19,10 +19,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okio.ByteString
 import org.junit.Assert.assertEquals
@@ -262,12 +260,9 @@ class GatewaySocketPublicationTest {
       bootstrapToken = null,
       password = null,
       options =
-        GatewayConnectOptions(
+        gatewayTestConnectOptions(
           role = "operator",
           scopes = listOf("operator.read"),
-          caps = emptyList(),
-          commands = emptyList(),
-          permissions = emptyMap(),
           client = GatewayClientInfo("openclaw-android", "Test", "1.0.0-test", "android", "ui", "factory-retirement", "android", "test"),
         ),
     )
@@ -317,26 +312,12 @@ class GatewaySocketPublicationTest {
         )
       val server = MockWebServer()
       server.enqueue(
-        MockResponse().withWebSocketUpgrade(
-          object : WebSocketListener() {
-            override fun onOpen(
-              webSocket: WebSocket,
-              response: Response,
-            ) {
-              webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"socket-publication","ts":1700000000123}}""")
-            }
-
-            override fun onMessage(
-              webSocket: WebSocket,
-              text: String,
-            ) {
-              val request = Json.parseToJsonElement(text).jsonObject
-              methods.add(request.getValue("method").jsonPrimitive.content)
-              val id = request.getValue("id").jsonPrimitive.content
-              webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""")
-            }
-          },
-        ),
+        gatewayWebSocketUpgrade({ """{"type":"event","event":"connect.challenge","payload":{"nonce":"socket-publication","ts":1700000000123}}""" }) { webSocket, text ->
+          val request = Json.parseToJsonElement(text).jsonObject
+          methods.add(request.getValue("method").jsonPrimitive.content)
+          val id = request.getValue("id").jsonPrimitive.content
+          webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"snapshot":{"sessionDefaults":{"mainSessionKey":"main"}}}}""")
+        },
       )
       server.start()
       try {
@@ -346,12 +327,9 @@ class GatewaySocketPublicationTest {
           bootstrapToken = null,
           password = null,
           options =
-            GatewayConnectOptions(
+            gatewayTestConnectOptions(
               role = "operator",
               scopes = listOf("operator.read"),
-              caps = emptyList(),
-              commands = emptyList(),
-              permissions = emptyMap(),
               client = GatewayClientInfo("openclaw-android", "Test", "1.0.0-test", "android", "ui", "socket-publication", "android", "test"),
             ),
         )

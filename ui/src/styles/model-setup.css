@@ -29,12 +29,6 @@ openclaw-model-setup-page,
   gap: 16px;
 }
 
-.model-setup-wizard .oc-dialog__title,
-.model-setup-wizard .model-setup-wizard__success-title {
-  margin: 0;
-  font-size: var(--overlay-modal-title-size);
-}
-
 .model-setup__rows {
   display: grid;
   gap: 10px;
@@ -137,12 +131,6 @@ openclaw-model-setup-page,
   line-height: 1.45;
 }
 
-.model-setup__failure-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--danger);
-}
-
 .model-setup__failure span:last-child {
   overflow-wrap: anywhere;
 }
@@ -167,28 +155,12 @@ openclaw-model-setup-page,
   max-width: 720px;
 }
 
-.model-setup__manual input {
-  width: 100%;
-}
-
-.model-setup-provider-select {
-  display: block;
-  width: 100%;
-}
-
 .model-setup-provider-select > .model-setup-provider-select__menu {
-  width: min(620px, calc(100vw - 32px));
+  width: anchor-size(width);
   max-height: min(420px, 58dvh);
 }
 
-.model-setup-discovery .model-setup-provider-select__menu {
-  --oc-overlay-max-width: anchor-size(width);
-}
-
 .model-setup-provider-select__trigger {
-  display: flex;
-  align-items: center;
-  gap: 12px;
   width: 100%;
   min-height: 64px;
   padding: 10px 12px;
@@ -241,15 +213,13 @@ openclaw-model-setup-page,
   line-height: 1.35;
 }
 
-.model-setup-provider-select__chevron,
-.model-setup-provider-select__placeholder-icon {
+.model-setup__failure-icon,
+.model-setup-provider-select__icon {
   display: inline-flex;
-  flex: 0 0 auto;
-  color: var(--muted);
+  flex: none;
 }
 
-.model-setup-provider-select__chevron svg,
-.model-setup-provider-select__placeholder-icon svg,
+.model-setup-provider-select__icon svg,
 .model-setup__failure-icon svg,
 .model-setup__manual-help svg,
 .model-setup-success__actions svg {
@@ -261,10 +231,6 @@ openclaw-model-setup-page,
   padding: 6px 8px;
   font: inherit;
   font-size: 13px;
-}
-
-.model-setup-provider-select__option > .oc-menu-item__label {
-  width: 100%;
 }
 
 .model-setup-provider-select__option .model-setup-provider-select__copy {
@@ -296,10 +262,6 @@ openclaw-model-setup-page,
   font-weight: var(--control-ui-font-weight-semibold);
 }
 
-.model-setup-success__actions .btn {
-  justify-content: center;
-}
-
 .model-setup-wizard {
   max-height: min(720px, calc(100dvh - 48px));
   overflow: hidden;
@@ -314,31 +276,11 @@ openclaw-model-setup-page,
   grid-template-rows: minmax(0, 1fr);
 }
 
-.model-setup-wizard__close {
+.model-setup-wizard--sign-in .oc-dialog__close {
   position: absolute;
   top: 12px;
   right: 12px;
   z-index: 1;
-  display: grid;
-  width: var(--overlay-modal-close-size);
-  height: var(--overlay-modal-close-size);
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--menu-item-radius);
-  background: transparent;
-  color: var(--muted);
-  cursor: var(--cursor-action);
-}
-
-.model-setup-wizard__close:hover {
-  background: var(--bg-hover);
-  color: var(--text);
-}
-
-.model-setup-wizard__close:focus-visible {
-  box-shadow: var(--focus-ring);
-  outline: none;
 }
 
 .model-setup-wizard__success {
@@ -363,8 +305,8 @@ openclaw-model-setup-page,
 }
 
 .model-setup-wizard__success-title {
-  margin: 4px 0 0;
-  font-size: 22px;
+  margin: 0;
+  font-size: var(--overlay-modal-title-size);
   line-height: 1.3;
 }
 

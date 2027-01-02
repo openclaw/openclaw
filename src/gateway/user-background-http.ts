@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isNativeAppUiClient } from "../../packages/gateway-protocol/src/client-info.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getUserBackgroundImage } from "../state/user-background.js";
 import { setControlUiImageCorsHeaders } from "./control-ui-image-cors.js";
@@ -7,7 +6,6 @@ import { parseControlUiUserBackgroundPath } from "./control-ui-user-background-r
 import { authorizeControlUiReadRequestOrReply } from "./http-auth-utils.js";
 import { sendJson, sendMethodNotAllowed } from "./http-common.js";
 import type { GatewayHttpRequestAuthOptions } from "./http-request-authority.js";
-import type { GatewayWsClient } from "./server/ws-types.js";
 
 export async function handleUserBackgroundHttpRequest(
   req: IncomingMessage,
@@ -15,7 +13,6 @@ export async function handleUserBackgroundHttpRequest(
   pathname: string,
   options: GatewayHttpRequestAuthOptions & {
     basePath?: string;
-    clients?: ReadonlySet<GatewayWsClient>;
   },
 ): Promise<boolean> {
   const parsed = parseControlUiUserBackgroundPath(pathname, options.basePath);
@@ -55,21 +52,6 @@ export async function handleUserBackgroundHttpRequest(
     requiredOperatorMethod: "users.background.get",
     allowTailscalePresentationRead: true,
     allowQueryToken: false,
-    resolveDeviceLogin(identity) {
-      for (const client of options.clients ?? []) {
-        const grant = client.internal?.operatorDeviceTokenIdentity;
-        if (
-          grant?.deviceId === identity.deviceId &&
-          grant.key === identity.key &&
-          !client.invalidated &&
-          isNativeAppUiClient(client.connect.client) &&
-          client.authPolicy?.verifiedIdentity
-        ) {
-          return client.authPolicy.verifiedIdentity;
-        }
-      }
-      return undefined;
-    },
   });
   if (!auth) {
     return true;

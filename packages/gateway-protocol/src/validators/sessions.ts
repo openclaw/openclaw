@@ -8,6 +8,16 @@ function checkSessionListOptions(data: unknown) {
   if (params?.subagentView !== undefined && params.spawnedBy === undefined) {
     return { keyword: "required", instancePath: "/subagentView", message: "requires spawnedBy" };
   }
+  if (
+    params?.subagentRequesterAgentId !== undefined &&
+    (params.spawnedBy !== "global" || !params.subagentView)
+  ) {
+    return {
+      keyword: "required",
+      instancePath: "/subagentRequesterAgentId",
+      message: "requires a global subagent view",
+    };
+  }
   const boundaries = params?.activityPulseBoundaries;
   return Array.isArray(boundaries) &&
     boundaries.every((boundary): boundary is number => typeof boundary === "number") &&
