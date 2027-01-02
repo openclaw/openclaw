@@ -2858,7 +2858,12 @@ mod tests {
         assert_eq!(identity.await.unwrap().unwrap(), None);
         let sending = start_send_to(&state, &fixture, "draft from the old Gateway", "research");
         assert_eq!(
-            sending.await.unwrap().err().as_deref(),
+            sending
+                .await
+                .unwrap()
+                .err()
+                .as_ref()
+                .and_then(Value::as_str),
             Some("Choose an agent before sending.")
         );
         fixture.no_request().await;
