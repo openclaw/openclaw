@@ -244,6 +244,7 @@ type DelegationOptions = ConstructorParameters<typeof OpenAIQuicksilverDelegatio
 export type ConsultRunner = DelegationOptions["runAgentConsult"];
 
 export function createDelegationHarness(params?: {
+  agentConsultDisabled?: boolean;
   model?: string;
   claimAppend?: (() => boolean) | null;
   claimFailureAppend?: (() => boolean) | null;

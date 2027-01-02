@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import setup from "../setup-api.js";
 import { migrateVoiceCallLegacyConfigInput } from "./config-migration.js";
 import {
+  resolveConsultRoute,
   resolveTwilioAuthToken,
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
@@ -17,6 +18,60 @@ import {
   type VoiceCallConfig,
 } from "./config.js";
 import { createVoiceCallBaseConfig } from "./test-fixtures.js";
+
+it("validates remote consult routes at both configuration boundaries", () => {
+  const { configSchema } = JSON.parse(
+    readFileSync(new URL("../openclaw.plugin.json", import.meta.url), "utf8"),
+  );
+  const defaults = { inbound: "per-phone", outbound: "none" };
+  const routes = { "*": defaults, "+15550001234": { outbound: "agent:main:desk" } };
+  for (const [realtime, accepted] of [
+    [{ consultSessions: routes }, true],
+    [{ consultSessions: { "*": { inbound: "per-call" } } }, false],
+    [{ consultSessions: { "+15550001234": defaults } }, false],
+    [{ consultSessions: { ...routes, local: defaults } }, false],
+    [{ consultSessions: { "*": { ...defaults, outbound: "requester" } } }, false],
+    [{ consultSessions: routes, inboundConsultSessionKey: "agent:main:desk" }, false],
+  ] as const) {
+    const value = { realtime };
+    expect(validateJsonSchemaValue({ schema: configSchema, value }).ok).toBe(accepted);
+    if (accepted) {
+      expect(normalizeVoiceCallConfig(value).realtime.consultSessions).toEqual(routes);
+    } else {
+      rejectsConfig(value);
+    }
+  }
+});
+
+it("uses the same validated phone identity for mapped lookup and history", () => {
+  const config = normalizeVoiceCallConfig({
+    realtime: {
+      consultSessions: {
+        "*": { inbound: "per-phone", outbound: "per-call" },
+        "+15550100123": { outbound: "none" },
+      },
+    },
+  });
+  const key = (phone: string) =>
+    resolveVoiceCallSessionKey({
+      config: { agentId: "main", sessionScope: "per-phone" },
+      phone,
+      callId: "leg",
+      mappedConsult: true,
+    });
+  for (const phone of ["+15550100123", "1 555 010 0123", "+1 (555) 010-0123"]) {
+    expect(
+      resolveConsultRoute(config.realtime, { direction: "outbound", from: "", to: phone }),
+    ).toEqual({ disabled: true });
+    expect(key(phone)).toBe("agent:main:voice:consult:phone:15550100123");
+  }
+  for (const phone of ["", "unknown", "sip:15550100123", "ext-15550100123", "+012345"]) {
+    expect(
+      resolveConsultRoute(config.realtime, { direction: "outbound", from: "", to: phone }),
+    ).toEqual({ scope: "per-call" });
+    expect(key(phone)).toBe("agent:main:voice:consult:call:leg");
+  }
+});
 
 describe("errand features config", () => {
   it("accepts Twilio recording only as an explicit boolean in both config schemas", () => {

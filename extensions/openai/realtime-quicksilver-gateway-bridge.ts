@@ -491,6 +491,7 @@ export class OpenAIQuicksilverGatewayBridge implements RealtimeVoiceBridge {
           params?.onSessionStarted?.();
         },
         onTranscript: (role, text, done) => this.config.onTranscript?.(role, text, done),
+        agentConsultDisabled: this.config.agentConsultDisabled,
         handleDelegationInput: this.config.handleDelegationInput,
         onWireEventType: (eventType) => {
           this.config.onEvent?.({ direction: "server", type: eventType });

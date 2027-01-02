@@ -238,6 +238,7 @@ function assertRealtimeVoiceConsultNotInterrupted(
 }
 
 type ConsultRealtimeVoiceAgentParams = SessionWorkTargetOptions & {
+  bootstrapContextMode?: "none";
   cfg: OpenClawConfig;
   agentRuntime: RealtimeVoiceAgentConsultRuntime;
   logger: Pick<RuntimeLogger, "warn">;
@@ -493,6 +494,13 @@ async function runRealtimeVoiceAgentConsult(
       }
 
       const sessionEntry = await (async () => {
+        if (
+          runsAgentTurn &&
+          params.bootstrapContextMode === "none" &&
+          initialSessionEntry?.sessionId?.trim()
+        ) {
+          return initialSessionEntry;
+        }
         const { cfg, sessionKey, spawnedBy, contextMode, agentRuntime, logger } = params;
         const now = Date.now();
         const deliveryFields = resolveDeliverySessionFields(resolvedDeliveryContext);
@@ -599,8 +607,13 @@ async function runRealtimeVoiceAgentConsult(
         }
         throw new Error("realtime voice agent consult session could not be initialized");
       })();
+      const bootstrap = params.bootstrapContextMode
+        ? { bootstrapContextMode: params.bootstrapContextMode }
+        : {};
       const consultDeliveryContext =
-        resolvedDeliveryContext ?? deliveryContextFromSession(sessionEntry);
+        params.bootstrapContextMode === "none"
+          ? undefined
+          : (resolvedDeliveryContext ?? deliveryContextFromSession(sessionEntry));
       const toolAuthorityOverlay = buildRealtimeVoiceAgentToolAuthorityOverlay({
         ...params,
         senderIsOwner,
@@ -641,6 +654,7 @@ async function runRealtimeVoiceAgentConsult(
           runPromise = params.agentRuntime.runCommandFromIngress(
             {
               message: buildRealtimeVoiceAgentConsultPrompt(params),
+              ...bootstrap,
               agentId,
               sessionKey: params.sessionKey,
               ...(target ? { sessionId: target.requiredSessionId } : {}),
@@ -704,6 +718,7 @@ async function runRealtimeVoiceAgentConsult(
             cwd,
             config: params.cfg,
             prompt: buildRealtimeVoiceAgentConsultPrompt(params),
+            ...bootstrap,
             provider: params.provider,
             model: params.model,
             thinkLevel: params.thinkLevel ?? "high",

@@ -29,6 +29,7 @@ import {
 import { readCallToolPolicyCeilingSessionKey } from "./call-tool-policy-ceiling.js";
 import type { VoiceCallConfig } from "./config.js";
 import {
+  resolveConsultRoute,
   resolveVoiceCallEffectiveConfig,
   resolveVoiceCallNumberRouteKeyForCall,
   resolveVoiceCallSessionKey,
@@ -43,6 +44,10 @@ import {
   realtimeConversationUnavailableReason,
   resolveVoiceCallRealtimeTools,
 } from "./realtime-call-control.js";
+import {
+  DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS,
+  NO_CONSULT_INSTRUCTIONS,
+} from "./realtime-defaults.js";
 import { resolveCallAgentId, resolveVoiceCallAgentId } from "./resolve-call-agent-id.js";
 import { resolveVoiceResponseModel } from "./response-model.js";
 import { setVoiceCallStateRuntime, type VoiceCallStateRuntime } from "./runtime-state.js";
@@ -186,28 +191,44 @@ async function createRealtimeInstructionsResolver(params: {
       agentContext: { ...params.config.realtime.agentContext, enabled: false },
     },
   };
-  const genericInstructions = await buildRealtimeVoiceInstructions({
-    baseInstructions: params.config.realtime.instructions,
-    config: genericConfig,
-    coreConfig: params.coreConfig,
-    warn: params.warn,
-    agentId: params.config.agentId,
-  });
-  const entries = await Promise.all(
-    listRealtimeAgentIds(params.config, params.coreConfig).map(async (agentId) => {
-      const instructions = await buildRealtimeVoiceInstructions({
-        baseInstructions: params.config.realtime.instructions,
-        config: { ...params.config, agentId },
+  const prepare = async (config: VoiceCallConfig, agentId: string) => {
+    const build = (disabled: boolean) =>
+      buildRealtimeVoiceInstructions({
+        baseInstructions: disabled
+          ? [
+              config.realtime.instructions === DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS
+                ? ""
+                : config.realtime.instructions,
+              NO_CONSULT_INSTRUCTIONS,
+            ]
+              .filter(Boolean)
+              .join("\n\n")
+          : config.realtime.instructions,
+        config: disabled
+          ? {
+              ...config,
+              realtime: { ...config.realtime, toolPolicy: "none", consultPolicy: "auto" },
+            }
+          : config,
         coreConfig: params.coreConfig,
         warn: params.warn,
         agentId,
       });
-      return [agentId, instructions] as const;
-    }),
+    const normal = await build(false);
+    return { normal, disabled: config.realtime.consultSessions ? await build(true) : normal };
+  };
+  const generic = await prepare(genericConfig, params.config.agentId);
+  const entries = await Promise.all(
+    listRealtimeAgentIds(params.config, params.coreConfig).map(
+      async (agentId) => [agentId, await prepare({ ...params.config, agentId }, agentId)] as const,
+    ),
   );
   const instructionsByAgentId = new Map(entries);
   return (call) => {
-    const instructions = instructionsByAgentId.get(resolveCallAgentId(call)) ?? genericInstructions;
+    const variants = instructionsByAgentId.get(resolveCallAgentId(call)) ?? generic;
+    const instructions = resolveConsultRoute(params.config.realtime, call).disabled
+      ? variants.disabled
+      : variants.normal;
     const brief = buildCallBriefInstructions(call);
     return brief ? `${instructions}\n\n${brief}` : instructions;
   };
@@ -284,11 +305,13 @@ export async function createVoiceCallRuntime(params: {
       const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
       return resolveCallRealtimeProvider(cfg, agentId, effectiveConfig.realtime);
     };
-    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening) =>
+    manager.getRealtimeConversationUnavailableReason = async (agentId, hasOpening, call) =>
       realtimeConversationUnavailableReason(
         (await resolveCallProvider(agentId)).capabilities,
         hasOpening,
-        config.realtime.consultPolicy,
+        resolveConsultRoute(config.realtime, call).disabled
+          ? "auto"
+          : config.realtime.consultPolicy,
       );
     const resolveCallRegistration = async (call: CallRecord) => {
       const agentId = resolveCallAgentId(call);
@@ -325,21 +348,34 @@ export async function createVoiceCallRuntime(params: {
           const numberRouteKey = resolveVoiceCallNumberRouteKeyForCall(call);
           const effectiveConfig = resolveVoiceCallEffectiveConfig(config, numberRouteKey).config;
           const agentId = resolveCallAgentId(call);
-          const pinnedKey =
-            call.direction === "inbound" && typeof call.metadata?.callbackOfCallId !== "string"
-              ? effectiveConfig.realtime.inboundConsultSessionKey
-              : undefined;
+          const {
+            disabled,
+            pinnedKey: configuredKey,
+            scope,
+          } = resolveConsultRoute(effectiveConfig.realtime, call);
+          if (disabled) {
+            return { error: "Agent consultation is disabled for this call." };
+          }
           const sessionKey = resolveVoiceCallSessionKey({
-            config: { ...effectiveConfig, agentId },
+            config: { agentId, sessionScope: scope ?? effectiveConfig.sessionScope },
             callId: call.callId,
             phone: call.direction === "outbound" ? call.to : call.from,
-            explicitSessionKey: pinnedKey ?? call.sessionKey,
+            mappedConsult: scope !== undefined,
+            explicitSessionKey: scope ? undefined : (configuredKey ?? call.sessionKey),
             coreSession: cfg.session,
           });
+          if (scope === "main" && sessionKey === "global") {
+            return { error: "A phone consult route cannot open the global session." };
+          }
           const requesterSessionKey =
             typeof call.metadata?.requesterSessionKey === "string"
               ? call.metadata.requesterSessionKey
               : undefined;
+          const sessionCreation =
+            readCallSessionCreation(call) ??
+            (scope === "per-phone" ? { sandbox: "required" as const } : undefined);
+          const pinnedKey = scope === "main" ? sessionKey : configuredKey;
+          const parentKey = scope || pinnedKey ? undefined : requesterSessionKey;
           const assertCallCurrent = () => {
             handlerContext.abortSignal?.throwIfAborted();
             if (manager.getCall(callId) !== call || TerminalStates.has(call.state)) {
@@ -353,7 +389,7 @@ export async function createVoiceCallRuntime(params: {
               sessionKey !== pinnedKey ||
               isIncognitoSessionKey(pinnedKey)
             ) {
-              return { error: "The configured inbound consult session is not eligible." };
+              return { error: `The configured ${call.direction} consult session is not eligible.` };
             }
             const entry = await agentRuntime.session.getSessionEntryAsync({
               agentId,
@@ -364,7 +400,9 @@ export async function createVoiceCallRuntime(params: {
             assertCallCurrent();
             consultTarget = sessionWorkTargetFromEntry(entry);
             if (!consultTarget) {
-              return { error: "The configured inbound consult session no longer exists." };
+              return {
+                error: `The configured ${call.direction} consult session no longer exists.`,
+              };
             }
           }
           const modelLockParams = {
@@ -376,7 +414,6 @@ export async function createVoiceCallRuntime(params: {
           };
           await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
           assertCallCurrent();
-          const sessionCreation = readCallSessionCreation(call);
           if (sessionCreation) {
             await ensureRequiredCallSession({
               agentRuntime,
@@ -386,33 +423,35 @@ export async function createVoiceCallRuntime(params: {
               creation: sessionCreation,
               createMissing:
                 !pinnedKey &&
-                !(await resolveCallSessionCreation({
-                  cfg,
-                  agentRuntime,
-                  agentId,
-                  requesterSessionKey,
-                })),
+                (scope !== undefined ||
+                  !(await resolveCallSessionCreation({
+                    cfg,
+                    agentRuntime,
+                    agentId,
+                    requesterSessionKey,
+                  }))),
             });
             assertCallCurrent();
           }
-          const fastContext = pinnedKey
-            ? { handled: false as const }
-            : await resolveRealtimeVoiceFastContextConsult({
-                cfg,
-                agentId,
-                sessionKey,
-                config: effectiveConfig.realtime.fastContext,
-                args,
-                logger: log,
-                labels: {
-                  audienceLabel: "caller",
-                  contextName: "OpenClaw memory or session context",
-                },
-                liveness: {
-                  signal: handlerContext.abortSignal,
-                  assertCurrent: assertCallCurrent,
-                },
-              });
+          const fastContext =
+            pinnedKey || scope
+              ? { handled: false as const }
+              : await resolveRealtimeVoiceFastContextConsult({
+                  cfg,
+                  agentId,
+                  sessionKey,
+                  config: effectiveConfig.realtime.fastContext,
+                  args,
+                  logger: log,
+                  labels: {
+                    audienceLabel: "caller",
+                    contextName: "OpenClaw memory or session context",
+                  },
+                  liveness: {
+                    signal: handlerContext.abortSignal,
+                    assertCurrent: assertCallCurrent,
+                  },
+                });
           assertCallCurrent();
           if (fastContext.handled) {
             await assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync(modelLockParams);
@@ -438,6 +477,10 @@ export async function createVoiceCallRuntime(params: {
               sessionKey,
               ...consultTarget,
               messageProvider: "voice",
+              bootstrapContextMode:
+                scope || (pinnedKey && effectiveConfig.realtime.consultSessions)
+                  ? "none"
+                  : undefined,
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               senderIsOwner: false,
               lane: "voice",
@@ -454,10 +497,13 @@ export async function createVoiceCallRuntime(params: {
               thinkLevel: effectiveConfig.realtime.consultThinkingLevel,
               fastMode: effectiveConfig.realtime.consultFastMode,
               timeoutMs: effectiveConfig.responseTimeoutMs,
-              spawnedBy: requesterSessionKey,
+              spawnedBy: parentKey,
               toolPolicyCeilingSessionKey,
-              contextMode: requesterSessionKey ? "fork" : undefined,
+              contextMode: parentKey ? "fork" : undefined,
               toolsAllow: (() => {
+                if (effectiveConfig.realtime.consultSessions && (scope === "main" || pinnedKey)) {
+                  return ["voice_call"];
+                }
                 const allowed = resolveRealtimeVoiceAgentConsultToolsAllow(
                   effectiveConfig.realtime.toolPolicy,
                 );

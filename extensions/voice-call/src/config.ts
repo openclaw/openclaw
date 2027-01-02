@@ -168,6 +168,22 @@ const VoiceCallRealtimeConsultThinkingLevelSchema = z.enum([
   "ultra",
 ]);
 
+const ConsultDestination = z.union([
+  VoiceCallSessionScopeSchema,
+  z.literal("none"),
+  z.string().regex(/^agent:[^:\s]+:\S+$/),
+]);
+const ConsultSessions = z
+  .record(
+    z.union([E164Schema, z.literal("*")]),
+    z
+      .object({ inbound: ConsultDestination.optional(), outbound: ConsultDestination.optional() })
+      .strict(),
+  )
+  .refine((routes) => routes["*"]?.inbound && routes["*"].outbound, {
+    message: "Set both inbound and outbound defaults under *",
+  });
+
 const VoiceCallRealtimeConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -180,6 +196,7 @@ const VoiceCallRealtimeConfigSchema = z
     consultThinkingLevel: VoiceCallRealtimeConsultThinkingLevelSchema.optional(),
     consultFastMode: z.boolean().optional(),
     inboundConsultSessionKey: z.string().trim().min(1).optional(),
+    consultSessions: ConsultSessions.optional(),
     tools: z.array(RealtimeToolSchema).default([]),
     fastContext: VoiceCallRealtimeFastContextConfigSchema.default(
       VoiceCallRealtimeFastContextConfigSchema.parse({}),
@@ -203,7 +220,11 @@ const VoiceCallRealtimeConfigSchema = z
       )
       .default({}),
   })
-  .strict();
+  .strict()
+  .refine((config) => !config.consultSessions || !config.inboundConsultSessionKey, {
+    message: "Choose consultSessions or inboundConsultSessionKey, not both",
+    path: ["consultSessions"],
+  });
 export type VoiceCallRealtimeConfig = z.infer<typeof VoiceCallRealtimeConfigSchema>;
 
 const VoiceCallStreamingConfigSchema = z
@@ -462,6 +483,53 @@ export function normalizeVoiceCallConfig(value: unknown): VoiceCallConfig {
   return normalized;
 }
 
+export function callbacksAdmitted(config: VoiceCallConfig): boolean {
+  return (
+    config.realtime.enabled && config.inboundPolicy === "allowlist" && config.callbacks.enabled
+  );
+}
+
+function canonicalConsultPhone(phone?: string): string | undefined {
+  if (!phone || !/^\+?[\d ().-]+$/.test(phone.trim())) {
+    return undefined;
+  }
+  return E164Schema.safeParse("+" + normalizePhoneNumber(phone)).data;
+}
+
+export function resolveConsultRoute(
+  config: VoiceCallRealtimeConfig,
+  call: {
+    direction: "inbound" | "outbound";
+    from: string;
+    to: string;
+    metadata?: Record<string, unknown>;
+  },
+): { disabled?: boolean; pinnedKey?: string; scope?: VoiceCallConfig["sessionScope"] } {
+  if (typeof call.metadata?.callbackOfCallId === "string") {
+    return {};
+  }
+  const routes = config.consultSessions;
+  if (!routes) {
+    return {
+      pinnedKey: call.direction === "inbound" ? config.inboundConsultSessionKey : undefined,
+    };
+  }
+  const phone = canonicalConsultPhone(call.direction === "inbound" ? call.from : call.to);
+  const destination =
+    (phone ? routes[phone]?.[call.direction] : undefined) ?? routes["*"]?.[call.direction];
+  switch (destination) {
+    case "none":
+    case undefined:
+      return { disabled: true };
+    case "main":
+    case "per-phone":
+    case "per-call":
+      return { scope: destination };
+    default:
+      return { pinnedKey: destination };
+  }
+}
+
 export type VoiceCallCoreSessionConfig = { mainKey?: string; scope?: SessionScope };
 
 export function resolveVoiceCallSessionKey(params: {
@@ -469,6 +537,7 @@ export function resolveVoiceCallSessionKey(params: {
   callId: string;
   phone?: string;
   explicitSessionKey?: string;
+  mappedConsult?: boolean;
   coreSession?: VoiceCallCoreSessionConfig;
 }): string {
   const explicit = params.explicitSessionKey?.trim();
@@ -503,9 +572,15 @@ export function resolveVoiceCallSessionKey(params: {
       sessionKey: normalizedScopedKey,
     });
   }
-  const prefix = `agent:${normalizeAgentId(params.config.agentId)}:voice`;
+  const prefix = `agent:${normalizeAgentId(params.config.agentId)}:voice${params.mappedConsult ? ":consult" : ""}`;
   if (params.config.sessionScope === "per-call") {
     return `${prefix}:call:${params.callId}`.toLowerCase();
+  }
+  if (params.mappedConsult) {
+    const phone = canonicalConsultPhone(params.phone);
+    return phone
+      ? `${prefix}:phone:${phone.slice(1)}`
+      : `${prefix}:call:${params.callId}`.toLowerCase();
   }
   const normalizedPhone = normalizePhoneNumber(params.phone);
   return (

@@ -137,7 +137,7 @@ export type AgentCommandOpts = {
   extraSystemPrompt?: string;
   extraSystemPromptTurnContext?: { start: number; text: string };
   silentReplyPromptMode?: SilentReplyPromptMode;
-  bootstrapContextMode?: "full" | "lightweight";
+  bootstrapContextMode?: "full" | "lightweight" | "none";
   bootstrapContextRunKind?: BootstrapContextRunKind;
   internalEvents?: AgentInternalEvent[];
   runtimeContextFragments?: RuntimeContextFragment[];

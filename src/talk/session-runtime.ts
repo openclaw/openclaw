@@ -333,6 +333,7 @@ export function createRealtimeVoiceBridgeSession(
     audioFormat: params.audioFormat,
     instructions: params.instructions,
     language: params.language,
+    ...(params.agentConsultDisabled ? { agentConsultDisabled: true } : {}),
     autoRespondToAudio: params.autoRespondToAudio,
     interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,
     tools: params.tools,

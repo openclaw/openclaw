@@ -579,6 +579,140 @@ describe("createVoiceCallRuntime lifecycle", () => {
     );
   });
 
+  it("routes by remote party and direction without changing the call session", async () => {
+    const key = "agent:main:desk";
+    const runAgentTurn = answeringAgent("Answer.");
+    const store: Record<string, unknown> = { [key]: { sessionId: "desk-id", updatedAt: 1 } };
+    const handler = await startConsult(
+      createRealtimeConfig({
+        consultSessions: {
+          "*": { inbound: "per-call", outbound: "none" },
+          "+15550001234": { inbound: "per-phone", outbound: "per-phone" },
+          "+15550009999": { outbound: key },
+          "+15550008888": { inbound: "main", outbound: "main" },
+        },
+      }),
+      createConsultRuntime(runAgentTurn, store),
+    );
+    const ask = (direction: "inbound" | "outbound", phone: string, metadata = {}) => {
+      setConsultCall({
+        direction,
+        [direction === "inbound" ? "from" : "to"]: phone,
+        sessionKey: "agent:main:original",
+        metadata,
+      });
+      return handler({ question: "Status?" }, "call-1", {});
+    };
+    await ask("inbound", "+1 (555) 000-1234");
+    expect(mocks.managerGetCall.mock.results.at(-1)?.value.sessionKey).toBe("agent:main:original");
+    await ask("outbound", "+15550001234", {
+      sessionCreation: { sandbox: "required" },
+    });
+    expect(runAgentTurn.mock.calls[1]?.[0].sessionId).toEqual(
+      runAgentTurn.mock.calls[0]?.[0].sessionId,
+    );
+    await ask("inbound", "+15550009999");
+    await expect(
+      ask("outbound", "+15550008888", {
+        sessionCreation: { sandbox: "required" },
+      }),
+    ).resolves.toMatchObject({ error: expect.stringContaining("no longer exists") });
+    await expect(ask("inbound", "+15550008888")).resolves.toMatchObject({
+      error: expect.stringContaining("no longer exists"),
+    });
+    expect(store["agent:main:main"]).toBeUndefined();
+    store["agent:main:main"] = {
+      sessionId: "idle-main-id",
+      updatedAt: 1,
+      lifecycleRevision: "prior-generation",
+    };
+    await ask("inbound", "+15550008888");
+    expect(runAgentTurn.mock.calls.at(-1)?.[0].sessionId).toBe("idle-main-id");
+    expect(store["agent:main:main"]).toEqual({
+      sessionId: "idle-main-id",
+      updatedAt: 1,
+      lifecycleRevision: "prior-generation",
+    });
+    expect(runAgentTurn.mock.calls.at(-1)?.[0].toolsAllow).toEqual(["voice_call"]);
+    expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+    await ask("inbound", "+15550001234", { callbackOfCallId: "prior" });
+    expect(mocks.resolveRealtimeFastContextConsult).toHaveBeenCalledTimes(1);
+    mocks.resolveRealtimeFastContextConsult.mockClear();
+    await ask("outbound", "+15550009999", { requesterSessionKey: "agent:main:private" });
+    await expect(ask("outbound", "+15550000000")).resolves.toEqual({
+      error: "Agent consultation is disabled for this call.",
+    });
+    expect(runAgentTurn.mock.calls.map(([p]) => p.sessionKey)).toEqual([
+      "agent:main:voice:consult:phone:15550001234",
+      "agent:main:voice:consult:phone:15550001234",
+      "agent:main:voice:consult:call:call-1",
+      "agent:main:main",
+      "agent:main:original",
+      key,
+    ]);
+    expect(runAgentTurn.mock.calls.at(-1)?.[0]).toMatchObject({
+      sessionId: "desk-id",
+      bootstrapContextMode: "none",
+      toolsAllow: ["voice_call"],
+      senderIsOwner: false,
+      toolPolicyCeilingSessionKey: "agent:main:private",
+    });
+    expect(mocks.resolveRealtimeFastContextConsult).not.toHaveBeenCalled();
+  });
+
+  it("applies none before forced consult preflight and keeps the voice identity", async () => {
+    const config = createRealtimeConfig({
+      consultPolicy: "always",
+      instructions: "Speak French throughout the call. Always use openclaw_agent_consult.",
+      consultSessions: { "*": { inbound: "main", outbound: "none" } },
+      agentContext: {
+        enabled: true,
+        includeIdentity: true,
+        includeWorkspaceFiles: false,
+        files: [],
+        maxChars: 500,
+      },
+    });
+    const runtime = await createRuntime({
+      config,
+      coreConfig: { agents: { entries: { main: { identity: { name: "Service Desk" } } } } },
+    });
+    mocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+      provider: { id: "duplex" },
+      providerConfig: {},
+      capabilities: {
+        supportsPromptedSpeech: false,
+        initialGreetingUnavailableReason: "caller first",
+      },
+    });
+    const call: CallRecord = {
+      callId: "test",
+      agentId: "main",
+      direction: "outbound",
+      provider: "mock",
+      from: "+15550000001",
+      to: "+15550000002",
+      startedAt: 1,
+      state: "active",
+      transcript: [],
+      processedEventIds: [],
+    };
+    const preflight = expectDefined(
+      runtime.manager.getRealtimeConversationUnavailableReason,
+      "preflight",
+    );
+    await expect(preflight("main", false, call)).resolves.toBeUndefined();
+    await expect(preflight("main", true, call)).resolves.toBe("caller first");
+    const registration = await realtimeArgs()[2](call);
+    expect(registration.instructions).toContain("Service Desk");
+    expect(registration.instructions).not.toMatch(/delegate to OpenClaw/i);
+    expect(registration.instructions).toContain("Speak French throughout the call.");
+    expect(registration.instructions.indexOf("Call capability override")).toBeGreaterThan(
+      registration.instructions.indexOf("Always use openclaw_agent_consult."),
+    );
+    expect(registration.instructions).toContain("cannot check it on this call");
+  });
+
   it("reuses the routed agent's pinned session across inbound realtime calls", async () => {
     const sessionKey = "agent:support:phone-desk";
     const sessionId = "phone-desk-session";
@@ -761,6 +895,32 @@ describe("createVoiceCallRuntime lifecycle", () => {
       "requires a sandboxed session",
     );
     expect(runAgentTurn).not.toHaveBeenCalled();
+  });
+
+  it("stamps a fresh routed session without forking the sandboxed requester", async () => {
+    const key = "agent:main:project";
+    const creation = {
+      sandbox: "required",
+      actor: { type: "human", source: "profile", id: "guest" },
+    };
+    const store: Record<string, unknown> = {
+      [key]: { sessionId: "source", sandbox: "required", createdActor: creation.actor },
+    };
+    setConsultCall({
+      direction: "outbound",
+      metadata: { requesterSessionKey: key, sessionCreation: creation },
+    });
+    const run = answeringAgent("Answer.");
+    const handler = await startConsult(
+      createRealtimeConfig({ consultSessions: { "*": { inbound: "none", outbound: "per-call" } } }),
+      createConsultRuntime(run, store),
+    );
+    await handler({ question: "Status?" }, "call-1", {});
+    expect(store["agent:main:voice:consult:call:call-1"]).toMatchObject({
+      sandbox: "required",
+      createdActor: creation.actor,
+    });
+    expect(consultParamsFrom(run).toolPolicyCeilingSessionKey).toBe(key);
   });
 
   it("always exposes the built-in end-call tool without allowing configured replacement", async () => {

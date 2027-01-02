@@ -1,4 +1,4 @@
-import type { VoiceCallConfig } from "../config.js";
+import { callbacksAdmitted, type VoiceCallConfig } from "../config.js";
 import type { CallRecord } from "../types.js";
 import type { CallManagerContext } from "./context.js";
 import { getCallHistoryFromStore, MAX_CALL_RECORD_EVENTS } from "./store.js";
@@ -7,12 +7,6 @@ type CallbackContext = Pick<
   CallManagerContext,
   "config" | "storePath" | "stateRuntime" | "activeCalls"
 >;
-
-export function callbacksAdmitted(config: VoiceCallConfig): boolean {
-  return (
-    config.realtime.enabled && config.inboundPolicy === "allowlist" && config.callbacks.enabled
-  );
-}
 
 export async function findRecentOutboundCallback(
   ctx: CallbackContext,

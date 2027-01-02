@@ -39,7 +39,11 @@ import {
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
 import { resolveCallTranscriptionLanguage } from "../call-brief.js";
-import { resolveVoiceCallPublicPathPrefix, type VoiceCallRealtimeConfig } from "../config.js";
+import {
+  resolveConsultRoute,
+  resolveVoiceCallPublicPathPrefix,
+  type VoiceCallRealtimeConfig,
+} from "../config.js";
 import type { CallManager } from "../manager.js";
 import {
   REALTIME_VOICE_END_CALL_TOOL_NAME,
@@ -87,6 +91,27 @@ function hasResultError(result: unknown): result is { error: unknown } {
   return (
     result !== null && typeof result === "object" && !Array.isArray(result) && "error" in result
   );
+}
+
+function isCancelledConsult(result: unknown): boolean {
+  return (
+    result !== null &&
+    typeof result === "object" &&
+    "status" in result &&
+    result.status === "cancelled"
+  );
+}
+
+const MAPPED_CONSULT_UNAVAILABLE = "I can't check that on this call. We can keep talking.";
+
+async function invokeMappedConsult(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    const result = await run();
+    return hasResultError(result) ? { error: MAPPED_CONSULT_UNAVAILABLE } : result;
+  } catch (error) {
+    const outcome = buildRealtimeVoiceAgentErrorProviderResult(error);
+    return "error" in outcome ? { error: MAPPED_CONSULT_UNAVAILABLE } : outcome;
+  }
 }
 
 function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
@@ -673,6 +698,8 @@ export class RealtimeCallHandler {
       return null;
     }
 
+    const route = resolveConsultRoute(this.config, callRecord);
+    const mappedConsult = Boolean(this.config.consultSessions && (route.scope || route.pinnedKey));
     let registration: RealtimeCallRegistration;
     let sessionPolicy: ReturnType<typeof resolveVoiceCallSessionPolicy>;
     try {
@@ -680,7 +707,7 @@ export class RealtimeCallHandler {
       sessionPolicy = resolveVoiceCallSessionPolicy(
         this.coreConfig ?? {},
         registration.agentId,
-        this.config,
+        route.disabled ? { toolPolicy: "none", consultPolicy: "auto" } : this.config,
         registration.capabilities,
         Boolean(normalizeOptionalString(callRecord.metadata?.initialMessage)),
       );
@@ -748,6 +775,8 @@ export class RealtimeCallHandler {
     if (
       this.coreConfig &&
       sessionPolicy.canConsult &&
+      !route.pinnedKey &&
+      !route.scope &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
       (callRecord.direction === "outbound" ||
@@ -760,14 +789,22 @@ export class RealtimeCallHandler {
           console.warn(`[voice-call] Fast context refresh failed: ${formatErrorMessage(err)}`);
         });
     }
-    if (handlesAgentConsult) {
+    if (handlesAgentConsult && toolPolicy !== "none") {
       console.warn(
         "[voice-call] This realtime model uses native agent delegation; hang-up is available through the call-scoped OpenClaw agent, while other custom realtime function tools remain unavailable.",
       );
     }
+    const callInstructions = !route.disabled
+      ? instructions
+      : [
+          instructions,
+          handlesAgentConsult || capabilities?.supportsToolCalls === false
+            ? "You cannot end this call yourself. If asked to hang up, ask the caller to end the call on their phone. Do not delegate."
+            : "To hang up, say your final words and call openclaw_end_call.",
+        ].join("\n\n");
     const initialGreetingInstructions = handlesAgentConsult
-      ? buildVerbatimGreetingInstructions(instructions, initialGreeting)
-      : buildGreetingInstructions(instructions, initialGreeting);
+      ? buildVerbatimGreetingInstructions(callInstructions, initialGreeting)
+      : buildGreetingInstructions(callInstructions, initialGreeting);
     const isDelayedOutboundGreeting =
       handlesAgentConsult &&
       callRecord.direction === "outbound" &&
@@ -780,7 +817,7 @@ export class RealtimeCallHandler {
           callRecord.metadata?.mode !== "notify"));
     const sessionInstructions = isDelayedOutboundGreeting
       ? initialGreetingInstructions
-      : instructions;
+      : callInstructions;
     const harness = createRealtimeVoiceSessionHarness({
       forcedConsults: {
         questionsMatch: (left, right) => Boolean(left && right && left.trim() === right.trim()),
@@ -876,6 +913,7 @@ export class RealtimeCallHandler {
       consultTranscript: TranscriptSnapshot | undefined,
     ): void => {
       if (
+        route.disabled ||
         this.config.consultPolicy !== "always" ||
         this.activeBridgesByCallId.get(callId) !== session
       ) {
@@ -920,13 +958,11 @@ export class RealtimeCallHandler {
           },
           promise: Promise.resolve().then(() => {
             abortController.signal.throwIfAborted();
-            return handler(
-              {
-                question: handle.question,
-              },
-              callId,
-              { abortSignal: abortController.signal },
-            );
+            const run = async () =>
+              handler({ question: handle.question }, callId, {
+                abortSignal: abortController.signal,
+              });
+            return mappedConsult ? invokeMappedConsult(run) : run();
           }),
         };
         this.forcedConsultsByCallId.set(callId, state);
@@ -936,11 +972,18 @@ export class RealtimeCallHandler {
             return;
           }
           state.completedAt = Date.now();
+          if (mappedConsult && isCancelledConsult(result)) {
+            coordinator.markCancelled(handle);
+            return;
+          }
           coordinator.markDelivered(handle);
-          const text = readSpeakableRealtimeVoiceToolResult(result, {
-            keys: ["text", "output"],
-            maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
-          });
+          const text =
+            mappedConsult && hasResultError(result)
+              ? MAPPED_CONSULT_UNAVAILABLE
+              : readSpeakableRealtimeVoiceToolResult(result, {
+                  keys: ["text", "output"],
+                  maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
+                });
           if (!text) {
             console.warn(
               `[voice-call] realtime forced agent consult returned no speakable text callId=${callId} providerCallId=${callSid}`,
@@ -994,12 +1037,18 @@ export class RealtimeCallHandler {
       language: resolveCallTranscriptionLanguage(callRecord),
       audioFormat: REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
       interruptResponseOnInputAudio,
-      instructions: handlesAgentConsult
-        ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
-        : sessionInstructions,
-      tools: handlesAgentConsult ? [] : this.config.tools,
+      instructions:
+        handlesAgentConsult && toolPolicy !== "none"
+          ? `${sessionInstructions}\n\nUse native agent delegation for OpenClaw work. To end the current call, say out loud that you are hanging up and delegate; the OpenClaw agent acts on the transcript. Other custom realtime function tools are unavailable in this session.`
+          : sessionInstructions,
+      tools: handlesAgentConsult
+        ? []
+        : route.disabled
+          ? this.config.tools.filter((tool) => tool.name !== REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME)
+          : this.config.tools,
       ...(handlesAgentConsult
         ? {
+            ...(toolPolicy === "none" ? { agentConsultDisabled: true } : {}),
             runAgentConsult: async (request) => {
               const owner = nativeConsultOwner;
               request.signal?.throwIfAborted();
@@ -1023,6 +1072,7 @@ export class RealtimeCallHandler {
                   harness.ensureTurn(),
                   harness,
                   userTranscriptOwner,
+                  mappedConsult,
                   transcript,
                   { signal: request.signal },
                 );
@@ -1030,7 +1080,13 @@ export class RealtimeCallHandler {
                 if (sessionClosed || !this.isActiveBridgeOwner(callId, owner)) {
                   throw new Error("Realtime call delegation owner is no longer active");
                 }
+                if (mappedConsult && isCancelledConsult(result)) {
+                  throw new DOMException("Consult cancelled", "AbortError");
+                }
                 if (hasResultError(result)) {
+                  if (mappedConsult) {
+                    return { text: MAPPED_CONSULT_UNAVAILABLE };
+                  }
                   throw new Error("Agent consultation failed");
                 }
                 const text = readSpeakableRealtimeVoiceToolResult(result, {
@@ -1185,6 +1241,20 @@ export class RealtimeCallHandler {
             callId: toolEvent.callId,
             payload: { name: toolEvent.name, args: toolEvent.args },
           });
+          if (isConsult && route.disabled) {
+            const result = {
+              error: "I cannot look that up or take actions on this call. We can keep talking.",
+            };
+            await sessionLocal.submitToolResult(invocationId, result);
+            harness.emit({
+              type: "tool.error",
+              turnId,
+              callId: invocationId,
+              payload: { name: toolEvent.name, result },
+              final: true,
+            });
+            return;
+          }
           await this.executeToolCall(
             sessionLocal,
             callId,
@@ -1194,6 +1264,7 @@ export class RealtimeCallHandler {
             turnId,
             harness,
             userTranscriptOwner,
+            mappedConsult,
             transcript,
           );
         } finally {
@@ -1584,6 +1655,7 @@ export class RealtimeCallHandler {
     turnId: string,
     harness: RealtimeVoiceSessionHarness,
     userTranscriptOwner: UserTranscriptState,
+    mappedConsult: boolean,
     consultTranscript: NativeConsultTranscript | undefined,
     delegation?: { signal?: AbortSignal },
   ): Promise<unknown> {
@@ -1671,6 +1743,7 @@ export class RealtimeCallHandler {
     const submitWorkingResponse = async (): Promise<void> => {
       if (
         !delegation &&
+        !mappedConsult &&
         handler &&
         name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME &&
         bridge.bridge.supportsToolResultContinuation &&
@@ -1788,7 +1861,8 @@ export class RealtimeCallHandler {
             abortSignal: abortController.signal,
           };
           const handlerArgs = withFallbackConsultQuestion(args, context.partialUserTranscript);
-          return await invokeHandler(handlerArgs, context);
+          const run = () => invokeHandler(handlerArgs, context);
+          return mappedConsult ? await invokeMappedConsult(run) : await run();
         })().catch(buildRealtimeVoiceAgentErrorProviderResult),
         get cancelled() {
           return abortController.signal.aborted;

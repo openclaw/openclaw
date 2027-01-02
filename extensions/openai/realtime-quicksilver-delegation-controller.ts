@@ -73,6 +73,7 @@ type OpenAIQuicksilverDelegationControllerOptions = {
   onTranscript?: (role: "user" | "assistant", text: string, done: boolean) => void;
   handleDelegationInput?: RealtimeVoiceGatewayControl["handleDelegationInput"];
   onWireEventType?: (eventType: string) => void;
+  agentConsultDisabled?: boolean;
   runAgentConsult: LifecycleBoundAgentConsultRunner;
   signal: AbortSignal;
 };
@@ -236,6 +237,16 @@ export class OpenAIQuicksilverDelegationController {
         this.options.onFatalError(error);
       } else {
         this.options.onError?.(error);
+      }
+      return;
+    }
+    if (this.options.agentConsultDisabled) {
+      if (this.delegations.claim(event.id)) {
+        this.sendAppend(
+          "I cannot look that up or take actions on this call. We can keep talking.",
+          "speakable",
+          event.id,
+        );
       }
       return;
     }

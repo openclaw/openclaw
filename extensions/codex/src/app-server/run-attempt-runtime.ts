@@ -1,4 +1,5 @@
 import {
+  AgentHarnessPreflightError,
   assertContextEngineHostSupport,
   CODEX_APP_SERVER_CONTEXT_ENGINE_HOST,
   embeddedAgentLog,
@@ -19,6 +20,7 @@ import {
   shouldEnableCodexAppServerHostedWebSearchSurface,
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
+import { ownsCodexAppServerProcess } from "./launch-args.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
 import {
   assertCodexNativeHookRelayAllowed,
@@ -65,6 +67,20 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     activeContextEngine,
     mutable,
   } = connection;
+  const privateHome = params.bootstrapContextMode === "none";
+  if (
+    privateHome &&
+    (attemptClientFactory !== getLeasedSharedCodexAppServerClient ||
+      !ownsCodexAppServerProcess(appServer.start) ||
+      appServer.remoteWorkspaceRoot ||
+      usesSupervisionConnection ||
+      connection.nativeCommandAuth ||
+      appServer.start.homeScope === "user")
+  ) {
+    throw new AgentHarnessPreflightError(
+      "Codex without bootstrap instructions requires a private, agent-managed local app-server home.",
+    );
+  }
   const preparedAuthBinding =
     !usesSupervisionConnection && appServer.start.homeScope !== "user" && startupAuthProfileId
       ? await prepareCodexAppServerAuthBinding({
@@ -78,6 +94,9 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
   const attemptAuthProfileStore = preparedAuthBinding?.authProfileStore ?? params.authProfileStore;
   const clientOptions: CodexAppServerClientOptions = {
     startOptions: appServer.start,
+    ...(privateHome
+      ? { privateWorkspaceScope: ["no-bootstrap", params.sessionId, params.runId] }
+      : {}),
     pluginConfig,
     ...(startupPreparedAuth
       ? { preparedAuth: startupPreparedAuth }
@@ -99,6 +118,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     timeoutMs: appServer.requestTimeoutMs,
   };
   if (
+    !privateHome &&
     !connection.options.clientFactory &&
     attemptClientFactory === getLeasedSharedCodexAppServerClient &&
     !connection.runtimeArtifactRequest

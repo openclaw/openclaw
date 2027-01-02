@@ -229,7 +229,11 @@ export function buildOpenAIRealtimeVoiceProvider(
           ...req,
           model,
           voice: config.voice,
-          instructions: buildOpenAIQuicksilverInstructions(model, req.instructions),
+          instructions: buildOpenAIQuicksilverInstructions(
+            model,
+            req.instructions,
+            req.agentConsultDisabled,
+          ),
         };
         const authParams = {
           configuredApiKey: config.apiKey,

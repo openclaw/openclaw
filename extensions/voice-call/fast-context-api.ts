@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
+  callbacksAdmitted,
   normalizeVoiceCallConfig,
   resolveVoiceCallConfig,
   validateProviderConfig,
@@ -56,6 +57,9 @@ export async function readsVoiceCallSessions(
     !validateProviderConfig(config).valid
   ) {
     return false;
+  }
+  if (realtime.consultSessions) {
+    return inCall && callbacksAdmitted(config);
   }
   if (inCall) {
     return true;

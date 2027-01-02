@@ -219,6 +219,50 @@ To choose what happens when a machine answers, see
 
 `main` uses `agent:<agentId>:main`, or `global` when core `session.scope` is `"global"`. It ignores a custom `session.mainKey`.
 
+### Consult sessions by remote number
+
+Set `realtime.consultSessions` instead of `realtime.inboundConsultSessionKey` to
+route live consults by caller (inbound) or recipient (outbound), not by the
+OpenClaw line. Include both defaults under `"*"`. Each exact E.164 entry
+overrides only the directions it lists.
+
+```json5 validate=false
+{
+  realtime: {
+    consultSessions: {
+      "*": { inbound: "per-call", outbound: "none" },
+      "+15550100123": { inbound: "per-phone", outbound: "per-phone" },
+      "+15550100456": { outbound: "agent:support:desk" },
+    },
+  },
+}
+```
+
+Use a scope from the table above, an existing session key owned by the routed
+agent, or `none` to keep the call connected without agent consultation or fast
+lookup. `per-phone` shares history in both directions. A wildcard pin shares
+history across everyone who matches it. Caller ID is not authentication.
+Mapped calls skip fast context and standard workspace bootstrap files.
+Mapped per-phone sessions require a sandbox from the first call so a later
+sandboxed call can use the same history safely. Mapped per-phone and per-call sessions start with separate
+history; existing phone chats stay intact. Mapped `main` and named destinations
+require an existing chat on the routed agent. The consult targets that session
+even past its idle reset threshold. A missing, archived, or replaced target
+cannot start a guest turn. A mapped `main` route refuses a global session.
+Sandboxed calls require an existing sandboxed Main.
+
+Mapped consults require the embedded runtime or bundled Codex with an
+agent-managed private local app-server home. User-scoped homes, remote
+servers and proxies are not eligible. If isolation cannot be confirmed,
+the consult stops without trying a fallback model.
+
+Choose Main or a pin only if every matching caller may hear
+its history and add phone turns. Mapped Main and named chats allow only
+the bound hang-up tool, not memory search or other agent tools. A `none` call keeps the voice profile and custom instructions,
+but its no-lookup rule overrides any request to consult. On that route, a model without an
+independent hang-up tool asks the caller to hang up. These rules don't change
+admission, callbacks, or reports.
+
 ### Shared session for inbound realtime consults
 
 Set `realtime.inboundConsultSessionKey` to the exact key of an existing session

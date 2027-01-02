@@ -147,9 +147,11 @@ export async function resolveRealtimeVoiceAgentContextInstructions(params: {
   files?: readonly string[];
   maxChars?: number;
   includeIdentity?: boolean;
+  canConsult?: boolean;
   warn?: (message: string) => void;
 }): Promise<string> {
-  const sections = [REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS];
+  const sections: string[] =
+    params.canConsult === false ? [] : [REALTIME_VOICE_AGENT_CONTEXT_INSTRUCTIONS];
   if (params.includeIdentity) {
     try {
       const identity = asOptionalRecord(resolveAgentIdentity(params.config, params.agentId));

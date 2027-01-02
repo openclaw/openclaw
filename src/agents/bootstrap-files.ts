@@ -44,7 +44,7 @@ import {
   workspaceFilesShareSourceIdentity,
 } from "./workspace.js";
 
-export type BootstrapContextMode = "full" | "lightweight";
+export type BootstrapContextMode = "full" | "lightweight" | "none";
 
 const CONTINUATION_SCAN_MAX_RECORDS = 500;
 export const FULL_BOOTSTRAP_COMPLETED_CUSTOM_TYPE = "openclaw:bootstrap-context:full";
@@ -237,6 +237,9 @@ async function resolveBootstrapFiles(
   params: BootstrapFileResolutionParams,
   hooks: BootstrapHookApplication,
 ): Promise<WorkspaceBootstrapFile[]> {
+  if (params.contextMode === "none") {
+    return [];
+  }
   const access = getAgentWorkspaceAccess(params.workspaceDir);
   const personalWorkspaceDir = resolveUserPath(
     params.bootstrapUserProfileId && params.config

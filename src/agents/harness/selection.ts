@@ -77,7 +77,7 @@ import {
 } from "./lifecycle.js";
 import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
-import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
+import { isBundledAgentHarness, resolveAgentHarnessQueueInputAdapter } from "./registry.js";
 import { runWithScheduledOwnerToolPolicyRestricted } from "./scheduled-owner-tool-policy-scope.js";
 import {
   buildAgentHarnessSelectionDecision,
@@ -285,6 +285,17 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  if (
+    params.bootstrapContextMode === "none" &&
+    !selection.builtIn &&
+    (harness.id !== "codex" ||
+      selection.ownerPluginId !== "codex" ||
+      !isBundledAgentHarness(harness))
+  ) {
+    throw new AgentHarnessPreflightError(
+      "This turn requires workspace isolation. Use the embedded runtime or bundled Codex.",
+    );
+  }
   const retained =
     !selection.builtIn && params.skipPreparedUserTurnMessage
       ? readRecordingDestination(params.userTurnTranscriptRecorder)
