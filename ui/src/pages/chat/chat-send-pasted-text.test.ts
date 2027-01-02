@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { sessionsResult as sessionListFixture } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
 import {
@@ -15,9 +17,11 @@ import {
   makeRequestMock,
 } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
+import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 
 useChatSendBrowserFixture();
 
@@ -53,6 +57,53 @@ it("appends a pasted-text card after the draft without shifting recipients", asy
     expect.objectContaining({ type: "image" }),
     expect.objectContaining({ fileName: "brief.pdf" }),
   ]);
+});
+
+it("edits the entire paste after a settings failure without resending the paste card", async () => {
+  const settings = createDeferred<boolean>();
+  const send = vi.fn(() => ({ status: "started" }));
+  const pasted = "  Original line\n" + "Remove this line\n".repeat(70) + "End of the note";
+  const host = makeChatHost({
+    requestHandlers: { "chat.send": send },
+    pendingSettingsPatches: { "agent:main": settings.promise },
+    chatMessage: "@Alex review this",
+    chatMentions: [recipient("alex")],
+    chatReplyTarget: { messageId: "quote", sourceMessageId: "entry-a", text: "Notes" },
+    chatAttachments: [pasteCard(pasted), createStagedAttachment("brief")],
+  });
+  const submission = handleSendChat(host);
+  try {
+    await vi.waitFor(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+    host.chatMessage = "@Jo next draft";
+    host.chatMentions = [{ profileId: "jo", start: 0, end: 3 }];
+  } finally {
+    settings.resolve(false);
+    await submission;
+  }
+  const failed = host.chatQueue[0]!;
+  expect(failed).toMatchObject({ sendState: "failed", sendAttempts: 0 });
+  expect(send).not.toHaveBeenCalled();
+  expect(beginQueuedMessageEdit(host, failed.id, "transcript")).toBe("started");
+  const edit = host.chatQueuedEdit!;
+  expect(edit.draftText).toBe(`@Alex review this\n\n${pasted}`);
+  const message = "@Alex review this\n\n  Revised line";
+  updateQueuedMessageEdit(host, message);
+  await handleSendChat(host, edit.draftText, {
+    attachmentsOverride: edit.attachments,
+    mentionsOverride: edit.mentions,
+    resumeQueuedMessageEditId: edit.id,
+  });
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledOnce();
+  expect(findChatSendPayload(host)).toMatchObject({
+    message,
+    replyToId: "entry-a",
+    mentions: [recipient("alex")],
+    attachments: [{ fileName: "brief.pdf", mimeType: "application/pdf", content: "JVBERi0xLjQK" }],
+  });
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.chatMessage).toBe("@Jo next draft");
+  expect(host.chatMentions).toEqual([{ profileId: "jo", start: 0, end: 3 }]);
 });
 
 it("keeps a pasted-text card in /steer arguments instead of uploading it", async () => {

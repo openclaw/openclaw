@@ -4,8 +4,10 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import * as sessionEvents from "../auto-reply/reply/session-event-target.js";
 import { getRuntimeConfig } from "../config/config.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import {
   loadCronJobsStore,
   resolveCronJobsStorePathFromConfigAsync,
@@ -37,7 +39,13 @@ function lastOutput(request: ModelRequest) {
 }
 
 async function withAutomationChat(
-  options: { creatorEnds: "before" | "after"; toolsAllow?: string[]; startedBy?: "person" },
+  options: {
+    creatorEnds: "before" | "after";
+    toolsAllow?: string[];
+    startedBy?: "person";
+    runsInChat?: boolean;
+    scopeLimit?: string[];
+  },
   run: (chat: {
     fixture: ReturnType<typeof createChatFixture>;
     key: string;
@@ -65,6 +73,23 @@ async function withAutomationChat(
       const fixture = createChatFixture("automation-chat-continues", {
         configure: (config) => ({
           ...config,
+          ...(options.scopeLimit
+            ? {
+                gateway: {
+                  ...config.gateway,
+                  roles: {
+                    default: "administrator",
+                    definitions: {
+                      administrator: {
+                        scopes: ["operator.admin"],
+                        agents: "*",
+                        sessions: { others: "write" },
+                      },
+                    },
+                  },
+                },
+              }
+            : {}),
           agents: { ...config.agents, ownership: "explicit", entries: { main: {} } },
           plugins: { slots: { memory: "none" } },
           tools: {
@@ -139,11 +164,14 @@ async function withAutomationChat(
         async () => {
           await fixture.start();
           const person = ensureProfileForEmail("automation-owner@example.test");
+          const home = options.runsInChat
+            ? await fixture.client.request<{ key: string }>("sessions.create", { agentId: "main" })
+            : undefined;
           const { id } = await fixture.client.request<{ id: string }>("cron.add", {
             name: "Start a chat",
             enabled: true,
             schedule: { kind: "every", everyMs: 86_400_000 },
-            sessionTarget: "isolated",
+            sessionTarget: home ? `session:${home.key}` : "isolated",
             wakeMode: "next-heartbeat",
             payload: {
               kind: "agentTurn",
@@ -157,6 +185,9 @@ async function withAutomationChat(
           const job = store.jobs.find((entry) => entry.id === id);
           assert(job);
           job.ownerProfileId = person.id;
+          if (options.scopeLimit) {
+            job.scopeLimit = options.scopeLimit;
+          }
           await saveCronJobsStore(storePath, store);
           await fixture.restart();
           const startChat = async () => {
@@ -242,19 +273,57 @@ async function withAutomationChat(
   );
 }
 
-it.for(["before", "after"] as const)(
-  "a chat started by an automation continues when its background command finishes (automation ends %s it)",
+it.for([
+  { runsIn: "its own session", creatorEnds: "before" },
+  { runsIn: "its own session", creatorEnds: "after" },
+  { runsIn: "another chat", creatorEnds: "before" },
+  { runsIn: "another chat", creatorEnds: "after" },
+] as const)(
+  "a chat started by an automation in $runsIn continues when its background command finishes (automation ends $creatorEnds it)",
   { timeout: 120_000 },
-  async (creatorEnds, { signal }) => {
+  async ({ runsIn, creatorEnds }, { signal }) => {
     await withinTest(
-      withAutomationChat({ creatorEnds }, async ({ turns, finish, reached }) => {
-        for (const command of [1, 2, 3]) {
-          await finish(command);
-          await reached(command + 1);
-          expect(turns[command]?.body).toContain(`COMMAND_${command}_42`);
-          expect(turns[command]?.tools).toEqual(turns[0]?.tools);
-        }
-      }),
+      withAutomationChat(
+        { creatorEnds, runsInChat: runsIn === "another chat" },
+        async ({ turns, finish, reached }) => {
+          for (const command of [1, 2, 3]) {
+            await finish(command);
+            await reached(command + 1);
+            expect(turns[command]?.body).toContain(`COMMAND_${command}_42`);
+            expect(turns[command]?.tools).toEqual(turns[0]?.tools);
+          }
+        },
+      ),
+      signal,
+    );
+  },
+);
+
+it.for([{ runsIn: "its own session" }, { runsIn: "another chat" }] as const)(
+  "a chat started by an administrator's automation in $runsIn continues within the scopes saved with it",
+  { timeout: 120_000 },
+  async ({ runsIn }, { signal }) => {
+    const scopeLimit = ["operator.write"];
+    using wakes = vi.spyOn(sessionEvents, "captureSessionEventTargetForHost");
+    await withinTest(
+      withAutomationChat(
+        { creatorEnds: "before", runsInChat: runsIn === "another chat", scopeLimit },
+        async ({ key, turns, finish, reached }) => {
+          expect(loadSessionEntry({ agentId: "main", sessionKey: key })).toMatchObject({
+            $creatorSession: { startedByAutomation: true, scopeLimit },
+          });
+          for (const command of [1, 2]) {
+            await finish(command);
+            await reached(command + 1);
+            expect(turns[command]?.body).toContain(`COMMAND_${command}_42`);
+            expect(turns[command]?.tools).toEqual(turns[0]?.tools);
+          }
+          const access = wakes.mock.calls.flatMap(([, target, options]) =>
+            target === key && options?.operatorAuthority ? [options.operatorAuthority.scopes] : [],
+          );
+          expect(access.at(-1)).toEqual(scopeLimit);
+        },
+      ),
       signal,
     );
   },
@@ -327,7 +396,7 @@ it(
                   type: "custom_message",
                   content: expect.stringContaining("Exec "),
                   display: true,
-                  excludeFromContext: true,
+                  excludeFromContext: false,
                 }),
               ),
             { timeout: 30_000, interval: 50 },
@@ -336,6 +405,14 @@ it(
           await sendChatAndWait(fixture.client, key, "Continue with the work.");
           await reached(3);
           expect(turns).toHaveLength(3);
+          const shown = (
+            await loadTranscriptEvents({ agentId: "main", sessionKey: key, sessionId })
+          )
+            .filter(isIndexedSessionEntry)
+            .find((event) => event.type === "custom_message" && event.display);
+          assert(shown?.type === "custom_message" && typeof shown.content === "string");
+          const result = shown.content.slice(shown.content.indexOf("Exec "));
+          expect(turns[2]?.body.split(JSON.stringify(result).slice(1, -1))).toHaveLength(2);
           await finish(3);
           await reached(4);
           expect(turns[3]?.body).toContain("COMMAND_3_42");

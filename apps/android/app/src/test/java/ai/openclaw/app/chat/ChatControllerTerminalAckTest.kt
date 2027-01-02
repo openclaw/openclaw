@@ -379,7 +379,8 @@ class ChatControllerTerminalAckTest {
         val row = controller.outboxItems.value.single()
         assertEquals("retained input", row.text)
         assertEquals(ChatOutboxStatus.Failed, row.status)
-        assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, row.lastError)
+        // A refusal proves the message never left; the other answers do not.
+        assertEquals(if (index == 2) null else OUTBOX_DELIVERY_UNCONFIRMED_ERROR, row.lastError)
       }
     }
 

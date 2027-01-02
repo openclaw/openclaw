@@ -9,6 +9,7 @@ import {
   readModelPromptProjection,
 } from "../../sessions/user-turn-transcript.message.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
+import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import type { SessionPendingInputEndCause } from "./session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt as PendingInputCustodyReceipt } from "./session-pending-input-receipt.types.js";
 import type {
@@ -22,6 +23,32 @@ export function withoutPolicy(messageJson: string): string {
   const message = safeParseJsonRecord(messageJson);
   delete asOptionalRecord(message?.originFacts)?.sourcePolicy;
   return message ? JSON.stringify(message) : messageJson;
+}
+
+export function readReplacedPendingInput(
+  row: SessionPendingInputRow | undefined,
+): SessionPendingInputRow {
+  if (row?.state !== "queued" || row.consumed_event_id !== null) {
+    throw new SessionPendingInputCustodyError("The queued message is no longer waiting");
+  }
+  return row;
+}
+
+export function pendingInputWithdrawal(
+  message: PersistedUserTurnMessage,
+  endCause: SessionPendingInputEndCause,
+) {
+  return {
+    state: "cancelled",
+    end_cause: endCause,
+    origin_source_json: null,
+    message_json: withoutPolicy(JSON.stringify({ ...message, display: false })),
+  } as const;
+}
+
+export function withdrawnPendingInput(row: SessionPendingInputRow): SessionPendingInputRow {
+  const message = parseSessionPendingInputMessage(row.message_json);
+  return { ...row, ...pendingInputWithdrawal(message, "delete") };
 }
 
 export function parseSessionPendingInputMessage(
@@ -142,8 +169,17 @@ export function restagePendingInputMessageJson(stored: string, next: string): st
   if (!row || readOwedKind(stored) === undefined) {
     return stored;
   }
-  const { kind, originFacts } = row;
-  return JSON.stringify({ ...JSON.parse(next), kind, ...(originFacts ? { originFacts } : {}) });
+  const { kind } = row;
+  const update = JSON.parse(next);
+  const originFacts = asOptionalRecord(row.originFacts);
+  const sharedRuns = asOptionalRecord(update.originFacts)?.sharedRuns === true;
+  return JSON.stringify({
+    ...update,
+    kind,
+    ...(originFacts
+      ? { originFacts: sharedRuns ? { ...originFacts, sharedRuns } : originFacts }
+      : {}),
+  });
 }
 
 export function consumedPendingInputReceipt(

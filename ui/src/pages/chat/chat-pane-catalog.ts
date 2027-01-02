@@ -9,6 +9,7 @@ import { projectCatalogItemForDisplay } from "../../../../src/chat/session-catal
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import { downloadBlobFile } from "../../lib/download.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -235,7 +236,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
       ) {
         throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
       }
-      const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
+      const bytes = base64ToBytes(payload.data);
       if (bytes.byteLength !== file.sizeBytes) {
         throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
       }

@@ -73,6 +73,9 @@ export function recordCronDashboardReadOrigin(
 ): void {
   dashboardReadCreators.set(scope, source);
 }
+export function getCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope) {
+  return dashboardReadCreators.get(scope);
+}
 function storedCallerOrigin(scope: CronCreatorAuthorityRunScope): CronScheduledToolCallerOrigin {
   return scope.callerOrigin.kind === "unknown" && dashboardReadCreators.has(scope)
     ? { kind: "control-ui" }

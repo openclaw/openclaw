@@ -8,7 +8,7 @@ import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-s
 import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
-import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
+import { ConnectingSplash, LoadingSidebar } from "../components/solid/loading-skeleton.tsx";
 import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
@@ -35,7 +35,7 @@ import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { loadDragPreview, previewDrag } from "./drag-preview.ts";
-import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
+import { isNativeMacWebChromeHost, nativeEmbedHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
   beginNativeWindowDragFromTopInset,
@@ -198,7 +198,7 @@ export function ApplicationShell(props: {
   );
   function NavigationFallback() {
     return (
-      <Show when={footerStatus()}>
+      <Show when={!view().settingsTakeover && footerStatus()} fallback={<LoadingSidebar />}>
         <aside class="sidebar">
           <div class="sidebar-shell">
             <div class="sidebar-shell__content" />
@@ -265,6 +265,7 @@ export function ApplicationShell(props: {
             "shell--nav-drawer-open": view().navDrawerOpen,
             "shell--onboarding": view().onboarding,
             "shell--embed": view().nativeEmbed,
+            "shell--host-titled": nativeEmbedHost()?.platform === "android",
             "shell--embed-settings": view().embedSettings,
             "shell--settings": view().settingsTakeover,
             "shell--home-control":

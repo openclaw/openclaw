@@ -440,13 +440,13 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
   );
 
   it("keeps a quiet background ACP command alive past the quiet-tool allowance and delivers the final reply", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const start = Date.now();
     const toolStarted = createDispatchGate();
     const toolCompleted = createDispatchGate();
     const runtime = createAcpRuntime([]);
     runtime.runTurn.mockImplementation(async function* () {
-      vi.setSystemTime(start + 10_000);
+      await vi.advanceTimersByTimeAsync(10_000);
       yield {
         type: "tool_call",
         tag: "tool_call",
@@ -457,10 +457,10 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         text: "Running cargo build",
         rawInput: { CommandLine: "cargo build" },
       };
-      vi.setSystemTime(start + 30_000);
+      await vi.advanceTimersByTimeAsync(20_000);
       yield { type: "text_delta", text: "Waiting for the build. " };
       await toolStarted.wait();
-      vi.setSystemTime(start + 20 * 60_000);
+      await vi.advanceTimersByTimeAsync(start + 20 * 60_000 - Date.now());
       yield {
         type: "tool_call",
         tag: "tool_call_update",
@@ -488,8 +488,8 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         }),
       ]);
       for (const elapsedMs of [435_000, 16 * 60_000]) {
-        vi.setSystemTime(start + elapsedMs);
-        expect(await watchdog.tick()).toMatchObject({ action: "observe" });
+        await vi.advanceTimersByTimeAsync(start + elapsedMs - Date.now());
+        expect(await watchdog.tick()).toMatchObject({ action: "observe", reason: "exec_running" });
       }
       expect(operation.abortSignal.aborted).toBe(false);
 
@@ -520,7 +520,8 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
   });
 
   it("stops a hung non-command ACP tool call once the quiet-tool allowance from its first running update expires", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const start = Date.now();
     const updatesConsumed = createDispatchGate();
     let runtimeSignalAborted = false;
@@ -536,7 +537,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
         text: "Starting hung tool",
       };
       for (const elapsedMs of [300_000, 600_000]) {
-        vi.setSystemTime(start + elapsedMs);
+        await vi.advanceTimersByTimeAsync(start + elapsedMs - Date.now());
         yield {
           type: "tool_call",
           tag: "tool_call_update",
@@ -581,7 +582,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       ]);
       updatesConsumed.resolve();
 
-      vi.setSystemTime(expectedDeadline - 1);
+      await vi.advanceTimersByTimeAsync(expectedDeadline - 1 - Date.now());
       expect((await watchdog.tick()).action).toBe("observe");
       expect(operation.abortSignal.aborted).toBe(false);
 
@@ -653,7 +654,8 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
       stoppedAtMs: 15 * 60_000,
     },
   ] as const)("$name", async ({ events, observedAtMs, ...expected }) => {
-    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    using _ = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const start = Date.now();
     const consumed = createDispatchGate();
     const runtime = createAcpRuntime([]);
@@ -675,7 +677,7 @@ describe("dispatchReplyFromConfig ACP controller turns", () => {
     try {
       await awaitGateBeforeSettlement(consumed.started, turn, "ACP tools were not consumed");
       operation = expectDefined(getOperation(), "ACP reply operation");
-      vi.setSystemTime(start + observedAtMs);
+      await vi.advanceTimersByTimeAsync(start + observedAtMs - Date.now());
       expect(await operation.watchdog.tick()).toMatchObject({ action: "observe" });
       const { stoppedAtMs } = expected;
       if (stoppedAtMs !== undefined) {

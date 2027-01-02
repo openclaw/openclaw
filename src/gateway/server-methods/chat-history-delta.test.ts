@@ -863,6 +863,40 @@ it.each([undefined, 0])("keeps recovery refreshes authoritative (offset=%s)", as
     messages: [{ messageId: "next-user" }, { messageId: "next-answer" }],
   });
 });
+it.each(["together", "delta", "page"] as const)(
+  "refreshes the answer that owns a widget (result read: %s)",
+  async (read) => {
+    const { scope, cursor } = await createTranscript();
+    const view = { id: "cv_cover", url: "/__openclaw__/canvas/documents/cv_cover/index.html" };
+    const widget = { kind: "canvas", presentation: { target: "assistant_message" }, view };
+    const call = { role: "assistant", content: [toolCall("widget", "show_widget", {})] };
+    await appendMessage(scope, textMessage("assistant", "Earlier answer."), "earlier");
+    await appendMessage(scope, textMessage("user", "Preview the cover."), "question");
+    await appendMessage(scope, call, "call");
+    const result = toolResult("widget", "show_widget", JSON.stringify(widget));
+    await appendMessage(scope, { role: "toolResult", ...result }, "result");
+    let next = cursor;
+    if (read !== "together") {
+      const pending = read === "page" ? await readTail(scope) : await readDelta(scope, cursor);
+      assert(pending.deltaCursor, "A waiting widget must keep incremental history");
+      await appendMessage(scope, processCall("poll"), "later-call");
+      next = (await readDelta(scope, pending.deltaCursor)).deltaCursor;
+    }
+    await appendMessage(scope, textMessage("assistant", "Here is the cover."), "answer");
+    expect(await readResponse(scope, next)).toEqual({ kind: "reset" });
+
+    const refreshed = await readTail(scope);
+    expect(refreshed.messages.at(-1)).toMatchObject({
+      content: [{ type: "text" }, { type: "canvas", preview: { viewId: "cv_cover" } }],
+    });
+    expect(JSON.stringify(refreshed.messages).match(/"type":"canvas"/g)).toHaveLength(1);
+    assert(refreshed.deltaCursor, "A placed widget must resume incremental history");
+    await appendMessage(scope, textMessage("assistant", "Anything else?"), "next");
+    expect(await readDelta(scope, refreshed.deltaCursor)).toMatchObject({
+      messages: [{ messageId: "next" }],
+    });
+  },
+);
 it("merges TTS supplements into visible replies on cursor refresh", async () => {
   const { scope, cursor } = await createTranscript();
   const visibleText = "Plain recon 4101 stays visible.";

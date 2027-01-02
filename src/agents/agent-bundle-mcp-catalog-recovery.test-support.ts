@@ -10,7 +10,7 @@ export async function startCatalogRecoveryMcpServer(
   label: string,
   options: { holdTermination?: Promise<void>; expireNotifications?: Promise<void> } = {},
 ) {
-  const terminationStarted = createDeferred();
+  const terminationStarted = createDeferred<string | string[] | undefined>();
   let terminationCount = 0;
   let sessionGeneration = 0;
   let listCount = 0;
@@ -51,7 +51,7 @@ export async function startCatalogRecoveryMcpServer(
   const server = http.createServer((request, response) => {
     if (request.method === "DELETE") {
       terminationCount += 1;
-      terminationStarted.resolve();
+      terminationStarted.resolve(request.headers["mcp-session-id"]);
       if (options.holdTermination) {
         void options.holdTermination.then(
           () => response.writeHead(204).end(),

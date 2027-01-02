@@ -197,14 +197,14 @@ suite.define(() => {
       await captureUiProof(suite, page, "archive-automation-" + who + ".png");
       await ui.expectNoRequests(gateway, "cron.update");
       if (!canManage) {
-        expect(await ui.button(page, "Pause").count()).toBe(0);
+        expect(await page.getByRole("button", { name: /^Pause(:|$)/ }).count()).toBe(0);
         return;
       }
       await gateway.setMethodResponse(
         "cron.list",
         listed([linked, { ...linked, id: "unnamed", name: "Turned on later" }]),
       );
-      await ui.button(page, "Pause").click();
+      await ui.button(page, "Pause: “Nightly digest”, Nightly owner").click();
       await ui.visible(page.getByText("Automations paused."));
       await expectRequestCountStable(gateway, "cron.update", 1);
       expect(await gateway.waitForRequest("cron.update")).toMatchObject({

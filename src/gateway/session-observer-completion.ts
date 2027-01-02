@@ -16,6 +16,8 @@ import {
 
 const SESSION_OBSERVER_MODEL_TIMEOUT_MS = 30_000;
 const REJECTED_OUTPUT_MAX_CHARS = 160;
+const OUTPUT_LIMIT_MESSAGE =
+  "session observer got no usable reply: output tokens ran out before a reply was finished; choose a utility model that uses less reasoning";
 
 export class SessionObserverOwnerRefusal extends Error {
   constructor(readonly reason: "agent-denied" | "role-policy") {
@@ -91,6 +93,7 @@ export function createSessionObserverCompletion(params: {
         const prepared = await ensurePrepared(state);
         clearTimeout(timeout);
         let lastRejectedText = "";
+        let outputLimitReached = false;
         for (let attempt = 0; attempt < 2; attempt += 1) {
           if (!params.isCurrent(state) || controller.signal.aborted) {
             throw new Error("session observer state is no longer active");
@@ -110,13 +113,17 @@ export function createSessionObserverCompletion(params: {
             streamParamsMode: "preferred",
             classifyResult: ({ result: candidateResult }) => {
               parsed = normalizeSessionObserverModelOutput(candidateResult.text);
-              return parsed
-                ? undefined
-                : {
-                    message: "session observer returned invalid JSON",
-                    code: "invalid_response",
-                    preserveResultOnExhaustion: true,
-                  };
+              if (parsed) {
+                return undefined;
+              }
+              outputLimitReached ||= candidateResult.truncated === true;
+              return {
+                message: candidateResult.truncated
+                  ? OUTPUT_LIMIT_MESSAGE
+                  : "session observer returned invalid JSON",
+                code: "invalid_response",
+                preserveResultOnExhaustion: true,
+              };
             },
           });
           parsed ??= normalizeSessionObserverModelOutput(result.text);
@@ -124,14 +131,16 @@ export function createSessionObserverCompletion(params: {
             return parsed;
           }
           lastRejectedText = result.text;
+          outputLimitReached ||= result.truncated === true;
         }
         const prefix = sanitizeSessionObserverModelText(
           redactToolPayloadText(lastRejectedText),
           REJECTED_OUTPUT_MAX_CHARS,
         );
-        throw new Error(
-          `session observer returned invalid JSON twice; last rejected output: ${prefix}`,
-        );
+        const reason = outputLimitReached
+          ? OUTPUT_LIMIT_MESSAGE
+          : "session observer returned invalid JSON twice";
+        throw new Error(`${reason}; last rejected output: ${prefix}`);
       };
       return await racePromiseWithAbortSignal(
         ownedWork.track(execute),

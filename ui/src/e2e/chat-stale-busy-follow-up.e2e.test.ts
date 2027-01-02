@@ -153,9 +153,7 @@ suite.define(() => {
       await stop.waitFor();
       await pauseVirtualClock(page);
       await gateway.setHistoryMessages(completed.messages);
-      await gateway.setMethodResponse("chat.history", completed);
-      await gateway.setMethodResponse("chat.startup", completed);
-      await gateway.setSessionsListResponse({ ts: 2, count: 1, sessions: [idle] });
+      await gateway.setSessionRow(idle);
 
       const freshContext = await suite.newBrowserContext({
         viewport: { width: 1280, height: 900 },

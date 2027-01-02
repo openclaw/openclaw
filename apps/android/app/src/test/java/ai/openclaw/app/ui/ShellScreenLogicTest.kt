@@ -1,21 +1,18 @@
 package ai.openclaw.app.ui
 
 import ai.openclaw.app.AppearanceThemeMode
-import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayChannelSummary
 import ai.openclaw.app.GatewayChannelsSummary
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
-import ai.openclaw.app.GatewayNodeCapabilityApproval
-import ai.openclaw.app.GatewayNodeSummary
 import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
+import ai.openclaw.app.applicationNightModeFor
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
-import ai.openclaw.app.i18n.resolveNativeText
-import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.normalizeOperatorScopes
 import ai.openclaw.app.ui.design.ClawStatus
+import android.app.UiModeManager
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalTime
 import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
@@ -58,6 +56,41 @@ class ShellScreenLogicTest {
     assertTrue(AppearanceThemeMode.System.isDark(systemDark = true))
     assertTrue(AppearanceThemeMode.Dark.isDark(systemDark = false))
     assertFalse(AppearanceThemeMode.Light.isDark(systemDark = true))
+  }
+
+  @Test
+  fun applicationNightModeMapsEachAppearanceThemeMode() {
+    assertEquals(UiModeManager.MODE_NIGHT_AUTO, applicationNightModeFor(AppearanceThemeMode.System))
+    assertEquals(UiModeManager.MODE_NIGHT_YES, applicationNightModeFor(AppearanceThemeMode.Dark))
+    assertEquals(UiModeManager.MODE_NIGHT_NO, applicationNightModeFor(AppearanceThemeMode.Light))
+  }
+
+  @Test
+  fun deviceSystemDarkUsesDeviceNightModeWhenAppOverridesThemeMode() {
+    assertTrue(deviceSystemDark(AppearanceThemeMode.System, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_NO))
+    assertFalse(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_NO))
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Light, appConfigDark = false, deviceNightMode = UiModeManager.MODE_NIGHT_YES))
+    assertTrue(
+      deviceSystemDark(
+        AppearanceThemeMode.Light,
+        appConfigDark = false,
+        deviceNightMode = UiModeManager.MODE_NIGHT_CUSTOM,
+        customNightStart = LocalTime.of(22, 0),
+        customNightEnd = LocalTime.of(7, 0),
+        now = LocalTime.of(23, 30),
+      ),
+    )
+    assertFalse(
+      deviceSystemDark(
+        AppearanceThemeMode.Dark,
+        appConfigDark = true,
+        deviceNightMode = UiModeManager.MODE_NIGHT_CUSTOM,
+        customNightStart = LocalTime.of(22, 0),
+        customNightEnd = LocalTime.of(7, 0),
+        now = LocalTime.of(12, 0),
+      ),
+    )
+    assertTrue(deviceSystemDark(AppearanceThemeMode.Dark, appConfigDark = true, deviceNightMode = UiModeManager.MODE_NIGHT_AUTO))
   }
 
   @Test
@@ -102,8 +135,18 @@ class ShellScreenLogicTest {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
     nav.openSettingsRoute(SettingsRoute.Home)
-    nav.openSettingsRouteFromHome(SettingsRoute.Gateway)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
+    nav.openNestedSettingsRoute(SettingsRoute.Health)
+    nav.openNestedSettingsRoute(SettingsRoute.Channels)
 
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    restored.back()
+    assertEquals(SettingsRoute.Advanced, restored.settingsRoute)
+
+    nav.back()
+    assertEquals(SettingsRoute.Advanced, nav.settingsRoute)
     nav.back()
     assertEquals(Tab.Settings, nav.activeTab)
     assertEquals(SettingsRoute.Home, nav.settingsRoute)
@@ -140,6 +183,59 @@ class ShellScreenLogicTest {
   }
 
   @Test
+  fun hostedPageReturnsToTheListOrToTheScreenThatOpenedIt() {
+    val nav = ShellNavigation()
+    nav.openSettingsRoute(SettingsRoute.CronJobs)
+    nav.openDashboardPage(DashboardPage("/automations?job=a=b", "Edit automation"))
+    val saved = with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!
+    val restored = ShellNavigation.Saver.restore(saved)!!
+    assertEquals(DashboardPage("/automations?job=a=b", "Edit automation"), restored.dashboardPage)
+    restored.back()
+    assertEquals(Tab.Settings, restored.activeTab)
+    assertEquals(SettingsRoute.CronJobs, restored.settingsRoute)
+
+    nav.selectTab(Tab.Settings)
+    nav.openNestedSettingsRoute(SettingsRoute.Advanced)
+    nav.openDashboardPages()
+    nav.openDashboardPage(DashboardPage("/systems", "Systems"))
+    nav.openDetailTab(Tab.Chat)
+    val behindChat = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { SaverScope { true }.save(nav) }!!)!!
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertEquals("/systems", behindChat.dashboardPage?.path)
+    behindChat.back()
+    assertEquals(Tab.DashboardPages, behindChat.activeTab)
+    assertNull(behindChat.dashboardPage)
+    behindChat.back()
+    assertEquals(Tab.Settings, behindChat.activeTab)
+    assertEquals(SettingsRoute.Advanced, behindChat.settingsRoute)
+  }
+
+  @Test
+  fun chatInfoReopensAfterADetailAndClosesBeforeLeavingTheChat() {
+    val nav = ShellNavigation()
+    nav.selectTab(Tab.Chat)
+    nav.openChatInfo()
+    nav.openAutomation("weekly-review", "east")
+
+    val saveAnything = SaverScope { true }
+    val restored = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(nav) }!!)!!
+    assertEquals("weekly-review", restored.automationJobId)
+    assertTrue(restored.automationMatchesGateway("east"))
+    assertFalse(restored.automationMatchesGateway("west"))
+    assertFalse(restored.automationMatchesGateway(null))
+    restored.back()
+    assertEquals(null, restored.automationJobId)
+    assertEquals(Tab.Chat, restored.activeTab)
+    assertTrue(restored.chatInfoOpen)
+    restored.back()
+    assertEquals(Tab.Chat, restored.activeTab)
+    assertFalse(restored.chatInfoOpen)
+    restored.back()
+    assertEquals(Tab.Overview, restored.activeTab)
+  }
+
+  @Test
   fun tabBarSelectionClearsCrossTabReturnOrigin() {
     val nav = ShellNavigation()
     nav.selectTab(Tab.Chat)
@@ -147,6 +243,24 @@ class ShellScreenLogicTest {
     nav.selectTab(Tab.Chat)
     nav.back()
     assertEquals(Tab.Overview, nav.activeTab)
+  }
+
+  @Test
+  fun backFromAChildSessionReturnsToItsParentThenToTheList() {
+    val parent = ChatSessionEntry(key = "agent:main:dashboard:parent", updatedAtMs = 1L)
+    val child = ChatSessionEntry(key = "agent:main:subagent:child", updatedAtMs = 2L, parentSessionKey = parent.key)
+    val sessions = listOf(parent, child)
+    val opened = ShellNavigation()
+    opened.openDetailTab(Tab.Sessions)
+    opened.openSession(child, sessions, "gateway-a")
+    val saveAnything = SaverScope { true }
+    val nav = ShellNavigation.Saver.restore(with(ShellNavigation.Saver) { saveAnything.save(opened) }!!)!!
+
+    assertNull("A child from another Gateway has no parent here", opened.returnToParent(child.key, sessions, "gateway-b"))
+    assertEquals(parent, nav.returnToParent(child.key, sessions, "gateway-a"))
+    assertNull(nav.returnToParent(parent.key, sessions, "gateway-a"))
+    nav.back()
+    assertEquals(Tab.Sessions, nav.activeTab)
   }
 
   @Test
@@ -176,99 +290,7 @@ class ShellScreenLogicTest {
 
     val saveAnything = SaverScope { true }
     val saved = with(ShellNavigation.Saver) { saveAnything.save(returnToVoice) }!!
-    assertEquals(listOf("Chat", "Home", "", "false", "main"), saved)
-  }
-
-  @Test
-  fun homeAttentionRowsSurfaceGatewayWhenDisconnected() {
-    val rows =
-      homeAttentionRows(
-        isConnected = false,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        readyProviderCount = 0,
-      )
-
-    assertEquals(listOf("Gateway"), rows.map { it.title })
-  }
-
-  @Test
-  fun homeAttentionRowsSurfaceOnlyActionableConnectedIssues() {
-    val rows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 2,
-        channelsSummary =
-          GatewayChannelsSummary(
-            channels =
-              listOf(
-                GatewayChannelSummary(
-                  id = "telegram",
-                  label = "Telegram",
-                  accountCount = 1,
-                  enabled = true,
-                  configured = true,
-                  linked = true,
-                  running = false,
-                  connected = false,
-                  error = "offline",
-                ),
-              ),
-          ),
-        nodesDevicesSummary =
-          GatewayNodesDevicesSummary(
-            nodes = emptyList(),
-            pendingDevices =
-              listOf(
-                GatewayPendingDeviceSummary(
-                  requestId = "request-1",
-                  deviceId = "device-1",
-                  displayName = "Phone",
-                  remoteIp = null,
-                  roles = emptyList(),
-                  scopes = emptyList(),
-                  requestedAtMs = null,
-                  repair = false,
-                ),
-              ),
-            pairedDevices = emptyList(),
-          ),
-        readyProviderCount = 0,
-      )
-
-    assertEquals(listOf("Approvals", "Channels", "Nodes & Devices", "Providers"), rows.map { it.title })
-    val providersRow = rows.single { it.title == "Providers" }
-    assertEquals(SettingsRoute.ProvidersModels, providersRow.settingsRoute)
-  }
-
-  @Test
-  fun homeAttentionRowsStayQuietWhenConnectedAndHealthy() {
-    val rows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        readyProviderCount = 1,
-      )
-
-    assertEquals(emptyList<String>(), rows.map { it.title })
-  }
-
-  @Test
-  fun homeAttentionRowsDoNotClaimUnknownProvidersAreUnavailable() {
-    val rows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        readyProviderCount = 0,
-        unknownProviderCount = 1,
-      )
-
-    assertEquals(emptyList<String>(), rows.map { it.title })
+    assertEquals(listOf("Chat", "Home", "", "", "main"), saved)
   }
 
   @Test
@@ -282,144 +304,56 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun homeAttentionRowsSurfacePendingNodeCapabilityApproval() {
-    val rows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary =
-          GatewayNodesDevicesSummary(
-            nodes =
-              listOf(
-                GatewayNodeSummary(
-                  id = "android-node",
-                  displayName = "Android",
-                  remoteIp = null,
-                  version = null,
-                  deviceFamily = "Android",
-                  paired = true,
-                  connected = true,
-                  approvalState = GatewayNodeCapabilityApproval.PendingApproval(null),
-                  capabilities = emptyList(),
-                  commands = emptyList(),
-                ),
-              ),
-            pendingDevices = emptyList(),
-            pairedDevices = emptyList(),
-          ),
-        readyProviderCount = 1,
-      )
-
-    assertEquals(listOf("Nodes & Devices"), rows.map { it.title })
-    assertEquals("Node approval pending", rows.single().subtitle)
-  }
-
-  @Test
-  fun overviewHeaderStateReflectsGatewayConnectionAndAttention() {
-    assertEquals(OverviewHeaderState("Offline", ClawStatus.Neutral), overviewHeaderState(isConnected = false, hasAttention = true))
-    assertEquals(OverviewHeaderState("Needs attention", ClawStatus.Warning), overviewHeaderState(isConnected = true, hasAttention = true))
-    assertEquals(OverviewHeaderState("Online", ClawStatus.Success), overviewHeaderState(isConnected = true, hasAttention = false))
-  }
-
-  @Test
-  fun overviewHeaderRouteUsesFirstAttentionDestination() {
-    assertEquals(SettingsRoute.Gateway, overviewHeaderRoute(emptyList()))
-    assertEquals(
-      SettingsRoute.Approvals,
-      overviewHeaderRoute(
-        listOf(
-          HomeAttentionRow("Approvals", "2 pending", SettingsRoute.Approvals),
-          HomeAttentionRow("Nodes & Devices", "Review node access", SettingsRoute.NodesDevices),
-        ),
-      ),
-    )
-  }
-
-  @Test
-  fun overviewMetricCardsUseRealGatewayNodeApprovalAndSessionCounts() {
-    val cards =
-      overviewMetricCardSpecs(
-        isConnected = true,
-        hasAttention = true,
-        nodesDevicesSummary =
-          GatewayNodesDevicesSummary(
-            nodes =
-              listOf(
-                GatewayNodeSummary(
-                  id = "android-node",
-                  displayName = "Android",
-                  remoteIp = null,
-                  version = null,
-                  deviceFamily = "Android",
-                  paired = true,
-                  connected = true,
-                  approvalState = GatewayNodeCapabilityApproval.PendingReapproval("node-request"),
-                  capabilities = emptyList(),
-                  commands = emptyList(),
-                ),
-              ),
-            pendingDevices = emptyList(),
-            pairedDevices = emptyList(),
-          ),
-        pendingApprovals = 2,
-        sessionCount = 4,
-      )
-
-    assertEquals(listOf("Gateway", "Nodes", "Approvals", "Threads", "Files"), cards.map { it.title })
-    assertEquals("Online", cards.single { it.title == "Gateway" }.value)
-    assertEquals("Review highlighted items", cards.single { it.title == "Gateway" }.subtitle)
-    assertNull(cards.single { it.title == "Nodes" }.value)
-    assertEquals("Review node access", cards.single { it.title == "Nodes" }.subtitle)
-    assertEquals(ClawStatus.Warning, cards.single { it.title == "Nodes" }.status)
-    assertEquals("2", cards.single { it.title == "Approvals" }.value)
-    assertEquals("4", cards.single { it.title == "Threads" }.value)
-    assertEquals("Browse", cards.single { it.title == "Files" }.value)
-    assertEquals(Tab.Files, cards.single { it.title == "Files" }.tab)
-  }
-
-  @Test
-  fun overviewRecentSessionCountIgnoresRetainedRowsOutsideTheRecentWindow() {
-    val sessions =
-      (1..51).map { index ->
-        ChatSessionEntry(key = "session-$index", updatedAtMs = index.toLong())
-      } + ChatSessionEntry(key = "agent:main:dashboard:chat:active-memory:0123456789ab", updatedAtMs = 100)
-    val recent = overviewRecentSessions(sessions)
-
-    assertEquals(50, recent.size)
-    assertEquals((51 downTo 2).map { "session-$it" }, recent.map { it.key })
-  }
-
-  @Test
-  fun overviewRecentSessionsSortByMostRecentTimestamp() {
+  fun overviewShowsTheThreeNewestConversationsWithoutHomeAutomationOrHiddenOnes() {
     val sessions =
       listOf(
-        ChatSessionEntry(key = "cron", updatedAtMs = 2),
-        ChatSessionEntry(key = "main", updatedAtMs = 3),
-        ChatSessionEntry(key = "telegram", updatedAtMs = 1),
-        ChatSessionEntry(key = "agent:main:cron:job", updatedAtMs = 4),
-        ChatSessionEntry(key = "system", updatedAtMs = 5, createdActorType = "system"),
-        ChatSessionEntry(key = "archived", updatedAtMs = 6, archived = true),
-        ChatSessionEntry(key = "snoozed", updatedAtMs = 7, snoozedUntil = Long.MAX_VALUE),
-        ChatSessionEntry(key = "agent:main:active-memory:notes", updatedAtMs = 8),
-      )
-
-    assertEquals(
-      listOf("agent:main:active-memory:notes", "snoozed", "archived", "system", "agent:main:cron:job", "main", "cron", "telegram"),
-      overviewRecentSessions(sessions).map { session -> session.key },
-    )
-  }
-
-  @Test
-  fun overviewRecentSessionsPreferLastActivityForRecency() {
-    val sessions =
-      listOf(
-        ChatSessionEntry(key = "main", updatedAtMs = 10, lastActivityAt = 10),
-        ChatSessionEntry(key = "cron", updatedAtMs = 50, lastActivityAt = 20),
         ChatSessionEntry(key = "telegram", updatedAtMs = 1, lastActivityAt = 100),
+        ChatSessionEntry(key = "work", updatedAtMs = 50, lastActivityAt = 20),
+        ChatSessionEntry(key = "b", updatedAtMs = 10),
+        ChatSessionEntry(key = "a", updatedAtMs = 10),
+        ChatSessionEntry(key = "agent:main:main", updatedAtMs = 200),
+        ChatSessionEntry(key = "agent:main:cron:job", updatedAtMs = 201),
+        ChatSessionEntry(key = "system", updatedAtMs = 202, createdActorType = "system"),
+        ChatSessionEntry(key = "archived", updatedAtMs = 203, archived = true),
+        ChatSessionEntry(key = "snoozed", updatedAtMs = 204, snoozedUntil = Long.MAX_VALUE),
+        ChatSessionEntry(key = "agent:main:dashboard:chat:active-memory:0123456789ab", updatedAtMs = 205),
       )
 
-    assertEquals(listOf("telegram", "cron", "main"), overviewRecentSessions(sessions).map { session -> session.key })
+    assertEquals(listOf("telegram", "work", "a"), overviewRecentSessions(sessions).map { it.key })
+  }
+
+  @Test
+  fun overviewGatewayLinksPointOutWhatNeedsAttention() {
+    fun links(
+      nodes: GatewayNodesDevicesSummary = emptyNodesDevices(),
+      approvals: Int = 0,
+      channelError: String? = null,
+      providersMissing: Boolean = false,
+    ) = overviewGatewayLinks(
+      nodes = nodes,
+      pendingApprovals = approvals,
+      channels =
+        GatewayChannelsSummary(
+          channels = listOf(GatewayChannelSummary("telegram", "Telegram", accountCount = 1, enabled = true, configured = true, linked = true, running = true, connected = true, error = channelError)),
+        ),
+      providersMissing = providersMissing,
+    ).map { it.value to it.status }
+
+    assertEquals(listOf("0 online" to ClawStatus.Neutral, "0" to ClawStatus.Neutral, null to ClawStatus.Neutral, null to ClawStatus.Neutral), links())
+    val pendingDevice = GatewayPendingDeviceSummary("request", "device", displayName = "Phone", remoteIp = null, roles = emptyList(), scopes = emptyList(), requestedAtMs = null, repair = false)
+    assertEquals(
+      listOf("Needs review" to ClawStatus.Warning, "2 pending" to ClawStatus.Neutral, "Needs attention" to ClawStatus.Warning, "None ready" to ClawStatus.Warning),
+      links(emptyNodesDevices().copy(pendingDevices = listOf(pendingDevice)), approvals = 2, channelError = "offline", providersMissing = true),
+    )
+  }
+
+  @Test
+  fun onlyMissingAccessWithholdsRetry() {
+    fun offline(problem: GatewayConnectionProblem?) = GatewayConnectionDisplay(isConnected = false, statusText = "Offline", problem = problem)
+
+    assertTrue(gatewayDeniesAccess(offline(authProblem("AUTH_UNAUTHORIZED"))))
+    assertFalse(gatewayDeniesAccess(offline(authProblem("NETWORK_UNREACHABLE"))))
+    assertFalse(gatewayDeniesAccess(offline(null)))
   }
 
   @Test
@@ -427,14 +361,14 @@ class ShellScreenLogicTest {
     val sessions =
       overviewRecentSessions(
         listOf(
-          ChatSessionEntry(key = "main", displayName = "Stale main", updatedAtMs = 10, lastActivityAt = 10),
-          ChatSessionEntry(key = "cron", displayName = "Cron", updatedAtMs = 2),
-          ChatSessionEntry(key = "main", displayName = "Fresh main", updatedAtMs = 3, lastActivityAt = 30),
+          ChatSessionEntry(key = "work", displayName = "Stale", updatedAtMs = 10, lastActivityAt = 10),
+          ChatSessionEntry(key = "notes", displayName = "Notes", updatedAtMs = 2),
+          ChatSessionEntry(key = "work", displayName = "Fresh", updatedAtMs = 3, lastActivityAt = 30),
         ),
       )
 
-    assertEquals(listOf("main", "cron"), sessions.map { session -> session.key })
-    assertEquals("Fresh main", sessions.first().displayName)
+    assertEquals(listOf("work", "notes"), sessions.map { session -> session.key })
+    assertEquals("Fresh", sessions.first().displayName)
   }
 
   @Test
@@ -460,7 +394,7 @@ class ShellScreenLogicTest {
       )
 
     assertEquals(
-      listOf("agent:main:dashboard:fork", "agent:main:dashboard:home-child", "agent:main:dashboard:parent", "agent:main:subagent:orphan", "agent:main:main"),
+      listOf("agent:main:dashboard:fork", "agent:main:dashboard:home-child", "agent:main:dashboard:parent"),
       overviewRecentSessions(sessions).map { session -> session.key },
     )
   }
@@ -474,195 +408,6 @@ class ShellScreenLogicTest {
       ) + (1..3).map { ChatSessionEntry(key = "agent:main:dashboard:newer-$it", updatedAtMs = 50L + it) }
 
     assertEquals("agent:main:dashboard:old-parent", overviewRecentSessions(sessions).first().key)
-  }
-
-  @Test
-  fun overviewRecentSessionsUseStableKeyOrderWhenTimestampsMatch() {
-    assertEquals(
-      listOf("cron", "main", "telegram"),
-      overviewRecentSessions(
-        listOf(
-          ChatSessionEntry(key = "telegram", updatedAtMs = 1),
-          ChatSessionEntry(key = "main", updatedAtMs = 1),
-          ChatSessionEntry(key = "cron", updatedAtMs = 1),
-        ),
-      ).map { session -> session.key },
-    )
-  }
-
-  @Test
-  fun overviewRecentSessionRowsUseLastActivityForMetadata() {
-    val rows =
-      overviewRecentSessionRows(
-        sessions = listOf(ChatSessionEntry(key = "main", updatedAtMs = null, lastActivityAt = System.currentTimeMillis())),
-        channelsSummary = emptyChannels(),
-      )
-
-    assertTrue(rows.single().metadata.isNotBlank())
-  }
-
-  @Test
-  fun stableOverviewRecentRowsKeepPreviousMetadataDuringPartialRefresh() {
-    val rows =
-      stableOverviewRecentRows(
-        previousRows =
-          listOf(
-            RecentSessionListItem(key = "main", title = "Main session", source = "OpenClaw", metadata = "1h"),
-          ),
-        candidateRows =
-          listOf(
-            RecentSessionListItem(key = "main", title = "Main session", source = "OpenClaw", metadata = ""),
-          ),
-      )
-
-    assertEquals("1h", rows.single().metadata)
-  }
-
-  @Test
-  fun stableOverviewRecentRowsFollowCandidateRows() {
-    val rows =
-      stableOverviewRecentRows(
-        previousRows =
-          listOf(
-            RecentSessionListItem(key = "main", title = "Main session", source = "OpenClaw", metadata = "1h"),
-            RecentSessionListItem(key = "discord", title = "Discord", source = "Discord", metadata = "2h"),
-          ),
-        candidateRows =
-          listOf(
-            RecentSessionListItem(key = "main", title = "Main session", source = "OpenClaw", metadata = "1h"),
-            RecentSessionListItem(key = "cron", title = "Cron", source = "Cron", metadata = "4h"),
-          ),
-      )
-
-    assertEquals(listOf("main", "cron"), rows.map { row -> row.key })
-  }
-
-  @Test
-  fun overviewNodeCardSummarizesOnlineNodesOnceWhenNoApprovalIsPending() {
-    for ((online, total, expected) in listOf(
-      Triple(8, 9, "8 of 9 online"),
-      Triple(9, 9, "9 online"),
-      Triple(0, 9, "0 of 9 online"),
-      Triple(0, 0, "None paired"),
-      Triple(1, 1, "1 online"),
-    )) {
-      val cards =
-        overviewMetricCardSpecs(
-          isConnected = true,
-          hasAttention = false,
-          nodesDevicesSummary =
-            GatewayNodesDevicesSummary(
-              nodes =
-                (1..total).map { index ->
-                  GatewayNodeSummary(
-                    id = "node-$index",
-                    displayName = "Node $index",
-                    remoteIp = null,
-                    version = null,
-                    deviceFamily = null,
-                    paired = true,
-                    connected = index <= online,
-                    approvalState = GatewayNodeCapabilityApproval.Approved,
-                    capabilities = emptyList(),
-                    commands = emptyList(),
-                  )
-                },
-              pendingDevices = emptyList(),
-              pairedDevices = emptyList(),
-            ),
-          pendingApprovals = 0,
-          sessionCount = 0,
-        )
-
-      val nodes = cards.single { it.title == "Nodes" }
-      assertNull(nodes.value)
-      assertEquals(expected, nodes.subtitle)
-      assertEquals(SettingsRoute.NodesDevices, nodes.settingsRoute)
-    }
-  }
-
-  @Test
-  fun overviewGatewayCardDoesNotClaimHealthWhenProviderAvailabilityIsUnknown() {
-    val attentionRows =
-      homeAttentionRows(
-        isConnected = true,
-        pendingApprovals = 0,
-        channelsSummary = emptyChannels(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        readyProviderCount = 0,
-        unknownProviderCount = 1,
-      )
-    val cards =
-      overviewMetricCardSpecs(
-        isConnected = true,
-        hasAttention = attentionRows.isNotEmpty(),
-        nodesDevicesSummary = emptyNodesDevices(),
-        pendingApprovals = 0,
-        sessionCount = 0,
-      )
-
-    val gateway = cards.single { it.title == "Gateway" }
-    assertEquals("Online", gateway.value)
-    assertEquals("No highlighted items", gateway.subtitle)
-    assertEquals(ClawStatus.Success, gateway.status)
-  }
-
-  @Test
-  fun overviewAgentNameUsesDefaultAgentWhenPresent() {
-    val agents =
-      listOf(
-        GatewayAgentSummary(id = "main", name = "Main", emoji = null),
-        GatewayAgentSummary(id = "scout", name = "Scout", emoji = "🦾"),
-      )
-
-    assertEquals("Scout", overviewAgentName(agents = agents, defaultAgentId = "scout"))
-    assertEquals("Main", overviewAgentName(agents = agents, defaultAgentId = null))
-    assertEquals("OpenClaw", overviewAgentName(agents = emptyList(), defaultAgentId = null))
-  }
-
-  @Test
-  fun overviewActiveAgentIdPrefersSelectionOverGatewayDefault() {
-    assertEquals("scout", overviewActiveAgentId(selectedAgentId = "scout", defaultAgentId = "main"))
-    assertEquals("main", overviewActiveAgentId(selectedAgentId = null, defaultAgentId = "main"))
-    assertEquals("main", overviewActiveAgentId(selectedAgentId = "", defaultAgentId = "main"))
-    assertEquals("main", overviewActiveAgentId(selectedAgentId = "   ", defaultAgentId = "main"))
-    assertNull(overviewActiveAgentId(selectedAgentId = null, defaultAgentId = null))
-  }
-
-  @Test
-  fun overviewAgentBadgeUsesEmojiBeforeInitials() {
-    val agents =
-      listOf(
-        GatewayAgentSummary(id = "main", name = "Main Agent", emoji = null),
-        GatewayAgentSummary(id = "scout", name = "Scout", emoji = "🦾"),
-      )
-
-    assertEquals("🦾", overviewAgentBadgeText(agents = agents, defaultAgentId = "scout"))
-    assertEquals("MA", overviewAgentBadgeText(agents = agents, defaultAgentId = "main"))
-    assertEquals(
-      "🧭S",
-      overviewAgentBadgeText(
-        agents = listOf(GatewayAgentSummary(id = "emoji", name = "🧭 Scout", emoji = null)),
-        defaultAgentId = "emoji",
-      ),
-    )
-    assertEquals("OC", overviewAgentBadgeText(agents = emptyList(), defaultAgentId = null))
-  }
-
-  @Test
-  fun overviewAgentActivityTextUsesRealRuntimeCounts() {
-    assertEquals(
-      "Working · 2 active runs",
-      overviewAgentActivityText(isConnected = true, pendingRunCount = 2, sessionCount = 50, cronJobCount = 19, statusText = "Online and ready"),
-    )
-    assertEquals(
-      "Monitoring · 50 threads",
-      overviewAgentActivityText(isConnected = true, pendingRunCount = 0, sessionCount = 50, cronJobCount = 19, statusText = "Online and ready"),
-    )
-    assertEquals(
-      "Gateway offline",
-      overviewAgentActivityText(isConnected = false, pendingRunCount = 0, sessionCount = 50, cronJobCount = 19, statusText = "Gateway offline"),
-    )
   }
 
   @Test
@@ -733,37 +478,6 @@ class ShellScreenLogicTest {
   }
 
   @Test
-  fun settingsSectionsSeparatePersonalConfigurationFromWorkspaceAndFeaturedRoutes() {
-    val sections =
-      settingsSections(
-        listOf(
-          settingsRow(SettingsRoute.Voice),
-          settingsRow(SettingsRoute.SystemAgent),
-          settingsRow(SettingsRoute.Gateway),
-          settingsRow(SettingsRoute.Appearance),
-          settingsRow(SettingsRoute.ProvidersModels),
-          settingsRow(SettingsRoute.Approvals),
-          settingsRow(SettingsRoute.NodesDevices),
-          settingsRow(SettingsRoute.CronJobs),
-          settingsRow(SettingsRoute.PhoneCapabilities),
-          settingsRow(SettingsRoute.Notifications),
-          settingsRow(SettingsRoute.Health),
-        ),
-      )
-
-    assertEquals(
-      listOf(
-        "Profile & appearance" to listOf(SettingsRoute.Appearance),
-        "This phone" to listOf(SettingsRoute.Voice, SettingsRoute.PhoneCapabilities, SettingsRoute.Notifications),
-        "Connections" to listOf(SettingsRoute.Gateway, SettingsRoute.NodesDevices),
-        "Configuration" to listOf(SettingsRoute.ProvidersModels, SettingsRoute.Approvals),
-        "System" to listOf(SettingsRoute.Health),
-      ),
-      sections.map { section -> section.title.resolveNativeText() to section.rows.map { it.route } },
-    )
-  }
-
-  @Test
   fun gatewaySummaryUsesStructuredProblemForCurrentAuthFailure() {
     assertEquals(
       "Gateway token needed",
@@ -825,11 +539,7 @@ class ShellScreenLogicTest {
     assertEquals("Connecting...", gatewaySummary(retrying))
   }
 
-  private fun emptyChannels(): GatewayChannelsSummary = GatewayChannelsSummary(channels = emptyList())
-
   private fun emptyNodesDevices(): GatewayNodesDevicesSummary = GatewayNodesDevicesSummary(nodes = emptyList(), pendingDevices = emptyList(), pairedDevices = emptyList())
-
-  private fun settingsRow(route: SettingsRoute): SettingsRow = SettingsRow(route, verbatimText("Value"))
 
   private fun authProblem(code: String): GatewayConnectionProblem =
     GatewayConnectionProblem(

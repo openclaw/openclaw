@@ -311,6 +311,27 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   }
 
+  it("identifies direct and SSH probe results without checking the connection", async () => {
+    await withStateDir("state-remote-probe-", async () => {
+      unreachable();
+      const log = vi.fn();
+      await withEnvAsync({ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        runNonInteractiveSetup(
+          { nonInteractive: true, mode: "remote", remoteUrl: url },
+          { ...runtime, log },
+        ),
+      );
+
+      const output = log.mock.calls.flat().join("\n");
+      expect(output).toContain("Remote settings saved. Connection not checked.");
+      expect(output).toContain("openclaw --profile work gateway probe");
+      expect(output).toContain('"Remote (configured)" for a direct connection');
+      expect(output).toContain('"Remote over SSH" for an SSH tunnel');
+      expect(gatewayReachableState.mock).not.toHaveBeenCalled();
+      expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
+    });
+  });
+
   type CredentialCase = {
     name: string;
     options: Partial<OnboardOptions>;

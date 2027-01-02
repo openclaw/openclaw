@@ -29,9 +29,12 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 
 const mixedChat = "agent:main:dashboard:mixed-queue";
 const steeredChat = "agent:main:dashboard:unread-steer";
+const restartedChat = "agent:main:dashboard:both-waiting";
+const chats = [mixedChat, steeredChat, restartedChat];
 const annaChat = "agent:main:dashboard:anna";
-const waitingMarkers = ["ANNA_WAITS", "BEN_WAITS", "ANNA_STEERS"];
-const markers = ["KEEP_MIXED", "KEEP_STEERED", ...waitingMarkers, "ANNA_TASK"];
+const waitingMarkers = ["ANNA_WAITS", "BEN_WAITS", "ANNA_STEERS", "ANNA_LATER", "BEN_LATER"];
+const runningMarkers = ["KEEP_MIXED", "KEEP_RESTARTED", "KEEP_STEERED"];
+const markers = [...runningMarkers, ...waitingMarkers, "BEN_RUNS", "ANNA_TASK"];
 
 it(
   "holds only the messages of the person who pressed Stop, also after a restart",
@@ -57,6 +60,8 @@ it(
 
     const release = createDeferredCore();
     cleanup.defer(() => release.resolve());
+    const restarted = createDeferredCore();
+    cleanup.defer(() => restarted.resolve());
     const asked: string[] = [];
     let steerResult = "";
     const errors: unknown[] = [];
@@ -82,6 +87,8 @@ it(
       }
       if (marker?.startsWith("KEEP_")) {
         await release.promise;
+      } else if (marker === "BEN_RUNS") {
+        await restarted.promise;
       }
       if (!response.destroyed) {
         writeOpenAiResponsesText(response, {
@@ -183,22 +190,25 @@ it(
       return { ...clients, close };
     };
     type Client = Awaited<ReturnType<typeof start>>["anna"];
-    const send = (client: Client, sessionKey: string, message: string) =>
-      client.request("chat.send", {
+    const runIds = new Map<string, string>();
+    const send = (client: Client, sessionKey: string, message: string, replaces?: string) => {
+      const runId = randomUUID();
+      runIds.set(message, runId);
+      return client.request("chat.send", {
         sessionKey,
         message,
-        idempotencyKey: randomUUID(),
+        idempotencyKey: runId,
         deliver: false,
         queueMode: "followup",
+        ...(replaces ? { replacesQueued: runIds.get(replaces) } : {}),
       });
+    };
     const ran = () => asked.filter((marker) => waitingMarkers.includes(marker)).toSorted();
     const pausedRows = async (client: Client) => {
       const { sessions } = await client.request<{
         sessions: { key: string; queuePausedAt?: number }[];
       }>("sessions.list", {});
-      return [mixedChat, steeredChat].map(
-        (key) => typeof sessions.find((row) => row.key === key)?.queuePausedAt,
-      );
+      return chats.map((key) => typeof sessions.find((row) => row.key === key)?.queuePausedAt);
     };
     const quiet = () =>
       new Promise((resolve) => {
@@ -206,23 +216,28 @@ it(
       });
 
     const first = await start();
-    for (const key of [mixedChat, steeredChat]) {
+    for (const key of chats) {
       await first.ben.request("sessions.create", { key, agentId: "main" });
     }
     await first.anna.request("sessions.create", { key: annaChat, agentId: "main" });
     await send(first.anna, mixedChat, "KEEP_MIXED");
     await send(first.anna, steeredChat, "KEEP_STEERED");
-    await expect
-      .poll(() => asked.toSorted(), { timeout: 60_000 })
-      .toEqual(["KEEP_MIXED", "KEEP_STEERED"]);
+    await send(first.anna, restartedChat, "KEEP_RESTARTED");
+    await expect.poll(() => asked.toSorted(), { timeout: 60_000 }).toEqual(runningMarkers);
+    await send(first.anna, restartedChat, "ANNA_LATER");
+    await send(first.ben, restartedChat, "BEN_RUNS");
+    await send(first.ben, restartedChat, "BEN_LATER");
     await send(first.anna, mixedChat, "ANNA_WAITS");
     await send(first.ben, mixedChat, "BEN_WAITS");
+    await expect(send(first.anna, mixedChat, "ANNA_EDITS_BEN", "BEN_WAITS")).rejects.toThrow(
+      "Only the person who sent this message",
+    );
     await send(first.anna, annaChat, "ANNA_TASK");
     await expect.poll(() => steerResult, { timeout: 60_000 }).toContain("steered");
     expect(ran()).toEqual([]);
 
     const stops = [];
-    for (const key of [mixedChat, steeredChat]) {
+    for (const key of chats) {
       stops.push(
         await first.anna.request<{ status?: string; queuePaused?: boolean }>("sessions.abort", {
           key,
@@ -231,30 +246,30 @@ it(
       );
     }
     release.resolve();
+    await expect.poll(() => asked, { timeout: 60_000 }).toContain("BEN_RUNS");
     await quiet();
     const afterStop = ran();
     await first.close();
     rotateAgentEventLifecycleGeneration();
+    restarted.resolve();
     const second = await start();
+    await expect.poll(ran, { timeout: 60_000 }).toContain("BEN_LATER");
     await quiet();
     expect({ afterStop, afterRestart: ran() }).toEqual({
       afterStop: ["BEN_WAITS"],
-      afterRestart: ["BEN_WAITS"],
+      afterRestart: ["BEN_LATER", "BEN_WAITS"],
     });
-    expect(stops).toMatchObject([
-      { status: "aborted", queuePaused: true },
-      { status: "aborted", queuePaused: true },
-    ]);
+    expect(stops).toMatchObject(chats.map(() => ({ status: "aborted", queuePaused: true })));
 
-    expect(await pausedRows(second.anna)).toEqual(["number", "number"]);
+    expect(await pausedRows(second.anna)).toEqual(chats.map(() => "number"));
 
-    for (const key of [mixedChat, steeredChat]) {
+    for (const key of chats) {
       await second.anna.request("sessions.patch", { key, queuePausedAt: null });
     }
     await expect.poll(ran, { timeout: 60_000 }).toEqual(waitingMarkers.toSorted());
     await quiet();
     expect(ran()).toEqual(waitingMarkers.toSorted());
-    expect(await pausedRows(second.anna)).toEqual(["undefined", "undefined"]);
+    expect(await pausedRows(second.anna)).toEqual(chats.map(() => "undefined"));
     expect(errors).toEqual([]);
   },
 );
