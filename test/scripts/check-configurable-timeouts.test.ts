@@ -176,6 +176,30 @@ it("ratchets the resident launcher separately from calls in its generator", asyn
   expect(warnings).toEqual([]);
 });
 
+it("accepts a serialized launcher message without hiding changes to its deadline", async () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "src/update/launcher.ts";
+  const generator = (message: string, ms: number) =>
+    [
+      'const STARTUP_MESSAGE = "starting";',
+      "const UNSIGNED_LAUNCHER = String.raw`",
+      'import { spawnSync } from "node:child_process";',
+      `console.log(${message});`,
+      `spawnSync(cmd, { timeout: ${ms} });\`;`,
+      'const LAUNCHER_SOURCE = UNSIGNED_LAUNCHER.replace("\\n", digest);',
+    ].join("\n");
+  write(file, generator('"starting"', 15000));
+  git("add", ".");
+  git("commit", "-m", "base launcher");
+  const message = "${JSON.stringify(STARTUP_MESSAGE)}";
+  write(file, generator(message, 15000));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(file, generator(message, 16000));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    file + ":5 fixed timeout: 16000",
+  ]);
+});
+
 it("only reads the linked raw launcher and rejects unknown substitutions without executing them", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
@@ -309,6 +333,31 @@ it.each([
       "for (const member of readProcessGroupMembers(900)) use(member);",
     ],
     ["2 fixed readProcessGroupMembers: 900"],
+  ],
+  [
+    "Darwin descendant census materialized by Array.from",
+    censusOwner,
+    [],
+    [
+      'import { readDarwinProcessCensus } from "../darwin-process-inspection.js";',
+      "Array.from(readDarwinProcessCensus(1500, [...seen]), row => row.pid);",
+      "function shadow(Array) { return Array.from(readDarwinProcessCensus(2000, [...seen])); }",
+      "function other(readDarwinProcessCensus) { return Array.from(readDarwinProcessCensus(3000)); }",
+      "Array.from(other, readDarwinProcessCensus(4000));",
+      "readDarwinProcessCensus(5000, [...seen]);",
+    ],
+    ["2 fixed readDarwinProcessCensus: 1500"],
+  ],
+  [
+    "replaced Array.from does not consume a Darwin census",
+    censusOwner,
+    [],
+    [
+      'import { readDarwinProcessCensus } from "../darwin-process-inspection.js";',
+      "Array.from = () => [];",
+      "Array.from(readDarwinProcessCensus(1500, [...seen]));",
+    ],
+    [],
   ],
   [
     "changed confirmation",
@@ -1039,6 +1088,36 @@ it.each(["unchanged", "edited"] as const)(
     ]);
   },
 );
+
+it("does not let a configurable cap pay for a fixed deadline", async () => {
+  const { root, write, git } = timeoutFixture();
+  const file = "src/process/job.ts";
+  const cap = "Math.min(configuredMs, 30_000)";
+  const hard = "30_000";
+  const job = (...durations: string[]) =>
+    [
+      'import { runCommandWithTimeout as run } from "openclaw/plugin-sdk/process-runtime";',
+      "export function submit(configuredMs = 5_000) {",
+      ...durations.map((ms) => `run(argv, {timeoutMs: ${ms}});`),
+      "}",
+    ].join("\n");
+  write(file, job(cap, hard));
+  git("add", ".");
+  git("commit", "-m", "one capped and one fixed wait");
+  for (const allowed of [
+    job(hard, cap),
+    job(cap, cap),
+    job("configuredMs", hard),
+    job(cap, "Math.min(40_000, 30_000)"),
+  ]) {
+    write(file, allowed);
+    expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  }
+  write(file, job(hard, hard));
+  expect(await findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([
+    file + ":4 fixed timeoutMs: 30000",
+  ]);
+});
 
 it("checks imported caps and runner defaults when only the limit changes", async () => {
   const { root, write, git } = timeoutFixture();
