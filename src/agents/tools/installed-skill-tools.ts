@@ -147,7 +147,11 @@ export function createInstalledSkillTools(
           };
           const selected = catalog.find((skill) => skill.name === instructions.name);
           if (selected) {
-            rememberSkillReadIdentity(result, selected.name, selected.source.filePath);
+            rememberSkillReadIdentity(result, {
+              name: selected.name,
+              filePath: selected.source.filePath,
+              usage: selected.usage,
+            });
           }
           if (
             relativePath === undefined &&

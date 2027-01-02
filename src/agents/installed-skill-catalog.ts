@@ -4,6 +4,7 @@ import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
 import { LruCache } from "../infra/lru-cache.js";
 import { resolveSkillReadEntry } from "../skills/discovery/skill-index.js";
+import type { SkillUsagePath } from "../skills/types.js";
 import { readCodeModeSkill, type CodeModeSkill } from "./code-mode-skills.js";
 import type { SkillInstructionResult } from "./skill-instruction-result.js";
 import { getTextLexicalIndex, prepareTextLexicalDocument } from "./tool-search-index.js";
@@ -12,6 +13,7 @@ import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
   instructionDelivery?: "local" | "forwarded";
+  usage?: SkillUsagePath;
   catalogRevision?: string;
   promptListed?: boolean;
   assertCurrent?: () => void;

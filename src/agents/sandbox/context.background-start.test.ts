@@ -9,6 +9,8 @@ import {
   collectBundledSandboxSkills,
   SANDBOX_SKILL_MANIFEST,
 } from "../../skills/loading/bundled-sandbox-runtime.js";
+import { consumeRunSkillUsage } from "../../skills/runtime/run-usage.js";
+import { wrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import { prepareEmbeddedSkills } from "../embedded-agent-runner/skill-runtime.js";
@@ -238,7 +240,15 @@ it.each(["docker", "podman"] as const)(
       await expect(read.execute("unselected", { name: "other" })).rejects.toThrow("not available");
       const cancel = new AbortController();
       const aborted = read.execute("cancelled", { name: "report" }, cancel.signal);
-      const reading = read.execute("first", { name: "report" });
+      const runId = "starting-" + engine;
+      const wrapped = wrapToolWithBeforeToolCallHook(read, {
+        runId,
+        agentId: "main",
+        workspaceDir,
+        skillsSnapshot: embedded.skillsSnapshotForRun,
+        skillUsagePaths: embedded.skillUsagePaths,
+      });
+      const reading = wrapped.execute("first", { name: "REPORT" });
       const searching = search.execute("lookup", { query: "report" });
       cancel.abort(new Error("cancel one read"));
       await expect(aborted).rejects.toThrow("cancel one read");
@@ -281,7 +291,18 @@ it.each(["docker", "podman"] as const)(
       const directory = path.basename(path.dirname(sandbox.skillUsagePaths![0]!.readPath));
       const location = expect.stringContaining("/skills/" + directory + "/SKILL.md");
       expect((await searching).details).toMatchObject({ skills: [{ name: "report", location }] });
-      expect((await reading).details).toMatchObject({
+      const result = await reading;
+      expect(JSON.stringify(result)).not.toContain(root);
+      const selected = sandbox.skillUsagePaths![0]!;
+      expect(consumeRunSkillUsage(runId)).toEqual([
+        {
+          skillFile: selected.skillFile,
+          name: "report",
+          source: selected.skillSource,
+          activation: "read",
+        },
+      ]);
+      expect(result.details).toMatchObject({
         name: "report",
         location,
         content: expect.stringContaining("'/usr/bin/node'"),

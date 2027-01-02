@@ -165,6 +165,7 @@ export async function prepareEmbeddedSkills(params: EmbeddedSkillParams) {
           const ready = await prepareEmbeddedSkillSnapshot(params);
           return prepareInstalledSkillCatalog({
             snapshot: ready.skillsSnapshot,
+            skillUsagePaths: ready.skillUsagePaths,
             workspaceDir: ready.skillsWorkspaceDir,
             sandbox: params.sandbox,
             assertCurrent: params.assertCurrent,

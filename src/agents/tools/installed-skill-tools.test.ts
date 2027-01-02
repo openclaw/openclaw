@@ -74,6 +74,33 @@ it.each(["start", "load"])("keeps ready skills searchable when sandbox %s fails"
   await expect(find("stale", "guide")).rejects.toThrow("attempt ended");
 });
 
+it("resolves exact and ambiguous names across ready and starting skills", async () => {
+  const reader = vi.fn(async () => "Ready");
+  const pending = vi.fn(async () => "Qualified");
+  const skills = [skill({ name: "Guide", reader })];
+  const start = vi.fn(async () => {});
+  bindDeferredSkillCatalog({
+    skills,
+    starting: ["guide", "report"],
+    start,
+    load: async () => [skill({ reader: pending }), skill({ name: "report", reader: pending })],
+  });
+  const { load } = skillTools(skills);
+  expect((await load("ready", "Guide")).details).toMatchObject({ name: "Guide", content: "Ready" });
+  expect(start).not.toHaveBeenCalled();
+  await expect(load("ambiguous", "GUIDE")).rejects.toThrow("is not available to this agent");
+  expect(reader).toHaveBeenCalledOnce();
+  expect(pending).not.toHaveBeenCalled();
+  expect((await load("exact", "guide")).details).toMatchObject({
+    name: "guide",
+    content: "Qualified",
+  });
+  expect((await load("folded", "REPORT")).details).toMatchObject({
+    name: "report",
+    content: "Qualified",
+  });
+});
+
 it("reads a unique skill name case-insensitively and returns its canonical name", async () => {
   const { load } = skillTools([skill({ name: "ls", reader: async () => "List files" })]);
   expect((await load("upper", "LS")).details).toMatchObject({ name: "ls", content: "List files" });

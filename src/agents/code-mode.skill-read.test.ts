@@ -681,8 +681,8 @@ it("lists and reads only selected skills from the same starting catalog", async 
   });
   expect(preparations).toBe(0);
   const result = await h.complete(`
+    const body = await skills.read("REPORT");
     const listed = await skills.list();
-    const body = await skills.read("report");
     return { listed, body };
   `);
   expect(result).toMatchObject({
