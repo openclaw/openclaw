@@ -645,6 +645,8 @@ export async function runExecProcess({
     onRequestCancelled();
   }
   const launchLifecycle = createExecLaunchLifecycle(initialInitiateSpawn, initialReleaseSpawn);
+  const isShellRefusal = (error: unknown) =>
+    !launchLifecycle.initiated && error instanceof GatewayShellError;
   const onOperatorRevoked = () => managedRun?.cancel("manual-cancel");
   const releaseExecutionContext = () => {
     onSettledBeforeNotify = undefined;
@@ -698,7 +700,7 @@ export async function runExecProcess({
         return await startDurableExecProcess(
           session,
           input,
-          { ...durable, operatorSource },
+          { ...durable, operatorSource, isShellRefusal },
           opts.spillOwner,
         );
       }
@@ -807,7 +809,7 @@ export async function runExecProcess({
     }
   } catch (failure) {
     let error = failure;
-    if (!launchLifecycle.initiated && failure instanceof GatewayShellError && settleShell) {
+    if (isShellRefusal(failure) && settleShell) {
       try {
         await settleShell(true);
       } catch (settlementError) {

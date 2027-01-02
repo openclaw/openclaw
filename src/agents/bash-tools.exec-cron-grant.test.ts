@@ -674,6 +674,83 @@ it
   },
 );
 
+it.skipIf(process.platform === "win32")(
+  "restores the standing grant only for a shell refusal before durable submission",
+  async () => {
+    await prepareCronRun();
+    const shell = path.join(workdir, "sh");
+    fs.writeFileSync(shell, '#!/bin/sh\nexec /bin/sh "$@"\n', { flag: "wx", mode: 0o700 });
+    vi.stubEnv("SHELL", shell);
+    const { initializeDurableProcesses, disposeDurableProcesses } =
+      await import("./bash-process-durable.js");
+    const { runDurableControlCommand } = await import("./bash-process-durable-supervisor.js");
+    const manager =
+      process.platform === "darwin"
+        ? (await import("./bash-process-launchd.js")).launchdDurableSupervisor
+        : (await import("./bash-process-systemd.js")).systemdDurableSupervisor;
+    using host = vi.spyOn(manager, "requireHost").mockResolvedValue(undefined);
+    using cleanup = vi.spyOn(manager, "cleanup").mockResolvedValue(true);
+    using read = vi.spyOn(manager, "read").mockResolvedValue({ state: "missing" });
+    using launches = vi.spyOn(manager, "launch").mockImplementation(async (input) => {
+      fs.renameSync(shell, shell + ".old");
+      await runDurableControlCommand(
+        [process.execPath, "-e", ""],
+        { assertCurrent: input.assertCurrent, initiateSpawn: input.initiateSpawn },
+        () => new Error("unknown submission"),
+      );
+      throw new Error("unexpected submission");
+    });
+    await initializeDurableProcesses();
+    try {
+      const tool = createExecTool({
+        agentId: "main",
+        sessionKey: "agent:main:cron:job-1",
+        runId: "cron-run-1",
+        cwd: workdir,
+        host: "gateway",
+        security: "allowlist",
+        ask: "on-miss",
+        notifyOnExit: false,
+      });
+      const execute = () =>
+        tool.execute("scheduled", { command: grantCommand, background: true }, controller.signal);
+      const before = await listCronStandingGrants();
+      const refused = await execute();
+      expect(launches).toHaveBeenCalledOnce();
+      expect(await listCronStandingGrants()).toEqual(before);
+      expect(refused.details).toMatchObject({
+        status: "failed",
+        aggregated: expect.stringMatching(/shell.*retry/i),
+      });
+      expect(cleanup).toHaveBeenCalledOnce();
+      fs.renameSync(shell + ".old", shell);
+      const { GatewayShellError } = await import("./workspace-write-scope.js");
+      launches.mockImplementationOnce(async ({ initiateSpawn }) => {
+        if (!initiateSpawn) {
+          throw new Error("Missing scheduled launch");
+        }
+        initiateSpawn(() => undefined);
+        throw GatewayShellError.changed();
+      });
+      const submitted = await execute();
+      if (submitted.details.status !== "running") {
+        throw new Error("expected an unconfirmed background process");
+      }
+      const { getSession, waitForExecSession } = await import("./bash-process-registry.js");
+      const pending = getSession(submitted.details.sessionId);
+      if (pending) {
+        await pending.durable?.observe();
+        await waitForExecSession(pending);
+      }
+      expect(await readGrantUseCounts()).toEqual([1]);
+      expect(read).toHaveBeenCalled();
+      expect(host).toHaveBeenCalledTimes(2);
+    } finally {
+      await disposeDurableProcesses();
+    }
+  },
+);
+
 it.skipIf(process.platform === "win32").each(["service", "GitHub", "GitHub PTY"])(
   "counts a scheduled %s command only when the final shell is accepted",
   async (mode) => {

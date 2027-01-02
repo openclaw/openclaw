@@ -141,6 +141,46 @@ describe("sandbox effective filesystem mounts", () => {
     });
   });
 
+  it("copies and renames files in a writable directory visible only to Docker", async () => {
+    await withTempDir("openclaw-mounted-copy-", async (workspace) => {
+      const local = path.join(workspace, "local");
+      const source = path.join(local, "daemon-only");
+      await fs.mkdir(local);
+      await fs.writeFile(path.join(workspace, "report.txt"), "report");
+      const bridge = createSandboxFsBridge({
+        sandbox: mountedSandbox(workspace, { binds: [`${source}:/exports:rw`] }),
+        pinnedBinds: [{ source, destination: "/exports", file: undefined, namespace: [] }],
+      });
+      const { SandboxFsPathGuard: Guard } = await import("./fs-bridge-path-safety.js");
+      let rotations = 0;
+      for (const mutate of [
+        () =>
+          bridge.copyFile!({
+            sourcePath: "report.txt",
+            expectedPolicyPath: "/workspace/report.txt",
+            destinationPath: "/exports/report.txt",
+          }),
+        () => bridge.rename({ from: "/exports/report.txt", to: "/exports/final.txt" }),
+      ]) {
+        using checks = vi.spyOn(Guard.prototype, "assertPathChecks");
+        checks.mockImplementationOnce(async function (this: SandboxFsPathGuard, ...args) {
+          checks.mockRestore();
+          await this.assertPathChecks(...args);
+          await fs.rename(local, local + ++rotations);
+          await fs.mkdir(local);
+        });
+        await mutate();
+      }
+      expect(rotations).toBe(2);
+      const operations = mockedExecDockerRaw.mock.calls.map(([args]) => getDockerArg(args, 1));
+      expect(operations.filter((op) => op === "copy" || op === "rename")).toEqual([
+        "copy",
+        "rename",
+      ]);
+      expect(fsSync.existsSync(source)).toBe(false);
+    });
+  });
+
   it.skipIf(process.platform === "win32").each(["missing", "text"])(
     "rechecks a %s destination in each writable view before sending the write",
     async (initial) => {

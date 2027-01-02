@@ -129,10 +129,11 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       runCommand: (script, options) => sandbox.backend.runShellCommand({ script, ...options }),
     });
     for (const mount of mountsByContainer) {
-      const views = pinnedBinds
-        ?.filter((bind) => bind.destination === mount.containerRoot)
-        .flatMap((bind) => bind.file ?? []);
-      this.writeRoots.set(mount.containerRoot, views?.length ? views : [mount.hostRoot]);
+      const binds = pinnedBinds?.filter((bind) => bind.destination === mount.containerRoot);
+      this.writeRoots.set(
+        mount.containerRoot,
+        binds?.length ? binds.flatMap((bind) => bind.file ?? []) : [mount.hostRoot],
+      );
     }
     bindMountedWriter(this, (file, workspaceOnly) => {
       for (const mount of mountsByContainer) {
@@ -331,7 +332,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     plan: CheckedCommand,
   ) {
     const roots = this.writeRoots.get(pin.mountRootPath);
-    if (!roots?.length) {
+    if (!roots) {
       throw new Error("Cannot identify sandbox file destination");
     }
     const checks: (() => void)[] = [];
