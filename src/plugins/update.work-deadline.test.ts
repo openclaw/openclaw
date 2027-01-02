@@ -1,12 +1,20 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import {
+  fixtureReceiptClientSource,
+  useFixtureReceipts,
+} from "../../test/helpers/fixture-receipts.js";
 import { updateFinalizeCommand } from "../cli/update-cli/update-command-finalize.js";
 import { convergePostCoreUpdatePlugins } from "../cli/update-cli/update-command-resume.js";
 import { UpdateFinalizationLifecycle } from "../cli/update-cli/update-finalization-lifecycle.js";
+import { runInstallCommand } from "../infra/install-command.js";
+import { readCommandProcessCleanup } from "../process/exec-result.js";
+import * as execSpawn from "../process/exec-spawn.js";
 import type { CommandOptions } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { npmCommandArgs } from "../test-utils/npm-command.js";
+import { isPidAlive } from "../shared/pid-alive.js";
+import { expectedNpmCommand, npmCommandArgs } from "../test-utils/npm-command.js";
 import { loadInstalledPluginIndexInstallRecords } from "./installed-plugin-index-records.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 import {
@@ -22,12 +30,13 @@ const manifest = { id: pluginId, configSchema: { type: "object" } };
 const readVersion = async (dir: string) =>
   JSON.parse(await fs.readFile(path.join(dir, "package.json"), "utf8")).version;
 
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const npmChildSource = String.raw`
-const fs = require('node:fs');
-const path = require('node:path');
+import fs from 'node:fs';
+import path from 'node:path';
 const argv = JSON.parse(process.argv[2]);
 const proof = process.argv[3];
-const delay = Number(process.argv[4]);
+const gate = process.argv[4];
 const event = (kind) => fs.appendFileSync(proof, JSON.stringify({kind, pid: process.pid, command: argv[0], planning: argv.includes('--package-lock-only'), at: Date.now()}) + '\n');
 event('start');
 process.on('SIGTERM', () => { event('terminated'); process.exit(143); });
@@ -40,16 +49,17 @@ if (argv[0] === 'view' && process.argv[5] === 'first-metadata-miss' && fs.readFi
   process.stdout.write(JSON.stringify(pkg));
   event('complete');
 } else if (argv[0] === 'install') {
-  const complete = () => {
-    const dir = path.join(process.cwd(), 'node_modules', 'budget-fixture');
-    fs.mkdirSync(dir, {recursive:true});
-    fs.writeFileSync(path.join(process.cwd(), 'package-lock.json'), JSON.stringify({lockfileVersion:3, packages:{'':{dependencies:{'budget-fixture':'2.0.0'}},'node_modules/budget-fixture':{version:'2.0.0'}}}));
-    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
-    fs.writeFileSync(path.join(dir, 'openclaw.plugin.json'), ${JSON.stringify(JSON.stringify(manifest))});
-    fs.writeFileSync(path.join(dir, 'index.js'), 'export default {};\n');
-    event('complete');
-  };
-  setTimeout(complete, argv.includes('--package-lock-only') ? 0 : delay);
+  if (!argv.includes('--package-lock-only')) {
+    sendReceipt(gate, 'ready');
+    await awaitRelease(gate, 'complete');
+  }
+  const dir = path.join(process.cwd(), 'node_modules', 'budget-fixture');
+  fs.mkdirSync(dir, {recursive:true});
+  fs.writeFileSync(path.join(process.cwd(), 'package-lock.json'), JSON.stringify({lockfileVersion:3, packages:{'':{dependencies:{'budget-fixture':'2.0.0'}},'node_modules/budget-fixture':{version:'2.0.0'}}}));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
+  fs.writeFileSync(path.join(dir, 'openclaw.plugin.json'), ${JSON.stringify(JSON.stringify(manifest))});
+  fs.writeFileSync(path.join(dir, 'index.js'), 'export default {};\n');
+  event('complete');
 } else {
   event('unexpected');
   process.stderr.write('Unsupported fixture operation');
@@ -60,7 +70,7 @@ if (argv[0] === 'view' && process.argv[5] === 'first-metadata-miss' && fs.readFi
 const fixture = vi.hoisted(() => ({
   child: "",
   events: "",
-  delay: 1500,
+  signal: AbortSignal.abort(),
   mode: "",
   root: "",
   entrypoint: "",
@@ -77,7 +87,7 @@ vi.mock("../process/exec.js", async (original) => {
   const actual = await original<typeof import("../process/exec.js")>();
   return {
     ...actual,
-    runCommandWithTimeout: (argv: string[], options: CommandOptions) => {
+    runCommandWithTimeout: async (argv: string[], options: CommandOptions) => {
       if (argv[0] === "git") {
         return actual.runCommandWithTimeout(argv, options);
       }
@@ -86,17 +96,52 @@ vi.mock("../process/exec.js", async (original) => {
         throw new Error(`Unexpected fixture command ${argv[0]}`);
       }
       fixture.calls.push({ argv, timeoutMs: options.timeoutMs });
-      return actual.runCommandWithTimeout(
-        [
-          process.execPath,
-          fixture.child,
-          JSON.stringify(npmArgs),
-          fixture.events,
-          String(fixture.delay),
-          fixture.mode,
-        ],
-        options,
-      );
+      const gate = `${fixture.events}.${fixture.calls.length}`;
+      const child = [
+        process.execPath,
+        fixture.child,
+        JSON.stringify(npmArgs),
+        fixture.events,
+        gate,
+        fixture.mode,
+      ];
+      if (npmArgs[0] !== "install" || npmArgs.includes("--package-lock-only")) {
+        return actual.runCommandWithTimeout(child, options);
+      }
+      const receipts = getReceipts();
+      const signal = options.signal
+        ? AbortSignal.any([options.signal, fixture.signal])
+        : fixture.signal;
+      signal.throwIfAborted();
+      const resumeClock = () => vi.setTimerTickMode("interval");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      signal.addEventListener("abort", resumeClock, { once: true });
+      try {
+        const command = actual.runCommandWithTimeout(child, { ...options, signal });
+        const earlyResult = await Promise.race([receipts.waitFor(gate, "ready"), command]);
+        if (!earlyResult && !signal.aborted) {
+          const workMs = 1800;
+          vi.advanceTimersByTime(workMs);
+          if (options.timeoutMs !== undefined && options.timeoutMs <= workMs) {
+            resumeClock();
+          } else {
+            receipts.release(gate, "complete");
+          }
+        }
+        const result = earlyResult ?? (await command);
+        const cleanup = readCommandProcessCleanup(result);
+        if (cleanup) {
+          resumeClock();
+          await cleanup;
+        }
+        if (earlyResult && !signal.aborted) {
+          throw new Error("npm install exited before ready");
+        }
+        return result;
+      } finally {
+        signal.removeEventListener("abort", resumeClock);
+        vi.useRealTimers();
+      }
     },
   };
 });
@@ -105,7 +150,36 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-it.each([
+it.runIf(process.platform === "linux")(
+  "returns the interrupted install after cleanup when canceled during spawn",
+  async ({ signal }) => {
+    await withPluginState("post-core-budget-cancel", async (state) => {
+      fixture.child = await state.writeText(
+        "npm-child.mjs",
+        fixtureReceiptClientSource(getReceipts().endpoint) +
+          'await awaitRelease(process.argv[4], "complete");',
+      );
+      fixture.events = state.path("events.jsonl");
+      fixture.signal = signal;
+      const controller = new AbortController();
+      const waitForSpawn = execSpawn.waitForCommandSpawn;
+      vi.spyOn(execSpawn, "waitForCommandSpawn").mockImplementationOnce(async (...args) => {
+        const startTime = await waitForSpawn(...args);
+        controller.abort();
+        return startTime;
+      });
+      const result = await runInstallCommand(expectedNpmCommand(["install"]), {
+        signal: controller.signal,
+      });
+      expect(result.termination).toBe("signal");
+      expect(["cooperative", "forced"]).toContain(result.cleanup);
+      expect(result.pid).toBeTypeOf("number");
+      expect(isPidAlive(result.pid!)).toBe(false);
+    });
+  },
+);
+
+it.for([
   "ordinary",
   "larger-explicit",
   "explicit-expiry",
@@ -114,13 +188,16 @@ it.each([
   "finalize-ordinary",
   "finalize-larger-explicit",
   "finalize-explicit-expiry",
-] as const)("%s", async (scenario) => {
+] as const)("%s", async (scenario, { signal }) => {
   await withPluginState(`post-core-budget-${scenario}`, async (state) => {
-    fixture.child = await state.writeText("npm-child.cjs", npmChildSource);
+    fixture.child = await state.writeText(
+      "npm-child.mjs",
+      fixtureReceiptClientSource(getReceipts().endpoint) + npmChildSource,
+    );
     fixture.events = state.path("events.jsonl");
     fixture.calls = [];
     const allowance = 1000;
-    fixture.delay = 1800;
+    fixture.signal = signal;
     fixture.mode = scenario === "direct-fallback" ? "first-metadata-miss" : "";
     const direct = scenario.startsWith("direct-");
     const finalize = scenario.startsWith("finalize-");
