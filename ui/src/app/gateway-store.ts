@@ -482,6 +482,7 @@ export function createApplicationGateway(
               waitingForReply()
                 ? undefined
                 : options.getModelCatalogTarget?.(nextConnection.gatewayUrl),
+              performance.now(),
             )
           : undefined;
       },
@@ -502,7 +503,12 @@ export function createApplicationGateway(
         }
         acceptedAuth = hello.auth;
         if (earlyCatalog) {
-          metadataObserver.captureTarget(earlyCatalog);
+          metadataObserver.captureTarget(
+            earlyCatalog,
+            early?.credentials && early.transport.client === nextClient
+              ? early.transport.catalogStartedAt
+              : undefined,
+          );
         }
         credentials.acceptHello(hello.auth, nextConnection.token);
         persistSessionToken(
