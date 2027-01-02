@@ -1,6 +1,5 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import "../pages/chat/components/chat-composer-mobile-interaction.tsx";
 import { isMobileNavLayout } from "./mobile-nav-layout.ts";
 import { connectShellViewport, shellViewport } from "./shell-viewport.ts";
 

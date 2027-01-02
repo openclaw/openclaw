@@ -1,10 +1,11 @@
 import { listen } from "../lib/reactive/listener.ts";
 
 export const MOBILE_NAV_MAX_WIDTH = 900;
-export const COMPACT_WIDTH = 932;
-export const COMPACT_HEIGHT = 500;
+const COMPACT_WIDTH = 932;
+const COMPACT_HEIGHT = 500;
 export const COMPACT_LANDSCAPE = `(max-width: ${COMPACT_WIDTH}px) and (max-height: ${COMPACT_HEIGHT}px) and (orientation: landscape)`;
-export const KEYBOARD_MIN_SHRINK = 80;
+const KEYBOARD_MIN_SHRINK = 80;
+const KEYBOARD_DISMISS_MS = 500;
 const PRESS_AND_HOLD_MS = 300;
 
 type ShellViewportSnapshot = Readonly<{
@@ -18,35 +19,17 @@ type ShellViewportSnapshot = Readonly<{
 }>;
 
 let snapshot: ShellViewportSnapshot | undefined;
-type ChatDrawerKeyboard = {
-  matches(): boolean;
-  track(focused: boolean, keyboard: boolean): void;
-  setOpen(open: boolean): void;
-  blur(target: EventTarget | null): void;
-  rotate(): void;
-  dispose(): void;
-};
-type ChatDrawerFactory = (
-  viewport: VisualViewport,
-  isChatRoute: () => boolean,
-  visibleHeight: () => number,
-  schedule: () => void,
-) => ChatDrawerKeyboard;
-let createDrawer: ChatDrawerFactory | undefined;
-let drawer: ChatDrawerKeyboard | undefined;
-
+let drawerChanged: ((open: boolean) => void) | undefined;
+let drawerKeyboard: (() => boolean) | undefined;
 const listeners = new Set<() => void>();
 
 export const shellViewport = {
   compactHeaderQuery: `(max-width: 640px), ${COMPACT_LANDSCAPE}`,
-  registerChatDrawerKeyboard(create: ChatDrawerFactory): void {
-    createDrawer = create;
-  },
   setNavDrawerOpen(open: boolean): void {
-    drawer?.setOpen(open);
+    drawerChanged?.(open);
   },
   get drawerKeyboard(): boolean {
-    return drawer?.matches() ?? false;
+    return drawerKeyboard?.() ?? false;
   },
   get snapshot(): ShellViewportSnapshot | undefined {
     return snapshot;
@@ -201,11 +184,100 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
   let unlockPan: (() => void) | null = null;
   const visibleHeight = (layoutHeight = root.clientHeight || window.innerHeight) =>
     viewport.height > 0 ? viewport.height : layoutHeight;
+  let portrait: { width: number; height: number } | undefined;
+  let chatWidth = 0;
+  let chatHeight = 0;
+  let dismissal: number | undefined;
+  let drawerHold = false;
+  const holdingDrawer = () => drawerHold || dismissal !== undefined;
+  const drawerRecovered = (layoutHeight: number) => {
+    const { height, scale } = viewport;
+    const unscaledHeight = height * scale;
+    return (
+      height > 0 &&
+      scale > 0 &&
+      Number.isFinite(unscaledHeight) &&
+      Math.round(unscaledHeight) >= Math.max(chatHeight, layoutHeight)
+    );
+  };
+  const matches = () => {
+    const height = visibleHeight();
+    return (
+      chatWidth === window.innerWidth &&
+      ((chatWidth <= MOBILE_NAV_MAX_WIDTH && chatHeight >= chatWidth) ||
+        (chatWidth <= COMPACT_WIDTH && chatHeight <= COMPACT_HEIGHT)) &&
+      (holdingDrawer() ||
+        chatHeight - window.innerHeight >= KEYBOARD_MIN_SHRINK ||
+        (viewport.scale === 1 &&
+          (chatHeight - height >= KEYBOARD_MIN_SHRINK ||
+            (Math.round(height) <= chatHeight && window.innerHeight > chatHeight)))) &&
+      isChatRoute?.() === true
+    );
+  };
+  const inChatComposer = (target: EventTarget | null) =>
+    target instanceof Element &&
+    target.closest("openclaw-chat-pane .agent-chat__composer-combobox");
   const trackChatInput = (focused: boolean, keyboard: boolean) => {
-    if (focused && isChatRoute) {
-      drawer ??= createDrawer?.(viewport, isChatRoute, visibleHeight, schedule);
+    const { innerWidth, innerHeight } = window;
+    if ((!focused || drawerHold) && holdingDrawer() && !drawerRecovered(innerHeight) && matches()) {
+      return;
     }
-    drawer?.track(focused, keyboard);
+    window.clearTimeout(dismissal);
+    dismissal = undefined;
+    drawerHold = false;
+    if (!focused || !inChatComposer(document.activeElement) || !isChatRoute?.()) {
+      chatWidth = 0;
+      portrait = undefined;
+      return;
+    }
+    if (
+      innerHeight >= innerWidth &&
+      (portrait?.width !== innerWidth || innerHeight > portrait.height)
+    ) {
+      portrait = { width: innerWidth, height: innerHeight };
+    }
+    if (portrait?.width === innerWidth) {
+      chatHeight = portrait.height;
+    } else if (
+      innerWidth !== chatWidth ||
+      (!keyboard && Math.round(viewport.height) === innerHeight)
+    ) {
+      chatHeight = innerHeight;
+    }
+    chatWidth = innerWidth;
+  };
+  const releaseDrawer = () => {
+    if (!holdingDrawer()) {
+      chatWidth = 0;
+      schedule();
+    }
+  };
+  drawerKeyboard = matches;
+  drawerChanged = (open) => {
+    if (open) {
+      drawerHold = matches();
+    } else if (drawerHold) {
+      drawerHold = false;
+      releaseDrawer();
+    }
+  };
+  const render = (next?: ShellViewportSnapshot) => {
+    const { style } = root;
+    const visible = next?.nativeScale ? next : undefined;
+    root.toggleAttribute("data-shell-keyboard", next?.keyboardVisible === true);
+    style.setProperty("--shell-safe-area-bottom", next?.keyboardVisible ? "0px" : "");
+    style.setProperty("--shell-visible-height", visible ? `${visible.height}px` : "");
+    style.setProperty(
+      "--shell-viewport-height",
+      visible ? `${visible.height + visible.offsetTop}px` : "",
+    );
+    style.setProperty(
+      "--shell-canvas-height",
+      visible && viewport.height > 0 && landscapeBrowser?.matches
+        ? "min(100lvh, var(--shell-viewport-height))"
+        : "",
+    );
+    publish(next);
   };
   const update = () => {
     frame = null;
@@ -232,29 +304,13 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
       restoreFit?.();
       restoreFit = nativeScale ? refreshStandaloneViewportFit() : undefined;
     }
-    if (nativeScale && viewport.height > 0 && landscapeBrowser?.matches) {
-      root.style.setProperty("--shell-canvas-height", "min(100lvh, var(--shell-viewport-height))");
-    } else {
-      root.style.removeProperty("--shell-canvas-height");
-    }
-    root.toggleAttribute("data-shell-keyboard", keyboard);
     if (keyboard) {
-      root.style.setProperty("--shell-safe-area-bottom", "0px");
       unlockPan ??= lockKeyboardPan(viewport);
     } else {
-      root.style.removeProperty("--shell-safe-area-bottom");
       unlockPan?.();
       unlockPan = null;
     }
-
-    if (nativeScale) {
-      root.style.setProperty("--shell-visible-height", `${height}px`);
-      root.style.setProperty("--shell-viewport-height", `${height + offsetTop}px`);
-    } else {
-      root.style.removeProperty("--shell-viewport-height");
-      root.style.removeProperty("--shell-visible-height");
-    }
-    publish({
+    render({
       width,
       layoutHeight,
       height,
@@ -273,7 +329,9 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     listen(window, "resize", schedule),
     listen(window, "orientationchange", () => {
       checkFit = true;
-      drawer?.rotate();
+      if (holdingDrawer()) {
+        chatWidth = 0;
+      }
       schedule();
     }),
     listen(document, "focusin", () => {
@@ -284,7 +342,12 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
       schedule();
     }),
     listen(document, "focusout", (event) => {
-      drawer?.blur(event.target);
+      if (dismissal === undefined && matches() && inChatComposer(event.target)) {
+        dismissal = window.setTimeout(() => {
+          dismissal = undefined;
+          releaseDrawer();
+        }, KEYBOARD_DISMISS_MS);
+      }
       schedule();
     }),
   ];
@@ -296,13 +359,9 @@ export function connectShellViewport(isChatRoute?: () => boolean): () => void {
     if (frame !== null) {
       cancelAnimationFrame(frame);
     }
-    root.style.removeProperty("--shell-canvas-height");
-    root.style.removeProperty("--shell-viewport-height");
-    root.style.removeProperty("--shell-visible-height");
-    root.style.removeProperty("--shell-safe-area-bottom");
-    root.removeAttribute("data-shell-keyboard");
-    drawer?.dispose();
-    drawer = undefined;
-    publish(undefined);
+    window.clearTimeout(dismissal);
+    drawerChanged = undefined;
+    drawerKeyboard = undefined;
+    render();
   };
 }
