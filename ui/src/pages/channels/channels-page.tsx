@@ -650,11 +650,12 @@ export function ChannelsPage() {
 
   function viewProps(): ChannelsProps {
     operationState.read();
-    gatewayProjection.read();
+    const { snapshot } = gatewayProjection.read();
     const channels = channelsProjection.read();
     const config = configProjection.read().state;
     return {
       channels,
+      connecting: snapshot.phase === "connecting" && !snapshot.lastError,
       config,
       configEdits: channels.configEdits,
       savingChannel: savingChannel(),
