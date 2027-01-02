@@ -818,10 +818,17 @@ describe("agent request events", () => {
     const accepted = { ok: true, event: "agent.request", handled: true, reason: "accepted" };
     const route = buildSessionLookup("agent:main:main", { lastChannel: "telegram", lastTo: "123" });
     lookupSession.mockReturnValueOnce(route).mockReturnValueOnce(route);
-    const share = { idempotencyKey: "share-1", deliver: true, receipt: true };
+    const share = {
+      idempotencyKey: "share-1",
+      deliver: true,
+      receipt: true,
+      attachments: [{ mimeType: "application/pdf", fileName: "a.pdf", content: "JVBERi0=" }],
+    };
 
+    expect(await Promise.all([request(share), request(share)])).toEqual([accepted, accepted]);
+    parseAttachments.mockRejectedValueOnce(new Error("disk full"));
     expect(await request(share)).toEqual(accepted);
-    expect(await request(share)).toEqual(accepted);
+    expect(parseAttachments).toHaveBeenCalledTimes(2);
     expect(remembered()?.retainUntilSettled).toBe(true);
     turn.resolve();
     await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
@@ -856,6 +863,7 @@ describe("agent request events", () => {
     persistImages.mockReset();
     persistImages.mockResolvedValue({ entries: [], omission: "none" });
     runtimeMocks.deleteMediaBuffer.mockClear();
+    runtimeMocks.resolveGatewayModelSupportsImages.mockClear();
     normalizeChannel.mockClear();
     normalizeChannel.mockImplementation((channel?: string | null) => channel ?? null);
     sendBatch.mockReset();

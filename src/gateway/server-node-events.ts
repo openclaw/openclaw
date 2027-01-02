@@ -41,7 +41,10 @@ import {
   parseNodeEventPayload,
   type NodeEventSessionSource,
 } from "./server-node-event-source.js";
-import { admitNodeAgentRequest } from "./server-node-events-agent-admission.js";
+import {
+  admitNodeAgentRequest,
+  readRepeatedNodeAgentRequest,
+} from "./server-node-events-agent-admission.js";
 import { cleanupNodeEventMedia, prepareNodeAgentMedia } from "./server-node-events-agent-media.js";
 import { registerNodeApnsEvent } from "./server-node-events-apns.js";
 import { handleNodeExecEvent } from "./server-node-events-exec-notice.js";
@@ -403,6 +406,17 @@ async function handlePreparedNodeEvent(
         return { ok: true, event: evt.event, handled: false, reason: "invalid_payload" };
       }
 
+      const idempotencyKey = normalizeOptionalString(link?.idempotencyKey);
+      const repeated = await readRepeatedNodeAgentRequest({
+        ctx,
+        nodeId,
+        idempotencyKey,
+        isConnectionCurrent: opts?.isConnectionCurrent,
+      });
+      if (repeated) {
+        return repeated;
+      }
+
       const sessionKeyRaw = (link?.sessionKey ?? "").trim();
       const sessionKey = sessionKeyRaw.length > 0 ? sessionKeyRaw : `node-${nodeId}`;
       const cfg = getRuntimeConfig();
@@ -567,7 +581,7 @@ async function handlePreparedNodeEvent(
         input: nodeAgentInput,
         isConnectionCurrent: opts?.isConnectionCurrent,
         pending: source?.pending,
-        idempotencyKey: normalizeOptionalString(link?.idempotencyKey),
+        idempotencyKey,
         onAdmitted: sendReceipt,
         discardMedia: () => cleanupNodeEventMedia(persistedTranscriptMedia.entries, ctx),
       });

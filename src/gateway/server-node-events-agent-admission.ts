@@ -10,6 +10,27 @@ import type {
 } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
+export async function readRepeatedNodeAgentRequest(params: {
+  ctx: Pick<NodeEventContext, "dedupe">;
+  nodeId: string;
+  idempotencyKey?: string;
+  isConnectionCurrent?: NodeEventHandlerOptions["isConnectionCurrent"];
+}): Promise<NodeEventHandleResult | undefined> {
+  if (
+    !params.idempotencyKey ||
+    !params.ctx.dedupe.has(nodeAgentRequestKey(params.nodeId, params.idempotencyKey))
+  ) {
+    return undefined;
+  }
+  return !params.isConnectionCurrent || (await params.isConnectionCurrent())
+    ? { ok: true, event: "agent.request", handled: true, reason: "accepted" }
+    : pairingChangedResult("agent.request");
+}
+
+function nodeAgentRequestKey(nodeId: string, idempotencyKey: string): string {
+  return `node-agent:${nodeId}:${idempotencyKey}`;
+}
+
 export async function admitNodeAgentRequest(params: {
   ctx: Pick<NodeEventContext, "deps" | "logGateway" | "dedupe">;
   nodeId: string;
@@ -29,7 +50,7 @@ export async function admitNodeAgentRequest(params: {
     }
     let settle: (() => void) | undefined;
     if (params.idempotencyKey) {
-      const requestKey = `node-agent:${params.nodeId}:${params.idempotencyKey}`;
+      const requestKey = nodeAgentRequestKey(params.nodeId, params.idempotencyKey);
       if (params.ctx.dedupe.has(requestKey)) {
         admission.resolve(true);
         await params.discardMedia();
