@@ -196,6 +196,21 @@ describe("command explainer tree-sitter runtime", () => {
     expect(topLevelCommands[3]?.span.startPosition).toEqual({ row: 1, column: 0 });
   });
 
+  it("inspects a conditional after a pipeline and a heredoc without a stdin dash", async () => {
+    const source =
+      "echo one | cat | head # comment\ncat <<END other && bash +c -- '$0 \"$@\"' ./report 'one two' ''\nbody λ\nEND";
+    const { topLevelCommands, operators, risks } = await explainShellCommand(source);
+    expect(topLevelCommands.slice(2).map((step) => step.argv)).toEqual([
+      ["head"],
+      ["cat", "other"],
+      ["bash", "+c", "--", '$0 "$@"', "./report", "one two", ""],
+    ]);
+    expect(operators?.map((op) => op.kind)).toEqual(["pipe", "pipe", "newline-sequence", "and"]);
+    expect(risks.map((risk) => risk.kind)).toEqual(["heredoc", "shell-wrapper"]);
+    const operand = topLevelCommands[3]!.argvSpans![1]!;
+    expect(source.slice(operand.startIndex, operand.endIndex)).toBe("other");
+  });
+
   it("keeps ordered stdin and the following literal command in a nested pipeline script", async () => {
     const source = String.raw`bash -c 'echo one | cat | head
 cat first - <<EOF
@@ -264,6 +279,22 @@ printf "%s" '\''part*'\'''`;
       expect(explanation.operators?.at(-1)?.kind).toBe("and");
     },
   );
+
+  it("keeps a descriptor close inside the command before a recovered shell payload", async () => {
+    const left = "cat other 2>&-";
+    const source = `${left} && bash -c 'echo one | cat | head\ncat - <<END && echo ok\nbody\nEND'`;
+    const result = await explainShellCommand(source);
+    const first = result.topLevelCommands[0]!;
+    expect(first.argv).toEqual(["cat", "other"]);
+    expect(source.slice(first.span.startIndex, first.span.endIndex)).toBe(left);
+    expect(result.operators?.map((op) => op.kind)).toEqual([
+      "and",
+      "pipe",
+      "pipe",
+      "newline-sequence",
+      "and",
+    ]);
+  });
 
   it("separates a continued comment from the following command", async () => {
     const explanation = await explainShellCommand(

@@ -585,12 +585,13 @@ function heredocBody(redirect: TreeSitterNode, source: string) {
 function recoverRedirectArguments(
   statement: TreeSitterNode,
   source: string,
+  output: MutableExplanation,
   state: WalkState,
 ): WalkState["redirected"] {
   const redirects = statement.childrenForFieldName("redirect");
   const last = redirects.at(-1);
   const heredoc = last?.type === "heredoc_redirect" ? last : undefined;
-  if ((!heredoc && !state.inspectRedirects) || statement.hasError) {
+  if (statement.hasError) {
     return;
   }
   let command = statement.childForFieldName("body");
@@ -602,6 +603,10 @@ function recoverRedirectArguments(
     command = command.lastChild;
   }
   if (command?.type !== "command") {
+    return;
+  }
+  if (!heredoc && !state.inspectRedirects) {
+    output.unclaimedRedirect ||= last?.type === "file_redirect";
     return;
   }
   const args: ArgumentNode[] = [];
@@ -2281,11 +2286,12 @@ function walkHeredocConditional(
       return false;
     }
     const statement = header.parent;
-    const recovered = statement && recoverRedirectArguments(statement, source, adjustedState);
+    const recovered =
+      statement && recoverRedirectArguments(statement, source, output, adjustedState);
     if (
       !statement ||
       !recovered ||
-      recovered.gapBefore === undefined ||
+      (recovered.gapBefore === undefined && !adjustedState.inspectRedirects) ||
       !recovered.owners.has(header.id)
     ) {
       return false;
@@ -2351,7 +2357,7 @@ function walk(
       const redirected =
         header?.statement === node.id
           ? header.recovered
-          : recoverRedirectArguments(node, source, state);
+          : recoverRedirectArguments(node, source, output, state);
       if (redirected) {
         output.recoveredSyntax ||= redirected.gapBefore !== undefined;
         state = { ...state, redirected };
