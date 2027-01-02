@@ -19,15 +19,21 @@ import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const cases = [
-  { name: "is answered after its turn failed once", restart: false, goal: false },
-  { name: "is answered after its turn failed once and a restart", restart: true, goal: false },
-  { name: "reaches a goal chat once before the goal advances", restart: false, goal: true },
+  { name: "command result is answered after its turn failed once" },
+  { name: "command result is answered after its turn failed once and a restart", restart: true },
+  { name: "command result reaches a goal chat once before the goal advances", goal: true },
+  { name: "helper result is answered after its turn failed once", helper: true },
+  {
+    name: "helper result is answered after its turn failed once and a restart",
+    helper: true,
+    restart: true,
+  },
 ];
 
 it.skipIf(process.platform === "win32").for(cases)(
-  "a command result $name",
+  "a $name",
   { timeout: 180_000 },
-  async ({ restart, goal }, { signal }) => {
+  async ({ restart = false, goal = false, helper = false }, { signal }) => {
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     const sessionKey = "agent:main:main";
@@ -91,14 +97,21 @@ it.skipIf(process.platform === "win32").for(cases)(
               } else {
                 reply("RESULT_ANSWERED");
               }
+            } else if (!text.includes("RUN_COMMAND")) {
+              reply("COMMAND_RESULT_READY");
             } else {
               commands++;
               callTools([
                 ...(goal ? [{ name: "create_goal", args: { objective: "Use the result" } }] : []),
-                {
-                  name: "exec",
-                  args: { command: "sleep 3; printf 'COMMAND_RESULT_%s' READY", background: true },
-                },
+                helper
+                  ? { name: "sessions_spawn", args: { task: "Report the marker" } }
+                  : {
+                      name: "exec",
+                      args: {
+                        command: "sleep 3; printf 'COMMAND_RESULT_%s' READY",
+                        background: true,
+                      },
+                    },
                 { name: "sessions_yield", args: {} },
               ]);
             }
@@ -110,7 +123,7 @@ it.skipIf(process.platform === "win32").for(cases)(
       buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
     );
     const instance = await createOpenClawTestInstance({
-      name: `exec-result-retry-${restart}-${goal}`,
+      name: `result-retry-${helper}-${restart}-${goal}`,
       signal,
       config: goal
         ? {

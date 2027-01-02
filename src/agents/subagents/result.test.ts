@@ -432,6 +432,21 @@ describe("silent and private helpers", () => {
     expect(options?.unansweredText).toBeUndefined();
   });
 
+  it("a private result in a chat an agent started can still reach its reader", async () => {
+    const key = "agent:main:dashboard:child-chat";
+    const { text, options } = await deliver({
+      completionTarget: "parent",
+      requesterSessionKey: key,
+      requesterOrigin: { channel: "webchat", to: key },
+    });
+
+    expect(options).toMatchObject({
+      deliver: false,
+      deliveryContext: { channel: "webchat", to: key },
+    });
+    expect(text).toContain("send it through an available, permitted messaging tool");
+  });
+
   it("a parent that paused for a private result answers its user", async () => {
     const { saved, wake, options } = await deliver({
       completionTarget: "parent",
