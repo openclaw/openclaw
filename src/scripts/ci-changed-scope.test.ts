@@ -24,6 +24,8 @@ it.each([
   ["scripts/test-macos-mlx-native.mts", true],
   ["scripts/lib/macos-mlx-native/foundation-admission.swift", true],
   ["scripts/lib/macos-mlx-native/process.mts", true],
+  ["scripts/lib/managed-child-process.mts", true],
+  ["scripts/lib/managed-child-process-extra.mts", false],
   ["test/scripts/macos-mlx-native-process.test.ts", true],
   ["test/scripts/macos-mlx-native.test-support.ts", true],
   ["scripts/lib/macos-mlx-native-unrelated.mts", false],

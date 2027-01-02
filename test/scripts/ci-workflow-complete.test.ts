@@ -854,6 +854,8 @@ ${check.run}
     ["workflow_dispatch", true, "scripts/test-macos-mlx-native.mts", true],
     ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/metal-capability.swift", true],
     ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/helper.mts", true],
+    ["workflow_dispatch", true, "scripts/lib/managed-child-process.mts", true],
+    ["workflow_dispatch", false, "scripts/lib/managed-child-process.mts", false],
     ["workflow_dispatch", true, "test/fixtures/macos-mlx-native/bad.Package.resolved", true],
     ["workflow_dispatch", true, ".github/workflows/ci.yml", true],
     ["workflow_dispatch", true, "scripts/ci-changed-scope.mjs", true],

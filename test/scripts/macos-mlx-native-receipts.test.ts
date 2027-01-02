@@ -233,8 +233,8 @@ describe("native Foundation download probe", () => {
     expect(source).toContain("URLSession(configuration: original.configuration, delegate: self");
     expect(source).toContain("session.downloadTask(with: url)");
     expect(source).toContain("didFinishDownloadingTo location: URL");
-    before(source, "temporary == platformTemporary", "moveItem(at: location");
-    before(source, "data.count <= 680 - bytes.count", "bytes.append(data)");
+    before(source, "temporary == self.platformTemporary", "moveItem(at: location");
+    before(source, "data.count <= 680 - self.bytes.count", "self.bytes.append(data)");
     expect(source).toContain("totalBytesWritten <= 680");
     expect(source).toContain("callback-move-or-read");
     expect(source).not.toMatch(

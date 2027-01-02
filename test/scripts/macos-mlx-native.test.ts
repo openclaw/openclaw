@@ -118,6 +118,48 @@ describe("native MLX proof scope", () => {
     });
   });
 
+  it.each([
+    ["network-denied", "network-connected", true],
+    ["network-connected", "network-connected", false],
+    ["", "network-connected", false],
+    ["network-denied", "network-denied", false],
+  ] as const)(
+    "checks the same scratch probe offline (%s) and online (%s)",
+    async (offline, online, admitted) => {
+      const { run, scenario } = selected();
+      const probe = path.join(run.scratch, "metal-capability");
+      vi.spyOn(scenario.foundation, "sandbox").mockImplementation((argv, connected) => [
+        connected ? "online" : "offline",
+        ...argv,
+      ]);
+      const command = vi.spyOn(run, "command").mockImplementation(async (argv) => {
+        if (argv.at(-1) === "required") {
+          return "MLX Metal device: available\nMLX Metal library: available";
+        }
+        if (argv[0] === "offline") {
+          return offline;
+        }
+        return argv[0] === "online" ? online : "network-connected";
+      });
+      const check = scenario.controls({ ...fixed, probe });
+      if (!admitted) {
+        await expect(check).rejects.toThrow("sandbox network control expected");
+        return;
+      }
+      await expect(check).resolves.toMatchObject({ onlineProfileNetwork: "positive" });
+      const port = command.mock.calls[0]![0].at(-1);
+      expect(port).toMatch(/^\d+$/u);
+      const connection = [probe, "--loopback", port];
+      expect(command.mock.calls.map(([argv]) => argv)).toEqual([
+        connection,
+        ["offline", ...connection],
+        connection,
+        ["online", ...connection],
+        ["offline", probe, fixed.library, "required"],
+      ]);
+    },
+  );
+
   it("admits platform staging before extended controls and skips HTTP warmup", async () => {
     const { run, scenario, build } = selected();
     const staging = vi

@@ -44,21 +44,6 @@ function verifySnapshot(dir: string) {
   assert(data.revision === revision, "native snapshot revision mismatch");
 }
 
-const connectionProbe = `
-const net = require("node:net");
-const [port,expected] = process.argv.slice(1);
-const socket = net.connect(Number(port), "127.0.0.1");
-socket.setTimeout(3000,()=>socket.destroy(new Error("control timed out")));
-socket.once("connect",()=>{
-  socket.destroy();
-  if(expected==="deny")process.exitCode=1;
-});
-socket.once("error",error=>{
-  if(expected==="deny" && (error.code==="EACCES" || error.code==="EPERM"))console.log("network-denied");
-  else process.exitCode=1;
-});
-`;
-
 export class Scenario {
   readonly run: NativeRun;
   readonly foundation: Foundation;
@@ -135,11 +120,13 @@ export class Scenario {
       await once(server, "listening", { signal: run.signal });
       const address = server.address();
       assert(address && typeof address !== "string");
-      const args = [process.execPath, "-e", connectionProbe, String(address.port)];
-      const connect = (argv: string[]) => run.command(argv, 10, run.checkout, env);
+      const args = [variant.probe, "--loopback", String(address.port)];
+      const connect = async (argv: string[], expected = "network-connected") => {
+        const result = await run.command(argv, 10, run.checkout, env);
+        assert(result === expected, "sandbox network control expected " + expected);
+      };
       await connect(args);
-      const denied = await connect(foundation.sandbox([...args, "deny"]));
-      assert(denied === "network-denied", "offline denial control failed");
+      await connect(foundation.sandbox(args), "network-denied");
       await connect(args);
       await connect(foundation.sandbox(args, true));
     } finally {

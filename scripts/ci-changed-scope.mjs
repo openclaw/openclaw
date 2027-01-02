@@ -651,6 +651,7 @@ export function hasMlxNativeProofInputs(changedPaths) {
       (file) =>
         MLX_SETTINGS_PROOF_INPUTS.has(file) ||
         file === "test/fixtures/macos-mlx-native/bad.Package.resolved" ||
+        file === "scripts/lib/managed-child-process.mts" ||
         file.startsWith("scripts/lib/macos-mlx-native/") ||
         file === "test/scripts/macos-mlx-native.test-support.ts" ||
         /^test\/scripts\/macos-mlx-native-[\w-]+\.test\.ts$/u.test(file) ||

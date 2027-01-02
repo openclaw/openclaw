@@ -17,7 +17,8 @@ vi.mock("node:child_process", async (original) => ({
   ...(await original<typeof import("node:child_process")>()),
   spawn: control.spawn,
 }));
-vi.mock("../../scripts/lib/managed-child-process.mts", () => ({
+vi.mock("../../scripts/lib/managed-child-process.mts", async (original) => ({
+  ...(await original<typeof import("../../scripts/lib/managed-child-process.mts")>()),
   inspectManagedProcessGroup: control.inspect,
   terminateManagedChild: control.terminate,
 }));
