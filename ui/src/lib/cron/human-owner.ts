@@ -96,6 +96,7 @@ export function cronLostAccess(
     case "channel-access-ended":
       return "channel";
     case "requester-access-ended":
+    case "sign-in-ended":
       return "access";
     case "role-denies":
     case "agent-not-in-role":

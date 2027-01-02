@@ -6,7 +6,7 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
-import { resolveMediaFactLocalRef } from "../../agents/embedded-agent-runner/run/images.media-refs.js";
+import { resolveMediaFactLocalRef } from "../../agents/media-fact-local-ref.js";
 import { executeAgentTurn } from "../../auto-reply/reply/agent-runner-execution.js";
 import { createFollowupRunner } from "../../auto-reply/reply/followup-runner.js";
 import { enqueueFollowupRun } from "../../auto-reply/reply/queue.js";
