@@ -10830,6 +10830,68 @@ struct ChatViewModelTests {
 
         await send?.value
         #expect(await transport.calls.sentRunIds.last != nil)
+        #expect(await transport.calls.sentThinkingLevels == ["off"])
+    }
+
+    @Test func `cold live send omits thinking when sessions list omits live chat despite off-only roster defaults`() async throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        let history = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [],
+            thinkingLevel: nil)
+        let offOnlyDefaults = OpenClawChatSessionsDefaults(
+            modelProvider: "openai",
+            model: "gpt-off-only",
+            contextTokens: nil,
+            thinkingLevels: [OpenClawChatThinkingLevelOption(id: "off", label: "Off")],
+            thinkingDefault: "off")
+        let sessions = sessionsResponse(
+            [sessionEntry(key: "other", updatedAt: now)],
+            ts: now,
+            defaults: offOnlyDefaults)
+        let models = [
+            modelChoice(id: "gpt-off-only", name: "GPT Off Only", provider: "openai", reasoning: false),
+        ]
+
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [history],
+            sessionsResponses: [sessions],
+            modelResponses: [models]))
+
+        let send = await sendUserMessage(vm, text: "hello opus")
+        await send?.value
+        #expect(await transport.calls.sentThinkingLevels == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
+    }
+
+    @Test func `cold live send omits thinking when sessions list omits live chat despite multi-level roster defaults`() async throws {
+        let now = Date().timeIntervalSince1970 * 1000
+        let history = OpenClawChatHistoryPayload(
+            sessionKey: "main",
+            sessionId: "sess-main",
+            messages: [],
+            thinkingLevel: nil)
+        let multiLevelDefaults = OpenClawChatSessionsDefaults(
+            modelProvider: "openai",
+            model: "gpt-5.4",
+            contextTokens: nil,
+            thinkingLevels: [
+                OpenClawChatThinkingLevelOption(id: "low", label: "Low"),
+                OpenClawChatThinkingLevelOption(id: "medium", label: "Medium"),
+                OpenClawChatThinkingLevelOption(id: "high", label: "High"),
+            ],
+            thinkingDefault: "low")
+        let sessions = sessionsResponse(
+            [sessionEntry(key: "other", updatedAt: now)],
+            ts: now,
+            defaults: multiLevelDefaults)
+
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [history],
+            sessionsResponses: [sessions]))
+
+        let send = await sendUserMessage(vm, text: "hello opus")
+        await send?.value
         #expect(await transport.calls.sentThinkingLevels == [OpenClawChatViewModel.inheritedThinkingLevelForSend])
     }
 

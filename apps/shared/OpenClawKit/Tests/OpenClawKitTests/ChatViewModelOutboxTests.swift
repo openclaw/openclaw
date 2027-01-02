@@ -4311,4 +4311,30 @@ extension ChatViewModelOutboxTests {
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentThinkingLevels == [explicitLevel])
     }
+
+    @Test func `offline queue preserves gateway-confirmed off from live history when sessions list omits the queued chat`() async throws {
+        let (store, _, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let transport = OutboxTestTransport(healthy: true, sessions: [])
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+
+        await MainActor.run { vm.load() }
+        try await waitForOutboxState { vm.hasAppliedLiveHistory && vm.hasConfirmedThinkingLevel }
+        #expect(await MainActor.run { !vm.prefersExplicitThinkingLevel && vm.preferredThinkingLevel == "off" })
+
+        await transport.state.update { $0.healthy = false }
+        transport.emit(.health(ok: false))
+        try await waitForOutboxState { !vm.healthOK }
+
+        try await sendWhileOffline(vm, text: "confirmed off from live history")
+        #expect(await store.loadCommands().map(\.thinking) == ["off"])
+
+        let sendGate = OutboxTestGate()
+        await transport.state.update { $0.sendGate = sendGate }
+        await transport.goOnline()
+        try await finishOutboxFlush(vm, at: sendGate)
+
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.sentThinkingLevels == ["off"])
+    }
 }

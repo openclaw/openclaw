@@ -596,6 +596,7 @@ public final class OpenClawChatViewModel {
     }
 
     var prefersExplicitThinkingLevel: Bool
+    var hasConfirmedThinkingLevel: Bool
     private let onSessionChanged: (@MainActor (String) -> Void)?
     let onThinkingLevelChanged: (@MainActor @Sendable (String) -> Void)?
     let onThinkingPreferenceChanged: (@MainActor @Sendable (String?) -> Void)?
@@ -716,6 +717,7 @@ public final class OpenClawChatViewModel {
     var acceptedSettingsPatchResultsByTarget: [ModelPatchTarget: OpenClawChatModelPatchResult] = [:]
     var acceptedPreferredThinkingLevelsByTarget: [ModelPatchTarget: String] = [:]
     var acceptedExplicitThinkingPreferencesByTarget: [ModelPatchTarget: Bool] = [:]
+    var acceptedConfirmedThinkingLevelsByTarget: [ModelPatchTarget: Bool] = [:]
     var acceptedThinkingOverrideClearedByTarget: [ModelPatchTarget: Bool] = [:]
     private(set) var isCompacting = false
     private var lastCompactAt: Date?
@@ -918,6 +920,7 @@ public final class OpenClawChatViewModel {
         self.preferredThinkingLevel = initialResolvedThinkingLevel
         self.thinkingLevelOptions = []
         self.prefersExplicitThinkingLevel = normalizedThinkingLevel != nil
+        self.hasConfirmedThinkingLevel = normalizedThinkingLevel != nil
         let initialThinkingPreference = PreferenceState(
             level: initialResolvedThinkingLevel,
             isExplicit: normalizedThinkingLevel != nil)
@@ -1806,6 +1809,9 @@ extension OpenClawChatViewModel {
         replaceMessages(retained)
         self.isShowingCachedTranscript = !retained.isEmpty
         self.hasAppliedLiveHistory = false
+        if !self.prefersExplicitThinkingLevel {
+            self.hasConfirmedThinkingLevel = false
+        }
         self.retainedActiveSession = nil
         self.pendingLocalUserEchoMessageIDsByRunID.removeAll()
         self.runMessageScopesByRunID.removeAll()
@@ -2032,6 +2038,7 @@ extension OpenClawChatViewModel {
             self.acceptedSettingsPatchResultsByTarget.removeValue(forKey: target)
             self.acceptedPreferredThinkingLevelsByTarget.removeValue(forKey: target)
             self.acceptedExplicitThinkingPreferencesByTarget.removeValue(forKey: target)
+            self.acceptedConfirmedThinkingLevelsByTarget.removeValue(forKey: target)
             self.acceptedThinkingOverrideClearedByTarget.removeValue(forKey: target)
             self.acceptedVerboseLevelsByTarget.removeValue(forKey: target)
             self.acceptedFastModesByTarget.removeValue(forKey: target)
@@ -2140,6 +2147,7 @@ extension OpenClawChatViewModel {
            let thinkingLevel = Self.normalizedThinkingLevel(patchResult?.thinkingLevel)
         {
             self.preferredThinkingLevel = thinkingLevel
+            self.hasConfirmedThinkingLevel = true
         }
         if let thinkingLevel = Self.normalizedThinkingLevel(patchResult?.thinkingLevel) {
             updateCurrentSessionThinkingLevel(thinkingLevel, sessionKey: modelStateKey)

@@ -37,9 +37,11 @@ extension OpenClawChatViewModel {
         }
         if acceptedExplicitThinkingPreferencesByTarget[target] == nil {
             acceptedExplicitThinkingPreferencesByTarget[target] = prefersExplicitThinkingLevel
+            acceptedConfirmedThinkingLevelsByTarget[target] = hasConfirmedThinkingLevel
             acceptedThinkingOverrideClearedByTarget[target] = currentSessionEntry()?.thinkingLevel == nil
         }
         prefersExplicitThinkingLevel = !clearsOverride
+        hasConfirmedThinkingLevel = !clearsOverride
         preferredThinkingLevel = next
         thinkingLevel = next
         self.syncThinkingLevelOptions()
@@ -83,6 +85,7 @@ extension OpenClawChatViewModel {
                 self.acceptedSettingsPatchResultsByTarget[target] = acceptedResult
                 self.acceptedPreferredThinkingLevelsByTarget[target] = acceptedLevel
                 self.acceptedExplicitThinkingPreferencesByTarget[target] = !clearsOverride
+                self.acceptedConfirmedThinkingLevelsByTarget[target] = !clearsOverride
                 self.acceptedThinkingOverrideClearedByTarget[target] = clearsOverride
                 self.lastSuccessfulSettingsPatchRequestIDsByTarget[target] = requestID
                 self.lastSuccessfulThinkingOverrideClearedByTarget[target] = clearsOverride
@@ -112,6 +115,8 @@ extension OpenClawChatViewModel {
                 exactMatchOnly: state.exactMatchOnly)
             guard !state.exactMatchOnly else { return }
             self.prefersExplicitThinkingLevel = self.acceptedExplicitThinkingPreferencesByTarget[target] ?? false
+            self.hasConfirmedThinkingLevel = self.acceptedConfirmedThinkingLevelsByTarget[target]
+                ?? self.prefersExplicitThinkingLevel
             self.preferredThinkingLevel = self.acceptedPreferredThinkingLevelsByTarget[target] ?? acceptedLevel
             self.thinkingLevel = acceptedLevel
             self.syncThinkingLevelOptions()
@@ -209,12 +214,11 @@ extension OpenClawChatViewModel {
     nonisolated static let inheritedThinkingLevelForSend = ""
 
     /// Thinking level captured for a live send or durable outbox row.
-    /// Keeps an explicit user choice (including deliberate `"off"`) and any
-    /// gateway-applied non-off level, while representing an unchosen cold `"off"`
-    /// seed as `inheritedThinkingLevelForSend` (`""`) so capture and replay
-    /// without a matching session row omit `thinking` instead of forcing `"off"`.
+    /// Keeps explicit user choices and Gateway-confirmed levels (including
+    /// `"off"` confirmed via live history), while representing the unchosen
+    /// cold `"off"` seed as `inheritedThinkingLevelForSend` (`""`).
     var storedThinkingLevelForSend: String {
-        if self.prefersExplicitThinkingLevel {
+        if self.prefersExplicitThinkingLevel || self.hasConfirmedThinkingLevel {
             return self.preferredThinkingLevel
         }
         if Self.normalizedThinkingLevel(self.preferredThinkingLevel) != "off" {
@@ -243,10 +247,8 @@ extension OpenClawChatViewModel {
                 agentID: agentID,
                 sessionRoutingContract: sessionRoutingContract)
             // Sessions absent from the loaded list resolve to no metadata and fail
-            // open for existing levels. An inherited capture stays empty so the
-            // Gateway applies its own default instead of rejecting an unchosen Off.
-            // Ultra is new enough that an older or truncated list must use its
-            // shipped High meaning until advertised.
+            // open for existing levels. Ultra is new enough that an older or
+            // truncated list must use its shipped High meaning until advertised.
             session = sessionEntryForThinking(
                 sessionKey: sessionKey,
                 canonicalSessionKey: canonicalSessionKey,
@@ -267,10 +269,21 @@ extension OpenClawChatViewModel {
             modelChoice = self.selectedModelChoice(for: session)
             target = currentModelPatchTarget()
         }
+        let effectiveModelChoice: OpenClawChatModelChoice?
+        let effectiveDefaults: OpenClawChatSessionsDefaults?
+        if normalizedStored == nil, session == nil {
+            effectiveModelChoice = self.modelSelectionID != Self.defaultModelSelectionID
+                ? self.modelChoices.first(where: { $0.selectionID == self.modelSelectionID })
+                : nil
+            effectiveDefaults = nil
+        } else {
+            effectiveModelChoice = modelChoice
+            effectiveDefaults = self.sessionDefaults
+        }
         let profile = OpenClawChatThinkingProfile.resolve(
-            session: session, defaults: self.sessionDefaults, model: modelChoice)
+            session: session, defaults: effectiveDefaults, model: effectiveModelChoice)
         let options = profile?.levels ?? []
-        if Self.reasoningOptOutForcesOff(modelChoice, options: options) ||
+        if Self.reasoningOptOutForcesOff(effectiveModelChoice, options: options) ||
             (!options.isEmpty && options.allSatisfy { $0.id == "off" })
         {
             return "off"

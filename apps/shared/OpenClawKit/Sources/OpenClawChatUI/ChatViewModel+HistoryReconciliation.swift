@@ -1103,6 +1103,7 @@ extension OpenClawChatViewModel {
             : nil
         if let level = appliedThinkingLevel {
             self.preferredThinkingLevel = level
+            self.hasConfirmedThinkingLevel = true
             self.thinkingLevel = level
         }
         if syncThinkingOptions || appliedThinkingLevel != nil {
