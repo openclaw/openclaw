@@ -19,7 +19,11 @@ import {
   mergeRedactionEdits,
   type RedactionEdit,
 } from "./redact-edit-composition.js";
-import { isPlainRedactableObject, serializeRedactionRecord } from "./redact-json-tokens.js";
+import {
+  isPlainRedactableObject,
+  readBatchTokens,
+  serializeRedactionRecord,
+} from "./redact-json-tokens.js";
 import {
   redactJsonRecord,
   type RedactionMessage,
@@ -1178,7 +1182,9 @@ export function redactLogRecordForTransport(
               },
             },
             {
-              patterns: resolved.patterns,
+              patterns: resolved.patterns.filter(
+                (pattern) => pattern !== BARE_PASS_ASSIGNMENT_MATCHER,
+              ),
               ...(resolved.patterns === defaultResolvedPatterns ? { couldMatch } : {}),
             },
           ],
@@ -1222,6 +1228,32 @@ export function getDefaultRedactPatterns(): RedactPattern[] {
   return [...backendPatterns.defaultPatterns];
 }
 
+function visitRawLogPatternMatches(
+  input: string,
+  pattern: ResolvedRedactPattern,
+  visit: Parameters<typeof visitRedactMatches>[2],
+): void {
+  let raw: ReturnType<typeof readBatchTokens> | undefined;
+  let index = 0;
+  visitRedactMatches(input, pattern, (match) => {
+    raw ??= readBatchTokens(input, {
+      value: { structured: false, primitiveMask: false },
+      children: new Map(),
+    }).filter((token) => token.raw);
+    for (;;) {
+      const token = raw[index];
+      if (!token || token.end > match.offset) {
+        break;
+      }
+      index++;
+    }
+    const token = raw[index];
+    if (token && match.offset >= token.start) {
+      visit(match, pattern);
+    }
+  });
+}
+
 export function redactSensitiveLines(
   lines: string[],
   resolved: ResolvedRedactOptions,
@@ -1263,7 +1295,21 @@ export function redactSensitiveLines(
       })
       .join("\n"),
     { value: { structured: false, primitiveMask: false }, children: new Map() },
-    [[], [{ patterns: [...preparationPatterns, ...resolved.patterns] }]],
+    [
+      [],
+      [
+        {
+          patterns: [
+            ...preparationPatterns,
+            ...resolved.patterns.filter((pattern) => pattern !== BARE_PASS_ASSIGNMENT_MATCHER),
+          ],
+        },
+        {
+          patterns: resolved.patterns.filter((pattern) => pattern === BARE_PASS_ASSIGNMENT_MATCHER),
+          visitMatches: visitRawLogPatternMatches,
+        },
+      ],
+    ],
     prepareRedactionCapture,
     () => [],
     () => [],
