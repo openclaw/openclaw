@@ -18,7 +18,7 @@ import { readPresenceEntries } from "../../app/user-profile.ts";
 import { Icon } from "../../components/solid/icon.tsx";
 import { LearnMoreLink, SettingsPageHeader } from "../../components/solid/settings-ui.tsx";
 import { SettingsWorkspace } from "../../components/solid/settings-workspace.tsx";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { currentConfigObject, currentConfigRead } from "../../lib/config/config-state-model.ts";
 import { isMissingOperatorReadScopeError } from "../../lib/gateway-errors.ts";
 import { presenceConnectivitySignature } from "../../lib/nodes/inventory.ts";
 import {
@@ -87,6 +87,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let execApprovalsTarget: "gateway" | "node" = "gateway";
   let execApprovalsTargetNodeId: string | null = null;
   let routeDataInitialized = false;
+  let configReadEpoch: number | undefined;
+  let presenceReadEpoch: number | undefined;
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
   const pageData = projectMutableSource(
@@ -120,6 +122,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     onError: (error) => {
       if (isMissingOperatorReadScopeError(error)) {
         updatePresence([]);
+      } else {
+        presenceReadEpoch = undefined;
       }
     },
   });
@@ -254,11 +258,47 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function setRouteData(data: DevicesRouteData | undefined) {
     applyRouteData(data);
-    if (data && gatewayBinding.connected && gatewayBinding.isRouteDataCurrent(data)) {
-      void context.runtimeConfig.refresh({ background: true }).catch(() => undefined);
+    const epoch = gatewayBinding.readEpoch();
+    if (
+      data &&
+      gatewayBinding.connected &&
+      gatewayBinding.isRouteDataCurrent(data) &&
+      configReadEpoch !== epoch
+    ) {
+      configReadEpoch = epoch;
+      const retryOnNextPresentation = () => {
+        if (configReadEpoch === epoch) {
+          configReadEpoch = undefined;
+        }
+      };
+      void context.runtimeConfig
+        .refresh({ background: true })
+        .then(async () => {
+          const state = context.runtimeConfig.state;
+          const read = currentConfigRead(state);
+          if (read && !(await read.settled).ok && currentConfigRead(state) === read) {
+            retryOnNextPresentation();
+          }
+        })
+        .catch(retryOnNextPresentation);
     }
     ensureInitialData();
     publishData();
+  }
+
+  function refreshPresence(snapshot: ApplicationGatewaySnapshot) {
+    const epoch = gatewayBinding.readEpoch();
+    if (presenceReadEpoch === epoch) {
+      return;
+    }
+    const initialPresence = readPresenceEntries(snapshot.hello?.snapshot);
+    if (initialPresence && canRead) {
+      updatePresence(initialPresence);
+    }
+    if (gatewayBinding.connected && canRead) {
+      presenceReadEpoch = epoch;
+      void presenceTask.run();
+    }
   }
 
   let savedHash: string | undefined;
@@ -297,6 +337,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
         const entries = event.event === "presence" ? readPresenceEntries(event.payload) : null;
         if (entries && canRead) {
           presenceTask.cancel();
+          presenceReadEpoch = gatewayBinding.readEpoch();
           if (updatePresence(entries)) {
             if (canManagePairing) {
               void refreshDeviceInventory(true);
@@ -340,11 +381,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       snapshot.client &&
       (change.identityChanged || change.connectionChanged)
     ) {
-      const initialPresence = readPresenceEntries(snapshot.hello?.snapshot);
-      if (initialPresence && canRead) {
-        updatePresence(initialPresence);
-      }
-      void presenceTask.run();
+      refreshPresence(snapshot);
       refreshNodeInventory(true);
       if (
         change.becameConnected &&
@@ -374,6 +411,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     inventoryActions.retire();
     dataState.requestGeneration = gatewayBinding.epoch;
     dataState.nodesLoading = false;
+    dataState.nodesLoaded = false;
     dataState.nodesQueuedRefresh = "none";
     dataState.devicesLoading = false;
     dataState.devicesQueuedRefresh = "none";
@@ -403,6 +441,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     canManagePairing = nextPairing;
     if (!canRead) {
       dataState.nodes = [];
+      dataState.nodesLoaded = false;
       dataState.nodesLoadError = null;
       clearInventorySamples();
     }
@@ -432,10 +471,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       resetServerState(snapshot);
       syncAccess(snapshot);
       clearInventorySamples();
-      if (canRead) {
-        updatePresence(readPresenceEntries(snapshot.hello?.snapshot) ?? []);
-      }
-      void presenceTask.run();
+      refreshPresence(snapshot);
       return;
     }
     policyActions.retire();
@@ -446,11 +482,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       requestGeneration: gatewayBinding.epoch,
     };
     syncAccess(snapshot);
-    const initialPresence = readPresenceEntries(snapshot.hello?.snapshot);
-    if (initialPresence && canRead) {
-      updatePresence(initialPresence);
-    }
-    void presenceTask.run();
+    refreshPresence(snapshot);
   }
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
@@ -465,6 +497,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     });
     next.requestGeneration = gatewayBinding.epoch;
     dataState = next;
+    presenceReadEpoch = undefined;
+    configReadEpoch = undefined;
     presenceTask.cancel();
     systemInfoTask.cancel();
     environmentsTask.cancel();
@@ -503,7 +537,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     if (!pageState.connected || !pageState.client || !routeDataInitialized) {
       return;
     }
-    if (canRead && !pageState.nodes.length && !pageState.nodesLoading) {
+    if (canRead && !pageState.nodesLoaded && !pageState.nodes.length && !pageState.nodesLoading) {
       refreshNodeInventory();
     }
     if (canManagePairing && !pageState.devicesList && !pageState.devicesLoading) {

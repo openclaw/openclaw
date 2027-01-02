@@ -194,8 +194,8 @@ export function mountPage(
       void router.navigate("usage", {});
       flush();
     },
-    refreshPresentation() {
-      setPresentation({ routeData });
+    refreshPresentation(next: DevicesRouteData = routeData) {
+      setPresentation({ routeData: next });
       flush();
     },
     replaceGateway(next: ReturnType<typeof gatewayFixture>) {

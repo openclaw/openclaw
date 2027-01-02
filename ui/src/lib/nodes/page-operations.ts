@@ -62,6 +62,7 @@ type QueuedRefresh = "none" | "quiet" | "visible";
 
 type InventoryState = NodesRequestState & {
   nodesLoading: boolean;
+  nodesLoaded: boolean;
   nodesQueuedRefresh: QueuedRefresh;
   nodesLoadError: string | null;
   nodes: NodeListNode[];
@@ -96,6 +97,7 @@ export function createInitialDevicesState(
     connected: snapshot.connected ?? false,
     requestGeneration: 0,
     nodesLoading: false,
+    nodesLoaded: false,
     nodesQueuedRefresh: "none",
     nodesLoadError: null,
     nodes: [],
@@ -161,6 +163,7 @@ async function loadInventory(
       const res = await client.request<{ nodes: NodeListNode[] }>("node.list", {});
       if (isCurrentNodesRequest(state, client, generation)) {
         state.nodes = res.nodes;
+        state.nodesLoaded = true;
         state.nodesLoadError = null;
       }
     } else {
