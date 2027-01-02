@@ -137,6 +137,14 @@ export const callNodesGatewayCli = async (
       "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
     );
   }
+  if (
+    method === "node.pair.list" &&
+    (!isRecord(result) || !Array.isArray(result.pending) || !Array.isArray(result.paired))
+  ) {
+    throwExpectedCliError(
+      "Gateway returned an invalid node.pair.list response (expected pending and paired arrays). Retry, and if it persists, report the issue with the Gateway version.",
+    );
+  }
   return result;
 };
 

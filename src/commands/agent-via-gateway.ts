@@ -897,6 +897,7 @@ async function agentViaGatewayCommandWithTransientRetries(
 export async function agentCliCommand(opts: AgentCliOpts, runtime: RuntimeEnv) {
   for (const [flag, value] of [
     ["--agent", opts.agent],
+    ["--model", opts.model],
     ["--session-id", opts.sessionId],
     ["--session-key", opts.sessionKey],
     ["--to", opts.to],
