@@ -1,11 +1,9 @@
 import { calculateCost, streamSimple } from "openclaw/plugin-sdk/llm";
 import type { ProviderResolveDynamicModelContext } from "openclaw/plugin-sdk/plugin-entry";
-import { findConfiguredProviderModel } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import {
   applyModelCompatPatch,
   buildProviderReplayFamilyHooks,
-  type ModelDefinitionConfig,
   normalizeProviderId,
   resolveFamilyForwardCompatModel,
 } from "openclaw/plugin-sdk/provider-model-shared";
@@ -13,7 +11,6 @@ import {
   createPayloadPatchStreamWrapper,
   transformProviderStreamMessages,
 } from "openclaw/plugin-sdk/provider-stream-shared";
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { isFireworksKimiModelId } from "./model-id.js";
 import { applyFireworksConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -43,61 +40,6 @@ function isFireworksGlmModelId(modelId: string): boolean {
   return /^glm[-_.]/.test(lastSegment);
 }
 
-type FireworksModelContext = Pick<
-  ProviderResolveDynamicModelContext,
-  "provider" | "providerConfig" | "config" | "modelId"
->;
-
-function resolveConfiguredFireworksRow(ctx: FireworksModelContext) {
-  const { provider, modelId } = ctx;
-  const providers = ctx.config?.models?.providers;
-  const normalized = normalizeProviderId(provider);
-  const groups = new Map<string, ModelDefinitionConfig[]>([[provider, []]]);
-  let configured = ctx.providerConfig ?? providers?.[provider];
-  for (const [key, entry] of Object.entries(providers ?? {})) {
-    if (normalizeProviderId(key) !== normalized) {
-      continue;
-    }
-    configured ??= entry;
-    const id = key.trim();
-    const rows = groups.get(id) ?? [];
-    for (const model of entry.models ?? []) {
-      rows.push({
-        ...model,
-        api: model.api ?? entry.api,
-        baseUrl: normalizeOptionalString(model.baseUrl) ?? entry.baseUrl,
-      });
-    }
-    groups.set(id, rows);
-  }
-  for (const [id, models] of groups) {
-    const row = findConfiguredProviderModel({ models }, id, modelId);
-    if (row) {
-      if (row.api) {
-        return { configured, row };
-      }
-      break;
-    }
-  }
-  return { configured, row: findConfiguredProviderModel(configured, provider, modelId) };
-}
-
-function resolveNativePreferences(
-  ctx: FireworksModelContext,
-  fallback?: { api?: string; baseUrl?: string },
-) {
-  const { configured, row } = resolveConfiguredFireworksRow(ctx);
-  const route = {
-    api: row?.api ?? configured?.api ?? fallback?.api ?? "openai-completions",
-    baseUrl:
-      normalizeOptionalString(row?.baseUrl) ??
-      normalizeOptionalString(configured?.baseUrl) ??
-      normalizeOptionalString(fallback?.baseUrl) ??
-      FIREWORKS_BASE_URL,
-  };
-  return isFireworksNativeModel(route) ? (row?.compat ?? {}) : undefined;
-}
-
 function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
   const modelId = ctx.modelId.trim();
   if (!modelId || isFireworksCatalogModelId(modelId)) {
@@ -121,15 +63,18 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
               };
-          const preferences = resolveNativePreferences(ctx, template);
-          return preferences
+          const route = {
+            api: ctx.providerConfig?.api ?? template?.api ?? defaults?.api,
+            baseUrl: ctx.providerConfig?.baseUrl ?? template?.baseUrl ?? defaults?.baseUrl,
+          };
+          return isFireworksNativeModel(route)
             ? {
                 ...defaults,
                 compat: {
                   ...template?.compat,
-                  supportsUsageInStreaming: preferences.supportsUsageInStreaming ?? true,
-                  supportsPromptCacheKey: preferences.supportsPromptCacheKey ?? true,
-                  supportsLongCacheRetention: preferences.supportsLongCacheRetention ?? false,
+                  supportsUsageInStreaming: true,
+                  supportsPromptCacheKey: true,
+                  supportsLongCacheRetention: false,
                 },
               }
             : defaults;
@@ -175,14 +120,10 @@ export default defineSingleProviderPluginEntry({
       staticRun: async (ctx) => ({ provider: buildFireworksProvider(ctx.manifestModelDefaults) }),
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
-    normalizeResolvedModel: ({ model, provider, config }) => {
+    normalizeResolvedModel: ({ model, configuredCompat: preferences }) => {
       if (!isFireworksNativeModel(model)) {
         return model;
       }
-      const preferences = resolveNativePreferences(
-        { config, provider: provider ?? model.provider, modelId: model.id },
-        model,
-      );
       const normalized = applyModelCompatPatch(model, {
         supportsUsageInStreaming:
           preferences?.supportsUsageInStreaming ?? model.compat?.supportsUsageInStreaming ?? true,
