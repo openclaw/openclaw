@@ -13,7 +13,7 @@ metadata:
             {
               "id": "brew",
               "kind": "brew",
-              "formula": "steipete/tap/wacli",
+              "formula": "openclaw/tap/wacli",
               "bins": ["wacli"],
               "label": "Install wacli (brew)",
             },
@@ -39,6 +39,12 @@ Safety
 - Require explicit recipient + message text.
 - Confirm recipient + message before sending.
 - If anything is ambiguous, ask a clarifying question.
+
+Install
+
+- Homebrew: `brew install openclaw/tap/wacli`
+- Go, if Homebrew cannot add `openclaw/tap` and this host's policy allows building from source: `CGO_ENABLED=1 CGO_CFLAGS="-Wno-error=missing-braces" go install -tags sqlite_fts5 github.com/openclaw/wacli/cmd/wacli@latest`, with a C compiler installed and Go's bin directory on the Gateway's `PATH`
+- If Homebrew or Go is restricted on this host, ask its administrator to allow `openclaw/tap` or to install the `wacli` binary.
 
 Auth + sync
 

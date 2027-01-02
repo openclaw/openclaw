@@ -188,7 +188,7 @@ A guild entry with no `channels` map lets the bot work in every channel it can s
 }
 ```
 
-Channel entries override guild-level values, so a channel entry with `users: ["*"]` opens that one room to any sender. Entries match by channel ID, name, or slug. Channel IDs win; use them for emoji-only names and for entries that grant extra tools.
+Channel entries override guild-level values, so a channel entry with `users: ["*"]` opens that one room to any sender. Entries match by channel ID, name, or slug. Channel IDs win; use them for emoji-only names and for entries that grant extra tools. If OpenClaw can't link an entry's name to exactly this channel, an entry for a shortened name (`caf` for `#café`) or for another channel with the same name can only narrow the server's tools. An unlinked entry written as `#lobby` can set the tools, but for access it can only restrict: `lobby` or `*` has to allow the channel too, and the other settings, such as `requireMention`, come from that entry. If several unlinked entries match the channel's name, every one that lists `users` or `roles` must allow the sender, a disabled one blocks the channel, and the additional entries can only narrow the tools.
 
 A thread or forum post uses its parent channel's entry, including its tool policy, unless the thread ID has its own entry.
 

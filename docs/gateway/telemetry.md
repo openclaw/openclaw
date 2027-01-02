@@ -40,7 +40,9 @@ You cannot keep the hosted update check and turn off only its analytics record. 
 openclaw telemetry show
 ```
 
-It shows whether feature statistics are on and why, the endpoint, the last successful check, and a preview of the request. It sends nothing. Add `--json` for machine-readable output.
+It shows whether feature statistics are on and why, the endpoint, the last successful check, and a local preview of the request. It sends nothing. Add `--json` for machine-readable output.
+
+With feature statistics on, the plugin list and count can differ from what the Gateway sends. The Gateway reports enabled plugins loaded when it sends the request. Without an active plugin registry, the CLI uses plugin manifests and your configuration to determine which plugins are enabled. This lets you preview the request even when the Gateway is stopped.
 
 The preview does not include update outcomes or the location that the service adds.
 

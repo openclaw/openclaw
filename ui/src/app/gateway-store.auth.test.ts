@@ -22,6 +22,7 @@ import {
   GATEWAY_STORE_TEST_HELLO as HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
+import { savedOutboxPrefix } from "./plugin-recovery-storage.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
@@ -533,6 +534,15 @@ describe("createApplicationGateway authentication diagnostics", () => {
       pagination: { hasMore: false, completeSnapshot: true },
     });
     await snapshots.flush();
+    const queues = ["account-a", "account-b"].map(
+      (scope) => `${savedOutboxPrefix("ws://control.test", scope)}tab`,
+    );
+    const saved = () => queues.map((queue) => localStorage.getItem(queue));
+    const confirmAccount = (scope: string) => {
+      vi.spyOn(current(), "recoveryScope", "get").mockReturnValue(scope);
+      accept(hello(scope));
+      current().testOptions.onRecoveryScopeChange?.();
+    };
     const settings = { ...loadSettings(), gatewayUrl: "ws://control.test", token: "old-token" };
     const peerRecord: BootRecord = {
       version: 2,
@@ -561,6 +571,25 @@ describe("createApplicationGateway authentication diagnostics", () => {
         "peer transcript",
       ]);
       expect(localStorage.getItem(peerBootKey)).toBe(JSON.stringify(peerRecord));
+      queues.forEach((queue) => localStorage.setItem(queue, "{}"));
+      confirmAccount("account-a");
+      gateway.connect({ token: "new-token" });
+      expect(saved()).toEqual(["{}", "{}"]);
+      confirmAccount("account-b");
+      await vi.waitFor(() => expect(saved()).toEqual([null, "{}"]));
+      current().testOptions.onClose?.({
+        code: 1008,
+        reason: "unauthorized",
+        willRetry: false,
+        error: new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "unauthorized",
+          details: { code: ConnectErrorDetailCodes.AUTH_TOKEN_MISMATCH },
+        }),
+      });
+      confirmAccount("account-a");
+      await vi.dynamicImportSettled();
+      expect(saved()).toEqual([null, "{}"]);
     } finally {
       await clearStoredChatSnapshots();
     }

@@ -29,6 +29,7 @@ import { resolveSharedNativeLoginRoute } from "./harness/support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import { supportsExplicitNoAuthApi } from "./model-auth-markers.js";
 import { resolveSelectedModelCredential } from "./model-auth-selected-credential.js";
+import { createModelCatalogIdentityKeyResolver } from "./model-catalog-lookup.js";
 import {
   projectModelCatalogEntryForRoute,
   createConfiguredModelCatalogOverridesResolver,
@@ -43,7 +44,6 @@ import {
   createModelVisibilityPolicy,
   RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
 } from "./model-visibility-policy.js";
-import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 
 type ModelCatalogBrowseView = "default" | "configured" | "provider-config" | "all";
 

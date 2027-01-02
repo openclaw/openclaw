@@ -124,7 +124,6 @@ public struct OpenClawChatWindowShell: View {
                             assistantName: self.viewModel.selectedAgent?.displayName,
                             assistantAvatarText: self.viewModel.selectedAgent?.emoji,
                             assistantAvatarImage: image,
-                            showsAssistantAvatars: false,
                             composerChrome: .clean,
                             messagePlaceholder: self.viewModel.selectedAgent.map {
                                 String(format: String(localized: "Message %@…"), $0.displayName)

@@ -10,6 +10,7 @@ import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
+import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
 import {
@@ -22,7 +23,10 @@ import {
 
 installDiscordIngressTestRuntime();
 
-afterEach(() => setDiscordPolicyBindings("default", []));
+afterEach(() => {
+  setDiscordPolicyBindings("default", []);
+  clearDiscordChannelInfoCacheForTest();
+});
 
 type ProcessContext = NonNullable<Awaited<ReturnType<typeof buildDiscordMessageProcessContext>>>;
 
@@ -90,8 +94,8 @@ it.each([
     });
 
     for (const [senderId, expected] of [
-      ["222", { deny: ["exec"] }],
-      ["111", isThread ? { allow: ["read"] } : { deny: ["exec"] }],
+      ["222", isThread ? { deny: ["exec"] } : { allow: ["exec"], deny: ["exec"] }],
+      ["111", isThread ? { allow: ["read"] } : { allow: ["write"], deny: ["exec"] }],
     ] as const) {
       const message = createDiscordMessage({
         id: `100${senderId}`,
@@ -117,17 +121,7 @@ it.each([
       });
       expect(result).not.toBeNull();
       const payload = result!.ctxPayload;
-      const policy =
-        payload.ConversationToolPolicy ??
-        resolveDiscordGroupToolPolicy({
-          cfg,
-          accountId: payload.AccountId,
-          groupId: payload.NativeChannelId,
-          groupSpace: payload.GroupSpace,
-          groupChannel: payload.GroupChannel,
-          senderId: payload.SenderId,
-        });
-      expect(policy).toEqual(expected);
+      expect(turnPolicy(cfg, payload, channelId)).toEqual(expected);
     }
   });
 });
@@ -141,6 +135,9 @@ it.each<{
   arrival: DiscordGuildEntry;
   own?: DiscordGuildChannelConfig;
   parentByName?: DiscordGuildChannelConfig;
+  parentName?: string;
+  parentKey?: string;
+  current?: Record<string, DiscordGuildChannelConfig>;
   expected: ReturnType<typeof turnPolicy>;
 }>([
   { name: "a known parent", parentId: "246", arrival: serverDeny, expected: { deny: ["exec"] } },
@@ -164,6 +161,78 @@ it.each<{
     expected: { allow: ["read"] },
   },
   {
+    name: "a parent whose name has accents and spaces",
+    parentId: "246",
+    parentName: "Café Chat",
+    parentKey: "café-chat",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by its full name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "café",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent entry matched by its short name",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "caf",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"], deny: ["exec"] },
+  },
+  {
+    name: "a parent entry matched by ID",
+    parentId: "246",
+    parentKey: "246",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { allow: ["read"] },
+  },
+  {
+    name: "a parent named like another channel's ID",
+    parentId: "246",
+    parentName: "222222222222222222",
+    parentKey: "222222222222222222",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a parent named like another channel's # ID",
+    parentId: "246",
+    parentName: "222222222222222222",
+    parentKey: "#222222222222222222",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["read"] } },
+    expected: { deny: ["exec"] },
+  },
+  {
+    name: "a # parent that lists the sender",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "#café",
+    arrival: serverDeny,
+    parentByName: { users: ["111"], tools: { allow: ["exec"] } },
+    expected: { allow: ["exec"] },
+  },
+  {
+    name: "a parent entry replaced while the turn waits",
+    parentId: "246",
+    parentName: "café",
+    parentKey: "caf",
+    arrival: serverDeny,
+    parentByName: { tools: { allow: ["exec"] } },
+    current: { café: { tools: { allow: ["read"] } } },
+    expected: { allow: ["read"] },
+  },
+  {
     name: "its own entry and an unknown parent",
     arrival: serverDeny,
     own: { tools: { allow: ["read"] } },
@@ -171,7 +240,10 @@ it.each<{
   },
 ])("uses the current tool rules in a thread with $name", async (row) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = (server: DiscordGuildEntry): OpenClawConfig => ({
+    const arrivalEntry = row.parentByName
+      ? { [row.parentKey ?? "general"]: row.parentByName }
+      : undefined;
+    const config = (server: DiscordGuildEntry, named = arrivalEntry): OpenClawConfig => ({
       session: { store: state.path("sessions.json") },
       channels: {
         discord: {
@@ -182,7 +254,7 @@ it.each<{
               channels: {
                 "*": { includeThreadStarter: false },
                 focus: { tools: { allow: ["*"] } },
-                ...(row.parentByName ? { general: row.parentByName } : {}),
+                ...named,
                 ...(row.own ? { "357": row.own } : {}),
               },
             },
@@ -201,7 +273,11 @@ it.each<{
       ...createDiscordPreflightArgs({
         cfg,
         discordConfig: cfg.channels?.discord,
-        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
+        client: createThreadClient({
+          threadId: "357",
+          parentId: row.parentId,
+          parentName: row.parentName,
+        }),
         data: createGuildEvent({
           channelId: "357",
           guildId: "145",
@@ -219,10 +295,58 @@ it.each<{
     });
     const payload = result!.ctxPayload;
     expect(payload).toMatchObject({ GroupChannel: "#focus", GroupSubject: "#focus" });
-    expect(turnPolicy(cfg, payload, "357")).toEqual(row.expected);
+    expect(turnPolicy(config(row.arrival, row.current), payload, "357")).toEqual(row.expected);
     if (row.arrival === granted) {
       expect(turnPolicy(config(serverDeny), payload, "357")).toEqual({ deny: ["exec"] });
     }
+  });
+});
+
+it.each(["ops_room", "🔥"])("uses the tool rules of a channel named %s", async (name) => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = {
+      session: { store: state.path("sessions.json") },
+      channels: {
+        discord: {
+          guilds: {
+            "*": { requireMention: false, channels: { "*": {}, [`#${name}`]: serverDeny } },
+          },
+        },
+      },
+    };
+    const client = createGuildTextClient("246");
+    const fetchChannel = client.fetchChannel.bind(client);
+    vi.spyOn(client, "fetchChannel").mockImplementation(async (id) => {
+      const channel = await fetchChannel(id);
+      return channel && Object.assign(channel, { name });
+    });
+    const message = createDiscordMessage({
+      id: "1001",
+      channelId: "246",
+      content: "Please run this.",
+      author: { id: "111", username: "member", bot: false },
+    });
+    const preflight = await preflightDiscordMessage({
+      ...createDiscordPreflightArgs({
+        cfg,
+        discordConfig: cfg.channels?.discord,
+        client,
+        data: createGuildEvent({
+          channelId: "246",
+          guildId: "145",
+          author: message.author,
+          message,
+        }),
+      }),
+      guildEntries: cfg.channels?.discord?.guilds,
+      groupPolicy: "allowlist",
+    });
+    const result = await buildDiscordMessageProcessContext({
+      ctx: preflight!,
+      text: preflight!.messageText,
+      mediaList: [],
+    });
+    expect(turnPolicy(cfg, result!.ctxPayload, "246")).toEqual(serverDeny.tools);
   });
 });
 
