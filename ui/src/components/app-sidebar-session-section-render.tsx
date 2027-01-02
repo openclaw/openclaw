@@ -6,6 +6,7 @@ import { presenceActivityLabel, presenceViewerLabel } from "../lib/presence-user
 import { t } from "../lib/reactive/i18n.ts";
 import { projectSessionGroupId, splitSidebarProjectRows } from "../lib/sessions/grouping.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
+import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import type {
   RenderableSessionSection,
   SidebarSessionListHost,
@@ -30,10 +31,6 @@ import { renderNewSessionLink as NewSessionLink } from "./solid/new-session-link
 const SessionPagination = lazy(() => import("./app-sidebar-session-pagination.tsx"));
 const menuOrderHold: SidebarOrderHold = { arrange: holdSessionOrder };
 
-function containsSessionKey(rows: readonly SidebarRecentSession[], key: string): boolean {
-  return rows.some((row) => row.key === key || containsSessionKey(row.children, key));
-}
-
 export { SessionSection as renderSessionSection };
 
 function SessionSection(params: {
@@ -54,7 +51,9 @@ function SessionSection(params: {
   const directRows = () => projectRows()?.direct ?? section().rows;
   const menuHold = createMemo(() => {
     const key = host().sidebarMenus.sessionMenu?.session.key;
-    return key && containsSessionKey(directRows(), key) ? menuOrderHold : undefined;
+    return key && findSidebarSessionInTree(directRows(), (row) => row.key === key)
+      ? menuOrderHold
+      : undefined;
   });
   const orderHold = () => {
     const pointer = scroll?.pointerHold();
