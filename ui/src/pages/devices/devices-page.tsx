@@ -88,6 +88,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   let execApprovalsTargetNodeId: string | null = null;
   let routeDataInitialized = false;
   let inventoryPresented = false;
+  const inventoryReads = new Set<"nodes" | "devices">();
   let stopGatewayEvents: (() => void) | undefined;
   let publishData = () => {};
   const pageData = projectMutableSource(
@@ -457,6 +458,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function resetServerState(snapshot: ApplicationGatewaySnapshot) {
     inventoryPresented = false;
+    inventoryReads.clear();
     setEditing(undefined);
     policyActions.retire();
     inventoryActions.retire();
@@ -552,12 +554,19 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const state = dataState;
     const epoch = gatewayBinding.epoch;
     const queued = kind === "nodes" ? state.nodesLoading : state.devicesLoading;
-    const result = runPageTask((current) =>
-      kind === "nodes" ? loadNodes(current, { quiet }) : loadDevices(current, { quiet }),
-    );
+    const setRead = kind === "nodes" ? setNodesRead : setDevicesRead;
+    const onSettled = () => {
+      if (state === dataState && !inventoryPresented) {
+        inventoryReads.add(kind);
+        setRead(null);
+        publishData();
+      }
+    };
+    const load = kind === "nodes" ? loadNodes : loadDevices;
+    const result = runPageTask((current) => load(current, { quiet, onSettled }));
     if (!queued) {
       const receipt = { gateway, state, epoch, result };
-      (kind === "nodes" ? setNodesRead : setDevicesRead)(receipt);
+      setRead(receipt);
     }
     return result;
   }
@@ -637,14 +646,11 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
     const waitingForInventory =
-      !devices.devicesList?.paired.length &&
-      !devices.devicesList?.pending.length &&
-      devices.nodes.length === 0 &&
-      !devices.devicesLoadError &&
-      !devices.nodesLoadError &&
-      (devices.nodesLoading ||
-        devices.devicesLoading ||
-        (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.offlineStable));
+      (gatewaySnapshot.phase === "connecting" && !gatewaySnapshot.lastError) ||
+      (devices.connected &&
+        devices.client !== null &&
+        ((canRead && !inventoryReads.has("nodes")) ||
+          (canManagePairing && !inventoryReads.has("devices"))));
     inventoryPresented ||= routeDataInitialized && !waitingForInventory;
     return {
       configRead: policyReads.config,
