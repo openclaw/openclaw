@@ -96,6 +96,51 @@ describe("sendMessageSignal receipts", () => {
     }
   });
 
+  it("rejects an account that is not configured before any RPC", async () => {
+    const opts = { cfg: SIGNAL_TEST_CFG, accountId: "dnd" };
+    const error = 'Unknown Signal account "dnd". Use a configured account: default.';
+    await expect(sendMessageSignal(recipient, "hello", opts)).rejects.toThrow(error);
+    await expect(sendTypingSignal(recipient, opts)).rejects.toThrow(error);
+    await expect(sendReadReceiptSignal(recipient, 1234567890, opts)).rejects.toThrow(error);
+    const namedOnly = accountConfig("container", "http://container:8080", "work");
+    await expect(
+      sendMessageSignal(recipient, "hello", { cfg: namedOnly, accountId: "default" }),
+    ).rejects.toThrow('Unknown Signal account "default". Use a configured account: work.');
+    expect(signalRpcRequestMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["another default account", "default", "http://default.test"],
+    ["the preferred account", undefined, "http://work.test"],
+    ["different case and spaces", "  WORK ", "http://work.test"],
+    ["an account key with capitals", "my-team", "http://team.test"],
+  ])(
+    "sends from a configured account beside a broken one: %s",
+    async (_name, accountId, baseUrl) => {
+      signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
+      const external = (url: string) => ({
+        account: "+15550001111",
+        transport: { kind: "external-native" as const, url },
+      });
+      const broken = {
+        account: "+15550003333",
+        transport: { kind: "managed-native" as const, httpPort: 9090 },
+      };
+      const signal = {
+        ...external("http://default.test"),
+        defaultAccount: "work",
+        accounts: {
+          work: external("http://work.test"),
+          "My Team": external("http://team.test"),
+          broken,
+          "broken-too": broken,
+        },
+      };
+      await send("hello", { cfg: { channels: { signal } }, accountId });
+      expectSend({ message: "hello" }, { baseUrl });
+    },
+  );
+
   it.each([
     ["group:GroupAbC123=", { groupId: "GroupAbC123=" }, { chatId: "group:GroupAbC123=" }],
     ["signal:u:ALICE.42", { username: ["alice.42"] }, { toJid: "username:alice.42" }],
