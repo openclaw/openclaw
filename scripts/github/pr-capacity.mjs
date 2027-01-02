@@ -492,7 +492,7 @@ function explicitWithdrawal(snapshot, event, since) {
     !contraryIntent.test(pr.body) &&
     closed?.event === "closed" &&
     closed.actor?.id === pr.user.id &&
-    time(closed.created_at) === at &&
+    time(closed.created_at) >= time(reason?.created_at) &&
     before?.event === "commented" &&
     Number.isSafeInteger(before.id) &&
     before.id === reason?.id &&
@@ -623,6 +623,7 @@ export async function reportCapacityWithdrawal({
     review();
     return;
   }
+  const unconfirmed = [];
   for (const { id, number } of issues) {
     const target = { issue_number: number };
     const marker = `<!-- barnacle-withdrawal:v1 pr=${pr.number} issue=${number} -->`;
@@ -658,13 +659,24 @@ export async function reportCapacityWithdrawal({
       continue;
     }
     const body = `To free a PR slot, the author closed [PR #${pr.number}](https://github.com/${repository}/pull/${pr.number}) without merging it.\n\n${marker}\n`;
-    const { data: posted } = await io.call(github.rest.issues.createComment, { ...target, body });
-    const { data: stored } = await io.call(github.rest.issues.getComment, {
-      comment_id: posted.id,
-    });
-    if (!verifiedComment(stored, body, expectedAppId)) {
-      throw new Error("Barnacle withdrawal comment readback mismatch");
+    try {
+      const { data: posted } = await io.call(github.rest.issues.createComment, { ...target, body });
+      const { data: stored } = await io.call(github.rest.issues.getComment, {
+        comment_id: posted.id,
+      });
+      if (verifiedComment(stored, body, expectedAppId)) {
+        continue;
+      }
+    } catch {
+      core.info(`Checking the withdrawal receipt on #${number} after an uncertain response.`);
     }
+    const receipts = await io.pages(github.rest.issues.listComments, target).catch(() => []);
+    if (!receipts.some((comment) => verifiedComment(comment, body, expectedAppId))) {
+      unconfirmed.push(`#${number}`);
+    }
+  }
+  if (unconfirmed.length) {
+    throw new Error(`Unconfirmed withdrawal notices: ${unconfirmed.join(", ")}`);
   }
 }
 

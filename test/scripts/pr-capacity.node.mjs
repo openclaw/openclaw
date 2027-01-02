@@ -543,20 +543,43 @@ describe("capacity withdrawals", () => {
       assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
     });
   }
-  it("recovers a lost response without repeating the first write", async () => {
-    const h = withdrawal();
-    h.onComment = () => {
-      throw new Error("lost response");
-    };
-    await assert.rejects(h.run(), /lost response/);
-    h.rows.get(3).timeline.push({ event: "cross-referenced", source: { issue: h.rows.get(1).pr } });
-    h.onComment = null;
-    await h.run();
-    assert.deepEqual(h.writes, [
-      { kind: "comment", number: 1 },
-      { kind: "comment", number: 2 },
-    ]);
-  });
+  for (const failure of ["lost response", "unavailable readback", "rejected write"]) {
+    it("continues to the next issue: " + failure, async () => {
+      const h = withdrawal();
+      const api = h.github.rest.issues;
+      const create = api.createComment;
+      const get = api.getComment;
+      const attempts = [];
+      api.createComment = async (params) => {
+        attempts.push(params.issue_number);
+        if (params.issue_number === 1 && failure === "rejected write") {
+          throw new Error(failure);
+        }
+        const response = await create(params);
+        if (params.issue_number === 1 && failure === "lost response") {
+          h.rows
+            .get(3)
+            .timeline.push({ event: "cross-referenced", source: { issue: h.rows.get(1).pr } });
+          throw new Error(failure);
+        }
+        return response;
+      };
+      api.getComment = (params) => {
+        if (attempts.length === 1 && failure === "unavailable readback") {
+          throw new Error(failure);
+        }
+        return get(params);
+      };
+      if (failure === "rejected write") {
+        await assert.rejects(h.run(), /unconfirmed.*#1/i);
+      } else {
+        await h.run();
+      }
+      assert.deepEqual(attempts, [1, 2]);
+      assert.equal(h.rows.get(1).comments.length, failure === "rejected write" ? 0 : 1);
+      assert.equal(h.rows.get(2).comments.length, 1);
+    });
+  }
   it("preserves the original link once per issue across retries", async () => {
     const h = withdrawal();
     await h.run();
@@ -1288,6 +1311,24 @@ describe("protected contributor capacity", () => {
       process.env.GITHUB_WORKSPACE = process.cwd();
       try {
         await execute(h.github, h.context, h.core, createRequire(import.meta.url), () => checks);
+        if (workflow === "auto-response") {
+          const close = withdrawal();
+          close.rows.get(3).timeline.at(-1).created_at = "2027-01-01T00:00:01Z";
+          const { issues } = close.github.rest;
+          const app = { rest: { issues } };
+          close.github.rest.issues = { ...issues, createComment: denied, getComment: denied };
+          await execute(
+            app,
+            close.context,
+            close.core,
+            createRequire(import.meta.url),
+            () => close.github,
+          );
+          assert.deepEqual(close.writes, [
+            { kind: "comment", number: 1 },
+            { kind: "comment", number: 2 },
+          ]);
+        }
       } finally {
         if (attempt === undefined) {
           delete process.env.GITHUB_RUN_ATTEMPT;
