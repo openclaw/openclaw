@@ -55,7 +55,9 @@ function ApprovalEmpty(props: { loaded: boolean; loading?: boolean; history?: bo
             aria-busy={props.loading ? "true" : undefined}
             aria-label={props.loading && props.history ? t("approvalHistory.loading") : undefined}
           >
-            {props.loaded ? empty() : t(props.loading ? "common.loading" : "approvalHistory.unknown")}
+            {props.loaded
+              ? empty()
+              : t(props.loading ? "common.loading" : "approvalHistory.unknown")}
           </span>
         </span>
       }
