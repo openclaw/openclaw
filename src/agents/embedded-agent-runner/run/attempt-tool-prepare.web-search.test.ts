@@ -136,9 +136,15 @@ it("passes the current sender and trigger to embedded tool hooks", async () => {
     messageChannel: "whatsapp",
     agentAccountId: "work",
     senderId: "alice",
+    currentMessagingTarget: "direct",
+    currentThreadTs: "thread",
   });
   expect(fixture.result.toolHookContext).toMatchObject({
     trigger: "user",
+    turnSourceChannel: "whatsapp",
+    turnSourceTo: "direct",
+    turnSourceAccountId: "work",
+    turnSourceThreadId: "thread",
     requester: { channel: "whatsapp", accountId: "work", senderId: "alice" },
   });
 });
@@ -146,7 +152,7 @@ it("passes the current sender and trigger to embedded tool hooks", async () => {
 it("keeps scheduled tool hooks distinct from user turns", async () => {
   await using fixture = await createFixture({ trigger: "cron" });
   expect(fixture.result.toolHookContext.trigger).toBe("cron");
-  expect(fixture.result.toolHookContext.requester.senderId).toBeUndefined();
+  expect(fixture.result.toolHookContext.requester?.senderId).toBeUndefined();
 });
 
 it("shows pending results for the shared-main DM execution session in Code Mode", async () => {

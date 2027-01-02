@@ -50,7 +50,7 @@ import { applyDelegationCapability } from "./delegation-capability.js";
 import { pinExecToolTarget } from "./exec-tool-target-pinning.js";
 import { resolveGatewayExecAuthority } from "./execution-authority.js";
 import { applyGatewayToolPolicy } from "./gateway-tool-policy.js";
-import { buildHarnessHostRequester } from "./harness/host-requester.js";
+import { buildHarnessToolHookSource } from "./harness/host-requester.js";
 import {
   bindMemoryImportWorkspace,
   isWorkspaceReadTool,
@@ -711,9 +711,6 @@ export function* assembleOpenClawCodingTools(
     messageProvider: options?.toolPolicyMessageProvider ?? options?.messageProvider,
   });
   options?.recordToolPrepStage?.("authorization-policy");
-  const turnSourceChannel = options?.messageChannel ?? options?.messageProvider;
-  const turnSourceTo = options?.currentMessagingTarget ?? options?.currentChannelId;
-  const requester = buildHarnessHostRequester(options ?? {});
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
     settleSandboxWorkspace: options?.settleSandboxWorkspace,
@@ -732,13 +729,9 @@ export function* assembleOpenClawCodingTools(
     sessionId: options?.sessionId,
     runId: options?.runId,
     trigger: options?.trigger,
-    approvalReviewerDeviceId: reviewerDeviceId,
+    ...(options?.preparedHookSource ??
+      buildHarnessToolHookSource(options ?? {}, Boolean(participationCeiling))),
     channelId: options?.hookChannelId ?? options?.currentChannelId,
-    ...(Object.keys(requester).length > 0 ? { requester } : {}),
-    ...(turnSourceChannel ? { turnSourceChannel } : {}),
-    ...(turnSourceTo ? { turnSourceTo } : {}),
-    ...(options?.agentAccountId ? { turnSourceAccountId: options.agentAccountId } : {}),
-    ...(options?.currentThreadTs ? { turnSourceThreadId: options.currentThreadTs } : {}),
     ...(options?.trace ? { trace: options.trace } : {}),
     onToolOutcome: options?.onToolOutcome,
     allocateToolOutcomeOrdinal: options?.allocateToolOutcomeOrdinal,

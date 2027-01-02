@@ -26,6 +26,31 @@ export function buildHarnessHostRequester(
   };
 }
 
+export function buildHarnessToolHookSource(
+  attempt: Parameters<typeof buildHarnessHostRequester>[0] &
+    Pick<
+      Partial<EmbeddedRunAttemptParams>,
+      "currentMessagingTarget" | "currentChannelId" | "currentThreadTs"
+    >,
+  participationLimited: boolean,
+) {
+  const approvalReviewerDeviceId = participationLimited
+    ? undefined
+    : attempt.approvalReviewerDeviceId;
+  const requester = buildHarnessHostRequester(
+    participationLimited ? { ...attempt, approvalReviewerDeviceId } : attempt,
+  );
+  const turnSourceTo = attempt.currentMessagingTarget ?? attempt.currentChannelId;
+  return {
+    approvalReviewerDeviceId,
+    ...(Object.keys(requester).length > 0 ? { requester } : {}),
+    ...(requester.channel ? { turnSourceChannel: requester.channel } : {}),
+    ...(turnSourceTo ? { turnSourceTo } : {}),
+    ...(attempt.agentAccountId ? { turnSourceAccountId: attempt.agentAccountId } : {}),
+    ...(attempt.currentThreadTs ? { turnSourceThreadId: attempt.currentThreadTs } : {}),
+  };
+}
+
 export function readCurrentUserInputProvenance(
   turn: Pick<Partial<EmbeddedRunAttemptParams>, "trigger" | "userTurnTranscriptRecorder">,
   internalPrompt: boolean | undefined,

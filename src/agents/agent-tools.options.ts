@@ -18,6 +18,7 @@ import type {
 } from "./command/execution-context.types.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import type { DelegationCapability } from "./delegation-capability.js";
+import type { buildHarnessToolHookSource } from "./harness/host-requester.js";
 import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ModelAuthMode } from "./model-auth.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
@@ -67,6 +68,7 @@ export type OpenClawCodingToolsOptions = {
   suppressManagedWebSearch?: boolean;
   modelAuthMode?: ModelAuthMode;
   hookChannelId?: string;
+  preparedHookSource?: ReturnType<typeof buildHarnessToolHookSource>;
   memberRoleIds?: string[];
   inheritRuntimeToolAllowlist?: boolean;
   runtimePluginToolGrant?: import("../plugins/runtime/tool-grant.js").RuntimePluginToolGrant;

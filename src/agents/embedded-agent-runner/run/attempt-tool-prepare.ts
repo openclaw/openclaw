@@ -36,7 +36,7 @@ import type { ExecPolicyOverrides } from "../../exec-defaults.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import {
-  buildHarnessHostRequester,
+  buildHarnessToolHookSource,
   captureHarnessToolConstructionFacts,
 } from "../../harness/host-requester.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -409,6 +409,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   };
   let webSearchUnconfigured = false;
   let messageToolAvailable = true;
+  const preparedHookSource = buildHarnessToolHookSource(attempt, Boolean(participationCeiling));
   const toolHookContext = {
     getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
     awaitSessionDiffBaseline,
@@ -420,11 +421,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     sessionKey: runSessionKey,
     sessionId: attempt.sessionId,
     runId: attempt.runId,
-    approvalReviewerDeviceId: participationCeiling ? undefined : attempt.approvalReviewerDeviceId,
     trigger: attempt.trigger,
-    requester: buildHarnessHostRequester(
-      participationCeiling ? { ...attempt, approvalReviewerDeviceId: undefined } : attempt,
-    ),
+    ...preparedHookSource,
     channelId: attempt.currentChannelId,
     trace: toolRunContext.trace,
     onToolOutcome: attempt.onToolOutcome,
@@ -453,6 +451,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         settleSandboxWorkspace: toolHookContext.settleSandboxWorkspace,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
+        preparedHookSource,
         pluginExecutionSkillsSnapshot,
         assertInvocationCurrent: assertActive,
         prepareHostFileMutation: assertActive?.prepareSessionSourceStorageEffect,
