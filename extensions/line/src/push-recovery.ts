@@ -83,8 +83,19 @@ export async function deliverLinePushBatches(params: {
     return undefined;
   };
 
-  let pending: readonly Message[] = boundLineTextMessages(params.messages, params.textLimit);
   let uncertainReply: unknown;
+  const failure = (error: unknown): unknown => {
+    const partial = isChannelPartialDeliveryError(error) ? error : undefined;
+    const earlier = params.preparationError ?? uncertainReply;
+    return accepted.length > 0 || (partial && earlier)
+      ? createChannelPartialDeliveryError(earlier ?? partial?.cause ?? error, {
+          ...partial?.deliveryResult,
+          ...acceptedDelivery(partial?.deliveryResult),
+        })
+      : (uncertainReply ?? error);
+  };
+
+  let pending: readonly Message[] = boundLineTextMessages(params.messages, params.textLimit);
   const { reply } = params;
   const replyToken = pending.length > 0 ? params.claimReplyToken?.() : undefined;
   if (reply && replyToken) {
@@ -92,7 +103,7 @@ export async function deliverLinePushBatches(params: {
     const failed = await sendBatches(pending.slice(0, 5), (batch) => reply(replyToken, batch));
     const action = failed && lineReplyFailureAction(failed.error);
     if (action === "stop") {
-      throw failed?.error;
+      throw failure(failed?.error);
     }
     if (action === "push") {
       logVerbose(`line: reply token failed, falling back to push: ${String(failed?.error)}`);
@@ -101,7 +112,6 @@ export async function deliverLinePushBatches(params: {
       pending = failed ? getLineRecoveryText(tail, params.textLimit) : tail;
     }
   }
-  const incomplete = params.preparationError ?? uncertainReply;
 
   const failed = await sendBatches(pending);
   if (failed) {
@@ -114,23 +124,12 @@ export async function deliverLinePushBatches(params: {
             params.textLimit,
           )
         : [];
-    const { error } = (await sendBatches(recovery)) ?? failed;
-    if (accepted.length) {
-      const partial = isChannelPartialDeliveryError(error) ? error : undefined;
-      throw createChannelPartialDeliveryError(incomplete ?? partial?.cause ?? error, {
-        ...partial?.deliveryResult,
-        ...acceptedDelivery(partial?.deliveryResult),
-      });
-    }
-    throw uncertainReply ?? error;
+    throw failure(((await sendBatches(recovery)) ?? failed).error);
   }
   const last = accepted.at(-1);
-  if (!last) {
-    const error: unknown = uncertainReply ?? new Error("Message must be non-empty for LINE sends");
-    throw error;
-  }
-  if (incomplete) {
-    throw createChannelPartialDeliveryError(incomplete, acceptedDelivery());
+  const incomplete = params.preparationError ?? uncertainReply;
+  if (!last || incomplete) {
+    throw failure(incomplete ?? new Error("Message must be non-empty for LINE sends"));
   }
   return accepted.length === 1 ? last : { ...last, receipt: acceptedDelivery().receipt };
 }
