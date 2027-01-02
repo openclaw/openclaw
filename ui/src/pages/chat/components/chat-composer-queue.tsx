@@ -543,7 +543,9 @@ function ChatQueueItem(rowProps: {
       case "waiting-reconnect":
         return isChatSendReconnecting(queueItem.sendState, connected)
           ? t("chat.queue.states.waitingForReconnect")
-          : waitingLabel();
+          : queueItem.admissionPending
+            ? t("chat.queue.states.waitingForConfirmation")
+            : waitingLabel();
       case "held":
         return t("chat.queue.states.needsReview");
       case "failed":
@@ -662,7 +664,7 @@ function ChatQueueItem(rowProps: {
       }}
       onDblClick={(event) => {
         const row = event.currentTarget;
-        if (!canEdit() || !queueDoubleClickEditRows.has(row)) {
+        if (!canEdit() || !queueDoubleClickEditRows.has(row) || row.closest("fieldset:disabled")) {
           return;
         }
         queueDoubleClickEditRows.delete(row);
