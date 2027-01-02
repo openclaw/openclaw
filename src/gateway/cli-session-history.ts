@@ -206,7 +206,8 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     sessionEntry: params.entry,
   };
   const provider = normalizeProviderId(params.provider ?? "");
-  if (provider && provider !== "claude-cli" && provider !== "anthropic") {
+  const checkLocalTail = provider && provider !== "claude-cli" && provider !== "anthropic";
+  if (checkLocalTail) {
     const tail = await readIncrementalChatHistoryTail({
       entry: params.entry,
       readScope: scope,
@@ -236,8 +237,10 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   }
   const revisionKey = (value: CliHistoryRevision) =>
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
-  const localRevision = revision ? revisionKey(revision) : undefined;
-  const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
+  const indexKey = (value: CliHistoryRevision | undefined) =>
+    JSON.stringify([value && revisionKey(value), source[1], params.entry?.sessionStartedAt]);
+  let key = indexKey(revision);
+  let generation = revision?.generation;
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
@@ -255,7 +258,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       return;
     }
     const current = await readRevision();
-    if (current.database !== revision?.database || current.generation !== revision.generation) {
+    if (current.database !== revision.database || current.generation !== generation) {
       if (revision?.database) {
         retire(identity);
       }
@@ -287,6 +290,11 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
         return undefined;
       }
       coverage.flush(index.importedCount - 1);
+      if (!checkLocalTail && readRevision && revision) {
+        const local = await readRevision();
+        generation = local.generation;
+        key = indexKey(local);
+      }
       let beforeSeq: number | undefined;
       let readWindow: TranscriptReadWindow | undefined;
       let displaySource: string | undefined;

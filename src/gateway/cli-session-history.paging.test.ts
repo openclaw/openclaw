@@ -15,6 +15,7 @@ import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sql
 import type { ChatHistoryPageParams } from "../config/sessions/session-history-types.js";
 import * as nodeSqlite from "../infra/node-sqlite.js";
 import { confirmPersistedSteerTargetRunId } from "../sessions/user-turn-transcript-updates.js";
+import { prepareModelPromptProjection } from "../sessions/user-turn-transcript.message.js";
 import { OpenClawAgentDatabaseReadOnlyScope } from "../state/openclaw-agent-db-readonly-scope.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
@@ -455,19 +456,23 @@ it("builds the CLI history index once per change to its own transcript, even for
   });
 });
 
-it("serves a captured history prefix while both transcripts append and observes the next revision", async () => {
+it("captures the local prefix after prompt recording and observes later appends on the next read", async () => {
   await withPagingHistory("cli-prefix", async (fixture) => {
     const { scope, entry, readers: base, filePath } = fixture;
-    await fixture.setEvents(
-      Array.from({ length: 70 }, (_, index) =>
-        local(`local-${index + 1}`, index ? `local-${index}` : null, "Local", index + 1),
-      ),
+    const history = Array.from({ length: 69 }, (_, index) =>
+      local(`local-${index + 1}`, index ? `local-${index}` : null, "Local", index + 1),
     );
+    const turn = local("local-70", "local-69", "Question", 70, "user");
+    await fixture.setEvents([...history, turn]);
     await fs.writeFile(filePath, native("external-prefix"));
     const resolveSource = claudeSource.resolveClaudeCliHistorySource;
     using capture = vi.spyOn(claudeSource, "resolveClaudeCliHistorySource");
     capture.mockImplementationOnce(async (params) => {
       const source = await resolveSource(params);
+      await fixture.setEvents([
+        ...history,
+        { ...turn, message: prepareModelPromptProjection(turn.message, "[context] Question") },
+      ]);
       await fs.appendFile(filePath, `\n${native("external-appended", undefined, 1000)}`);
       return source;
     });
