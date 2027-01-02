@@ -983,8 +983,9 @@ extension RootTabs {
         case .newChat:
             self.appModel.requestNewChat()
             self.selectSidebarDestination(.chat)
-        case let .session(session):
-            self.selectSidebarSession(session)
+        case let .session(session, messageID):
+            self.appModel.openChat(sessionKey: session.key, preview: session, messageID: messageID)
+            self.selectSidebarDestination(.chat)
         }
     }
 
