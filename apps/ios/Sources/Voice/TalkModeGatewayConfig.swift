@@ -10,10 +10,12 @@ struct TalkRuntimeIssue {
 
     let code: Code
     let message: String
+    let retryable: Bool
 
-    init(code: Code = .realtimeUnavailable, message: String) {
+    init(code: Code = .realtimeUnavailable, message: String, retryable: Bool = false) {
         self.code = code
         self.message = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.retryable = retryable
     }
 
     var displayMessage: String {

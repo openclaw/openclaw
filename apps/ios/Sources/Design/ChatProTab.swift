@@ -1569,6 +1569,16 @@ struct ChatProTab: View {
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
+        if appModel.talkMode.isRealtimeActive {
+            control.audioMode = .live
+        } else if appModel.talkMode.isUsingSpeechFallback {
+            control.audioMode = .speechFallback
+        }
+        if !showsGatewayPushToTalk, appModel.talkMode.canRetryRealtime {
+            control.retryLive = {
+                Task { await appModel.talkMode.retryRealtime() }
+            }
+        }
         if showsGatewayPushToTalk {
             control.isMicrophoneMuted = false
             control.toggleMicrophone = nil

@@ -224,6 +224,7 @@ struct RealtimeTalkRelaySessionTests {
             stateversion: nil))
 
         #expect(issues.map(\.code) == ["realtime_unavailable"])
+        #expect(issues.first?.retryable == false)
         #expect(statuses == ["OpenAI API key rejected with 401"])
     }
 
@@ -361,6 +362,7 @@ struct RealtimeTalkRelaySessionTests {
             }
 
             #expect(issues.map(\.phase) == ["connect"])
+            #expect(issues.first?.retryable == true)
             let recorded = await requests.snapshot()
             #expect(recorded.map(\.method) == ["talk.session.create", "talk.catalog", "talk.session.close"])
             #expect(recorded.last?.params?["sessionId"]?.stringValue == "relay-1")

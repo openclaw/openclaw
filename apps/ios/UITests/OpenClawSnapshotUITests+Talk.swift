@@ -101,6 +101,50 @@ extension OpenClawSnapshotUITests {
         }
     }
 
+    func testRetryLiveRestoresLiveAudioFromSpeechFallbackAndLiveOnlyFailure() throws {
+        for (state, label) in [("fallback", "Using iOS Speech. Listening"), ("live-failed", "Live audio unavailable")] {
+            let app = try self.launchTalkFixture(
+                state,
+                live: true,
+                extra: ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+            let status = app.staticTexts["chat-talk-status"].firstMatch
+            XCTAssertTrue(status.waitForExistence(timeout: 8))
+            XCTAssertEqual(status.label, label)
+            let retry = app.buttons["chat-talk-retry-live"].firstMatch
+            XCTAssertTrue(retry.isHittable)
+            self.assertMinimumTouchTarget(retry)
+            self.attachScreenshot(named: "talk-\(state)")
+            retry.tap()
+            self.waitForLabel("Live audio. Listening", of: status)
+            XCTAssertFalse(retry.exists)
+            let end = app.buttons["chat-end-talk"].firstMatch
+            XCTAssertEqual(end.label, "End voice conversation")
+            self.attachScreenshot(named: "talk-\(state)-recovered")
+            end.tap()
+            XCTAssertTrue(status.waitForNonExistence(timeout: 3))
+            app.terminate()
+        }
+    }
+
+    func testSpeechFallbackPreferenceCanBeDisabled() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "settings", initialDestination: "settings", name: "talk-speech-fallback"),
+            additionalArguments: ["-AppleLanguages", "(en)", "-AppleLocale", "en_US"])
+        let app = try XCTUnwrap(self.app)
+        let voice = app.buttons["Voice & Talk"]
+        XCTAssertTrue(voice.waitForExistence(timeout: 8))
+        voice.tap()
+        let toggle = app.switches["LocalDeviceSettings.allowSpeechFallback"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(toggle.value as? String, "1")
+        self.attachScreenshot(named: "talk-speech-fallback-enabled")
+        let switchControl = toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
+        switchControl.tap()
+        self.waitForValue("0", of: toggle, timeout: 5)
+        switchControl.tap()
+        self.waitForValue("1", of: toggle, timeout: 5)
+    }
+
     func testTalkSeparatesStopFromEndCall() throws {
         let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
         let row = app.otherElements["chat-talk-row"]
