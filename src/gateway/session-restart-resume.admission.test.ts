@@ -309,7 +309,7 @@ it.each([
   { chat: "group", visibleReplies: "automatic", shown: true },
   { chat: "direct", visibleReplies: "message_tool", shown: true },
 ] as const)(
-  "shows resume progress in a $chat chat when group replies are $visibleReplies: $shown",
+  "shows the resumed note in a $chat chat when group replies are $visibleReplies: $shown",
   ({ chat, visibleReplies, shown }) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       const cfg = { ...restartConfig(), messages: { groupChat: { visibleReplies } } };
@@ -337,10 +337,11 @@ it.each([
         },
       });
       const { resume } = spyOnResumeSources("resume-progress");
+      const startTyping = vi.fn();
       const warn = vi.fn();
       try {
         const context = createContext([], () => cfg);
-        Object.assign(context, { lifecycleRuntime: { sendNotice: vi.fn() } });
+        Object.assign(context, { lifecycleRuntime: { sendNotice: vi.fn(), startTyping } });
         context.restartResumeWindows = { main: [{ startedAt: 100, endedAt: 200 }] };
         await resumeMarkedSessions({
           context,
@@ -348,7 +349,9 @@ it.each([
           log: { warn },
         });
         expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
-        expect(Boolean(resume.mock.calls[0]![1].restartProgress)).toBe(shown);
+        const progress = resume.mock.calls[0]![1].restartProgress;
+        expect(Boolean(progress?.sendNotice)).toBe(shown);
+        expect(progress?.startTyping).toBe(startTyping);
       } finally {
         resume.mockRestore();
       }

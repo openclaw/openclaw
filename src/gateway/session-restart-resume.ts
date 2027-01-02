@@ -987,12 +987,14 @@ async function resumeRestartStore(
                 sessionKey,
                 channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
                 chatType: entry.chatType,
-              }) === "allow" &&
-              !completionRequiresMessageToolDelivery({
-                cfg: context.getRuntimeConfig(),
-                requesterEntry: entry,
-                requesterSessionKey: sessionKey,
-              });
+              }) === "allow";
+            const progress = completionRequiresMessageToolDelivery({
+              cfg: context.getRuntimeConfig(),
+              requesterEntry: entry,
+              requesterSessionKey: sessionKey,
+            })
+              ? { startTyping: context.lifecycleRuntime?.startTyping }
+              : context.lifecycleRuntime;
             admissionStage = "session-event";
             const savedImport =
               memoryImport &&
@@ -1024,7 +1026,7 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     restartTraceparent: marker.traceparent,
-                    restartProgress: showProgress ? context.lifecycleRuntime : undefined,
+                    restartProgress: showProgress ? progress : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
                     recoverQueuedInput: unreadTask?.row,
