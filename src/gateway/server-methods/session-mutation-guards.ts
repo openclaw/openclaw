@@ -1,6 +1,7 @@
 import type { PreparedQuestionCallerRead } from "../../agents/harness/host-private-capabilities.js";
 import { withSessionPendingInputAuthorityGuard } from "../../config/sessions/session-pending-input-authority.js";
 import {
+  bindSessionIndependentCheck,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -81,6 +82,7 @@ export function readGatewayRequestMutationAuthority(
   }
   const { client, signal, hasCurrentClientAuthority, sessionMutationCommitGuard } = options;
   const assertNotAborted = () => signal?.throwIfAborted();
+  bindSessionIndependentCheck(assertNotAborted);
   const assertLifetimeCurrent = composeSessionSourceAssertion(
     [captureExternalSessionCommitGuard(sessionMutationCommitGuard)],
     (assertSource) => {
@@ -88,6 +90,9 @@ export function readGatewayRequestMutationAuthority(
       assertSource();
     },
   );
+  if (!sessionMutationCommitGuard) {
+    bindSessionIndependentCheck(assertLifetimeCurrent);
+  }
   const assertAdmittedInputCurrent =
     sessionMutationCommitGuard ?? captureWakeSourceAssertion(options);
   const lifetime = {

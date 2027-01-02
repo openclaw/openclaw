@@ -51,15 +51,16 @@ import * as native from "../../state/openclaw-agent-execution-native.js";
 import { prepareOpenClawAgentDatabaseIdentity as prepareIdentity } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState as state } from "../../state/openclaw-agent-write-admission-state.js";
 import * as admission from "../../state/openclaw-agent-write-admission.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
+import { handleGatewayRequest } from "../server-methods.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
 import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
-import { sessionGoalHandlers } from "./sessions-goal.js";
 import {
   createSessionMutationContext,
   startSessionMutationRequest,
@@ -539,40 +540,56 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     ]);
     expect(await blocked()).toBe(1);
   });
-  it("saves a Gateway goal edit while another chat is blocked", async () => {
-    const [a, b] = pair();
-    await startGoal(b);
-    const { sessionKey, sessionId } = b.scope;
-    const context = createSessionMutationContext(await captureRuntimeConfigAsyncReader()());
-    const params = {
-      sessionKey,
-      sessionId,
-      action: "edit",
-      goalId: "goal",
-      objective: "Edited",
-      operationId: "edit",
-      issuedAtMs: Date.now(),
-    };
-    const method = "sessions.goal.update";
-    const respond = vi.fn();
-    const blocked = await block(a);
-    const edit = sessionGoalHandlers[method]!({
-      req: { type: "req", id: "edit", method, params },
-      params,
-      respond,
-      context,
-      client: createSessionMutationTestClient(),
-      isWebchatConnect: () => true,
-    });
-    expect(await inTime(Promise.resolve(edit))).not.toBe("blocked");
-    expect(respond.mock.calls[0]).toMatchObject([
-      true,
-      { goal: { objective: "Edited" } },
-      undefined,
-    ]);
-    expect((await exact(b))?.goal?.objective).toBe("Edited");
-    expect(await blocked()).toBe(1);
-  });
+  it.each(["ordinary", "profile", "opaque"])(
+    "orders a Gateway goal edit while another chat is blocked (%s)",
+    async (mode) => {
+      const [a, b] = pair();
+      await startGoal(b);
+      const { sessionKey, sessionId } = b.scope;
+      const context = createSessionMutationContext(await captureRuntimeConfigAsyncReader()());
+      const params = {
+        sessionKey,
+        sessionId,
+        action: "edit",
+        goalId: "goal",
+        objective: "Edited",
+        operationId: "edit",
+        issuedAtMs: Date.now(),
+      };
+      const method = "sessions.goal.update";
+      const expectedProfileId =
+        mode === "profile"
+          ? withEngineStoreAdmission(() => ensureProfileForEmail("goal-editor@example.test").id)
+          : undefined;
+      const requestClient = createSessionMutationTestClient(expectedProfileId);
+      delete requestClient.authenticatedUserId;
+      const respond = vi.fn();
+      const blocked = await block(a);
+      const edit = track(
+        handleGatewayRequest({
+          req: { type: "req", id: "edit", method, params, expectedProfileId },
+          respond,
+          context,
+          client: requestClient,
+          isWebchatConnect: () => true,
+          sessionMutationCommitGuard: mode === "opaque" ? checkCurrent : undefined,
+        }),
+      );
+      if (mode === "opaque") {
+        await poll(pending(a.scope.storePath)).toBe(1);
+        expect(respond).not.toHaveBeenCalled();
+        await gate!.query("ROLLBACK");
+      }
+      expect(await inTime(edit)).not.toBe("blocked");
+      expect(respond.mock.calls[0]).toMatchObject([
+        true,
+        { goal: { objective: "Edited" } },
+        undefined,
+      ]);
+      expect((await exact(b))?.goal?.objective).toBe("Edited");
+      expect(await blocked()).toBe(mode === "opaque" ? 0 : 1);
+    },
+  );
   it("queues a reaction behind a keyed goal but admits another chat", async () => {
     const [a, b] = pair();
     const messageId = await send(b, "react here");

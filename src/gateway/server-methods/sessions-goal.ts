@@ -18,7 +18,7 @@ import {
   bindExactSessionEntryCheck,
   captureExternalSessionCommitGuard,
   composeSessionSourceAssertion,
-  isExactSessionEntryCheck,
+  isSessionSourceLocalTo,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
@@ -189,9 +189,10 @@ async function handleSessionGoalMutation(
     if (
       entry &&
       targetRead &&
-      !options.sessionMutationCommitGuard &&
-      isExactSessionEntryCheck(targetRead.source, entry) &&
-      (!sharing || isExactSessionEntryCheck(sharing, entry))
+      isSessionSourceLocalTo(targetRead.source, entry) &&
+      (!options.sessionMutationCommitGuard ||
+        isSessionSourceLocalTo(options.sessionMutationCommitGuard, entry)) &&
+      (!sharing || isSessionSourceLocalTo(sharing, entry))
     ) {
       bindExactSessionEntryCheck(source, entry);
     }
