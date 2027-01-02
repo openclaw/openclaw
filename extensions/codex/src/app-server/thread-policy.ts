@@ -44,7 +44,12 @@ export class CodexThreadPolicyHandoffError extends AgentHarnessPreflightError {
   ) {
     super(
       `Codex session policy handoff failed: ${cause instanceof Error ? cause.message : String(cause)}. The conversation is preserved; reconnect before retrying.`,
-      { cause },
+      {
+        cause,
+        ...(cause instanceof AgentHarnessPreflightError
+          ? { userMessage: cause.userMessage, summaryAsTitle: cause.summaryAsTitle }
+          : {}),
+      },
     );
     this.name = "CodexThreadPolicyHandoffError";
   }

@@ -51,6 +51,7 @@ import {
   CodexThreadBindingConflictError,
   CodexThreadClientReplacementError,
   CodexThreadStartRequestError,
+  CodexThreadStillLoadedError,
 } from "./thread-lifecycle-errors.js";
 import {
   buildCodexThreadBindingPolicy,
@@ -267,7 +268,9 @@ export async function resumeExistingCodexThread(
         ordinaryAppConfigChanged =
           resumeBinding.connectionScope !== "supervision" &&
           !resumeBinding.pendingResumeConfiguration;
-        throw new Error("Codex resumed without confirming connected apps are disabled");
+        throw new CodexThreadStillLoadedError(
+          "Codex resumed without confirming connected apps are disabled",
+        );
       }
     }
     const loadedPluginThreadConfig = await context.buildLoadedPluginThreadConfig?.(resumeBinding);

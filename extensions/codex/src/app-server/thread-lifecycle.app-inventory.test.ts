@@ -476,6 +476,27 @@ describe("Codex app inventory across physical process restart", () => {
     expect(f.readBinding()?.pluginAppsFingerprint).toBeUndefined();
   });
 
+  it("tells the user to disconnect the client that keeps the old apps loaded", async () => {
+    const f = await fixture(false, {});
+    const original = await f.createProcess();
+    const first = await original.run(true);
+    const previous = original.loadedThreads.get(first.threadId)!;
+    original.close();
+    f.restartStore();
+    const next = await f.createProcess(first.threadId);
+    next.loadedThreads.set(first.threadId, previous);
+    next.faults.unsubscribe = new Error("still held");
+    await expect(next.run()).rejects.toMatchObject({
+      name: "CodexThreadPolicyHandoffError",
+      message: expect.stringContaining("Disconnect other Codex clients"),
+      userMessage: expect.stringContaining("Disconnect any other Codex app or terminal"),
+      summaryAsTitle: true,
+    });
+    expect(f.readBinding()?.threadId).toBe(first.threadId);
+    expect(f.readBinding()?.pluginAppsFingerprint).toBeUndefined();
+    expect(f.calls.some((call) => call.method === "turn/start")).toBe(false);
+  });
+
   async function continuation(
     scheduled: boolean,
     lifecycle: string,

@@ -32,6 +32,7 @@ import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import {
   CodexAdoptedThreadActiveError,
   CodexThreadBindingConflictError,
+  CodexThreadStillLoadedError,
 } from "./thread-lifecycle-errors.js";
 import { resumeExistingCodexThread } from "./thread-lifecycle-io.js";
 import {
@@ -462,8 +463,8 @@ function observeCodexThreadConfiguration(
     assertConfigured: () => {
       assertCurrent();
       if (!unloaded) {
-        throw new Error(
-          "Codex did not confirm unloading its previous configuration. The thread is preserved; stop competing native work and reconnect before retrying.",
+        throw new CodexThreadStillLoadedError(
+          "Codex did not confirm unloading its previous configuration",
         );
       }
     },
