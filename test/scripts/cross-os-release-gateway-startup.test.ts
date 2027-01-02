@@ -218,6 +218,7 @@ it.each([0, 1, null])(
     const logPrefix = join(rootDir, "gateway");
     try {
       const result = exerciseManagedGatewayLifecycle({
+        candidateTgz: join(rootDir, "unused.tgz"),
         lane,
         cliPath: "C:\\fixture\\openclaw.exe",
         env: {},
