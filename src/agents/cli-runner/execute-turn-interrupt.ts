@@ -75,6 +75,9 @@ export function createCliYieldTurnEnd(
       completedNatively !== undefined ||
       ((yielded || turnInterrupt.reason() === "source_reply") && turnInterrupt.isSupported()),
     completeNatively(this: void) {
+      if (turnInterrupt.reason() !== undefined) {
+        return false;
+      }
       completedNatively ??= yielded
         ? "yield"
         : pendingAfterSourceReply

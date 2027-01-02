@@ -312,7 +312,12 @@ function rejectInjectedInputs(turn: ClaudeCliTurn, error: Error) {
 }
 
 function canInjectInput(session: ClaudeCliSession, turn: ClaudeCliTurn): boolean {
-  return session.hasInputLifecycle && turn.promptSubmitted && activeTurn(session) === turn;
+  return (
+    !turn.yieldStopped &&
+    session.hasInputLifecycle &&
+    turn.promptSubmitted &&
+    activeTurn(session) === turn
+  );
 }
 
 async function injectInput(

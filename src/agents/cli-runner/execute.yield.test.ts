@@ -31,6 +31,7 @@ function message(
 it.each([
   [true, "Late duplicate reply", false],
   [true, "Late duplicate reply", true],
+  [true, "Late duplicate reply", "receipt-first"],
   [false, "Late duplicate reply", false],
   [false, "HEARTBEAT_OK", false],
 ] as const)("settles yield (%s, %s, %s)", async (interruptible, lateReply, native) => {
@@ -75,11 +76,14 @@ it.each([
     mcp.markMcpLoopbackToolCallFinished(call);
     mcp.markMcpLoopbackRequestFinished(request);
     order.push("answered");
-    if (native) {
+    if (native === true) {
       expect(execution.completeYieldTurn?.()).toBe(true);
     }
     const receipt = message("user", [{ type: "tool_result", tool_use_id: "yield-1", ...result }]);
     yield receipt;
+    if (native === "receipt-first") {
+      expect(execution.completeYieldTurn?.() ?? false).toBe(false);
+    }
     yield receipt;
     yield message("assistant", [{ type: "text", text: lateReply }]);
     yield { ...SUCCESS_RESULT, result: lateReply };
@@ -115,7 +119,7 @@ it.each([
     },
     classifyResult: classifyEmbeddedAgentRunResultForModelFallback,
   });
-  expect(order).toEqual(interruptible && !native ? ["answered", "yield"] : ["answered"]);
+  expect(order).toEqual(interruptible && native !== true ? ["answered", "yield"] : ["answered"]);
   expect(attempts).toEqual(["primary"]);
   expect(outcome.attempts).toEqual([]);
   if (interruptible) {
