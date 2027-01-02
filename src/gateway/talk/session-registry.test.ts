@@ -17,6 +17,212 @@ import {
 const log = { warn: vi.fn() };
 beforeEach(() => log.warn.mockClear());
 
+it("joins a late realtime relay on the same connection while early cleanup is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const earlyGate = createDeferred();
+    const lateGate = createDeferred();
+    const early = vi.fn(() => earlyGate.promise);
+    const late = vi.fn(() => lateGate.promise);
+    const close = prepareClose([{ connId: "same-connection" }], log);
+    register("same-connection", "realtime-relay", early);
+    close.beginProviderClose();
+    register("same-connection", "realtime-relay", late);
+    const draining = close.drain();
+    try {
+      expect(early).toHaveBeenCalledOnce();
+      expect(late).toHaveBeenCalledOnce();
+      earlyGate.resolve();
+      const state = await Promise.race([
+        draining.then(() => "settled"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+      ]);
+      expect(state).toBe("pending");
+    } finally {
+      earlyGate.resolve();
+      lateGate.resolve();
+      await draining;
+    }
+  }));
+
+it("joins a late browser Talk owner on the same connection while early cleanup is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const earlyGate = createDeferred();
+    const lateGate = createDeferred();
+    const early = vi.fn(() => earlyGate.promise);
+    const late = vi.fn(() => lateGate.promise);
+    const close = prepareClose([{ connId: "late-browser" }], log);
+    register("late-browser", "browser-control", early);
+    close.beginProviderClose();
+    register("late-browser", "browser-control", late);
+    const draining = close.drain();
+    try {
+      expect(early).toHaveBeenCalledOnce();
+      expect(late).toHaveBeenCalledOnce();
+      earlyGate.resolve();
+      const state = await Promise.race([
+        draining.then(() => "settled"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+      ]);
+      expect(state).toBe("pending");
+    } finally {
+      earlyGate.resolve();
+      lateGate.resolve();
+      await draining;
+    }
+  }));
+
+it("joins a late transcription relay on the same connection while early cleanup is pending", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const earlyGate = createDeferred();
+    const lateGate = createDeferred();
+    const early = vi.fn(() => earlyGate.promise);
+    const late = vi.fn(() => lateGate.promise);
+    const close = prepareClose([{ connId: "late-transcription" }], log);
+    register("late-transcription", "transcription-relay", early);
+    close.beginProviderClose();
+    register("late-transcription", "transcription-relay", late);
+    const draining = close.drain();
+    try {
+      expect(early).toHaveBeenCalledOnce();
+      expect(late).toHaveBeenCalledOnce();
+      earlyGate.resolve();
+      const state = await Promise.race([
+        draining.then(() => "settled"),
+        new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+      ]);
+      expect(state).toBe("pending");
+    } finally {
+      earlyGate.resolve();
+      lateGate.resolve();
+      await draining;
+    }
+  }));
+
+it.each(["realtime-relay", "browser-control", "transcription-relay"] as const)(
+  "joins a late %s cleanup after the early provider close rejects",
+  (kind) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const lateGate = createDeferred();
+      const early = vi.fn(() => {
+        throw new Error("provider close failed");
+      });
+      const late = vi.fn(() => lateGate.promise);
+      const close = prepareClose([{ connId: "late-after-reject" }], log);
+      register("late-after-reject", kind, early);
+      close.beginProviderClose();
+      expect(early).toHaveBeenCalledOnce();
+      register("late-after-reject", kind, late);
+      const draining = close.drain();
+      try {
+        expect(late).toHaveBeenCalledOnce();
+        const state = await Promise.race([
+          draining.then(
+            () => "settled",
+            () => "rejected",
+          ),
+          new Promise((resolve) => setTimeout(() => resolve("pending"), 25)),
+        ]);
+        expect(state).toBe("pending");
+      } finally {
+        lateGate.resolve();
+      }
+      await expect(draining).rejects.toThrow("Talk provider cleanup did not complete");
+    }),
+);
+
+it("starts the Talk persistence grace period at close, not at early provider cleanup", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const gate = createDeferred();
+    let signal: AbortSignal | undefined;
+    const cleanup = vi.fn(() => {
+      signal = getAsyncWorkSignal();
+      signal?.addEventListener("abort", () => gate.resolve(), { once: true });
+      return gate.promise;
+    });
+    const close = prepareClose([{ connId: "early-provider" }], log);
+    register("early-provider", "realtime-relay", cleanup);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await runWithProcessCleanupBudget(
+        { deadline: performance.now() + 4_000, warn: log.warn },
+        async () => {
+          close.beginProviderClose();
+          expect(cleanup).toHaveBeenCalledOnce();
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(signal?.aborted).toBe(false);
+
+          const draining = close.drain();
+          await vi.advanceTimersByTimeAsync(1_100);
+          expect(signal?.aborted).toBe(true);
+          await draining;
+          expect(cleanup).toHaveBeenCalledOnce();
+        },
+      );
+    } finally {
+      gate.resolve();
+      await Promise.allSettled([close.drain()]);
+      vi.useRealTimers();
+    }
+  }));
+
+it("passes the close phase to registered cleanup callbacks", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const phases: string[] = [];
+    const close = prepareClose([{ connId: "phase-callback" }], log);
+    register("phase-callback", "browser-control", (phase) => {
+      phases.push(phase);
+    });
+    close.beginProviderClose();
+    await Promise.resolve();
+    expect(phases).toEqual(["early"]);
+    // A registration landing after the early scan is a fresh record for the
+    // final scan, which runs callbacks with the "final" phase.
+    register("phase-callback", "browser-control", (phase) => {
+      phases.push(phase);
+    });
+    await close.drain();
+    expect(phases).toEqual(["early", "final"]);
+  }));
+
+it("cancels voice selection without reopening settlement during database close", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    database.openOpenClawStateDatabase();
+    const close = prepareClose([{ connId: "voice-final" }], log);
+    const provider = vi.fn(async () => {});
+    const cancel = vi.fn();
+    register("voice-final", "browser-control", provider);
+    register("voice-final", "voice-selection", cancel);
+    close.beginProviderClose();
+    await provider.mock.results[0]?.value;
+    expect(provider).toHaveBeenCalledOnce();
+    expect(cancel).not.toHaveBeenCalled();
+    const closing = database.closeOpenClawStateDatabaseAsync();
+    try {
+      close.beginClose();
+      await expect(close.drain()).resolves.toBeUndefined();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(log.warn).not.toHaveBeenCalled();
+    } finally {
+      await closing;
+    }
+  }));
+
+it("does not enter voice-session settlement for an empty final scan", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const early = vi.fn(() => Promise.resolve());
+    const close = prepareClose([{ connId: "empty-final" }], log);
+    register("empty-final", "realtime-relay", early);
+    close.beginProviderClose();
+    await early.mock.results[0]?.value;
+    // Run the final scan with a released settlement context.
+    const accepted = captureClientVoiceSessionSettlement();
+    const beginClose = accepted.run(() => AsyncLocalStorage.bind(close.beginClose));
+    accepted.release();
+    beginClose();
+    await expect(close.drain()).resolves.toBeUndefined();
+    expect(log.warn).not.toHaveBeenCalled();
+  }));
+
 it.each(["reopened", "revoked"])("drains cleanup with %s admission", (admission) =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const gate = createDeferred();

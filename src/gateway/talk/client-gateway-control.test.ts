@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   activate,
   controlOptions,
@@ -17,8 +18,12 @@ import {
   controlBridge,
 } from "./client-gateway-control.test-support.js";
 import { createTalkRealtimeRunControlOwner } from "./realtime-run-control.js";
-import { cleanupTalkConnection } from "./session-registry.js";
 import {
+  cleanupTalkConnection,
+  prepareTalkConnectionClose as prepareClose,
+} from "./session-registry.js";
+import {
+  prepareTalkVoiceReplacement,
   registerTalkVoiceSession,
   requestTalkVoiceChange,
   resolveTalkVoiceSession,
@@ -44,6 +49,98 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
+  it.each(["final", "disconnect", "adopted"])(
+    "retains a pending owner through %s cleanup",
+    async (phase) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const connId = "pending-" + phase;
+        const log = { warn: vi.fn() };
+        const { owner, closeProvider, closeLogicalSession } = createControlFixture({
+          voiceSessionId: connId,
+          connId,
+        });
+        if (phase === "adopted") await owner.adoptProvider(closeProvider);
+        const close = prepareClose([{ connId }], log);
+        close.beginProviderClose();
+        await nextEventLoopTurn();
+        expect(() => owner.assertOpen()).not.toThrow();
+        if (phase === "disconnect") {
+          cleanupTalkConnection(connId, log);
+          expect(() => owner.assertOpen()).toThrow("closed");
+        }
+        await close.drain();
+        expect(closeLogicalSession).toHaveBeenCalledOnce();
+        if (phase !== "adopted")
+          await expect(owner.adoptProvider(closeProvider)).rejects.toThrow("closed");
+        expect(closeProvider).toHaveBeenCalledOnce();
+      });
+    },
+  );
+
+  it("keeps a voice replacement claim until final close", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const connId = "voice-replacement";
+      registerTalkVoiceSession({
+        connId,
+        voiceSessionId: "original",
+        sessionTarget,
+        selection: {
+          provider: "openai",
+          voice: "marin",
+          voices: ["marin", "cedar"],
+          canChange: true,
+        },
+        launch: { provider: "openai", model: "gpt-realtime-2.1" },
+        providerReady: true,
+      });
+      let voiceChangeId = "";
+      const changing = requestTalkVoiceChange({
+        session: resolveTalkVoiceSession({ kind: "client", connId }),
+        voice: "cedar",
+        requesterConnId: connId,
+        assertCurrent: vi.fn(),
+        send(event) {
+          voiceChangeId = event.changeId;
+        },
+      });
+      void changing.catch(() => {});
+      const replacement = prepareTalkVoiceReplacement({
+        voiceChangeId,
+        connId,
+        sessionKey: sessionTarget.sessionKey,
+      });
+      const close = prepareClose([{ connId }], { warn: vi.fn() });
+      close.beginProviderClose();
+      await nextEventLoopTurn();
+      expect(replacement).toBeDefined();
+      expect(() => replacement?.assertCurrent()).not.toThrow();
+      await close.drain();
+      await expect(changing).rejects.toThrow("Client disconnected during voice change");
+    });
+  });
+
+  it("keeps an admitted create pending across the early scan and joins it after adoption", async () => {
+    const log = { warn: vi.fn() };
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { owner, closeProvider } = createControlFixture({
+        voiceSessionId: "pending-create",
+        connId: "pending-create-conn",
+      });
+      const close = prepareClose([{ connId: "pending-create-conn" }], log);
+      // Close intake runs the early scan while the create is still awaiting
+      // provider adoption: the owner must survive it, adopt during the marker
+      // window, and be joined by the final scan at the shutdown boundary.
+      close.beginProviderClose();
+      await nextEventLoopTurn();
+      expect(() => owner.assertOpen()).not.toThrow();
+      await activate(owner, closeProvider);
+      const draining = close.drain();
+      await draining;
+      expect(closeProvider).toHaveBeenCalledOnce();
+      expect(() => owner.assertOpen()).toThrow();
+    });
+  });
+
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {
