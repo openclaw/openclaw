@@ -256,12 +256,12 @@ it("shows the image a chat started by another chat sends after its helper finish
   await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
   await gateway.client.request("sessions.create", { key: coordinator, agentId: "research" });
   let chat: unknown;
-  registerProofModelScript(marker, ({ prompt, tools, result }) => {
+  registerProofModelScript(marker, ({ prompt, tools, result, modelInput }) => {
     if (!tools.length) {
       return { text: "Chart" };
     }
-    if (prompt.includes("Internal task completion event")) {
-      return { text: prompt.includes("PAINTED") ? `MEDIA:${file}` : "Done" };
+    if (modelInput.includes("Internal task completion event")) {
+      return { text: modelInput.includes("PAINTED") ? `MEDIA:${file}` : "Done" };
     }
     if (prompt.includes(`${marker}_PAINT`)) {
       return { text: "PAINTED" };

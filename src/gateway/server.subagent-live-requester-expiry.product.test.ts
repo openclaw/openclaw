@@ -29,7 +29,12 @@ const realHoldMs = Number(process.env.OPENCLAW_TEST_REQUESTER_HOLD_MS ?? 0);
 
 afterEach(() => resetSubagentRegistryForTests({ persist: false }));
 
-it.each(["ends", "yields", "yields after cleanup", "fails after yielding"] as const)(
+it.each([
+  "ends",
+  "yields",
+  "yields after cleanup",
+  "fails, while another turn that is gone waited",
+] as const)(
   "retains an expired child behind a live requester until it %s",
   { timeout: realHoldMs + 120_000 },
   async (ending) => {
@@ -37,7 +42,7 @@ it.each(["ends", "yields", "yields after cleanup", "fails after yielding"] as co
     const releaseChild = createDeferred();
     const held = createDeferred();
     const cleanedCohort = ending === "yields after cleanup";
-    const fails = ending === "fails after yielding";
+    const fails = ending === "fails, while another turn that is gone waited";
     let spawned = 0;
     let completionCalls = 0;
     let completionPrompt = "";
@@ -217,13 +222,26 @@ it.each(["ends", "yields", "yields after cleanup", "fails after yielding"] as co
       if (fails) {
         await mutateSubagentRuns([runId], (rows) => ({
           value: undefined,
-          postimages: new Map([[runId, { ...rows.get(runId)!, requesterTurnYielded: true }]]),
+          postimages: new Map([
+            [
+              runId,
+              {
+                ...rows.get(runId)!,
+                requesterTurnRunId: "gone-turn",
+                requesterTurnYielded: true,
+              },
+            ],
+          ]),
         }));
       }
       release.resolve();
-      await vi.waitUntil(() => subagentRuns.get(runId)?.delivery?.status === "delivered", {
-        timeout: 30_000,
-      });
+      await vi.waitUntil(
+        async () => {
+          await testing.sweepOnceForTests();
+          return subagentRuns.get(runId)?.delivery?.status === "delivered";
+        },
+        { timeout: 30_000, interval: 500 },
+      );
       await testing.sweepOnceForTests();
       await vi.waitUntil(() => completionCalls === 1, { timeout: 15_000 });
       if (fails) {
