@@ -20,6 +20,7 @@ import { logVerbose } from "../../globals.js";
 import { defaultRuntime } from "../../runtime.js";
 import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { hasUnansweredSteeredUserInput } from "../../sessions/reply-operation-steered-input.js";
+import { isHiddenSpeech, markSpeechBesideContent } from "../../tts/tts-visible-text.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import {
@@ -629,6 +630,9 @@ export async function deliverFollowupDecision(params: {
   const finalSourceId = kind === "final" ? currentMessageId : undefined;
   let originReply = resolveFollowupImplicitReply(turn.queued, finalSourceId);
   const adoptQueuedProgressDraft = defaults.opts?.adoptQueuedFollowupProgressDraft;
+  if (kind !== "tool") {
+    markSpeechBesideContent(payloads);
+  }
   for (let payload of payloads) {
     const providerRoute = deliveryPlan.resolveFollowupRoute({
       payload,
@@ -685,6 +689,9 @@ export async function deliverFollowupDecision(params: {
       !isReplyOperationStalledBeforeOutput(turn.operation)
     ) {
       payload = await prepareSpeech(payload, route);
+      if (isHiddenSpeech(payload)) {
+        continue;
+      }
     }
     if (route !== "origin") {
       await dispatchPayload(payload);

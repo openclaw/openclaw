@@ -22,6 +22,14 @@ it.each([
     facts: { tts: { tagged: true, text: "Speak `code` \uE0000\uE000." } },
   },
   {
+    parts: [
+      "[[tts:text]]One.[[/tts:text]][[tts:text]]Two.[[/tts:text]]",
+      "[[tts:text]]Three.[[/tts:text]]",
+    ],
+    expected: ["", ""],
+    facts: { tts: { tagged: true, text: "One.", fallbackText: "One.\nTwo.\nThree." } },
+  },
+  {
     parts: ["Prefix.", "[[tts:provider=openai voice=`quoted`]]Shown."],
     expected: ["Prefix.", "Shown."],
     facts: {

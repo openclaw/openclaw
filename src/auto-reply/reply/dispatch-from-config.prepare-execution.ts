@@ -8,7 +8,10 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createTtsDirectiveTextStreamCleaner } from "../../tts/directive-facts.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import {
+  isAutomaticSpeechSkipped,
+  resolveTtsSettingsSnapshotAsync,
+} from "../../tts/tts-settings.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import type { GetReplyOptions } from "../get-reply-options.types.js";
 import type { ReplyPayload } from "../reply-payload.js";
@@ -82,21 +85,25 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   const progressState = {
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
+    responsePrefix: undefined as string | undefined,
+    hasNonTextAnswer: false,
     acceptedReplyPayload: false,
     channelTransformSuppressed: false,
     pendingDirectBlockReplyDelivery: Promise.resolve(),
     progressCallbackStartTail: Promise.resolve(),
   };
-  const cleanBlockTtsDirectiveText = (await shouldCleanTtsDirectiveText({
-    cfg,
-    preparedTtsPreferences: state.preparedTtsPreferences,
-    ttsAuto: state.sessionTtsAuto,
-    agentId: state.sessionAgentId,
-    channelId: state.deliveryChannel,
-    accountId: state.replyRoute.accountId,
-  }))
-    ? createTtsDirectiveTextStreamCleaner()
-    : undefined;
+  const keepUnclosedText = isAutomaticSpeechSkipped(
+    await resolveTtsSettingsSnapshotAsync({
+      cfg,
+      preparedTtsPreferences: state.preparedTtsPreferences,
+      sessionAuto: state.sessionTtsAuto,
+      agentId: state.sessionAgentId,
+      channelId: state.deliveryChannel,
+      accountId: state.replyRoute.accountId,
+    }),
+    state.inboundAudio,
+  );
+  const cleanBlockTtsDirectiveText = createTtsDirectiveTextStreamCleaner({ keepUnclosedText });
 
   const resolveToolDeliveryPayload = async (
     payload: ReplyPayload,
@@ -330,6 +337,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
   return Object.assign(state, {
     sendPlanUpdate,
     cleanBlockTtsDirectiveText,
+    keepUnclosedText,
     resolveToolDeliveryPayload,
     typing,
     onToolResultFromReplyOptions,

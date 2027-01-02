@@ -8,6 +8,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveConfiguredTtsMode } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { resolveTtsSettingsSnapshot } from "../../tts/tts-settings.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import type { AcpSourceRange } from "../reply-payload.js";
 import { copyReplyPayloadMetadata, isReplyPayloadStatusNotice } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -44,7 +45,9 @@ export async function maybeApplyAcpTts(params: {
     accountId: params.accountId,
   });
   if (autoMode === "off" || (autoMode === "inbound" && !params.inboundAudio)) {
-    return params.payload;
+    return params.kind === "tool"
+      ? params.payload
+      : renderReplyWithoutSpeech(params.payload, params.channel);
   }
   if (
     params.kind !== "final" &&

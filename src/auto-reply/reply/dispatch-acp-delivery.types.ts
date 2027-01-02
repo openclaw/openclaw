@@ -45,10 +45,12 @@ export type AcpDispatchDeliveryState = {
   startedReplyLifecycle: boolean;
   blockTexts: AcpBlockText[];
   accumulatedBlockTtsText: string;
+  responsePrefix?: string;
+  hasNonTextAnswer: boolean;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];
-  cleanBlockTtsDirectiveText?: ReturnType<typeof createTtsDirectiveTextStreamCleaner>;
+  cleanBlockTtsDirectiveText: ReturnType<typeof createTtsDirectiveTextStreamCleaner>;
   deliveredFinalReply: boolean;
   pendingAnswerDelivery: boolean;
   pendingFinalTtsMedia: boolean;

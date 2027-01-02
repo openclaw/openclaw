@@ -42,6 +42,7 @@ import { findCodeRegions, isInsideCode } from "../../shared/text/code-regions.js
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { formatErrorMessage } from "../errors.js";
 import { isPathInside } from "../path-guards.js";
@@ -502,6 +503,7 @@ export async function executeMessageSend(
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
+    const literalText = input.actionOrigin !== "message-tool";
     const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
@@ -528,6 +530,7 @@ export async function executeMessageSend(
       ttsPayload = await maybeApplyTtsToPayload({
         payload: ttsPayload,
         textOnly: input.checkSessionRoute !== undefined,
+        literalText,
         preparedTtsPreferences,
         cfg,
         channel,
@@ -537,6 +540,12 @@ export async function executeMessageSend(
         agentId,
         accountId: accountId ?? undefined,
       });
+    } else if (!literalText) {
+      ttsPayload = renderReplyWithoutSpeech(
+        ttsPayload,
+        channel,
+        responsePrefix && `${responsePrefix} `,
+      );
     }
   }
   if (ttsPayload !== sendPayload.payload) {

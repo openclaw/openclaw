@@ -1,3 +1,4 @@
+import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -9,7 +10,11 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-completion.js";
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
-import { resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
+import {
+  isAutomaticSpeechSkipped,
+  resolveTtsSettingsSnapshotAsync,
+} from "../../tts/tts-settings.js";
+import { dropBareResponsePrefix, markSpeechBesideContent } from "../../tts/tts-visible-text.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
@@ -40,8 +45,8 @@ type ExecuteDispatchReadyState = Extract<
   { status: "ready" }
 >["state"];
 
-export const needsTtsFallback = (clean: boolean, visible: string, fallback?: string) =>
-  clean && !visible.trim() && Boolean(fallback?.trim());
+export const needsTtsFallback = (visible: string, fallback?: string) =>
+  !visible.trim() && Boolean(fallback?.trim());
 
 export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState) {
   const {
@@ -118,6 +123,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   let channelTransformSuppressedFinal = false;
   const finalDeliveries: Array<Awaited<ReturnType<typeof state.sendFinalPayload>>> = [];
   const sentFinalPayloadDedupeKeys = new Set<string>();
+  let sentVisibleAnswer = false;
   let deferredTtsTextPending = explicitSilence ? "" : state.progressState.accumulatedBlockTtsText;
   let continuationSettlementAttempted = false;
   let continuationSettlementRegistered = false;
@@ -146,6 +152,16 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     if (!explicitSilence) {
       await state.flushPendingCommentaryProgress();
     }
+    markSpeechBesideContent(
+      replies,
+      state.progressState.hasNonTextAnswer ||
+        Boolean(
+          dropBareResponsePrefix(
+            cleanDeferredFinalText(deferredTtsTextPending),
+            state.progressState.responsePrefix,
+          ).trim(),
+        ),
+    );
     for (const [replyIndex, reply] of replies.entries()) {
       throwIfDispatchOperationAborted();
       if (queuedFollowup && reply === queueNotice) {
@@ -201,6 +217,10 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         }
       }
       finalDeliveries.push(finalReply);
+      sentVisibleAnswer ||=
+        terminal &&
+        !metadata?.precedingInputAnswer &&
+        hasOutboundReplyContent(reply, { trimText: true });
       if (shouldAttachDeferredText) {
         deferredTtsTextPending = "";
       }
@@ -302,7 +322,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     throwIfDispatchOperationAborted();
   }
   if (!suppressDelivery && !channelTransformSuppressed && deferredTtsTextPending.trim()) {
-    const { autoMode, config: ttsConfig } = await resolveTtsSettingsSnapshotAsync({
+    const speechSettings = await resolveTtsSettingsSnapshotAsync({
       cfg,
       preparedTtsPreferences: state.preparedTtsPreferences,
       sessionAuto: state.sessionTtsAuto,
@@ -310,9 +330,19 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
       channelId: deliveryChannel,
       accountId: replyRoute.accountId,
     });
+    const { autoMode, config: ttsConfig } = speechSettings;
+    const speechSkipped = isAutomaticSpeechSkipped(
+      speechSettings,
+      state.inboundAudio || state.getDispatchReplyOperation()?.acceptedSteeredInboundAudio === true,
+    );
+    const { responsePrefix, hasNonTextAnswer } = state.progressState;
+    const visibleBlockText = dropBareResponsePrefix(
+      cleanDeferredFinalText(deferredTtsTextPending, { keepUnclosedText: state.keepUnclosedText }),
+      responsePrefix,
+    );
+    const hiddenOnly = !sentVisibleAnswer && !hasNonTextAnswer && !visibleBlockText.trim();
     const taggedBlockSpeech =
-      autoMode === "tagged" &&
-      state.cleanBlockTtsDirectiveText &&
+      (autoMode === "tagged" || ((speechSkipped || ttsConfig.mode === "all") && hiddenOnly)) &&
       extractTtsDirectiveFacts(deferredTtsTextPending).facts;
     if (
       taggedBlockSpeech ||
@@ -332,7 +362,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         await waitForPendingDirectBlockReplyDelivery(getDispatchAbortSignal());
         throwIfDispatchOperationAborted();
         const ttsSyntheticReply = await state.maybeApplyTtsWithFinalizationLease(
-          { text: deferredTtsTextPending },
+          setReplyPayloadMetadata({ text: deferredTtsTextPending }, { responsePrefix }),
           "final",
         );
         throwIfDispatchOperationAborted();
@@ -354,11 +384,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         } else if (
           ttsSyntheticReply.mediaUrl ||
           (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          needsTtsFallback(
-            Boolean(state.cleanBlockTtsDirectiveText),
-            cleanDeferredFinalText(deferredTtsTextPending),
-            ttsSyntheticReply.text,
-          )
+          ((hiddenOnly || !speechSkipped) &&
+            needsTtsFallback(visibleBlockText, ttsSyntheticReply.text))
         ) {
           await sendTtsFinal(ttsSyntheticReply);
         }
@@ -369,9 +396,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         logVerbose(
           `dispatch-from-config: accumulated block TTS failed: ${formatErrorMessage(err)}`,
         );
-        const deferredVisibleText = cleanDeferredFinalText(deferredTtsTextPending);
-        if (deferFinalTtsText && deferredVisibleText.trim()) {
-          await sendTtsFinal({ text: deferredVisibleText });
+        if (deferFinalTtsText && visibleBlockText.trim()) {
+          await sendTtsFinal({ text: visibleBlockText });
         }
       }
     }

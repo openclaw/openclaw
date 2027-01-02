@@ -2,6 +2,7 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { buildCaptionedFinalTextFallback } from "../../tts/captioned-final.js";
 import { appendTtsBlockSource } from "../../tts/directive-facts.js";
+import { dropBareResponsePrefix } from "../../tts/tts-visible-text.js";
 import type { BlockReplyContext } from "../get-reply-options.types.js";
 import {
   copyReplyPayloadMetadata,
@@ -92,11 +93,16 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
       }
       let source: BlockReplySource | undefined;
       let cleanedPayload = payload;
-      if (payload.text && cleanBlockTtsDirectiveText && contributesToFinalReply) {
+      if (payload.text && contributesToFinalReply) {
         if (!deferFinalTtsText) {
           source = pendingBlockSource ?? createBlockReplySource();
         }
-        const text = cleanBlockTtsDirectiveText.push(payload.text);
+        const responsePrefix = getReplyPayloadMetadata(payload)?.responsePrefix;
+        state.progressState.responsePrefix ??= responsePrefix;
+        const text = dropBareResponsePrefix(
+          cleanBlockTtsDirectiveText.push(payload.text),
+          responsePrefix,
+        );
         const buffered = cleanBlockTtsDirectiveText.hasBufferedDirectiveText();
         source?.setComplete(!buffered);
         pendingBlockSource = buffered ? source : undefined;
@@ -106,6 +112,10 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         });
         setReplyPayloadMetadata(cleanedPayload, { ttsDirectivesParsed: true });
       }
+      state.progressState.hasNonTextAnswer ||=
+        contributesToFinalReply &&
+        !cleanedPayload.text?.trim() &&
+        hasOutboundReplyContent(cleanedPayload, { trimText: true });
       const sendPrepared = async (preparedPayload: ReplyPayload, terminal = false) => {
         let visiblePayload = preparedPayload;
         if (terminal) {
@@ -202,7 +212,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         const send = () => sendPrepared(sourcePayload, terminal);
         return source ? source.run(send) : send();
       };
-      if (cleanBlockTtsDirectiveText && contributesToFinalReply && payload.text) {
+      if (contributesToFinalReply && payload.text) {
         drain = async (text) => {
           if (!text || deferFinalTtsText) {
             source?.setComplete(true);
@@ -231,7 +241,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
     onBlockReply,
     onPreparedBlockReply,
     flush: async () => {
-      if (!cleanBlockTtsDirectiveText?.hasBufferedDirectiveText()) {
+      if (!cleanBlockTtsDirectiveText.hasBufferedDirectiveText()) {
         return;
       }
       const text = cleanBlockTtsDirectiveText.flush();

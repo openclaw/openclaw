@@ -7,6 +7,7 @@ import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { shouldAttemptTtsPayload } from "../../tts/tts-config.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
+import { renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
 import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
@@ -130,7 +131,9 @@ export async function maybeApplyTtsToReplyPayload(
       accountId: params.accountId,
     }))
   ) {
-    return params.payload;
+    return params.kind === "tool"
+      ? params.payload
+      : renderReplyWithoutSpeech(params.payload, params.channel);
   }
   const { maybeApplyTtsToPayload } = await ttsRuntimeLoader.load();
   const ttsPayload = await maybeApplyTtsToPayload(params);

@@ -53,7 +53,9 @@ becomes the caption of the voice note, and text beyond the caption limit follows
 message. Telegram therefore holds the text until the audio is ready, except in `tagged`
 mode. If the audio fails, the text is sent alone.
 
-Text inside `[[tts:text]]` is only spoken, never shown.
+Text inside `[[tts:text]]` is only spoken, never shown, unless it is the whole reply and no
+audio is sent, for example because Auto-TTS is off or the speech provider fails. The words are
+then sent as text.
 
 ### Long replies
 

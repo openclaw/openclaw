@@ -15,7 +15,11 @@ import {
   cleanDeferredFinalText,
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
-import { shouldCleanTtsDirectiveText } from "../../tts/tts-config.js";
+import {
+  dropBareResponsePrefix,
+  isHiddenSpeech,
+  renderReplyWithoutSpeech,
+} from "../../tts/tts-visible-text.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -208,8 +212,11 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       payload,
     );
   };
-  const cleanDeferredFinalDirectives = await shouldCleanTtsDirectiveText(captionedFinalTtsContext);
-  type BlockDelivery = { outcome: ReplyDispatchDeliveryOutcome; pending?: boolean };
+  type BlockDelivery = {
+    outcome: ReplyDispatchDeliveryOutcome;
+    pending?: boolean;
+    contentKey?: string;
+  };
   const blockDeliveryOutcomes = new Map<string, Array<Promise<BlockDelivery>>>();
   const recordBlockOutcome = (payload: ReplyPayload, outcome: Promise<BlockDelivery>) => {
     setBlockReplyDelivery(outcome, payload);
@@ -275,16 +282,30 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     payload: ReplyPayload,
     abortSignal?: AbortSignal,
   ): Promise<BlockDelivery | undefined> => {
-    const outcomes = blockDeliveryOutcomes.get(createBlockReplyContentKey(payload));
+    const visiblePayload = {
+      ...payload,
+      text: dropBareResponsePrefix(
+        cleanDeferredFinalText(payload.text),
+        getReplyPayloadMetadata(payload)?.responsePrefix,
+      ),
+    };
+    let contentKey = createBlockReplyContentKey(payload);
+    if (
+      !blockDeliveryOutcomes.has(contentKey) &&
+      hasOutboundReplyContent(visiblePayload, { trimText: true })
+    ) {
+      contentKey = createBlockReplyContentKey(visiblePayload);
+    }
+    const outcomes = blockDeliveryOutcomes.get(contentKey);
     if (!outcomes || abortSignal?.aborted) {
       return undefined;
     }
     const settled = await runWithDispatchAbortSignal(abortSignal, () => Promise.all(outcomes));
-    return (
+    const delivery =
       settled.find(({ outcome }) => outcome === "delivered") ??
       settled.find(({ outcome, pending }) => pending || !shouldRetryReplyDispatch(outcome)) ??
-      settled[0]
-    );
+      settled[0];
+    return delivery && { ...delivery, contentKey };
   };
   const sendFinalPayload = async (
     inputPayload: ReplyPayload,
@@ -359,17 +380,15 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const deferredRawText = shouldAttachDeferredText
       ? mergeDeferredFinalText(options.deferredTtsText ?? "", payload.text)
       : undefined;
+    const deferredVisibleText = shouldAttachDeferredText
+      ? cleanDeferredFinalText(deferredRawText)
+      : undefined;
     const ttsInputPayload = shouldAttachDeferredText
       ? copyReplyPayloadMetadata(payload, {
           ...payload,
-          text: deferredRawText,
+          text: payloadMetadata?.tts ? deferredVisibleText : deferredRawText,
         })
       : payload;
-    const deferredVisibleText = shouldAttachDeferredText
-      ? cleanDeferredFinalDirectives
-        ? cleanDeferredFinalText(deferredRawText)
-        : deferredRawText
-      : undefined;
     let appliedTtsPayload = payload;
     if (!options.skipTts && payload.isReasoning !== true && payload.isCommentary !== true) {
       try {
@@ -387,10 +406,23 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     const ttsPayload = shouldAttachDeferredText
       ? copyReplyPayloadMetadata(appliedTtsPayload, {
           ...appliedTtsPayload,
-          text: deferredVisibleText || undefined,
+          text: resolveSendableOutboundReplyParts(appliedTtsPayload).hasMedia
+            ? deferredVisibleText || undefined
+            : dropBareResponsePrefix(
+                deferredVisibleText ?? "",
+                getReplyPayloadMetadata(ttsInputPayload)?.responsePrefix,
+              ) ||
+              (appliedTtsPayload === payload
+                ? renderReplyWithoutSpeech(ttsInputPayload, deliveryChannel)
+                : appliedTtsPayload
+              ).text,
         })
       : appliedTtsPayload;
     throwIfFinalDeliveryAborted();
+    if (isHiddenSpeech(ttsPayload)) {
+      await suppressPendingFinalDelivery(inputPayload);
+      return { queuedFinal: false, routedFinalCount: 0 };
+    }
     let normalizedPayload: ReplyPayload;
     try {
       normalizedPayload = await state.normalizeReplyMediaPayload(ttsPayload);
@@ -420,7 +452,9 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
       if (
         blockDeliveryOutcome === "channel-transform" ||
         (blockDeliveryOutcome === "failed-deliver" && !pendingBlock && !sourceRecovery) ||
-        createBlockReplyContentKey(normalizedPayload) === createBlockReplyContentKey(payload)
+        [createBlockReplyContentKey(payload), block?.contentKey].includes(
+          createBlockReplyContentKey(normalizedPayload),
+        )
       ) {
         return { blockDeliveryOutcome, pendingBlock, queuedFinal: false, routedFinalCount: 0 };
       }

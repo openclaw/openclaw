@@ -36,7 +36,6 @@ import {
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
-import { needsTtsFallback } from "./dispatch-from-config.finalize.js";
 import { registerPreparedSettlementTests } from "./dispatch-from-config.prepared-settlement.test-support.js";
 import {
   createDispatcher,
@@ -3097,7 +3096,4 @@ describe("dispatchReplyFromConfig", () => {
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
     }
   });
-
-  it("skips fallback when directives stay visible", () =>
-    expect(needsTtsFallback(false, "[[tts:text]]x", "x")).toBe(false));
 });

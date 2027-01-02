@@ -72,7 +72,7 @@ it.each([
   });
   await dispatchReplyFromConfig({
     ctx: buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
-    cfg: emptyConfig,
+    cfg: { tts: { auto: "always" } },
     dispatcher,
     replyResolver: async (_ctx, opts) => {
       const pipeline = blockPipeline(opts);
@@ -139,7 +139,7 @@ it("settles retained followup streams before external cleanup", async () => {
   });
   await dispatchReplyFromConfig({
     ctx: buildTestCtx({ Provider: "qa-channel", Surface: "qa-channel" }),
-    cfg: emptyConfig,
+    cfg: { tts: { auto: "always" } },
     dispatcher,
     replyOptions: {
       onQueuedFollowupSettled: () => {

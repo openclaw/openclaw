@@ -10,7 +10,10 @@ import {
   type FenceScanState,
 } from "../../packages/markdown-core/src/fences.js";
 import type { AssistantDeliveryTtsFacts } from "../llm/types.js";
+import { createCodeRegionResolver, isInsideCode } from "../shared/text/code-regions.js";
 import { replaceOutsideCodeRegionParts } from "../utils/directive-tags.js";
+
+const REMOVED_TAG = "\uE000";
 
 function resolveTtsDirectiveBody(body: string): string | undefined {
   const text = body.trim();
@@ -34,6 +37,8 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   if (!/\[\[\s*\/?\s*tts(?:\s*:|\s*\]\])/iu.test(texts.join("\n"))) {
     return parts;
   }
+  const removed = texts.some((text) => text.includes(REMOVED_TAG)) ? "" : REMOVED_TAG;
+  const withoutRemoved = (text: string) => (removed ? text.replaceAll(removed, "") : text);
   const replaceStage = (
     regex: RegExp,
     replacement: (captures: unknown[], facts: AssistantDeliveryTtsFacts) => string,
@@ -43,7 +48,10 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
       regex,
       (_match, captures, _offset, _source, partIndex) => {
         const part = expectDefined(parts[partIndex], "TTS directive start part");
-        return replacement(captures, (part.facts ??= { tagged: true }));
+        const shown = captures.map((capture) =>
+          typeof capture === "string" ? withoutRemoved(capture) : capture,
+        );
+        return replacement(shown, (part.facts ??= { tagged: true })) || removed;
       },
     );
     cleanedTexts.forEach((cleanedText, index) => {
@@ -53,8 +61,11 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
 
   const blockRegex = /\[\[\s*tts\s*:\s*text\s*\]\]([\s\S]*?)\[\[\s*\/\s*tts\s*:\s*text\s*\]\]/gi;
   replaceStage(blockRegex, ([inner], next) => {
+    const spoken = String(inner).trim();
     if (next.text == null) {
-      next.text = String(inner).trim();
+      next.text = spoken;
+    } else {
+      next.fallbackText = [next.fallbackText ?? next.text, spoken].filter(Boolean).join("\n");
     }
     return "";
   });
@@ -108,6 +119,16 @@ export function extractTtsDirectiveParts(texts: readonly string[]): Array<{
   const closingTagRegex = /\[\[\s*\/\s*tts(?:\s*:\s*[^\]]*)?\]\]/gi;
   replaceStage(closingTagRegex, () => "");
 
+  if (removed) {
+    for (const part of parts) {
+      part.cleanedText = withoutRemoved(
+        part.cleanedText.replace(
+          /^([ \t]*)\uE000[ \t\uE000]*/gmu,
+          (gap: string, indent: string) => indent || (/[ \t]/u.test(gap) ? " " : ""),
+        ),
+      );
+    }
+  }
   return parts;
 }
 
@@ -118,14 +139,24 @@ type TtsDirectiveTextStreamCleaner = {
   pendingFenceLine: () => string | undefined;
 };
 
+function startsIndentedCode(text: string): boolean {
+  return /^(?: {4}|\t)/u.test(text);
+}
+
 export function appendTtsBlockSource(
   source: string,
   text: string,
   cleaner: TtsDirectiveTextStreamCleaner | undefined,
   cleanerInput = text,
 ): string {
-  if (!source || cleaner?.hasBufferedDirectiveText()) {
+  if (source && cleaner?.hasBufferedDirectiveText()) {
     return source + text;
+  }
+  if (startsIndentedCode(cleanerInput)) {
+    return `${source}${!source || source.endsWith("\n") ? "" : "\n\n"}${cleanerInput}`;
+  }
+  if (!source) {
+    return text;
   }
   const marker = cleanerInput[0];
   if (marker === "~" || marker === "`") {
@@ -164,24 +195,59 @@ function classifyTtsTag(body: string): "hidden-open" | "hidden-close" | "tts" | 
   return "other";
 }
 
-export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCleaner {
+const TTS_TAG_PREFIX = /^\[\[\s*(?:\/\s*)?(?:$|t$|tt$|tts\s*(?:$|:|\]))/iu;
+
+export function createTtsDirectiveTextStreamCleaner(
+  options: { keepUnclosedText?: boolean } = {},
+): TtsDirectiveTextStreamCleaner {
   let pending = "";
   let insideHiddenTextBlock = false;
+  let hiddenSource = "";
   let inlineCode = createInlineCodeState();
   let fence: FenceScanState = {};
+  let source = "";
+  let line = "";
+  let gapAfterTag: string | undefined;
+  let resolveCodeRegions = createCodeRegionResolver();
   const trackVisibleText = (
     text: string,
     code = buildCodeSpanIndex(text, inlineCode, fence),
   ): string => {
     inlineCode = code.inlineState;
     fence = code.fenceState;
-    return text;
+    source += text;
+    let output = text;
+    if (gapAfterTag !== undefined) {
+      const rest = text.replace(/^[ \t]+/u, "");
+      const space = gapAfterTag || rest.length === text.length ? "" : " ";
+      output = space + rest;
+      gapAfterTag = rest ? undefined : gapAfterTag + space;
+    }
+    line = (line + output).slice((line + output).lastIndexOf("\n") + 1);
+    return output;
   };
+  const isInsideBlockCode = (segment: string, offset: number): boolean =>
+    isInsideCode(
+      source.length + offset,
+      resolveCodeRegions(source + segment).filter((region) => region.block),
+    );
 
   return {
     push(text: string): string {
+      if (
+        source &&
+        !source.endsWith("\n") &&
+        !pending &&
+        !insideHiddenTextBlock &&
+        startsIndentedCode(text)
+      ) {
+        source += "\n\n";
+        line = "";
+        gapAfterTag = undefined;
+      }
       const input = pending + text;
       pending = "";
+      hiddenSource += insideHiddenTextBlock ? text : "";
       let output = "";
       let index = 0;
 
@@ -206,6 +272,17 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
         }
 
         const tagEnd = input.indexOf("]]", tagStart + 2);
+        const nextTag = input.indexOf("[[", tagStart + 1);
+        if (
+          (tagEnd === -1 || (nextTag !== -1 && nextTag < tagEnd)) &&
+          !TTS_TAG_PREFIX.test(input.slice(tagStart))
+        ) {
+          if (!insideHiddenTextBlock) {
+            output += trackVisibleText(input.slice(index, tagStart + 1));
+          }
+          index = tagStart + 1;
+          continue;
+        }
         if (tagEnd === -1) {
           if (!insideHiddenTextBlock) {
             output += trackVisibleText(input.slice(index, tagStart));
@@ -218,7 +295,11 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
         if (!insideHiddenTextBlock) {
           const segment = input.slice(index, tagEnd + 2);
           const code = buildCodeSpanIndex(segment, inlineCode, fence);
-          if (code.isInside(tagStart - index)) {
+          const tagOffset = tagStart - index;
+          if (
+            code.isInside(tagOffset) ||
+            (tag !== "other" && isInsideBlockCode(segment, tagOffset))
+          ) {
             output += trackVisibleText(segment, code);
             index = tagEnd + 2;
             continue;
@@ -227,10 +308,15 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
             input.slice(index, keepTag ? tagEnd + 2 : tagStart),
             keepTag ? code : undefined,
           );
+          if (!keepTag) {
+            source += input.slice(tagStart, tagEnd + 2);
+            gapAfterTag = line.trim() ? undefined : line;
+          }
         }
 
         if (tag === "hidden-open") {
           insideHiddenTextBlock = true;
+          hiddenSource = input.slice(tagEnd + 2);
         } else if (tag === "hidden-close") {
           insideHiddenTextBlock = false;
         } else if (tag === "tts" && !insideHiddenTextBlock) {
@@ -246,11 +332,19 @@ export function createTtsDirectiveTextStreamCleaner(): TtsDirectiveTextStreamCle
       return output;
     },
     flush(): string {
-      const tail = insideHiddenTextBlock ? "" : pending;
+      const unclosedText = options.keepUnclosedText
+        ? extractTtsDirectiveFacts(hiddenSource).cleanedText
+        : "";
+      const tail = insideHiddenTextBlock ? unclosedText : pending;
       pending = "";
+      hiddenSource = "";
       insideHiddenTextBlock = false;
       inlineCode = createInlineCodeState();
       fence = {};
+      source = "";
+      line = "";
+      gapAfterTag = undefined;
+      resolveCodeRegions = createCodeRegionResolver();
       return tail;
     },
     pendingFenceLine: () => fence.pendingLine?.text,

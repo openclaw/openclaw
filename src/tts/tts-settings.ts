@@ -263,6 +263,17 @@ export async function resolveTtsSettingsSnapshotAsync(params: TtsSettingsSnapsho
   );
 }
 
+export function isAutomaticSpeechSkipped(
+  settings: { autoMode: TtsAutoMode; config: Pick<ResolvedTtsConfig, "modelOverrides"> },
+  inboundAudio: boolean | undefined,
+): boolean {
+  return (
+    settings.autoMode === "off" ||
+    (settings.autoMode === "tagged" && !settings.config.modelOverrides.enabled) ||
+    (settings.autoMode === "inbound" && !inboundAudio)
+  );
+}
+
 function projectTtsSettingsSnapshot(
   sessionAuto: string | undefined,
   config: ResolvedTtsConfig,
