@@ -1234,6 +1234,38 @@ it.each<CronStoredJob["schedule"]>([
   }
 });
 
+it.each(["channel-access-ended", "requester-access-ended"] as const)(
+  "keeps a due one-time automation waiting until its owner has access again (%s)",
+  (cause) => {
+    let now = startedAt;
+    const { job, apply, deferredNotifications } = outcomeFixture(
+      startedAt,
+      {
+        schedule: { kind: "at", at: new Date(startedAt).toISOString() },
+        ownerProfileId: "gateway-owner",
+        delivery: { mode: "announce", channel: "telegram", to: "123" },
+      },
+      { nowMs: () => now },
+    );
+    const error = operatorRefusalText(cause, "run this automation");
+    const waits: number[] = [];
+    for (let refused = 0; refused < 6; refused++) {
+      apply({ ...cronHostRefusal(new CronHostRefusalError(error)), startedAt: now, endedAt: now });
+      expect(job).toMatchObject({ enabled: true, state: { lastError: error } });
+      expect(job.state.oneShotEnded).toBeUndefined();
+      waits.push(job.state.nextRunAtMs! - now);
+      now = job.state.nextRunAtMs!;
+    }
+    expect(waits).toEqual([30_000, 60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
+    expect(deferredNotifications.map(({ kind }) => kind)).toEqual(["failure-alert"]);
+
+    apply({ status: "ok", startedAt: now, endedAt: now });
+    expect(job.enabled).toBe(false);
+    expect(job.state.nextRunAtMs).toBeUndefined();
+    expect(job.state.lastError).toBeUndefined();
+  },
+);
+
 it("keeps a future occurrence out of History when an early manual run is permanently refused", () => {
   const { job, apply } = outcomeFixture(startedAt, {
     schedule: { kind: "at", at: new Date(startedAt + 60_000).toISOString() },

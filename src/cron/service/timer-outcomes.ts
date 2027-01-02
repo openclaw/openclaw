@@ -495,6 +495,14 @@ export function applyJobResult(
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
       );
+    } else if (
+      job.schedule.kind === "at" &&
+      isJobEnabled(job) &&
+      result.executionStarted === false &&
+      permanentFailure?.recovery === "schedule"
+    ) {
+      scheduleNextRun(result.endedAt + errorBackoffMs(job.state.consecutiveErrors ?? 1));
+      sameOccurrence = true;
     } else if (job.schedule.kind === "at" && isJobEnabled(job)) {
       if (result.status === "ok" || result.status === "skipped") {
         job.enabled = false;
