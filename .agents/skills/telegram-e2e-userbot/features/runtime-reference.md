@@ -253,7 +253,9 @@ node "$TELEGRAM_E2E_SKILL_DIR/scripts/run-mock-sut-user-e2e.mjs" \
 ## Evidence model
 
 Use `record` with a chat, duration and record path. It keeps fresh updates
-for the selected chat that arrive during startup. Direct sends, recording
+for the selected chat that arrive during startup. The two-second allowance
+for older messages starts when the listener attaches. Recording duration
+and scheduled actions start when chat selection finishes. Direct sends, recording
 sends and timed text or photo sends work without a bot ID. Without a saved
 ID or `--sut-user-id`, events have `isSut: false` and bot totals stay empty.
 

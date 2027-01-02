@@ -111,6 +111,7 @@ export class TelegramRecorder {
   // Keep sender metadata for late events but retire deleted reply and click targets.
   #targets = new Map();
   #clock;
+  #freshSince;
   #chatId;
   #sut;
 
@@ -125,6 +126,8 @@ export class TelegramRecorder {
     this.#signal = signal;
     this.#chatId = /^-?\d+$/u.test(chatSelector) ? Number(chatSelector) : undefined;
     this.#clock = clock;
+    // Capture starts before authorization. Only scenario time waits for chat selection.
+    this.#freshSince = Math.floor(clock() / 1000) - 2;
     try {
       client.on("update", this.#capture);
       client.on("close", this.#finish);
@@ -189,6 +192,13 @@ export class TelegramRecorder {
     }
     const chatId = update.message?.chat_id ?? update.chat_id;
     if (this.#chatId !== undefined && chatId !== this.#chatId) {
+      return;
+    }
+    if (
+      update._ === "updateNewMessage" &&
+      Number.isInteger(update.message?.date) &&
+      update.message.date < this.#freshSince
+    ) {
       return;
     }
     const entry = { update, at: this.#clock() };
@@ -339,12 +349,6 @@ export class TelegramRecorder {
     switch (update["@type"]) {
       case "updateNewMessage": {
         const message = update.message;
-        if (
-          Number.isInteger(message.date) &&
-          message.date < Math.floor(this.startedAt / 1000) - 2
-        ) {
-          return;
-        }
         const fields = {
           ...this.#sender(message.sender_id),
           isOutgoing: Boolean(message.is_outgoing),

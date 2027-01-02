@@ -1200,13 +1200,16 @@ test("direct text, photo and album sends need a verified chat but no bot identit
 });
 
 test("record preserves selected-chat updates across authorization, chat resolution and live capture", async (t) => {
-  const { run, client, emit, root } = deliveryFixture(t, () => assert.fail("unexpected dispatch"));
+  const { env, client, emit, root } = deliveryFixture(t, () => assert.fail("unexpected dispatch"));
   const invoke = client.invoke.bind(client);
   const record = join(root, "events");
+  const ready = join(root, "ready");
+  const captured = 2_000_000_000;
+  let now = captured * 1000;
   client.invoke = async (q) => {
     if (q._ === "setTdlibParameters") {
-      emit({ _: "updateNewMessage", message: delivered(7, "early") });
-      emit({ _: "updateNewMessage", message: { ...delivered(9, "stale"), date: 1 } });
+      emit({ _: "updateNewMessage", message: { ...delivered(7, "early"), date: captured } });
+      emit({ _: "updateNewMessage", message: { ...delivered(9, "stale"), date: captured - 3 } });
     } else if (q._ === "getMe") {
       emit({
         _: "updateMessageContent",
@@ -1215,14 +1218,20 @@ test("record preserves selected-chat updates across authorization, chat resoluti
         new_content: delivered(7, "edited").content,
       });
     } else if (q._ === "getChat") {
+      now += 5_000;
       emit({ _: "updateNewMessage", message: { ...delivered(7, "foreign"), chat_id: -71 } });
       emit({ _: "updateDeleteMessages", chat_id: -71, message_ids: [7] });
       emit({ _: "updateNewMessage", message: delivered(8, "during selection") });
     }
     return invoke(q);
   };
-  const capturing = run("record", "--record", record, "--seconds", "0.08");
+  const capturing = runTelegramUserCommand(
+    ["record", "--record", record, "--seconds", "0.08", "--ready-file", ready],
+    { env, open: () => client, clock: () => now },
+  );
   await setImmediate();
+  assert.equal(JSON.parse(readFileSync(ready, "utf8")).startedAtUnixMs, captured * 1000 + 5_000);
+  now += 79;
   emit({ _: "updateDeleteMessages", chat_id: 42, message_ids: [7], is_permanent: true });
   const summary = await capturing;
   assert.equal(summary.recordingComplete, true);
@@ -1236,6 +1245,10 @@ test("record preserves selected-chat updates across authorization, chat resoluti
       ["message", 8, true],
       ["delete", 7, true],
     ],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.elapsedMs),
+    [0, 0, 0, 79],
   );
   assert.doesNotMatch(JSON.stringify(rows), /foreign|stale/u);
 });
@@ -1252,6 +1265,9 @@ for (const [selector, distinct] of [
     client.invoke = async (q) => {
       if (q._ === "getMe") {
         emit({ _: "updateNewMessage", message: delivered(11, "first") });
+        for (let id = 1; id <= 1025; id++) {
+          emit({ _: "updateNewMessage", message: { ...delivered(id, "stale"), date: 1 } });
+        }
         for (let id = 1; id <= 1025; id++) {
           emit({
             _: "updateNewMessage",
@@ -1273,7 +1289,7 @@ for (const [selector, distinct] of [
     );
     assert.equal(summary.recordingComplete, true);
     assert.deepEqual(summary.sutRevisionTexts, ["first", "last"]);
-    assert.doesNotMatch(readFileSync(record, "utf8"), /unrelated/u);
+    assert.doesNotMatch(readFileSync(record, "utf8"), /unrelated|stale/u);
   });
 }
 
