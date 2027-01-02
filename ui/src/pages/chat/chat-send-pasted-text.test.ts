@@ -25,10 +25,6 @@ import { updateQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
-import {
-  captureDurableChatAttachments,
-  hydrateDurableComposerAttachments,
-} from "./durable-composer-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 
@@ -294,7 +290,7 @@ it("keeps a pending reset paste out of a later submission", async () => {
   );
 });
 
-it.each(["before", "after", "cancel", "cancel during restore"] as const)(
+it.each(["confirm", "cancel", "cancel during restore"] as const)(
   "settles a restored reset without duplicating its paste (%s)",
   async (order) => {
     const text = "/reset \r:soft Review this\n\n" + "Keep this with its reset.\n".repeat(60);
@@ -305,6 +301,7 @@ it.each(["before", "after", "cancel", "cancel during restore"] as const)(
       requestHandlers: {},
     });
     await handleSendChat(source);
+    expect(source.chatAttachments).toEqual([]);
     updateQueuedMessage(source, source.chatQueue[0]!.id, (item) => ({
       ...item,
       resetDraftAttachments: [
@@ -313,23 +310,13 @@ it.each(["before", "after", "cancel", "cancel during restore"] as const)(
         { id: "incomplete-recovery-card" },
       ],
     }));
-    const stored = captureDurableChatAttachments(source.chatAttachments);
-    expect(stored).not.toBeNull();
-    const durable = (stored ?? []).map((attachment) => {
-      const blob = attachment.blob;
-      if (!(blob instanceof Blob)) {
-        throw new Error("Expected browser Blob capture");
-      }
-      return Object.assign({}, attachment, { blob });
-    });
     reloadChatDocumentStorage(source.chatAttachments);
-    const restored = await hydrateDurableComposerAttachments(durable);
     const restoring = createDeferred();
     const cancelled = order === "cancel" || order === "cancel during restore";
     const host = Object.assign(
       makeChatHost({
         chatMessage: "",
-        chatAttachments: order === "before" ? restored : [],
+        chatAttachments: [],
         confirmConversationReset: vi.fn(async () => !cancelled),
         requestHandlers: {
           "chat.send": { status: "ok" },
@@ -371,9 +358,6 @@ it.each(["before", "after", "cancel", "cancel during restore"] as const)(
       "/reset soft Review this\n\n" + "Keep this with its reset.\n".repeat(60).trimEnd(),
     );
     expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
-    if (order === "after") {
-      host.chatAttachments = restored;
-    }
     expect(host.chatAttachments).toEqual([]);
   },
 );
