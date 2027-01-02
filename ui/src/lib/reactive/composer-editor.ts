@@ -1,3 +1,7 @@
+import type {
+  NativeComposerEdit,
+  NativeComposerStep,
+} from "../../pages/chat/components/composer-editor-references.ts";
 import type { HumanMention } from "../chat/chat-types.ts";
 import { HUMAN_MENTION_CLIPBOARD_TYPE, readHumanMentions } from "../chat/human-mentions.ts";
 import { registerComposerActivation } from "../composer-input.ts";
@@ -9,6 +13,31 @@ import { listen } from "./listener.ts";
 type ReferenceComposerFeature =
   typeof import("../../pages/chat/components/composer-editor-references.ts");
 
+const webScheme = /https?:\/\//iu;
+
+function isGrouped(inputType: string) {
+  return inputType === "insertText" || inputType?.startsWith("delete");
+}
+
+function isStandaloneInsertion(inputType: string) {
+  return inputType !== "insertText" && inputType?.startsWith("insert");
+}
+
+const maxHistorySteps = 32;
+const maxHistoryCharacters = 512 * 1024;
+
+function retainStep(steps: NativeComposerStep[], step: NativeComposerStep) {
+  steps.push(step);
+  let characters = 0;
+  const cutoff = steps.findLastIndex(({ before, after }, index) => {
+    characters += before.value.length + after.value.length;
+    return steps.length - index > maxHistorySteps || characters > maxHistoryCharacters;
+  });
+  if (cutoff >= 0) {
+    steps.splice(0, Math.min(cutoff + 1, steps.length - 1));
+  }
+}
+
 export function createReferenceComposerBinding(
   getMentions: () => readonly HumanMention[],
   avatarUrls?: ReadonlyMap<string, string>,
@@ -16,29 +45,33 @@ export function createReferenceComposerBinding(
   const application = useOptionalApplication();
   return elementRef<HTMLTextAreaElement>((node) => {
     const native = new AbortController();
+    const { signal } = native;
     let composing = false;
-    let editingSkillValue: string | undefined;
+    let editing: NativeComposerEdit | undefined;
     let entryHistory:
       | import("../../pages/chat/components/composer-editor-mentions.tsx").ComposerMentionSnapshot
       | undefined;
     let previousInput: typeof entryHistory;
+    let pick: { next: string; before: ReturnType<typeof snapshot> } | undefined;
+    let startsGroup = false;
+    const journal: NativeComposerStep[] = [];
     const loader = createIdleImport(
       () => import("../../pages/chat/components/composer-editor-references.ts"),
     );
     let editor: ReturnType<ReferenceComposerFeature["mountReferenceComposerEditor"]>;
     let skillProbe:
-      | ReturnType<typeof import("../chat/skill-references.ts").createNativeSkillProbe>
+      | ReturnType<typeof import("../chat/native-skill-probe.ts").createNativeSkillProbe>
       | undefined;
     const skillsLoader = createIdleImport(
-      () => import("../chat/skill-references.ts"),
+      () => import("../chat/native-skill-probe.ts"),
       (module) => {
-        skillProbe = module.createNativeSkillProbe(node, requestActivation, native.signal);
+        skillProbe = module.createNativeSkillProbe(node, requestActivation, signal);
         requestActivation();
       },
     );
     const mentions = () => readHumanMentions(node.value, getMentions()) ?? [];
     function mount(feature: ReferenceComposerFeature, reason?: "transfer" | "completion") {
-      if (!native.signal.aborted && !composing) {
+      if (!signal.aborted && !composing) {
         editor = feature.mountReferenceComposerEditor(
           node,
           getMentions,
@@ -46,12 +79,17 @@ export function createReferenceComposerBinding(
           entryHistory,
           avatarUrls,
           reason,
-          editingSkillValue,
+          editing,
           previousInput,
+          webScheme.test(node.value) || journal.at(-1)?.after.value === node.value
+            ? journal
+            : undefined,
         );
         if (editor) {
+          pick = undefined;
           entryHistory = previousInput = undefined;
-          editingSkillValue = undefined;
+          journal.length = 0;
+          editing = undefined;
           native.abort();
           skillsLoader.dispose();
           skillProbe?.dispose();
@@ -83,43 +121,105 @@ export function createReferenceComposerBinding(
           previousInput = undefined;
         }
       },
-      { signal: native.signal },
+      { signal },
     );
+    function hasCompletedSkill() {
+      return skillProbe?.hasReferences(
+        editing?.inputType === "insertText" ? editing.value : undefined,
+      );
+    }
+    function recordInput(inputType: string, beforePick?: typeof entryHistory) {
+      pick = undefined;
+      previousInput = beforePick ?? entryHistory;
+      const prior = editing;
+      const continues = prior && prior.inputType === inputType && !startsGroup;
+      editing = isGrouped(inputType)
+        ? {
+            inputType,
+            value: node.value,
+            origin: continues ? prior.origin : previousInput,
+            end: node.selectionStart,
+          }
+        : undefined;
+      startsGroup = false;
+      const hasUrl = webScheme.test(node.value);
+      if (beforePick || hasUrl || !hasCompletedSkill()) {
+        entryHistory = snapshot();
+        if (previousInput) {
+          const history = inputType?.startsWith("history");
+          if (
+            !history &&
+            !continues &&
+            prior?.origin &&
+            prior.origin.value !== previousInput.value
+          ) {
+            retainStep(journal, {
+              inputType: prior.inputType,
+              before: prior.origin,
+              after: previousInput,
+            });
+          }
+          if (history || isStandaloneInsertion(inputType)) {
+            retainStep(journal, {
+              inputType,
+              before: previousInput,
+              after: entryHistory,
+              revertedType: prior?.inputType,
+            });
+          }
+        }
+      }
+      return hasUrl;
+    }
     listen(
       node,
       "input",
       (event) => {
         if (!composing) {
           skillProbe?.input(event);
-          editingSkillValue = event.inputType === "insertText" ? node.value : undefined;
-          previousInput = entryHistory;
-          if (!skillProbe?.hasReferences()) {
-            entryHistory = snapshot();
-          }
-          requestActivation();
+          checkActivation(recordInput(event.inputType));
         }
       },
-      { capture: true, signal: native.signal },
+      { capture: true, signal },
     );
     function requestActivation() {
+      checkActivation(webScheme.test(node.value));
+    }
+    function checkActivation(hasUrl: boolean) {
       if (editor) {
         editor.sync();
       } else if (!composing) {
-        const slashSkill = node.value.trimStart().startsWith("/s_");
+        const value = node.value;
+        const slashSkill = value.trimStart().startsWith("/s_");
         if (
           mentions().length ||
-          node.value.includes("/chat?session=") ||
+          value.includes("/chat?session=") ||
+          hasUrl ||
           (skillProbe && slashSkill) ||
-          skillProbe?.hasReferences(editingSkillValue)
+          hasCompletedSkill()
         ) {
           void activate();
-        } else if (!skillProbe && (node.value.includes("$") || slashSkill)) {
+        } else if (!skillProbe && (value.includes("$") || slashSkill)) {
           void skillsLoader.load().catch(() => undefined);
         }
       }
     }
     const stopActivation = registerComposerActivation(node, {
-      request: requestActivation,
+      capturePick(next) {
+        pick = { next, before: snapshot() };
+      },
+      request: () => {
+        if (pick?.next === node.value) {
+          recordInput("insertReplacementText", pick.before);
+        } else if (entryHistory?.value !== node.value) {
+          pick = undefined;
+          editing = undefined;
+          startsGroup = false;
+          journal.length = 0;
+          entryHistory = previousInput = undefined;
+        }
+        requestActivation();
+      },
       prepare: async () => {
         const feature = await loader.load();
         return () => mount(feature, "completion");
@@ -140,7 +240,7 @@ export function createReferenceComposerBinding(
       await activate("transfer");
       if (editor) {
         editor.transfer(copied.text, copied.raw, drop);
-      } else if (!native.signal.aborted) {
+      } else if (!signal.aborted) {
         node.setRangeText(copied.text, node.selectionStart, node.selectionEnd, "end");
         node.dispatchEvent(
           new InputEvent("input", {
@@ -155,7 +255,7 @@ export function createReferenceComposerBinding(
       node,
       "paste",
       (event) => void transfer(event, readTransfer(event.clipboardData), false),
-      { signal: native.signal },
+      { signal },
     );
     let dropped: Transfer | undefined;
     listen(
@@ -164,42 +264,54 @@ export function createReferenceComposerBinding(
       (event) => {
         dropped = readTransfer(event.dataTransfer);
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
       "beforeinput",
       (event) => {
         skillProbe?.beforeInput(event);
+        startsGroup =
+          !composing &&
+          isGrouped(event.inputType) &&
+          (editing?.inputType !== event.inputType ||
+            node.selectionStart !== editing.end ||
+            node.selectionStart !== node.selectionEnd);
+        if (startsGroup || (!composing && isStandaloneInsertion(event.inputType))) {
+          entryHistory = snapshot();
+        }
         const copied = dropped;
         dropped = undefined;
         if (event.inputType === "insertFromDrop") {
           void transfer(event, copied, true);
         }
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
       "compositionstart",
       () => {
+        entryHistory = snapshot();
         composing = true;
       },
-      { signal: native.signal },
+      { signal },
     );
     listen(
       node,
       "compositionend",
       () => {
         composing = false;
-        entryHistory = snapshot();
+        if (entryHistory?.value !== node.value) {
+          recordInput("insertCompositionText");
+        }
         requestAnimationFrame(() => {
-          if (!native.signal.aborted) {
+          if (!signal.aborted) {
             requestActivation();
           }
         });
       },
-      { signal: native.signal },
+      { signal },
     );
     requestActivation();
     return () => {

@@ -972,7 +972,7 @@ final class RootSidebarModel {
                 }
                 // Child lifecycle rows cannot clear omitted activity flags on ancestors.
                 if change.reason == "lifecycle" || change.reason == "subagent-status",
-                   (change.parentSessionKey ?? row.parentSessionKey) != nil
+                   (change.parentSessionKey ?? row.parentSessionKey) != nil, row.createdSurface != "side-chat"
                 {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }

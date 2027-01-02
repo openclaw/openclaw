@@ -1,4 +1,5 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
+import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -13,9 +14,13 @@ import {
 } from "../config/sessions/session-run-lifecycle-projection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { runSessionReadWithCapacityWait } from "../config/sessions/session-transcript-worker-resources.js";
+import { offerLaterSave } from "../config/sessions/storage-wait.js";
 import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import { isTerminalSessionStatus } from "../config/sessions/types.js";
-import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
@@ -48,6 +53,7 @@ type GatewaySessionLifecycleEventParams = {
   clientRunId?: string;
   event: LifecycleEventLike & { preserveSessionActivity?: true; readonly execSourceRunId?: string };
   assertCommitAllowed?: () => void;
+  expectedStart?: { at: number | undefined };
   recordFailureNotice?: false;
   onFailureNoticeRecorded?: () => void;
   expectedWriter?: {
@@ -154,15 +160,27 @@ export function prepareGatewaySessionLifecycleEvent(
   void prepared.catch(() => undefined);
   return async () => {
     const sessionEntry = await prepared;
-    try {
-      await persistPreparedGatewaySessionLifecycleEvent(
-        params,
+    const persist = (
+      assertCommitAllowed = params.assertCommitAllowed,
+      expectedStart?: { at: number | undefined },
+    ) =>
+      persistPreparedGatewaySessionLifecycleEvent(
+        { ...params, assertCommitAllowed, expectedStart },
         phase,
         sessionEntry,
         context,
         priority,
       );
+    try {
+      await persist();
     } catch (error) {
+      if (isDefinitiveRunLifecycle({ phase: params.event.data?.phase, data: params.event.data })) {
+        const generation = params.event.lifecycleGeneration ?? getAgentEventLifecycleGeneration();
+        const startedAt = sessionEntry.entry?.startedAt;
+        offerLaterSave(error, JSON.stringify([sessionEntry.canonicalKey, runId, startedAt]), () =>
+          persist(() => assertAgentRunLifecycleGenerationCurrent(generation), { at: startedAt }),
+        );
+      }
       if (
         phase === "start" ||
         !(error instanceof AgentDeletionPendingError) ||
@@ -173,14 +191,7 @@ export function prepareGatewaySessionLifecycleEvent(
               agentId: sessionEntry.agentId,
               path: sessionEntry.storePath,
             },
-            persist: (assertCommitAllowed) =>
-              persistPreparedGatewaySessionLifecycleEvent(
-                { ...params, assertCommitAllowed },
-                phase,
-                sessionEntry,
-                context,
-                priority,
-              ),
+            persist,
           },
         )
       ) {
@@ -327,6 +338,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
           visibleActivityAt,
           settledQueueRunIds,
           expectedWriter: params.expectedWriter,
+          expectedStart: params.expectedStart,
           providerReview: providerReview
             ? {
                 target: providerReview.target,

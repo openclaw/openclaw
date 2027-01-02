@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { main as runControllerGuard } from "./check-control-ui-controllers.mts";
 import { main as runSettingIdCheck } from "./check-control-ui-setting-ids.mts";
 import { main as runTestSelectorCheck } from "./check-control-ui-test-selectors.mts";
+import { main as runModelProfilesLint } from "./check-model-profiles-lint.mts";
 import { main as runSourceCommentCheck } from "./check-source-comments.mts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
@@ -38,6 +39,14 @@ await runWithFailedTrailer("lint", async () => {
     ratchetArgs.push("--base", process.env.CHECKOUT_BASE_SHA, "--no-merge-base");
   }
   if (collect(runSourceCommentCheck(process.cwd(), ratchetArgs))) {
+    return;
+  }
+  const hostedInventory =
+    process.env.GITHUB_ACTIONS === "true" &&
+    process.env.PROFILE_RATCHET_JOB === "true" &&
+    !args.staged &&
+    !args.base;
+  if (!hostedInventory && collect(runModelProfilesLint(process.cwd(), ratchetArgs))) {
     return;
   }
   if (collect(runControllerGuard(process.cwd(), ratchetArgs))) {

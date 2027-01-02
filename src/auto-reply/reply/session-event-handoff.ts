@@ -90,6 +90,7 @@ import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 import {
   prepareCronRunContinuationCleanup,
   prepareScheduledAutomationStart,
@@ -461,7 +462,7 @@ export function enqueueSessionEventForHost(
     try {
       assertEffectCurrent();
       void progress
-        .sendNotice({
+        .sendNotice?.({
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
@@ -639,7 +640,9 @@ export function enqueueSessionEventForHost(
           : sentBeforeFailure === "delivered"
             ? "answered"
             : status === "failed" || unconfirmed
-              ? "failed"
+              ? startedAtMs === undefined || endsResultRetries(errorReason)
+                ? "blocked"
+                : "failed"
               : answered
                 ? "answered"
                 : undefined,
@@ -726,6 +729,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    errorReason: () => errorReason,
     shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&

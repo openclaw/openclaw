@@ -16,7 +16,7 @@ import {
 const REPLY_CONTEXT_BODY_MAX_CHARS = 2000;
 
 export type ChatSendReplyContextFields = Partial<
-  Pick<MsgContext, "ReplyToId" | "ReplyToBody" | "ReplyToSender">
+  Pick<MsgContext, "ReplyToId" | "ReplyToBody" | "ReplyToSender"> & { answersAsyncQuestion: true }
 >;
 
 type ChatSendReplyContextParams = {
@@ -99,6 +99,9 @@ export async function resolveChatSendReplyContext(
     );
     if (!resolved.found) {
       return fields;
+    }
+    if (asOptionalRecord(asOptionalRecord(resolved.message)?.openclawAsyncDelivery)?.questions) {
+      fields.answersAsyncQuestion = true;
     }
     const displayMessage = projectChatDisplayMessage(resolved.message, {
       resolveCronJobName: () => undefined,

@@ -180,7 +180,8 @@ export function createWebSearchTool(options?: {
         query: typeof toolArgs.query === "string" ? toolArgs.query : "",
       });
       if (normalized.kind !== "raw") {
-        return jsonResult(normalized);
+        const output = jsonResult(normalized);
+        return result.retryable ? { ...output, metadata: { retryable: true } } : output;
       }
       const rawText = JSON.stringify(normalized);
       const bounded = truncateSanitizedExternalContent(rawText, 20_000);

@@ -72,7 +72,7 @@ export function resolveFollowupAuthorizationKey(run: FollowupRun): string {
     execution.senderE164 ?? "",
     execution.senderIsOwner === true,
     Boolean(run.createChannelCronAuthority),
-    Boolean(run.createPersonalCronEditor),
+    Boolean(run.readmitCronAuthority),
     execution.execOverrides?.host ?? "",
     execution.execOverrides?.security ?? "",
     execution.execOverrides?.ask ?? "",
@@ -409,7 +409,7 @@ export function collectRuntimeMetadata(items: InternalFollowupRun[], abortSignal
     groupParticipation,
     sourceTurnId: authoritySource?.sourceTurnId,
     createChannelCronAuthority: authoritySource?.createChannelCronAuthority,
-    createPersonalCronEditor: authoritySource?.createPersonalCronEditor,
+    readmitCronAuthority: authoritySource?.readmitCronAuthority,
     readAdmissionConfig: authoritySource?.readAdmissionConfig,
     operatorAuthority: authoritySource?.operatorAuthority,
     personalBootstrapEligible:
