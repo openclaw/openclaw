@@ -114,12 +114,14 @@ type RuntimeConfigAsyncReader<T> = (() => Promise<T>) & { assertCurrent: () => v
 export function captureRuntimeConfigAsyncReader(options: {
   assertCurrent?: () => void;
   capture: true;
+  preserveSource?: boolean;
   observe?: boolean;
   skipPluginValidation?: boolean;
 }): RuntimeConfigAsyncReader<CapturedRuntimeConfigRead>;
 export function captureRuntimeConfigAsyncReader(options?: {
   assertCurrent?: () => void;
   capture?: false;
+  preserveSource?: boolean;
   observe?: boolean;
   skipPluginValidation?: boolean;
 }): RuntimeConfigAsyncReader<OpenClawConfig>;
@@ -127,6 +129,7 @@ export function captureRuntimeConfigAsyncReader(
   options: {
     assertCurrent?: () => void;
     capture?: boolean;
+    preserveSource?: boolean;
     observe?: boolean;
     skipPluginValidation?: boolean;
   } = {},
@@ -151,9 +154,17 @@ export function captureRuntimeConfigAsyncReader(
           stage.captureDotEnvBaseline();
         }
         assertPinned();
-        const config = await io.loadConfigAsync({ assertCurrent: assertPinned });
+        let sourceConfig: OpenClawConfig | undefined;
+        const config = await io.loadConfigAsync({
+          assertCurrent: assertPinned,
+          onSource: options.preserveSource
+            ? (source) => {
+                sourceConfig = source;
+              }
+            : undefined,
+        });
         assertPinned();
-        return { config, runtimeEnv: stage.prepare(config) };
+        return { config, sourceConfig, runtimeEnv: stage.prepare(config) };
       } catch (error) {
         assertPinned();
         const publication = stage.prepareFailure().publish();

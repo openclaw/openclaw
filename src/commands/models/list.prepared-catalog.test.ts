@@ -423,6 +423,10 @@ describe("models list published transport", () => {
     owner = createOwner(localConfig, [{ provider: "ollama", status: "unavailable" }]);
 
     await list({});
+    expect(runtimeConfig.captureRuntimeConfigAsyncReader).toHaveBeenCalledWith({
+      preserveSource: true,
+      skipPluginValidation: true,
+    });
 
     expect(runtime.error.mock.calls.flat()).toEqual([
       "Gateway is not running. Showing the local cached model catalog. Use --refresh to discover provider models.",

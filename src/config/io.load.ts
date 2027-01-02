@@ -41,6 +41,7 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 
 type ConfigLoadOptions = {
+  onSource?: (source: OpenClawConfig) => void;
   skipSuspiciousRecovery?: boolean;
   assertCurrent?: () => void;
   projectInvalidConfig?: (snapshot: ConfigFileSnapshot) => OpenClawConfig | undefined;
@@ -84,6 +85,7 @@ function* loadConfigWithEffects(
       async: () => deps.fs.promises.readFile(configPath, "utf-8").catch(ignoreMissingPath),
     });
     if (raw === undefined) {
+      options.onSource?.({});
       loggedConfigWarningFingerprints.delete(configPath);
       const config = coerceConfig(applyImplicitAgentRosterDefaults({}));
       const metadata = context.createValidationPluginMetadataSnapshotLoader({
@@ -247,6 +249,7 @@ function* loadConfigWithEffects(
       resolutionFacts: readResolution.resolutionFacts,
       legacyIssues: [],
     });
+    options.onSource?.(snapshot.sourceConfig);
     yield* resolveConfigIoEffect({
       sync: () => context.observeLoadConfigSnapshot(snapshot),
       async: () => context.observeLoadConfigSnapshotAsync(snapshot, options.assertCurrent),

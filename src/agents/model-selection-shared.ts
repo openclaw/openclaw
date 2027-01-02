@@ -7,7 +7,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import {
-  computeModelPolicyAllowlist,
+  computeAuthoredModelPolicyAllowlist,
   hasExplicitModelPolicyAllow,
 } from "../config/model-policy-allowlist-migration.js";
 import {
@@ -1197,10 +1197,7 @@ export function resolveConfiguredModelPolicyAllow(params: {
       repairConfigPath: DEFAULT_MODEL_POLICY_ALLOW_CONFIG_PATH,
     };
   }
-  const legacyDefaultRefs = computeModelPolicyAllowlist({
-    root: params.cfg,
-    defaults,
-  });
+  const legacyDefaultRefs = computeAuthoredModelPolicyAllowlist(params.cfg);
   if (legacyDefaultRefs) {
     return {
       refs: legacyDefaultRefs,
