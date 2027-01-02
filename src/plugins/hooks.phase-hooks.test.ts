@@ -497,7 +497,7 @@ describe("prompt hook invocation", () => {
         outcome === "returned" ? { prependContext: "timely context" } : undefined,
       );
       expect(wait.watchdog.beginWait).toHaveBeenCalledOnce();
-      expect(wait.close).toHaveBeenCalledOnce();
+      expect(wait.close).toHaveBeenCalledExactlyOnceWith(outcome === "returned");
       expect(activeOnEntry).toBe(true);
       expect(handlerContext).not.toBe(context);
       expect(context).toEqual({ agentId: "test-agent", sessionKey: "test-session" });

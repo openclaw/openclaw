@@ -1907,7 +1907,7 @@ describe("runCodexAppServerAttempt", () => {
   });
 
   it.each(["ordinary", "authorized"])(
-    "releases a pending %s prompt rebuild on execution disconnect before registration",
+    "releases the watchdog wait for a pending %s prompt rebuild on execution disconnect",
     async (phase) => {
       const startup = vi.spyOn(attemptStartup, "startCodexAttemptThread");
       const entered = createDeferred<void>();
@@ -1945,7 +1945,7 @@ describe("runCodexAppServerAttempt", () => {
             );
             expect(attach).not.toHaveBeenCalled();
             expect(operation.watchdog.snapshot().waits).toContainEqual({
-              kind: "deferred_maintenance",
+              kind: "runtime_owned",
               deadlineAtMs: expect.any(Number),
             });
             const input = startup.mock.calls[0]?.[0];

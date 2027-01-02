@@ -519,6 +519,41 @@ describe("operation-owned watchdog through controller admission", () => {
     expectStalled(operation, cancel);
   });
 
+  it.each(["timely", "abandoned", "replaced", "at deadline", "late"] as const)(
+    "accounts for a bounded runtime wait only on a timely owned completion (%s)",
+    (outcome) => {
+      const watchdog = watchdogFixture({});
+      const attempt = watchdog.attachAttempt({ assertCurrent() {} });
+      const wait = attempt.beginWait({
+        kind: "runtime_owned",
+        releaseStartsSemanticWindow: true,
+        deadlineAtMs: 480_000,
+        isCurrent: () => true,
+      });
+      vi.setSystemTime(420_000);
+      expect(watchdog.decide().reason).toBe("runtime_owned");
+      if (outcome === "replaced") {
+        watchdog.attachAttempt({ assertCurrent() {} });
+      } else if (outcome === "at deadline" || outcome === "late") {
+        vi.setSystemTime(outcome === "late" ? 500_000 : 480_000);
+        expect(watchdog.decide().reason).toBe("semantic_stall");
+      }
+      wait.close(outcome !== "abandoned");
+      wait.close(true);
+      const deadlineAtMs = outcome === "timely" ? 420_000 + abortMs : abortMs;
+      expect(watchdog.snapshot()).toMatchObject({
+        waits: [],
+        semanticDeadlineAtMs: deadlineAtMs,
+        lastProgressReason: undefined,
+      });
+      expect(watchdog.decide(deadlineAtMs)).toMatchObject({
+        action: "stop",
+        reason: "semantic_stall",
+      });
+      watchdog.close();
+    },
+  );
+
   it("has no warn state: a quiet run is observed until it is stopped", async () => {
     const onRecovery = vi.fn();
     const requestStop = vi.fn(() => "settled" as const);

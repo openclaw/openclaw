@@ -180,7 +180,7 @@ it.each(["canceled", "replaced"] as const)(
     try {
       await entered.promise;
       expect(operation.watchdog.snapshot().waits).toEqual([
-        { kind: "deferred_maintenance", deadlineAtMs: expect.any(Number) },
+        { kind: "runtime_owned", deadlineAtMs: expect.any(Number) },
       ]);
       if (exit === "replaced") {
         operation.watchdog.attachAttempt({ assertCurrent() {} });

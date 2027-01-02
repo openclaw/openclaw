@@ -20,13 +20,15 @@ export const withHookTimeout = async <T>(
   const wait = signal?.aborted
     ? undefined
     : owner?.watchdog?.beginWait({
-        kind: "deferred_maintenance",
+        kind: "runtime_owned",
+        releaseStartsSemanticWindow: true,
         deadlineAtMs: Date.now() + timeoutMs,
         isCurrent: () => !signal?.aborted && (owner.isCurrent?.() ?? true),
       });
   const abortListener = wait && signal ? addAbortListener(signal, () => wait.close()) : undefined;
+  let completed = false;
   try {
-    return await raceWithTimeout(
+    const result = await raceWithTimeout(
       promise,
       timeoutMs,
       () => {
@@ -34,10 +36,12 @@ export const withHookTimeout = async <T>(
       },
       { ref: !options.unref },
     );
+    completed = true;
+    return result;
   } finally {
     abortListener?.[Symbol.dispose]();
     if (!signal?.aborted) {
-      wait?.close();
+      wait?.close(completed);
     }
   }
 };

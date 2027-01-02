@@ -12,6 +12,7 @@ import {
   loadUserTurnTranscriptRecorderFactoryForTest,
   resetGlobalHookRunner,
   runInHarnessToolAuthorityForTest,
+  withAdmittedSessionTurnForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -525,6 +526,58 @@ describe("Agents API completed reply settlement", () => {
   );
 });
 
+it("delivers the native reply after an in-budget prompt hook outlasts the inactivity limit", async () => {
+  const fixture = await createAttempt();
+  fixture.params.timeoutMs = 900_000;
+  const entered = createDeferred<void>();
+  const finish = createDeferred<void>();
+  const creating = createDeferred<void>();
+  const session = createDeferred<string>();
+  initializeGlobalHookRunner(
+    createMockPluginRegistry([
+      {
+        hookName: "before_prompt_build",
+        timeoutMs: 480_000,
+        handler: async () => {
+          entered.resolve();
+          await finish.promise;
+          return { appendSystemContext: "Context from the timely hook." };
+        },
+      },
+    ]),
+  );
+  const create = vi.spyOn(AgentsApiClient.prototype, "create").mockImplementation(async () => {
+    creating.resolve();
+    return session.promise;
+  });
+  vi.spyOn(AgentsApiClient.prototype, "artifacts").mockResolvedValue([]);
+  await withAdmittedSessionTurnForTest(fixture.target, async (operation) => {
+    const attempt = fixture.run();
+    try {
+      await awaitGateBeforeSettlement(entered.promise, attempt, "Prompt hook was not invoked");
+      await vi.advanceTimersByTimeAsync(420_000);
+      expect(operation.abortSignal.aborted).toBe(false);
+      finish.resolve();
+      await awaitGateBeforeSettlement(
+        creating.promise,
+        attempt,
+        "Native session was not requested",
+      );
+      expect(create.mock.calls[0]?.[1]).toContain("Context from the timely hook.");
+      await vi.advanceTimersByTimeAsync(1_000);
+      session.resolve("session-fixture");
+      const result = await attempt;
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual([answerText]);
+      expect(fixture.onPartialReply).toHaveBeenCalledExactlyOnceWith({ text: answerText });
+    } finally {
+      finish.resolve();
+      session.resolve("session-fixture");
+      await attempt.catch(() => {});
+    }
+  });
+});
+
 it("rejects attachment steering without committing its recorder", async () => {
   const fixture = await createAttempt({ forwarding: { gatewayTools: false, mcpServers: false } });
   const media = [{ url: "media://inbound/brief.pdf", contentType: "application/pdf" }];
@@ -692,6 +745,7 @@ async function createAttempt(pluginConfig: unknown = {}) {
     },
     onPartialReply,
   });
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   return {
     target,
     params,
@@ -729,7 +783,6 @@ async function createAttempt(pluginConfig: unknown = {}) {
       revocation = error;
     },
     run: () => {
-      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       return runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
         runAgentsApiAttempt(
           admitted,

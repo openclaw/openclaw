@@ -137,15 +137,20 @@ export function createSessionControllerWatchdog(params: {
     waits.add(wait);
     return {
       close(completed = false) {
+        if (!waits.delete(wait) || !completed || !wait.isCurrent() || recovery) {
+          return;
+        }
+        const at = now();
         if (
-          waits.delete(wait) &&
-          completed &&
-          wait.kind === "retry" &&
-          wait.isCurrent() &&
-          !recovery
+          wait.kind === "runtime_owned" &&
+          wait.releaseStartsSemanticWindow &&
+          wait.deadlineAtMs !== undefined &&
+          at < wait.deadlineAtMs
         ) {
+          runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? at, at);
+        } else if (wait.kind === "retry") {
           const resumedAt = Math.min(
-            now(),
+            at,
             wait.deadlineAtMs!,
             retryAllowanceAt ?? wait.deadlineAtMs!,
           );
@@ -190,7 +195,12 @@ export function createSessionControllerWatchdog(params: {
     if (
       isCurrent &&
       !recovery &&
-      currentWaits.some((wait) => wait.kind === "runtime_owned" && wait.releaseStartsSemanticWindow)
+      currentWaits.some(
+        (wait) =>
+          wait.kind === "runtime_owned" &&
+          wait.releaseStartsSemanticWindow &&
+          wait.deadlineAtMs === undefined,
+      )
     ) {
       runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? at, at);
     }

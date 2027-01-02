@@ -175,7 +175,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       expect(observeWaits).toHaveReturnedWith([]);
       expect(watchdog.decide(stallAt)).toMatchObject({
         action: "observe",
-        reason: "deferred_maintenance",
+        reason: "runtime_owned",
         deadlineAtMs: stallAt + 20,
       });
       caller.watchdogAttempt.setExecutionDeadline(stallAt + 1);
@@ -185,13 +185,19 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       first.resolve();
       await authorized.promise;
       expect(watchdog.snapshot().waits).toEqual([
-        { kind: "deferred_maintenance", deadlineAtMs: stallAt + 7 },
+        { kind: "runtime_owned", deadlineAtMs: stallAt + 7 },
       ]);
-      expect(watchdog.decide(stallAt + 7).reason).toBe("semantic_stall");
+      expect(watchdog.decide(stallAt + 7)).toMatchObject({
+        reason: "progress",
+        deadlineAtMs: 2 * stallAt,
+      });
       await vi.advanceTimersByTimeAsync(7);
       await expect(pending).resolves.toMatchObject({ prompt: "initial\n\nhello" });
       expect(watchdog.snapshot().waits).toEqual([]);
-      expect(watchdog.decide().reason).toBe("semantic_stall");
+      expect(watchdog.decide(2 * stallAt)).toMatchObject({
+        reason: "semantic_stall",
+        deadlineAtMs: 2 * stallAt,
+      });
 
       observeWaits.mockClear();
       installHooks(promptHook(probe));
