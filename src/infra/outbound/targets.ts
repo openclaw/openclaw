@@ -220,14 +220,14 @@ async function resolveProactiveOwnerRoute(
     }
   }
   for (const { plugin, accountId } of plugins) {
-    const ownerId = concreteAllowFromEntries(
+    const [ownerId] = concreteAllowFromEntries(
       await resolveChannelAllowFrom({
         plugin,
         cfg: params.cfg,
         accountId,
       }),
-    )[0];
-    if (ownerId) {
+    );
+    if (ownerId && isPositivelyDirectOwnerTarget({ plugin, to: ownerId })) {
       return buildRoute(plugin, accountId, ownerId);
     }
   }
