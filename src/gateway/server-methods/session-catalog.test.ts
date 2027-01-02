@@ -158,6 +158,32 @@ describe("session catalog Gateway methods", () => {
     }));
 
   it.skipIf(process.platform === "win32")(
+    "keeps a failed login probe local to one catalog list and retries on the next list",
+    async () => {
+      hoisted.prepareShellPathFromLoginShell
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce("/recovered/bin");
+      const assertShell = vi.fn(() => {
+        throw new Error("unexpected synchronous login probe");
+      });
+      const paths: (string | null)[] = [];
+      useCatalogs(
+        provider("local", {
+          list: async () => {
+            await Promise.resolve();
+            paths.push(getShellPathFromLoginShell({ env: process.env, assertShell }));
+            return [];
+          },
+        }),
+      );
+      await listCatalogs();
+      await listCatalogs();
+      expect(assertShell).not.toHaveBeenCalled();
+      expect(paths).toEqual([null, "/recovered/bin"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "isolates a denied login probe to providers needing it",
     async () => {
       hoisted.prepareShellPathFromLoginShell.mockRejectedValueOnce(

@@ -374,19 +374,20 @@ export async function prepareLoginShellCheck(
   }
 }
 
-const pathCheck = new AsyncLocalStorage<(file: string) => void>();
+const loginPathScope = new AsyncLocalStorage<string | null | ((file: string) => void)>();
 
 export async function withLoginShellPathCheck<T>(
   run: () => Promise<T>,
-  denied?: GatewayShellError,
+  prepared?: string | null | GatewayShellError,
 ) {
-  if (denied) {
-    return pathCheck.run(() => {
-      throw denied;
+  if (prepared instanceof GatewayShellError) {
+    return loginPathScope.run(() => {
+      throw prepared;
     }, run);
   }
-  const check = await prepareLoginShellCheck(process.env, "path");
-  return check ? pathCheck.run(check, run) : run();
+  const scope =
+    prepared === undefined ? await prepareLoginShellCheck(process.env, "path") : prepared;
+  return scope === undefined ? run() : loginPathScope.run(scope, run);
 }
 
 export function getShellPathFromLoginShell(
@@ -397,6 +398,10 @@ export function getShellPathFromLoginShell(
   },
   mode: "required" | "optional" = "required",
 ): string | null {
+  const scope = loginPathScope.getStore();
+  if (typeof scope === "string" || scope === null) {
+    return scope;
+  }
   if (cachedShellPath !== undefined) {
     return cachedShellPath;
   }
@@ -410,7 +415,7 @@ export function getShellPathFromLoginShell(
     probe = probeLoginShellEnv({
       ...opts,
       purpose: "path",
-      assertShell: opts.assertShell ?? pathCheck.getStore(),
+      assertShell: opts.assertShell ?? scope,
     });
   } catch (error) {
     if (mode === "optional" && error instanceof GatewayShellError) {

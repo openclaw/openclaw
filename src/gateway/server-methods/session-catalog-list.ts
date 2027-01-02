@@ -319,9 +319,9 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        let denied: GatewayShellError | undefined;
+        let loginPath: string | null | GatewayShellError;
         try {
-          await prepareShellPathFromLoginShell({
+          loginPath = await prepareShellPathFromLoginShell({
             env: process.env,
             prepareShell: prepareLoginShellCheck,
           });
@@ -329,7 +329,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
           if (!(error instanceof GatewayShellError)) {
             throw error;
           }
-          denied = error;
+          loginPath = error;
         }
         progress.assertCurrent();
         catalogList = await Promise.all(
@@ -386,9 +386,15 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                       listNodes,
                       ...lifetime,
                     };
-                    const list = () =>
-                      listSessionCatalogProvider(provider, providerParams, progress.assertCurrent);
-                    return denied ? withLoginShellPathCheck(list, denied) : list();
+                    return withLoginShellPathCheck(
+                      () =>
+                        listSessionCatalogProvider(
+                          provider,
+                          providerParams,
+                          progress.assertCurrent,
+                        ),
+                      loginPath,
+                    );
                   });
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);
