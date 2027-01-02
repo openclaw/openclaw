@@ -88,6 +88,11 @@ export function controlUiStableChunkName(id: string): string | undefined {
   switch (controlUiBootManifestKey(id)) {
     case "ui/src/plugins/control-ui-actions.ts":
       return "plugin-actions-runtime";
+    case "ui/src/lib/config-setting-id.ts":
+    case "src/config/patch-replace-paths.ts":
+    case "src/infra/plain-object.ts":
+    case "src/infra/prototype-keys.ts":
+      return "config-paths";
     case "node_modules/katex/src/symbols.ts":
       return "markdown-math-symbols";
     case "ui/src/components/markdown-math.runtime.ts":
@@ -267,7 +272,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/timezone-suggestions.ts":
       return "route-chrome";
     case "ui/src/lib/phone-layout.ts":
-    case "ui/src/lib/reactive/pending-focus.ts":
     case "ui/src/components/solid/menu-trigger.tsx":
     case "ui/src/components/menu-shortcut-activation.ts":
     case "ui/src/components/solid/refresh-button.tsx":
@@ -569,24 +573,16 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
               }
               if (route === "shared") {
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
-                modules.add("ui/src/lib/reactive/callback-owner.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
-                modules.add("ui/src/lib/config/config-mutation-runner.ts");
-                modules.add("ui/src/lib/plugins/index.ts");
                 modules.add("ui/src/lib/scroll-behavior.ts");
                 modules.add("ui/src/lib/clipboard.ts");
                 modules.add("ui/src/components/copy-button-state.ts");
                 modules.add("ui/src/components/solid/copy-button.tsx");
                 modules.add("ui/src/i18n/locales/en-chat-welcome.ts");
-                modules.add("ui/src/i18n/locales/en-session-people.ts");
                 modules.add("ui/src/i18n/locales/en-session-organization-shared.ts");
                 modules.add("ui/src/pages/chat/chat-outbox-retry.ts");
                 modules.add("ui/src/pages/chat/components/chat-composer-content.tsx");
                 modules.add("ui/src/lib/chat/chat-selection-quote.ts");
-                modules.add("ui/src/lib/config-setting-id.ts");
-                modules.add("src/config/patch-replace-paths.ts");
-                modules.add("src/infra/plain-object.ts");
-                modules.add("src/infra/prototype-keys.ts");
               }
               return {
                 name: `control-ui-boot-${route}`,
