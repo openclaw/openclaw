@@ -76,6 +76,57 @@ it("selects the configured profile after model activation", () =>
     ).resolves.toMatchObject({ profileId: SECONDARY, source: "user" });
   }));
 
+it.each([
+  ["API", SECONDARY, "api-key"],
+  ["subscription", OAUTH_PROFILE_ID, "subscription"],
+] as const)(
+  "selects the destination %s account without changing the source pin",
+  (_, profileId, routeRequirement) =>
+    withProfiles(async (state) => {
+      const { resolveSessionAuthSelection } = await import("./session-override.js");
+      const sourceProfileId = "anthropic:source";
+      authStoreMocks.state.store.profiles[sourceProfileId] = createApiKeyCredential(
+        "anthropic",
+        "sk-source",
+      );
+      const sessionEntry = automatic({
+        authProfileOverride: sourceProfileId,
+        authProfileOverrideSource: "user",
+      });
+      const original = { ...sessionEntry };
+      const params = {
+        cfg: { agents: { entries: { main: { model: `openai/gpt-4.1@${profileId}` } } } },
+        agentId: "main",
+        agentDir: state.agentDir(),
+        provider: "openai",
+        modelId: "gpt-4.1",
+        sessionKey: "agent:main:source",
+        sessionEntry,
+        isNewSession: false,
+      };
+
+      await expect(resolveSessionAuthSelection(params)).resolves.toEqual({
+        profileId,
+        source: "user",
+        routeRequirement,
+      });
+      expect(sessionEntry).toEqual(original);
+
+      sessionEntry.authProfileOverride = PRIMARY;
+      await expect(resolveSessionAuthSelection(params)).resolves.toMatchObject({
+        profileId: PRIMARY,
+        source: "user",
+        routeRequirement: "api-key",
+      });
+      delete authStoreMocks.state.store.profiles[PRIMARY];
+      await expect(resolveSessionAuthSelection(params)).resolves.toMatchObject({
+        profileId: PRIMARY,
+        source: "user",
+      });
+      expect(sessionEntry.authProfileOverride).toBe(PRIMARY);
+    }),
+);
+
 it("retains a removed explicit pin that also names the configured default", () =>
   withProfiles(async (state) => {
     const sessionEntry = createAutomaticSessionEntry({ authProfileOverrideSource: "user" });
