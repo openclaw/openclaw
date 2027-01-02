@@ -409,7 +409,7 @@ The checker removes the environment on success or failure. A hook failure
 stops the check. The standard configuration needs no Python installation.
 
 For pre-commit, the checker
-reuses a protected, completed environment in `PRE_COMMIT_HOME` before it needs
+checks for a protected store in `PRE_COMMIT_HOME` before it needs
 a writable general cache. This lets a primed
 `entry: zizmor --offline` run without downloading another copy. Both the
 base checkout that supplies the [manifest](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/repository.py#L155-L178)
@@ -442,6 +442,11 @@ stage explicitly. A hook restricted to `pre-push` cannot satisfy this check.
 Skipped aliases, other stages and languages that run without an installed
 environment need only the checkouts. This includes `unsupported` and
 `unsupported_script`, formerly `system` and `script`.
+A missing environment can be installed in a verified checkout without cloning
+the repository again. An incomplete or unsafe environment prevents reuse.
+Pre-commit [installs active hooks before filtering filenames](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/commands/run.py#L394-L415).
+An offline run needs local install packages even for a hook whose `files` filter
+matches nothing if that hook's environment is missing.
 For hooks with extra dependencies, the recorded list must also match in order.
 This distinguishes [cache keys that join packages with commas](https://github.com/pre-commit/pre-commit/blob/v4.7.0/pre_commit/store.py#L115-L129).
 If the store does not qualify, the checker uses a private store for this
@@ -467,6 +472,10 @@ stages the verified bytes in a private executable directory for that run, includ
 on the first installation. The command checks the wheel at installation and the executable against
 its pinned SHA-256 on every use. Run the command once online to populate it.
 The downloader honors `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY`.
+If the wheel request fails, the checker tries the same pinned hook with the
+runner selection described above. An installed pre-commit can use its configured
+pip mirror. An invalid timeout, a failed integrity check or a scanner finding
+stops the check without trying another runner.
 For a slow connection, set `npm_config_fetch_timeout` in milliseconds, for
 example `npm_config_fetch_timeout=300000 pnpm check:workflows`. The wheel
 request defaults to 120000 ms when the variable is unset. It accepts

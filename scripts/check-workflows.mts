@@ -296,6 +296,28 @@ function workflowPlan(
     throw new Error(`Update the pinned ${tool} runtime to match ${configPath}`);
   }
   const { repo, hooks } = matches[0]!;
+  const caches = matches.flatMap((entry) =>
+    entry.hooks.map((hook) => {
+      const stages = hook.stages?.length ? hook.stages : settings.default_stages;
+      const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
+      const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
+      const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
+      return {
+        tool,
+        repo: entry.repo,
+        revision,
+        selected,
+        language,
+        requirement: hookCacheRequirement(language, selected && !skip),
+        args: hook.args ?? undefined,
+        dependencies: hook.additional_dependencies ?? undefined,
+        languageVersion:
+          hook.language_version && hook.language_version !== "default"
+            ? hook.language_version
+            : settings.default_language_version?.[language],
+      };
+    }),
+  );
   if (
     isDeepStrictEqual(matches, [{ repo, rev: revision, hooks: [stockHooks[tool]] }]) &&
     !Object.keys(settings).length
@@ -304,6 +326,7 @@ function workflowPlan(
       kind: "stock" as const,
       tool,
       configText: JSON.stringify({ ...settings, repos: matches }),
+      caches,
       cache: { tool, repo, revision, args: hooks[0]!.args ?? undefined },
     };
   }
@@ -315,28 +338,7 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    caches: matches.flatMap((entry) =>
-      entry.hooks.map((hook) => {
-        const stages = hook.stages?.length ? hook.stages : settings.default_stages;
-        const selected = !stages || stages.includes("pre-commit") || stages.includes("commit");
-        const skip = preCommitSkips.has(tool) || preCommitSkips.has(hook.alias ?? "");
-        const language = hook.language ?? (tool === "zizmor" ? "python" : "golang");
-        return {
-          tool,
-          repo: entry.repo,
-          revision,
-          selected,
-          language,
-          requirement: hookCacheRequirement(language, selected && !skip),
-          args: hook.args ?? undefined,
-          dependencies: hook.additional_dependencies ?? undefined,
-          languageVersion:
-            hook.language_version && hook.language_version !== "default"
-              ? hook.language_version
-              : settings.default_language_version?.[language],
-        };
-      }),
-    ),
+    caches,
   };
 }
 
@@ -370,7 +372,7 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
       runActionlint(plan, inputs);
     }
   } else if (regular.length) {
-    await runZizmor(plan.cache, regular);
+    await runZizmor(plan, regular);
   }
 }
 
@@ -542,7 +544,7 @@ function bootstrapPreCommit(
   invoke: (runner: PreCommitRunner) => void,
 ) {
   const probe = spawnSync("python3", ["--version"], { env, encoding: "utf8" });
-  const missing = `Configured ${tool} hooks need pre-commit, prek ${PREK_VERSION} or Python 3.10+ with venv support.`;
+  const missing = `The pinned ${tool} hook needs pre-commit, prek ${PREK_VERSION} or Python 3.10+ with venv support.`;
   if (probe.status !== 0) {
     throw new Error(missing);
   }
@@ -570,11 +572,7 @@ function bootstrapPreCommit(
   }
 }
 
-function runConfiguredHook(
-  plan: Extract<WorkflowPlan, { kind: "configured" }>,
-  selected: string[],
-  env: NodeJS.ProcessEnv,
-) {
+function runHookRunner(plan: WorkflowPlan, selected: string[], env: NodeJS.ProcessEnv) {
   const { tool, configText } = plan;
   const invoke = (runner: PreCommitRunner) => {
     const usesDefaultPython = (hook: (typeof plan.caches)[number]) =>
@@ -607,7 +605,11 @@ function runConfiguredHook(
   }
   return withConfiguredHook(configText, undefined, ({ home, file }) => {
     env.PREK_HOME = home;
-    if (prekSkips.has(tool) && plan.caches.some((hook) => hook.selected)) {
+    if (
+      plan.kind === "configured" &&
+      prekSkips.has(tool) &&
+      plan.caches.some((hook) => hook.selected)
+    ) {
       return runPrek(local, ["validate-config", "--full", file], env, [], tool);
     }
     return runPrek(
@@ -624,8 +626,8 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const { tool, configText } = plan;
   const env = workflowHookEnv(process.env, plan.kind);
   const selected = files.length ? files : [WORKFLOW_DIR + "/.no-workflows.yml"];
-  if (plan.kind === "configured") {
-    return runConfiguredHook(plan, selected, env);
+  if (plan.kind === "configured" || tool === "zizmor") {
+    return runHookRunner(plan, selected, env);
   }
   const { home, file } = preparePrekConfig(configText, plan.cache);
   env.PREK_HOME = home;
@@ -688,7 +690,8 @@ function downloadTimeoutMs() {
   return timeout;
 }
 
-async function runZizmor(cache: HookCache, filenames: string[]) {
+async function runZizmor(plan: Extract<WorkflowPlan, { kind: "stock" }>, filenames: string[]) {
+  const { cache } = plan;
   const args = stockHooks.zizmor.args;
   const version = `zizmor ${ZIZMOR_VERSION}`;
   const direct = matchesVersion("zizmor", version);
@@ -721,6 +724,13 @@ async function runZizmor(cache: HookCache, filenames: string[]) {
   const executable = await stageZizmor(platform, downloadTimeoutMs);
   if (typeof executable === "string") {
     lint(executable);
+  } else if (typeof executable === "object") {
+    const { downloadError } = executable;
+    const reason = downloadError instanceof Error ? downloadError.message : String(downloadError);
+    console.warn(
+      `[check-workflows] Could not fetch the zizmor wheel (${reason}). Trying the pinned hook.`,
+    );
+    return runManagedHook(plan, filenames);
   } else if (!executable(lint)) {
     throw new Error(
       "Cannot stage verified zizmor. Use a private, writable, executable temporary directory.",

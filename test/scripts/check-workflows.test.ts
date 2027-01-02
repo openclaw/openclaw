@@ -799,6 +799,40 @@ describe("check-workflows", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || !zizmorWheel())(
+    "does not invoke a hook after a bad timeout or a wheel or executable integrity failure",
+    () => {
+      const { temp } = workflowFixture();
+      const cache = path.join(temp, "openclaw", "check-workflows");
+      const platform = zizmorWheel()!;
+      const dir = path.join(cache, "1.31.1", platform);
+      mkdirSync(dir, { recursive: true });
+      writeCommand(temp, "pre-commit", ["echo invoked >> calls"]);
+      const check = (expected: string, timeout?: string) => {
+        const result = spawnSync(testNodeExecPath, [scriptPath], {
+          cwd: temp,
+          encoding: "utf8",
+          env: {
+            HOME: temp,
+            XDG_CACHE_HOME: temp,
+            PATH: temp,
+            SKIP: "actionlint",
+            HTTPS_PROXY: "http://127.0.0.1:1",
+            npm_config_fetch_timeout: timeout,
+          },
+        });
+        expect(result.status).toBe(1);
+        expectContains(result.stderr, expected, "[check-workflows] FAILED (exit 1)");
+        expect(existsSync(path.join(temp, "calls"))).toBe(false);
+      };
+      check("npm_config_fetch_timeout must be an integer", "1.5");
+      writeFileSync(path.join(cache, `zizmor-1.31.1-py3-none-${platform}.whl`), "invalid");
+      check("SHA-256 mismatch");
+      writeFileSync(path.join(dir, "zizmor"), "invalid");
+      check("SHA-256 or ownership mismatch");
+    },
+  );
+
   it.skipIf(!zizmorWheel()).each([
     [undefined, "deadline 120000"],
     ["50", "deadline 50"],
@@ -826,10 +860,21 @@ describe("check-workflows", () => {
     expectContains(result.stderr, expected, "[check-workflows] FAILED (exit 1)");
   });
 
-  it.skipIf(!zizmorWheel())(
-    "ends a stalled proxy connection at the download deadline",
-    async () => {
-      const { temp } = workflowFixture();
+  it.skipIf(!zizmorWheel()).each([undefined, ...(process.platform === "win32" ? [] : [0, 9])])(
+    "ends a stalled wheel request at its deadline and honors the installed hook (exit %s)",
+    async (status) => {
+      const { temp, config } = workflowFixture();
+      if (status !== undefined) {
+        writeCommand(temp, "pre-commit", [
+          'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
+          'test "$PIP_INDEX_URL" = "https://packages.example.invalid/simple" || exit 92',
+          'test -z "$SKIP" || exit 93',
+          'echo "$1 $2 $4 $5 $6" >> calls',
+          '/bin/cat "$3" > selected.json',
+          "exit " + status,
+        ]);
+        writeCommand(temp, "node", ["echo post >> calls"]);
+      }
       const proxy = createServer();
       let tunnel: Duplex | undefined;
       proxy.on("connect", (_request, socket) => {
@@ -860,14 +905,29 @@ describe("check-workflows", () => {
                 PATH: temp,
                 HTTPS_PROXY: "http://127.0.0.1:" + address.port,
                 npm_config_fetch_timeout: "400",
+                PIP_INDEX_URL: "https://packages.example.invalid/simple",
               },
             },
             (error, _stdout, stderr) => resolve({ code: error?.code, stderr }),
           );
         });
         expect(tunnel).toBeDefined();
-        expect(outcome.code, outcome.stderr).toBe(1);
-        expect(outcome.stderr).toContain("[check-workflows] FAILED (exit 1)");
+        if (status === undefined) {
+          expect(outcome.code, outcome.stderr).toBe(1);
+          expect(outcome.stderr).toContain("[check-workflows] FAILED (exit 1)");
+        } else {
+          expect(outcome.code, outcome.stderr).toBe(status === 0 ? undefined : status);
+          const calls = readFileSync(path.join(temp, "calls"), "utf8").trimEnd().split("\n");
+          expect(calls).toEqual([
+            "run --config zizmor --files .github/workflows/a.yaml",
+            ...(status === 0 ? ["post", "post", "post"] : []),
+          ]);
+          const settings = parse(config) as { repos: { repo: string }[] };
+          expect(JSON.parse(readFileSync(path.join(temp, "selected.json"), "utf8"))).toEqual({
+            repos: settings.repos.filter((item) => item.repo.includes("zizmor-pre-commit")),
+          });
+          expectContains(outcome.stderr, "Trying the pinned hook");
+        }
       } finally {
         tunnel?.destroy();
         await new Promise<void>((resolve) => {
@@ -1338,8 +1398,12 @@ describe("check-workflows", () => {
         extra?: Record<string, unknown>,
         cache?: string,
         skip = go ? "zizmor" : "actionlint, skipped-alias ",
+        extraFirst = false,
       ) => {
         repo.hooks = extra ? [hook, { id: tool, ...extra }] : [hook];
+        if (extraFirst) {
+          repo.hooks.reverse();
+        }
         const rootVersion = go
           ? { golang: "system" }
           : { python: version === "default" ? "default" : "python3" };
@@ -1418,7 +1482,7 @@ describe("check-workflows", () => {
         const defaultEnv = path.join(checkout, "py_env-default");
         renameSync(dir, defaultEnv);
         expect(run(dependencies, "default")).toBe("warmed " + realpathSync(home));
-        expect(run()).toMatch(/^private /u);
+        expect(run()).toBe("warmed " + realpathSync(home));
         chmodSync(defaultEnv, 0o770);
         expect(run(dependencies, "default")).toMatch(/^private /u);
         chmodSync(defaultEnv, 0o700);
@@ -1457,7 +1521,8 @@ describe("check-workflows", () => {
         }
         expect(run()).toBe("warmed " + realpathSync(home));
       }
-      const cold = () => run(dependencies, "uninstalled").replace(/^private /u, "");
+      expect(run(dependencies, "uninstalled")).toBe("warmed " + realpathSync(home));
+      const cold = () => run(["not-indexed"], "uninstalled").replace(/^private /u, "");
       const fallback = cold();
       expect(fallback).not.toContain("warmed ");
       expect(cold()).toBe(fallback);
@@ -1525,7 +1590,22 @@ describe("check-workflows", () => {
             }
           }
         }
-        expect(repeat({ ...inactive, alias: "other", files: "^never$" })).toMatch(/^private /u);
+        const filtered = {
+          ...inactive,
+          alias: "other",
+          files: "^never$",
+          language_version: language,
+        };
+        expect(repeat(filtered)).toBe(warmed);
+        expect(run(dependencies, language, filtered, undefined, undefined, true)).toBe(warmed);
+        const missing = path.join(other, "py_env-" + language);
+        writeFileSync(missing, "");
+        expect(repeat(filtered)).toMatch(/^private /u);
+        rmSync(missing);
+        mkdirSync(missing, { mode: 0o700 });
+        expect(repeat(filtered)).toMatch(/^private /u);
+        rmSync(missing, { recursive: true });
+        expect(repeat(filtered)).toBe(warmed);
         writeFileSync(head, "0".repeat(40));
         expect(repeat(inactive)).toMatch(/^private /u);
       }

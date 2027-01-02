@@ -949,14 +949,13 @@ function protectedCacheTree(dir: string, environment?: ReturnType<typeof hookEnv
     if (stat.isDirectory()) {
       for (const name of readdirSync(file)) {
         const child = join(file, name);
-        if (
-          file === dir &&
-          environment?.name &&
-          name !== environment.name &&
-          name.startsWith(environment.prefix) &&
-          lstatSync(child).isDirectory()
-        ) {
-          continue;
+        if (file === dir && environment && name.startsWith(environment.prefix)) {
+          if (!lstatSync(child).isDirectory()) {
+            return false;
+          }
+          if (environment.name && name !== environment.name) {
+            continue;
+          }
         }
         pending.push(child);
       }
@@ -1644,7 +1643,7 @@ function configuredPreCommitHome(hooks: readonly ConfiguredHook[], home?: string
       if (
         environment &&
         !readCachedHook(row, root, hook, "execute", () => true)?.command &&
-        (!home || hookEnvironments(row.checkout, hook).length)
+        hookEnvironments(row.checkout, hook).length
       ) {
         return undefined;
       }
@@ -1748,21 +1747,26 @@ export async function stageZizmor(platform: WheelPlatform, downloadTimeoutMs: ()
     const url = `https://files.pythonhosted.org/packages/py3/z/zizmor/${filename}`;
     const timeoutMs = downloadTimeoutMs();
     const { EnvHttpProxyAgent, fetch } = await import("undici");
+    const signal = AbortSignal.timeout(timeoutMs);
     const dispatcher = new EnvHttpProxyAgent({
       connectTimeout: timeoutMs,
       headersTimeout: timeoutMs,
       bodyTimeout: timeoutMs,
     });
+    let payload: ArrayBuffer;
     try {
-      const response = await fetch(url, { dispatcher, signal: AbortSignal.timeout(timeoutMs) });
+      const response = await fetch(url, { dispatcher, signal });
       if (!response.ok) {
         await response.body?.cancel();
         throw new Error(`Could not download ${filename}: HTTP ${response.status}`);
       }
-      bytes = Buffer.from(await response.arrayBuffer());
+      payload = await response.arrayBuffer();
+    } catch (downloadError) {
+      return { downloadError };
     } finally {
       await dispatcher.destroy();
     }
+    bytes = Buffer.from(payload);
   }
   if (sha256(bytes) !== digests.wheel) {
     throw new Error(`SHA-256 mismatch for ${filename}`);
