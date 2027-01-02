@@ -407,6 +407,15 @@ async function evaluateNodeCommand(
   return { ...evaluation, exactCommand };
 }
 
+function inspectInlineEval({
+  authorizationPlan: plan,
+  segments,
+}: Awaited<ReturnType<typeof evaluateNodeCommand>>) {
+  return plan && !plan.ok && plan.inspection === "incomplete"
+    ? "a shell command that could not be fully inspected"
+    : detectInlineEvalInSegments(segments);
+}
+
 async function evaluateSystemRunPolicyPhase(
   opts: HandleSystemRunInvokeOptions,
   parsed: SystemRunParsePhase,
@@ -459,12 +468,7 @@ async function evaluateSystemRunPolicyPhase(
   const strictInlineEval =
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
   const inspectionSegments = segmentsForInspection(segments);
-  const plan = allowlistEvaluation.authorizationPlan;
-  const inlineEvalHit = !strictInlineEval
-    ? null
-    : plan && !plan.ok && plan.inspection === "incomplete"
-      ? "a shell command that could not be fully inspected"
-      : detectInlineEvalInSegments(segments);
+  const inlineEvalHit = strictInlineEval ? inspectInlineEval(allowlistEvaluation) : null;
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
   const cmdBase = normalizeLowercaseStringOrEmpty(
@@ -937,13 +941,19 @@ export function mergeLauncherPatterns(
   );
 }
 
-export async function prepareLauncherAccess(
+export async function prepareSystemRunAccess(
   command: NodeCommand,
-  files: PreparedLaunchers,
+  files: PreparedLaunchers & { delegatedBuiltin?: boolean },
   policy: NodeExecPolicy,
   skillBins: SkillBinsProvider,
   delegated: boolean,
+  inspectInline: boolean,
 ) {
+  const needsLauncher = !files.delegatedBuiltin && files.receivers?.length && command.shellPayload;
+  const launcher = files.delegatedBuiltin ? null : undefined;
+  if (!needsLauncher && !inspectInline) {
+    return { launcher, inlineEvalHit: null };
+  }
   const evaluation = await evaluateNodeCommand(
     command,
     policy,
@@ -951,6 +961,10 @@ export async function prepareLauncherAccess(
     policy.security,
     delegated,
   );
+  const inlineEvalHit = inspectInline ? inspectInlineEval(evaluation) : null;
+  if (!needsLauncher) {
+    return { launcher, inlineEvalHit };
+  }
   const execArgv = await resolveSystemRunExecArgv({
     ...evaluation,
     argv: command.argv,
@@ -978,7 +992,7 @@ export async function prepareLauncherAccess(
       policy.approvals.allowlist,
       delegated,
     ));
-  return access?.ok ? access.launcher : null;
+  return { launcher: access?.ok ? access.launcher : null, inlineEvalHit };
 }
 
 async function executeSystemRunPhase(

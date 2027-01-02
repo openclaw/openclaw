@@ -85,7 +85,7 @@ import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import {
   handleSystemRunInvoke,
   mergeLauncherPatterns,
-  prepareLauncherAccess,
+  prepareSystemRunAccess,
   resolveEffectiveSystemRunExecPolicy,
 } from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
@@ -728,18 +728,6 @@ export async function handleInvoke(
                 strictInlineEval: params.strictInlineEval === true,
               })
             : { complete: false, patterns: [] };
-        const { shellPayload } = prepared;
-        const launcher = prepared.delegatedBuiltin
-          ? null
-          : prepared.receivers?.length && shellPayload
-            ? await prepareLauncherAccess(
-                { argv: plan.argv, cwd: plan.cwd ?? undefined, env: prepared.env, shellPayload },
-                prepared,
-                { ...execPolicy, security },
-                skillBins,
-                preferMacAppExecHost,
-              )
-            : undefined;
         const formats =
           preferMacAppExecHost && bindApproval
             ? await readExecHostApprovalFormats(execPolicy.approvals, runtime.signal, deadline)
@@ -747,13 +735,25 @@ export async function handleInvoke(
         const probeFailure = macCompanionProbeFailure(formats);
         const missingFileSupport =
           preferMacAppExecHost && prepared.reviewedFileRequirement && !formats?.reviewedFiles;
-        const fullAccessOnMiss =
+        const fullAccess =
           params.security === "full" &&
           (params.ask === "off" || params.ask === "on-miss") &&
           security === "full" &&
-          ask === "on-miss" &&
-          !strictInlineEval;
-        if (missingFileSupport && !fullAccessOnMiss) {
+          ask !== "always";
+        const { launcher, inlineEvalHit } = await prepareSystemRunAccess(
+          {
+            argv: plan.argv,
+            cwd: plan.cwd ?? undefined,
+            env: prepared.env,
+            shellPayload: prepared.shellPayload,
+          },
+          prepared,
+          { ...execPolicy, security },
+          skillBins,
+          preferMacAppExecHost,
+          missingFileSupport === true && fullAccess && strictInlineEval,
+        );
+        if (missingFileSupport && (!fullAccess || inlineEvalHit !== null)) {
           const update =
             "Update the macOS companion app so it can verify the reviewed files, then retry the command.";
           await response.error(

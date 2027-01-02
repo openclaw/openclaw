@@ -226,7 +226,9 @@ enum ExecHostExecutor {
         requireReview: Bool = false,
         check: ExecApprovalExecutableSnapshot.Check = .content) async -> [ExecApprovalExecutableSnapshot]?
     {
-        guard !command.isEmpty, let indices = self.wrappedProgramIndices(command) else { return nil }
+        guard !command.isEmpty else { return nil }
+        if check == .identity, !requireReview, reviewed == nil { return [] }
+        guard let indices = self.wrappedProgramIndices(command) else { return nil }
         var evidence = (reviewed?.executables ?? [])[...]
         var snapshots: [ExecApprovalExecutableSnapshot] = []
         let program = indices.last ?? 0

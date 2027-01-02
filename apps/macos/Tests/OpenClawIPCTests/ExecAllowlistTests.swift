@@ -225,6 +225,16 @@ struct ExecAllowlistTests {
         }
     }
 
+    @Test func `full access leaves nested env search to the launcher unless review is required`() async {
+        let command = ["/usr/bin/time", "-p", "/usr/bin/env", "-P", "/bin", "cat", "./summary.txt"]
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], check: .identity)?.isEmpty == true)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], requireReview: true) == nil)
+        #expect(await ExecHostExecutor.wrappedExecutables(
+            command, cwd: "/", env: [:], check: .content) == nil)
+    }
+
     @Test func `forwarded timing snapshots follow launchers and ignore output and data arguments`() async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
