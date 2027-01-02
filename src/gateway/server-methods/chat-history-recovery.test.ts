@@ -6,6 +6,7 @@ import {
   attachActiveEmbeddedRun,
 } from "../../agents/embedded-agent-runner/runs.js";
 import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import { beginSessionControllerSourceInjection } from "../../sessions/session-controller.mailbox.js";
 import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { projectInFlightRunSnapshot } from "../chat-inflight-snapshot.js";
 import { selectInFlightRun } from "../chat-inflight-snapshot.runtime.js";
@@ -53,7 +54,7 @@ it("retries history when a buffered command reply retires", async () => {
   expect(pending(undefined)).toBe("run-changed");
 });
 
-it("names the running announce turn, not a follow-up queued behind it", async () => {
+it("names the running announce turn, not a queued follow-up or a pending steer", async () => {
   const sessionKey = "agent:main:queued-behind-announce";
   const sessionId = "queued-behind-announce-session";
   const storePath = "/synthetic/queued-behind-announce.sqlite";
@@ -96,6 +97,18 @@ it("names the running announce turn, not a follow-up queued behind it", async ()
       agentId: "main",
     });
     expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
+    const steer = createRpcSourceForTest(
+      { controlUiVisible: true },
+      { ...target, runId: "pending-steer", accepted: true },
+    );
+    registerRpcSource("pending-steer", steer);
+    expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
+    const injection = beginSessionControllerSourceInjection(steer.input);
+    try {
+      expect(cut(undefined)).toMatchObject({ runId: "announce:v1:helper" });
+    } finally {
+      injection.finish(false);
+    }
   } finally {
     detachActiveEmbeddedRun(sessionId, handle);
   }

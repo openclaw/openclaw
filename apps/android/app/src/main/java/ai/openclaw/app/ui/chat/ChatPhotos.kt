@@ -3,19 +3,19 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.imageLoadKey
 import ai.openclaw.app.gateway.GatewayLoadedImage
-import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.shareExportedFiles
+import ai.openclaw.app.ui.stageExport
 import android.content.Context
 import android.util.Base64
-import android.webkit.MimeTypeMap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,7 +91,7 @@ internal data class ChatPhoto(
 internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
   ChatPhoto(
     alt = alt?.takeIf(String::isNotBlank),
-    fileName = fileName?.takeIf(String::isNotBlank),
+    fileName = attachmentName(),
     mimeType = mimeType,
     artifactId = imageLoadKey().takeIf { base64.isNullOrBlank() },
     base64 = base64?.takeIf(String::isNotBlank),
@@ -278,6 +278,8 @@ internal fun ChatPhotoTile(
     LaunchedEffect(load, resolverReady, reloadPath, load.attempt, decodeDispatcher) { load.loadTile(resolverReady, reloadPath, decodeDispatcher, loadImage) }
   }
   val image = load.image
+  val onHold = LocalChatHoldMessage.current
+  val holdLabel = if (onHold == null) null else nativeString("Message actions")
   Box(
     modifier =
       modifier
@@ -285,8 +287,8 @@ internal fun ChatPhotoTile(
         .background(ClawTheme.colors.surface)
         .then(
           when {
-            image != null -> Modifier.clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
-            load.failed -> Modifier.clickable(role = Role.Button, onClick = load::retry)
+            image != null -> Modifier.combinedClickable(role = Role.Button, onClickLabel = openLabel, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = onOpen)
+            load.failed -> Modifier.combinedClickable(role = Role.Button, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = { load.retry() })
             else -> Modifier
           },
         ),
@@ -343,7 +345,6 @@ internal suspend fun shareChatPhoto(
   original: GatewayLoadedImage,
 ) {
   val mimeType = original.mimeType.substringBefore(';').trim()
-  val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "jpg"
-  val name = photo.fileName ?: "Image.$extension"
-  shareChatFile(context, stageChatFile(context, name, GatewayLoadedMedia.Buffered(bytes = original.bytes, mimeType = mimeType)), name)
+  val name = chatAttachmentFileName(photo.fileName, mimeType, "Image")
+  context.shareExportedFiles(listOf(context.stageExport(original.bytes, name, mimeType)), name)
 }

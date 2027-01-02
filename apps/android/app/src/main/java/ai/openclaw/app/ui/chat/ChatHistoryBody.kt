@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -204,9 +205,11 @@ internal fun ChatMessageList(
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   inboundMediaBasePath: String?,
   embedScriptsAllowed: Boolean,
+  attachmentExport: ChatAttachmentExportUi,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
+  wrapsContent: Boolean = false,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
   conversationStatus: @Composable () -> Unit,
@@ -223,6 +226,7 @@ internal fun ChatMessageList(
   val readerKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|")
   val history = remember(messages, sessionKey, mainSessionKey, historyPaging.gapAfterEntryId) { prepareChatHistory(messages, sessionKey, mainSessionKey, historyPaging.gapAfterEntryId) }
   val anchors = rememberChatReaderAnchors(readerKey)
+  val openQuestion = key(readerKey) { rememberOpenQuestion(questions) }
   val reply =
     key(fullMessageOwner, selectionGeneration) {
       anchors.rememberReaderReply(fullMessageOwner, streamingAssistant, history, refreshingReplies)
@@ -290,7 +294,7 @@ internal fun ChatMessageList(
         layout.viewportSize.height >= jumpHeight + readerLineHeight && !overlapsPaging && timeline.items.getOrNull(first).let { it !is ChatTimelineItem.QuestionPrompt && it !is ChatTimelineItem.ConnectorSignIn }
       }
     }
-  val floatJump = onJumpToLatest != null && !detailsExpanded && canFloatJump
+  val floatJump = !wrapsContent && onJumpToLatest != null && !detailsExpanded && canFloatJump
   val minimumReaderHeight =
     with(density) {
       maxOf(ClawTheme.spacing.touchTarget.roundToPx(), readerLineHeight).toDp()
@@ -305,6 +309,7 @@ internal fun ChatMessageList(
     minimumReaderHeight = minimumReaderHeight,
     touchTarget = touchTarget,
     modifier = modifier,
+    wrapsContent = wrapsContent,
     header = { compact, tabletop -> header(onJumpToLatest.takeUnless { floatJump }, compact, tabletop) },
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
@@ -328,7 +333,13 @@ internal fun ChatMessageList(
       }
       LaunchedEffect(originalRequest) { originalRequest?.let { openOriginal(it.entryId) } }
       val readers = remember(fullMessageOwner, readerScroll.navigation) { ChatReaders(onQuoteText, readerScroll.navigation::pause) }
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalChatReaders provides readers) {
+      val openFile = remember(readers, attachmentExport, context) { { path: String -> readers.openSessionFile(context, attachmentExport, path) } }
+      CompositionLocalProvider(
+        LocalChatReaderNavigation provides readerScroll.navigation,
+        LocalChatReaders provides readers,
+        LocalChatAttachmentExport provides attachmentExport,
+        LocalChatFileLinks provides openFile,
+      ) {
         readers.Sheet()
         ChatMessageDisclosure(
           messages = messages,
@@ -399,11 +410,21 @@ internal fun ChatMessageList(
               }
             }
           }
-          Box(Modifier.fillMaxSize()) {
+          val listFill = if (wrapsContent) Modifier.fillMaxWidth() else Modifier.fillMaxSize()
+          val frame =
+            if (wrapsContent && timeline.items.isNotEmpty()) {
+              listFill.layout { measurable, constraints ->
+                val list = measurable.measure(constraints)
+                val height = minOf(list.height + 28.dp.roundToPx(), constraints.maxHeight)
+                layout(list.width, height) { list.placeRelative(0, 0) }
+              }
+            } else {
+              listFill
+            }
+          Box(frame) {
             LazyColumn(
               modifier =
-                Modifier
-                  .fillMaxSize()
+                listFill
                   .graphicsLayer { compositingStrategy = if (floatJump) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
                   .drawWithContent {
                     drawContent()
@@ -428,7 +449,7 @@ internal fun ChatMessageList(
               state = readerScroll.listState,
               reverseLayout = true,
               verticalArrangement = Arrangement.Top,
-              contentPadding = remember(headerInset) { TranscriptPadding(headerInset) },
+              contentPadding = remember(headerInset, wrapsContent) { if (wrapsContent) PaddingValues(vertical = 8.dp) else TranscriptPadding(headerInset) },
             ) {
               if (historyPaging.hasNewer) {
                 item(key = "history-newer") {
@@ -552,7 +573,7 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {
-                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop)
+                      ChatQuestionCard(prompt = item.prompt, onDraftChanged = onQuestionDraftChanged, onSubmit = onResolveQuestion, onSkip = onSkipQuestion, onOpenDesktop = onOpenDesktop, openQuestion = openQuestion)
                     }
 
                     is ChatTimelineItem.ConnectorSignIn -> {
@@ -580,25 +601,28 @@ internal fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.StreamingAssistant -> {
-                      ChatBubble(
-                        messageId = null,
-                        entryId = null,
-                        role = "assistant",
-                        live = true,
-                        content = listOf(ChatMessageContent(text = item.text)),
-                        onReplyMessage = onReplyMessage,
-                        sessionActionsEnabled = false,
-                        onRewindMessage = onRewindMessage,
-                        onForkMessage = onForkMessage,
-                        speechState = null,
-                        onToggleListen = onToggleListen,
-                        inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
-                        embedScriptsAllowed = embedScriptsAllowed,
-                        inlineWidgetResolverReady = healthOk,
-                        resolveInlineWidgetResource = resolveInlineWidgetResource,
-                        loadImageArtifact = loadImageArtifact,
-                        loadMediaArtifact = loadMediaArtifact,
-                      )
+                      Column {
+                        ChatBubble(
+                          messageId = null,
+                          entryId = null,
+                          role = "assistant",
+                          live = true,
+                          content = listOf(ChatMessageContent(text = item.text)),
+                          onReplyMessage = onReplyMessage,
+                          sessionActionsEnabled = false,
+                          onRewindMessage = onRewindMessage,
+                          onForkMessage = onForkMessage,
+                          speechState = null,
+                          onToggleListen = onToggleListen,
+                          inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
+                          embedScriptsAllowed = embedScriptsAllowed,
+                          inlineWidgetResolverReady = healthOk,
+                          resolveInlineWidgetResource = resolveInlineWidgetResource,
+                          loadImageArtifact = loadImageArtifact,
+                          loadMediaArtifact = loadMediaArtifact,
+                        )
+                        if (replyPhase == ChatReplyPhase.Stopping) Box(Modifier.padding(top = 14.dp)) { ChatStoppingLabel() }
+                      }
                     }
 
                     ChatTimelineItem.HistoryGap -> {
@@ -671,7 +695,7 @@ internal fun ChatMessageList(
               )
             }
 
-            if (findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
+            if (!wrapsContent && findMatches == null && timeline.items.isEmpty() && !historyPaging.hasOlder && !historyPaging.hasNewer) {
               val empty = emptyChatState(historyLoading = historyLoading, historyAccess = historyAccess, healthOk = healthOk, gatewayOffline = gatewayOffline, startedHere = isUnsavedLocalChat(sessionKey, session))
               if (empty != EmptyChatState.GatewayOffline || showRecovery) {
                 EmptyChatBody(

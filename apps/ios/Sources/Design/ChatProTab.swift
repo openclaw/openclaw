@@ -316,7 +316,7 @@ struct ChatProTab: View {
                         let found = try await ChatSideChat.findExisting(
                             parentKey: row.key, on: self.appModel.operatorSession, route: supported.route)
                         guard isCurrent() else { return }
-                        self.foundSideChats = ChatSideChatLookup(owner: owner, chats: found)
+                        self.foundSideChats = found.isEmpty ? nil : ChatSideChatLookup(owner: owner, chats: found)
                         show(found.first { !self.archivingSideChats.contains($0.key) })
                     } catch {
                         guard isCurrent() else { return }
@@ -708,10 +708,12 @@ struct ChatProTab: View {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
         }
+        let authority = self.appModel.operatorAuthorityGeneration
         return OpenClawForwardedSessionAccess(
-            generation: self.appModel.operatorAuthorityGeneration,
+            generation: authority,
             missing: self.$unavailableSessionLinks,
-            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1) },
+            readSend: { await self.appModel.readSentMessage(sessionKey: $0, runID: $1, authority: authority) },
+            resender: self.appModel.sentMessageResender,
             read: { try await self.appModel.readLinkedSession($0, model: model) })
     }
 
@@ -950,6 +952,7 @@ struct ChatProTab: View {
             }
             .onDisappear {
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
                 // A kept draft and its voice note end with this presenter.
                 self.discardSideChatDraft()
                 self.discardSideChatVoiceNote()
@@ -966,9 +969,14 @@ struct ChatProTab: View {
             }
             .task(id: self.foundSideChats?.id) {
                 guard let id = self.foundSideChats?.id else { return }
-                for await frame in await self.appModel.operatorSession.subscribeServerEvents() {
+                let subscription = await ChatSideChatLookup.makeSessionEventSubscription(
+                    gateway: self.appModel.operatorSession)
+                defer { subscription.cancel() }
+                for await frame in subscription.events {
                     guard self.foundSideChats?.id == id else { return }
-                    self.foundSideChats?.apply(frame)
+                    if var lookup = self.foundSideChats, lookup.apply(frame) {
+                        self.foundSideChats = lookup
+                    }
                 }
             }
             .task(id: self.viewModel?.gatewayHasMultiplePeople) {
@@ -984,6 +992,7 @@ struct ChatProTab: View {
                 self.discardSideChatDraft()
                 self.sideChat = nil
                 self.sideChatRequest = nil
+                self.foundSideChats = nil
             }
     }
 

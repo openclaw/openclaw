@@ -23,15 +23,38 @@ public struct OpenClawForwardedSessionAccess {
     public let generation: UInt64
     let canRead: @MainActor (OpenClawChatSessionLink) async -> Bool
     let readSend: @MainActor (_ sessionKey: String, _ runID: String) async -> Data?
+    let resender: OpenClawSentMessageResender?
 
     public init(
         generation: UInt64,
         readSend: @escaping @MainActor (_ sessionKey: String, _ runID: String) async -> Data? = { _, _ in nil },
+        resender: OpenClawSentMessageResender? = nil,
         canRead: @escaping @MainActor (OpenClawChatSessionLink) async -> Bool)
     {
         self.generation = generation
         self.readSend = readSend
+        self.resender = resender
         self.canRead = canRead
+    }
+}
+
+public struct OpenClawSentMessageResender {
+    public struct Message {
+        public let sessionKey: String
+        public let sessionID: String
+        public let text: String
+        public let runID: String
+    }
+
+    let isAllowed: @MainActor () async -> Bool
+    let send: @MainActor (Message) async throws -> Void
+
+    public init(
+        isAllowed: @escaping @MainActor () async -> Bool,
+        send: @escaping @MainActor (Message) async throws -> Void)
+    {
+        self.isAllowed = isAllowed
+        self.send = send
     }
 }
 

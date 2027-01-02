@@ -46,6 +46,8 @@ type Scenario =
   | "after-empty-pause"
   | "steer-without-sign-in"
   | "steer-as-owner"
+  | "steer-as-owner-without-sign-in"
+  | "followup-as-owner-paused"
   | "followup-cancelled";
 
 it.for<Scenario>([
@@ -64,16 +66,18 @@ it.for<Scenario>([
   "after-empty-pause",
   "steer-without-sign-in",
   "steer-as-owner",
+  "steer-as-owner-without-sign-in",
+  "followup-as-owner-paused",
   "followup-cancelled",
 ])(
   "shows what happened to a message between two chats: %s",
   { timeout: 180_000 },
   (scenario, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions(`send-${scenario}`), async () => {
-      const withoutSignIn = scenario === "steer-without-sign-in";
+      const withoutSignIn = scenario.endsWith("without-sign-in");
       const yields = scenario === "steer-turn-yields";
-      const asOwner = scenario === "steer-as-owner";
-      const undelivered = withoutSignIn || asOwner;
+      const asOwner = scenario.includes("as-owner");
+      const undelivered = withoutSignIn;
       const cancelled = scenario === "followup-cancelled";
       const paused = scenario.endsWith("-paused");
       const steer = scenario.startsWith("steer-");
@@ -238,6 +242,19 @@ it.for<Scenario>([
       }));
 
       const captureSource = recoverySource.captureOrdinaryOperatorRecoverySource;
+      const captureOwner = recoverySource.captureOwnerRelaySource;
+      using ownerSignIn = vi
+        .spyOn(recoverySource, "captureOwnerRelaySource")
+        .mockImplementation((authority, caller) => {
+          const source = captureOwner(authority, caller);
+          return withoutSignIn
+            ? {
+                kind: "unavailable",
+                reason: "no-source",
+                ownerRelay: { agentId: caller.agentId, sessionKey: caller.sessionKey },
+              }
+            : source;
+        });
       using signIn = vi
         .spyOn(recoverySource, "captureOrdinaryOperatorRecoverySource")
         .mockImplementation((...args) => (withoutSignIn ? undefined : captureSource(...args)));
@@ -259,7 +276,7 @@ it.for<Scenario>([
           sessionId,
         });
         return events.filter((event) =>
-          JSON.stringify(event).includes("the running turn did not read it"),
+          JSON.stringify(event).includes("OpenClaw did not deliver a message"),
         ).length;
       };
       const card = async () => {
@@ -313,6 +330,8 @@ it.for<Scenario>([
             });
             if (undelivered) {
               expect(await notices(), `${when}: the sending chat is told once`).toBe(1);
+            } else if (asOwner) {
+              expect(await notices(), `${when}: delivered owner message has no refusal`).toBe(0);
             }
           },
           { timeout: shown.state === "sent" ? 20_000 : 1_000, interval: 250 },
@@ -367,7 +386,7 @@ it.for<Scenario>([
             );
             expect(await copies()).toBe(0);
             if (withoutSignIn) {
-              expect(signIn).toHaveBeenCalled();
+              expect(asOwner ? ownerSignIn : signIn).toHaveBeenCalled();
             }
             if (scenario === "restart-paused") {
               await fixture.restart();

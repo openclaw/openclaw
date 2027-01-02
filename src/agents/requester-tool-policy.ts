@@ -410,9 +410,9 @@ function resolveConversationToolPolicy(
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
-          groupParentId: params.requesterOrigin?.groupParentId,
-          groupChannel: requester.groupChannel,
-          groupSpace: requester.groupSpace,
+          groupParentId: params.requesterOrigin?.groupParentId ?? room?.groupParentId,
+          groupChannel: requester.groupChannel ?? room?.groupChannel,
+          groupSpace: requester.groupSpace ?? room?.groupSpace,
           accountId: room?.accountId === undefined ? requester.accountId : room.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
@@ -469,7 +469,8 @@ function readRoom(params: RequesterToolPolicyParams) {
   if (normalizeChatType(roomOrigin?.chatType) === "direct") {
     return undefined;
   }
-  const channel = resolveSessionKeyConversationScope(sessionKey)?.channel;
+  const scope = resolveSessionKeyConversationScope(sessionKey);
+  const channel = scope?.channel;
   const accountId = roomOrigin?.accountId && normalizeAccountId(roomOrigin.accountId);
   const retired =
     accountId &&
@@ -478,7 +479,17 @@ function readRoom(params: RequesterToolPolicyParams) {
     (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
       scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
         "account not listed");
-  return { sessionKey, accountId: retired ? null : accountId };
+  const threadId = roomOrigin?.threadId;
+  const threadIsRoom =
+    threadId != null && String(threadId).toLowerCase() === scope?.id.toLowerCase();
+  const groupParentId = roomOrigin?.threadParentId;
+  return {
+    sessionKey,
+    accountId: retired ? null : accountId,
+    groupParentId,
+    groupChannel: roomOrigin?.policyChannel ?? (threadId == null ? room?.groupChannel : undefined),
+    groupSpace: threadIsRoom && !groupParentId ? undefined : room?.space,
+  };
 }
 
 /**

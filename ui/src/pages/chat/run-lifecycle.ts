@@ -484,13 +484,18 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
   host.cancelScheduledRetry?.();
   const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
   chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
-  setChatQueuePaused(host, true, scope);
+  const pauseSaved = setChatQueuePaused(host, true, scope);
+  if (!pauseSaved) {
+    setChatError(host, t("chat.queue.pauseNotSaved"));
+  }
   const disconnectedIntent =
     !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;
   const pendingAbort =
     disconnectedIntent?.runId && disconnectedIntent.recoveryScope ? disconnectedIntent : null;
   if (!host.connected && !pendingAbort) {
-    setChatError(host, t("chat.questions.disconnected"));
+    if (pauseSaved) {
+      setChatError(host, t("chat.questions.disconnected"));
+    }
     return;
   }
   if (!opts?.preserveDraft) {

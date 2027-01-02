@@ -356,7 +356,10 @@ it("keeps frame stream options narrow and live through replacement and first-bub
   const openFirst = vi.fn();
   const openLatest = vi.fn();
   let unrelatedReads = 0;
+  const [tail, setTail] = createSignal("");
   const initialOptions: StreamGroupOptions = {
+    resolveLiveStream: (part) =>
+      part.text === "The live answer." ? { ...part, text: part.text + tail() } : part,
     startupLabel: "Starting the first command",
     runningSubagents: 1,
     onOpenSubagents: openFirst,
@@ -451,6 +454,69 @@ it("keeps frame stream options narrow and live through replacement and first-bub
       .querySelector('.chat-bubble[data-message-id="first-stream"]')
       ?.classList.contains("chat-bubble--first"),
   ).toBe(true);
+  setFrame({ ...initialFrame, parts: [group, ...withStreams("").parts] });
+  flush();
+  const earlier = view.container.querySelector(".chat-bubble[data-message-id]");
+  setTail(" Now complete.");
+  flush();
+  const fullText = "The live answer. Now complete.";
+  const paragraph = answerBubble!.querySelector("p");
+  expect(paragraph?.textContent).toBe(fullText);
+  const completed = { ...answer, key: "completed", text: fullText, isStreaming: false };
+  const next = { ...answer, text: "The next step." };
+  setFrame({
+    ...initialFrame,
+    parts: [group, { kind: "stream-run", key: "streams", parts: [completed, next, reading] }],
+  });
+  flush();
+  expect(view.container.querySelector('[data-message-id="completed"]')).toBe(answerBubble);
+  expect(answerBubble?.querySelector("p")).toBe(paragraph);
+  const nextBubble = view.container.querySelector('[data-message-id="answer-stream"]');
+  expect(nextBubble?.textContent).toContain(next.text);
+  const saved = createMessageGroup(
+    { role: "assistant", content: fullText, timestamp: 3 },
+    "assistant",
+  );
+  setFrame({
+    ...initialFrame,
+    parts: [
+      { ...group, messages: [...group.messages, ...saved.messages] },
+      { kind: "stream-run", key: "streams", parts: [next, reading] },
+    ],
+  });
+  flush();
+  const messages = view.container.querySelectorAll(".chat-bubble[data-message-id]");
+  expect(messages).toHaveLength(3);
+  expect(messages[0]).toBe(earlier);
+  expect(messages[1]).toBe(answerBubble);
+  expect(messages[2]).toBe(nextBubble);
+  expect(answerBubble?.getAttribute("data-message-id")).toBe(saved.messages[0]!.key);
+  expect(answerBubble?.querySelector("p")).toBe(paragraph);
+
+  const repeated = { ...next, text: "Checking." };
+  const prefix = { ...repeated, key: "prefix", isStreaming: false };
+  const grouped = { ...group, messages: [...group.messages, ...saved.messages] };
+  setFrame({
+    ...initialFrame,
+    parts: [grouped, { kind: "stream-run", key: "streams", parts: [prefix, repeated, reading] }],
+  });
+  flush();
+  const prefixBubble = view.container.querySelector('[data-message-id="prefix"]');
+  const entry = {
+    key: "saved-prefix",
+    message: { role: "assistant", content: repeated.text },
+    hasVisibleContent: true,
+  };
+  setFrame({
+    ...initialFrame,
+    parts: [
+      { ...grouped, messages: [...grouped.messages, entry] },
+      { kind: "stream-run", key: "streams", parts: [repeated, reading] },
+    ],
+  });
+  flush();
+  expect(view.container.querySelector('[data-message-id="answer-stream"]')).toBe(nextBubble);
+  expect(view.container.querySelector('[data-message-id="saved-prefix"]')).toBe(prefixBubble);
 });
 
 it("paints every right-side user turn with the viewer accent and only peers with identity hues", () => {

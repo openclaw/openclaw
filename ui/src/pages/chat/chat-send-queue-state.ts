@@ -33,7 +33,7 @@ import {
   storedChatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
-import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { isChatQueueItemPaused } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { restoreRejectedChatDelivery } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -301,7 +301,7 @@ export function finishChatDeliveryAdmission(
   if (
     current.sendState === "held" ||
     isQueuedMessageBeingEdited(host, current.id) ||
-    parkedChatQueueRows(host, scope)?.has(current.id)
+    isChatQueueItemPaused(host, scope, current)
   ) {
     return "pending";
   }
