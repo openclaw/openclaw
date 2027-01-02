@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from "vitest";
 import { agentCommand } from "../agents/agent-command.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -36,6 +35,7 @@ const {
   start,
   useSharedGateway,
   expectReusedPrefix,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 const unansweredToolCalls = (body: string) => {
@@ -76,7 +76,7 @@ const finishSummary = async () => {
 const startLongTurn = async (key: string, steps: ToolStep[], lastSize = 5_000) => {
   await send(key, "First question", 1_000);
   await send(key, "Second question", 1_000);
-  await waitForSessionMaintenance(key);
+  await maintenanceSettled(key);
   for (const list of [requests, answers, summaryBodies]) {
     list.length = 0;
   }
@@ -110,7 +110,7 @@ const endBeforeSummary = async (key: string) => {
   );
   expect(await finished(runId)).toBe("ok");
   await until(() => expect(stored(key)?.status).toBe("done"));
-  await waitForSessionMaintenance(key);
+  await maintenanceSettled(key);
   expect(held).toHaveLength(1);
   return runId;
 };
@@ -288,7 +288,7 @@ describe("shared gateway", () => {
     ]);
     await until(() => expect(answers.at(-1)).toContain("Steered into the turn"));
     await until(() => expect(stored(key)?.status).toBe("done"));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await send(key, "Asked afterwards", 5_000);
     expect(count("summary")).toBe(1);
     expect(answers.at(-1)).toContain("Steered into the turn");
@@ -341,7 +341,7 @@ describe("shared gateway", () => {
     promptCacheKeepWarmState.held.clear();
     await until(() => expect(answers.length).toBeGreaterThan(2));
     await until(() => expect(stored(key)?.status).toBe("done"));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.summaries = "write";
     await reachTrigger(key, "Asked after the restart");
   }, 180_000);
@@ -405,7 +405,7 @@ describe("helper gateway", () => {
       { spawnedBy },
     );
     const helper = sessions[0]!.key;
-    await waitForSessionMaintenance(helper);
+    await maintenanceSettled(helper);
     await settled();
     expect(count("summary")).toBe(0);
     expect(count("ping")).toBe(0);
@@ -461,7 +461,7 @@ describe("shared memory gateway", () => {
       expectReusedPrefix(answers[0]!, notesBodies[0]!);
       expect(stored(key)?.idleSummary).toMatchObject({ applied: true, notesOwed: true });
       held.shift()?.();
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(stored(key)?.idleSummary).toBeUndefined();
       expect(count("notes")).toBe(1);
     },
@@ -493,7 +493,7 @@ describe("shared memory gateway", () => {
         { size: 21_000 },
       ]);
       await until(() => expect(notesBodies).toHaveLength(1));
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(compactions(key)).toBe(compacted);
       expect(count("summary")).toBe(compacted);
       expect(notesBodies[0]).toContain("lasting-fact-from-history");
@@ -543,7 +543,7 @@ describe("shared memory gateway", () => {
       fx.summaries = "write";
       await runLongTurn(key, [{ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 }]);
       await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(stored(key)?.idleSummary).toMatchObject({ applied: true });
       if (trimmed) {
         const history = await SessionManager.openAsync({
@@ -571,7 +571,7 @@ describe("shared memory gateway", () => {
     fx.summaries = "write";
     await send(key, "First question", 1_000);
     await send(key, "Second question", 1_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     requests.length = 0;
     toolSteps.push({ size: ABOVE_TRIGGER }, { size: ABOVE_TRIGGER + 1_000 });
     fx.measured = 5_000;
@@ -594,7 +594,7 @@ describe("shared memory gateway", () => {
       ABOVE_EARLY_MARK + 2_000,
     );
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await reachTrigger(key, "Asked after the long turn");
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
@@ -620,11 +620,11 @@ describe("shared memory gateway", () => {
       );
       if (moment === "after the turn") {
         await until(() => expect(stored(key)?.status).toBe("done"));
-        await waitForSessionMaintenance(key);
+        await maintenanceSettled(key);
         held.shift()?.();
       }
       await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(count("summary")).toBe(1);
       expect(count("notes")).toBe(1);
     },
@@ -671,7 +671,7 @@ describe("shared memory gateway", () => {
     await until(() => expect(overlapped).toBe(true));
     held.shift()?.();
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(count("summary")).toBe(1);
     expect(count("notes")).toBe(1);
   }, 180_000);
@@ -682,7 +682,7 @@ describe("shared memory gateway", () => {
     await endBeforeSummary(key);
     held.shift()?.();
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(count("notes")).toBe(1);
     await reachTrigger(key, "Asked before the trigger");
     expect(count("summary")).toBe(1);

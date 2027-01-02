@@ -4,7 +4,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { promptCacheKeepWarmState } from "../agents/prompt-cache-keep-warm-candidates.js";
-import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
 import {
   ABOVE_EARLY_MARK,
   ABOVE_TRIGGER,
@@ -29,6 +28,7 @@ const {
   summaryReady,
   lastHeld,
   runStaleReadySummaryNotesCase,
+  maintenanceSettled,
 } = createBackgroundCompactionHarness();
 
 describe("shared memory gateway (200k)", () => {
@@ -67,9 +67,9 @@ describe("shared memory gateway (200k)", () => {
     held.shift()?.();
     await settled();
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await sleep(1_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.memoryFlush).toMatchObject({ kind: "failed", failureCount: 1 });
   }, 180_000);
 
@@ -83,7 +83,7 @@ describe("shared memory gateway (200k)", () => {
     held.shift()?.();
     await settled();
     await sleep(1_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.memoryFlush).toMatchObject({ kind: "failed", failureCount: 1 });
     expect(stored(key)?.idleSummary).toBeUndefined();
   }, 180_000);
@@ -95,14 +95,14 @@ describe("shared memory gateway (200k)", () => {
     fx.notes = "fail";
     await fill(key, ABOVE_EARLY_MARK);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.notes = "write";
     await send(key, "Next question", ABOVE_EARLY_MARK);
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
     expect(stored(key)?.memoryFlush).toBeUndefined();
     requests.length = 0;
     await send(key, "Asked with the summary ready", ABOVE_TRIGGER);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await send(key, "Asked at the trigger", 5_000);
     expect(requests).toEqual(["answer", "answer"]);
     expect(compactions(key)).toBe(1);
@@ -160,7 +160,7 @@ describe("shared memory gateway (200k)", () => {
     await fill(key, ABOVE_EARLY_MARK);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount: 1 }));
     for (const failures of [2, 3]) {
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       await send(key, `Question after ${failures} failures`, ABOVE_EARLY_MARK);
       await until(() => expect(requests.filter((kind) => kind === "notes")).toHaveLength(failures));
     }
@@ -172,7 +172,7 @@ describe("shared memory gateway (200k)", () => {
     requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
     await sleep(3_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests).toEqual(["summary", "answer"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
@@ -184,12 +184,12 @@ describe("shared memory gateway (200k)", () => {
     await fill(key, ABOVE_TRIGGER);
     await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ kind: "succeeded" }));
     await settled();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     fx.summaries = "write";
     requests.length = 0;
     await send(key, "Asked at the trigger", 5_000);
     await sleep(3_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests).toEqual(["summary", "answer"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
@@ -208,7 +208,7 @@ describe("shared memory gateway (200k)", () => {
     expect(requests).toContain("answer");
     expect(held).toHaveLength(1);
     await until(() => expect(requests.filter((kind) => kind === "notes")).toHaveLength(1));
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.memoryFlush?.kind).not.toBe("failed");
   }, 180_000);
 
@@ -265,7 +265,7 @@ describe("shared memory gateway (200k)", () => {
     await until(() => expect(requests).toContain("notes"));
     await until(() => expect(stored(key)?.idleSummary).toBeUndefined());
     await sleep(2_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests.toSorted((left, right) => left.localeCompare(right))).toEqual([
       "answer",
       "answer",
@@ -287,15 +287,15 @@ describe("shared memory gateway (200k)", () => {
     expect(stored(key)?.idleSummary).toBeUndefined();
     fx.notes = "write";
     held.shift()?.();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(stored(key)?.idleSummary).toBeDefined();
     await chat.restart();
     promptCacheKeepWarmState.held.clear();
     requests.length = 0;
     await send(key, "Asked after the restart", ABOVE_TRIGGER);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     await send(key, "Asked at the trigger", 5_000);
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
     expect(requests).toEqual(["answer", "answer"]);
     expect(compactions(key)).toBe(1);
   }, 180_000);
@@ -333,7 +333,7 @@ describe("shared memory gateway (200k)", () => {
     await fill(key, ABOVE_EARLY_MARK);
     for (const failureCount of [1, 2]) {
       await until(() => expect(stored(key)?.memoryFlush).toMatchObject({ failureCount }));
-      await waitForSessionMaintenance(key);
+      await maintenanceSettled(key);
       expect(stored(key)?.idleSummary).toBeUndefined();
       await send(key, "Next question", ABOVE_EARLY_MARK);
     }

@@ -21,16 +21,16 @@ const scheduledTurns = new WeakSet<object>();
 export function scheduleOwedNotes(
   { agentId, agentDir }: { agentId: string; agentDir: string },
   attempt: EmbeddedRunAttemptParams,
-): void {
+): Promise<void> | undefined {
   const { config: cfg, sessionKey, timeoutMs } = attempt;
   const fastMode = typeof attempt.fastMode === "function" ? attempt.fastMode() : attempt.fastMode;
   if (!cfg || !sessionKey || !owesIdleSummaryNotes(agentId, sessionKey)) {
-    return;
+    return undefined;
   }
   const turn = getCurrentSessionControllerOwner();
   if (turn) {
     if (scheduledTurns.has(turn)) {
-      return;
+      return undefined;
     }
     scheduledTurns.add(turn);
   }
@@ -82,7 +82,7 @@ export function scheduleOwedNotes(
       scheduleSessionMaintenance(request);
     }
   };
-  void runOutsidePreparedModelRuntimePluginGenerationScope(() =>
+  return runOutsidePreparedModelRuntimePluginGenerationScope(() =>
     runOutsidePluginRuntimeGenerationScope(() => runOutsideAsyncWorkScope(schedule)),
   ).catch((error: unknown) => {
     log.warn(`Memory notes stay due: ${formatErrorMessage(error)}`);

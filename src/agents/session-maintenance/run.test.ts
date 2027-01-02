@@ -280,7 +280,7 @@ it("runs owed notes on the Gateway's plugins, not on the ones of the turn", asyn
     });
     setActivePluginRegistry(gateway);
     try {
-      withPluginRuntimeGatewayRequestScope(
+      await withPluginRuntimeGatewayRequestScope(
         { pluginRegistry: createEmptyPluginRegistry(), isWebchatConnect: () => false },
         () =>
           scheduleOwedNotes(
@@ -288,8 +288,8 @@ it("runs owed notes on the Gateway's plugins, not on the ones of the turn", asyn
             createOwedNotesAttempt(scope, request),
           ),
       );
-      await vi.waitFor(() => expect(selected).toHaveLength(1), { timeout: 10_000 });
       await waitForSessionMaintenance(scope.sessionKey);
+      expect(selected).toHaveLength(1);
       expect(selected[0]).toBe(gateway);
     } finally {
       restoreActivePluginRegistrySnapshot(snapshot);

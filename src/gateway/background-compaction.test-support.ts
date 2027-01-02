@@ -14,6 +14,7 @@ import {
 } from "../agents/prompt-cache-keep-warm-candidates.js";
 import * as promptCacheKeepWarm from "../agents/prompt-cache-keep-warm.js";
 import { waitForSessionMaintenance } from "../agents/session-maintenance/coordinator.js";
+import * as owedNotes from "../agents/session-maintenance/owed-notes.js";
 import { CHECKPOINT_SECTIONS } from "../agents/sessions/compaction/checkpoint.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../agents/usage.js";
@@ -115,6 +116,18 @@ export function createBackgroundCompactionHarness() {
   const held: Array<() => void> = [];
   const helperReplies = new Map<number, () => void>();
   const pendingEarlySummaries = new Set<Promise<unknown>>();
+  const pendingOwedNotes = new Set<Promise<unknown>>();
+  const track = (pending: Set<Promise<unknown>>, work: Promise<unknown>) => {
+    pending.add(work);
+    const forget = () => pending.delete(work);
+    void work.then(forget, forget);
+  };
+
+  /** Waits for background work of a chat, including due notes that are still being prepared. */
+  const maintenanceSettled = async (key: string) => {
+    await Promise.all(pendingOwedNotes);
+    await waitForSessionMaintenance(key);
+  };
   const refused: RequestKind[] = [];
   const toolSteps: ToolStep[] = [];
   const fx = createDefaultFx();
@@ -565,12 +578,19 @@ export function createBackgroundCompactionHarness() {
     toolSteps.length = 0;
     helperReplies.clear();
     pendingEarlySummaries.clear();
+    pendingOwedNotes.clear();
     const originalStartEarlySummary = promptCacheKeepWarm.startEarlySummary;
     vi.spyOn(promptCacheKeepWarm, "startEarlySummary").mockImplementation((...args) => {
       const promise = originalStartEarlySummary(...args);
-      pendingEarlySummaries.add(promise);
-      const forget = () => pendingEarlySummaries.delete(promise);
-      void promise.then(forget, forget);
+      track(pendingEarlySummaries, promise);
+      return promise;
+    });
+    const originalScheduleOwedNotes = owedNotes.scheduleOwedNotes;
+    vi.spyOn(owedNotes, "scheduleOwedNotes").mockImplementation((...args) => {
+      const promise = originalScheduleOwedNotes(...args);
+      if (promise) {
+        track(pendingOwedNotes, promise);
+      }
       return promise;
     });
     restarted = false;
@@ -608,7 +628,7 @@ export function createBackgroundCompactionHarness() {
             expect(pendingEarlySummaries.size).toBe(0);
           });
         const drainMaintenance = () =>
-          vi.waitFor(() => Promise.all([...chats].map((key) => waitForSessionMaintenance(key))), {
+          vi.waitFor(() => Promise.all([...chats].map((key) => maintenanceSettled(key))), {
             timeout: 30_000,
           });
         await drainSummaries();
@@ -724,7 +744,7 @@ export function createBackgroundCompactionHarness() {
   const summaryReady = async (key: string) => {
     await until(() => expect(stored(key)?.idleSummary).toBeDefined());
     await settled();
-    await waitForSessionMaintenance(key);
+    await maintenanceSettled(key);
   };
   const lastHeld = (lookups: MockInstance<typeof promptCacheKeepWarmState.held.get>) => {
     const idle = lookups.mock.results.findLast(({ value }) => value)?.value as
@@ -741,7 +761,7 @@ export function createBackgroundCompactionHarness() {
     await fill(sessionKey, ABOVE_EARLY_MARK);
     await until(() => expect(stored(sessionKey)?.idleSummary).toBeDefined());
     await settled();
-    await waitForSessionMaintenance(sessionKey);
+    await maintenanceSettled(sessionKey);
     requests.length = 0;
   };
   const billedSummaries = async (sessionKey: string) => {
@@ -952,6 +972,7 @@ export function createBackgroundCompactionHarness() {
     answerKeys,
     held,
     pendingEarlySummaries,
+    maintenanceSettled,
     helperReplies,
     refused,
     toolSteps,
