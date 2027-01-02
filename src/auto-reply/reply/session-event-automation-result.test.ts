@@ -219,10 +219,11 @@ it("does not replay a queued webhook after a transcript hook reads and blocks it
 
 it.for([
   ["reminder", { kind: "systemEvent", text: request }, true],
+  ["reminder made in that other chat", { kind: "systemEvent", text: request }, false],
   ["agent turn", { kind: "agentTurn", message: request }, false],
 ] as const)(
   "checks who may use a chat's own workspace after an edit from another chat: %s",
-  ([, payload, runs], { signal, onTestFinished }) =>
+  ([label, payload, runs], { signal, onTestFinished }) =>
     runEventFixture("edited-from-chat", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
       const scope = { agentId: "main", sessionKey: "agent:main:main" };
@@ -241,6 +242,9 @@ it.for([
       const job: CronStoredJob = {
         ...makeCronJob({ agentId: "main", sessionTarget: "main", delivery: { mode: "none" } }),
         payload,
+        ...(label === "reminder made in that other chat"
+          ? { owner: { agentId: "main", sessionKey: "agent:main:other" } }
+          : {}),
         toolsAllowProvenance: {
           version: 1,
           source: "authenticated-requester",

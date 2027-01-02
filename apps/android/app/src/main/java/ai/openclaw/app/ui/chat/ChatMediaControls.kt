@@ -10,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawSheetHeader
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import android.view.LayoutInflater
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -229,7 +230,7 @@ private fun ChatMediaTime(
   Text(
     text = formatVoiceNoteDuration(shownMs),
     modifier = Modifier.padding(horizontal = 3.dp),
-    style = base.copy(fontFeatureSettings = "tnum"),
+    style = base.copy(fontFeatureSettings = TABULAR_TEXT_FEATURES),
     color = color,
     maxLines = 1,
   )

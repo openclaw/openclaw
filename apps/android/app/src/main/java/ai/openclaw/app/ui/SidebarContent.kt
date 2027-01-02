@@ -274,7 +274,12 @@ internal fun OpenClawSidebar(
       horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
       if (agentPicker.selected != null) {
-        AgentPicker(state = agentPicker, onSelectAgent = onSelectAgent, modifier = Modifier.weight(1f))
+        AgentPicker(
+          state = agentPicker,
+          onSelectAgent = onSelectAgent,
+          onManageAgents = { onSelectDestination(SidebarDestination.Agents) },
+          modifier = Modifier.weight(1f),
+        )
       } else {
         Row(
           modifier = Modifier.weight(1f).padding(horizontal = 8.dp),

@@ -18,10 +18,13 @@ internal fun SessionsScreenHost(viewModel: MainViewModel) {
     showSidebarButton = false,
     onOpenSidebar = {},
     sessionActions = actions,
-    onOpenChat = {},
+    boardOpen = false,
+    onBoardOpenChange = {},
+    onOpenSession = {},
     onNewChat = {},
     onOpenSearch = {},
     onOpenAutomations = {},
+    onOpenGateway = {},
   )
   SessionActionsHost(actions, viewModel, onOpenChat = {})
 }

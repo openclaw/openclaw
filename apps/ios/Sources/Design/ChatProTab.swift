@@ -913,7 +913,7 @@ struct ChatProTab: View {
                     ChatSideChatSheet(
                         visit: visit,
                         assistantName: self.agentDisplayName,
-                        userAccent: self.chatUserAccent,
+                        userAccent: OpenClawBrand.accent,
                         options: self
                             .chatTraceDisplayOptions(reasoningVisible: visit.model.currentSessionReasoningVisible),
                         dictationControl: self.parentHoldsDictation ? nil : Self
@@ -1135,7 +1135,7 @@ struct ChatProTab: View {
                 loadsOnAppear: false,
                 drawsBackground: true,
                 showsSessionSwitcher: false,
-                userAccent: self.chatUserAccent,
+                userAccent: OpenClawBrand.accent,
                 displayOptions: self.chatTraceDisplayOptions(
                     reasoningVisible: owner.activeSessionPresentation?.reasoningVisible == true),
                 assistantName: self.agentDisplayName,
@@ -1144,7 +1144,6 @@ struct ChatProTab: View {
                 assistantAvatarText: self.agentBadge,
                 assistantAvatarTint: OpenClawBrand.accent,
                 assistantAvatarImage: self.agentAvatarImage,
-                showsAssistantAvatars: false,
                 composerChrome: .clean,
                 isComposerEnabled: self.gatewayConnected || self.canQueueOffline,
                 allowsOfflineDraft: self.appModel.chatTranscriptCacheGatewayID != nil,
@@ -1632,10 +1631,6 @@ struct ChatProTab: View {
             (self.isAttachmentOwnerPinned
                 ? self.appModel.chatPresentation.hasVerifiedOfflineRoutingIdentity
                 : self.appModel.hasVerifiedChatOfflineRoutingIdentity)
-    }
-
-    private var chatUserAccent: Color {
-        ColorHexSupport.color(fromHex: self.appModel.gatewayAccentColorHex) ?? OpenClawBrand.accent
     }
 
     private var isAttachmentOwnerPinned: Bool {

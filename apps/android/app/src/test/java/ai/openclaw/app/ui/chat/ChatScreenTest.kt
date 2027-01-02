@@ -1,14 +1,10 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.PendingAssistantAutoSend
-import ai.openclaw.app.SessionCatalog
-import ai.openclaw.app.SessionCatalogEntry
-import ai.openclaw.app.SessionCatalogHost
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatHistoryAccess
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.chat.SessionBranch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -67,13 +63,18 @@ class ChatScreenTest {
   }
 
   @Test
-  fun branchMessageCountUsesCountNeutralCopy() {
-    assertEquals("Messages: 1", branchMessageCountText(1))
-    assertEquals("Messages: 2", branchMessageCountText(2))
-    assertEquals(
-      "Messages: 2",
-      branchMetadataText(SessionBranch("leaf", "", 2, updatedAt = null, active = false)),
-    )
+  fun onlyArchivedChatsAndLostWorkspacesReplaceTheComposer() {
+    val session = ChatSessionEntry(key = "agent:main:dashboard:work", updatedAtMs = 1L)
+    assertNull(chatBlock(session))
+    assertEquals(ChatBlock.Archived, chatBlock(session.copy(archived = true, worktreeState = "unavailable")))
+    assertEquals(ChatBlock.WorkspaceUnavailable, chatBlock(session.copy(worktreeState = "unavailable")))
+    for (state in listOf("ready", "removed-snapshot", "removed-fresh")) assertNull(chatBlock(session.copy(worktreeState = state)))
+  }
+
+  @Test
+  fun branchMessageCountReadsAsASentence() {
+    assertEquals("1 message", branchMessageCountText(1))
+    assertEquals("2 messages", branchMessageCountText(2))
   }
 
   @Test
@@ -192,39 +193,6 @@ class ChatScreenTest {
         "New chat"
       },
     )
-  }
-
-  @Test
-  fun headerProjectLabelComesOnlyFromTheMatchingCatalogSession() {
-    val matching =
-      SessionCatalogEntry(
-        catalogId = "codex",
-        hostId = "local",
-        threadId = "thread-1",
-        cwd = "/root/openclaw",
-        status = "idle",
-        archived = false,
-        sessionKey = "agent:main:thread-1",
-        canContinue = true,
-      )
-    val catalog =
-      SessionCatalog(
-        id = "codex",
-        label = "Codex",
-        hosts =
-          listOf(
-            SessionCatalogHost(
-              hostId = "local",
-              label = "Local",
-              connected = true,
-              sessions = listOf(matching),
-            ),
-          ),
-      )
-
-    assertEquals("openclaw", chatHeaderProjectLabel("agent:main:thread-1", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("agent:main:other", listOf(catalog)))
-    assertNull(chatHeaderProjectLabel("", listOf(catalog)))
   }
 }
 
