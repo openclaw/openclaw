@@ -11,9 +11,14 @@ const suite = createControlUiE2eSuite({ name: "Control UI composer predictions" 
 const suggestion = "Show me a concrete example, including the trade-offs.";
 
 suite.define(() => {
-  it("keeps predictions opt-in and accepts an undoable draft without sending", async () => {
+  it.each([false, true])("accepts predictions without sending (touch: %s)", async (hasTouch) => {
     await suite.withPage(
-      { viewport: { width: 1280, height: 900 }, colorScheme: "dark" },
+      {
+        hasTouch,
+        locale: "en-US",
+        viewport: hasTouch ? { width: 390, height: 844 } : { width: 1280, height: 900 },
+        colorScheme: "dark",
+      },
       async ({ page }) => {
         let enabled = false;
         const gateway = await installMockGateway(page, { deferredMethods: ["chat.predict"] });
@@ -52,7 +57,13 @@ suite.define(() => {
         await expect.poll(() => ghost.textContent()).toContain(suggestion);
         expect(await textarea.inputValue()).toBe("");
         await textarea.focus();
-        await textarea.press("Tab");
+        if (hasTouch) {
+          expect(await ghost.textContent()).toContain("Space to complete");
+          expect(await ghost.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+          await page.keyboard.insertText(" ");
+        } else {
+          await textarea.press("Tab");
+        }
         await expect.poll(() => textarea.inputValue()).toBe(suggestion);
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
         await textarea.press("ControlOrMeta+z");
@@ -90,7 +101,7 @@ suite.define(() => {
         await expect.poll(() => textarea.inputValue()).toBe("");
         for (const [nextRun, key] of [
           ["dismiss-escape", "Escape"],
-          ["dismiss-typing", "x"],
+          ["dismiss-typing", hasTouch ? "x" : "Space"],
         ] as const) {
           await gateway.deferNext("chat.predict");
           await gateway.emitChatFinal({
@@ -103,7 +114,7 @@ suite.define(() => {
           await textarea.press(key);
           await expect.poll(() => ghost.count()).toBe(0);
         }
-        expect(await textarea.inputValue()).toBe("x");
+        expect(await textarea.inputValue()).toBe(hasTouch ? "x" : " ");
         expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       },
     );
