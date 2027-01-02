@@ -25,6 +25,7 @@ import {
   conversationPublication,
   retainConversationWorkerPublication,
 } from "./session-accessor.sqlite-conversation-publication.js";
+import { loadSessionEntry } from "./session-accessor.sqlite-entry-admitted-read.js";
 import {
   patchSessionEntryCore,
   replaceSessionEntry,
@@ -771,42 +772,69 @@ it.each(["sqlite", "sessions-json"] as const)(
       await retirePrepared.release?.();
       retireCheck.release();
     }
+  },
+);
 
-    const replaceCheck = await captureSessionEntryCurrentCheckAsyncInternal({
-      agentId: scope.agentId,
-      sessionKey: scope.sessionKey,
-      storePath,
-      env,
+it.each(["alias", "replacement"] as const)(
+  "refuses a pending patch if the conversation store changes after preparation (%s)",
+  async (change) => {
+    const scope = makeScope("prepared-source-change-", "agent:main:pending");
+    const other = makeScope("prepared-source-other-", scope.sessionKey);
+    const entry = { ...conversationEntry("initial", 10), displayName: "original" };
+    for (const store of [scope, other]) {
+      replaceSessionEntrySync(store, entry);
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(other.storePath, other.agentId);
+    const alias = path.join(scope.env.OPENCLAW_STATE_DIR, "current");
+    let storePath = scope.storePath;
+    if (change === "alias") {
+      fs.symlinkSync(path.dirname(scope.storePath), alias, "junction");
+      storePath = path.join(alias, path.basename(scope.storePath));
+    }
+    const check = await captureSessionEntryCurrentCheckAsyncInternal({
+      ...scope,
       alternatives: [
         { conversations: [{ ...conversationAddress, storePath, sessionKey: scope.sessionKey }] },
       ],
     });
+    const previous = scope.storePath + ".previous";
+    let changed = false;
+    const source = Object.assign(() => check.source(), {
+      async prepareSessionSource() {
+        const prepared = await check.source.prepareSessionSource();
+        if (!changed) {
+          if (change === "alias") {
+            fs.unlinkSync(alias);
+            fs.symlinkSync(path.dirname(other.storePath), alias, "junction");
+          } else {
+            await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+            fs.renameSync(scope.storePath, previous);
+            fs.renameSync(other.storePath, scope.storePath);
+          }
+          changed = true;
+        }
+        return prepared;
+      },
+    });
     try {
-      await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
-      const copyPath = `${scope.storePath}.copy`;
-      fs.copyFileSync(scope.storePath, copyPath);
-      fs.unlinkSync(scope.storePath);
-      fs.renameSync(copyPath, scope.storePath);
-      await expect(replaceCheck.isCurrent()).resolves.toBe(false);
-      const updater = vi.fn((entry: InternalSessionEntry | undefined) => ({
-        ...entry!,
-        displayName: "should-not-write",
-      }));
       await expect(
-        patchSessionEntryCore(
-          {
-            agentId: scope.agentId,
-            sessionKey: scope.sessionKey,
-            storePath,
-            env,
-          },
-          updater,
-          { workerGuard: { source: replaceCheck.source }, skipMaintenance: true },
-        ),
+        patchSessionEntryCore(scope, () => ({ displayName: "stale" }), {
+          workerGuard: { source },
+          skipMaintenance: true,
+        }),
       ).rejects.toThrow();
-      expect(updater).not.toHaveBeenCalled();
+      expect(changed).toBe(true);
+      await expect(check.isCurrent()).resolves.toBe(false);
     } finally {
-      replaceCheck.release();
+      check.release();
+      if (changed && change === "replacement") {
+        await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+        fs.renameSync(scope.storePath, other.storePath);
+        fs.renameSync(previous, scope.storePath);
+      }
+    }
+    for (const store of [scope, other]) {
+      expect(loadSessionEntry(store)?.displayName).toBe("original");
     }
   },
 );

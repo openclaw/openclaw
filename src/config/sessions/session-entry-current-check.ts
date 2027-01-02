@@ -303,9 +303,17 @@ async function prepareSessionEntryCurrentCheck(
         !nativeSource &&
         Boolean(readSource) &&
         inputCandidates.every(
-          (candidate) => !candidate.scope && candidate.physicalPath === identity?.canonicalPath,
+          (candidate) =>
+            !candidate.scope &&
+            candidate.path === candidate.physicalPath &&
+            candidate.physicalPath === identity?.canonicalPath,
         ) &&
-        (!selectedStore || selectedStore.physicalPath === identity?.canonicalPath);
+        (!selectedStore ||
+          (selectedStore.path === selectedStore.physicalPath &&
+            selectedStore.physicalPath === identity?.canonicalPath)) &&
+        alternatives.every(({ conversations }) =>
+          conversations.every(({ locator }) => locator?.path === locator?.physicalPath),
+        );
       const assertPreparedHostCurrent = () => {
         assertActive();
         if (!active) {
