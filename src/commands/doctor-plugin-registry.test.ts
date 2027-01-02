@@ -3,8 +3,11 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { note } from "../../packages/terminal-core/src/note.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
+import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { loadGlobalRuntimeDotEnvFiles } from "../infra/dotenv-global.js";
 import * as pluginInstall from "../plugins/install.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
 import { resolveInstalledPluginIndexStorePath } from "../plugins/installed-plugin-index-store.js";
@@ -300,11 +303,20 @@ describe("maybeRepairPluginRegistryState", () => {
       "openclaw --profile work doctor --fix",
     ],
     [
-      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: "demo", OPENCLAW_STATE_DIR: "custom" },
       "openclaw --container demo doctor --fix",
     ],
+    [
+      {
+        OPENCLAW_PROFILE: "work",
+        OPENCLAW_CONTAINER_HINT: undefined,
+        OPENCLAW_CONFIG_PATH: "custom.json",
+      },
+      "openclaw doctor --fix with OPENCLAW_PROFILE=work",
+    ],
   ])("scopes every repair hint to the active CLI context for %j", async (env, command) => {
-    await withEnvAsync(env, async () => {
+    const routing = { OPENCLAW_STATE_DIR: undefined, OPENCLAW_CONFIG_PATH: undefined };
+    await withEnvAsync({ ...routing, ...env }, async () => {
       const issues = [
         { kind: "registry-missing-or-stale", path: "/tmp/state" },
         {
@@ -340,7 +352,66 @@ describe("maybeRepairPluginRegistryState", () => {
       for (const issue of issues) {
         expect(pluginRegistryIssueToHealthFinding(issue).fixHint).toContain(`Run ${command}`);
       }
+      const unreadable = pluginRegistryIssueToHealthFinding({
+        kind: "registered-npm-package-unreadable",
+        packageDir: "/tmp/demo",
+        reason: "unreadable",
+      });
+      expect(unreadable.fixHint).toContain(`then run ${command.replace(" --fix", "")} again.`);
     });
+  });
+
+  it("replays the inherited profile hint against only the registry reported by Doctor", async () => {
+    const home = makeTempDir();
+    const profileDir = path.join(home, ".openclaw-work");
+    const stateDir = path.join(home, "work-state");
+    await writePersistedInstalledPluginIndex(createCurrentIndex(), { stateDir: profileDir });
+    const original = await readRequiredPersistedInstalledPluginIndex(profileDir);
+    fs.writeFileSync(path.join(profileDir, ".env"), `OPENCLAW_STATE_DIR='${stateDir}'`);
+    runOpenClawStateWriteTransaction(
+      ({ db }) => {
+        db.prepare(
+          "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES ('plugins.installedIndex', ?, 1)",
+        ).run(JSON.stringify({ revision: 1, index: { installRecords: {} } }));
+      },
+      { env: hermeticEnv({ OPENCLAW_STATE_DIR: stateDir }) },
+    );
+
+    const invocation = (command: string) => {
+      const env = hermeticEnv({ OPENCLAW_HOME: home, OPENCLAW_PROFILE: "work" });
+      const parsed = parseCliProfileArgs(["node", ...command.split(" ")]);
+      if (!parsed.ok) {
+        throw new Error(parsed.error);
+      }
+      if (parsed.profile) {
+        applyCliProfileEnv({ profile: parsed.profile, env });
+      }
+      loadGlobalRuntimeDotEnvFiles({ env, stateEnvPath: path.join(resolveStateDir(env), ".env") });
+      return {
+        env,
+        candidates: [],
+        config: {},
+        prompter: { shouldRepair: parsed.argv.includes("--fix") },
+      };
+    };
+    const lint = invocation("openclaw doctor --lint");
+    const issues = await detectPluginRegistryHealthIssues(lint);
+    const issue = expectDefined(
+      issues.find((item) => item.kind === "registry-missing-or-stale"),
+      "stale registry",
+    );
+    expect(issue.path).toBe(resolveInstalledPluginIndexStorePath({ stateDir }));
+    const hint = await withEnvAsync(
+      { ...lint.env, OPENCLAW_CONTAINER_HINT: undefined },
+      async () => pluginRegistryIssueToHealthFinding(issue).fixHint,
+    );
+    const command = expectDefined(hint?.match(/^Run (openclaw .*?--fix)/)?.[1], "repair command");
+    await maybeRepairPluginRegistryState(invocation(command));
+    expect(await readRequiredPersistedInstalledPluginIndex(profileDir)).toEqual(original);
+    expect((await readRequiredPersistedInstalledPluginIndex(stateDir)).refreshReason).toBe(
+      "migration",
+    );
+    expect(hint).toContain("OPENCLAW_PROFILE=work");
   });
 
   it("refreshes an existing registry during repair", async () => {

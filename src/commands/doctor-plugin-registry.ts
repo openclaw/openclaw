@@ -1,10 +1,15 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { argv as startupArgv } from "node:process";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
 import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
+import { isValidProfileName, resolveProfileStateDir } from "../cli/profile-utils.js";
+import * as cliProfile from "../cli/profile.js";
+import { resolveConfigPath, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
@@ -499,6 +504,39 @@ export async function detectPluginRegistryHealthIssues(
   return issues;
 }
 
+function profileFromStartupArgs(): string | undefined {
+  const parsed = cliProfile.parseCliProfileArgs(startupArgv);
+  return parsed.ok ? (parsed.profile ?? undefined) : undefined;
+}
+
+const {
+  getSelectedCliProfile = profileFromStartupArgs,
+}: typeof cliProfile & {
+  getSelectedCliProfile?: () => string | undefined;
+} = cliProfile;
+
+function formatRegistryCommand(command: string): string {
+  const explicit = formatRecoveryCommand(command, {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+    OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+  });
+  if (explicit !== command) {
+    return explicit;
+  }
+  const profile = process.env.OPENCLAW_PROFILE?.trim();
+  if (!profile || !isValidProfileName(profile)) {
+    return command;
+  }
+  const stateDir = resolveProfileStateDir(profile, process.env, os.homedir);
+  if (
+    resolveStateDir() !== stateDir ||
+    resolveConfigPath() !== path.join(stateDir, "openclaw.json")
+  ) {
+    return `${command} with OPENCLAW_PROFILE=${profile}`;
+  }
+  return formatRecoveryCommand(command);
+}
+
 export function pluginRegistryIssueToHealthFinding(
   issue: PluginRegistryHealthIssue,
 ): HealthFinding {
@@ -520,7 +558,7 @@ export function pluginRegistryIssueToHealthFinding(
       return finding(
         "Persisted plugin registry is missing or stale.",
         issue.path,
-        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to rebuild the plugin registry from enabled plugins.`,
+        `Run ${formatRegistryCommand("openclaw doctor --fix")} to rebuild the plugin registry from enabled plugins.`,
       );
     case "stale-managed-npm-bundled-plugin":
       return finding(
@@ -528,28 +566,28 @@ export function pluginRegistryIssueToHealthFinding(
           issue.version ? `@${issue.version}` : ""
         } shadows bundled plugin ${issue.pluginId}.`,
         issue.packageDir,
-        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to remove stale managed npm packages and rebuild the plugin registry.`,
+        `Run ${formatRegistryCommand("openclaw doctor --fix")} to remove stale managed npm packages and rebuild the plugin registry.`,
         issue.pluginId,
       );
     case "stale-local-bundled-plugin-install-record":
       return finding(
         `Local install record for bundled plugin ${issue.pluginId} points at a stale path.`,
         issue.stalePath,
-        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to remove stale local install records and rebuild the plugin registry.`,
+        `Run ${formatRegistryCommand("openclaw doctor --fix")} to remove stale local install records and rebuild the plugin registry.`,
         issue.pluginId,
       );
     case "managed-npm-openclaw-peer-link":
       return finding(
         `Managed npm package ${issue.packageName} has a broken OpenClaw peer link: ${issue.reason}.`,
         issue.packageDir,
-        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to relink managed npm plugin packages.`,
+        `Run ${formatRegistryCommand("openclaw doctor --fix")} to relink managed npm plugin packages.`,
         issue.packageName,
       );
     case "registered-npm-openclaw-host-link":
       return finding(
         `Registered plugin ${issue.packageName} has a broken OpenClaw host link: ${issue.reason}.`,
         issue.packageDir,
-        `Run ${formatRecoveryCommand("openclaw doctor --fix")} to relink the installed plugin package.`,
+        `Run ${formatRegistryCommand("openclaw doctor --fix")} to relink the installed plugin package.`,
         issue.packageName,
       );
     case "managed-npm-package-unreadable":
@@ -557,7 +595,7 @@ export function pluginRegistryIssueToHealthFinding(
       return finding(
         `${issue.kind === "managed-npm-package-unreadable" ? "Managed npm" : "Registered plugin"} package could not be inspected: ${issue.reason}.`,
         issue.packageDir,
-        `Restore access to the package files, then run ${formatRecoveryCommand("openclaw doctor")} again.`,
+        `Restore access to the package files, then run ${formatRegistryCommand("openclaw doctor")} again.`,
       );
     default:
       return {
@@ -568,7 +606,7 @@ export function pluginRegistryIssueToHealthFinding(
         message: `Managed npm plugin ${issue.pluginId}${issue.version ? `@${issue.version}` : ""} is a stale non-authoritative generation.`,
         path: issue.packageDir,
         target: issue.pluginId,
-        fixHint: `Run ${formatRecoveryCommand("openclaw doctor --fix")} to retire the stale generation for pruning after the gateway restarts.`,
+        fixHint: `Run ${formatRegistryCommand("openclaw doctor --fix")} to retire the stale generation for pruning after the gateway restarts.`,
       };
   }
 }
