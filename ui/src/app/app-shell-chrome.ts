@@ -32,6 +32,11 @@ import {
   resolveNewSessionShortcut,
 } from "../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../lib/reactive/listener.ts";
+import {
+  chatPanelCollapseWidth,
+  hasChatPanel,
+  reserveRestoredPanel,
+} from "../lib/right-dock-width.ts";
 import { isTerminalAvailable } from "../lib/terminal-availability.ts";
 import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
@@ -82,6 +87,8 @@ import {
   type NavigationAutoCollapse,
 } from "./navigation-auto-collapse.ts";
 import {
+  LANDSCAPE_TOUCH_NAV_WIDTH,
+  LANDSCAPE_TOUCH_QUERY,
   NAVIGATION_RAIL_WIDTH,
   dismissNavigationTransientSurfaces,
   handleNavDrawerKeydown,
@@ -92,6 +99,7 @@ import {
   type ShellNavigationSurfaces,
 } from "./navigation-surface.ts";
 import { isCustodianPanelAvailable, isHomePanelAvailable } from "./panel-availability.ts";
+import { rememberChatPanelFold, restoredChatPanelFold } from "./restored-chat-panel.ts";
 import { retryStaleChunkReloadWhenReachable } from "./stale-chunk-reload.ts";
 
 let nativeCommandsOwner: (() => void)[] | undefined;
@@ -128,6 +136,8 @@ export class ShellChromeOwner {
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
+  private restoredLayoutPending = true;
+  private restoredSessionKey: string | undefined;
   private navDrawerFocusFrame: number | undefined;
   constructor(private readonly host: ShellChromeHost) {
     this.palette = new ShellCommandPaletteOwner(host, {
@@ -373,7 +383,7 @@ export class ShellChromeOwner {
     const host = this.host;
     host.desktopNavigationExpanded = false;
     host.navigationAutoCollapse = visible
-      ? nextNavigationAutoCollapse(NAVIGATION_OPENED_BY_USER, this.centerColumnWidth(), false)
+      ? this.nextAutoCollapse(NAVIGATION_OPENED_BY_USER, false)
       : NAVIGATION_AUTO_COLLAPSE_IDLE;
     host.context?.navigation.update({ navCollapsed: !visible });
   };
@@ -385,24 +395,68 @@ export class ShellChromeOwner {
     const host = this.host;
     const firstFit = this.contentWidth === undefined;
     this.contentWidth = contentWidth;
+    const restored = this.reserveRestoredLayout();
     const previous = host.navigationAutoCollapse;
-    host.navigationAutoCollapse = nextNavigationAutoCollapse(
+    host.navigationAutoCollapse = this.nextAutoCollapse(
       previous,
-      this.centerColumnWidth(),
       host.context?.navigation.snapshot.navCollapsed ?? false,
     );
-    if (firstFit && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
+    if ((firstFit || restored) && host.navigationAutoCollapse.collapsed !== previous.collapsed) {
       this.finishNavigationMotion();
     }
+    if (!this.restoredLayoutPending) {
+      const { chatCollapsed } = host.navigationAutoCollapse;
+      rememberChatPanelFold(chatCollapsed ? (host.routeState.renderedSessionKey ?? null) : null);
+    }
   };
+
+  private reserveRestoredLayout(): boolean {
+    const host = this.host;
+    const { routeId, routeFailed, renderedSessionKey } = host.routeState;
+    if (routeId === undefined) {
+      return false;
+    }
+    const movedOn =
+      this.restoredSessionKey !== undefined &&
+      renderedSessionKey !== undefined &&
+      renderedSessionKey !== this.restoredSessionKey;
+    if (!isSessionRouteId(routeId) || routeFailed || renderedSessionKey === null || movedOn) {
+      this.restoredLayoutPending = false;
+      this.restoredSessionKey = undefined;
+      reserveRestoredPanel(false);
+      return false;
+    }
+    if (!this.restoredLayoutPending) {
+      return false;
+    }
+    this.restoredLayoutPending = false;
+    const session = hasChatPanel() ? null : restoredChatPanelFold(host.context?.basePath ?? "");
+    this.restoredSessionKey = session ?? undefined;
+    reserveRestoredPanel(session !== null);
+    return session !== null;
+  }
+
+  private nextAutoCollapse(state: NavigationAutoCollapse, preferenceCollapsed: boolean) {
+    const centerWidth = this.centerColumnWidth();
+    const navWidth = this.renderedNavWidth();
+    const shellWidth = this.hasShellDock() ? centerWidth : null;
+    const chatWidth =
+      centerWidth !== null && hasChatPanel()
+        ? chatPanelCollapseWidth(centerWidth, centerWidth + navWidth)
+        : null;
+    return nextNavigationAutoCollapse(state, shellWidth, preferenceCollapsed, chatWidth);
+  }
+
+  private hasShellDock(): boolean {
+    const shell = this.host.shellElement;
+    return (shell?.clientWidth ?? 0) - (this.contentWidth ?? 0) >= 1;
+  }
 
   private centerColumnWidth(): number | null {
     const host = this.host;
     const context = host.context;
-    const rightDockWidth = (host.shellElement?.clientWidth ?? 0) - (this.contentWidth ?? 0);
     if (
       this.contentWidth === undefined ||
-      rightDockWidth < 1 ||
       !context ||
       host.onboardingMode ||
       isNativeEmbedHost() ||
@@ -413,7 +467,15 @@ export class ShellChromeOwner {
     const railWidth = host.shellElement?.classList.contains("shell--navigation-rail")
       ? NAVIGATION_RAIL_WIDTH
       : 0;
-    return this.contentWidth - railWidth - context.navigation.snapshot.navWidth;
+    return this.contentWidth - railWidth - this.renderedNavWidth();
+  }
+
+  private renderedNavWidth(): number {
+    const host = this.host;
+    return host.shellElement?.classList.contains("shell--navigation-rail") &&
+      window.matchMedia(LANDSCAPE_TOUCH_QUERY).matches
+      ? LANDSCAPE_TOUCH_NAV_WIDTH
+      : (host.context?.navigation.snapshot.navWidth ?? 0);
   }
 
   readonly handleNativeToggleSearch = (event: Event): void => {

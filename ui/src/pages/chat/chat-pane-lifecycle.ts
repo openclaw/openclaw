@@ -20,6 +20,7 @@ import { focusComposerInput } from "../../lib/composer-input.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
+import { retireRestoredPanel } from "../../lib/right-dock-width.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
@@ -88,6 +89,7 @@ import {
 } from "./initial-turn-handoff-admission.ts";
 import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import { sidebarConversationProjection } from "./sidebar-layout-geometry.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
 const adoptedWorkContextAttachments = new WeakSet<object>();
@@ -344,10 +346,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.releaseOpeningHistory = this.context.sessions.bindOpeningPane?.(this.sessionKey);
     this.stagedAttachmentGatewayOwner = mountGatewayOwner;
     this.paneResizeObserver = new ResizeObserver((entries) => {
-      const width = entries.at(-1)?.contentRect.width;
-      if (typeof width === "number" && width > 0 && width !== this.paneWidth) {
+      const rect = entries.at(-1)?.contentRect;
+      if (rect && rect.width > 0 && rect.width !== this.paneWidth) {
         this.transcript.syncViewportGeometry();
-        this.paneWidth = width;
+        this.paneWidth = rect.width;
+      }
+      if (rect && rect.height > 0) {
+        this.paneHeight = rect.height;
       }
     });
     this.paneResizeObserver.observe(this.element);
@@ -725,16 +730,23 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       }
     }
     if (this.state) {
-      this.setConversationVisible(
-        this.isSlotShown(
-          resolveSidebarLayoutForBoard({
-            board: this.resolveBoardView(),
-            layout: this.state.sidebarLayout,
-            paneWidth: () => this.paneWidth,
-          }),
-          "conversation",
-        ),
-      );
+      const board = this.resolveBoardView();
+      const layout = resolveSidebarLayoutForBoard({
+        board,
+        layout: this.state.sidebarLayout,
+        paneWidth: () => this.paneWidth,
+      });
+      this.setConversationVisible(this.isSlotShown(layout, "conversation"));
+      if (
+        this.context.gateway.snapshot.hello &&
+        !this.compact &&
+        !this.subagentReader &&
+        this.presented &&
+        this.visuallyPresented &&
+        !sidebarConversationProjection(layout, this.sessionPresentation)
+      ) {
+        retireRestoredPanel();
+      }
     }
     void this.startPresentedWelcome();
   }

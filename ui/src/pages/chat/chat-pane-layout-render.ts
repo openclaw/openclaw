@@ -42,6 +42,8 @@ import {
   finishSidebarCloseAll,
   promoteSidebarPanel,
   setSidebarDock,
+  stackSidebarLayout,
+  stackedPanelHeightLimit,
   activatePanel,
   sidebarActivePanel,
   sidebarMainPanel,
@@ -505,6 +507,10 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginPanels: this.context.plugins.registrations("panels"),
       isPluginPanelPresented: (slot) => slotPresentation(slot, "active"),
     });
+    const fitStackedLayout = () =>
+      this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
+        ? stackSidebarLayout(savedLayout, this.paneWidth, this.paneHeight)
+        : savedLayout;
     const nativeCallbacks: SidebarRegionCallbacks = {
       newTab: {
         open: (options) => state.updateSidebarLayout(openSidebarNewTab(savedLayout, options)),
@@ -565,8 +571,15 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       openSlot: openPanelSlot,
       reorderPanel: (panelId, targetPanelId, placement) =>
         state.updateSidebarLayout(reorderPanel(savedLayout, panelId, targetPanelId, placement)),
-      resizePanel: (columnId, size, options) =>
-        this.commitSidebarPanelResize(savedLayout, columnId, size, options),
+      resizePanel: (columnId, size, options) => {
+        const rendered = fitStackedLayout();
+        this.commitSidebarPanelResize(
+          rendered,
+          columnId,
+          rendered.stackedFrom ? Math.min(size, stackedPanelHeightLimit(this.paneHeight)) : size,
+          options,
+        );
+      },
       setOpen: (open) => this.setChatSidePanelOpen(open, savedLayout),
     };
     const updateMobileCatalogLayout = (next: SidebarLayout) => {
@@ -691,7 +704,12 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       },
       fetchFavicon: resolveChatLinkFaviconFetcher(state),
       callbacks,
-      layout: sidebarLayout,
+      layout:
+        this.sessionPresentation === "desktop" && !this.compact && !this.subagentReader
+          ? stackSidebarLayout(sidebarLayout, this.paneWidth, this.paneHeight)
+          : sidebarLayout,
+      preferredWidth:
+        state.sidebarLayout.columns[0]?.width ?? sidebarLayout.columns[0]?.width,
       sideFocusLocked: !mobileHost && sidebarLayout !== savedLayout,
       sideFocusOrigin: this.companionIntents.sideFocusOrigin,
       panelDefinitions,

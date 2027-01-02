@@ -35,6 +35,7 @@ export type SidebarLayout = {
   newTab?: { id: string; index: number; returnPanelId?: string };
   mainPanelId?: string;
   dock?: SidebarDock;
+  stackedFrom?: SidebarDock;
   open?: boolean;
   expanded?: boolean;
   dashboardPresentationOverride?: "split" | "expanded" | null;

@@ -88,6 +88,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     ...chatPanePropertyKeys,
     "composerCapabilities",
     "paneWidth",
+    "paneHeight",
     "desktopFocus",
     "sessionHydration",
     "dashboardControls",

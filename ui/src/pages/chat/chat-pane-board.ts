@@ -54,6 +54,7 @@ import {
   isSidebarSlotVisible,
   openDashboardPresentation,
   resizeSidebarPanel,
+  unstackSidebarLayout,
   sidebarDock,
   sidebarDashboardPresentation,
   type SidebarLayout,
@@ -269,13 +270,21 @@ export abstract class ChatPaneBoard extends ChatPaneHistory {
       fittedSize !== undefined &&
       state.sidebarLayout.columns.some((column) => column.id === columnId)
     ) {
-      state.updateSidebarLayout(resizeSidebarPanel(state.sidebarLayout, columnId, fittedSize), {
-        geometryOnly: true,
-        persist: options?.persist,
-      });
+      const resized = resizeSidebarPanel(
+        { ...state.sidebarLayout, dock: sidebarDock(fittedProjection) },
+        columnId,
+        fittedSize,
+      );
+      state.updateSidebarLayout(
+        { ...resized, dock: state.sidebarLayout.dock },
+        { geometryOnly: true, persist: options?.persist },
+      );
       return;
     }
-    this.commitSidebarLayout(fittedProjection, { geometryOnly: true, persist: options?.persist });
+    this.commitSidebarLayout(unstackSidebarLayout(fittedProjection), {
+      geometryOnly: true,
+      persist: options?.persist,
+    });
   }
 
   protected resolveBoardConversation() {

@@ -63,8 +63,11 @@ export async function dockChatSidePanel(
   await page.locator(`.sidebar-region--${dock}`).waitFor();
 }
 
-export async function waitForPanelGeometry(page: Page): Promise<void> {
-  await page.locator(".sidebar-region").evaluate(async (element) => {
+export async function waitForPanelGeometry(
+  page: Page,
+  scope = page.locator(".sidebar-region").first(),
+): Promise<void> {
+  await scope.evaluate(async (element) => {
     const animations = element
       .getAnimations({ subtree: true })
       .filter(

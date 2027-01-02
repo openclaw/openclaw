@@ -8,6 +8,7 @@ import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
+import { observeResize } from "../../../lib/reactive/observers.ts";
 import { defineSolidBridge } from "../../../lib/solid-bridge.ts";
 import { createTabFocus } from "../../../lib/tabs.ts";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
@@ -74,7 +75,15 @@ function Region(props: RegionProps, host: RegionElement) {
       if (key === "elements") {
         bindHostedTabsRoot();
       }
-      if (key === "elements" || key === "layout" || key === "panelDefinitions") {
+      if (
+        key === "elements" ||
+        key === "layout" ||
+        key === "preferredWidth" ||
+        key === "panelDefinitions" ||
+        key === "availableWidth" ||
+        key === "narrow" ||
+        key === "presentation"
+      ) {
         geometry.schedule();
       }
       if (key === "elements" || key === "sideFocusLocked") {
@@ -589,6 +598,7 @@ function Region(props: RegionProps, host: RegionElement) {
       listen(shell, PANEL_HOSTED_TABS_CHANGE_EVENT, refreshHostedTabs),
       listen(shell, "transitionend", onTransition),
       listen(shell, "transitioncancel", onTransition),
+      observeResize([shell], () => geometry.schedule()),
     ];
     stopHostedTabs = () => stops.forEach((stop) => stop());
   }
@@ -638,6 +648,7 @@ export const ChatSidebarRegion = defineSolidBridge<RegionProps, RegionMethods>(
       panelIdPrefix: { default: "", attribute: false },
       conversationTab: { default: undefined, attribute: false },
       layout: { default: { columns: [] }, attribute: false },
+      preferredWidth: { default: undefined, attribute: false },
       panelDefinitions: { default: sidebarPanelDefinitions(), attribute: false },
       fetchFavicon: { default: undefined, attribute: false },
       callbacks: { default: null, attribute: false },

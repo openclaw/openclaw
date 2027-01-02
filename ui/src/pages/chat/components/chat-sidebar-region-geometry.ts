@@ -1,8 +1,116 @@
 import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../../lib/presentation.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
+import { reserveChatPanel } from "../../../lib/right-dock-width.ts";
+import { sidebarConversationProjection } from "../sidebar-layout-geometry.ts";
+import { closeSlot, SIDEBAR_GEOMETRY_COMMIT_EVENT } from "../sidebar-layout.ts";
+import {
+  splitColumnWidths,
+  SPLIT_COLUMN_MIN_WIDTH_PX,
+  SPLIT_DIVIDER_WIDTH_PX,
+} from "../split-layout.ts";
 import type { RegionElement, RegionProps } from "./chat-sidebar-region-types.ts";
+
+function splitColumnWeight(column: HTMLElement): number {
+  const style = column.style;
+  const weight = Number.parseFloat(style.flexGrow || style.flex);
+  return Number.isFinite(weight) && weight > 0 ? weight : 1;
+}
+
+function splitDividerWidth(split: HTMLElement, columns: number): number {
+  const dividers = [...split.children].filter((child) =>
+    child.matches("resizable-divider"),
+  ) as HTMLElement[];
+  let total = 0;
+  for (const divider of dividers) {
+    const measured = divider.getBoundingClientRect().width;
+    if (measured > 0) {
+      total += measured;
+      continue;
+    }
+    const computed = Number.parseFloat(getComputedStyle(divider).width);
+    total += Number.isFinite(computed) && computed > 0 ? computed : SPLIT_DIVIDER_WIDTH_PX;
+  }
+  return dividers.length > 0 ? total : Math.max(0, columns - 1) * SPLIT_DIVIDER_WIDTH_PX;
+}
+
+function splitPaneProjection(region: HTMLElement): {
+  key: string;
+  paneWidth: (centerWidth: number) => number;
+} {
+  const split = region.closest<HTMLElement>(".chat-split-view");
+  const ownColumn = region.closest<HTMLElement>(".chat-split-view__column");
+  if (!split || !ownColumn || split.classList.contains("chat-split-view--narrow")) {
+    return { key: "pane", paneWidth: (centerWidth) => centerWidth };
+  }
+  const columns = [...split.children].filter(
+    (child): child is HTMLElement =>
+      child instanceof HTMLElement && child.classList.contains("chat-split-view__column"),
+  );
+  const index = columns.indexOf(ownColumn);
+  if (columns.length <= 1 || index < 0) {
+    return { key: "pane", paneWidth: (centerWidth) => centerWidth };
+  }
+  const weights = columns.map(splitColumnWeight);
+  const dividers = splitDividerWidth(split, columns.length);
+  const key = `${index}:${weights.join(",")}:${dividers}`;
+  return {
+    key,
+    paneWidth: (centerWidth) =>
+      splitColumnWidths(centerWidth, weights, {
+        minWidth: SPLIT_COLUMN_MIN_WIDTH_PX,
+        dividers,
+      })[index] ?? centerWidth,
+  };
+}
+
+export function settledPanelLayout(
+  layout: RegionProps["layout"],
+  definitions: RegionProps["panelDefinitions"] | undefined,
+) {
+  const pending = definitions?.some(({ slot, available }) => slot === "discussion" && !available);
+  return pending && layout.columns[0]?.panels.some(({ slot }) => slot === "discussion")
+    ? closeSlot(layout, "discussion")
+    : layout;
+}
+
+function readChatPanelReservation(
+  region: HTMLElement | undefined,
+  layout: RegionProps["layout"],
+  presentation: RegionProps["presentation"],
+) {
+  if (!region || region.clientWidth <= 0) {
+    return null;
+  }
+  const conversationWidth = sidebarConversationProjection(
+    layout,
+    presentation,
+    region.clientHeight || undefined,
+  );
+  if (!conversationWidth) {
+    return null;
+  }
+  const pane = splitPaneProjection(region);
+  return {
+    paneWidth: pane.paneWidth,
+    paneKey: `${presentation}:${pane.key}:${region.clientHeight}`,
+    conversationWidth,
+    key: layout,
+  };
+}
+
+export function reserveRestoredChatPanel(
+  elements: NonNullable<RegionProps["elements"]>,
+  layout: RegionProps["layout"],
+  presentation: RegionProps["presentation"],
+): () => void {
+  const primary = elements.primary;
+  const reservation = readChatPanelReservation(elements.shell, layout, presentation);
+  if (primary) {
+    reserveChatPanel(primary, reservation);
+  }
+  return () => primary && reserveChatPanel(primary, null);
+}
 
 export function createSidebarRegionGeometry(
   host: RegionElement,
@@ -12,15 +120,51 @@ export function createSidebarRegionGeometry(
 ) {
   let previousGeometry = "";
   let stopPresentation = () => {};
+  let preferredLayoutCache:
+    | {
+        layout: RegionProps["layout"];
+        width: number;
+        projected: RegionProps["layout"];
+      }
+    | undefined;
   const presented = () => props.visualPresentation?.isPresented() !== false;
+  const preferredLayout = (layout: RegionProps["layout"]) => {
+    const width = props.preferredWidth;
+    const column = layout.columns[0];
+    if (width === undefined || width <= 0 || !column || column.width === width) {
+      return layout;
+    }
+    if (preferredLayoutCache?.layout === layout && preferredLayoutCache.width === width) {
+      return preferredLayoutCache.projected;
+    }
+    const projected = { ...layout, columns: [{ ...column, width }] };
+    preferredLayoutCache = { layout, width, projected };
+    return projected;
+  };
+  const clearReservation = () => {
+    const primary = props.elements?.primary;
+    if (primary) {
+      reserveChatPanel(primary, null);
+    }
+  };
+  const readReservation = () =>
+    presented()
+      ? readChatPanelReservation(
+          props.elements?.shell,
+          settledPanelLayout(preferredLayout(props.layout), props.panelDefinitions),
+          props.presentation,
+        )
+      : null;
   const schedule = () => {
     if (!presented()) {
       cancelLayout(host);
+      clearReservation();
       return;
     }
     scheduleLayout(host, () => {
       const elements = props.elements;
       if (!host.isConnected || !elements || !presented()) {
+        clearReservation();
         return undefined;
       }
       const geometry = [
@@ -35,10 +179,13 @@ export function createSidebarRegionGeometry(
             `${content.dataset.panelSlot ?? "conversation"}:${content.getBoundingClientRect().width}`,
         )
         .join(":");
+      const reservation = readReservation();
       return () => {
         if (!presented()) {
+          clearReservation();
           return;
         }
+        reserveChatPanel(elements.primary, reservation);
         panel()?.dispatchEvent(
           new CustomEvent(SIDEBAR_GEOMETRY_COMMIT_EVENT, {
             bubbles: true,
@@ -61,6 +208,7 @@ export function createSidebarRegionGeometry(
     dispose() {
       stopPresentation();
       cancelLayout(host);
+      clearReservation();
     },
   };
 }

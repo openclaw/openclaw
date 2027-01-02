@@ -12,6 +12,10 @@ const SIDEBAR_MAX_HEIGHT_PX = 800;
 const SIDEBAR_MAIN_MIN_WIDTH_PX = 312;
 export const SIDEBAR_NARROW_BREAKPOINT_PX = 680;
 const SIDEBAR_DIVIDER_WIDTH_PX = 12;
+const SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX = 200;
+const SIDEBAR_STACKED_HEADER_HEIGHT_PX = 44;
+const SIDEBAR_STACKED_NATIVE_HEADER_HEIGHT_PX = 52;
+const SIDEBAR_STACKED_MAX_HEIGHT_RATIO = 0.6;
 
 export function clampWidth(width: number): number {
   return Math.min(SIDEBAR_MAX_WIDTH_PX, Math.max(SIDEBAR_MIN_WIDTH_PX, width));
@@ -78,6 +82,70 @@ export function fitSidebarLayout(
     : { ...layout, columns: [{ ...column, width }] };
 }
 
+function stackedHeaderHeight(): number {
+  const root = typeof document === "undefined" ? null : document.documentElement;
+  if (
+    !root?.classList.contains("openclaw-native-macos") &&
+    !root?.classList.contains("openclaw-native-desktop")
+  ) {
+    return SIDEBAR_STACKED_HEADER_HEIGHT_PX;
+  }
+  return (
+    Number.parseFloat(
+      getComputedStyle(root).getPropertyValue("--openclaw-native-titlebar-height"),
+    ) || SIDEBAR_STACKED_NATIVE_HEADER_HEIGHT_PX
+  );
+}
+
+function stackedBodiesHeight(paneHeight: number): number {
+  return paneHeight - 2 * stackedHeaderHeight() - SIDEBAR_DIVIDER_WIDTH_PX;
+}
+
+export function stackedPanelHeightLimit(paneHeight: number): number {
+  const bodies = stackedBodiesHeight(paneHeight);
+  return Math.min(
+    bodies * SIDEBAR_STACKED_MAX_HEIGHT_RATIO,
+    bodies - SIDEBAR_STACKED_MAIN_MIN_HEIGHT_PX,
+  );
+}
+
+export function stackSidebarLayout(
+  layout: SidebarLayout,
+  paneWidth: number,
+  paneHeight = Number.POSITIVE_INFINITY,
+): SidebarLayout {
+  const column = layout.columns[0];
+  const dock = sidebarDock(layout);
+  if (
+    !column ||
+    layout.open === false ||
+    layout.expanded ||
+    dock === "bottom" ||
+    stackedPanelHeightLimit(paneHeight) < SIDEBAR_MIN_HEIGHT_PX ||
+    !Number.isFinite(paneWidth) ||
+    paneWidth <= 0 ||
+    (sidebarMainPanel(layout)?.slot ?? "conversation") !== "conversation"
+  ) {
+    return layout;
+  }
+  const width = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0]!.width;
+  if (paneWidth - SIDEBAR_DIVIDER_WIDTH_PX - width >= SIDEBAR_MAIN_MIN_WIDTH_PX) {
+    return layout;
+  }
+  const height = Math.min(clampHeight(column.height), stackedPanelHeightLimit(paneHeight));
+  return {
+    ...layout,
+    columns: [{ ...column, height }],
+    dock: "bottom",
+    stackedFrom: dock,
+  };
+}
+
+export function unstackSidebarLayout(presented: SidebarLayout): SidebarLayout {
+  const { stackedFrom, ...layout } = presented;
+  return stackedFrom ? { ...layout, dock: stackedFrom } : presented;
+}
+
 export function initializeBrowserSidebarWidth(
   layout: SidebarLayout,
   availableWidth: number,
@@ -103,4 +171,40 @@ export function initializeBrowserSidebarWidth(
   nextColumn.width = Math.max(column.width, contentWidth - Math.min(chatWidth, contentWidth / 2));
   delete nextColumn.browserWidthPending;
   return fitSidebarLayout({ ...layout, columns: [nextColumn] }, availableWidth) ?? layout;
+}
+
+export function sidebarConversationProjection(
+  presented: SidebarLayout,
+  presentation: "desktop" | "mobile" | undefined,
+  paneHeight?: number,
+): ((paneWidth: number) => number | null) | null {
+  const layout = unstackSidebarLayout(presented);
+  const conversationInMain = (sidebarMainPanel(layout)?.slot ?? "conversation") === "conversation";
+  if (
+    presentation === "mobile" ||
+    layout.open !== true ||
+    layout.expanded === true ||
+    sidebarDock(layout) === "bottom" ||
+    (!conversationInMain && sidebarActivePanel(layout)?.slot !== "conversation")
+  ) {
+    return null;
+  }
+  return (paneWidth) => {
+    if (presentation !== "desktop" && paneWidth < SIDEBAR_NARROW_BREAKPOINT_PX) {
+      return null;
+    }
+    if (
+      presentation === "desktop" &&
+      stackSidebarLayout(layout, paneWidth, paneHeight).stackedFrom
+    ) {
+      return paneWidth;
+    }
+    const column = (fitSidebarLayout(layout, paneWidth) ?? layout).columns[0];
+    if (!column) {
+      return paneWidth;
+    }
+    return conversationInMain
+      ? Math.max(0, paneWidth - column.width - SIDEBAR_DIVIDER_WIDTH_PX)
+      : Math.min(paneWidth, column.width);
+  };
 }

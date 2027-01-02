@@ -14,7 +14,12 @@ import "../../styles/chat/mobile-host.css";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { elementRef } from "../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import type { ElementProperties } from "../../types/solid-elements.d.ts";
+import {
+  reserveRestoredChatPanel,
+  settledPanelLayout,
+} from "./components/chat-sidebar-region-geometry.ts";
 import type {
   RegionProps,
   SidebarRegionViewProps,
@@ -166,6 +171,20 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
       </Portal>
     );
   }
+  const restoredLayout = createMemo(() => {
+    const width = props.preferredWidth;
+    const [first] = props.layout.columns;
+    return width && first ? { ...props.layout, columns: [{ ...first, width }] } : props.layout;
+  });
+  const presented = createMemo(() => projectPresentation(props.visualPresentation ?? true));
+  const restoredPanel = createMemo(() =>
+    props.layout.open === true && presented().read()
+      ? {
+          layout: settledPanelLayout(restoredLayout(), props.panelDefinitions),
+          presentation: props.presentation,
+        }
+      : null,
+  );
   function RegionRuntime() {
     const regionRefs = [
       elementRef((element: HTMLElementTagNameMap["openclaw-chat-sidebar-region"]) =>
@@ -198,6 +217,7 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
             presentation={props.presentation}
             conversationTab={props.conversationTab}
             layout={props.layout}
+            preferredWidth={props.preferredWidth}
             fetchFavicon={props.fetchFavicon}
             panelDefinitions={props.panelDefinitions}
             callbacks={props.callbacks}
@@ -418,6 +438,22 @@ export function SidebarRegionView(props: SidebarRegionViewProps) {
           <div class="sidebar-region__right-runtime" ref={(element) => (outlet = element)} />
         </div>
       </section>
+      <Show when={restoredPanel()} keyed>
+        {(panel) => {
+          onSettled(() => {
+            if (regionView) {
+              return undefined;
+            }
+            const release = reserveRestoredChatPanel(elements, panel.layout, panel.presentation);
+            return () => {
+              if (!regionView) {
+                release();
+              }
+            };
+          });
+          return null;
+        }}
+      </Show>
       <Show when={props.layout.columns.length > 0}>
         <RegionRuntime />
       </Show>

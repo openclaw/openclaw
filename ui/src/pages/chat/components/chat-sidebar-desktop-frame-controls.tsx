@@ -42,6 +42,7 @@ export function DesktopFrameControls(
       !props.callbacks?.promotePanel ||
       !props.layout.open ||
       props.layout.expanded ||
+      props.layout.stackedFrom ||
       isSidebarNewTabActive(props.layout) ||
       !side ||
       !(
@@ -79,7 +80,7 @@ export function DesktopFrameControls(
         },
         type: "radio",
         get checked() {
-          return sidebarDock(props.layout) === position.dock;
+          return (props.layout.stackedFrom ?? sidebarDock(props.layout)) === position.dock;
         },
         render: (attributes) => (
           <button
