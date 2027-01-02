@@ -421,7 +421,7 @@ export const ircPlugin: ChannelPlugin<ResolvedIrcAccount, IrcProbe> = createChat
         nick: account.nick,
       }),
       probeAccount: async ({ cfg, account, timeoutMs }) =>
-        probeIrc(cfg as CoreConfig, { accountId: account.accountId, timeoutMs }),
+        probeIrc(cfg as CoreConfig, { accountId: account.accountId, remainingMs: timeoutMs }),
       resolveAccountSnapshot: ({ account }) => ({
         accountId: account.accountId,
         name: account.name,

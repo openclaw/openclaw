@@ -323,6 +323,7 @@ export const signalSetupAdapter: ChannelSetupAdapter<SignalSetupInput> = {
       undefined;
     try {
       const detected = await detectSignalTransport({
+        cfg: params.cfg,
         url: params.input.httpUrl,
         ...(account ? { account } : {}),
       });

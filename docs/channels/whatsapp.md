@@ -247,7 +247,7 @@ Safeguards skip read receipts, suppress native self-mention triggers, and add an
 
 ### Message normalization and context
 
-- **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloadable media is exposed as `MediaPath`/`MediaType`.
+- **Quoted replies** add a block from `[Replying to <sender> id:<stanzaId>]` to `[/Replying]`. `ReplyToId`, `ReplyToBody`, and `ReplyToSender` are set when available. Quoted downloads expose `MediaPath`/`MediaType`.
 - **Media-only messages** become `<media:image>`, `<media:video>`, `<media:audio>`, `<media:document>`, or `<media:sticker>`.
 - **Albums:** Linked photos and videos arrive together with their caption.
 - **Forwarded messages** are marked as forwarded for the agent. WhatsApp does not say who wrote them. Slash commands inside forwarded text do not run.
@@ -274,7 +274,7 @@ With `followup` queueing, pending questions survive a graceful Gateway restart. 
 - Captions go on the first media item. Voice notes send their caption as a separate text message.
 - `gifPlayback: true` plays a video as an animated GIF. `forceDocument`/`asDocument` sends images, GIFs, videos, and audio as documents, unchanged; otherwise images are resized to fit limits.
 - `/tts latest` sends the latest reply as one voice note. `/tts chat on|off|default` controls auto-TTS for the chat.
-- Inbound downloads stop after 4 minutes; the message arrives with `[whatsapp attachment unavailable]`. A failed outbound media send becomes a text warning.
+- Direct/quoted downloads: [`plugin.whatsapp.inbound-media-download`](/gateway/configuration-reference#operation-timeouts) (ms; default 240000). Timeouts preserve text; five-minute handoffs may retry first. A failed outbound media send becomes a text warning.
 - A message-tool send to the current chat counts as the reply, so the agent can finish with `NO_REPLY`.
 
 ### Reply quoting

@@ -8,6 +8,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js";
 import { createTestChannelManager } from "../server-channels.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { webHandlers } from "./web.js";
 
 const ACCOUNTS = ["account-a", "account-b"];
@@ -36,12 +37,17 @@ it.each([true, false])(
           }
           live.delete(accountId);
         },
-        loginWithQrStart: async ({ accountId }) => {
+        loginWithQrStart: async ({ accountId, timeoutMs }) => {
           expect(accountId).toBe("account-b");
+          expect(timeoutMs).toBeUndefined();
           return { message: "scan", qrDataUrl: "data:image/png;base64,QQ==" };
         },
-        loginWithQrWait: async ({ accountId }) => {
-          expect(accountId).toBe("account-b");
+        loginWithQrWait: async (request) => {
+          expect(request).toMatchObject({
+            accountId: "account-b",
+            controlUi: true,
+            timeoutMs: undefined,
+          });
           return { connected, message: connected ? "linked" : "pairing timed out" };
         },
       },
@@ -71,7 +77,7 @@ it.each([true, false])(
       )({
         req: { type: "req", id: method, method, params },
         params,
-        client: null,
+        client: { connect: gatewayConnect(["operator.admin"]) },
         isWebchatConnect: () => false,
         respond,
         context,

@@ -431,6 +431,52 @@ describe("IRC outbound and probing", () => {
     },
   );
 
+  it.each([
+    { configured: 75, override: undefined, expectedProbe: 75, expectedSend: 75 },
+    { configured: 70_000, override: undefined, expectedProbe: 70_000, expectedSend: 70_000 },
+    { configured: 75, override: 700, expectedProbe: 700, expectedSend: 75 },
+    { configured: -1, override: undefined, expectedProbe: 8_000, expectedSend: 12_000 },
+  ])("passes send and probe connection budgets: %j", async (row) => {
+    const config: CoreConfig = {
+      ...cfg,
+      timeouts: {
+        "plugin.irc.probe-connect": row.configured,
+        "plugin.irc.send-connect": row.configured,
+      },
+    };
+    await probeIrc(config, { timeoutMs: row.override });
+    expect(mocks.connectIrcClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectTimeoutMs: row.expectedProbe }),
+    );
+    await send({ cfg: config });
+    expect(mocks.connectIrcClient).toHaveBeenLastCalledWith(
+      expect.objectContaining({ connectTimeoutMs: row.expectedSend }),
+    );
+  });
+
+  it.each([
+    { timeouts: { "plugin.irc.probe-connect": 750 }, remaining: 12_000, expected: 750 },
+    { timeouts: { "plugin.irc.probe-connect": 750 }, remaining: 320, expected: 320 },
+    { timeouts: undefined, remaining: 12_000, expected: 12_000 },
+    { timeouts: undefined, remaining: 0, expected: 0 },
+  ])("bounds IRC registration by the remaining $remaining ms", async (row) => {
+    const config = { ...cfg, timeouts: row.timeouts };
+    const result = await ircPlugin.status!.probeAccount!({
+      cfg: config,
+      account: ircPlugin.config.resolveAccount(config, "default"),
+      timeoutMs: row.remaining,
+    });
+    if (row.expected === 0) {
+      expect(result).toMatchObject({ ok: false, error: "IRC connect timed out after 0ms" });
+      expect(mocks.connectIrcClient).not.toHaveBeenCalled();
+    } else {
+      expect(result).toMatchObject({ ok: true });
+      expect(mocks.connectIrcClient).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ connectTimeoutMs: row.expected }),
+      );
+    }
+  });
+
   it("formats non-Error probe failures", async () => {
     mocks.connectIrcClient.mockRejectedValue({ code: "ECONNREFUSED" });
     await expect(probeIrc(cfg)).resolves.toEqual({

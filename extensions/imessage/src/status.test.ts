@@ -9,7 +9,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { resolveIMessageAccount } from "./accounts.js";
 import { imessagePlugin } from "./channel.js";
-import * as channelRuntimeModule from "./channel.runtime.js";
 import * as clientModule from "./client.js";
 import { probeIMessage, probeIMessagePrivateApi } from "./probe.js";
 import { createIMessageSetupWizardProxy } from "./setup-core.js";
@@ -142,12 +141,16 @@ describe("imessage setup status", () => {
       cliPath?: string;
       prepare?: NonNullable<typeof imessageSetupWizard.prepare>;
       allowInstall?: boolean;
+      timeouts?: Record<string, number>;
     } = {},
   ) {
     return withPlatform(params.platform ?? process.platform, () =>
       runSetupWizardPrepare({
         prepare: params.prepare ?? imessageSetupWizard.prepare,
-        cfg: { channels: { imessage: params.cliPath ? { cliPath: params.cliPath } : {} } },
+        cfg: {
+          channels: { imessage: params.cliPath ? { cliPath: params.cliPath } : {} },
+          ...(params.timeouts ? { timeouts: params.timeouts } : {}),
+        },
         ...(params.allowInstall === false ? {} : { options: { allowIMessageInstall: true } }),
         prompter: createTestWizardPrompter({ confirm, note }),
       }),
@@ -188,8 +191,10 @@ describe("imessage setup status", () => {
   ] as const)("prepares imsg with detected=%s", async (detected, path, noteText) => {
     setupToolsMocks.detectBinary.mockResolvedValueOnce(detected);
     installIMessageCliMock.mockResolvedValueOnce(path ? { ok: true, cliPath: path } : { ok: true });
+    const timeouts = { "plugin.imessage.brew-install": detected ? 300 : 1_000_000 };
     const result = await prepareIMessage({
       platform: "darwin",
+      timeouts,
       ...(detected
         ? {}
         : { prepare: createIMessageSetupWizardProxy(async () => imessageSetupWizard).prepare }),
@@ -201,6 +206,7 @@ describe("imessage setup status", () => {
       });
     }
     expect(installIMessageCliMock).toHaveBeenCalledWith(expect.anything(), {
+      cfg: { channels: { imessage: {} }, timeouts },
       upgrade: detected,
       cliPath: "imsg",
     });
@@ -237,6 +243,25 @@ describe("probeIMessage", () => {
     vi.spyOn(processRuntime, "runCommandWithTimeout").mockResolvedValue(
       commandResult({ stderr: 'unknown command "rpc" for "imsg"', code: 1 }),
     );
+  });
+
+  it("stops before probing flags or opening RPC when startup ends during status", async () => {
+    const controller = new AbortController();
+    const run = mockCommandSequence({ stdout: "rpc help" });
+    run.mockImplementationOnce(async () => {
+      controller.abort(new Error("startup cancelled"));
+      return commandResult(privateStatusResult());
+    });
+    const { create } = mockRpcClient();
+    await expect(
+      probeIMessage(1000, {
+        cliPath: "imsg-cancelled",
+        platform: "darwin",
+        startup: { signal: controller.signal, deadlineMs: performance.now() + 1000 },
+      }),
+    ).rejects.toThrow("startup cancelled");
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("keeps foundational RPC healthy when an older imsg lacks private status", async () => {
@@ -348,20 +373,68 @@ describe("probeIMessage", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [undefined, undefined, 10_000],
+    [71, undefined, 71],
+    [45_000, undefined, 45_000],
+    [45_000, 900, 900],
+  ] as const)(
+    "uses the effective probe deadline with an explicit CLI (setting=%s channel=%s)",
+    async (setting, channel, expected) => {
+      const cliPath = `imsg-probe-${expected}`;
+      const runCommand = mockCommandSequence(
+        { stdout: "rpc help" },
+        { stderr: "unknown status", code: 1 },
+      );
+      const { create, request } = mockRpcClient();
+      const cfg = {
+        timeouts: setting === undefined ? undefined : { "plugin.imessage.probe": setting },
+        channels: { imessage: { dbPath: "root-db", probeTimeoutMs: channel } },
+      };
+      await expect(
+        probeIMessage(undefined, { cfg, cliPath, platform: "darwin" }),
+      ).resolves.toMatchObject({ ok: true });
+      expect(runCommand).toHaveBeenNthCalledWith(1, [cliPath, "rpc", "--help"], {
+        timeoutMs: expected,
+      });
+      expect(runCommand).toHaveBeenNthCalledWith(2, [cliPath, "status", "--json"], {
+        timeoutMs: expected,
+      });
+      expect(create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ cliPath, dbPath: undefined, timeouts: cfg.timeouts }),
+      );
+      expect(request).toHaveBeenCalledExactlyOnceWith(
+        "chats.list",
+        { limit: 1 },
+        { timeoutMs: expected },
+      );
+    },
+  );
+
   it("status probe uses account-scoped cliPath and dbPath", async () => {
-    vi.spyOn(channelRuntimeModule, "probeIMessageAccount").mockResolvedValue({ ok: true });
+    const { create, request } = mockRpcClient();
+    mockCommandSequence({ stdout: "rpc help" }, { stderr: "unknown status", code: 1 });
     const work = { cliPath: "imsg-work", dbPath: "/tmp/work-db", remoteHost: "work@messages-mac" };
 
     const cfg = {
+      timeouts: { "plugin.imessage.probe": 30_000, "plugin.imessage.rpc": 450 },
       channels: { imessage: { cliPath: "imsg-root", dbPath: "/tmp/root-db", accounts: { work } } },
     } as const;
     const account = resolveIMessageAccount({ cfg, accountId: "work" });
 
-    await imessagePlugin.status!.probeAccount!({ account, cfg, timeoutMs: 2500 });
+    await expect(
+      imessagePlugin.status!.probeAccount!({ account, cfg, timeoutMs: 2500 }),
+    ).resolves.toMatchObject({ ok: true });
 
-    expect(channelRuntimeModule.probeIMessageAccount).toHaveBeenCalledWith({
-      timeoutMs: 2500,
+    expect(create).toHaveBeenCalledExactlyOnceWith({
       ...work,
+      timeouts: cfg.timeouts,
+      runtime: undefined,
     });
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      "chats.list",
+      { limit: 1 },
+      { timeoutMs: 2500 },
+    );
   });
 });

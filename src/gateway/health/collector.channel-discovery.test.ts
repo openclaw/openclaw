@@ -1,5 +1,7 @@
+import net from "node:net";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import * as ingressHealth from "../../channels/message/ingress-queue-health.js";
 import * as packageState from "../../channels/plugins/package-state-probes.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -15,6 +17,7 @@ import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-er
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -23,7 +26,12 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
+import { channelsHandlers } from "../server-methods/channels.js";
 import { createRecordedAccountSnapshots } from "../server-methods/channels.status.test-helpers.js";
+import type { RespondFn } from "../server-methods/types.js";
+import { createGatewayRequestContext } from "../server-request-context.js";
+import { makeContextParams } from "../server-request-context.test-support.js";
 import { collectGatewayHealthSnapshot as collectHealth } from "./collector.js";
 import { createTelegramIngressPressure } from "./delivery-queue.test-support.js";
 
@@ -166,6 +174,62 @@ it("reports admitted and unavailable channels without credential discovery or pu
     { id: "failed-owner", error: expect.stringContaining("failed to load") },
   ]);
 });
+
+it.each(["channels.status", "health"] as const)(
+  "%s reports the configured IRC registration deadline",
+  async (method) => {
+    const { ircPlugin } = await loadBundledPluginFacade<{ ircPlugin: ChannelPlugin }>({
+      pluginId: "irc",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    const config: OpenClawConfig = {
+      agents,
+      channels: { irc: { host: "irc.example.test", nick: "bot", tls: false } },
+      timeouts: { "plugin.irc.probe-connect": 750 },
+    };
+    vi.mocked(configRuntime.getRuntimeConfig).mockReturnValue(config);
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "irc", plugin: ircPlugin, source: "test" }]),
+    );
+    const socket = new net.Socket();
+    const connecting = createDeferred();
+    vi.spyOn(net, "connect").mockImplementation(() => {
+      connecting.resolve();
+      return socket;
+    });
+    const respond = vi.fn<RespondFn>();
+    const status = async () => {
+      const context = createGatewayRequestContext(
+        makeContextParams({ getRuntimeSnapshot: () => ({ channels: {}, channelAccounts: {} }) }),
+      );
+      await expectDefined(
+        channelsHandlers["channels.status"],
+        "channels.status",
+      )({
+        ...gatewayHandlerRequest("channels.status", { channel: "irc", probe: true }),
+        client: null,
+        isWebchatConnect: () => false,
+        respond,
+        context: { ...context, getRuntimeConfig: () => config },
+      });
+      return respond.mock.calls[0]?.[1];
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const result =
+        method === "health" ? collectHealth({ audience: "admin", probe: true }) : status();
+      await awaitGateBeforeSettlement(connecting.promise, result, "IRC registration not reached");
+      await vi.advanceTimersByTimeAsync(750);
+      socket.destroy();
+      await expect(result).resolves.toMatchObject({
+        channels: { irc: { probe: { ok: false, error: "IRC connect timed out after 750ms" } } },
+      });
+    } finally {
+      socket.destroy();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("preserves ingress failures and pressure when outbound admission capture fails", async () => {
   const capture = vi

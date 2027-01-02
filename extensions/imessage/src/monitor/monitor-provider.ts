@@ -45,6 +45,7 @@ import {
   danger,
   logVerbose,
   sleepWithAbort,
+  waitForAbortSignal,
   warn,
 } from "openclaw/plugin-sdk/runtime-env";
 import {
@@ -60,6 +61,7 @@ import {
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { waitForTransportReady } from "openclaw/plugin-sdk/transport-ready-runtime";
 import { resolveIMessageAccount } from "../accounts.js";
 import type { IMessageApprovalGatewayRuntime } from "../approval-gateway-types.js";
@@ -251,7 +253,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const mediaMaxBytes = (imessageCfg.mediaMaxMb ?? 16) * 1024 * 1024;
   const cliPath = imessageCfg.cliPath ?? "imsg";
   const dbPath = imessageCfg.dbPath;
-  const probeTimeoutMs = imessageCfg.probeTimeoutMs ?? DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS;
+  const resolveProbeTimeout = () =>
+    imessageCfg.probeTimeoutMs ??
+    resolveTimeoutMs("plugin.imessage.probe", DEFAULT_IMESSAGE_PROBE_TIMEOUT_MS, cfg);
   const attachmentRoots = resolveIMessageAttachmentRoots({
     cfg,
     accountId: accountInfo.accountId,
@@ -427,6 +431,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     message: IMessagePayload,
   ): Promise<IMessagePayload | null> {
     return await repairIMessageConversationAnchor({
+      cfg,
       client: getActiveClient(),
       message,
       runtime,
@@ -683,7 +688,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const storePath = resolveStorePath(cfg.session?.store, {
       agentId: decision.route.agentId,
     });
-    const privateApiStatus = await probeIMessagePrivateApi(cliPath, probeTimeoutMs);
+    const privateApiStatus = await probeIMessagePrivateApi(cliPath, resolveProbeTimeout());
     const supportsTyping = imessageRpcSupportsMethod(privateApiStatus, "typing");
     const supportsRead = imessageRpcSupportsMethod(privateApiStatus, "read");
     if (privateApiStatus.available && (!supportsTyping || !supportsRead)) {
@@ -771,6 +776,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const dmHistory =
       dmHistoryLimit > 0 && !previousTimestamp
         ? await resolveIMessageDmHistoryContext({
+            cfg,
             client: getActiveClient(),
             message,
             senderNormalized: decision.senderNormalized,
@@ -836,7 +842,11 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
                 await sendTyping(typingTarget, false, getActiveClient());
               },
               keepaliveIntervalMs: IMESSAGE_TYPING_KEEPALIVE_INTERVAL_MS,
-              maxDurationMs: IMESSAGE_TYPING_KEEPALIVE_MAX_DURATION_MS,
+              maxDurationMs: resolveTimeoutMs(
+                "plugin.imessage.typing-keepalive",
+                IMESSAGE_TYPING_KEEPALIVE_MAX_DURATION_MS,
+                cfg,
+              ),
               onStartError: (err) => logTypingError("start", typingTarget, err),
               onStopError: (err) => logTypingError("stop", typingTarget, err),
             }
@@ -1095,32 +1105,58 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     },
   });
 
-  await waitForTransportReady({
-    label: "imsg rpc",
-    timeoutMs: 30_000,
-    logAfterMs: 10_000,
-    logIntervalMs: 10_000,
-    pollIntervalMs: 500,
-    abortSignal: opts.abortSignal,
-    runtime,
-    check: async () => {
-      const probe = await probeIMessage(probeTimeoutMs, {
-        cliPath,
-        dbPath,
-        remoteHost,
-        runtime,
-      });
-      if (probe.ok) {
-        return { ok: true };
-      }
-      if (probe.fatal) {
-        throw new Error(probe.error ?? "imsg rpc unavailable");
-      }
-      return { ok: false, error: probe.error ?? "unreachable" };
-    },
-  });
-
   const abort = opts.abortSignal;
+  const startupTimeoutMs = resolveTimeoutMs("plugin.imessage.startup", 0, cfg);
+  const startupDeadline = performance.now() + (startupTimeoutMs || Infinity);
+  const remainingStartupMs = () => Math.ceil(startupDeadline - performance.now());
+  const readiness = new AbortController();
+  const signal = abort ? AbortSignal.any([abort, readiness.signal]) : readiness.signal;
+  const timer = startupTimeoutMs
+    ? setTimeout(() => readiness.abort(), startupTimeoutMs)
+    : undefined;
+  let lastProbeError = "probe did not finish";
+  const startupTimeoutError = () =>
+    new Error(`imsg rpc not ready after ${startupTimeoutMs}ms (${lastProbeError})`);
+  await waitForAbortSignal(
+    signal,
+    waitForTransportReady({
+      label: "imsg rpc",
+      timeoutMs: startupTimeoutMs || 30_000,
+      logAfterMs: 10_000,
+      logIntervalMs: 10_000,
+      pollIntervalMs: 500,
+      abortSignal: signal,
+      runtime,
+      check: async () => {
+        const remainingMs = remainingStartupMs();
+        if (remainingMs <= 0) {
+          throw startupTimeoutError();
+        }
+        const probe = await probeIMessage(Math.min(resolveProbeTimeout(), remainingMs), {
+          cfg,
+          startup: { signal, deadlineMs: startupDeadline },
+          cliPath,
+          dbPath,
+          remoteHost,
+          runtime,
+        });
+        if (probe.ok) {
+          return { ok: true };
+        }
+        if (probe.fatal) {
+          throw new Error(probe.error ?? "imsg rpc unavailable");
+        }
+        lastProbeError = probe.error ?? "unreachable";
+        return { ok: false, error: lastProbeError };
+      },
+    }),
+  ).finally(() => clearTimeout(timer));
+  if (abort?.aborted) {
+    return;
+  }
+  if (readiness.signal.aborted || remainingStartupMs() <= 0) {
+    throw startupTimeoutError();
+  }
 
   for (let attempt = 1; attempt <= WATCH_SUBSCRIBE_MAX_ATTEMPTS; attempt++) {
     if (abort?.aborted) {
@@ -1128,9 +1164,11 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
     let attemptClient: IMessageRpcClient | undefined;
     let attemptDetachAbortHandler = () => {};
+    const probeTimeoutMs = resolveProbeTimeout();
     let keepAttemptClient = false;
     try {
       attemptClient = await createIMessageRpcClient({
+        timeouts: cfg.timeouts,
         cliPath,
         dbPath,
         remoteHost,
@@ -1264,6 +1302,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     startupCatchupInProgress = true;
     try {
       const catchupSummary = await runIMessageCatchup({
+        cfg,
         client: activeClient,
         accountId: accountInfo.accountId,
         config: catchupCfg,

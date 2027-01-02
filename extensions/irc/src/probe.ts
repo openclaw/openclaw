@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveIrcAccount } from "./accounts.js";
 import { connectIrcClient } from "./client.js";
 import { buildIrcConnectOptions } from "./connect-options.js";
@@ -5,7 +6,7 @@ import type { CoreConfig, IrcProbe } from "./types.js";
 
 export async function probeIrc(
   cfg: CoreConfig,
-  opts?: { accountId?: string; timeoutMs?: number },
+  opts?: { accountId?: string; timeoutMs?: number; remainingMs?: number },
 ): Promise<IrcProbe> {
   const account = resolveIrcAccount({ cfg, accountId: opts?.accountId });
   const base: IrcProbe = {
@@ -23,10 +24,18 @@ export async function probeIrc(
     };
   }
 
+  const remainingMs = opts?.remainingMs;
+  if (remainingMs !== undefined && remainingMs <= 0) {
+    return { ...base, error: "IRC connect timed out after 0ms" };
+  }
   const started = performance.now();
   try {
     const connectOptions = buildIrcConnectOptions(account, {
-      connectTimeoutMs: opts?.timeoutMs ?? 8000,
+      cfg,
+      connectTimeoutMs:
+        remainingMs === undefined
+          ? (opts?.timeoutMs ?? resolveTimeoutMs("plugin.irc.probe-connect", 8_000, cfg))
+          : Math.min(remainingMs, resolveTimeoutMs("plugin.irc.probe-connect", remainingMs, cfg)),
     });
     delete connectOptions.nickserv;
     const client = await connectIrcClient(connectOptions);

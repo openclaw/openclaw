@@ -16,6 +16,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveSignalAccount } from "./accounts.js";
 import { signalRpcRequest, type SignalTransportKind } from "./client-adapter.js";
 import { markdownToSignalText, type SignalTextStyleRange } from "./format.js";
@@ -230,10 +231,17 @@ export async function sendMessageSignal(
         }
       : undefined;
   const sendOpts = {
+    cfg,
     baseUrl,
     timeoutMs:
       opts.timeoutMs ??
-      (attachments?.length ? resolveSignalMediaSendTimeoutMs(maxBytes) : undefined),
+      (attachments?.length
+        ? resolveTimeoutMs(
+            "plugin.signal.media-send",
+            resolveSignalMediaSendTimeoutMs(maxBytes),
+            cfg,
+          )
+        : undefined),
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
     maxAttachmentBytes: maxBytes,
     assertDirectAdapterHandoff: opts.assertDirectAdapterHandoff,
@@ -327,6 +335,7 @@ export async function sendTypingSignal(
   }
   await signalRpcRequest("sendTyping", params, {
     baseUrl,
+    cfg: opts.cfg,
     timeoutMs: opts.timeoutMs,
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
   });
@@ -357,6 +366,7 @@ export async function sendReadReceiptSignal(
   }
   await signalRpcRequest("sendReceipt", params, {
     baseUrl,
+    cfg: opts.cfg,
     timeoutMs: opts.timeoutMs,
     transportKind: opts.transportKind ?? accountInfo.transport.kind,
   });

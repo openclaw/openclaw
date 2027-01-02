@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   acquireFileLock,
@@ -8,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/file-lock";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
-import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { raceWithTimeout, resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 
 const WHATSAPP_CONNECTION_OWNER_BUSY_CODE = "whatsapp_connection_owner_busy";
 
@@ -53,8 +54,10 @@ async function reserveProcessOwner(params: {
   authDir: string;
   ownerPath: string;
   signal?: AbortSignal;
-  waitForLocalOwner: boolean;
+  localOwnerWaitMs?: number;
 }): Promise<ProcessOwner> {
+  const deadline =
+    params.localOwnerWaitMs === undefined ? undefined : performance.now() + params.localOwnerWaitMs;
   while (true) {
     if (params.signal?.aborted) {
       throw ownershipCancelledError(params.signal);
@@ -69,12 +72,13 @@ async function reserveProcessOwner(params: {
       processOwners.set(params.ownerPath, owner);
       return owner;
     }
-    if (!params.waitForLocalOwner) {
+    const remainingMs = deadline === undefined ? 0 : deadline - performance.now();
+    if (remainingMs <= 0) {
       throw new WhatsAppConnectionOwnerBusyError(params.authDir);
     }
     const outcome = await raceWithTimeout(
       current.released.then(() => "released" as const),
-      GATEWAY_LOCAL_OWNER_WAIT_MS,
+      Math.ceil(remainingMs),
       (): "timed_out" | "aborted" => "timed_out",
       { ref: false, signal: params.signal, onAbort: () => "aborted" },
     );
@@ -97,9 +101,10 @@ function abandonProcessOwner(ownerPath: string, owner: ProcessOwner): void {
 
 async function acquireOwnerLease(params: {
   authDir: string;
-  retries: number;
+  retryTimeoutMs: number;
+  defaultRetries: number;
   signal?: AbortSignal;
-  waitForLocalOwner: boolean;
+  localOwnerWaitMs?: number;
 }): Promise<WhatsAppConnectionOwnerLease> {
   const resolvedOwnerPath = resolveUserPath(params.authDir);
   await fs.mkdir(resolvedOwnerPath, { recursive: true });
@@ -108,34 +113,70 @@ async function acquireOwnerLease(params: {
     authDir: params.authDir,
     ownerPath,
     signal: params.signal,
-    waitForLocalOwner: params.waitForLocalOwner,
+    localOwnerWaitMs: params.localOwnerWaitMs,
   });
+  const acquire = (signal: AbortSignal | undefined, maxRetries: number) =>
+    acquireReservedOwner(params.authDir, ownerPath, processOwner, signal, maxRetries);
+  if (!params.retryTimeoutMs) {
+    return acquire(params.signal, params.defaultRetries);
+  }
+  const budget = new AbortController();
+  const signal = params.signal ? AbortSignal.any([params.signal, budget.signal]) : budget.signal;
+  return raceWithTimeout(
+    () => acquire(signal, Infinity),
+    params.retryTimeoutMs,
+    () => {
+      const error = new WhatsAppConnectionOwnerBusyError(params.authDir);
+      budget.abort(error);
+      throw error;
+    },
+    {
+      ref: false,
+      signal: params.signal,
+      onAbort: () => {
+        throw ownershipCancelledError(params.signal);
+      },
+    },
+  );
+}
+
+async function acquireReservedOwner(
+  authDir: string,
+  ownerPath: string,
+  processOwner: ProcessOwner,
+  signal: AbortSignal | undefined,
+  maxRetries: number,
+): Promise<WhatsAppConnectionOwnerLease> {
+  const assertCanAcquire = () => {
+    if (signal?.aborted) {
+      throw ownershipCancelledError(signal);
+    }
+  };
   let fileLock: FileLockHandle;
   let attempt = 0;
   try {
     while (true) {
-      if (params.signal?.aborted) {
-        throw ownershipCancelledError(params.signal);
-      }
+      assertCanAcquire();
       try {
         fileLock = await acquireFileLock(ownerPath, {
           retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 },
           stale: OWNER_LOCK_STALE_MS,
           staleRecovery: "remove-if-unchanged",
+          assertAcquireAllowed: assertCanAcquire,
         });
         break;
       } catch (error) {
         const code = (error as { code?: unknown }).code;
-        if (code !== FILE_LOCK_TIMEOUT_ERROR_CODE || attempt >= params.retries) {
+        if (code !== FILE_LOCK_TIMEOUT_ERROR_CODE || attempt >= maxRetries) {
           if (code === FILE_LOCK_TIMEOUT_ERROR_CODE || code === FILE_LOCK_STALE_ERROR_CODE) {
-            throw new WhatsAppConnectionOwnerBusyError(params.authDir, { cause: error });
+            throw new WhatsAppConnectionOwnerBusyError(authDir, { cause: error });
           }
           throw error;
         }
         const delayMs = Math.min(100 * 1.5 ** attempt, 1_000);
         attempt += 1;
-        await sleepWithAbort(delayMs, params.signal).catch(() => {
-          throw ownershipCancelledError(params.signal);
+        await sleepWithAbort(delayMs, signal).catch(() => {
+          throw ownershipCancelledError(signal);
         });
       }
     }
@@ -144,7 +185,7 @@ async function acquireOwnerLease(params: {
     throw error;
   }
   let releasePromise: Promise<void> | null = null;
-  return {
+  const lease = {
     release: async () => {
       if (!releasePromise) {
         releasePromise = fileLock
@@ -160,17 +201,38 @@ async function acquireOwnerLease(params: {
       await releasePromise;
     },
   };
+  if (signal?.aborted) {
+    await lease.release();
+    throw ownershipCancelledError(signal);
+  }
+  return lease;
 }
 
 export async function acquireWhatsAppGatewayConnectionOwner(
   authDir: string,
   signal?: AbortSignal,
+  cfg?: OpenClawConfig,
 ): Promise<WhatsAppConnectionOwnerLease> {
-  return await acquireOwnerLease({ authDir, retries: 150, signal, waitForLocalOwner: true });
+  return await acquireOwnerLease({
+    authDir,
+    signal,
+    defaultRetries: 150,
+    retryTimeoutMs: resolveTimeoutMs("plugin.whatsapp.owner.gateway-retry", 0, cfg),
+    localOwnerWaitMs: resolveTimeoutMs(
+      "plugin.whatsapp.owner.local",
+      GATEWAY_LOCAL_OWNER_WAIT_MS,
+      cfg,
+    ),
+  });
 }
 
 export async function acquireWhatsAppStandaloneConnectionOwner(
   authDir: string,
+  cfg?: OpenClawConfig,
 ): Promise<WhatsAppConnectionOwnerLease> {
-  return await acquireOwnerLease({ authDir, retries: 3, waitForLocalOwner: false });
+  return await acquireOwnerLease({
+    authDir,
+    defaultRetries: 3,
+    retryTimeoutMs: resolveTimeoutMs("plugin.whatsapp.owner.standalone-retry", 0, cfg),
+  });
 }

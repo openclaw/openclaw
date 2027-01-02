@@ -4,8 +4,6 @@ import { formatUiError } from "../format-error.ts";
 import { isSetupAdmissionBusyError } from "../gateway-errors.ts";
 import type { ChannelGatewayClient, ChannelsState } from "./state.ts";
 
-const WHATSAPP_QR_LOGIN_LIFETIME_MS = 180_000;
-
 export function createWhatsAppLogin(owner: {
   state: ChannelsState;
   run: <T>(task: () => Promise<T>) => Promise<T | undefined>;
@@ -80,7 +78,6 @@ export function createWhatsAppLogin(owner: {
               {
                 channel: "whatsapp",
                 force,
-                timeoutMs: 30_000,
                 ...(accountId ? { accountId } : {}),
               },
               { signal },
@@ -125,7 +122,6 @@ export function createWhatsAppLogin(owner: {
           "web.login.wait",
           {
             channel: "whatsapp",
-            timeoutMs: WHATSAPP_QR_LOGIN_LIFETIME_MS,
             currentQrDataUrl: state.whatsappLoginQrDataUrl ?? undefined,
             ...(state.whatsappLoginSessionKey ? { sessionKey: state.whatsappLoginSessionKey } : {}),
             ...(accountId ? { accountId } : {}),

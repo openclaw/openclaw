@@ -86,7 +86,7 @@ export const signalSetupWizard: ChannelSetupWizard = {
     }
     try {
       await options?.beforePersistentEffect?.();
-      const result = await installSignalCli(runtime);
+      const result = await installSignalCli(runtime, cfg);
       if (result.ok && result.cliPath) {
         await prompter.note(`Installed signal-cli at ${result.cliPath}`, "Signal");
         return {

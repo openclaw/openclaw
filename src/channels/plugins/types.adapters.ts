@@ -240,6 +240,7 @@ export type ChannelGatewayAdapter<ResolvedAccount = unknown> = {
   }>;
   loginWithQrWait?: (params: {
     accountId?: string;
+    controlUi?: boolean;
     sessionKey?: string;
     timeoutMs?: number;
     currentQrDataUrl?: string;

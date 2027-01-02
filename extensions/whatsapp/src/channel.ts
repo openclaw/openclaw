@@ -428,10 +428,8 @@ export const whatsappPlugin: ChannelPlugin<ResolvedWhatsAppAccount> =
         },
         loginWithQrStart: async (params) =>
           await (await loadWhatsAppChannelRuntime()).startWebLoginWithQr(params),
-        loginWithQrWait: async ({ accountId, timeoutMs, currentQrDataUrl }) =>
-          await (
-            await loadWhatsAppChannelRuntime()
-          ).waitForWebLogin({ accountId, timeoutMs, currentQrDataUrl }),
+        loginWithQrWait: async (params) =>
+          await (await loadWhatsAppChannelRuntime()).waitForWebLogin(params),
         logoutAccount: async ({ cfg, accountId, account, runtime }) => {
           if (
             !resolveAccountKey(cfg.channels?.whatsapp?.accounts, accountId) &&

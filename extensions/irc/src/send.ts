@@ -11,6 +11,7 @@ import { captureEffectAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { resolveMarkdownTableMode } from "openclaw/plugin-sdk/markdown-table-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { convertMarkdownTables, stripMarkdown } from "openclaw/plugin-sdk/text-chunking";
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/time-runtime";
 import { resolveIrcAccount } from "./accounts.js";
 import { connectIrcClient } from "./client.js";
 import { buildIrcConnectOptions } from "./connect-options.js";
@@ -79,7 +80,8 @@ export async function sendIrcMessages(
 
   const client = await connectIrcClient(
     buildIrcConnectOptions(account, {
-      connectTimeoutMs: 12000,
+      cfg,
+      connectTimeoutMs: resolveTimeoutMs("plugin.irc.send-connect", 12_000, cfg),
       abortSignal: opts.abortSignal,
     }),
   );

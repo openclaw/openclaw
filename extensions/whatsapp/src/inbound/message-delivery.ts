@@ -16,7 +16,11 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { getChildLogger } from "openclaw/plugin-sdk/logging-core";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
-import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
+import {
+  racePromiseWithAbortSignal,
+  raceWithTimeout,
+  resolveTimeoutMs,
+} from "openclaw/plugin-sdk/time-runtime";
 import { maybeResolveWhatsAppApprovalReaction } from "../approval-reactions.js";
 import { logWhatsAppVerbose, whatsappInboundLog } from "../auto-reply/loggers.js";
 import { warnWhatsAppGroupNotRegistered } from "../auto-reply/monitor/group-registry-warning.js";
@@ -400,6 +404,8 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     const canMatchMedia = !inbound.revision && (!inbound.group || Boolean(inbound.participantJid));
     let receipt: { key: string; finish: (accepted: boolean) => void } | undefined;
     const enriched = await enrichWhatsAppInboundMessage({
+      cfg: options.cfg,
+      signal: lifecycle.abortSignal,
       msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
       revoke: inbound.revision?.message === null,
@@ -415,6 +421,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         const adopted = pending
           ? await racePromiseWithAbortSignal(pending, lifecycle.abortSignal)
           : Boolean((parentId || !prepared) && (await adoptedMedia.lookup(key)));
+        lifecycle.abortSignal.throwIfAborted();
         if (!adopted) {
           const active = createDeferred<boolean>();
           pendingMedia.set(key, active.promise);
@@ -446,8 +453,15 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       authDir: options.authDir,
     }).catch((error: unknown) => {
       receipt?.finish(false);
+      if (lifecycle.abortSignal.aborted) {
+        return null;
+      }
       throw error;
     });
+    if (lifecycle.abortSignal.aborted) {
+      await lifecycle.onCancelled?.();
+      return "deferred";
+    }
     if (!enriched?.mediaPath || inbound.access.admission.ingress.admission !== "dispatch") {
       receipt?.finish(false);
       receipt = undefined;
@@ -843,14 +857,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     await Promise.allSettled(pendingMessageHandlers);
   };
   const drainInboundBeforeSocketCloseWithTimeout = async () => {
+    const timeoutMs = resolveTimeoutMs(
+      "plugin.whatsapp.inbound-close-drain",
+      INBOUND_CLOSE_DRAIN_TIMEOUT_MS,
+      options.cfg,
+    );
     try {
       await raceWithTimeout(
         drainInboundBeforeSocketClose(),
-        INBOUND_CLOSE_DRAIN_TIMEOUT_MS,
+        timeoutMs,
         () => {
-          throw new Error(
-            `Timed out draining WhatsApp inbound debounce after ${INBOUND_CLOSE_DRAIN_TIMEOUT_MS}ms`,
-          );
+          throw new Error(`Timed out draining WhatsApp inbound debounce after ${timeoutMs}ms`);
         },
         { ref: false },
       );

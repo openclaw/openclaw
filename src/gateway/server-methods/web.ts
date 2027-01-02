@@ -1,4 +1,5 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { isControlUiClient } from "../../../packages/gateway-protocol/src/client-info.js";
 import {
   ErrorCodes,
   errorShape,
@@ -98,6 +99,7 @@ function webLoginHandler<
     context: GatewayRequestContext,
     request: {
       requestedAccountId?: string;
+      controlUi: boolean;
       lifecycleAccountId: string;
       assertCredentialPersistenceCurrent: () => void;
       provider: WebLoginProvider;
@@ -106,7 +108,8 @@ function webLoginHandler<
     respond: RespondFn,
   ) => Promise<void>,
 ): GatewayRequestHandlers[string] {
-  return defineValidatedGatewayHandler(method, validate, async ({ params, respond, context }) => {
+  return defineValidatedGatewayHandler(method, validate, async (options) => {
+    const { params, respond, context, client } = options;
     const invalidRequest = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     try {
@@ -159,6 +162,7 @@ function webLoginHandler<
         context,
         {
           requestedAccountId,
+          controlUi: isControlUiClient(client?.connect.client),
           lifecycleAccountId,
           assertCredentialPersistenceCurrent,
           provider,
@@ -223,11 +227,19 @@ export const webHandlers: GatewayRequestHandlers = {
     async (
       params,
       context,
-      { requestedAccountId, lifecycleAccountId, provider, run, assertCredentialPersistenceCurrent },
+      {
+        requestedAccountId,
+        lifecycleAccountId,
+        provider,
+        run,
+        assertCredentialPersistenceCurrent,
+        controlUi,
+      },
       respond,
     ) => {
       const result = await run({
         timeoutMs: params.timeoutMs,
+        ...(controlUi ? { controlUi } : {}),
         accountId: requestedAccountId,
         sessionKey: params.sessionKey,
         currentQrDataUrl: params.currentQrDataUrl,

@@ -230,9 +230,14 @@ describe("channels controller WhatsApp linking", () => {
     await channels.startWhatsApp(false);
     await vi.waitFor(() => expect(channels.state.whatsappLoginConnected).toBe(true));
 
+    expect(request).toHaveBeenCalledWith(
+      "web.login.start",
+      { channel: "whatsapp", force: false },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(waitParams(request)).toEqual([
-      { channel: "whatsapp", timeoutMs: 180_000, currentQrDataUrl: "data:image/png;base64,first" },
-      { channel: "whatsapp", timeoutMs: 180_000, currentQrDataUrl: "data:image/png;base64,second" },
+      { channel: "whatsapp", currentQrDataUrl: "data:image/png;base64,first" },
+      { channel: "whatsapp", currentQrDataUrl: "data:image/png;base64,second" },
     ]);
     expect(shown).toContain("data:image/png;base64,second");
     expect(channels.state).toMatchObject({ whatsappLoginQrDataUrl: null, whatsappBusy: false });
