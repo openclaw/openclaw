@@ -544,7 +544,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       applySessionEntryPatch({
         ...b.scope,
         expected: { sessionId: b.scope.sessionId },
-        patch: { displayName: "Trip notes" },
+        patch: { label: "Trip notes" },
         authority: { kind: "source", source },
         preserveActivity: true,
         skipMaintenance: true,
@@ -565,16 +565,16 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     const later = track(
       applySessionEntryPatch({
         ...c.scope,
-        patch: { displayName: "Later" },
+        patch: { label: "Later" },
         skipMaintenance: true,
       }),
     );
     await poll(queued).toBe(1);
     await gate!.query("ROLLBACK TO target");
-    expect(await inTime(patch)).toMatchObject({ displayName: "Trip notes" });
-    expect(await inTime(later)).toMatchObject({ displayName: "Later" });
+    expect(await inTime(patch)).toMatchObject({ label: "Trip notes" });
+    expect(await inTime(later)).toMatchObject({ label: "Later" });
     expect(await inTime(getSessionEntryAsync(b.scope))).toMatchObject({
-      displayName: "Trip notes",
+      label: "Trip notes",
     });
     expect(await blocked()).toBe(1);
   });
@@ -584,7 +584,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     await gate!.query("select pg_advisory_xact_lock($1)", [target.key]);
     const patch = applySessionEntryPatch({
       ...target.scope,
-      patch: { displayName: "stale" },
+      patch: { label: "stale" },
       authority: { kind: "source", source: await captureSource(source) },
       skipMaintenance: true,
     });
@@ -594,7 +594,7 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     expect((await gate!.query(sql, [source.scope.sessionId])).rowCount).toBe(1);
     await gate!.query("COMMIT");
     await refused;
-    expect((await getSessionEntryAsync(target.scope))?.displayName).toBeUndefined();
+    expect((await getSessionEntryAsync(target.scope))?.label).toBeUndefined();
   });
   it.each(["opaque", "guarded", "conversation", "cross-store", "lifecycle"])(
     "keeps %s entry predicates exclusive",
