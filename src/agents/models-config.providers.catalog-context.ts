@@ -29,6 +29,7 @@ import {
 import { resolveRegisteredAgentIdForDir } from "./agent-dir-registry.js";
 import { buildOAuthRefreshFailureLoginCommand } from "./auth-profiles/oauth-refresh-failure.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { accountListingIncludesModel } from "./model-catalog-account-outcomes.js";
 import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
 import type { ProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import type {
@@ -377,13 +378,17 @@ export async function loadSelectedProviderAccountCatalog(params: {
     }
     const selected: SelectedAccountCatalogOutcome[] = [];
     for (const outcome of acquired) {
-      if (outcome.status !== "ready" || !outcome.listingValidUntil || !outcome.listedModelIds) {
+      const { listedModelIds } = outcome;
+      if (outcome.status !== "ready" || !outcome.listingValidUntil || !listedModelIds) {
         selected.push(outcome);
         continue;
       }
-      const listed = new Set(outcome.listedModelIds);
       const listedEntries = providerConfig.models
-        .filter((model) => listed.has(model.id) && model.inference?.chat !== false)
+        .filter(
+          (model) =>
+            accountListingIncludesModel(listedModelIds, model.id) &&
+            model.inference?.chat !== false,
+        )
         .map((model) =>
           configuredModelCatalogEntry({
             provider: providerId,

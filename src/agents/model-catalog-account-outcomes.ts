@@ -51,10 +51,14 @@ export function createPickerListingPolicy(metadata: PluginMetadataSnapshot) {
         outcome.profileId === evaluation.selectedProfileId &&
         (outcome.listingValidUntil ?? 0) > Date.now() &&
         outcome.listedModelIds &&
-        indexListing(outcome.listedModelIds).has(id),
+        accountListingIncludesModel(outcome.listedModelIds, entry.id),
     );
     return listing ? { listingValidUntil: listing.listingValidUntil } : undefined;
   };
+}
+
+export function accountListingIncludesModel(ids: readonly string[], modelId: string): boolean {
+  return indexListing(ids).has(normalizeLowercaseStringOrEmpty(modelId));
 }
 
 function indexListing(ids: readonly string[]): ReadonlySet<string> {

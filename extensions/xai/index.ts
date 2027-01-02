@@ -445,6 +445,7 @@ export default defineSingleProviderPluginEntry({
                   provider: PROVIDER_ID,
                   profileId: selectedAuth.profileId,
                   status: "ready",
+                  listingScope: "discovery-only",
                   ...(listedModelIds.includes(XAI_GROK_5_BETA)
                     ? { listingValidUntil: Date.now() + XAI_MODELS_CACHE_TTL_MS }
                     : {}),

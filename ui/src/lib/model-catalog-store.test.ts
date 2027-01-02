@@ -65,6 +65,14 @@ describe("model catalog display cache", () => {
     },
   );
 
+  it("keeps ordinary ID-only responses without treating them as listing evidence", async () => {
+    const models = [{ id: "gpt-4.1" }, { id: "grok-5-beta" }, { id: "xai/grok-5-beta" }];
+    const client = createTestGatewayClient(
+      createGatewayRequestMock().mockResolvedValue({ models }),
+    );
+    expect((await loadModelCatalog(client, {})).models).toEqual([{ id: "gpt-4.1" }]);
+  });
+
   it("does not cache discovery-only choices without listing evidence", async () => {
     const model = { provider: "xai", name: "Grok 5 Beta", id: "grok-5-beta" };
     const client = createTestGatewayClient(

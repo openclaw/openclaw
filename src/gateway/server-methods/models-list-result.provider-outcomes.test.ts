@@ -619,15 +619,15 @@ it("projects selected-account definitions on switch, capability change and revoc
   const cfg: OpenClawConfig = { agents: { defaults: { models: { "xai/*": {} } } } };
   const a = "xai:a";
   const b = "xai:b";
-  const preparedAuthStore: AuthProfileStore = {
+  const preparedAuthStore = {
     version: 1,
     profiles: {
       [a]: { type: "api_key", provider, key: "fixture-a" },
       [b]: { type: "api_key", provider, key: "fixture-b" },
     },
-  };
+  } satisfies AuthProfileStore;
   const accountCatalog = createPreparedAccountCatalogAccess(() => true);
-  const publish = async (profileId: string, window?: number) => {
+  const publish = async (profileId: keyof typeof preparedAuthStore.profiles, window?: number) => {
     const models = [configuredModel(stable)];
     if (window) {
       models.push(

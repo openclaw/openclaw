@@ -11,6 +11,13 @@ export function requiresModelListing(value: string): boolean {
 }
 
 export function hasCurrentModelListing(entry: ModelCatalogEntry): boolean {
+  if (!entry.provider?.trim()) {
+    const id = entry.id.trim().toLowerCase();
+    return (
+      entry.listingValidUntil === undefined &&
+      !discoveryOnlyModelRefs.some((ref) => ref === id || ref.endsWith(`/${id}`))
+    );
+  }
   return entry.listingValidUntil !== undefined
     ? entry.listingValidUntil > Date.now()
     : !discoveryOnlyModelRefs.includes(chatModelKey(entry).toLowerCase());

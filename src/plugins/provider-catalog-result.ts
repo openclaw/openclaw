@@ -39,7 +39,10 @@ export function copyProviderCatalogOutcomes(
       if (modelOrder.length > 0) {
         outcome.modelOrder = modelOrder;
       }
-      if (entry.listedModelIds) {
+      if (
+        entry.listedModelIds &&
+        (entry.listingScope !== "discovery-only" || Number.isFinite(entry.listingValidUntil))
+      ) {
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
         if (Number.isFinite(entry.listingValidUntil)) {
           outcome.listingValidUntil = entry.listingValidUntil;
