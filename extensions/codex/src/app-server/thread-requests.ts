@@ -309,7 +309,6 @@ export function buildCodexRuntimeThreadConfig(
   options: {
     nativeCodeModeEnabled?: boolean;
     nativeCodeModeOnlyEnabled?: boolean;
-    directOnlyToolNamespaces?: readonly string[];
   } = {},
 ): JsonObject {
   const enabled = options.nativeCodeModeEnabled !== false;
@@ -346,9 +345,8 @@ export function buildCodexRuntimeThreadConfig(
   );
   if (!enabled) {
     delete merged["features.apply_patch_streaming_events"];
-    return merged;
   }
-  return ensureDirectOnlyToolNamespaces(merged, options.directOnlyToolNamespaces);
+  return merged;
 }
 
 function hasNativeQuestionOptIn(
@@ -522,7 +520,7 @@ export function buildCodexRuntimeThreadConfigForRun(
         : { model_context_window: params.authoredContextTokenCap },
     ) ?? baseConfig;
   const contextConfig = {
-    ...runtimeConfig,
+    ...ensureDirectOnlyToolNamespaces(runtimeConfig, options.directOnlyToolNamespaces),
     ...(params.bootstrapContextMode === "lightweight" ? CODEX_NO_PROJECT_DOCS_CONFIG : {}),
   };
   return applyCodexManagedShellEnvironment(
