@@ -122,21 +122,21 @@ Example: a Slack bot, allowed in one team channel, that replies when mentioned:
 }
 ```
 
-Group access is allowlisted per room, and replies require a mention. DMs use pairing: a teammate's first DM returns a code, which you approve with `openclaw pairing approve slack <code>`. For broad or public rooms, add sender allowlists and `contextVisibility` - see [Groups](/channels/groups). To allow the same people across several channels, define an [access group](/channels/access-groups) once and reference it.
+Allowlisted rooms require a mention. Approve a teammate's first DM with `openclaw pairing approve slack <code>`. For public rooms, set sender allowlists and `contextVisibility`; see [Groups](/channels/groups). Reuse an [access group](/channels/access-groups) across channels.
 
 ### Step 3: Sign the team in to the Control UI
 
-With per-person sign-in, each teammate opens the [Control UI](/web/control-ui) through the ingress from step 1 and gets a durable profile: display name, avatar, and appearance preferences. With Cloudflare Access or Tailscale Serve, GitHub-backed sign-in verifies the account behind the profile - see [User model](/concepts/user-model).
+Open the operator's [Control UI](/web/control-ui) link in a browser; no local install is needed. Sign in with your invited identity and verify your profile in **Settings → Profile**. See [User model](/concepts/user-model).
 
-Teammates can also create and import [personal skills](/tools/skills#personal-skills-on-a-shared-gateway) under **Plugins → Skills** without permission to change Gateway configuration. Skills stay personal until explicitly shared.
+Add [personal skills](/tools/skills#personal-skills-on-a-shared-gateway) under **Plugins → Skills**.
 
 ### Step 4: Work in shared sessions
 
-A conversation that starts in the team channel can continue as a session the whole team can open, steer, and take over. [Multi-user mode](/concepts/multi-user) records an immutable creator, an assignable owner, and everyone who prompted. Assign sessions from the session context menu. [Presence](/concepts/presence) shows who is viewing and typing.
+See [who's active](/concepts/presence). Assign an [owner](/concepts/multi-user#assigning-an-owner) from the session menu.
 
-- **Commit credit:** with **Git co-author credit** enabled, commits from a shared session carry `Co-authored-by` trailers for verified participants, and generated pull requests link back to the session.
-- **Provider accounts:** teammates can add their own under **Settings → Profile → Connected accounts**. Their new sessions prefer that account; it does not become a Gateway default. Collaborators use the session's selected account, and shared same-provider failover can still apply - see [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
-- **Personal Gateway sessions:** use [Session Share](/plugins/session-share) to let teammates read selected sessions from a personal Gateway without controlling that machine. Viewing requires permission to view others' sessions and does not allow continuing the source session.
+- **Commit credit:** **Git co-author credit** credits verified participants. Generated PRs link to the session.
+- **Personal accounts:** With a verified profile and Gateway write access, open **Settings → Profile → Saved accounts → Add account**. Check **Gateway** and **Person**. Use the protected provider prompt, never chat. Personal Anthropic needs an API key; [Claude CLI subscription sign-in](/providers/anthropic#choose-a-model-route) is configured separately on the Gateway host for the agent.
+- **Personal Gateway sessions:** [Session Share](/plugins/session-share) gives authorized teammates read-only access to selected sessions.
 
 ### Step 5: Bound what each person can do
 
@@ -221,9 +221,16 @@ Protect the base branch with GitHub rules so the shared account cannot merge or 
 
 ### Verify the quick setup
 
-- Mention the bot in the allowed team channel and confirm it replies there.
-- Open the Control UI as two people: both should see the session, its owner avatar, and each other's presence.
-- Run `openclaw security audit` on the host and resolve anything it flags about inbound access or exposure.
+- Operator: confirm the bot replies in the allowed channel. Run `openclaw security audit` and address its findings.
+- Invitee: open the intended session. For **view-only**, seeing it is success. Session-only guests allowed to send don't need Personal account controls or broader access.
+- If allowed to send, check the chat's model and **Account**, then send “Reply with OK” and confirm a reply. An allowed local model doesn't need a provider key. Test your Personal default in **New session**; pinned and existing chats keep their choice. A reply doesn't prove [which account was billed](/concepts/multi-user#per-person-model-accounts).
+
+Troubleshoot the first step that fails:
+
+- **Can't load the UI or sign in:** check the link and [Gateway access](#step-1-give-the-team-access-to-the-gateway).
+- **Wrong profile, missing session, or can't send:** check the invited identity and [permissions](#step-5-bound-what-each-person-can-do).
+- **Sandbox fails to start:** ask the operator to check the runtime and [sandbox image setup](/gateway/sandboxing/images-and-setup#images-and-setup).
+- **Model unavailable or provider rejects the turn:** check the [chat's model account](/concepts/multi-user#choosing-an-account-for-a-chat) and the provider's setup.
 
 ### Test roles locally
 
