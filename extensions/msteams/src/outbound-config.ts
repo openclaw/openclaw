@@ -1,5 +1,6 @@
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
+import { msteamsDeliveryPlacement } from "./delivery-placement.js";
 import { MSTEAMS_PRESENTATION_CAPABILITIES } from "./presentation.js";
 
 const MSTEAMS_TEXT_CHUNK_LIMIT = 4000;
@@ -12,6 +13,7 @@ export function resolveMSTeamsEffectiveTextChunkLimit(configuredLimit?: number):
 
 export const msteamsOutboundConfig = {
   deliveryMode: "direct",
+  deliveryPlacement: msteamsDeliveryPlacement,
   chunker: chunkTextForOutbound,
   chunkerMode: "markdown",
   textChunkLimit: MSTEAMS_TEXT_CHUNK_LIMIT,

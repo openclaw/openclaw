@@ -251,6 +251,8 @@ export async function resolveMSTeamsSendContext(params: {
   return {
     accountId,
     conversationId,
+    deliveryUserId:
+      recipient.type === "user" && conversationType === "personal" ? recipient.id : undefined,
     ref: safeRef,
     app,
     log,

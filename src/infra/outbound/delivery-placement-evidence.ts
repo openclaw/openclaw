@@ -2,6 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { listMessageReceiptSourceTargets } from "../../channels/message/receipt.js";
 import { loadOptionalBundledChannelPublicArtifact } from "../../channels/plugins/optional-public-artifact.js";
+import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import type { OutboundDeliveryResult } from "./deliver-types.js";
 import type { DeliveryPlacementEvidence } from "./delivery-placement-evidence.types.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
@@ -19,23 +21,20 @@ type RecordedPlacement = DeliveryPlacementEvidence & {
   readonly transportContexts?: readonly TransportContext[];
   readonly preparedThreadId?: string | number | null;
 };
-type PlacementContext = { channel: string; to: string; threadId?: string | number | null };
+type PlacementApi = Partial<NonNullable<ChannelOutboundAdapter["deliveryPlacement"]>>;
+type PlacementContext = Parameters<
+  NonNullable<PlacementApi["resolveDeliveryPlacement"]>
+>[0]["intended"];
 type PlacementProof = { canonicalTo?: string };
-type PlacementApi = {
-  captureTransportContext?: (result: {
-    meta?: Record<string, unknown>;
-  }) => TransportContext | undefined;
-  resolveDeliveryPlacement?: (params: {
-    intended: PlacementContext;
-    reported: DeliveryPlacementEvidence;
-    contexts: readonly TransportContext[];
-  }) => PlacementProof | undefined;
-};
 function placementApi(channel: string): PlacementApi | undefined {
-  return loadOptionalBundledChannelPublicArtifact({
-    channelId: channel,
-    artifactBasename: "thread-binding-api.js",
-  });
+  return (
+    resolveChannelPluginRegistration(channel, { loadedOnly: true })?.plugin.outbound
+      ?.deliveryPlacement ??
+    loadOptionalBundledChannelPublicArtifact({
+      channelId: channel,
+      artifactBasename: "thread-binding-api.js",
+    })
+  );
 }
 
 export function resolveDeliveryPlacementEvidence(
@@ -90,7 +89,7 @@ export function resolveDeliveryPlacementEvidence(
 
 export function deliveryPlacementMatchesContext(
   placement: DeliveryPlacementEvidence | undefined,
-  context: { channel: string; to: string; threadId?: string | number | null },
+  context: PlacementContext,
 ): boolean {
   const expectedTarget = normalizeTargetForProvider(context.channel, context.to);
   return (

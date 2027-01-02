@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { buffer as consumeBuffer } from "node:stream/consumers";
 import { Client as TeamsApiClient } from "@microsoft/teams.api";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
@@ -205,6 +206,21 @@ afterEach(async () => {
 });
 
 describe("registered Teams delivery handoff", () => {
+  it.each([401, 403, 400, 408, 504])(
+    "preserves the delivery outcome for HTTP %s",
+    async (status) => {
+      fixture.setResponder((response) => {
+        response.writeHead(status, { "content-type": "application/json" });
+        response.end(JSON.stringify({ error: "synthetic connector response" }));
+      });
+      const error = await sendText("delivery outcome").catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect(error instanceof PlatformMessageNotDispatchedError).toBe(
+        status !== 408 && status !== 504,
+      );
+      expect(fixture.requests).toHaveLength(1);
+    },
+  );
   it.each([false, true])("prepares SDK handoff (allowed=%s)", async (allowed) => {
     const preparing = createDeferred<void>();
     const prepared = createDeferred<void>();

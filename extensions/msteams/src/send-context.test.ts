@@ -322,7 +322,14 @@ describe("resolveMSTeamsSendContext", () => {
       store.findPreferredDmByUserId.mockResolvedValue(null);
       store.list.mockResolvedValue(stored);
 
-      await sendMessageMSTeams({ cfg: createConfig(), to: `user:${userId}`, text: "hello" });
+      const result = await sendMessageMSTeams({
+        cfg: createConfig(),
+        to: `user:${userId}`,
+        text: "hello",
+      });
+      expect(result.receipt.parts[0]?.raw?.meta).toEqual({
+        msteamsPreparedRoute: { accountId: "default", conversationId: "a:opened-chat", userId },
+      });
 
       expect(fromServiceUrl).toHaveBeenCalledWith({ serviceUrl: openedVia });
       expect(createConversation).toHaveBeenCalledExactlyOnceWith({
