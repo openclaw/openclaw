@@ -7,8 +7,6 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
-import android.app.UiModeManager
-import android.content.Context
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,7 +17,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
@@ -38,10 +35,6 @@ internal fun OpenClawAppTheme(
   val themeFamily by prefs.appearanceThemeFamily.collectAsState()
   val savedAccent by prefs.appearanceAccentArgb.collectAsState()
   val gatewayAccent by prefs.gatewayAccentArgb.collectAsState()
-  val context = LocalContext.current
-  LaunchedEffect(context, themeMode) {
-    syncApplicationNightMode(context, themeMode)
-  }
   OpenClawTheme(
     themeMode = themeMode,
     textScale = textScale,
@@ -108,18 +101,4 @@ internal fun OpenClawSystemBarAppearance(lightAppearance: Boolean) {
       }
     }
   }
-}
-
-internal fun applicationNightModeFor(themeMode: AppearanceThemeMode): Int =
-  when (themeMode) {
-    AppearanceThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
-    AppearanceThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
-    AppearanceThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
-  }
-
-private fun syncApplicationNightMode(
-  context: Context,
-  themeMode: AppearanceThemeMode,
-) {
-  context.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(applicationNightModeFor(themeMode))
 }

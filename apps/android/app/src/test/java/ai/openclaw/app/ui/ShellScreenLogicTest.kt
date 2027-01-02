@@ -7,6 +7,7 @@ import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionProblem
 import ai.openclaw.app.GatewayNodesDevicesSummary
 import ai.openclaw.app.GatewayPendingDeviceSummary
+import ai.openclaw.app.applicationNightModeFor
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.gatewayConnectionDisplay
 import ai.openclaw.app.normalizeOperatorScopes
