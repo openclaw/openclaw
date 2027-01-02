@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
-import type { SimpleStreamOptions } from "@openclaw/llm-core";
+import type { Message, SimpleStreamOptions } from "@openclaw/llm-core";
 import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
@@ -90,6 +91,28 @@ import type { SettingsManager } from "./settings-manager.js";
 export type WarmCheckpointSummary = CheckpointRequest;
 
 const log = createSubsystemLogger("agents/session");
+
+function containsSummaryHistory(current: Message[], recorded: Message[]): boolean {
+  const parts = (message: Message) => [
+    message.role,
+    message.content,
+    message.role === "toolResult"
+      ? [message.toolCallId, message.toolName, message.isError]
+      : undefined,
+    message.role === "assistant" ? message.providerReplay : undefined,
+  ];
+  const available = current.map(parts);
+  let index = 0;
+  return recorded.every((message) => {
+    const expected = parts(message);
+    while (index < available.length) {
+      if (isDeepStrictEqual(available[index++], expected)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
 
 export type BilledReply = {
   usage: UsageLike;
@@ -574,7 +597,15 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
                 { abortSignal: signal, deadlineAt },
               ),
         );
-    const warmSummary = options.warmSummary && !selected ? bound(options.warmSummary) : undefined;
+    const warmSummary =
+      options.warmSummary &&
+      (!selected ||
+        containsSummaryHistory(
+          await this.agent.convertToLlm(this.agent.state.messages),
+          await this.agent.convertToLlm(buildSessionContext(selected).messages),
+        ))
+        ? bound(options.warmSummary)
+        : undefined;
     let compactionResult: CompactionResult | undefined;
     let fromExtension = false;
     if (hasCompactHandlers) {

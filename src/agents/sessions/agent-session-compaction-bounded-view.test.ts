@@ -254,13 +254,13 @@ it("keeps history loaded for compaction when the session reloads", async () => {
   expect(reloaded.filter((message, index) => message !== loaded[index])).toEqual([]);
 });
 
-it.each(["cold", "warm", "bounded-warm"])(
+it.each(["cold", "warm", "bounded-warm", "bounded-model-warm"])(
   "does not serialize stored entries to choose a model-limit checkpoint (%s)",
   async (mode) => {
     const { dir, scope } = await seedSession("compaction-measures-once", false);
     const manager = await SessionManager.openAsync(scope, dir, {
       maxBytes: 1024 * 1024,
-      maxEvents: mode === "bounded-warm" ? 8 : 1_000,
+      maxEvents: mode.startsWith("bounded") ? 8 : 1_000,
     });
     const firstId = manager[sessionManagerReadTranscriptBranch]()[0]!.id;
     const requests: string[] = [];
@@ -273,7 +273,12 @@ it.each(["cold", "warm", "bounded-warm"])(
     const { session } = await createTestSession({
       sessionManager: manager,
       settingsManager: createAutoCompactionSettings(),
+      initialHistoryGuard: mode === "bounded-model-warm",
     });
+    if (mode === "bounded-model-warm") {
+      expect(session.messages).toHaveLength(24);
+      expect(manager[sessionManagerReadTranscriptBranch]().length).toBeLessThan(24);
+    }
     const warm =
       mode === "cold"
         ? undefined
