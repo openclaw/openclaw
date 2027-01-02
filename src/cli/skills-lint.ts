@@ -13,12 +13,17 @@ export async function lintAgentSkills(agentId?: string, directory?: string) {
       "Project directory must not be empty. Pass a directory or omit it to check the agent workspace.",
     );
   }
+  if (agentId !== undefined && !agentId.trim()) {
+    throwExpectedCliError("--agent must not be blank");
+  }
   return withArtifactPreservingStateReads(async () => {
     const config = await readBestEffortConfig({ observe: false, pluginValidation: "core-only" });
     const workspace = await resolveSkillsWorkspace({ config, agentId, useSystemAgent: true });
     const project = path.resolve(directory ?? workspace.workspaceDir);
     if (directory && !fs.statSync(project, { throwIfNoEntry: false })?.isDirectory()) {
-      throw new Error(`Cannot find the execution workspace directory: ${project}`);
+      throwExpectedCliError(
+        `Cannot find the execution workspace directory: ${JSON.stringify(project)}`,
+      );
     }
     const entries = loadVisibleSkills(workspace.workspaceDir, {
       config,
