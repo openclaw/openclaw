@@ -88,8 +88,9 @@ export function findExecutableOnPath(
     return null;
   }
   if (platform !== "win32") {
+    const absoluteCwd = path.isAbsolute(cwd) ? cwd : `${process.cwd()}/${cwd}`;
     for (const directory of envPath.split(path.delimiter)) {
-      const base = path.isAbsolute(directory) ? directory : `${cwd}/${directory}`;
+      const base = path.isAbsolute(directory) ? directory : `${absoluteCwd}/${directory}`;
       const candidate = base.endsWith("/") ? base + command : `${base}/${command}`;
       if (isExecutableFile(candidate)) {
         return candidate;

@@ -130,10 +130,14 @@ posixIt("lets the filesystem resolve a symlink before a parent segment on PATH",
   const child = path.join(fixturesRoot, "shell", "child");
   mkdirSync(child);
   symlinkSync(child, path.join(fixturesRoot, "active"));
-  for (const entry of ["active/..", `${fixturesRoot}/active/..`]) {
+  for (const [cwd, entry] of [
+    [fixturesRoot, "active/.."],
+    [fixturesRoot, `${fixturesRoot}/active/..`],
+    [path.relative(process.cwd(), fixturesRoot), "active/.."],
+  ] as const) {
     const env = { PATH: entry };
     const spec = createPnpmRunnerSpawnSpec({
-      cwd: fixturesRoot,
+      cwd,
       env,
       npmExecPath: "",
       pnpmArgs,
@@ -142,6 +146,7 @@ posixIt("lets the filesystem resolve a symlink before a parent segment on PATH",
     const wrapped = spawnSync(spec.command, spec.args, { ...spec.options, encoding: "utf8" });
     expect(wrapped.status).toBe(0);
     expect(wrapped.stdout).toContain("vitest");
+    expect(path.isAbsolute(spec.command)).toBe(true);
     expect(spec.command).toContain("/active/../pnpm");
   }
 });
