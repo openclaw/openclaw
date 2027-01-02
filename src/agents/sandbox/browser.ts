@@ -391,7 +391,6 @@ async function ensureSandboxBrowserContainer(
       await checkDockerBindReceipts(containerName, observed, files, {
         previous: receipts,
         browser: retained,
-        noVncEnabled,
       });
       params.assertCurrent?.();
     }

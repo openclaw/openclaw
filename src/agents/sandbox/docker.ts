@@ -170,7 +170,7 @@ export async function ensureSandboxContainer<T>(
 
 const legacyBrowsers = new Map<
   string,
-  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string; noVncEnabled?: boolean }
+  { entry: SandboxBrowserRegistryEntry; id: string; startedAt: string }
 >();
 
 export function pendingBrowserIdleStop(entry: SandboxBrowserRegistryEntry) {
@@ -195,12 +195,10 @@ export async function checkDockerBindReceipts(
     started,
     previous,
     browser,
-    noVncEnabled,
   }: {
     started?: boolean;
     previous?: Record<string, string>;
     browser?: SandboxBrowserRegistryEntry;
-    noVncEnabled?: boolean;
   } = {},
 ) {
   const receipts: Record<string, string> = {};
@@ -239,14 +237,14 @@ export async function checkDockerBindReceipts(
             entry: browser,
             id: state.id,
             startedAt: state.startedAt,
-            noVncEnabled,
           });
         }
         throw new Error(
           `Cannot verify running writable Docker bind ${bind.source} -> ${bind.destination} after upgrade. ` +
             `Let work finish and wait for idle stop, or stop ${name} normally. ` +
+            "After prior exposure, confine writers and verify or restore the shell before reuse. " +
             "Retry to let OpenClaw start the sandbox and verify the mapping. " +
-            "After prior exposure, confine writers and verify or restore the shell before reuse.",
+            "For a disabled one-time automation, check what already ran before choosing Enable for a fresh attempt.",
         );
       }
       throw unverifiedDockerBind(bind);

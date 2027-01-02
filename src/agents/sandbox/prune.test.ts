@@ -369,7 +369,7 @@ describe("maybePruneSandboxes", () => {
     }
   });
 
-  it("stops only the refused browser generation after its workspace and commands drain", async () => {
+  it("waits for workspace use, commands and CDP clients before stopping a headless browser", async () => {
     const { acquireSandboxRuntimeUse } = await import("./registry-lifecycle.js");
     const browser = { ...browserEntry(), workspaceDir: "/synthetic/legacy-workspace" };
     let now = Date.now();
@@ -378,7 +378,6 @@ describe("maybePruneSandboxes", () => {
       id: "a".repeat(64),
       startedAt: "2026-01-01T00:00:00Z",
       entry: browser,
-      noVncEnabled: true,
     };
     const observed = { exists: true, running: true, ...pending };
     browserDocker.containerState.mockResolvedValue(observed);

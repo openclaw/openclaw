@@ -288,28 +288,28 @@ async function pruneSandboxBrowsers(
         }
         await guard?.prepareHost?.();
         assertStopCurrent();
-        if (pending.noVncEnabled || current.noVncPort) {
-          const { stdout } = await execContainer(
-            DOCKER_SANDBOX_ENGINE,
-            [
-              "exec",
-              state.id,
-              "/bin/sh",
-              "-ec",
-              'test -n "$OPENCLAW_BROWSER_NOVNC_PORT"; ' +
-                'port=$(printf "%04X" "$OPENCLAW_BROWSER_NOVNC_PORT"); ' +
-                "for table in /proc/net/tcp /proc/net/tcp6; do " +
-                'if [ "$table" = /proc/net/tcp6 ] && [ ! -e "$table" ]; then continue; fi; ' +
-                "while read -r slot addr peer state rest; do " +
-                'if [ "$state" = 01 ] && [ "${addr##*:}" = "$port" ]; then exit 0; fi; ' +
-                'done < "$table"; done; echo idle',
-            ],
-            { assertCurrent: assertStopCurrent, prepareCurrent: guard?.prepareHost },
-          );
-          assertStopCurrent();
-          if (stdout.trim() !== "idle") {
-            return;
-          }
+        const { stdout } = await execContainer(
+          DOCKER_SANDBOX_ENGINE,
+          [
+            "exec",
+            state.id,
+            "/bin/sh",
+            "-ec",
+            'cdp=$(printf "%04X" "${OPENCLAW_BROWSER_CDP_PORT:?}"); ' +
+              "viewer=; " +
+              'if [ "$OPENCLAW_BROWSER_ENABLE_NOVNC" = 1 ] && [ "$OPENCLAW_BROWSER_HEADLESS" != 1 ]; then ' +
+              'viewer=$(printf "%04X" "${OPENCLAW_BROWSER_NOVNC_PORT:?}"); fi; ' +
+              "for table in /proc/net/tcp /proc/net/tcp6; do " +
+              'if [ "$table" = /proc/net/tcp6 ] && [ ! -e "$table" ]; then continue; fi; ' +
+              "while read -r slot addr peer state rest; do " +
+              'case "$state:${addr##*:}" in "01:$cdp"|"01:$viewer") exit 0;; esac; ' +
+              'done < "$table"; done; echo idle',
+          ],
+          { assertCurrent: assertStopCurrent, prepareCurrent: guard?.prepareHost },
+        );
+        assertStopCurrent();
+        if (stdout.trim() !== "idle") {
+          return;
         }
         await stopCachedBrowserBridgesForContainer(containerName, assertStopCurrent);
         assertStopCurrent();
