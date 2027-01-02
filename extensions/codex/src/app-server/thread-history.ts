@@ -8,7 +8,12 @@ import {
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
-import { isJsonObject, type CodexThread, type CodexTurn } from "./protocol.js";
+import {
+  isJsonObject,
+  type CodexThread,
+  type CodexThreadItemsListResponse,
+  type CodexTurn,
+} from "./protocol.js";
 import { isMissingCodexParentThreadError } from "./rpc-error.js";
 
 const PAGE_SIZE = 100;
@@ -57,6 +62,29 @@ export function clientHistorySource(
     listTurnPage: (params) => client.request("thread/turns/list", params, options()),
     listItemPage: (params) => client.request("thread/items/list", params, options()),
   };
+}
+
+export function validateHistoryItems(
+  data: CodexThreadItemsListResponse["data"],
+  seen: Map<string, Set<string>>,
+  turnId?: string,
+) {
+  for (const row of data) {
+    if (
+      !row?.turnId ||
+      (turnId !== undefined && row.turnId !== turnId) ||
+      !isJsonObject(row.item)
+    ) {
+      throw new Error("Invalid Codex turn item");
+    }
+    const id = typeof row.item.id === "string" ? row.item.id.trim() : "";
+    const ids = seen.get(row.turnId) ?? new Set<string>();
+    if (!id || ids.has(id)) {
+      throw new Error("Invalid or repeated Codex turn item");
+    }
+    ids.add(id);
+    seen.set(row.turnId, ids);
+  }
 }
 
 export function createHistoryReader(
@@ -118,22 +146,7 @@ export function createHistoryReader(
         ...(cursor ? { cursor } : {}),
       });
     })) {
-      for (const row of data) {
-        if (
-          !row?.turnId ||
-          (turnId !== undefined && row.turnId !== turnId) ||
-          !isJsonObject(row.item)
-        ) {
-          throw new Error("Invalid Codex turn item");
-        }
-        const id = typeof row.item.id === "string" ? row.item.id.trim() : "";
-        const ids = seen.get(row.turnId) ?? new Set<string>();
-        if (!id || ids.has(id)) {
-          throw new Error("Invalid or repeated Codex turn item");
-        }
-        ids.add(id);
-        seen.set(row.turnId, ids);
-      }
+      validateHistoryItems(data, seen, turnId);
       yield data;
     }
   }
@@ -178,7 +191,7 @@ export async function readCodexThreadForTool<T extends { thread: CodexThread }>(
     const size = boundedJsonUtf8Bytes(value, remaining);
     if (!size.complete) {
       throw new Error(
-        "Codex transcript exceeds the safe response size. Retry without include_turns for metadata.",
+        "Codex transcript exceeds the safe response size. Use codex_threads read with include_turns:true and limit:8 for pages, or omit include_turns for metadata.",
       );
     }
     remaining -= size.bytes;

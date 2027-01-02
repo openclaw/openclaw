@@ -259,6 +259,17 @@ describe("native Codex thread tool", () => {
       error: "Codex raw transcript reads are disabled",
     },
     {
+      action: "read page",
+      params: {
+        action: "read",
+        thread_id: "thread-1",
+        include_turns: true,
+        limit: 8,
+        messages_only: true,
+      },
+      error: "Codex raw transcript reads are disabled",
+    },
+    {
       action: "search",
       params: { action: "list", search: "private transcript phrase" },
       error: "search is disabled while raw transcript access is disabled",
@@ -268,6 +279,141 @@ describe("native Codex thread tool", () => {
     const tool = await createTool({ ...supervised, request });
     await expect(tool?.execute("call-blocked-transcript", params)).rejects.toThrow(error);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("continues past filtered pages and rejects changed, misbound or repeated cursors", async () => {
+    const thread = { ...nativeThread("thread-1"), historyMode: "paginated", updatedAt: 1 };
+    const message = {
+      turnId: "t",
+      item: { id: "m", type: "userMessage", content: [{ type: "text", text: "original" }] },
+    };
+    const head = { id: "t", status: "completed" };
+    let repeat = false;
+    const request = vi.fn(async (_config, method, input) => {
+      if (method === "thread/read") {
+        expect(input.includeTurns).toBe(false);
+        return { thread: { ...thread, id: input.threadId } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [head] };
+      }
+      expect(method).toBe("thread/items/list");
+      expect(input).toMatchObject({ threadId: "thread-1", sortDirection: "desc", limit: 1 });
+      if (!input.cursor) {
+        return {
+          data: [{ turnId: "t", item: { id: "x", type: "commandExecution" } }],
+          nextCursor: "older",
+        };
+      }
+      expect(input.cursor).toBe("older");
+      return { data: [message], nextCursor: repeat ? "older" : null };
+    });
+    let allowed = true;
+    const tool = await createTool({
+      ...supervised,
+      request,
+      getPluginConfig: () => ({
+        appServer: { homeScope: "user" },
+        supervision: { enabled: true, allowRawTranscripts: allowed },
+      }),
+    });
+    const params = {
+      action: "read",
+      thread_id: "thread-1",
+      include_turns: true,
+      limit: 1,
+      messages_only: true,
+    };
+    await expect(tool?.execute("invalid", { ...params, include_turns: false })).rejects.toThrow(
+      "include_turns",
+    );
+    await expect(tool?.execute("invalid", { ...params, limit: 51 })).rejects.toThrow("limit");
+    await expect(tool?.execute("invalid", { ...params, cursor: "bad" })).rejects.toThrow("cursor");
+    expect(request).not.toHaveBeenCalled();
+    const first = (await tool?.execute("first", params))?.details as { nextCursor: string };
+    expect(first).toMatchObject({
+      items: [],
+      scanned: 1,
+      returnedItems: 0,
+      hasMore: true,
+      nextCursor: expect.any(String),
+    });
+    const more = { ...params, cursor: first.nextCursor };
+    request.mockClear();
+    allowed = false;
+    await expect(tool?.execute("revoked", more)).rejects.toThrow(
+      "raw transcript reads are disabled",
+    );
+    expect(request).not.toHaveBeenCalled();
+    allowed = true;
+    const last = (await tool?.execute("more", more))?.details;
+    expect(last).toMatchObject({ items: [message], returnedItems: 1, hasMore: false });
+    expect(last).not.toHaveProperty("nextCursor");
+    await expect(tool?.execute("wrong", { ...more, thread_id: "other" })).rejects.toThrow("cursor");
+    await expect(tool?.execute("wrong", { ...more, messages_only: false })).rejects.toThrow(
+      "cursor",
+    );
+    repeat = true;
+    await expect(tool?.execute("repeat", more)).rejects.toThrow("cursor");
+    repeat = false;
+    head.id = "new";
+    await expect(tool?.execute("stale", more)).rejects.toThrow("cursor");
+  });
+
+  it("reassembles a large Unicode item and advances exactly once to the next item", async () => {
+    const thread = { ...nativeThread("thread-1"), historyMode: "paginated" };
+    const large = {
+      turnId: "t",
+      item: { id: "m", type: "agentMessage", text: '"🌊🎬'.repeat(3500) },
+    };
+    const older = { turnId: "t", item: { id: "o", type: "agentMessage", text: "first" } };
+    const request = vi.fn(async (_config, method, input) => {
+      if (method === "thread/read") {
+        return { thread };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ id: "t", status: "completed" }] };
+      }
+      if (input.cursor === "next") {
+        return { data: [older] };
+      }
+      return input.limit === 1 ? { data: [large], nextCursor: "next" } : { data: [large, older] };
+    });
+    const tool = await createTool({ ...supervised, allowRawTranscripts: true, request });
+    const params = { action: "read", thread_id: "thread-1", include_turns: true, limit: 8 };
+    let json = "";
+    let cursor: string | undefined;
+    for (let n = 0; n < 20; n++) {
+      const page = (await tool?.execute("read", { ...params, cursor }))?.details as {
+        nextCursor?: string;
+        fragment?: { offset: number; json: string };
+        hasMore: boolean;
+      };
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(16000);
+      if (!page.fragment) {
+        expect(page).toMatchObject({ items: [older], hasMore: false });
+        break;
+      }
+      expect(page.fragment.offset).toBe(json.length);
+      expect(page).toMatchObject({ returnedItems: 0, scanned: 1 });
+      expect(page.fragment.json.isWellFormed()).toBe(true);
+      json += page.fragment.json;
+      cursor = page.nextCursor;
+      expect(cursor).toBeTruthy();
+      if (n === 0) {
+        const original = large.item.text;
+        large.item.text += "!";
+        await expect(tool?.execute("stale", { ...params, cursor })).rejects.toThrow("changed");
+        large.item.text = original;
+      }
+    }
+    expect(JSON.parse(json)).toEqual(large);
+    expectRequest(request, CODEX_CONTROL_METHODS.listThreadItems, {
+      threadId: "thread-1",
+      sortDirection: "desc",
+      limit: 8,
+      cursor: "next",
+    });
   });
 
   it("preserves the response envelope and pages raw turns for the native thread tool", async () => {
