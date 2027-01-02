@@ -738,9 +738,14 @@ describe("terminal resolution", () => {
     expect(resolved.result.meta.continuationPending).toBe(true);
   });
 
-  it.each(["empty", "silent"] as const)(
-    "waits for an accepted child on a Talk consult that ends %s without yielding",
-    async (ending) => {
+  it.each([
+    { turnKind: "visible" as const, ending: "empty" as const },
+    { turnKind: "visible" as const, ending: "silent" as const },
+    { turnKind: "queued_followup" as const, ending: "empty" as const },
+    { turnKind: "queued_followup" as const, ending: "silent" as const },
+  ])(
+    "waits for an accepted child on a $turnKind Talk consult that ends $ending without yielding",
+    async ({ turnKind, ending }) => {
       const assistant = ending === "silent" ? textAssistant(SILENT_REPLY_TOKEN) : emptyAssistant();
       const attempt = makeEmbeddedRunnerAttempt({
         assistantTexts: ending === "silent" ? [SILENT_REPLY_TOKEN] : [],
@@ -758,7 +763,7 @@ describe("terminal resolution", () => {
       const resolved = await resolveTerminal({
         attempt,
         runParams: {
-          replyOperation: { turnKind: "visible" } as never,
+          replyOperation: { turnKind } as never,
           terminalReplyExpectation: "result-required",
           inputProvenance: {
             kind: "internal_system",

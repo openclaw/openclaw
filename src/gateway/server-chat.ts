@@ -502,7 +502,13 @@ export function createAgentEventHandler({
           broadcastBufferedChatDelta(terminalDelivery);
           const publishTerminal = (targetConnIds?: ReadonlySet<string>) => {
             const terminalBuffer = readBuffer();
-            const text = terminalBuffer.text;
+            const continuationStatusText =
+              terminalState === "done" &&
+              evt.data.continuationStatus === true &&
+              terminalReply?.disposition === "visible"
+                ? terminalReply.text
+                : undefined;
+            const text = terminalBuffer.text || continuationStatusText || "";
             const shouldSuppressSilent = terminalReply?.disposition === "silent";
             const hasDisplayContent = Boolean(text || terminalBuffer.displayText);
             const terminalPayload = {

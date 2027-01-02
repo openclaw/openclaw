@@ -29,6 +29,28 @@ const STEERED_INPUT_WAITING_STATUS_TEXT =
 const COMMAND_WAITING_STATUS_TEXT =
   "A command is still running in the background; I’ll reply when it finishes.";
 
+export function resolveWaitingStatusText(params: {
+  mediaContinuation?: boolean;
+  talkConsultContinuation?: boolean;
+  yieldAcknowledgment?: string;
+  yielded?: boolean;
+  runId: string;
+  steeredInputUnanswered?: boolean;
+}): string | undefined {
+  return (
+    params.yieldAcknowledgment?.trim() ||
+    (params.mediaContinuation
+      ? "I’m continuing this work and will send the result when it is ready."
+      : params.steeredInputUnanswered
+        ? STEERED_INPUT_WAITING_STATUS_TEXT
+        : params.yielded && listOwnedYieldWaits(params.runId).length > 0
+          ? COMMAND_WAITING_STATUS_TEXT
+          : params.talkConsultContinuation
+            ? REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT
+            : undefined)
+  );
+}
+
 export function buildWaitingStatusPayload(params: {
   completion: ReplyCompletion;
   continuationPending?: boolean;
@@ -40,17 +62,7 @@ export function buildWaitingStatusPayload(params: {
   hasVisibleMessageDelivery: boolean;
   steeredInputUnanswered?: boolean;
 }): ReplyPayload | undefined {
-  const text =
-    params.yieldAcknowledgment?.trim() ||
-    (params.mediaContinuation
-      ? "I’m continuing this work and will send the result when it is ready."
-      : params.steeredInputUnanswered
-        ? STEERED_INPUT_WAITING_STATUS_TEXT
-        : params.yielded && listOwnedYieldWaits(params.runId).length > 0
-          ? COMMAND_WAITING_STATUS_TEXT
-          : params.talkConsultContinuation
-            ? REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT
-            : undefined);
+  const text = resolveWaitingStatusText(params);
   if (
     !isRequiredReplyExpectation(params.completion.expectation) ||
     params.completion.outcome !== "pending" ||

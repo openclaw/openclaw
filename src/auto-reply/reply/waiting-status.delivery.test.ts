@@ -1,8 +1,15 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  emptyAssistant,
+  expectComplete,
+  resolveTerminal,
+  textAssistant,
+} from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
 import * as subagentProgress from "../../agents/subagents/registry/subagent-progress-draft.js";
 import { SubagentRegistryWriteError } from "../../agents/subagents/registry/subagent-registry-persistence.js";
 import type * as SubagentRegistry from "../../agents/subagents/registry/subagent-registry.js";
+import { makeEmbeddedRunnerAttempt } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { ProgressContinuationCapability } from "../../channels/progress-continuation.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import {
@@ -10,6 +17,7 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
 } from "../../talk/agent-consult-tool.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import { markAgentRunFailureReplyPayload } from "./agent-runner-failure-reply.js";
 import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { createTestFinalizationContext } from "./agent-runner-result-accounting.persistence.test-support.js";
@@ -305,24 +313,62 @@ it.each(["ordinary", "queued"] as const)(
 );
 
 it.each([
-  { lane: "ordinary" as const, ending: "empty" as const },
-  { lane: "ordinary" as const, ending: "silent" as const },
-  { lane: "queued" as const, ending: "empty" as const },
-  { lane: "queued" as const, ending: "silent" as const },
+  { lane: "ordinary" as const, turnKind: "visible" as const, ending: "empty" as const },
+  { lane: "ordinary" as const, turnKind: "visible" as const, ending: "silent" as const },
+  { lane: "queued" as const, turnKind: "queued_followup" as const, ending: "empty" as const },
+  { lane: "queued" as const, turnKind: "queued_followup" as const, ending: "silent" as const },
 ])(
   "acknowledges an unauthored $lane Talk consult continuation ($ending)",
-  async ({ lane, ending }) => {
-    result.meta = {
-      durationMs: 0,
-      continuationPending: true,
-      ...(ending === "silent"
-        ? { finalAssistantRawText: "NO_REPLY", terminalReply: { disposition: "silent" } }
-        : {}),
-    };
-    context.followupRun.run.terminalReplyExpectation = "result-required";
-    context.followupRun.run.inputProvenance = {
-      kind: "internal_system",
+  async ({ lane, turnKind, ending }) => {
+    const inputProvenance = {
+      kind: "internal_system" as const,
       sourceTool: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+    };
+    context.replyOperation.complete();
+    const operation = createReplyOperation({
+      sessionKey: expectDefined(context.followupRun.run.sessionKey, "Talk consult session"),
+      sessionId: context.followupRun.run.sessionId,
+      resetTriggered: false,
+      turnKind,
+    });
+    onTestFinished(() => operation.complete());
+    const assistant = ending === "silent" ? textAssistant(SILENT_REPLY_TOKEN) : emptyAssistant();
+    const resolved = await resolveTerminal({
+      attempt: makeEmbeddedRunnerAttempt({
+        assistantTexts: ending === "silent" ? [SILENT_REPLY_TOKEN] : [],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+        acceptedSessionSpawns: [
+          {
+            runId: "child",
+            childSessionKey: "agent:main:subagent:c",
+            expectsCompletionMessage: true,
+          },
+        ],
+      }),
+      runParams: {
+        replyOperation: operation,
+        terminalReplyExpectation: "result-required",
+        inputProvenance,
+      },
+    });
+    expectComplete(resolved);
+    expect(resolved.result.meta.continuationPending).toBe(true);
+    expect(resolved.result.meta.error).toBeUndefined();
+
+    context.replyOperation = operation;
+    context.followupRun.run.terminalReplyExpectation = "result-required";
+    context.followupRun.run.inputProvenance = inputProvenance;
+    context.execution.result = {
+      ...resolved.result,
+      payloads: resolved.result.payloads ?? [],
+      acceptedSessionSpawns: [
+        {
+          runId: "child",
+          childSessionKey: "agent:main:subagent:c",
+          expectsCompletionMessage: true,
+        },
+      ],
     };
 
     const payloads = await prepare(lane);
@@ -334,7 +380,7 @@ it.each([
       continuationStatus: true,
       deliverDespiteSourceReplySuppression: true,
     });
-    expect(context.replyOperation.result?.kind).not.toBe("failed");
+    expect(operation.result?.kind).not.toBe("failed");
   },
 );
 

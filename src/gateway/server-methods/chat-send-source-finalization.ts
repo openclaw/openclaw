@@ -69,13 +69,10 @@ function selectChatSendAgentReplyInputs(params: {
   return params.deliveredReplies
     .filter((entry) => {
       const payload = readChatSendReplyPayload(entry.input);
-      const metadata = getReplyPayloadMetadata(payload);
-      return metadata?.sessionWriterDeliveryAuthority ||
+      return getReplyPayloadMetadata(payload)?.sessionWriterDeliveryAuthority ||
         isSourceReplyTranscriptMirrorPayload(payload)
         ? entry.kind === "final" && payload.isError !== true
-        : !params.hasReturnedAgentErrorPayloads &&
-            (isReplyPayloadStatusNotice(payload) ||
-              (entry.kind === "final" && metadata?.continuationStatus === true));
+        : !params.hasReturnedAgentErrorPayloads && isReplyPayloadStatusNotice(payload);
     })
     .map((entry) => entry.input);
 }

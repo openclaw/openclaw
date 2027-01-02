@@ -372,58 +372,54 @@ describe("RealtimeTalkSession consult handoff", () => {
 
   it.each([
     {
-      label: "handoff after empty final before agent.wait resolves",
+      label: "single handoff final",
       text: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
-      waitBeforeSecondFinal: false,
-      duplicate: false,
     },
     {
-      label: "handoff after empty final and agent.wait ok",
-      text: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
-      waitBeforeSecondFinal: true,
-      duplicate: true,
-    },
-    {
-      label: "explicit yield acknowledgment after empty final",
+      label: "single explicit yield acknowledgment final",
       text: "Handed off to helper; answer will follow.",
-      waitBeforeSecondFinal: true,
-      duplicate: false,
     },
-  ])(
-    "submits $label once without falling back to empty text",
-    async ({ text, waitBeforeSecondFinal, duplicate }) => {
-      vi.useFakeTimers();
-      const waitResult = createDeferred<{ runId: string; status: "ok" }>();
-      const { submit, start } = consultFixture(
-        (events) => {
-          window.setTimeout(() => {
-            events.final();
-            if (waitBeforeSecondFinal) {
-              waitResult.resolve({ runId: "run-1", status: "ok" });
-            }
-            window.setTimeout(() => {
-              events.reply(text);
-              if (duplicate) {
-                events.reply(text);
-              }
-            }, 50);
-          }, 0);
-        },
-        () => waitResult.promise,
-      );
-
-      const consult = start();
-      await vi.advanceTimersByTimeAsync(50);
-      await consult;
-      waitResult.resolve({ runId: "run-1", status: "ok" });
-      await vi.advanceTimersByTimeAsync(600);
-
-      expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
-      expect(submit).not.toHaveBeenCalledWith("call-1", {
-        result: REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
+  ])("submits $label once without falling back to empty text", async ({ text }) => {
+    const { submit, start } = consultFixture((events) => {
+      setImmediate(() => {
+        events.reply(text);
       });
-    },
-  );
+    });
+
+    await start();
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", { result: text });
+    expect(submit).not.toHaveBeenCalledWith("call-1", {
+      result: REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT,
+    });
+  });
+
+  it("recovers a Talk handoff from agent.wait terminalReply when an empty final arrives", async () => {
+    vi.useFakeTimers();
+    const { submit, start } = consultFixture(
+      (events) => {
+        window.setTimeout(() => {
+          events.final();
+        }, 0);
+      },
+      async () => ({
+        runId: "run-1",
+        status: "ok",
+        terminalReply: {
+          disposition: "visible",
+          text: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+        },
+      }),
+    );
+
+    const consult = start();
+    await vi.advanceTimersByTimeAsync(600);
+    await consult;
+
+    expect(submit).toHaveBeenCalledExactlyOnceWith("call-1", {
+      result: REALTIME_VOICE_AGENT_CONSULT_HANDOFF_TEXT,
+    });
+  });
 
   it("submits the missing-reply error when a genuinely empty consult fails", async () => {
     const { submit, start } = consultFixture((events) => {

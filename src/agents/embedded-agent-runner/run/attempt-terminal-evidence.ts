@@ -178,7 +178,8 @@ export function shouldContinueInteractiveAcceptedSessionSpawns(params: {
     !(hasCompletionMessageSessionSpawn(attempt.acceptedSessionSpawns) || delegatedToMediaRun) ||
     attempt.terminal.kind !== "ok" ||
     attempt.yieldDetected === true ||
-    run.replyOperation?.turnKind !== "visible" ||
+    (run.replyOperation?.turnKind !== "visible" &&
+      run.replyOperation?.turnKind !== "queued_followup") ||
     run.currentInboundEventKind === "room_event" ||
     run.silentExpected === true ||
     (run.inputProvenance?.kind !== undefined &&
