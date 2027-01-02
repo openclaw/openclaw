@@ -54,6 +54,7 @@ import * as maintenance from "./session-accessor.sqlite-maintenance.js";
 import {
   maintenanceFixture,
   maintenancePolicy,
+  observeSessionMaintenanceChanges,
   observeSessionMaintenancePlanningWorker,
 } from "./session-accessor.sqlite-maintenance.test-support.js";
 import * as reclamationRun from "./session-accessor.sqlite-reclamation-run.js";
@@ -385,7 +386,11 @@ describe("automatic worker planning protections", () => {
     }
     seed(sibling, `unprotected-${protection}`, 1);
     const run = async () => {
-      const completed = observeMaintenance();
+      // A previous case can still finalize on this shared database.
+      const completed = observeSessionMaintenanceChanges(
+        resolveOpenClawAgentSqlitePath({ agentId: "main" }),
+        sibling,
+      );
       await patchSessionEntryCore(
         active,
         () => ({
