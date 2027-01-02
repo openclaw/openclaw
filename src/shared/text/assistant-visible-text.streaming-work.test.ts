@@ -338,6 +338,59 @@ it("keeps long definition scans off ordinary apostrophes after unresolved images
   ).toBe(false);
 });
 
+it("matches parsed bibliography definitions in one pass after an unresolved image", () => {
+  const inlineCode = Array.from({ length: 128 }, (_, i) => `\`c${i}\``).join(" ");
+  const definitions = Array.from(
+    { length: 256 },
+    (_, i) => `[ref-${i}]: https://example.test/${i}`,
+  ).join("\n");
+  const bibliography = `![label \`code\`][missing]\n\n${inlineCode}\n\n${definitions}\n\nNext `;
+  let scannedArraySomeCalls = 0;
+  const origSome = Array.prototype.some;
+  using someSpy = vi.spyOn(Array.prototype, "some").mockImplementation(function (
+    this: unknown[],
+    callback,
+    thisArg,
+  ) {
+    const first = this[0];
+    if (
+      this.length >= 128 &&
+      typeof first === "object" &&
+      first !== null &&
+      ("identifier" in first || ("block" in first && "start" in first && "end" in first))
+    ) {
+      scannedArraySomeCalls += 1;
+    }
+    return origSome.call(this, callback, thisArg);
+  });
+  const ownership = findCodeOwnership(bibliography);
+  expect(ownership.definitions).toHaveLength(256);
+  expect(ownership.regions).toHaveLength(129);
+  expect(ownership.openDefinitionClosers).toBe("");
+  expect(canReuseMarkdownOwnershipForAppend(bibliography, "word. ", ownership)).toBe(true);
+  expect(createCodeRegionResolver()(bibliography)).toHaveLength(129);
+  expect(scannedArraySomeCalls).toBe(0);
+  someSpy.mockRestore();
+
+  const stream = createTextProjection([duplicateParagraphTextFilter]);
+  expect(stream.append(bibliography).text).toBe(bibliography);
+  const before = markdownOwnershipWork.scannedCharacters;
+  for (let i = 0; i < 64; i++) {
+    expect(stream.append("word. ").delta).toBe("word. ");
+  }
+  expect(markdownOwnershipWork.scannedCharacters).toBe(before);
+
+  const interrupted =
+    "![example `x\n[tool:read] {}\nx`][missing]\n\n[a]: https://example.test \"unclosed\n- [missing]: https://example.test 'unclosed " +
+    "x".repeat(2100);
+  const interruptedOwnership = findCodeOwnership(interrupted);
+  expect(interruptedOwnership.openDefinitionClosers).toContain('"');
+  expect(interruptedOwnership.openDefinitionClosers).toContain("'");
+  expect(canReuseMarkdownOwnershipForAppend(interrupted, " safe", interruptedOwnership)).toBe(true);
+  expect(canReuseMarkdownOwnershipForAppend(interrupted, "'", interruptedOwnership)).toBe(false);
+  expectOwnershipCorrection([interrupted, "'"], { visibleBefore: true, replaces: true });
+});
+
 it.each(["~~~text\nlog\n~~~\n\n", "[x](u)\n\n`lit`\n\n"])(
   "buffers whitespace without rescanning settled prose %#",
   (prefix) => {
