@@ -164,6 +164,9 @@ if [[ "$scenario" == full ]]; then
       (
         set -e
         PREFIX="$work/nested/.openclaw"
+        os_detect() { echo linux; }
+        arch_detect() { echo x64; }
+        is_musl_linux() { return 1; }
         install_node() {
           mkdir -p "$(node_dir)/bin"
           touch "$(node_bin)"

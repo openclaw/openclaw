@@ -33,9 +33,13 @@ import {
 const SCRIPT_PATH = "scripts/install-cli.sh";
 const nodeExecutable = requireNodeTool("node");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const fixturePlatform = `
+uname() { case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
+is_musl_linux() { return 1; }
+`;
 
 function runInstallCliShell(script: string, env: NodeJS.ProcessEnv = {}) {
-  return runShell(`source "${join(process.cwd(), SCRIPT_PATH)}"\n${script}`, env);
+  return runShell(`source "${join(process.cwd(), SCRIPT_PATH)}"${fixturePlatform}${script}`, env);
 }
 
 function writeShell(path: string, body: string) {
@@ -607,6 +611,7 @@ fi
         "run-onboard",
         `
 source "$INSTALLER"
+${fixturePlatform}
 install_node() { :; }
 ensure_git() { :; }
 install_openclaw() { mkdir -p "$PREFIX/bin"; cp "$ROOT/cli" "$PREFIX/bin/openclaw"; }
@@ -1473,6 +1478,7 @@ esac
         set -euo pipefail
         cd "$ROOT/install-root"
         source "${join(process.cwd(), SCRIPT_PATH)}"
+        ${fixturePlatform}
         install_node() { :; }; ensure_git() { :; }; refresh_gateway_service_if_loaded() { :; }
         ${
           method === "git"
