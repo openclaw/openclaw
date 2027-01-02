@@ -109,6 +109,9 @@ describe("minimax image-generation provider", () => {
   it.each([
     ["minimax", "http://127.0.0.1:8080/anthropic", "", "api.minimax.io"],
     ["minimax", "", "https://api.minimaxi.com/anthropic", "api.minimaxi.com"],
+    ["minimax", "", "https://api.minimax.cn", "api.minimaxi.com"],
+    ["minimax-portal", "https://api.minimax.cn/anthropic", "", "api.minimaxi.com"],
+    ["minimax", "/api.minimaxi.com", "", "api.minimax.io"],
     ["minimax-portal", "api.minimaxi.com/anthropic", "", "api.minimaxi.com"],
   ])("resolves image region for %s config=%s env=%s", async (provider, baseUrl, env, host) => {
     vi.stubEnv("MINIMAX_API_HOST", env);

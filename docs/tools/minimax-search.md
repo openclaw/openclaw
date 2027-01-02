@@ -66,12 +66,13 @@ MiniMax Search uses these endpoints:
 - Global: `https://api.minimax.io/v1/coding_plan/search`
 - CN: `https://api.minimaxi.com/v1/coding_plan/search`
 
-OpenClaw picks the region in this order:
+OpenClaw recognizes `api.minimax.cn`, `minimaxi.com`, and subdomains of
+`minimaxi.com` as CN hosts. It picks the region in this order:
 
 1. `plugins.entries.minimax.config.webSearch.region`, when set.
-2. CN, when `MINIMAX_API_HOST` points at a `minimaxi.com` host.
+2. CN, when `MINIMAX_API_HOST` points to a CN host.
 3. CN, when `models.providers.minimax.baseUrl` or
-   `models.providers.minimax-portal.baseUrl` points at a `minimaxi.com` host.
+   `models.providers.minimax-portal.baseUrl` points to a CN host.
 4. Global.
 
 The search provider id is always `minimax`, also when you signed in with OAuth
