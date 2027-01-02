@@ -13,6 +13,7 @@ import {
   updateConfigFormValue,
   updateConfigRawValue,
 } from "./config-draft-model.ts";
+import { configIncludesPatch } from "./config-draft-replay.ts";
 import { createConfigExternalSaveStatus } from "./config-external-save-status.ts";
 import { createConfigFieldDiscard } from "./config-field-discard.ts";
 import {
@@ -558,13 +559,27 @@ export function createConfigWriteCoordinator({
   const patches = createConfigPatchCoordinator({
     state,
     reconcileDraft: reconcileAutoSaveDraftConnection,
-    readAfterReconnect: async (client) => {
+    confirmLost: async (client, patch) => {
+      let read: ReturnType<typeof currentConfigRead>;
+      let current = false;
       do {
         await (state.connected || connectionWake.promise);
-        if (state.connected && state.client === client && !(await refreshSnapshot())) {
-          await currentConfigRead(state)?.settled;
+        if (isDisposed() || (state.connected && state.client !== client)) {
+          return false;
         }
-      } while (!state.connected && !isDisposed());
+        read = currentConfigRead(state);
+        current = read ? (await read.settled).ok : await refreshSnapshot();
+      } while (!current && (!state.connected || currentConfigRead(state) !== read));
+      const config = resolveEditableSnapshotConfig(state.configSnapshot);
+      if (!current || state.client !== client || !configIncludesPatch(config, patch)) {
+        return false;
+      }
+      if (!state.configFormDirty && state.configAutoSaveStatus === "idle") {
+        state.configAutoSaveStatus = "saved";
+        state.configSaveReceipts += 1;
+        publish();
+      }
+      return true;
     },
     dispatch: (task) =>
       afterPendingWritesSettled(task, () => false, {

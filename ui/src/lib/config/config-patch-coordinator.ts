@@ -1,5 +1,4 @@
 import type { AppliedConfigRefresh } from "./applied-refresh.ts";
-import { configIncludesPatch } from "./config-draft-replay.ts";
 import {
   patchConfig,
   type ConfigPatchBuildResult,
@@ -8,7 +7,6 @@ import {
 import {
   currentConfigConnectionEpoch,
   isCurrentConfigConnection,
-  resolveEditableSnapshotConfig,
   type RuntimeConfigState,
 } from "./config-state-model.ts";
 
@@ -17,7 +15,7 @@ export function createConfigPatchCoordinator(options: {
   dispatch: (task: (onSubmitted: ConfigSubmissionObserver) => Promise<boolean>) => Promise<boolean>;
   appliedRefresh: AppliedConfigRefresh;
   reconcileDraft: () => void;
-  readAfterReconnect: (client: RuntimeConfigState["client"]) => Promise<void>;
+  confirmLost: (client: RuntimeConfigState["client"], patch: unknown) => Promise<boolean>;
   scheduleAutoSave: () => void;
 }) {
   const { state } = options;
@@ -57,11 +55,7 @@ export function createConfigPatchCoordinator(options: {
               onFailureReported?.();
             }
           } else {
-            confirmLost = async () => {
-              await options.readAfterReconnect(client);
-              const config = resolveEditableSnapshotConfig(state.configSnapshot);
-              return state.client === client && configIncludesPatch(config, resolved.options.raw);
-            };
+            confirmLost = () => options.confirmLost(client, resolved.options.raw);
           }
           return patched;
         } finally {
