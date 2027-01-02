@@ -76,17 +76,23 @@ function collectRichText(node, parts) {
   }
   if (node["@type"]?.startsWith("richText")) {
     const text = richText(node);
-    if (text) parts.push(text);
+    if (text) {
+      parts.push(text);
+    }
     return;
   }
-  for (const child of Object.values(node)) collectRichText(child, parts);
+  for (const child of Object.values(node)) {
+    collectRichText(child, parts);
+  }
 }
 
 function contentFields(content) {
   const contentType = content?.["@type"] ?? "";
   const rich = contentType === "messageRichMessage" ? content.message : null;
   const parts = [];
-  if (rich) collectRichText(rich.blocks, parts);
+  if (rich) {
+    collectRichText(rich.blocks, parts);
+  }
   const text = content?.text?.text ?? content?.caption?.text ?? parts.join("\n");
   // The existing artifact measures Unicode code points, including astral characters.
   return { contentType, textLen: [...text].length, text, richMessageIsFull: rich?.is_full ?? null };
@@ -111,7 +117,9 @@ function replyFields(message) {
 }
 
 function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) {
-  if (actions == null || (Array.isArray(actions) && !actions.length)) return [];
+  if (actions == null || (Array.isArray(actions) && !actions.length)) {
+    return [];
+  }
   const parsed = parseScenario({ actions }, { preserveActionOrder: true }).actions;
   const barriers = [];
   const scheduled = [];
@@ -119,7 +127,9 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
     if (barrierDir && (action.type === "restartGateway" || action.type === "patchConfig")) {
       barriers.push(join(barrierDir, String(index)));
     }
-    if (!["click", "send", "forwardBurst"].includes(action.type)) continue;
+    if (!["click", "send", "forwardBurst"].includes(action.type)) {
+      continue;
+    }
     if (
       action.type === "forwardBurst" &&
       (!requireDmPeer || typeof postForwardSources !== "function")
@@ -133,7 +143,7 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
     const files = send && action.type === "send" ? [] : photos.map(photoFile);
     scheduled.push({ index, action, files, barriers: [...barriers] });
   }
-  return scheduled.sort((a, b) => a.action.atMs - b.action.atMs);
+  return scheduled.toSorted((a, b) => a.action.atMs - b.action.atMs);
 }
 
 class ScenarioError extends Error {}
@@ -161,7 +171,9 @@ async function confirmedMessages({
     clearTimeout(timer);
     stop.throwIfAborted();
     const remaining = expires - clock();
-    if (remaining <= 0) throw expired;
+    if (remaining <= 0) {
+      throw expired;
+    }
     timer = setTimeout(() => timeout.abort(expired), remaining);
   }
   try {
@@ -176,8 +188,9 @@ async function confirmedMessages({
           m?._ !== "message" || m.chat_id !== chatId || !Number.isSafeInteger(m.id) || m.id <= 0,
       ) ||
       new Set(messages.map((m) => m.id)).size !== count
-    )
+    ) {
       throw new Error("Telegram did not return every requested message");
+    }
 
     const pending = new Set(messages.filter((m) => m.sending_state).map((m) => m.id));
     const received = new Map();
@@ -192,10 +205,16 @@ async function confirmedMessages({
         const expires = Math.min(deadline, clock() + 30_000);
         arm(expires);
         while (!received.has(message.id)) {
-          if (clock() >= expires) throw expired;
+          if (clock() >= expires) {
+            throw expired;
+          }
           const { done, value } = await untilAborted(updates.next(), stop);
-          if (clock() >= expires) throw expired;
-          if (done) throw new Error("TDLib closed before confirming the send");
+          if (clock() >= expires) {
+            throw expired;
+          }
+          if (done) {
+            throw new Error("TDLib closed before confirming the send");
+          }
           // TDLib can delete an in-flight message instead of reporting sendFailed.
           if (
             value._ === "updateDeleteMessages" &&
@@ -209,11 +228,14 @@ async function confirmedMessages({
             (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
             value.message.chat_id === chatId &&
             pending.delete(value.old_message_id)
-          )
+          ) {
             received.set(value.old_message_id, value);
+          }
         }
         const update = received.get(message.id);
-        if (update._ === "updateMessageSendFailed") throw new Error(sendFailure(update.error));
+        if (update._ === "updateMessageSendFailed") {
+          throw new Error(sendFailure(update.error));
+        }
         final = update.message;
       }
       if (
@@ -226,13 +248,16 @@ async function confirmedMessages({
         (forumTopicId != null &&
           (final.topic_id?._ !== "messageTopicForum" ||
             final.topic_id.forum_topic_id !== forumTopicId))
-      )
+      ) {
         throw new Error("Cannot bind visible reply to an invalid native send receipt");
+      }
       knownIds.add(final.id);
       confirmed.push(final);
     }
     stop.throwIfAborted();
-    if (clock() >= deadline) throw expired;
+    if (clock() >= deadline) {
+      throw expired;
+    }
     return confirmed;
   } finally {
     clearTimeout(timer);
@@ -263,7 +288,9 @@ class TelegramRecorder {
 
   constructor({ client, chatId, sutUserId, recordPath, signal, clock = Date.now }) {
     // tdl does not replay close to a listener registered after shutdown.
-    if (client.isClosed()) throw new Error("TDLib closed before recording began");
+    if (client.isClosed()) {
+      throw new Error("TDLib closed before recording began");
+    }
     this.#client = client;
     this.#signal = signal;
     this.#chatId = chatId;
@@ -287,8 +314,9 @@ class TelegramRecorder {
       this.#closed ||
       this.#signal?.aborted ||
       (update.message?.chat_id ?? update.chat_id) !== this.#chatId
-    )
+    ) {
       return;
+    }
     // Capture the arrival time while the driver is awaiting a confirmation.
     // A timeout must still drain all chat updates received within the window.
     this.#updates.push({ update, at: this.#clock() });
@@ -311,7 +339,9 @@ class TelegramRecorder {
 
   #drainReceived(deadline) {
     for (const { at, update } of this.#updates) {
-      if (at < deadline) this.#ingest(toTdJson(update));
+      if (at < deadline) {
+        this.#ingest(toTdJson(update));
+      }
     }
     this.#updates.length = 0;
   }
@@ -320,7 +350,9 @@ class TelegramRecorder {
     this.#client.off("update", this.#capture);
     this.#client.off("close", this.#finish);
     try {
-      if (drainBefore !== undefined) this.#drainReceived(drainBefore);
+      if (drainBefore !== undefined) {
+        this.#drainReceived(drainBefore);
+      }
     } finally {
       closeSync(this.#fd);
     }
@@ -328,7 +360,9 @@ class TelegramRecorder {
 
   async waitForBarriers(paths, deadline, signal) {
     const ready = () => paths.every((path) => existsSync(path));
-    if (ready()) return;
+    if (ready()) {
+      return;
+    }
     // The parent publishes these files in one private directory. Recheck after
     // subscribing so even an immediate restart cannot strand the next send.
     const wake = () => this.#changed?.resolve();
@@ -340,8 +374,12 @@ class TelegramRecorder {
     });
     try {
       await this.observeUntil(deadline, signal, undefined, () => failure || ready());
-      if (failure) throw failure;
-      if (!ready()) throw new Error("Scenario ended before the parent action completed");
+      if (failure) {
+        throw new Error("Failed to watch the scenario barrier", { cause: failure });
+      }
+      if (!ready()) {
+        throw new Error("Scenario ended before the parent action completed");
+      }
     } finally {
       watcher.close();
     }
@@ -357,12 +395,16 @@ class TelegramRecorder {
         this.#ingest(toTdJson(next.update));
         if (accept && this.#clock() < deadline) {
           const matched = this.events.slice(cursor).find(accept);
-          if (matched) return matched;
+          if (matched) {
+            return matched;
+          }
         }
         continue;
       }
       const remaining = deadline - this.#clock();
-      if (remaining <= 0 || next || this.#closed || ready?.()) return;
+      if (remaining <= 0 || next || this.#closed || ready?.()) {
+        return undefined;
+      }
       this.#changed = Promise.withResolvers();
       const timer = new AbortController();
       try {
@@ -372,7 +414,9 @@ class TelegramRecorder {
             signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
           }),
         ]);
-        if (timedOut && !this.#updates.length) return;
+        if (timedOut && !this.#updates.length) {
+          return undefined;
+        }
       } finally {
         timer.abort();
         this.#changed = undefined;
@@ -406,8 +450,12 @@ class TelegramRecorder {
     switch (update["@type"]) {
       case "updateNewMessage": {
         const message = update.message;
-        if (Number.isInteger(message.date) && message.date < Math.floor(this.startedAt / 1000) - 2)
+        if (
+          Number.isInteger(message.date) &&
+          message.date < Math.floor(this.startedAt / 1000) - 2
+        ) {
           return;
+        }
         const fields = {
           ...this.#sender(message.sender_id),
           isOutgoing: Boolean(message.is_outgoing),
@@ -429,11 +477,15 @@ class TelegramRecorder {
       case "updateMessageContent": {
         const content = contentFields(update.new_content);
         this.#append("edit", messageId, { ...known, ...content }, update);
-        if (target) Object.assign(target, content);
+        if (target) {
+          Object.assign(target, content);
+        }
         break;
       }
       case "updateMessageEdited":
-        if (target && Object.hasOwn(update, "reply_markup")) target.markup = update.reply_markup;
+        if (target && Object.hasOwn(update, "reply_markup")) {
+          target.markup = update.reply_markup;
+        }
         this.#append(
           "edit-meta",
           messageId,
@@ -491,18 +543,26 @@ class TelegramRecorder {
       { actionIndex: index, ...fields, status: "failed", error: sendFailure(error) },
       null,
     );
-    if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
+    if (barrierDir) {
+      publishState(join(barrierDir, "action-failure.json"), failure);
+    }
     return new ScenarioError(failure.error, { cause: error });
   }
 
   #replyTarget(action, previousIds) {
     const request = action.replyToSut;
-    if (!request) return { replyTo: action.replyToPrevious ? previousIds.at(-1) : undefined };
+    if (!request) {
+      return { replyTo: action.replyToPrevious ? previousIds.at(-1) : undefined };
+    }
     let latest;
     for (const [id, target] of this.#targets) {
-      if (target.text.includes(request.text)) latest = { id, target };
+      if (target.text.includes(request.text)) {
+        latest = { id, target };
+      }
     }
-    if (!latest) throw new Error("No SUT message contains the requested text");
+    if (!latest) {
+      throw new Error("No SUT message contains the requested text");
+    }
     return { replyTo: latest.id, quote: inputQuote(latest.target, request) };
   }
 
@@ -513,12 +573,13 @@ class TelegramRecorder {
         id <= (best?.id ?? 0) ||
         !text.includes(messageText) ||
         markup?.["@type"] !== "replyMarkupInlineKeyboard"
-      )
+      ) {
         continue;
+      }
       for (const row of markup.rows) {
         const button = row.find(
-          ({ text, type }) =>
-            text === buttonText &&
+          ({ text: label, type }) =>
+            label === buttonText &&
             type?.["@type"] === "inlineKeyboardButtonTypeCallback" &&
             typeof type.data === "string",
         );
@@ -604,17 +665,21 @@ class TelegramRecorder {
         known.has(event.messageId) ||
         !Number.isSafeInteger(event.messageId) ||
         event.messageId <= 0
-      )
+      ) {
         return false;
-      if (!ids.length && event.text === action.text) ids.push(event.messageId);
-      else if (ids.length && event.contentType === "messagePhoto" && event.messageId > ids[0])
+      }
+      if (!ids.length && event.text === action.text) {
         ids.push(event.messageId);
+      } else if (ids.length && event.contentType === "messagePhoto" && event.messageId > ids[0]) {
+        ids.push(event.messageId);
+      }
       return ids.length === 2;
     });
-    if (ids.length !== 2)
+    if (ids.length !== 2) {
       throw new Error(
         "Timed out waiting for the bot's forward source text and photo in the selected DM",
       );
+    }
     return ids;
   }
 
@@ -647,7 +712,9 @@ class TelegramRecorder {
           deadline,
           signal,
         );
-        for (const id of sourceIds) knownIds.add(id);
+        for (const id of sourceIds) {
+          knownIds.add(id);
+        }
         dispatch = () => this.#client.invoke(forwardRequest(this.#chatId, sourceIds));
       } else {
         const target = this.#replyTarget(action, previousIds);
@@ -660,7 +727,9 @@ class TelegramRecorder {
               );
       }
       const closed = this.closureBefore(deadline);
-      if (closed) throw closed;
+      if (closed) {
+        throw closed;
+      }
       messages = await confirmedMessages({
         client: this.#client,
         chatId: this.#chatId,
@@ -708,7 +777,9 @@ class TelegramRecorder {
       null,
     );
     previousIds.push(...ids);
-    if (!action.awaitReply) return;
+    if (!action.awaitReply) {
+      return;
+    }
     const reply = await this.observeUntil(
       deadline,
       signal,
@@ -753,7 +824,9 @@ class TelegramRecorder {
       },
       null,
     );
-    if (barrierDir) publishState(join(barrierDir, String(index)), receipt);
+    if (barrierDir) {
+      publishState(join(barrierDir, String(index)), receipt);
+    }
   }
 
   summary() {
@@ -767,14 +840,20 @@ class TelegramRecorder {
     };
     for (const event of this.events) {
       result.totals[event.kind] = (result.totals[event.kind] ?? 0) + 1;
-      if (event.isSut) result.sutTotals[event.kind] = (result.sutTotals[event.kind] ?? 0) + 1;
+      if (event.isSut) {
+        result.sutTotals[event.kind] = (result.sutTotals[event.kind] ?? 0) + 1;
+      }
       result.timeline.push(
         Object.fromEntries(timelineFields.map((key) => [key, event[key] ?? null])),
       );
-      if (event.kind === "action") result.actions.push(event);
+      if (event.kind === "action") {
+        result.actions.push(event);
+      }
       if (event.kind === "message" || event.kind === "edit") {
         result.revisionTexts.push(event.text);
-        if (event.isSut) result.sutRevisionTexts.push(event.text);
+        if (event.isSut) {
+          result.sutRevisionTexts.push(event.text);
+        }
       }
     }
     return result;
@@ -816,7 +895,9 @@ export async function recordSelectedChat({
   postForwardSources,
 }) {
   signal?.throwIfAborted();
-  if (requireDmPeer && !readyPath) throw new Error("Private peer proof requires a ready file");
+  if (requireDmPeer && !readyPath) {
+    throw new Error("Private peer proof requires a ready file");
+  }
   const scheduled = schedule(actions, barrierDir, send, postForwardSources, requireDmPeer);
   const username = sutUsername.replace(/^@+/u, "");
   const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, signal, clock });
@@ -841,7 +922,9 @@ export async function recordSelectedChat({
       }
       signal?.throwIfAborted();
       const closed = recorder.closureBefore(Infinity);
-      if (closed) throw closed;
+      if (closed) {
+        throw closed;
+      }
       publishState(readyPath, data);
     }
     admitted = true;
@@ -854,7 +937,9 @@ export async function recordSelectedChat({
         await recorder.waitForBarriers(barriers, deadline, signal);
         signal?.throwIfAborted();
         const closed = recorder.closureBefore(deadline);
-        if (closed) throw closed;
+        if (closed) {
+          throw closed;
+        }
       } catch (error) {
         signal?.throwIfAborted();
         actionError = recorder.actionFailure(
@@ -898,7 +983,9 @@ export async function recordSelectedChat({
           previousIds: sentIds,
         });
       } catch (error) {
-        if (!(error instanceof ScenarioError)) throw error;
+        if (!(error instanceof ScenarioError)) {
+          throw error;
+        }
         actionError = error.message;
         break;
       }

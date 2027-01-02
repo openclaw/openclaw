@@ -43,8 +43,8 @@ function decodeBase64(value) {
   return Buffer.from(value, "base64");
 }
 
-export function parseTelegramTestCredential(value) {
-  const payload = requireObject(value, "Telegram Test Server credential");
+export function parseTelegramTestCredential(input) {
+  const payload = requireObject(input, "Telegram Test Server credential");
   if (payload.schemaVersion !== 1 || payload.environment !== "test") {
     throw new Error("Telegram Test Server credential has an unsupported schema or environment.");
   }
@@ -148,19 +148,19 @@ function verifyArchiveEntries(archivePath) {
   }
 }
 
-// Mantis has already verified the pinned TDLib package. Probing the host for
-// another runtime here can stall an active lease before its first request.
-export function restorePreparedTelegramTestCredential(payloadValue, stateRoot) {
-  return restoreSession(payloadValue, stateRoot, createIsolatedTelegramEnvironment);
-}
-
 export function restoreTelegramTestCredential(payloadValue, stateRoot, hostEnv = process.env) {
-  return restoreSession(payloadValue, stateRoot, (root) =>
+  return restorePreparedTelegramTestCredential(payloadValue, stateRoot, (root) =>
     createTelegramRuntimeEnvironment(root, hostEnv),
   );
 }
 
-function restoreSession(payloadValue, stateRoot, environment) {
+// Mantis has already verified the pinned TDLib package. Probing the host for
+// another runtime here can stall an active lease before its first request.
+export function restorePreparedTelegramTestCredential(
+  payloadValue,
+  stateRoot,
+  environment = createIsolatedTelegramEnvironment,
+) {
   const payload = parseTelegramTestCredential(payloadValue);
   const root = path.resolve(stateRoot);
   const userDriverDir = path.join(root, "user-driver");
@@ -253,6 +253,7 @@ async function restoreTemporaryCredential(payload, lease, hostEnv) {
       throw new AggregateError(
         [error, cleanupError],
         "Telegram credential restore and cleanup failed.",
+        { cause: cleanupError },
       );
     }
     throw error;

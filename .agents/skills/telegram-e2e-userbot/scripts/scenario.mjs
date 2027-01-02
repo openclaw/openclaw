@@ -55,7 +55,9 @@ function resetMode(action, label) {
 }
 
 function ipFamily(value, label) {
-  if (value !== "ipv4" && value !== "ipv6") throw new Error(`${label} must be "ipv4" or "ipv6".`);
+  if (value !== "ipv4" && value !== "ipv6") {
+    throw new Error(`${label} must be "ipv4" or "ipv6".`);
+  }
   return value;
 }
 
@@ -140,8 +142,8 @@ export function parseScenario(value, { preserveActionOrder = false } = {}) {
         ) {
           throw new Error(`${label}.photos must be an array of 2-10 photo paths.`);
         }
-        photos = action.photos.map((value, photoIndex) =>
-          nonEmptyString(value, `${label}.photos[${photoIndex}]`),
+        photos = action.photos.map((filename, photoIndex) =>
+          nonEmptyString(filename, `${label}.photos[${photoIndex}]`),
         );
       }
       const text =
@@ -239,8 +241,8 @@ export function parseScenario(value, { preserveActionOrder = false } = {}) {
       if (!Array.isArray(action.argv) || action.argv.length === 0) {
         throw new Error(`${label}.argv must be a non-empty string array.`);
       }
-      const argv = action.argv.map((value, argvIndex) =>
-        nonEmptyString(value, `${label}.argv[${argvIndex}]`),
+      const argv = action.argv.map((argument, argvIndex) =>
+        nonEmptyString(argument, `${label}.argv[${argvIndex}]`),
       );
       const cwd = action.cwd ?? "repo";
       if (!["repo", "workspace", "state", "root"].includes(cwd)) {
@@ -288,7 +290,9 @@ export function parseScenario(value, { preserveActionOrder = false } = {}) {
         timeoutMs: positiveInteger(action.timeoutMs, `${label}.timeoutMs`, 30_000),
       };
     }
-    if (action.type === "telegramApiRelease") return { type: action.type, atMs };
+    if (action.type === "telegramApiRelease") {
+      return { type: action.type, atMs };
+    }
     if (action.type === "followupDrainHold") {
       return {
         type: action.type,
@@ -363,7 +367,7 @@ export function readScenarioFile(pathname) {
     value = JSON.parse(fs.readFileSync(pathname, "utf8"));
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Could not read scenario ${pathname}: ${detail}`);
+    throw new Error(`Could not read scenario ${pathname}: ${detail}`, { cause: error });
   }
   return parseScenario(value);
 }
@@ -400,7 +404,9 @@ export function selectChatTarget({ dm, explicitChat, leasedGroupId, sutUsername,
 }
 
 export function resolveChatTarget(target, readyChatId) {
-  if (target.kind === "dm") return target;
+  if (target.kind === "dm") {
+    return target;
+  }
   if (!Number.isInteger(readyChatId) || readyChatId === 0) {
     throw new Error("resolved recording chat id must be a non-zero integer.");
   }

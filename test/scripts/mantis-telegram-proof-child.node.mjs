@@ -135,7 +135,9 @@ function childState(pid) {
   try {
     return readFileSync(`/proc/${pid}/stat`, "utf8").split(") ").at(-1)[0];
   } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ESRCH") return undefined;
+    if (error.code === "ENOENT" || error.code === "ESRCH") {
+      return undefined;
+    }
     throw error;
   }
 }
@@ -182,8 +184,9 @@ try{
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       error += chunk;
     });
-    for (let i = 0; i < 500 && child.exitCode === null && childState(child.pid) !== "T"; i++)
+    for (let i = 0; i < 500 && child.exitCode === null && childState(child.pid) !== "T"; i++) {
       await delay(10);
+    }
     assert.equal(childState(child.pid), "T", error);
     await delay(550);
     assert(child.kill("SIGCONT"));
@@ -191,14 +194,15 @@ try{
   },
 );
 
-test("the kernel ends both Mantis children when their controller exits", linux, async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "telegram-proof-owner-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  // Use inert children in a private skill directory. Neither child cooperates
-  // with shutdown, so a controller-side finally block cannot satisfy the test.
-  writeFileSync(
-    join(root, "user-driver.mjs"),
-    `
+test(
+  "the kernel ends both uncooperative Mantis children when their controller exits",
+  linux,
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), "telegram-proof-owner-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    writeFileSync(
+      join(root, "user-driver.mjs"),
+      `
 import assert from "node:assert/strict";
 import {writeFileSync} from "node:fs";
 import {join} from "node:path";
@@ -206,8 +210,8 @@ assert.equal(String(process.ppid),process.env.TELEGRAM_PROOF_PARENT_PID);
 writeFileSync(join(process.env.HOME,process.argv[2]),String(process.pid));
 setTimeout(()=>process.exit(1),12000);
 `,
-  );
-  const controller = `
+    );
+    const controller = `
 import { existsSync } from "node:fs";
 import {join} from "node:path";
 import {pathToFileURL} from "node:url";
@@ -219,22 +223,25 @@ spawnTelegramRecorder(root,[],Date.now()+10000,env,signal);
 while(!existsSync(join(root,"status")) || !existsSync(join(root,"record"))) await delay(10);
 process.kill(process.pid,"SIGKILL");
 `;
-  const owner = spawn(
-    process.execPath,
-    [
-      "--input-type=module",
-      "-e",
-      controller,
-      resolve("scripts/mantis/telegram-proof-child.mts"),
-      root,
-    ],
-    { env: { HOME: root, PATH: process.env.PATH }, timeout: 10_000 },
-  );
-  assert.deepEqual(await once(owner, "exit"), [null, "SIGKILL"]);
-  for (const command of ["status", "record"]) {
-    const pid = Number(readFileSync(join(root, command), "utf8"));
-    assert(Number.isSafeInteger(pid) && pid > 1);
-    for (let i = 0; i < 100 && ![undefined, "Z"].includes(childState(pid)); i++) await delay(20);
-    assert([undefined, "Z"].includes(childState(pid)), command);
-  }
-});
+    const owner = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        controller,
+        resolve("scripts/mantis/telegram-proof-child.mts"),
+        root,
+      ],
+      { env: { HOME: root, PATH: process.env.PATH }, timeout: 10_000 },
+    );
+    assert.deepEqual(await once(owner, "exit"), [null, "SIGKILL"]);
+    for (const command of ["status", "record"]) {
+      const pid = Number(readFileSync(join(root, command), "utf8"));
+      assert(Number.isSafeInteger(pid) && pid > 1);
+      for (let i = 0; i < 100 && ![undefined, "Z"].includes(childState(pid)); i++) {
+        await delay(20);
+      }
+      assert([undefined, "Z"].includes(childState(pid)), command);
+    }
+  },
+);

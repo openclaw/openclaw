@@ -17,7 +17,7 @@ const config = {
 writeFileSync(join(root, "config.local.json"), JSON.stringify(config), { mode: 0o600 });
 const button = { text: "Choose", type: { _: "inlineKeyboardButtonTypeCallback", data: "YQ==" } };
 const actions = [{ type: "send", atMs: 0, text: prompt }];
-if (requestedButton)
+if (requestedButton) {
   actions.push({
     type: "click",
     atMs: 0,
@@ -25,6 +25,7 @@ if (requestedButton)
     buttonText: button.text,
     timeoutMs: 50,
   });
+}
 const scenario = join(root, "scenario.json");
 writeFileSync(scenario, JSON.stringify({ actions }));
 const client = new EventEmitter();

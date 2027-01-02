@@ -5,7 +5,9 @@ const require = createRequire(import.meta.url);
 let prepared;
 
 export async function untilAborted(promise, signal) {
-  if (!signal) return promise;
+  if (!signal) {
+    return promise;
+  }
   signal.throwIfAborted();
   const interrupted = Promise.withResolvers();
   const abort = () => interrupted.reject(signal.reason);
@@ -22,7 +24,9 @@ export async function duringWindow(operation, ms, signal) {
   const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
   stop.throwIfAborted();
   const expired = new Error("Telegram action timed out");
-  if (ms <= 0) throw expired;
+  if (ms <= 0) {
+    throw expired;
+  }
   const timer = setTimeout(() => timeout.abort(expired), ms);
   try {
     return await untilAborted(operation(stop), stop);
@@ -37,7 +41,9 @@ export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } 
   if ((parentPid === undefined) !== (deadlineUnixMs === undefined)) {
     throw new Error("Proof parent and deadline must be supplied together");
   }
-  if (parent === undefined && file === undefined && parentPid === undefined) return () => {};
+  if (parent === undefined && file === undefined && parentPid === undefined) {
+    return () => {};
+  }
   const wall = Date.now();
   const monotonic = performance.now();
   let failure;
@@ -59,8 +65,12 @@ export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } 
     reject("Trusted proof owner is no longer active");
   }
   return () => {
-    if (failure) throw failure;
-    if (String(process.ppid) !== parent) reject("Trusted proof owner is no longer active");
+    if (failure) {
+      throw failure;
+    }
+    if (String(process.ppid) !== parent) {
+      reject("Trusted proof owner is no longer active");
+    }
     let expires;
     if (file !== undefined) {
       let value;
@@ -70,15 +80,19 @@ export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } 
         reject("Trusted review authority expired.");
       }
       expires = Number(value);
-      if (!/^\d+$/u.test(value) || !Number.isSafeInteger(expires))
+      if (!/^\d+$/u.test(value) || !Number.isSafeInteger(expires)) {
         reject("Trusted review authority expired.");
+      }
     }
     // A paused worker can resume before a timeout callback. Expiry at the
     // request boundary is final, even if the controller later renews its file.
     const now = Math.max(Date.now(), wall + (performance.now() - monotonic));
-    if (expires !== undefined && now >= expires) reject("Trusted review authority expired.");
-    if (deadlineUnixMs !== undefined && now >= deadlineUnixMs)
+    if (expires !== undefined && now >= expires) {
+      reject("Trusted review authority expired.");
+    }
+    if (deadlineUnixMs !== undefined && now >= deadlineUnixMs) {
       reject("Trusted proof action deadline expired.");
+    }
   };
 }
 
@@ -128,7 +142,9 @@ export function openTelegramClient({ check = proofAuthority() } = {}) {
     iterUpdates: () => native.iterUpdates(),
     invoke(request) {
       errors.signal.throwIfAborted();
-      if (closing || native.isClosed()) throw new Error("TDLib client is closed");
+      if (closing || native.isClosed()) {
+        throw new Error("TDLib client is closed");
+      }
       check();
       requests++;
       return native.invoke(request);

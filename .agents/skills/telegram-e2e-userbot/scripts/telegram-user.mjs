@@ -67,11 +67,17 @@ export async function authorizeTelegramUser(client, user, signal) {
     const version = await untilAborted(client.invoke({ _: "getOption", name: "version" }), signal);
     while (true) {
       const { done, value } = await untilAborted(updates.next(), signal);
-      if (done) throw new Error("TDLib closed during authorization");
-      if (value._ !== "updateAuthorizationState") continue;
+      if (done) {
+        throw new Error("TDLib closed during authorization");
+      }
+      if (value._ !== "updateAuthorizationState") {
+        continue;
+      }
       switch (value.authorization_state._) {
         case "authorizationStateWaitTdlibParameters":
-          if (configured) throw new Error("TDLib rejected the saved parameters");
+          if (configured) {
+            throw new Error("TDLib rejected the saved parameters");
+          }
           configured = true;
           signal.throwIfAborted();
           await untilAborted(client.invoke(user.parameters), signal);
@@ -96,7 +102,9 @@ function missingChat(error) {
 }
 
 export async function resolveTelegramChat(request, selector, requireMembership = false) {
-  if (!selector) throw new Error("Missing chat. Pass --chat or configure a default chat.");
+  if (!selector) {
+    throw new Error("Missing chat. Pass --chat or configure a default chat.");
+  }
   if (
     selector.startsWith("https://t.me/+") ||
     selector.startsWith("tg://join") ||
@@ -113,18 +121,23 @@ export async function resolveTelegramChat(request, selector, requireMembership =
     ).id;
   }
   const id = Number(selector);
-  if (!/^-?\d+$/u.test(selector) || !Number.isSafeInteger(id) || id === 0)
+  if (!/^-?\d+$/u.test(selector) || !Number.isSafeInteger(id) || id === 0) {
     throw new Error("Invalid chat id");
+  }
   const get = async () => {
     try {
       return (await request({ _: "getChat", chat_id: id }, 10_000)).id;
     } catch (error) {
-      if (!missingChat(error)) throw error;
+      if (!missingChat(error)) {
+        throw error;
+      }
       return undefined;
     }
   };
   const loaded = await get();
-  if (loaded !== undefined) return loaded;
+  if (loaded !== undefined) {
+    return loaded;
+  }
   // A restored tester may have no chat list in memory. Only exhausting both
   // lists under the original deadline proves that the configured group is absent.
   for (const list of ["chatListMain", "chatListArchive"]) {
@@ -135,12 +148,20 @@ export async function resolveTelegramChat(request, selector, requireMembership =
           requireMembership ? 10_000 : 30_000,
         );
       } catch (error) {
-        if (error.code !== 404) throw error;
-        if (requireMembership) break;
+        if (error.code !== 404) {
+          throw error;
+        }
+        if (requireMembership) {
+          break;
+        }
       }
       const refreshed = await get();
-      if (refreshed !== undefined) return refreshed;
-      if (!requireMembership) throw new Error("Chat not found for the tester account");
+      if (refreshed !== undefined) {
+        return refreshed;
+      }
+      if (!requireMembership) {
+        throw new Error("Chat not found for the tester account");
+      }
     }
   }
   throw new Error(
@@ -154,14 +175,17 @@ export function telegramRequest(client, signal, deadline = Infinity) {
 }
 
 export async function telegramStatus(request, user, version, { requireChat, checkChat }) {
-  if (!version) return { ok: false, authorized: false, next: "login --qr" };
+  if (!version) {
+    return { ok: false, authorized: false, next: "login --qr" };
+  }
   const me = await request({ _: "getMe" }, 10_000);
   if (
     !Number.isSafeInteger(me.id) ||
     me.id <= 0 ||
     (user.config.testerUserId && String(user.config.testerUserId) !== String(me.id))
-  )
+  ) {
     throw new Error("The leased tester does not match the saved identity");
+  }
   const selected = checkChat ? await resolveTelegramChat(request, checkChat) : null;
   const access = selected ? await canSendToGroup(request, selected, me.id) : null;
   const chatId = requireChat ? await resolveTelegramChat(request, requireChat, true) : null;
@@ -195,13 +219,17 @@ export async function telegramStatus(request, user, version, { requireChat, chec
 async function canSendToGroup(request, chatId, testerId) {
   const chat = await request({ _: "getChat", chat_id: chatId });
   const kind = chat.type._;
-  if (kind === "chatTypePrivate") return false;
+  if (kind === "chatTypePrivate") {
+    return false;
+  }
   const deny = () => {
     throw new Error(
       "Telegram QA tester group access failed. Verify group membership and text permissions.",
     );
   };
-  if (!["chatTypeBasicGroup", "chatTypeSupergroup"].includes(kind) || chat.type.is_channel) deny();
+  if (!["chatTypeBasicGroup", "chatTypeSupergroup"].includes(kind) || chat.type.is_channel) {
+    deny();
+  }
   const { status } = await request({
     _: "getChatMember",
     chat_id: chatId,
@@ -215,25 +243,33 @@ async function canSendToGroup(request, chatId, testerId) {
       "chatMemberStatusMember",
       "chatMemberStatusRestricted",
     ].includes(member)
-  )
+  ) {
     deny();
+  }
   if (
     ["chatMemberStatusCreator", "chatMemberStatusRestricted"].includes(member) &&
     status.is_member !== true
-  )
+  ) {
     deny();
+  }
   if (kind === "chatTypeBasicGroup") {
     const group = await request({ _: "getBasicGroup", basic_group_id: chat.type.basic_group_id });
-    if (group.is_active !== true) deny();
+    if (group.is_active !== true) {
+      deny();
+    }
   }
-  if (member === "chatMemberStatusCreator" || member === "chatMemberStatusAdministrator")
+  if (member === "chatMemberStatusCreator" || member === "chatMemberStatusAdministrator") {
     return true;
+  }
   if (
     member === "chatMemberStatusRestricted" &&
     status.permissions?.can_send_basic_messages !== true
-  )
+  ) {
     deny();
-  if (chat.permissions?.can_send_basic_messages === true) return true;
+  }
+  if (chat.permissions?.can_send_basic_messages === true) {
+    return true;
+  }
   if (kind === "chatTypeSupergroup") {
     const info = await request({
       _: "getSupergroupFullInfo",
@@ -244,8 +280,9 @@ async function canSendToGroup(request, chatId, testerId) {
       info.unrestrict_boost_count > 0 &&
       Number.isInteger(info.my_boost_count) &&
       info.my_boost_count >= info.unrestrict_boost_count
-    )
+    ) {
       return true;
+    }
   }
-  deny();
+  return deny();
 }

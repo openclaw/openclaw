@@ -4,8 +4,9 @@ process.umask(0o077);
 try {
   const result = await runTelegramUserCommand(process.argv.slice(2));
   console.log(JSON.stringify(result));
-  if (result.ok === false || result.actionError || result.recordingComplete === false)
+  if (result.ok === false || result.actionError || result.recordingComplete === false) {
     process.exitCode = 1;
+  }
 } catch (error) {
   // Syntax errors may quote a private config fragment. TDLib's 406 responses
   // also cannot be shown to the operator.

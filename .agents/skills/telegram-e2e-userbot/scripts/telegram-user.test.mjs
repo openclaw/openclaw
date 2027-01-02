@@ -33,7 +33,9 @@ function fixture(t) {
       const queue = ["authorizationStateWaitTdlibParameters", client.auth];
       return {
         async next() {
-          if (!queue.length) return { done: true };
+          if (!queue.length) {
+            return { done: true };
+          }
           return {
             done: false,
             value: { _: "updateAuthorizationState", authorization_state: { _: queue.shift() } },
@@ -171,7 +173,9 @@ test("the ordinary missing-chat path refreshes the main list exactly once", asyn
   const seen = [];
   const id = await resolveTelegramChat(async (request, timeout) => {
     seen.push([request._, timeout]);
-    if (seen.length === 1) fail(400, "Chat not found");
+    if (seen.length === 1) {
+      fail(400, "Chat not found");
+    }
     if (seen.length === 2) {
       assert.deepEqual(request.chat_list, { _: "chatListMain" });
       fail(404, "end");
@@ -193,21 +197,28 @@ test("credential lookup exhausts real pages on both lists before reporting a mis
     const result = resolveTelegramChat(
       async (request) => {
         if (request._ === "getChat") {
-          if (page === 4 && found) return { id: -9 };
+          if (page === 4 && found) {
+            return { id: -9 };
+          }
           fail(400, "Chat not found");
         }
         assert.equal(request._, "loadChats");
         assert.equal(request.limit, 100);
         seen.push(request.chat_list._);
         page++;
-        if (page === 3 || page === 5) fail(404, "end of list");
+        if (page === 3 || page === 5) {
+          fail(404, "end of list");
+        }
         return { _: "ok" };
       },
       "-9",
       true,
     );
-    if (found) assert.equal(await result, -9);
-    else await assert.rejects(result, /\[credential_state_missing_group\]/u);
+    if (found) {
+      assert.equal(await result, -9);
+    } else {
+      await assert.rejects(result, /\[credential_state_missing_group\]/u);
+    }
     assert.deepEqual(seen, [
       "chatListMain",
       "chatListMain",
@@ -292,7 +303,10 @@ test("group writes require active membership and text access, without a probe se
       "1.8.71",
       { checkChat: "-10" },
     );
-    if (expected === null) await assert.rejects(run, /group access failed/u);
-    else assert.equal((await run).testerGroupWriteAccess, expected);
+    if (expected === null) {
+      await assert.rejects(run, /group access failed/u);
+    } else {
+      assert.equal((await run).testerGroupWriteAccess, expected);
+    }
   }
 });

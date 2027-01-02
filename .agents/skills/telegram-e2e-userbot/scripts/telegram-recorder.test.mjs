@@ -92,18 +92,22 @@ test("TDLib closure settles the active action and saves an incomplete observatio
     const sends = [];
     let now = startedAt;
     options.client.invoke = async (request) => {
-      if (request._ === "getChat") return getChat(request);
+      if (request._ === "getChat") {
+        return getChat(request);
+      }
       sends.push(request.input_message_content.text.text);
       dispatched.resolve();
       if (phase === "submission") {
-        return new Promise((_, reject) =>
-          options.client.once("close", () => reject(new Error("Client was closed"))),
-        );
+        return new Promise((_, reject) => {
+          options.client.once("close", () => reject(new Error("Client was closed")));
+        });
       }
       return phase === "confirmation" ? pending(15) : message(baseId, "");
     };
     const first = { type: "send", text: "first", atMs: 0 };
-    if (phase === "reply") first.awaitReply = { text: "answer" };
+    if (phase === "reply") {
+      first.awaitReply = { text: "answer" };
+    }
     const later = { type: "send", text: "later", atMs: phase === "scheduled" ? 5_000 : 0 };
     const observing = phase === "observation" || phase === "complete";
     const run = recordSelectedChat({
@@ -118,7 +122,9 @@ test("TDLib closure settles the active action and saves an incomplete observatio
       _: "updateNewMessage",
       message: message(baseId + 1, "before close"),
     });
-    if (phase === "complete") now += 30_000;
+    if (phase === "complete") {
+      now += 30_000;
+    }
     // tdl emits close before broadcasting the terminal authorization update.
     options.client.emit("close");
     options.client.emit("update", {
@@ -171,7 +177,9 @@ test("dispatches a templated text action once and records the exact submitted te
   const requests = [];
   let now = 1_234_567_890_999;
   options.client.invoke = async (request) => {
-    if (request._ === "getChat") return getChat(request);
+    if (request._ === "getChat") {
+      return getChat(request);
+    }
     requests.push(request);
     now += 2; // The receipt arrives in the next second.
     options.client.emit("update", success(99, baseId + 1));
@@ -225,7 +233,9 @@ test("a native pending send that times out leaves an unknown outcome and never r
   const getChat = options.client.invoke;
   const requests = [];
   options.client.invoke = async (request) => {
-    if (request._ === "getChat") return getChat(request);
+    if (request._ === "getChat") {
+      return getChat(request);
+    }
     requests.push(request);
     return pending(15);
   };
@@ -252,7 +262,9 @@ test("native text replies select the previous confirmed ID and the requested for
   const getChat = options.client.invoke;
   const requests = [];
   options.client.invoke = async (request) => {
-    if (request._ === "getChat") return getChat(request);
+    if (request._ === "getChat") {
+      return getChat(request);
+    }
     requests.push(request);
     return message(baseId + requests.length, "", { topic_id: request.topic_id });
   };
@@ -290,13 +302,13 @@ test("native text replies select the previous confirmed ID and the requested for
 
 test("preflights the entire scenario before admitting a first native send", async (t) => {
   const options = fixture(t);
-  for (const [fields, failure] of [
-    [{ photo: options.root }, /photo file/u],
-    [{ photos: ["one"] }, /2-10/u],
-    [{ photos: [join(options.root, "missing"), "two"] }, /ENOENT/u],
-    [{ photo: "image.png", replyToSut: { text: "pick" } }, /text sends only/u],
-    [{ type: "forwardBurst", photo: "image.png" }, /private peer/u],
-    [{ type: "unsupported" }, /supported scenario action/u],
+  for (const { fields, failure } of [
+    { fields: { photo: options.root }, failure: /photo file/u },
+    { fields: { photos: ["one"] }, failure: /2-10/u },
+    { fields: { photos: [join(options.root, "missing"), "two"] }, failure: /ENOENT/u },
+    { fields: { photo: "image.png", replyToSut: { text: "pick" } }, failure: /text sends only/u },
+    { fields: { type: "forwardBurst", photo: "image.png" }, failure: /private peer/u },
+    { fields: { type: "unsupported" }, failure: /supported scenario action/u },
   ]) {
     await assert.rejects(
       recordSelectedChat({
@@ -498,7 +510,9 @@ test("an overdue send can only bind a reply first received after its dispatch", 
         message: message(id, "answer"),
       });
     options.client.invoke = async (request) => {
-      if (request._ === "getChat") return getChat(request);
+      if (request._ === "getChat") {
+        return getChat(request);
+      }
       calls.push(request.input_message_content.text.text);
       if (calls.length === 1) {
         first.resolve();
@@ -510,7 +524,9 @@ test("an overdue send can only bind a reply first received after its dispatch", 
         message_id: baseId + 3,
         new_content: message(0, "answer").content,
       });
-      if (fresh) receive(baseId + 4);
+      if (fresh) {
+        receive(baseId + 4);
+      }
       return message(baseId + 2, "");
     };
     const run = recordSelectedChat({
@@ -714,15 +730,17 @@ test("records every album receipt and waits for a fresh, quoted reply before pub
       });
       assert.equal(existsSync(join(options.root, "1")), false);
       sent.push(replyTo);
-      if (action.photos)
+      if (action.photos) {
         return { _: "messages", messages: [message(baseId, ""), message(baseId + 1, "")] };
+      }
       const reply = { _: "messageReplyToMessage", message_id: baseId + 2, chat_id: chatId };
       for (const candidate of [
         message(baseId + 3, "answer"),
         message(baseId + 4, "answer", { reply_to: reply, sender_id: { user_id: 99 } }),
         message(baseId + 5, "draft🍊", { reply_to: reply }),
-      ])
+      ]) {
         options.client.emit("update", { _: "updateNewMessage", message: candidate });
+      }
       options.client.emit("update", {
         _: "updateMessageContent",
         chat_id: chatId,
@@ -850,7 +868,9 @@ function nativeFixture(t) {
     });
   const invoke = (run) => {
     client.invoke = async (request) => {
-      if (request._ === "getChat") return getChat(request);
+      if (request._ === "getChat") {
+        return getChat(request);
+      }
       requests.push(request);
       return run(request, requests.length);
     };
@@ -970,7 +990,9 @@ test("preserves rich quote blocks and fails before a missing selection can send"
     message: { is_full: true, blocks: [{ _: "richTextPlain", text: "pick one 👋 now" }] },
   };
   invoke((request, n) => {
-    if (n === 1) add(message(8, "", { content: rich }));
+    if (n === 1) {
+      add(message(8, "", { content: rich }));
+    }
     return message(baseId + n, "");
   });
   const result = await recordSelectedChat({
@@ -1060,7 +1082,9 @@ test("waits for a new button and records missing, failed and timed-out clicks wi
     const { options, requests, invoke, add } = nativeFixture(t);
     invoke((request, n) => {
       if (request._ === "getCallbackQueryAnswer") {
-        if (phase === "expired") return new Promise(() => {});
+        if (phase === "expired") {
+          return new Promise(() => {});
+        }
         throw Object.assign(new Error("must not display"), { code: 406 });
       }
       return message(baseId + n, "");
@@ -1157,7 +1181,9 @@ test("forwards only a new matching SUT text followed by a photo and confirms bot
   const { options, invoke, add, photo, requests } = nativeFixture(t);
   const image = { content: { _: "messagePhoto" } };
   invoke((request, n) => {
-    if (n === 1) add(message(5, "here"));
+    if (n === 1) {
+      add(message(5, "here"));
+    }
     if (request._ === "forwardMessages") {
       const forwarded = (id) => message(id, "", { forward_info: { _: "messageForwardInfo" } });
       return { _: "messages", messages: [forwarded(baseId + 2), forwarded(baseId + 3)] };
@@ -1209,7 +1235,9 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
   for (const phase of ["publish", "missing", "partial", "copy"]) {
     const { options, invoke, add, photo, requests } = nativeFixture(t);
     invoke((request, n) => {
-      if (n === 1) return message(baseId, "");
+      if (n === 1) {
+        return message(baseId, "");
+      }
       add(message(14, "late"));
       return {
         _: "messages",
@@ -1224,9 +1252,13 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
         { type: "send", text: "never" },
       ],
       postForwardSources: async () => {
-        if (phase === "publish") throw new Error("publisher unavailable");
+        if (phase === "publish") {
+          throw new Error("publisher unavailable");
+        }
         add(message(9, "here"));
-        if (phase !== "missing") add(message(11, "", { content: { _: "messagePhoto" } }));
+        if (phase !== "missing") {
+          add(message(11, "", { content: { _: "messagePhoto" } }));
+        }
       },
     });
     const sent = ["partial", "copy"].includes(phase);
@@ -1234,7 +1266,9 @@ test("distinguishes missing forward sources from an uncertain receipt and keeps 
     assert.deepEqual(result.sentMessageIds, [baseId]);
     assert.equal(result.actions[1].sendOutcome, sent ? "unknown" : "not-sent");
     assert.equal(result.actions[1].actionType, "forwardBurst");
-    if (sent) assert.equal(result.sutRevisionTexts.at(-1), "late");
+    if (sent) {
+      assert.equal(result.sutRevisionTexts.at(-1), "late");
+    }
     assert.equal(options.client.listenerCount("update"), 0);
     assert.equal(json(join(options.root, "action-failure.json")).error, result.actionError);
   }

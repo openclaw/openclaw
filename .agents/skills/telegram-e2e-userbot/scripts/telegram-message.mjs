@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 
 export function photoFile(path) {
   const file = realpathSync.native(path.startsWith("~/") ? homedir() + path.slice(1) : path);
-  if (!statSync(file).isFile()) throw new Error("Expected a photo file");
+  if (!statSync(file).isFile()) {
+    throw new Error("Expected a photo file");
+  }
   return file;
 }
 
@@ -36,16 +38,22 @@ function formattedText(text, username) {
 }
 
 export function inputQuote(target, { quote, quoteBold = [] }) {
-  if (!quote) return null;
+  if (!quote) {
+    return null;
+  }
   const position = target.text.indexOf(quote);
-  if (position < 0) throw new Error("replyToSut.quote is not in the target message");
+  if (position < 0) {
+    throw new Error("replyToSut.quote is not in the target message");
+  }
   const entities = quoteBold
     .map((span) => {
       const offset = quote.indexOf(span);
-      if (offset < 0) throw new Error("replyToSut.quoteBold is not in the quote");
+      if (offset < 0) {
+        throw new Error("replyToSut.quoteBold is not in the quote");
+      }
       return { _: "textEntity", offset, length: span.length, type: { _: "textEntityTypeBold" } };
     })
-    .sort((a, b) => a.offset - b.offset);
+    .toSorted((a, b) => a.offset - b.offset);
   if (target.contentType !== "messageRichMessage") {
     return { _: "inputTextQuote", position, text: { _: "formattedText", text: quote, entities } };
   }
@@ -54,12 +62,18 @@ export function inputQuote(target, { quote, quoteBold = [] }) {
   const texts = [];
   let cursor = 0;
   for (const { offset, length } of entities) {
-    if (offset < cursor) throw new Error("replyToSut.quoteBold contains overlapping spans");
-    if (offset > cursor) texts.push(plain(quote.slice(cursor, offset)));
+    if (offset < cursor) {
+      throw new Error("replyToSut.quoteBold contains overlapping spans");
+    }
+    if (offset > cursor) {
+      texts.push(plain(quote.slice(cursor, offset)));
+    }
     cursor = offset + length;
     texts.push({ _: "richTextBold", text: plain(quote.slice(offset, cursor)) });
   }
-  if (cursor < quote.length) texts.push(plain(quote.slice(cursor)));
+  if (cursor < quote.length) {
+    texts.push(plain(quote.slice(cursor)));
+  }
   return {
     _: "inputTextQuote",
     position,
