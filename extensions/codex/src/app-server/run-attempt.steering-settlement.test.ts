@@ -464,7 +464,7 @@ it("keeps an earlier answer that only the finished turn reports, next to a tool 
   );
   const tool = messages.findIndex((message) => message.role === "toolResult");
   const texts = messages.map(messageText);
-  expect(tool).toBeGreaterThan(texts.indexOf(prefixText));
+  expect(texts.slice(0, tool)).toContain(prefixText);
   expect(texts.slice(tool + 1)).toEqual([unlabeled.text, codaText]);
 });
 

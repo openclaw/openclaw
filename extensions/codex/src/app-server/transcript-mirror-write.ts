@@ -301,7 +301,18 @@ function prepareMirrorMessage(
     ownsRun && isSavedAnswerIdentity(mirrorIdentity, params.runMirrorIdentityPrefix)
       ? prepare &&
         ((answer, sourceText) => ({
-          ...prepare({ ...answer, stopReason: "stop", endTurn: false }, sourceText),
+          ...prepare(
+            {
+              ...answer,
+              stopReason: "stop",
+              endTurn: false,
+              ...(mirrorIdentity?.startsWith(`${params.runMirrorIdentityPrefix}assistant:answer:`)
+                ? { phase: "final_answer" }
+                : {}),
+            },
+            sourceText,
+          ),
+          phase: undefined,
           stopReason: answer.stopReason,
           endTurn: answer.endTurn,
         }))

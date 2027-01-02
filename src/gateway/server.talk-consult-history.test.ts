@@ -767,6 +767,26 @@ it.each([
   },
 );
 
+it.each([
+  ["part", false],
+  ["part", true],
+  ["whole", true],
+] as const)(
+  "keeps the full answer when a call closes on a %s saved early (after final: %s)",
+  async (savedEarly, afterFinal) => {
+    const { runTalkRelayCloseHistory } =
+      await import("./server.talk-relay-history.test-support.js");
+    await runTalkRelayCloseHistory({
+      ...parityFixture(),
+      disposition: "detach",
+      afterFinal,
+      spokenReplacement: false,
+      pendingFollowUp: false,
+      savedEarly,
+    });
+  },
+);
+
 it("dispatches permitted native actions once per logical request across text and Talk", async () => {
   const { runTalkNativeActionParity } = await import("./server.talk-native-action.test-support.js");
   await runTalkNativeActionParity(parityFixture());

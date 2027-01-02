@@ -111,7 +111,7 @@ describe("buildCodexMessagesSnapshot", () => {
       expect(result.lastAssistant).toBeUndefined();
       expect(result.currentAttemptAssistant).toMatchObject({ turnId: "turn-1" });
       expect(prefix[0]).not.toHaveProperty("turnId");
-      expect(prefix.map(readMirrorIdentity)).toEqual(["turn-1:assistant:earlier-answer"]);
+      expect(prefix.map(readMirrorIdentity)).toEqual(["turn-1:assistant:answer:earlier-answer"]);
     },
   );
 
@@ -152,7 +152,7 @@ describe("buildCodexMessagesSnapshot", () => {
 
     const [saved] = saveAnswersForSteer(projector);
     expect(saved).toMatchObject({ content: fixture.text("Half and more") });
-    expect(saved && readMirrorIdentity(saved)).toBe("turn-1:assistant:draft:segment:1");
+    expect(saved && readMirrorIdentity(saved)).toBe("turn-1:assistant:answer:draft:segment:1");
   });
 
   it("retains distinct completed item identities across steers without replaying the terminal answer", async () => {
@@ -167,7 +167,7 @@ describe("buildCodexMessagesSnapshot", () => {
     await fixture.delta(projector, "Still writing.", pending.id);
 
     expect(saveAnswersForSteer(projector).map(readMirrorIdentity)).toEqual([
-      "turn-1:assistant:pending:segment:0",
+      "turn-1:assistant:answer:pending:segment:0",
     ]);
     expect(saveAnswersForSteer(projector)).toEqual([]);
 
@@ -175,16 +175,16 @@ describe("buildCodexMessagesSnapshot", () => {
     const completed = { ...pending, text: "Still writing. More after steer." };
     await fixture.complete(projector, completed);
     expect(saveAnswersForSteer(projector).map(readMirrorIdentity)).toEqual([
-      "turn-1:assistant:pending:segment:1",
+      "turn-1:assistant:answer:pending:segment:1",
     ]);
     await fixture.finish(projector, [completed]);
     const result = fixture.result(projector);
     expect(result.assistantTexts).toEqual([]);
     expect(result.messagesSnapshot.slice(1).map(readMirrorIdentity)).toEqual([
-      "turn-1:assistant:answer-a",
-      "turn-1:assistant:answer-b",
-      "turn-1:assistant:pending:segment:0",
-      "turn-1:assistant:pending:segment:1",
+      "turn-1:assistant:answer:answer-a",
+      "turn-1:assistant:answer:answer-b",
+      "turn-1:assistant:answer:pending:segment:0",
+      "turn-1:assistant:answer:pending:segment:1",
     ]);
   });
 
