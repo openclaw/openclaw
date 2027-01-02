@@ -286,7 +286,11 @@ describe("transient outbox delivery recovery", () => {
     admitHostQueueItems(host);
     await resumeStoredChatOutboxes(host);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionId, expectedLeafEntryId: "original" });
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      sessionId,
+      expectedSessionId: sessionId,
+      expectedLeafEntryId: "original",
+    });
   });
 
   it("sends the next message waiting in another chat after the first is refused", async () => {

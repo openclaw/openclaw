@@ -71,7 +71,7 @@ export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQu
 export function namesQueuedConversation(item: ChatQueueItem): boolean {
   return (
     item.offlineTarget !== undefined ||
-    (!item.intent && Boolean(item.sessionId) && item.expectedLeafEntryId !== undefined)
+    (Boolean(item.sessionId) && item.expectedLeafEntryId !== undefined)
   );
 }
 
