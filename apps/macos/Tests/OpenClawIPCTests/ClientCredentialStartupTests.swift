@@ -168,6 +168,41 @@ struct ClientCredentialStartupTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
     }
 
+    @Test func `doctor agent schema refusal requires a compatible app`() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        var environment = fixture.environment
+        environment["TEST_EXIT_CODE"] = "1"
+        environment["TEST_STDERR"] =
+            "Doctor refused to continue because 6 OpenClaw database schema(s) are newer than this build. " +
+            "agent database for agent example /fixture/openclaw-agent.sqlite uses schema 50; " +
+            "this build supports 48; writer build 2026.12.26."
+
+        do {
+            try await ClientCredentialStartup.prepare(
+                root: fixture.executionRoot,
+                configURL: fixture.configURL,
+                bundle: fixture.bundle,
+                profile: AppProfile(environment: [:]),
+                environment: environment)
+            Issue.record("An incompatible build was admitted to credential startup")
+        } catch {
+            #expect(error.localizedDescription.contains("schema 50"))
+            #expect(error.localizedDescription.contains("schema 48"))
+            let alert = AppDelegate.credentialStartupAlert(for: error, installedService: nil)
+            #expect(alert.title == "OpenClaw app update required")
+            #expect(alert.message == error.localizedDescription)
+        }
+        #expect(!FileManager.default.fileExists(atPath: fixture.externalMarker.path))
+    }
+
+    @Test func `unrelated schema text is not a newer OpenClaw schema refusal`() {
+        #expect(NewerStateSchemaError(diagnostic: "Unrelated tool uses schema 50; this build supports 48.") == nil)
+        #expect(NewerStateSchemaError(
+            diagnostic: "Doctor refused to continue because 1 OpenClaw database schema(s) are newer than this build. " +
+                "agent database /fixture uses schema 48; this build supports 48; writer build test.") == nil)
+    }
+
     @Test func `startup waits out state maintenance and admits unchanged credentials`() async throws {
         let root = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: root) }
