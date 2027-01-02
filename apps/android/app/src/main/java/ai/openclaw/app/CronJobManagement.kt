@@ -24,7 +24,17 @@ data class GatewayCronRunSummary(
   val deliveryStatus: String?,
   val sessionKey: String?,
   val model: String?,
-)
+  val runAtMs: Long? = null,
+  val deliveryChannel: String? = null,
+  val deliveryError: String? = null,
+  val fileProblem: Boolean = false,
+) {
+  val startedAtMs: Long
+    get() = runAtMs ?: ts
+}
+
+internal val GatewayCronRunSummary.key: String
+  get() = runId ?: "$ts"
 
 sealed interface GatewayCronRunHistoryState {
   data object Idle : GatewayCronRunHistoryState
@@ -36,12 +46,59 @@ sealed interface GatewayCronRunHistoryState {
   data class Loaded(
     val id: String,
     val runs: List<GatewayCronRunSummary>,
-  ) : GatewayCronRunHistoryState
+    val nextOffset: Int? = null,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
+    val loadingOlder: Boolean = false,
+    val olderFailed: Boolean = false,
+  ) : GatewayCronRunHistoryState {
+    val busy: Boolean
+      get() = refreshing || loadingOlder
+  }
 
   data class Error(
     val id: String,
-    val message: String,
   ) : GatewayCronRunHistoryState
+}
+
+internal data class GatewayCronRunPage(
+  val runs: List<GatewayCronRunSummary>,
+  val nextOffset: Int?,
+)
+
+internal fun GatewayCronRunHistoryState.loading(
+  jobId: String,
+  older: Boolean = false,
+): GatewayCronRunHistoryState =
+  (this as? GatewayCronRunHistoryState.Loaded)
+    ?.takeIf { it.id == jobId }
+    ?.copy(refreshing = !older, loadingOlder = older, refreshFailed = false, olderFailed = false)
+    ?: GatewayCronRunHistoryState.Loading(jobId)
+
+internal fun GatewayCronRunHistoryState.failed(
+  jobId: String,
+  older: Boolean = false,
+): GatewayCronRunHistoryState =
+  (this as? GatewayCronRunHistoryState.Loaded)
+    ?.takeIf { it.id == jobId }
+    ?.copy(refreshing = false, loadingOlder = false, refreshFailed = !older, olderFailed = older)
+    ?: GatewayCronRunHistoryState.Error(jobId)
+
+internal fun GatewayCronRunHistoryState.withPage(
+  jobId: String,
+  page: GatewayCronRunPage,
+  older: Boolean = false,
+): GatewayCronRunHistoryState {
+  val current = (this as? GatewayCronRunHistoryState.Loaded)?.takeIf { it.id == jobId }
+  if (older && current != null) {
+    val runs = (current.runs + page.runs).distinctBy { it.key }
+    return GatewayCronRunHistoryState.Loaded(jobId, runs, page.nextOffset)
+  }
+  val known = page.runs.mapTo(mutableSetOf()) { it.key }
+  val overlap = current?.runs?.any { it.key in known } == true
+  if (current == null || !overlap) return GatewayCronRunHistoryState.Loaded(jobId, page.runs, page.nextOffset)
+  val runs = page.runs + current.runs.filterNot { it.key in known }
+  return GatewayCronRunHistoryState.Loaded(jobId, runs, if (current.nextOffset == null) null else runs.size)
 }
 
 enum class GatewayCronAction {
@@ -497,20 +554,42 @@ internal fun parseGatewayCronRunOutcome(root: JsonObject?): GatewayCronRunOutcom
   return GatewayCronRunOutcome.Skipped(reason)
 }
 
+internal fun parseGatewayCronRunPage(root: JsonObject?): GatewayCronRunPage =
+  GatewayCronRunPage(
+    runs = parseGatewayCronRunHistory(root?.get("entries") as? JsonArray),
+    nextOffset = root.long("nextOffset")?.takeIf { it in 1L..Int.MAX_VALUE.toLong() }?.toInt(),
+  )
+
+private val cronFileTools = setOf("read", "write", "edit", "apply_patch")
+private val cronFileErrorPattern = Regex("\\b(ENOENT|EACCES|EISDIR|ENOTDIR|no such file|workspace file)\\b", RegexOption.IGNORE_CASE)
+
 internal fun parseGatewayCronRunHistory(entries: JsonArray?): List<GatewayCronRunSummary> =
   entries
     .mapObjects { value ->
       val ts = value.long("ts") ?: return@mapObjects null
+      val status = value.nonBlankString("status")
+      val error = value.nonBlankString("error")
+      val diagnostics = value["diagnostics"].asObjectOrNull()
+      val delivery = value["delivery"].asObjectOrNull()
+      val target = delivery?.get("resolved").asObjectOrNull() ?: delivery?.get("intended").asObjectOrNull()
+      val failedTool =
+        (diagnostics?.get("entries") as? JsonArray)
+          .mapObjects { entry -> entry.nonBlankString("toolName")?.takeIf { entry.nonBlankString("severity") == "error" } }
+          .firstOrNull()
       GatewayCronRunSummary(
         ts = ts,
         runId = value.nonBlankString("runId"),
-        status = value.nonBlankString("status"),
+        status = status,
         summary = value.nonBlankString("summary"),
-        error = value.nonBlankString("error"),
+        error = error ?: diagnostics.nonBlankString("summary")?.takeIf { status != "ok" },
         durationMs = value.long("durationMs"),
         deliveryStatus = value.nonBlankString("deliveryStatus"),
         sessionKey = value.nonBlankString("sessionKey"),
         model = value.nonBlankString("model"),
+        runAtMs = value.long("runAtMs"),
+        deliveryChannel = if (target.nonBlankString("source") == "last") "last" else target.nonBlankString("channel"),
+        deliveryError = value.nonBlankString("deliveryError"),
+        fileProblem = error != null && (failedTool in cronFileTools || cronFileErrorPattern.containsMatchIn(error)),
       )
     }
 

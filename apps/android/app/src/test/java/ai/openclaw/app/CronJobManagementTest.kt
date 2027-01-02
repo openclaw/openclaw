@@ -237,6 +237,38 @@ class CronJobManagementTest {
   }
 
   @Test
+  fun olderRunsAppendOnceAndAFailedPageKeepsWhatIsShown() {
+    fun page(
+      ids: List<String>,
+      nextOffset: Int?,
+    ) = GatewayCronRunPage(ids.map { emptyRun(it) }, nextOffset)
+
+    val first = GatewayCronRunHistoryState.Idle.withPage("job", page(listOf("c", "b"), 2))
+    val failed = first.loading("job", older = true).failed("job", older = true) as GatewayCronRunHistoryState.Loaded
+    assertTrue(failed.olderFailed)
+    assertEquals(listOf("c", "b"), failed.runs.map { it.runId })
+
+    val older = failed.withPage("job", page(listOf("b", "a"), null), older = true)
+    val refreshed = older.withPage("job", page(listOf("d", "c"), 2)) as GatewayCronRunHistoryState.Loaded
+    assertEquals(listOf("d", "c", "b", "a"), refreshed.runs.map { it.runId })
+    assertNull(refreshed.nextOffset)
+    assertEquals(GatewayCronRunHistoryState.Loading("other"), refreshed.loading("other"))
+  }
+
+  private fun emptyRun(id: String) =
+    GatewayCronRunSummary(
+      ts = 1L,
+      runId = id,
+      status = "ok",
+      summary = null,
+      error = null,
+      durationMs = null,
+      deliveryStatus = null,
+      sessionKey = null,
+      model = null,
+    )
+
+  @Test
   fun invalidSpecSkipRefreshesPersistedDiagnosticsWithoutRefreshingOtherSkips() {
     assertTrue(cronRunShouldRefresh(GatewayCronRunOutcome.Started(runId = "run-1")))
     assertTrue(
