@@ -116,6 +116,45 @@ describe.each(["ordinary", "queued"] as const)("%s automation final delivery", (
 
     expect((await prepare(lane, context)).map((payload) => payload.text)).toEqual(row.expected);
   });
+
+  it("keeps a cron wake unthreaded and honors explicit iMessage reply tags", async () => {
+    const event = { kind: "internal_system", sourceTool: "cron" } as const;
+    const followupRun = createMockFollowupRun({
+      originatingChannel: "imessage",
+      originatingTo: "chat_id:123",
+      originatingReplyToMode: "all",
+      messageId: "wake-occurrence-1",
+      messageIdChannel: "imessage",
+      run: {
+        messageProvider: "imessage",
+        inputProvenance: event,
+      },
+    });
+    const { replyOperation } = createMockReplyOperation();
+    const context = createTestFinalizationContext(followupRun, replyOperation);
+    context.replyToChannel = "imessage";
+    context.replyToMode = "all";
+    context.sessionCtx = {
+      Provider: "imessage",
+      Surface: "imessage",
+      OriginatingChannel: "imessage",
+      OriginatingTo: "chat_id:123",
+      ReplyToMode: "all",
+      InternalTurnSource: "event",
+      InputProvenance: event,
+      MessageSid: followupRun.messageId,
+    };
+    context.execution.result.payloads = [
+      { text: "The timer is done." },
+      { text: "[[reply_to:msg-guid-42]] Follow-up note." },
+    ];
+
+    const prepared = await prepare(lane, context);
+    expect(prepared.map(({ text, replyToId }) => ({ text, replyToId }))).toEqual([
+      { text: "The timer is done.", replyToId: undefined },
+      { text: "Follow-up note.", replyToId: "msg-guid-42" },
+    ]);
+  });
 });
 
 it("posts an exec wake as a top-level final while retaining an explicit Talk quote", async () => {

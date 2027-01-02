@@ -562,6 +562,12 @@ describe("follow-up delivery channel boundary", () => {
       provenance: { kind: "internal_system", sourceTool: "restart-sentinel" },
       expected: null,
     },
+    {
+      name: "channel-owned policy with a session-event occurrence ID",
+      origin: "imessage",
+      provenance: { kind: "internal_system", sourceTool: "cron" },
+      expected: null,
+    },
   ])("routes the queued final without a live dispatcher: $name", async (testCase) => {
     const owned = createChannelPlugin("imessage");
     owned.threading = {
