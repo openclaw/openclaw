@@ -128,7 +128,12 @@ struct ChatInfoAutomations: View {
         } content: {
             self.card
         }
-        .task(id: [self.app.operatorAuthorityGeneration, self.attempt]) {
+        .task(id: [
+            self.app.operatorAuthorityGeneration,
+            self.attempt,
+            self.catalog.accessRevision,
+            self.catalog.allowsSavedThumbnails ? 1 : 0,
+        ]) {
             self.failed = false
             let page = await self.visit.loadAutomations(in: self.app)
             guard !Task.isCancelled else { return }
