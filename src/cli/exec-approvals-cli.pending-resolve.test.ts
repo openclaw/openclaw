@@ -190,37 +190,6 @@ describe("exec approvals pending and resolve CLI", () => {
     expect(call?.[2]).toEqual({ limit: 25 });
   });
 
-  it("requests a review by grant ID without approving or running the automation", async () => {
-    const command = "/bin/bash -lc ./report.sh";
-    callGatewayFromCli.mockResolvedValueOnce(
-      pendingEntry(
-        "review-1",
-        {
-          command,
-          agentId: "main",
-          cwd: "/workspace",
-          host: "gateway",
-          warningText: LOGIN_APPROVAL_WARNING + "\nNothing runs now.",
-          loginOperation: "a".repeat(64),
-          scope: { kind: "standing-grant", automation: "nightly", command },
-        },
-        50,
-      ),
-    );
-    await runApprovalsCommand(["approvals", "grants", "renew", "grant-1"]);
-    expect(callGatewayFromCli.mock.calls.map(([method, , args]) => [method, args])).toEqual([
-      ["exec.approval.grants.renew", { grantId: "grant-1" }],
-    ]);
-    expectOutput(
-      "review-1",
-      "nightly",
-      command,
-      "/workspace",
-      "Nothing runs now.",
-      "allow-always --reviewed-login",
-    );
-  });
-
   it.each(["10junk", "3651"])(
     "rejects an invalid grant lifetime without resolving the approval (%s)",
     async (expiresInDays) => {

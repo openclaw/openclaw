@@ -37,7 +37,6 @@ import { batchStateDomainPublications } from "../state/state-domain-publication.
 import { prepareOperatorApprovalPendingView } from "./operator-approval-pending-view.js";
 import type {
   CronStandingGrantLookupInput,
-  CronStandingGrantUseInput,
   ConsumeCronStandingGrantResult,
 } from "./operator-approval-standing-grants.types.js";
 import {
@@ -450,7 +449,7 @@ export function validateCronStandingGrant(params: CronStandingGrantLookupInput &
 
 export function consumeCronStandingGrant(
   context: OpenClawStateWorkerContext,
-  input: CronStandingGrantUseInput & { recordUse: boolean },
+  input: CronStandingGrantLookupInput & { recordUse: boolean },
   assertCurrent: () => void,
 ): Promise<ConsumeCronStandingGrantResult> {
   return execute("operatorApprovals.consumeCronGrant", { ...input, assertCurrent }, { context });

@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "../agents/mcp-codex-tool-approval.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { AgentRunApprovalClosureReason } from "../infra/agent-run-approval-leases.js";
@@ -147,14 +146,6 @@ export function createGatewayAuxHandlers(
         cronJobId: source.jobId,
         jobConfigRevision: source.jobConfigRevision,
         operationBinding,
-        ...(source.renewal
-          ? {
-              renewal: {
-                ...source.renewal,
-                defaultAgentId: tryResolveAmbientOwnerAgentId(getRuntimeConfig()),
-              },
-            }
-          : {}),
       };
     },
   );
@@ -492,7 +483,6 @@ export function createGatewayAuxHandlers(
       "exec.approval.waitDecision": execApprovalHandler("exec.approval.waitDecision"),
       "exec.approval.resolve": execApprovalHandler("exec.approval.resolve"),
       "exec.approval.grants.list": execApprovalHandler("exec.approval.grants.list"),
-      "exec.approval.grants.renew": execApprovalHandler("exec.approval.grants.renew"),
       "exec.approval.grants.revoke": execApprovalHandler("exec.approval.grants.revoke"),
       "plugin.approval.list": pluginApprovalHandler("plugin.approval.list"),
       "plugin.approval.request": pluginApprovalHandler("plugin.approval.request"),

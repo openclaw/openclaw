@@ -424,7 +424,7 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
 });
 
 it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
-  "requires informed renewal of a login script grant without spending the previous grant",
+  "keeps an existing login script grant until a reviewed binding supersedes it",
   async () => {
     vi.stubEnv("BASH_ENV", undefined);
     vi.stubEnv("ENV", undefined);
@@ -440,7 +440,8 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
       process.platform,
       { useCache: false },
     );
-    const { job } = await prepareCronRun(true, null, undefined, command);
+    const { job } = await prepareCronRun(false);
+    const revision = resolveCronJobConfigRevision(job);
     approvalDecisionMock.mockResolvedValue("deny");
     const result = await runCron(command);
     expect(result.deniedResult?.details.status).toBe("failed");
@@ -448,12 +449,24 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     expect(method).toBe("exec.approval.request");
     expect(request?.loginOperation).toMatch(/^[0-9a-f]{64}$/u);
     expect(request?.warningText).toContain("even if what runs at startup changes.");
-    expect(request?.warningText).toContain("only this automation");
-    expect(request?.unavailableDecisions).toBeUndefined();
-    expect(await readGrantUseCounts()).toEqual([0]);
-    const operation = request?.loginOperation;
-    await mintStandingGrant(resolveCronJobConfigRevision(job), null, undefined, command, operation);
+    expect(request?.unavailableDecisions).toEqual(["allow-always"]);
     callGatewayToolMock.mockClear();
+    await mintStandingGrant(revision, null, undefined, command);
+    const script = path.join(workdir, "report.sh");
+    const original = fs.readFileSync(script);
+    for (const count of [1, 2]) {
+      const scheduled = await runCron(command, true);
+      expectApproved(scheduled);
+      await expect(scheduled.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+      scheduled.initiateSpawn?.(() => {});
+      expect(await readGrantUseCounts()).toEqual([count]);
+      fs.appendFileSync(script, "echo edited\n");
+    }
+    fs.writeFileSync(script, original);
+    const racing = await runCron(command, true);
+    expectApproved(racing);
+    await mintStandingGrant(revision, null, undefined, command, request?.loginOperation);
+    expect((await racing.revalidateBeforeExecution?.())?.details.status).toBe("failed");
     const granted = await runCron(command);
     expectApproved(granted);
     expect(callGatewayToolMock).not.toHaveBeenCalled();
@@ -461,15 +474,18 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     granted.initiateSpawn?.(() => {});
     const used = await listCronStandingGrants();
     const old = used.find((grant) => grant.mintedByApprovalId === "cron-approval-1");
-    expect(old?.useCount).toBe(0);
-    expect(used.find((grant) => grant.mintedByApprovalId === "cron-renewal")?.useCount).toBe(1);
+    expect(old?.useCount).toBe(2);
+    const current = used.find((grant) => grant.mintedByApprovalId === "cron-renewal");
+    expect(current?.useCount).toBe(1);
 
     const pending = await runCron(command);
     expectApproved(pending);
-    fs.appendFileSync(path.join(workdir, "report.sh"), "echo changed\n");
+    fs.appendFileSync(script, "echo changed\n");
     expect((await pending.revalidateBeforeExecution?.())?.details.status).toBe("failed");
+    expect((await runCron(command, true)).deniedResult?.details.status).toBe("failed");
     expect(await listCronStandingGrants()).toEqual(used);
-    await revokeCronStandingGrant({ grantId: old!.grantId, revokedBy: "operator" });
+    fs.writeFileSync(script, original);
+    await revokeCronStandingGrant({ grantId: current!.grantId, revokedBy: "operator" });
     const stopped = await runCron(command, true);
     const explanation = stopped.deniedResult?.content[0];
     expect(explanation).toMatchObject({ text: expect.stringContaining("one run") });

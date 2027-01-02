@@ -4,7 +4,6 @@ import { segmentsForInspection } from "../infra/command-analysis/risks.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import { matchLoginApproval, hasWholeLoginRule } from "../infra/exec-approvals-allow-always.js";
-import { LOGIN_AUTOMATION_RENEWAL_WARNING } from "../infra/exec-approvals-core.js";
 import {
   type AllowAlwaysPersistenceDecision,
   commitExecAuthorizationLocked,
@@ -41,6 +40,7 @@ import { hasPosixShellStartupBeforeInlineCommand } from "../infra/exec-wrapper-r
 import {
   extractShellWrapperInlineCommand,
   hasSegmentLoginStartup,
+  hasPosixLoginStartup,
 } from "../infra/shell-wrapper-resolution.js";
 import {
   LOGIN_APPROVAL_WARNING,
@@ -51,6 +51,7 @@ import {
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
 import { captureApprovedCwdSnapshot } from "../infra/system-run-cwd-binding.js";
+import { hasLiteralShellWords } from "../infra/system-run-shell-file-operand.js";
 import {
   GatewayDrainingError,
   runWithGatewayIndependentRootWorkAdmission,
@@ -72,10 +73,7 @@ import {
   buildExecApprovalTurnSourceContext,
   registerExecApprovalRequestForHostOrThrow,
 } from "./bash-tools.exec-approval-request.js";
-import {
-  prepareCronScriptRenewal,
-  prepareCronStandingGrantConsumption,
-} from "./bash-tools.exec-cron-grant.js";
+import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-grant.js";
 import {
   buildGatewayExecApprovalFollowupSummary,
   createGatewayExecDenial,
@@ -547,7 +545,6 @@ export async function processGatewayAllowlist(
     params.command === params.command.trim() &&
     params.workdir === params.workdir.trim() &&
     isBoundLoginScript(params.command, login.binding);
-  let checkLegacyGrant: Awaited<ReturnType<typeof prepareCronScriptRenewal>>;
   const cronStandingGrantEligible =
     policyRequiresAsk &&
     hostAsk !== "always" &&
@@ -565,21 +562,20 @@ export async function processGatewayAllowlist(
         cronExecutionSource,
         hostPolicy,
         login?.operation,
+        Boolean(
+          login &&
+          !params.pty &&
+          !params.approvalTransport &&
+          !allowlistEval.uncertainCwd &&
+          analysisOk &&
+          params.command === params.command.trim() &&
+          params.workdir === params.workdir.trim() &&
+          allowlistEval.segments.length === 1 &&
+          allowlistEval.segments.every(
+            (segment) => hasPosixLoginStartup(segment.argv) && hasLiteralShellWords(segment),
+          ),
+        ),
       );
-      if (
-        !consumeGrant &&
-        scheduledScript &&
-        evaluationPolicySnapshot.allowAlways !== false &&
-        allowAlwaysPersistence.kind !== "one-shot" &&
-        !requiresAllowlistPlanApproval
-      ) {
-        checkLegacyGrant = await prepareCronScriptRenewal(
-          params,
-          cronExecutionSource,
-          hostPolicy,
-          login.operation,
-        );
-      }
     } catch {
       consumeGrant = undefined;
     }
@@ -688,7 +684,7 @@ export async function processGatewayAllowlist(
   const approvalAllowAlwaysPersistence =
     params.approvalTransport ||
     (scheduledLogin && !verifiedJob) ||
-    (requiresOneShot && !checkLegacyGrant) ||
+    requiresOneShot ||
     (requiresAllowlistPlanApproval && allowAlwaysPersistence.kind === "patterns")
       ? ONE_SHOT_ALLOW_ALWAYS
       : allowAlwaysPersistence;
@@ -876,9 +872,6 @@ export async function processGatewayAllowlist(
     }
 
     if (login) {
-      if (checkLegacyGrant) {
-        params.warnings.unshift(LOGIN_AUTOMATION_RENEWAL_WARNING);
-      }
       params.warnings.unshift(LOGIN_APPROVAL_WARNING);
       if (login.oneShotDirectory) {
         params.warnings.push(LOGIN_DIRECTORY_WARNING);
@@ -927,23 +920,7 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: async (approvalId) => {
-        if (!checkLegacyGrant || !cronExecutionSource) {
-          return registerGatewayApproval(approvalId);
-        }
-        cronExecutionSource.pendingScriptRenewals ??= new Map();
-        const renewals = cronExecutionSource.pendingScriptRenewals;
-        const validate = checkLegacyGrant;
-        renewals.set(
-          approvalId,
-          async (binding) => !(await resolveApprovalDrift()) && (await validate(binding)),
-        );
-        try {
-          return await registerGatewayApproval(approvalId);
-        } finally {
-          renewals.delete(approvalId);
-        }
-      },
+      register: registerGatewayApproval,
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,

@@ -5,23 +5,14 @@ export type CronStandingGrantMintSpec = {
   cronJobId: string;
   jobConfigRevision: string;
   operationBinding: string;
-  renewal?: {
-    grantId: string;
-    mintedByApprovalId: string;
-    operationBinding: string;
-    defaultAgentId?: string;
-  };
 };
 
-export type CronStandingGrantUseInput = CronStandingGrantMintSpec & {
+export type CronStandingGrantLookupInput = CronStandingGrantMintSpec & {
   handle: CronRunReceiptHandle;
+  legacyLoginBindings?: readonly string[];
   expectedGrant?: { grantId: string; mintedByApprovalId: string };
   nowMs?: number;
 };
-
-export type CronStandingGrantLookupInput =
-  | CronStandingGrantUseInput
-  | { renewGrantId: string; defaultAgentId?: string; replacementBinding?: string };
 
 export type CronStandingGrantRecord = CronStandingGrantMintSpec & {
   grantId: string;

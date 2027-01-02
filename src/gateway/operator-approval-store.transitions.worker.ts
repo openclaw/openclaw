@@ -12,10 +12,7 @@ import type {
 } from "../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import type { CronStandingGrantMintSpec } from "./operator-approval-standing-grants.types.js";
-import {
-  canRenewCronStandingGrantLocked,
-  mintCronStandingGrantLocked,
-} from "./operator-approval-standing-grants.worker.js";
+import { mintCronStandingGrantLocked } from "./operator-approval-standing-grants.worker.js";
 import { operatorApprovalTerminalFields } from "./operator-approval-store.fields.js";
 import { operatorApprovalPublication } from "./operator-approval-store.publication.js";
 import {
@@ -114,21 +111,15 @@ export function resolveOperatorApprovalInDatabase(params: {
     if (!Array.prototype.includes.call(record.presentation.allowedDecisions, params.decision)) {
       return { outcome: "decision-not-allowed", record };
     }
-    if (params.decision === "allow-always" && params.standingGrant) {
-      const grant = params.standingGrant;
-      const policy = resolveExecApprovalsFromFileInternal({
+    if (
+      params.decision === "allow-always" &&
+      params.standingGrant &&
+      !resolveExecApprovalsFromFileInternal({
         file: snapshotFromExecApprovalsDatabase(database.db).file,
-        agentId: grant.agentId,
-      }).agent;
-      if (
-        !policy.allowAlways ||
-        (grant.renewal &&
-          (policy.security === "deny" ||
-            policy.ask === "always" ||
-            !canRenewCronStandingGrantLocked(database.db, grant)))
-      ) {
-        return { outcome: "decision-not-allowed", record };
-      }
+        agentId: params.standingGrant.agentId,
+      }).agent.allowAlways
+    ) {
+      return { outcome: "decision-not-allowed", record };
     }
 
     const auditTimestampMs = clampAuditTimestamp(nowMs, record.createdAtMs);

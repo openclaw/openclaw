@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { stableStringify } from "@openclaw/normalization-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Selectable } from "kysely";
-import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronJobGrantDefinitionRevision } from "../cron/store/job-config-codec.js";
 import {
@@ -32,7 +33,6 @@ import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-featur
 import type {
   CronStandingGrantMintSpec,
   CronStandingGrantLookupInput,
-  CronStandingGrantUseInput,
   CronStandingGrantRecord,
   ConsumeCronStandingGrantResult,
   CronStandingGrantListing,
@@ -214,29 +214,47 @@ export function lookupCronStandingGrantInDatabase(
     if (!tableExists(db, STANDING_GRANT_TABLE)) {
       return { outcome: "no-grant" };
     }
-    const renewal = "renewGrantId" in params;
-    if (renewal && recordUse) {
-      return { outcome: "receipt-not-current" };
-    }
-    const nowMs = renewal ? Date.now() : (params.nowMs ?? Date.now());
+    const nowMs = params.nowMs ?? Date.now();
     const stateDb = getNodeSqliteKysely<StandingGrantDatabase>(db);
-    const query = stateDb.selectFrom(STANDING_GRANT_TABLE).selectAll();
-    const grant = executeSqliteQueryTakeFirstSync(
-      db,
-      renewal
-        ? query.where("grant_id", "=", params.renewGrantId)
-        : query
-            .where("agent_id", "=", params.agentId)
-            .where("cron_job_id", "=", params.cronJobId)
-            .where("operation_binding", "=", params.operationBinding)
-            .orderBy("created_at_ms", "desc")
-            .orderBy("grant_id", "desc")
-            .limit(1),
-    );
+    const jobGrants = stateDb
+      .selectFrom(STANDING_GRANT_TABLE)
+      .where("agent_id", "=", params.agentId)
+      .where("cron_job_id", "=", params.cronJobId);
+    const findGrant = (binding: string) =>
+      executeSqliteQueryTakeFirstSync(
+        db,
+        jobGrants
+          .selectAll()
+          .where("operation_binding", "=", binding)
+          .orderBy("created_at_ms", "desc")
+          .orderBy("grant_id", "desc")
+          .limit(1),
+      );
+    let grant = findGrant(params.operationBinding);
+    const legacy = params.legacyLoginBindings;
+    if (!grant && legacy) {
+      for (const binding of legacy) {
+        grant = findGrant(binding);
+        if (grant) {
+          break;
+        }
+      }
+      if (grant) {
+        const bindings = executeSqliteQuerySync(db, jobGrants.select("operation_binding")).rows;
+        for (const row of bindings) {
+          const saved: unknown = JSON.parse(row.operation_binding);
+          if (isRecord(saved) && "loginOperation" in saved) {
+            const { loginOperation: _, ...invocation } = saved;
+            if (legacy.includes(stableStringify(invocation))) {
+              return { outcome: "no-grant" };
+            }
+          }
+        }
+      }
+    }
     if (
       !grant ||
-      (!renewal &&
-        params.expectedGrant &&
+      (params.expectedGrant &&
         (grant.grant_id !== params.expectedGrant.grantId ||
           grant.minted_by_approval_id !== params.expectedGrant.mintedByApprovalId))
     ) {
@@ -248,50 +266,24 @@ export function lookupCronStandingGrantInDatabase(
     if (grant.expires_at_ms !== null && grant.expires_at_ms <= nowMs) {
       return { outcome: "expired" };
     }
-    if (renewal && params.replacementBinding !== undefined) {
-      const conflict = executeSqliteQueryTakeFirstSync(
-        db,
-        stateDb
-          .selectFrom(STANDING_GRANT_TABLE)
-          .select("grant_id")
-          .where("agent_id", "=", grant.agent_id)
-          .where("cron_job_id", "=", grant.cron_job_id)
-          .where("operation_binding", "=", params.replacementBinding)
-          .where((eb) =>
-            eb.or([
-              eb("revoked_at_ms", "is not", null),
-              eb("expires_at_ms", "is", null),
-              eb("expires_at_ms", ">", nowMs),
-            ]),
-          )
-          .limit(1),
-      );
-      if (conflict) {
-        return { outcome: "no-grant" };
-      }
-    }
     const jobRows = executeSqliteQuerySync(
       db,
-      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", grant.cron_job_id).limit(2),
+      stateDb.selectFrom("cron_jobs").selectAll().where("job_id", "=", params.cronJobId).limit(2),
     ).rows;
     if (jobRows.length !== 1) {
       return { outcome: "job-missing" };
     }
     const loaded = loadedCronStoreFromRows(jobRows);
-    const job = loaded.store.jobs.find((entry) => entry.id === grant.cron_job_id);
+    const job = loaded.store.jobs.find((entry) => entry.id === params.cronJobId);
     if (!job) {
       return { outcome: "job-missing" };
     }
     const jobRow = jobRows[0]!;
     const saved = readJobWithSavedLogin(jobRow);
-    const revision = renewal ? grant.job_config_revision : params.jobConfigRevision;
     if (
       job.openClawIdSuspension ||
-      (renewal &&
-        (!job.enabled ||
-          tryResolveCronJobEffectiveAgentId(job, params.defaultAgentId) !== grant.agent_id)) ||
-      resolveCronJobConfigRevision(job) !== revision ||
-      (grant.job_config_revision !== revision &&
+      resolveCronJobConfigRevision(job) !== params.jobConfigRevision ||
+      (grant.job_config_revision !== params.jobConfigRevision &&
         (!saved || grant.job_config_revision !== hashCronJobConfig(saved)))
     ) {
       return { outcome: "job-revision-changed" };
@@ -321,25 +313,23 @@ export function lookupCronStandingGrantInDatabase(
     if (grantGeneration === null || jobGeneration === null || grantGeneration !== jobGeneration) {
       return { outcome: "job-revision-changed" };
     }
-    if (!renewal) {
-      const { handle } = params;
-      const facts = readCronRunReceiptCurrentFactsInDatabase(db, {
-        type: "cron.currentReceipt",
-        handle,
-        includeJob: false,
-        includeAvailability: true,
-      });
-      if (
-        !isDeepStrictEqual(facts.receipt, handle) ||
-        facts.deletionBlocked ||
-        handle.agentId !== params.agentId ||
-        handle.jobId !== params.cronJobId ||
-        handle.storeKey !== jobRow.store_key ||
-        handle.configRevision !== params.jobConfigRevision ||
-        (job.agentId !== undefined && job.agentId !== handle.agentId)
-      ) {
-        return { outcome: "receipt-not-current" };
-      }
+    const { handle } = params;
+    const facts = readCronRunReceiptCurrentFactsInDatabase(db, {
+      type: "cron.currentReceipt",
+      handle,
+      includeJob: false,
+      includeAvailability: true,
+    });
+    if (
+      !isDeepStrictEqual(facts.receipt, handle) ||
+      facts.deletionBlocked ||
+      handle.agentId !== params.agentId ||
+      handle.jobId !== params.cronJobId ||
+      handle.storeKey !== jobRow.store_key ||
+      handle.configRevision !== params.jobConfigRevision ||
+      (job.agentId !== undefined && job.agentId !== handle.agentId)
+    ) {
+      return { outcome: "receipt-not-current" };
     }
     const approvalRow = executeSqliteQueryTakeFirstSync(
       db,
@@ -391,42 +381,12 @@ export function lookupCronStandingGrantInDatabase(
   });
 }
 
-export function canRenewCronStandingGrantLocked(
-  db: EngineConnection,
-  grant: CronStandingGrantMintSpec,
-): boolean {
-  const { renewal } = grant;
-  if (!renewal) {
-    return false;
-  }
-  const current = lookupCronStandingGrantInDatabase(
-    db,
-    {
-      renewGrantId: renewal.grantId,
-      defaultAgentId: renewal.defaultAgentId,
-      replacementBinding: grant.operationBinding,
-    },
-    false,
-  );
-  return (
-    current.outcome === "consumed" &&
-    current.grant.agentId === grant.agentId &&
-    current.grant.cronJobId === grant.cronJobId &&
-    current.grant.jobConfigRevision === grant.jobConfigRevision &&
-    current.grant.mintedByApprovalId === renewal.mintedByApprovalId &&
-    current.grant.operationBinding === renewal.operationBinding
-  );
-}
-
 export function consumeCronStandingGrantInDatabase(
-  params: CronStandingGrantUseInput & {
+  params: CronStandingGrantLookupInput & {
     recordUse: boolean;
     databaseOptions?: OpenClawStateDatabaseOptions;
   },
 ): ConsumeCronStandingGrantResult {
-  if (!params.handle || "renewGrantId" in params) {
-    return { outcome: "receipt-not-current" };
-  }
   return runOpenClawStateWriteTransaction(
     ({ db }) => lookupCronStandingGrantInDatabase(db, params, params.recordUse),
     params.databaseOptions,

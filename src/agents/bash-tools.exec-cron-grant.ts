@@ -11,22 +11,20 @@ import { lookupCronRunExecSource, type CronRunExecSource } from "../infra/cron-r
 import { prepareCronExecHostPolicyUse } from "../infra/exec-approvals-cron-policy.js";
 import type { ProcessGatewayAllowlistParams } from "./bash-tools.exec-host-gateway.types.js";
 
-type GrantParams = Pick<
-  ProcessGatewayAllowlistParams,
-  | "runId"
-  | "command"
-  | "workdir"
-  | "requestedEnv"
-  | "legacyScratchRequestedEnv"
-  | "bypassHostApprovalFloors"
->;
-type HostPolicy = Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">;
-
-async function findCronGrant(
-  params: GrantParams,
+export async function prepareCronStandingGrantConsumption(
+  params: Pick<
+    ProcessGatewayAllowlistParams,
+    | "runId"
+    | "command"
+    | "workdir"
+    | "requestedEnv"
+    | "legacyScratchRequestedEnv"
+    | "bypassHostApprovalFloors"
+  >,
   source: CronRunExecSource,
-  hostPolicy: HostPolicy,
+  hostPolicy: Pick<Parameters<typeof prepareCronExecHostPolicyUse>[1], "security" | "ask">,
   loginOperation?: string,
+  preserveLoginGrant = false,
 ) {
   const authority = source.standingGrantAuthority;
   if (!authority || !params.runId) {
@@ -34,16 +32,27 @@ async function findCronGrant(
   }
   const runId = params.runId;
   const { context } = authority;
+  const binding = (env: Record<string, string> | undefined, operation?: string) =>
+    buildCronExecOperationBinding({
+      command: params.command,
+      cwd: params.workdir,
+      env,
+      loginOperation: operation,
+    });
   const lookup = {
     agentId: source.agentId,
     cronJobId: source.jobId,
     jobConfigRevision: source.jobConfigRevision,
-    operationBinding: buildCronExecOperationBinding({
-      command: params.command,
-      loginOperation,
-      cwd: params.workdir,
-      env: params.requestedEnv,
-    }),
+    operationBinding: binding(params.requestedEnv, loginOperation),
+    legacyLoginBindings:
+      loginOperation && preserveLoginGrant
+        ? [
+            binding(params.requestedEnv),
+            ...(params.legacyScratchRequestedEnv
+              ? [binding(params.legacyScratchRequestedEnv)]
+              : []),
+          ]
+        : undefined,
     handle: { ...authority.handle },
   };
   const policy = await prepareCronExecHostPolicyUse(context, {
@@ -69,11 +78,7 @@ async function findCronGrant(
       });
     initial = await validate();
     if (!loginOperation && initial.outcome === "no-grant" && params.legacyScratchRequestedEnv) {
-      const legacyBinding = buildCronExecOperationBinding({
-        command: params.command,
-        cwd: params.workdir,
-        env: params.legacyScratchRequestedEnv,
-      });
+      const legacyBinding = binding(params.legacyScratchRequestedEnv);
       if (legacyBinding !== lookup.operationBinding) {
         lookup.operationBinding = legacyBinding;
         initial = await validate();
@@ -92,53 +97,6 @@ async function findCronGrant(
     grantId: initial.grant.grantId,
     mintedByApprovalId: initial.grant.mintedByApprovalId,
   };
-  return { context, policy, lookup, expectedGrant, assertOccurrence };
-}
-
-export async function prepareCronScriptRenewal(
-  params: GrantParams,
-  source: CronRunExecSource,
-  hostPolicy: HostPolicy,
-  loginOperation: string,
-) {
-  const operation = buildCronExecOperationBinding({
-    command: params.command,
-    cwd: params.workdir,
-    env: params.requestedEnv,
-    loginOperation,
-  });
-  const findLegacy = async () => {
-    const match = await findCronGrant(params, source, hostPolicy);
-    match?.policy.release();
-    return match?.expectedGrant;
-  };
-  const legacy = await findLegacy();
-  if (!legacy) {
-    return undefined;
-  }
-  return async (binding: string) => {
-    if (binding !== operation) {
-      return false;
-    }
-    const current = await findLegacy();
-    return (
-      current?.grantId === legacy.grantId &&
-      current.mintedByApprovalId === legacy.mintedByApprovalId
-    );
-  };
-}
-
-export async function prepareCronStandingGrantConsumption(
-  params: GrantParams,
-  source: CronRunExecSource,
-  hostPolicy: HostPolicy,
-  loginOperation?: string,
-) {
-  const match = await findCronGrant(params, source, hostPolicy, loginOperation);
-  if (!match) {
-    return undefined;
-  }
-  const { context, policy, lookup, expectedGrant, assertOccurrence } = match;
   let consumed: CronStandingGrantRecord | undefined;
   let terminal = false;
   let ready = false;

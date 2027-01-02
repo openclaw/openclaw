@@ -49,7 +49,6 @@ import {
 import { resolveSystemRunApprovalRequestContext } from "../../infra/system-run-approval-context.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { normalizeCommandSpans } from "../../shared/exec-approval-command-spans.js";
-import { ApprovalMutationRefusedError } from "../exec-approval-authority.js";
 import type { ExecApprovalManager } from "../exec-approval-manager.js";
 import { prepareExecApprovalParticipation } from "../exec-approval-participation.js";
 import { InvalidApprovalIdError } from "../exec-approval-registration.js";
@@ -420,21 +419,6 @@ export function createExecApprovalHandlers(
           }
           throw error;
         }
-        const checkRenewal = cronRunExecSource?.pendingScriptRenewals?.get(record.id);
-        if (checkRenewal) {
-          record.persistAllowAlways = async (guard) => {
-            guard.assertCurrent();
-            if (
-              !request.cronOperationBinding ||
-              !(await checkRenewal(request.cronOperationBinding))
-            ) {
-              throw new ApprovalMutationRefusedError(
-                "This automation or its script approval changed. Run the automation again to review it.",
-              );
-            }
-            guard.assertCurrent();
-          };
-        }
         record.participation = await prepareExecApprovalParticipation(
           trustedAgentRuntime,
           runtimeConfig,
@@ -541,76 +525,6 @@ export function createExecApprovalHandlers(
         };
       });
       respond(true, { grants }, undefined);
-    },
-    "exec.approval.grants.renew": async (options) => {
-      using authority = createApprovalRequestAuthority(options);
-      const { params, respond, client, context } = options;
-      if (
-        !assertValidParams(
-          params,
-          validateExecApprovalGrantsRevokeParams,
-          "exec.approval.grants.renew",
-          respond,
-        )
-      ) {
-        return;
-      }
-      const { prepareLoginGrantRenewal } = await import("../exec-approval-grant-renewal.js");
-      const prepare = (assertCurrent: () => void) =>
-        prepareLoginGrantRenewal(params.grantId, context.getRuntimeConfig(), assertCurrent);
-      const request = await prepare(authority.assertCurrent);
-      authority.assertCurrent();
-      if (!request) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.INVALID_REQUEST,
-            "Cannot verify this grant for advance renewal. Connect a reviewer for the next enabled run and review login startup then.",
-          ),
-        );
-        return;
-      }
-      const timeoutMs = DEFAULT_EXEC_APPROVAL_TIMEOUT_MS;
-      const record = manager.create(request, timeoutMs);
-      record.persistAllowAlways = async (guard) => {
-        const current = await prepare(() => guard.assertCurrent());
-        guard.assertCurrent();
-        if (
-          !current ||
-          current.cronOperationBinding !== request.cronOperationBinding ||
-          current.cronExecutionSource?.jobConfigRevision !==
-            request.cronExecutionSource?.jobConfigRevision
-        ) {
-          throw new ApprovalMutationRefusedError(
-            "The automation, command or permission changed. Request a new review.",
-          );
-        }
-      };
-      bindApprovalRequesterMetadata({ record, client });
-      await manager.register(record, timeoutMs, authority.assertCommitCurrent);
-      authority.assertCurrent();
-      const { command, host, cwd, agentId, loginOperation, warningText, allowedDecisions, scope } =
-        request;
-      respond(
-        true,
-        {
-          id: record.id,
-          createdAtMs: record.createdAtMs,
-          expiresAtMs: record.expiresAtMs,
-          request: {
-            command,
-            host,
-            cwd,
-            agentId,
-            loginOperation,
-            warningText,
-            allowedDecisions,
-            scope,
-          },
-        },
-        undefined,
-      );
     },
     "exec.approval.grants.revoke": async (options) => {
       using authority = createApprovalRequestAuthority(options);

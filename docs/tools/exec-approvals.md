@@ -537,34 +537,21 @@ grant in its native config; remove that separately.
 
 ## Standing grants for automations
 
-<Steps>
-  <Step title="Before upgrading">
-    `openclaw approvals grants list --limit 500` can omit grants or shorten commands.
-    Cross-check `openclaw automations list --all` and `openclaw automations show <id>`.
-    `cron.enabled: false` pauses **all** automatic runs. Leave jobs enabled.
-    [Manual runs](/cli/cron#manual-runs) have real effects.
-  </Step>
-  <Step title="Review after upgrading">
-    `openclaw approvals grants renew <grant-id>` shows the job, command, directory
-    and startup effects without executing. To authorize this revision, run
-    `openclaw approvals resolve <review-id> allow-always --reviewed-login`.
-  </Step>
-  <Step title="Restore scheduling">
-    If renewal is unavailable (disabled jobs, environment overrides), connect a Control UI
-    reviewer before resuming. Restore `cron.enabled`. Review next run if prompted.
-    Chat and TUI can't review automations. Unanswered requests fail.
-    Writable login scripts need matching grants for **Always allow**. Otherwise approve each run.
-  </Step>
-</Steps>
+**Always allow** covers the same Gateway job, agent, command, working directory
+and environment. Pausing preserves grants. Deleting or redefining the job invalidates them.
 
 ### Scope
 
-Schedules reuse grants silently. Forced noninteractive mode can block saved direct commands.
-Devices can't prompt.
-Heredocs, writable direct scripts and strict inline evaluation need fresh approval.
+Existing explicit login grants survive upgrades. An older grant for `bash -lc ./report.sh`
+still runs edited scripts. Startup files can change what runs. Revoke to review changes.
+Executable rules alone don't authorize login startup.
 
-Deleting or redefining automations invalidates grants.
-Command, directory and environment must match. Renewal also binds shell, script path and contents.
+New login approvals check shell and script. A mismatch can't reactivate older grants.
+New writable scripts, heredocs and strict inline evaluation need approval each time.
+
+Without clear permission a run can be missed. Connect a Control UI reviewer and
+[retry](/cli/cron#manual-runs). Chat and TUI can't approve automations.
+Devices can't prompt. Noninteractive mode can block saved direct commands.
 
 ### Grant lifetime
 
