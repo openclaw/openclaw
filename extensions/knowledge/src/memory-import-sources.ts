@@ -32,6 +32,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   REMEMBER_ITEMS_MAX,
   RememberItem,
+  type PassageLines,
   type RememberResult,
 } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -255,6 +256,60 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
   return { ...learning, items };
 }
 
+export function importPassages({ excerpt, items }: MemoryImportLearning): MemoryImportLearning[] {
+  const passages: MemoryImportLearning[] = [];
+  for (const { excerpt: own = excerpt, ...item } of items) {
+    const last = passages.at(-1);
+    if (last?.excerpt === own) {
+      last.items.push(item);
+    } else {
+      passages.push({ excerpt: own, items: [item] });
+    }
+  }
+  return passages;
+}
+
+export function groupPassages(
+  passages: readonly MemoryImportLearning[],
+): [MemoryImportLearning, ...MemoryImportLearning[]][] {
+  const groups: [MemoryImportLearning, ...MemoryImportLearning[]][] = [];
+  let itemCount = 0;
+  let excerptBytes = 0;
+  for (const passage of passages) {
+    const group = groups.at(-1);
+    const bytes = Buffer.byteLength(passage.excerpt);
+    if (
+      group &&
+      itemCount + passage.items.length <= REMEMBER_ITEMS_MAX &&
+      excerptBytes + 1 + bytes <= REMEMBER_EXCERPT_MAX_BYTES
+    ) {
+      group.push(passage);
+      itemCount += passage.items.length;
+      excerptBytes += 1 + bytes;
+    } else {
+      groups.push([passage]);
+      itemCount = passage.items.length;
+      excerptBytes = bytes;
+    }
+  }
+  return groups;
+}
+
+export function citedPublication(passages: readonly MemoryImportLearning[]) {
+  const items: RememberItem[] = [];
+  const lines: PassageLines[number][] = [];
+  let start = 1;
+  for (const passage of passages) {
+    const end = start + passage.excerpt.split(/\r?\n/u).length - 1;
+    for (const { sourceRelativeDates: _relative, ...item } of passage.items) {
+      items.push(item);
+      lines.push({ start_line: start, end_line: end });
+    }
+    start = end + 1;
+  }
+  return { excerpt: passages.map((passage) => passage.excerpt).join("\n"), items, lines };
+}
+
 const nullableString = Type.Union([Type.String(), Type.Null()]);
 const relativeEvidence = Type.Union([Type.Null(), relativeDate]);
 const claimKinds = RememberItem.properties.kind.anyOf.map((kind) => kind.const);
@@ -318,7 +373,7 @@ export const memoryNoteExtraction = {
     if (!items.length && typeof value.noDurableFacts === "string" && value.noDurableFacts.trim()) {
       return { noDurableFacts: value.noDurableFacts.trim().slice(0, 500) };
     }
-    const batches: MemoryImportLearning[] = [];
+    const passages: MemoryImportLearning[] = [];
     let incomplete = false;
     for (const item of items) {
       if (!isRecord(item) || !Check(RememberItem.properties.kind, item.kind)) {
@@ -401,13 +456,22 @@ export const memoryNoteExtraction = {
         }
         Object.assign(claim, candidate);
       }
-      let batch = batches.at(-1);
-      if (batch?.excerpt !== excerpt || batch.items.length === REMEMBER_ITEMS_MAX) {
-        batch = { excerpt, items: [] };
-        batches.push(batch);
+      let passage = passages.at(-1);
+      if (passage?.excerpt !== excerpt || passage.items.length === REMEMBER_ITEMS_MAX) {
+        passage = { excerpt, items: [] };
+        passages.push(passage);
       }
-      batch.items.push(claim);
+      passage.items.push(claim);
     }
+    const batches = groupPassages(passages).map(([first, ...rest]) => ({
+      excerpt: first.excerpt,
+      items: [
+        ...first.items,
+        ...rest.flatMap(({ excerpt, items: claims }) =>
+          claims.map((claim) => ({ ...claim, excerpt })),
+        ),
+      ],
+    }));
     if (!batches.length && !incomplete) {
       throw new Error("Couldn’t extract facts from this note.");
     }
@@ -674,8 +738,8 @@ export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
-  excerpt?: string,
-): Promise<{ path: string; sha256?: string; offset?: number } | undefined> {
+  excerpts?: readonly string[],
+): Promise<{ path: string; sha256?: string; offsets?: number[] } | undefined> {
   const workspace = memoryImportWorkspaceDir(tool);
   if (tool.sandbox) {
     const { sourceRoot } = createSandboxMemoryDiscovery(tool, tool.sandbox, signal, workspace);
@@ -695,17 +759,27 @@ done
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
 [ "$2" = hash ] || LC_ALL=C awk '
-  FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; at = index(window, quote)
-    if (at) { print bytes - length(tail) + at - 1; found = 1; exit }
-    bytes += length($0) + 1
-    tail = substr(window, length(window) - length(quote) + 2) }
-  END { exit !found }' - "$1"`,
+  BEGIN { total = missing = split(ARGV[1], size, " "); ARGV[1] = ""; n = 1 }
+  FILENAME == "-" {
+    quote[n] = quote[n] sep $0; sep = "\\n"
+    if (++lines == size[n]) { n++; lines = 0; sep = "" }
+    next
+  }
+  { for (i = 1; i <= total; i++) {
+      if (i in offset) continue
+      window = tail[i] $0 "\\n"; at = index(window, quote[i])
+      if (at) { offset[i] = bytes - length(tail[i]) + at - 1; missing--; continue }
+      tail[i] = substr(window, length(window) - length(quote[i]) + 2)
+    }
+    if (!missing) exit
+    bytes += length($0) + 1 }
+  END { if (missing) exit 1; for (i = 1; i <= total; i++) print offset[i] }' "$3" - "$1"`,
         "memory-import",
         path.posix.resolve(sourceRoot, file.path),
-        excerpt === undefined ? "hash" : "quote",
+        excerpts ? "quote" : "hash",
+        (excerpts ?? []).map((excerpt) => excerpt.split("\n").length).join(" "),
       ],
-      input: excerpt,
+      input: excerpts?.map((excerpt) => `${excerpt}\n`).join(""),
       signal,
     });
     if (result.code === 3) {
@@ -716,11 +790,11 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    const [sum, offset] = result.stdout.trim().split(/\r?\n/u);
+    const [sum, ...offsets] = result.stdout.trim().split(/\r?\n/u);
     return {
       path: file.path,
       sha256: sum?.split(/\s+/, 1)[0],
-      ...(offset && { offset: Number(offset) }),
+      ...(excerpts && { offsets: offsets.map(Number) }),
     };
   }
   if (!workspace || tool.sandboxed) {
@@ -767,39 +841,43 @@ sha256sum < "$1"
     input = createReadStream(absolutePath, { fd: opened.fd, signal });
   }
   const hash = createHash("sha256");
-  const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
+  const needles = (excerpts ?? []).map((excerpt) => Buffer.from(excerpt));
+  const overlap = Math.max(0, ...needles.map((needle) => needle.length - 1));
+  const offsets = needles.map(() => -1);
   let tail: Buffer = Buffer.alloc(0);
-  let offset: number | undefined;
   let size = 0;
   for await (const bytes of input) {
     hash.update(bytes);
-    if (needle && offset === undefined) {
+    if (offsets.includes(-1)) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      const at = window.indexOf(needle);
-      if (at >= 0) {
-        offset = size - tail.length + at;
+      for (const [n, needle] of needles.entries()) {
+        const at = offsets[n] === -1 ? window.indexOf(needle) : -1;
+        if (at >= 0) {
+          offsets[n] = size - tail.length + at;
+        }
       }
       size += bytes.length;
-      tail = window.subarray(Math.max(0, window.length - needle.length + 1));
+      tail = window.subarray(Math.max(0, window.length - overlap));
     }
   }
-  if (needle && offset === undefined) {
+  if (offsets.includes(-1)) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex"), ...(needle && { offset }) };
+  return { path: file.path, sha256: hash.digest("hex"), ...(excerpts && { offsets }) };
 }
 
 export async function verifyMemoryImportSource(
   tool: OpenClawPluginToolContext,
   file: { path: string; sha256?: string },
-  excerpt: string | undefined,
+  excerpts: readonly string[] | undefined,
   signal?: AbortSignal,
-) {
+): Promise<{ sha256?: string; offsets?: number[] }> {
   if (
-    excerpt !== undefined &&
-    (!excerpt.trim() || Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES)
+    excerpts?.some(
+      (excerpt) => !excerpt.trim() || Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES,
+    )
   ) {
     throw new Error("Provide a nonempty verbatim excerpt within the Knowledge excerpt limit.");
   }
@@ -809,17 +887,17 @@ export async function verifyMemoryImportSource(
   ) {
     if (
       file.sha256 &&
-      createHash("sha256")
-        .update(excerpt ?? "")
-        .digest("hex") !== file.sha256
+      (excerpts ?? [""]).some(
+        (excerpt) => createHash("sha256").update(excerpt).digest("hex") !== file.sha256,
+      )
     ) {
       throw new Error(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined };
+    return { sha256: file.sha256, offsets: file.sha256 ? excerpts?.map(() => 0) : undefined };
   }
-  const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
+  const found = await resolveMemoryImportFile(file, tool, signal, excerpts);
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }

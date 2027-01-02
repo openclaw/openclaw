@@ -21,12 +21,16 @@ import {
 } from "./limits.js";
 import { Maintenance } from "./maintenance.js";
 import { buildKnowledgeMemoryFlushPlan } from "./memory-flush.js";
+import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import {
   assertMemoryImportPathsSelected,
+  citedPublication,
   dailyNoteClaims,
+  groupPassages,
   hasMemorySourceSelection,
   importLanceDbMemories,
+  importPassages,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
   memoryNoteExtraction,
@@ -57,6 +61,7 @@ import {
   NOTHING_SAVED,
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
+  type RememberResult,
 } from "./remember-contract.js";
 import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
@@ -576,7 +581,7 @@ export function createKnowledgeService(
         const finishing =
           input.operation === "complete" || input.operation === "save" ? input : undefined;
         const decision = finishing?.result;
-        const learning = decision && "items" in decision ? decision : undefined;
+        const passages = decision && "items" in decision ? importPassages(decision) : undefined;
         const reviewReason =
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
@@ -585,7 +590,7 @@ export function createKnowledgeService(
         const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
         const result = await withStore(
           context,
-          learning ? "write" : "progress",
+          passages ? "write" : "progress",
           async (runtime, access) => {
             const checkedSource: unknown =
               finishing && typeof observe === "function"
@@ -630,7 +635,7 @@ export function createKnowledgeService(
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
-            let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
+            let source: { sha256?: string; offsets?: number[] } | undefined = finishing?.file;
             if (finishing && decision) {
               if (!hasMemorySourceSelection(selection)) {
                 throw new Error("Use the file-only import for this source.");
@@ -638,7 +643,7 @@ export function createKnowledgeService(
               source = await verifyMemoryImportSource(
                 tool,
                 finishing.file,
-                learning?.excerpt,
+                passages?.map((passage) => passage.excerpt),
                 context.signal,
               );
             }
@@ -649,6 +654,26 @@ export function createKnowledgeService(
               );
               const key = (path: string) =>
                 JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), path]);
+              const unfinishedKey = key(":unfinished-save");
+              const unfinished = await progress.lookup(unfinishedKey);
+              if (typeof unfinished === "string") {
+                const { receipt } = await runtime.client.call("mutation", access, {
+                  requestId: unfinished,
+                  includeFiles: false,
+                });
+                if (receipt && receipt.state !== "published") {
+                  const { state } = await runtime.client.call("resume", access, {
+                    requestId: unfinished,
+                  });
+                  if (state !== "published") {
+                    throw new Error(
+                      `Knowledge could not finish an interrupted import. Check request ${unfinished} before retrying. Nothing new was saved.`,
+                    );
+                  }
+                  runtime.client.invalidate();
+                }
+                await progress.delete(unfinishedKey);
+              }
               if (finishing) {
                 const { path, sha256 } = finishing.file;
                 const sourceKey = key(path);
@@ -656,7 +681,7 @@ export function createKnowledgeService(
                 if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
+                if (!passages && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -691,63 +716,93 @@ export function createKnowledgeService(
                 const pending = current?.pendingDates ?? [];
                 const settled = new Set(current?.settledClaims);
                 let counts;
-                if (learning) {
-                  const checked = dailyNoteClaims(path, learning);
-                  let results;
-                  if (checked.items.length) {
-                    const publication = {
-                      excerpt: checked.excerpt,
-                      items: checked.items.map(
-                        ({ sourceRelativeDates: _relative, ...item }) => item,
-                      ),
-                    };
-                    const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, publication]),
-                    );
-                    const saved = await runtime.client.call("remember", access, {
-                      value: {
-                        ...publication,
-                        attribution: Check(RememberInput.properties.attribution, path)
-                          ? path
-                          : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
-                        requestId,
-                      },
-                    });
-                    if (
-                      saved.items.length !== checked.items.length ||
-                      (saved.receipt && saved.receipt.state !== "published")
-                    ) {
-                      throw new Error(
-                        `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                if (passages) {
+                  const checked = passages.map((passage) => dailyNoteClaims(path, passage));
+                  const cited = checked.filter((passage) => passage.items.length);
+                  const results: RememberResult[] = [];
+                  if (cited.length) {
+                    const publish = async (
+                      group: MemoryImportLearning[],
+                    ): Promise<RememberResult[]> => {
+                      const { lines, ...publication } = citedPublication(group);
+                      const passageLines = group.length > 1 ? lines : undefined;
+                      const requestId = publicationRequestId(
+                        canonical([
+                          "memory-import",
+                          sourceKey,
+                          sha256,
+                          publication,
+                          ...(passageLines ? [passageLines] : []),
+                        ]),
                       );
+                      if (
+                        passageLines &&
+                        (await runtime.client.call("newRequestBlocked", access, { requestId }))
+                      ) {
+                        const replayed: RememberResult[] = [];
+                        for (const passage of group) {
+                          replayed.push(...(await publish([passage])));
+                        }
+                        return replayed;
+                      }
+                      await progress.register(unfinishedKey, requestId);
+                      const saved = await runtime.client.call("remember", access, {
+                        value: {
+                          ...publication,
+                          attribution: Check(RememberInput.properties.attribution, path)
+                            ? path
+                            : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
+                          requestId,
+                        },
+                        passageLines,
+                      });
+                      if (
+                        saved.items.length !== publication.items.length ||
+                        (saved.receipt && saved.receipt.state !== "published")
+                      ) {
+                        throw new Error(
+                          `Knowledge has not confirmed every item for ${path}. Check request ${requestId} before retrying. Its checkpoint has not advanced.`,
+                        );
+                      }
+                      await progress.delete(unfinishedKey);
+                      return saved.items;
+                    };
+                    for (const group of groupPassages(cited)) {
+                      results.push(...(await publish(group)));
                     }
-                    results = saved.items;
-                    const inserted = saved.items.filter(
+                    const inserted = results.filter(
                       (item) => item.status === "inserted" && !settled.has(item.id),
                     ).length;
-                    counts = { saved: inserted, alreadyKnown: saved.items.length - inserted };
+                    counts = { saved: inserted, alreadyKnown: results.length - inserted };
                   }
                   if (
                     pending.length ||
-                    checked.items.length !== learning.items.length ||
+                    checked.some(
+                      (passage, n) => passage.items.length !== passages[n]!.items.length,
+                    ) ||
                     finishing.operation === "save"
                   ) {
-                    await reconcileImportDates(
-                      pending,
-                      learning,
-                      checked.items,
-                      results ?? [],
-                      settled,
-                      async (query) => {
-                        const found = await runtime.client.call("lookup", access, {
-                          query,
-                          kind: "page",
-                          limit: 10,
-                        });
-                        return found.outcome === "found" ? found.hits[0]!.record.id : query;
-                      },
-                      source?.offset,
-                    );
+                    let settledItems = 0;
+                    for (const [n, passage] of passages.entries()) {
+                      const accepted = checked[n]!.items;
+                      await reconcileImportDates(
+                        pending,
+                        passage,
+                        accepted,
+                        results.slice(settledItems, settledItems + accepted.length),
+                        settled,
+                        async (query) => {
+                          const found = await runtime.client.call("lookup", access, {
+                            query,
+                            kind: "page",
+                            limit: 10,
+                          });
+                          return found.outcome === "found" ? found.hits[0]!.record.id : query;
+                        },
+                        source?.offsets?.[n],
+                      );
+                      settledItems += accepted.length;
+                    }
                   }
                 }
                 if (pending.length || finishing.operation === "save") {

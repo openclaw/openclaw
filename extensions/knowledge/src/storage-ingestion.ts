@@ -38,6 +38,7 @@ import {
   REMEMBER_EXCERPT_MAX_BYTES,
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
+  type PassageLines,
   type RememberOutput,
 } from "./remember-contract.js";
 import {
@@ -628,6 +629,7 @@ export class StorageIngestion extends StorageLifecycle {
     legacyFlushRequestId?: string,
     authoredExcerpt?: string | null,
     workspace?: string,
+    passageLines?: PassageLines,
   ): Promise<RememberOutput> {
     if (
       !Check(RememberInput, input) ||
@@ -742,6 +744,15 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     this.assertReadable();
+    const sourceLines = sourceExcerpt.split(/\r?\n/);
+    const items = passageLines
+      ? input.items.map((item, n) => ({
+          ...item,
+          excerpt: sourceLines
+            .slice(passageLines[n]!.start_line - 1, passageLines[n]!.end_line)
+            .join("\n"),
+        }))
+      : input.items;
     const { plan, fingerprint, documentEvidence, attribution } = await this.run(
       access,
       async (vault) => {
@@ -772,7 +783,7 @@ export class StorageIngestion extends StorageLifecycle {
             data,
             eligible(data, withdrawn, false),
             {
-              items: input.items,
+              items,
               attribution: sourceLabel,
               excerpt: document ? document.passage : sourceExcerpt,
             },
@@ -848,7 +859,12 @@ export class StorageIngestion extends StorageLifecycle {
           items: inserts.map((n) => ({
             key: `i${n}`,
             kind: "claim" as const,
-            input: claimPayload(input.items[n]!, plan[n]!, evidence, attribution),
+            input: claimPayload(
+              input.items[n]!,
+              plan[n]!,
+              { ...evidence, ...passageLines?.[n] },
+              attribution,
+            ),
           })),
         },
         access,

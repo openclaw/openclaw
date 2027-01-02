@@ -3,13 +3,16 @@ import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import type { VaultAccess } from "./access.js";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
+import { deriveMemoryFlushRequestId, publicationRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
+import { operations } from "./storage-host.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
 import {
@@ -445,6 +448,212 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   const none = await f.remember(items);
   expect(none.receipt).toBe(null);
   expect(none.items[0]!.status).toBe("duplicate");
+});
+
+it.each([
+  { origin: "an earlier fact in the first batch", at: 1, own: true, laterSaves: 1 },
+  { origin: "an earlier fact in a later batch", at: 3, own: true, laterSaves: 2 },
+  { origin: "a chat save", at: 0, own: false },
+])("a grouped note import settles only its own interrupted save ($origin)", async (scenario) => {
+  const f = await fixture();
+  const facts = [
+    "The lab closes on Mondays.",
+    "Badges expire in June.",
+    "Rowan runs intake.",
+    "Parking moved to lot C.",
+  ];
+  const note = facts.join("\n");
+  const file = { path: "MEMORY.md", sha256: digest(note) };
+  await writeFile(path.join(f.root, file.path), note);
+  f.owner.tool.workspaceDir = f.root;
+  f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: async (key: string) => checkpoints.get(key),
+      register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
+    }),
+  });
+  const save = (batch: string[]) =>
+    f.service.memory_import_progress(
+      {
+        operation: "save",
+        file,
+        result: {
+          excerpt: batch[0]!,
+          items: batch.map((text, n) => ({ kind: "fact", text, ...(n && { excerpt: text }) })),
+        },
+      },
+      f.owner,
+    );
+  for (const fact of facts.slice(0, scenario.at)) {
+    await save([fact]);
+  }
+  const text = facts[scenario.at]!;
+  const single = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  const sourceKey = JSON.stringify([f.config.vaultId, "main", "private", file.path]);
+  const requestId = scenario.own
+    ? publicationRequestId(canonical(["memory-import", sourceKey, file.sha256, single]))
+    : randomUUID();
+  await expect(
+    f
+      .stopAt("after-accept")
+      .remember(
+        { ...single, attribution: file.path, requestId },
+        accessFor(f.owner, true),
+        "agent",
+      ),
+  ).rejects.toThrow("interrupted");
+  const state = async () =>
+    (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt?.state;
+
+  if (!scenario.own) {
+    await expect(save(facts.slice(0, 2))).rejects.toThrow(/publication pending/);
+    expect(await state()).toBe("accepted");
+    return;
+  }
+  await save(facts.slice(0, 2));
+  await save(facts.slice(2));
+  expect(await state()).toBe("published");
+  const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(records.map(({ title }) => title).toSorted()).toEqual(facts.toSorted());
+  const laterSaves = new Set<string>();
+  for (const { id, title } of records) {
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true, excerpt: title }]);
+    if (facts.indexOf(title) >= 2) {
+      laterSaves.add(evidence![0]!.path);
+    }
+  }
+  expect(laterSaves.size).toBe(scenario.laterSaves);
+});
+
+it.each([
+  { reply: "adds a fact", retry: [0, 1, 2], saved: 3 },
+  { reply: "drops one fact and adds another", retry: [1, 2], saved: 3 },
+  { reply: "finds no durable facts", retry: [], saved: 2 },
+  { reply: "has no usable facts", saved: 2 },
+  { reply: "is for another source", saved: 2, sources: ["daily-notes"] },
+])("an interrupted grouped import settles once when the next reply $reply", async (scenario) => {
+  const f = await fixture();
+  const facts = ["The lab closes on Mondays.", "Badges expire in June.", "Rowan runs intake."];
+  const note = facts.join("\n");
+  const file = { path: "MEMORY.md", sha256: digest(note) };
+  await writeFile(path.join(f.root, file.path), note);
+  f.owner.tool.workspaceDir = f.root;
+  f.owner.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+    knowledge_memory_import_progress: async () => true,
+  };
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: async (key: string) => checkpoints.get(key),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
+    }),
+  });
+  const save = (batch: string[]) =>
+    createKnowledgeService(f.api).memory_import_progress(
+      batch.length
+        ? {
+            operation: "save",
+            file,
+            result: {
+              excerpt: batch[0]!,
+              items: batch.map((text, n) => ({ kind: "fact", text, ...(n && { excerpt: text }) })),
+            },
+          }
+        : { operation: "complete", file, result: { noDurableFacts: "Nothing lasting here." } },
+      f.owner,
+    );
+  const original = StorageClient.prototype.call;
+  let requestId = "";
+  const interrupted = vi.spyOn(StorageClient.prototype, "call").mockImplementation(function (
+    this: StorageClient,
+    op,
+    access,
+    ...input
+  ) {
+    const [request] = input;
+    if (op !== "remember" || !request || !("passageLines" in request)) {
+      return original.call(this, op, access, ...input);
+    }
+    requestId = request.value.requestId!;
+    return operations.remember(f.stopAt("after-accept"), access, request);
+  });
+  await expect(save(facts.slice(0, 2))).rejects.toThrow("interrupted");
+  interrupted.mockRestore();
+
+  if (scenario.sources) {
+    f.owner.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: scenario.sources };
+  }
+  const checked = await createKnowledgeService(f.api).memory_import_progress(
+    { operation: "check" },
+    f.owner,
+  );
+  expect(checked.completed).toEqual([]);
+  if (scenario.retry) {
+    await save(scenario.retry.map((n) => facts[n]!));
+  }
+
+  const { receipt } = await f.service.mutation({ requestId, includeFiles: false }, f.owner);
+  expect(receipt?.state).toBe("published");
+  expect(receipt?.items).toHaveLength(2);
+  const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(records.map(({ title }) => title).toSorted()).toEqual(
+    facts.slice(0, scenario.saved).toSorted(),
+  );
+  for (const { id, title } of records) {
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true, excerpt: title }]);
+  }
+});
+
+it("a direct import request larger than one save keeps every passage and citation", async () => {
+  const f = await fixture();
+  const passages = ["Alder", "Birch"].map((name) => `${name} ships weekly. `.repeat(500).trim());
+  const note = passages.join("\n");
+  const file = { path: "MEMORY.md", sha256: digest(note) };
+  await writeFile(path.join(f.root, file.path), note);
+  f.owner.tool.workspaceDir = f.root;
+  f.owner.tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["memory-md"] } };
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: async (key: string) => checkpoints.get(key),
+      register: async (key: string, value: unknown) => void checkpoints.set(key, value),
+      delete: async (key: string) => checkpoints.delete(key),
+    }),
+  });
+
+  const saved = await f.service.memory_import_progress(
+    {
+      operation: "save",
+      file,
+      result: {
+        excerpt: passages[0]!,
+        items: passages.map((excerpt) => ({
+          kind: "fact",
+          text: excerpt.slice(0, 19),
+          excerpt,
+        })),
+      },
+    },
+    f.owner,
+  );
+
+  expect(saved).toMatchObject({ saved: 2, alreadyKnown: 0 });
+  const { records } = await f.service.records_detail({ kind: "claim" }, f.owner);
+  expect(records).toHaveLength(2);
+  for (const { id, title } of records) {
+    const { evidence } = await f.record(id);
+    expect(evidence).toMatchObject([{ verified: true }]);
+    expect(evidence![0]!.excerpt!.startsWith(title)).toBe(true);
+  }
 });
 
 it("remember preserves different assertion dates and origins within calls and against saved claims", async () => {
