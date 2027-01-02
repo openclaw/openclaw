@@ -3,6 +3,7 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { isMessagingToolSendAction } from "../../agents/embedded-agent-messaging.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { SILENT_MODEL_WAIT_TEXT } from "../../agents/embedded-agent-runner/run/retry-limit.js";
 import { normalizeAgentPlanSteps } from "../../channels/streaming.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { PreparedReplyTranscriptStart } from "../get-reply-options.types.js";
@@ -95,7 +96,7 @@ export function createAgentRunEventHandler(params: {
         await deliverCompactionNoticePayload(
           createCompactionNoticePayload({
             phase: "incomplete",
-            text: "The AI service isn't answering right now. I'm still trying.",
+            text: SILENT_MODEL_WAIT_TEXT,
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),
