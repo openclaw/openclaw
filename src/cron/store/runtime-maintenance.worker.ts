@@ -17,6 +17,7 @@ import {
   readCronRunRecordsInDatabase,
 } from "./run-history.kernel.js";
 import type { CronRunRecord } from "./run-history.types.js";
+import { ownsPendingFailureAlert } from "./run-receipt-delivery.js";
 import { readActiveCronRunReceiptsInDatabase } from "./run-receipt-read.js";
 import { listActiveCronRunReceiptJobIdsInDatabase } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -217,16 +218,7 @@ export function recordCronFailureAlertOutcomeInWorker(
       if (outcomes && missedScope) {
         delete outcomes[missedScope];
       }
-      const ownsCycle =
-        (job.state.lastRunAtMs === input.runAtMs ||
-          ((job.state.lastRunStatus === "skipped" ||
-            job.state.lastRunStatus === "error" ||
-            renewal !== undefined) &&
-            notificationId !== undefined &&
-            input.alertAtMs !== undefined)) &&
-        job.state.lastFailureAlertAtMs === input.alertAtMs &&
-        job.state.lastFailureNotificationId === notificationId &&
-        job.state.lastFailureNotificationDeliveryStatus === "unknown";
+      const ownsCycle = ownsPendingFailureAlert(job, input);
       if ("missedRenewalId" in outcome || !ownsCycle) {
         if (!missedScope) {
           return { outcome: {} };

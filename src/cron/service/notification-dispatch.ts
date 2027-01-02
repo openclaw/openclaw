@@ -74,6 +74,16 @@ export async function dispatchCronNotification(
   }
   void state.deps
     .sendCronFailureAlert({
+      failureAlert:
+        cycle.notificationId && cycle.runAtMs !== undefined && cycle.alertAtMs !== undefined
+          ? {
+              storeKey: state.deps.storeKey,
+              jobId: cycle.jobId,
+              runAtMs: cycle.runAtMs,
+              alertAtMs: cycle.alertAtMs,
+              notificationId: cycle.notificationId,
+            }
+          : undefined,
       job: notification.job,
       routing,
       payload: notification.payload,

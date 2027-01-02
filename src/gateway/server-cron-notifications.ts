@@ -643,6 +643,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           return { status: "sent" as const };
         }
         return await sendCronAnnouncePayloadStrict({
+          failureAlert: params.failureAlert,
           deps: params.deps,
           cfg: runtimeConfig,
           agentId,

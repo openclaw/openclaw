@@ -11,10 +11,21 @@ import {
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
-import { rebindRunReceipts, rowToCronJob } from "./row-codec.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
+import {
+  loadCronRows,
+  loadedCronStoreFromRows,
+  rebindRunReceipts,
+  rowToCronJob,
+  updateCronRuntimeRow,
+} from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
-import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
+import type {
+  CronFailureAlertReceipt,
+  CronRunDeliveryReceipt,
+  CronRunReceiptHandle,
+} from "./run-receipt.types.js";
+import type { CronRuntimeMutationInputs } from "./runtime-worker.types.js";
 import { getCronStoreKysely } from "./schema.js";
 
 function matchesDeliveryRevision(db: EngineConnection, job: CronJob, sent: CronRunDeliveryReceipt) {
@@ -62,6 +73,50 @@ export function resolveCompletedCronDeliveryInDatabase(
   }
   const delivered = matchesDeliveryRevision(database, job, proof);
   return { delivered, status: delivered ? "delivered" : "unknown" };
+}
+
+export function ownsPendingFailureAlert(
+  job: CronStoredJob,
+  cycle: Pick<
+    CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"],
+    "runAtMs" | "alertAtMs" | "notificationId"
+  >,
+): boolean {
+  const { state } = job;
+  return (
+    (state.lastRunAtMs === cycle.runAtMs ||
+      ((state.lastRunStatus === "skipped" ||
+        state.lastRunStatus === "error" ||
+        state.failureAlertIncident?.renewalAlert !== undefined) &&
+        cycle.notificationId !== undefined &&
+        cycle.alertAtMs !== undefined)) &&
+    state.lastFailureAlertAtMs === cycle.alertAtMs &&
+    state.lastFailureNotificationId === cycle.notificationId &&
+    state.lastFailureNotificationDeliveryStatus === "unknown"
+  );
+}
+
+export function settleRecoveredFailureAlertInDatabase(
+  db: EngineConnection,
+  receipt: CronFailureAlertReceipt,
+): string | undefined {
+  if (
+    !receipt.notificationId ||
+    !Number.isFinite(receipt.runAtMs) ||
+    !Number.isFinite(receipt.alertAtMs)
+  ) {
+    return undefined;
+  }
+  const rows = loadCronRows(db, receipt.storeKey, new Set([receipt.jobId]));
+  const job = loadedCronStoreFromRows(rows).store.jobs[0];
+  if (!job || !ownsPendingFailureAlert(job, receipt)) {
+    return undefined;
+  }
+  job.state.lastFailureNotificationDelivered = true;
+  job.state.lastFailureNotificationDeliveryStatus = "delivered";
+  delete job.state.lastFailureNotificationDeliveryError;
+  updateCronRuntimeRow(db, receipt.storeKey, job);
+  return receipt.storeKey;
 }
 
 export function settleCronDeliveryInDatabase(

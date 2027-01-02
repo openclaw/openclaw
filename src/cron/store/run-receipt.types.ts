@@ -43,6 +43,14 @@ export type CronRunDeliveryReceipt = Pick<
     directDelivery?: true;
     resolvedTarget?: { requestedTo: string; canonicalTo: string };
   };
+export type CronFailureAlertReceipt = {
+  storeKey: string;
+  jobId: string;
+  runAtMs: number;
+  alertAtMs: number;
+  notificationId: string;
+};
+export type CronQueuedDeliveryReceipt = CronRunDeliveryReceipt | CronFailureAlertReceipt;
 export type CronRunReceiptRecoveryCandidate = CronRunReceiptHandle;
 
 export type CronRunReceiptCurrentReadCommand = {

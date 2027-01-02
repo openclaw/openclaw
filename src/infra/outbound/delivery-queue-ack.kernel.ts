@@ -1,4 +1,7 @@
-import { settleCronDeliveryInDatabase } from "../../cron/store/run-receipt-delivery.js";
+import {
+  settleCronDeliveryInDatabase,
+  settleRecoveredFailureAlertInDatabase,
+} from "../../cron/store/run-receipt-delivery.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { transitionOwnedDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite-claim.kernel.js";
 import {
@@ -119,7 +122,7 @@ export function ackDeliveryInDatabase(
       const canonicalTo = positive?.canonicalTo;
       const custody = current.cronRunReceipt;
       const cronRunReceipt =
-        positive && custody
+        positive && custody && "receiptId" in custody
           ? {
               receiptId: custody.receiptId,
               storeKey: custody.storeKey,
@@ -151,6 +154,8 @@ export function ackDeliveryInDatabase(
       }
       if (cronRunReceipt) {
         cronStoreKey = settleCronDeliveryInDatabase(database.db, cronRunReceipt);
+      } else if (positive && !positive.directDelivery && custody && "notificationId" in custody) {
+        cronStoreKey = settleRecoveredFailureAlertInDatabase(database.db, custody);
       }
     },
   );

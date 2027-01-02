@@ -101,7 +101,7 @@ export function inspectDeliveryQueueReceiptInDatabase(
           : undefined;
       return {
         status,
-        ...(cronRunReceipt !== undefined ? { cronRunReceipt } : {}),
+        ...(cronRunReceipt && "receiptId" in cronRunReceipt ? { cronRunReceipt } : {}),
         pendingEntry:
           input.includePending && status === "pending"
             ? loadDeliveryQueueEntryInDatabase(database, input.queueName, input.id, "pending")
@@ -133,7 +133,9 @@ export function readCompletedCronDeliveryInDatabase(
   for (const row of rows) {
     const receipt = inflateDeliveryQueueRow(row)?.cronRunReceipt;
     if (
-      receipt?.receiptId === owner.receiptId &&
+      receipt &&
+      "receiptId" in receipt &&
+      receipt.receiptId === owner.receiptId &&
       receipt.storeKey === owner.storeKey &&
       receipt.jobId === owner.jobId &&
       receipt.startedAtMs === owner.startedAtMs

@@ -8,7 +8,7 @@ import type {
 } from "../../channels/plugins/types.adapters.js";
 import type { ReplyToMode } from "../../config/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { CronRunDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
+import type { CronQueuedDeliveryReceipt } from "../../cron/store/run-receipt.types.js";
 import type { MessagePresentation, ReplyPayloadDeliveryPin } from "../../interactive/payload.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import type { BackgroundSessionResultProvenance } from "../../sessions/background-session-result.js";
@@ -276,7 +276,7 @@ export type InternalDeliverOutboundPayloadsParams = Omit<
 > & {
   deliveryQueueOwner?: QueuedDeliveryOwner;
   onDeliveryBatch?: (confirmed: boolean, bookkeepingError?: unknown) => void;
-  cronRunReceipt?: CronRunDeliveryReceipt;
+  cronRunReceipt?: CronQueuedDeliveryReceipt;
   sessionGeneration?: ChatRef;
   conversationDeliveryTarget?: ConversationDeliveryTarget;
   deliveryQueueStateContext?: DeliveryQueueStateContext;
