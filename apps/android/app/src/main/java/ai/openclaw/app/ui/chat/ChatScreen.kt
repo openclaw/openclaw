@@ -11,6 +11,7 @@ import ai.openclaw.app.R
 import ai.openclaw.app.chat.ChatBrowserTab
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatConnectorCatalog
+import ai.openclaw.app.chat.ChatDraftAccess
 import ai.openclaw.app.chat.ChatFastMode
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageCost
@@ -27,6 +28,7 @@ import ai.openclaw.app.chat.chatOutboxQueueFailureText
 import ai.openclaw.app.chat.chatPlacementBlocksSend
 import ai.openclaw.app.chat.connectorAllowed
 import ai.openclaw.app.chat.desktopHandoffQuestion
+import ai.openclaw.app.chat.draftAccess
 import ai.openclaw.app.chat.isTranscriptOnlyOpenClawAssistant
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
@@ -37,6 +39,7 @@ import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.i18n.joinedNativeText
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.nativeText
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.operatorScopesAllowAdmin
 import ai.openclaw.app.operatorScopesAllowRead
@@ -283,6 +286,8 @@ internal fun ChatScreen(
       sessionKey = sessionKey,
       mainSessionKey = mainSessionKey,
     )
+  val suggestions by viewModel.chatSuggestions.collectAsState()
+  val suggestion = rememberChatSuggestion(viewModel, activeSession, composerOwner, gatewayConnectionDisplay.isConnected, workRunning)
   val currentSessionOutboxItems =
     outboxItemsForSession(
       items = outboxItems,
@@ -918,13 +923,17 @@ internal fun ChatScreen(
   val conversationStatus: @Composable () -> Unit = {
     if (pendingApproval != null) {
       key(composerOwner, pendingApproval.id) {
-        ChatApprovalCard(
-          approval = pendingApproval,
-          agentName = viewModel.chatComposerAgentName(composerOwner),
-          gatewayName = settingsGatewayName(viewModel),
-          onReview = { reviewedApproval = pendingApproval.id },
-          onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
-        )
+        if (activeSession == null || activeSession.draftAccess() == ChatDraftAccess.Send) {
+          ChatApprovalCard(
+            approval = pendingApproval,
+            agentName = viewModel.chatComposerAgentName(composerOwner),
+            gatewayName = settingsGatewayName(viewModel),
+            onReview = { reviewedApproval = pendingApproval.id },
+            onResolve = { viewModel.resolveExecApproval(pendingApproval.id, it) },
+          )
+        } else {
+          ChatApprovalWaitingRow(pendingApproval.commandText.resolveNativeTextResource(), activeSession.ownerName)
+        }
       }
     }
     // The connection line already says this; any other failure still shows while offline.
@@ -1115,6 +1124,23 @@ internal fun ChatScreen(
         },
         onOpenSessions = onOpenSessions,
       )
+    } else if (activeSession?.draftAccess() == ChatDraftAccess.Suggest) {
+      Column {
+        if (!tabletop) conversationStatus()
+        ChatTypingLine(chatPeople.typing)
+        ChatSuggestionComposer(
+          draft = inputDrafts[composerOwner],
+          ownerName = activeSession.ownerName,
+          waiting = suggestions.pending.lastOrNull { it.authorId == reactionViewerId },
+          state = suggestions,
+          connected = gatewayConnectionDisplay.isConnected,
+          onDraftChange = { if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = it },
+          onSuggest = {
+            val text = inputDrafts[composerOwner]
+            scope.launch { if (viewModel.addChatSuggestion(text) && inputDrafts[composerOwner] == text) inputDrafts[composerOwner] = "" }
+          },
+        )
+      }
     } else {
       ChatComposer(
         owner = composerOwner,
@@ -1140,6 +1166,7 @@ internal fun ChatScreen(
           val live = if (subagentRoster?.current == true) subagents.filter { !it.state.finished } else emptyList()
           val shownPullRequest = pullRequests.firstOrNull { hiddenPullRequestId(composerOwner, it) !in hiddenPullRequests }
           ChatActivityPills(
+            suggestion = suggestion,
             goal = goal,
             progress = taskProgress,
             subagents = live.takeIf { it.isNotEmpty() }?.let { { ChatSubagentsPill(it) { subagentRoute = ChatSubagentRoute(list = true) } } },

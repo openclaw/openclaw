@@ -34,6 +34,9 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatSessionPatch
 import ai.openclaw.app.chat.ChatSubagent
 import ai.openclaw.app.chat.ChatSubagentRoster
+import ai.openclaw.app.chat.ChatSuggestion
+import ai.openclaw.app.chat.ChatSuggestionResolution
+import ai.openclaw.app.chat.ChatSuggestionsState
 import ai.openclaw.app.chat.ChatSwarmGroup
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatWidgetResource
@@ -818,6 +821,8 @@ class MainViewModel internal constructor(
   private val _dismissedWorkspaceConflicts = MutableStateFlow(emptySet<String>())
   val dismissedWorkspaceConflicts: StateFlow<Set<String>> = _dismissedWorkspaceConflicts
   val chatProgressCardRefreshing: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.progressCardRefreshing }
+  val chatSuggestions: StateFlow<ChatSuggestionsState> = runtimeState(initial = ChatSuggestionsState()) { it.chat.suggestions.state }
+
   val chatGoalChanges: StateFlow<Map<String, ChatGoalChange>> = runtimeState(initial = emptyMap()) { it.chat.goalChanges.bySession }
   internal val chatTaskProgress = ChatTaskProgressVisibility(prefs.chatTaskProgressVisible, prefs::setChatTaskProgressVisible)
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
@@ -2495,6 +2500,23 @@ class MainViewModel internal constructor(
 
   /** Hides the warning only. The conflict stays in its turn. */
   fun dismissWorkspaceConflict(stagedResultRef: String): Unit = _dismissedWorkspaceConflicts.update { it + stagedResultRef }
+
+  fun canResolveChatSuggestions(): Boolean = runtimeRef.value?.chat?.advertises("session.suggestions.resolve") == true
+
+  fun showChatSuggestions() {
+    runtimeRef.value?.chat?.showSuggestions()
+  }
+
+  /** An edited suggestion joins the draft of the chat it was made in and is never sent for the person. */
+  internal fun resolveChatSuggestion(
+    suggestion: ChatSuggestion,
+    resolution: ChatSuggestionResolution,
+    owner: ChatComposerOwner,
+  ) = ensureRuntime().chat.resolveSuggestion(suggestion, resolution) { accepted ->
+    if (resolution == ChatSuggestionResolution.Edit) setChatDraft(ChatDraft(text = accepted.text, placement = ChatDraftPlacement.AfterExisting, owner = owner))
+  }
+
+  suspend fun addChatSuggestion(text: String): Boolean = ensureRuntime().chat.addSuggestion(text)
 
   fun canChangeChatGoal(delete: Boolean): Boolean = runtimeRef.value?.chat?.advertises(if (delete) "sessions.goal.clear" else "sessions.goal.update") == true
 

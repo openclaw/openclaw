@@ -74,7 +74,6 @@
     "portal.changed": "Control-UI-only surface; native apps have no portal viewer yet.",
     "projects.checkoutOptions.changed": "Checkout picker refreshes target the requesting Control UI connection; this client does not call projects.checkoutOptions.",
     "session.operation": "Chat UI derives run state from chat/agent events; no session.operation consumer yet.",
-    "session.suggestion": "The suggestion queue is a Control UI collaboration surface; Android does not render or resolve session suggestions.",
     "session.tool": "Session tool stream is not rendered by the Android chat surface yet.",
     "sessions.catalog.routes.changed": "The native catalog picker uses shared catalog methods and does not cache Control UI route method maps.",
     "sessions.processes.changed": "Background process lists are a Control UI surface; Android progress cards already consume progressCard.changed and do not call sessions.processes.list.",

@@ -503,6 +503,10 @@ data class ChatSessionEntry(
   val worktreeState: String? = null,
   val sharingRole: String? = null,
   val visibility: String? = null,
+  /** What an invited person may do here. Absent for the owner and for chats nobody was invited to. */
+  val invitedAccess: String? = null,
+  /** The person who decides here: an assigned owner, or whoever created the chat. */
+  val ownerName: String? = null,
   val hasSharingRoleMetadata: Boolean = sharingRole != null,
   val hasVisibilityMetadata: Boolean = visibility != null,
   val unread: Boolean? = null,
