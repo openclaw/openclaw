@@ -160,3 +160,38 @@ it.each([
     }
   },
 );
+
+it("waits for changed theme typefaces and keeps branding aligned until commit", async () => {
+  let resolveFont!: () => void;
+  const load = vi.fn(
+    () =>
+      new Promise<FontFace[]>((resolve) => {
+        resolveFont = () => resolve([]);
+      }),
+  );
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { check: () => false, load },
+  });
+  try {
+    patchSettings({ themeMode: "dark" });
+    expect(document.documentElement.dataset.themeMode).toBe("dark");
+    expect(load).not.toHaveBeenCalled();
+
+    patchSettings({ theme: "crt", themeMode: "dark" });
+    const palette = document.getElementById("openclaw-theme-palette-crt")!;
+    const fontLink = document.getElementById("openclaw-typeface-jetbrains-mono")!;
+    palette.dispatchEvent(new Event("load"));
+    expect(document.documentElement.dataset.themeId).toBe("claw");
+    expect(theme.branding.mascot).toBe("claw");
+    fontLink.dispatchEvent(new Event("load"));
+    expect(load).toHaveBeenCalledWith('400 16px "JetBrains Mono"', "OpenClaw");
+    resolveFont();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.documentElement.dataset.themeId).toBe("crt");
+    expect(theme.branding.mascot).toBe("none");
+  } finally {
+    Reflect.deleteProperty(document, "fonts");
+  }
+});

@@ -105,7 +105,12 @@ struct CommandSessionActionsModifier: ViewModifier {
                 systemImage: "archivebox",
                 action: .undo { self.patch(archived: false) })
             : nil
-        self.run(failure, resetActiveSessionKey: archived == true ? self.session.key : nil, success: success) {
+        self.run(
+            failure,
+            resetActiveSessionKey: archived == true ? self.session.key : nil,
+            archives: archived == true,
+            success: success)
+        {
             if let pinned {
                 try await self.appModel.setPersonalSidebarPin(self.session.key, pinned: pinned)
                 return
@@ -153,6 +158,7 @@ struct CommandSessionActionsModifier: ViewModifier {
     private func run(
         _ failure: String,
         resetActiveSessionKey: String?,
+        archives: Bool = false,
         success: OpenClawToast? = nil,
         _ operation: @escaping (any OpenClawChatTransport) async throws -> Void)
     {
@@ -172,6 +178,7 @@ struct CommandSessionActionsModifier: ViewModifier {
                 if let success { toasts?.post(success) }
                 if resetActiveSessionKey == appModel.chatSessionKey {
                     appModel.focusChatSession(nil)
+                    if archives { appModel.openChatWasArchived() }
                 }
                 await refresh()
             }

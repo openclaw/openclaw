@@ -60,6 +60,7 @@ public final class OpenClawChatViewModel {
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var agentPresentation: (@MainActor (String) -> (name: String?, image: OpenClawPlatformImage?)?)?
     public var openNewChat: (@MainActor () -> Void)?
+    public var onCurrentSessionArchived: (@MainActor () -> Void)?
     @ObservationIgnored var openingNewChatMessage = ""
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
@@ -403,8 +404,7 @@ public final class OpenClawChatViewModel {
     var legacySessions: [OpenClawChatSessionEntry] = []
     var openSessionRowRevision = 0
     var sessionDisplayNamesRevision = 0
-    @ObservationIgnored var observedLegacyAddressedNames: [String: String?] = [:]
-    @ObservationIgnored var observedLegacyAddressedNamesOverflowed = false
+    @ObservationIgnored var observedLegacyAddressedNames = ObservedChatNames<String>()
     var unobservedLegacySessions: [OpenClawChatSessionEntry] {
         self._legacySessions
     }
@@ -649,8 +649,8 @@ public final class OpenClawChatViewModel {
     var lastIssuedHistoryRequestID: UInt64 = 0
     var latestAppliedHistoryRequestID: UInt64 = 0
     var historyMutationGeneration: UInt64 = 0
-    private var nextSessionsFetchRequestID: UInt64 = 0
-    private var latestAppliedSessionsFetchRequestID: UInt64 = 0
+    private(set) var nextSessionsFetchRequestID: UInt64 = 0
+    private(set) var latestAppliedSessionsFetchRequestID: UInt64 = 0
     /// Outbox replay waits for a sessions list from the current connection generation.
     var sessionMetadataGeneration: UInt64 = 0
     var readySessionMetadataGeneration: UInt64?

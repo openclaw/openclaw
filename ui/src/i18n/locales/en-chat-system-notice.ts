@@ -31,6 +31,8 @@ const catalog = {
       limitResetsAt: "limit resets at {time}",
     },
     pendingInputs: {
+      noActiveRun: "There’s no active reply to stop. Refresh the chat to see its latest status.",
+      historyPending: "Chat history is still loading. Try again in a moment.",
       stuck: "The last reply is stuck. Start a new session.",
       steerUnconfirmed:
         "Couldn’t confirm whether this message joined the reply. Check its position before trying again.",

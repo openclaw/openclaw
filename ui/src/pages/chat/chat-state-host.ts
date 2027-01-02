@@ -16,7 +16,7 @@ import type {
 } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
-import type { PendingChatAbort } from "./chat-abort-request.ts";
+import type { ChatAbortIntent, PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
@@ -116,6 +116,7 @@ export type ChatPageHost = ChatQueueControlHost &
     readChatAgentsList: () => AgentsListResult | null;
     agentsSelectedId: string | null;
     pendingAbort: PendingChatAbort | null;
+    chatStopIntent?: ChatAbortIntent;
     pendingSessionMessageReloadSessionKey: string | null;
     chatSubmitGuards: Set<string>;
     compactionStatus: CompactionStatus | null;
