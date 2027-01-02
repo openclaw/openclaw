@@ -1,3 +1,4 @@
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { describe, expect, it } from "vitest";
 import { projectProviderError } from "../../../packages/ai/src/utils/provider-error.js";
 import { appendAudienceFailureDetail } from "../../auto-reply/reply/agent-runner-failure-audience.js";
@@ -10,7 +11,11 @@ import {
   formatAssistantErrorText,
   formatUserFacingAssistantErrorText,
 } from "../embedded-agent-helpers/error-text.js";
-import { FailoverError, isNonProviderRuntimeCoordinationError } from "../failover-error.js";
+import {
+  FailoverError,
+  findAcpRuntimeCoordinationDetailCode,
+  isNonProviderRuntimeCoordinationError,
+} from "../failover-error.js";
 import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
@@ -346,6 +351,39 @@ describe("renderAssistantRequestFailureCopy", () => {
     expect(renderRuntimeCoordinationFailureCopy(runtimeCode)).toBe(
       "⚠️ The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
     );
+  });
+
+  it("renders bounded recovery guidance for local ACP coordination detail codes without raw lease ids", () => {
+    for (const detailCode of [
+      "ACPX_TOOL_OWNERSHIP_CHANGED",
+      ACPX_STALE_HANDLE,
+      "ACPX_GENERATION_SUPERSEDED",
+      "ACPX_PROCESS_LEASE_CONFLICT",
+    ]) {
+      const error = new AcpRuntimeError(
+        "ACP_TURN_FAILED",
+        "ACPX process lease lease-private-42 belongs to another gateway",
+        { detailCode },
+      );
+      const runtimeCode = isNonProviderRuntimeCoordinationError(error)
+        ? findAcpRuntimeCoordinationDetailCode(error)
+        : undefined;
+      const copy = renderRuntimeCoordinationFailureCopy(runtimeCode);
+      expect(copy).toMatch(/^⚠️ /u);
+      expect(copy).not.toContain("lease-private-42");
+    }
+  });
+
+  it("orders ACP tool binding and process lease guidance by what clears them", () => {
+    const toolBinding = renderRuntimeCoordinationFailureCopy("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(toolBinding).toContain("Start a new conversation with /new, then send");
+    expect(toolBinding).not.toMatch(/try your message again/iu);
+    const lease = renderRuntimeCoordinationFailureCopy("ACPX_PROCESS_LEASE_CONFLICT");
+    expect(lease).toContain("could not confirm that it owns the local agent process");
+    expect(lease).toMatch(
+      /Restart OpenClaw, then send.*If it is still refused, start a new conversation with \/new/u,
+    );
+    expect(lease).not.toMatch(/wait|currently owns|another/iu);
   });
 
   it("gives recovery guidance after a tool-result request is rejected", () => {

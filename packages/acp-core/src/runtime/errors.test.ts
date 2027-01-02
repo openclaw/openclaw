@@ -1,8 +1,11 @@
 import { afterEach, assert, describe, expect, it } from "vitest";
 import { configureAcpErrorRedactor } from "../error-format.js";
 import {
+  ACPX_STALE_HANDLE,
   AcpRuntimeError,
   formatAcpErrorChain,
+  getAcpRuntimeCoordinationDetailCode,
+  isAcpRuntimeCoordinationError,
   isAcpRuntimeError,
   toAcpRuntimeError,
   withAcpRuntimeErrorBoundary,
@@ -102,5 +105,50 @@ describe("ACP runtime errors", () => {
     const out = formatAcpErrorChain(new AcpRuntimeError("ACP_TURN_FAILED", "custom-secret"));
     expect(out).toContain("[CUSTOM]");
     expect(out).not.toContain("custom-secret");
+  });
+
+  it("preserves foreign detailCode and recognizes local ACP coordination fences only", () => {
+    const foreign = Object.assign(new Error("ACP session tool ownership changed."), {
+      code: "ACP_TURN_FAILED",
+      detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
+    });
+    const wrapped = toAcpRuntimeError({ error: foreign, ...fallback });
+    expect(wrapped.detailCode).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(getAcpRuntimeCoordinationDetailCode(foreign)).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(getAcpRuntimeCoordinationDetailCode(wrapped)).toBe("ACPX_TOOL_OWNERSHIP_CHANGED");
+    expect(isAcpRuntimeCoordinationError(foreign)).toBe(true);
+    expect(isAcpRuntimeCoordinationError(wrapped)).toBe(true);
+
+    for (const detailCode of [
+      ACPX_STALE_HANDLE,
+      "ACPX_TOOL_OWNERSHIP_CHANGED",
+      "ACPX_GENERATION_SUPERSEDED",
+      "ACPX_PROCESS_LEASE_CONFLICT",
+    ]) {
+      const error = new AcpRuntimeError("ACP_TURN_FAILED", "local fence", { detailCode });
+      expect(getAcpRuntimeCoordinationDetailCode(error)).toBe(detailCode);
+      expect(isAcpRuntimeCoordinationError(error)).toBe(true);
+    }
+
+    expect(
+      getAcpRuntimeCoordinationDetailCode(new AcpRuntimeError("ACP_TURN_FAILED", "upstream 503")),
+    ).toBeUndefined();
+    expect(
+      isAcpRuntimeCoordinationError(new AcpRuntimeError("ACP_TURN_FAILED", "upstream 503")),
+    ).toBe(false);
+    expect(
+      isAcpRuntimeCoordinationError(
+        new AcpRuntimeError("ACP_TURN_FAILED", "ACP turn timed out.", {
+          detailCode: "ACP_TURN_TIMEOUT",
+        }),
+      ),
+    ).toBe(false);
+    expect(
+      isAcpRuntimeCoordinationError(
+        Object.assign(new Error("not an acp error"), {
+          detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
+        }),
+      ),
+    ).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { AgentProfilesError } from "agentprofiles";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureSessionEventConfigPolicy } from "../auto-reply/reply/session-event-policy.js";
@@ -266,6 +267,38 @@ it.each([
     false,
   ],
   [
+    "local ACP tool ownership fence",
+    () =>
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP session tool ownership changed.", {
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
+      }),
+    false,
+  ],
+  [
+    "local ACP stale handle fence",
+    () =>
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP handle no longer owns this runtime record.", {
+        detailCode: ACPX_STALE_HANDLE,
+      }),
+    false,
+  ],
+  [
+    "local ACP generation superseded fence",
+    () =>
+      new AcpRuntimeError("ACP_TURN_FAILED", "ACP runtime operation was superseded by reset.", {
+        detailCode: "ACPX_GENERATION_SUPERSEDED",
+      }),
+    false,
+  ],
+  [
+    "local ACP process lease conflict fence",
+    () =>
+      new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "ACP process lease belongs to another owner", {
+        detailCode: "ACPX_PROCESS_LEASE_CONFLICT",
+      }),
+    false,
+  ],
+  [
     "wrapped transcript conflict",
     () => new Error("worker operation failed", { cause: transcriptConflict() }),
     false,
@@ -388,6 +421,23 @@ it("preserves recovery when its fallback observer rejects", async () => {
     "next_fallback",
     "succeeded",
   ]);
+});
+
+it("still falls back on a genuine provider failure wrapped in AcpRuntimeError", async () => {
+  providerHook.mockReturnValue(undefined);
+  const run = vi
+    .fn()
+    .mockRejectedValueOnce(
+      new AcpRuntimeError("ACP_TURN_FAILED", "Internal error: HTTP 503 service unavailable"),
+    )
+    .mockResolvedValueOnce("recovered-from-fallback");
+  await expect(runWithModelFallback({ ...fallbackOptions, run })).resolves.toMatchObject({
+    outcome: "completed",
+    provider: "fixture-next",
+    model: "fixture-model",
+    result: "recovered-from-fallback",
+  });
+  expect(run).toHaveBeenCalledTimes(2);
 });
 
 it("still classifies a genuine provider failure through its hook", async () => {

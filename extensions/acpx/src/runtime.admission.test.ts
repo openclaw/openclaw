@@ -170,6 +170,62 @@ it.each(["ensure", "receipt"] as const)(
   25000,
 );
 
+it("does not latch non-native tool ownership on a cold persisted status read before native admission", async () => {
+  await withFixture(async ({ runtime: seed, create }) => {
+    const initial = await persistedHandle(seed);
+    const runtime = create();
+    try {
+      const coldHandle = await runtime.findSession({
+        ...admissionTarget,
+        agent: admissionInput.agent,
+      });
+      expect(coldHandle?.backendSessionId).toBe(initial.backendSessionId);
+      await expect(runtime.getStatus({ handle: coldHandle! })).resolves.toMatchObject({
+        backendSessionId: initial.backendSessionId,
+      });
+      const nativeHandle = await runtime.ensureSession(nativeInput());
+      expect(nativeHandle.backendSessionId).toBe(initial.backendSessionId);
+      expect(await readContext(runtime, nativeHandle)).toMatchObject({
+        sessionId: initial.backendSessionId,
+      });
+      await expect(runtime.getStatus({ handle: nativeHandle })).resolves.toMatchObject({
+        backendSessionId: initial.backendSessionId,
+      });
+      await expect(runtime.ensureSession(admissionInput)).rejects.toMatchObject({
+        code: "ACP_TURN_FAILED",
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
+        message: "ACP session tool ownership changed.",
+      });
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+}, 25_000);
+
+it("reads status through the active post-reset private delegate once admitted", async () => {
+  const {
+    runtime,
+    original,
+    handle: successor,
+    delegate: successorRuntime,
+  } = await resetRuntime("warm-status-delegate");
+  const originalStatus = vi
+    .spyOn(original, "getStatus")
+    .mockRejectedValue(new Error("pre-reset delegate should not serve warm status"));
+  const successorStatus = vi
+    .spyOn(successorRuntime, "getStatus")
+    .mockResolvedValue({ backendSessionId: "warm-status-delegate" });
+  try {
+    await expect(runtime.getStatus({ handle: successor })).resolves.toMatchObject({
+      backendSessionId: "warm-status-delegate",
+    });
+    expect(successorStatus).toHaveBeenCalledOnce();
+    expect(originalStatus).not.toHaveBeenCalled();
+  } finally {
+    await runtime.shutdown();
+  }
+});
+
 it("follows this turn's recovered backend ID before prompt delivery and through completion", async () => {
   await withProcessRuntime(
     "acpx-owned-reconnect",
@@ -589,6 +645,160 @@ async function resetRuntime(id: string) {
 }
 
 describe("AcpxRuntime reset generation custody", () => {
+  it.each(["success", "failure"])(
+    "discards a status %s from a generation retired during the read",
+    async (outcome) => {
+      const { runtime, target, delegate, handle } = await resetRuntime("pending-status");
+      const status = createHeldCall(async () => {
+        if (outcome === "failure") {
+          throw new Error("ACP session not found");
+        }
+        return { backendSessionId: handle.backendSessionId };
+      });
+      vi.spyOn(delegate, "getStatus").mockImplementationOnce(status.call);
+      const pending = runtime.getStatus({ handle });
+      const rejected = expect(pending).rejects.toMatchObject({
+        detailCode: "ACPX_GENERATION_SUPERSEDED",
+      });
+      await atGate(status, [pending], runtime, async () => {
+        await runtime.prepareFreshSession(target);
+        status.release();
+        await rejected;
+      });
+    },
+  );
+
+  it("preserves a status failure when the generation stays current", async () => {
+    const { runtime, delegate, handle } = await resetRuntime("current-status");
+    const failure = new Error("ACP session not found");
+    vi.spyOn(delegate, "getStatus").mockRejectedValueOnce(failure);
+    try {
+      await expect(runtime.getStatus({ handle })).rejects.toBe(failure);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("isolates cold post-reset status reads from the retired shared delegate without latching tool ownership", async () => {
+    const { runtime, target, baseStore, ensure } = makeManagedRuntime();
+    const wrappedStore: AcpSessionStore = Reflect.get(runtime, "sessionStore");
+    const previous = await ensure();
+    const sharedDelegate = Reflect.get(runtime, "delegate");
+    if (!(sharedDelegate instanceof BaseAcpxRuntime)) {
+      throw new Error("Expected shared ACPX delegate");
+    }
+    const staleRecord = { ...(await baseStore.load()), acpSessionId: "stale-pre-reset" };
+    await runtime.prepareFreshSession(target);
+
+    const siblingSuccessor = {
+      ...(await baseStore.load()),
+      acpSessionId: "sibling-successor-session",
+      closed: false,
+    };
+    await baseStore.save(siblingSuccessor);
+
+    const coldHandle = {
+      ...target,
+      backend: previous.backend,
+      runtimeSessionName: previous.runtimeSessionName,
+      backendSessionId: siblingSuccessor.acpSessionId,
+    };
+
+    const statusCalls: BaseAcpxRuntime[] = [];
+    const statusSpy = vi
+      .spyOn(BaseAcpxRuntime.prototype, "getStatus")
+      .mockImplementation(async function (this: BaseAcpxRuntime) {
+        statusCalls.push(this);
+        if (this === sharedDelegate) {
+          await wrappedStore.save(staleRecord);
+        }
+        const current = await wrappedStore.load(target.sessionKey);
+        return { backendSessionId: current?.acpSessionId };
+      });
+
+    const ensureCalls: BaseAcpxRuntime[] = [];
+    const ensureSpy = vi
+      .spyOn(BaseAcpxRuntime.prototype, "ensureSession")
+      .mockImplementation(async function (this: BaseAcpxRuntime) {
+        ensureCalls.push(this);
+        return { ...coldHandle, backendSessionId: siblingSuccessor.acpSessionId };
+      });
+
+    try {
+      const status = await runtime.getStatus({ handle: coldHandle });
+      expect(statusCalls).toHaveLength(1);
+      expect(statusCalls[0]).not.toBe(sharedDelegate);
+      expect(status.backendSessionId).toBe("sibling-successor-session");
+      expect(await baseStore.load()).toMatchObject({
+        acpSessionId: "sibling-successor-session",
+      });
+
+      const admitted = await runtime.ensureSession({
+        ...target,
+        agent: "codex",
+        mode: "persistent",
+        bridgeSession: { sessionKey: target.sessionKey, agentId: "main", native: true },
+      });
+      expect(admitted.backendSessionId).toBe("sibling-successor-session");
+      expect(ensureCalls).toHaveLength(1);
+      expect(ensureCalls[0]).toBe(statusCalls[0]);
+
+      await expect(
+        runtime.ensureSession({
+          ...target,
+          agent: "codex",
+          mode: "persistent",
+        }),
+      ).rejects.toMatchObject({
+        detailCode: "ACPX_TOOL_OWNERSHIP_CHANGED",
+      });
+    } finally {
+      statusSpy.mockRestore();
+      ensureSpy.mockRestore();
+      await runtime.shutdown();
+    }
+  });
+
+  it("retires the private delegate after a cold post-reset status read with no open record", async () => {
+    const { runtime, target, baseStore, ensure } = makeManagedRuntime();
+    const previous = await ensure();
+    const sharedDelegate = Reflect.get(runtime, "delegate");
+    if (!(sharedDelegate instanceof BaseAcpxRuntime)) {
+      throw new Error("Expected shared ACPX delegate");
+    }
+    await runtime.prepareFreshSession(target);
+
+    const coldHandle = {
+      ...target,
+      backend: previous.backend,
+      runtimeSessionName: previous.runtimeSessionName,
+      backendSessionId: previous.backendSessionId,
+    };
+
+    const statusCalls: BaseAcpxRuntime[] = [];
+    const statusSpy = vi
+      .spyOn(BaseAcpxRuntime.prototype, "getStatus")
+      .mockImplementation(async function (this: BaseAcpxRuntime) {
+        statusCalls.push(this);
+        return { backendSessionId: undefined };
+      });
+    const shutdownSpy = vi.spyOn(BaseAcpxRuntime.prototype, "shutdown");
+
+    try {
+      await runtime.getStatus({ handle: coldHandle });
+      expect(statusCalls).toHaveLength(1);
+      expect(statusCalls[0]).not.toBe(sharedDelegate);
+      expect(await baseStore.load()).toMatchObject({ acpSessionId: previous.backendSessionId });
+      await vi.waitFor(() => {
+        expect(shutdownSpy.mock.contexts).toContain(statusCalls[0]);
+      });
+    } finally {
+      statusSpy.mockRestore();
+      shutdownSpy.mockRestore();
+      await runtime.shutdown();
+    }
+  });
+
   it("fences persistence from a runtime option that finishes after reset", async () => {
     const { runtime, wrappedStore, delegate, baseStore, oldRecord } =
       makePersistedRuntime("old-record");

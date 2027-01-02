@@ -36,9 +36,17 @@ export class AcpRuntimeError extends Error {
   }
 }
 
+const ACPX_LOCAL_COORDINATION_DETAIL_CODES = new Set<string>([
+  ACPX_STALE_HANDLE,
+  "ACPX_TOOL_OWNERSHIP_CHANGED",
+  "ACPX_GENERATION_SUPERSEDED",
+  "ACPX_PROCESS_LEASE_CONFLICT",
+]);
+
 function getForeignAcpRuntimeError(value: unknown): {
   code: AcpRuntimeErrorCode;
   message: string;
+  detailCode?: string;
 } | null {
   if (!(value instanceof Error)) {
     return null;
@@ -47,9 +55,11 @@ function getForeignAcpRuntimeError(value: unknown): {
   if (typeof code !== "string" || !ACP_ERROR_CODE_SET.has(code as AcpRuntimeErrorCode)) {
     return null;
   }
+  const detailCode = "detailCode" in value ? value.detailCode : undefined;
   return {
     code: code as AcpRuntimeErrorCode,
     message: value.message,
+    ...(typeof detailCode === "string" ? { detailCode } : {}),
   };
 }
 
@@ -71,6 +81,20 @@ export function isAcpRuntimeError(value: unknown): value is AcpRuntimeError {
   return value instanceof AcpRuntimeError || getForeignAcpRuntimeError(value) !== null;
 }
 
+export function getAcpRuntimeCoordinationDetailCode(value: unknown): string | undefined {
+  if (!isAcpRuntimeError(value)) {
+    return undefined;
+  }
+  return typeof value.detailCode === "string" &&
+    ACPX_LOCAL_COORDINATION_DETAIL_CODES.has(value.detailCode)
+    ? value.detailCode
+    : undefined;
+}
+
+export function isAcpRuntimeCoordinationError(value: unknown): boolean {
+  return getAcpRuntimeCoordinationDetailCode(value) !== undefined;
+}
+
 export function toAcpRuntimeError(params: {
   error: unknown;
   fallbackCode: AcpRuntimeErrorCode;
@@ -83,6 +107,9 @@ export function toAcpRuntimeError(params: {
   if (foreignAcpRuntimeError) {
     return new AcpRuntimeError(foreignAcpRuntimeError.code, foreignAcpRuntimeError.message, {
       cause: params.error,
+      ...(foreignAcpRuntimeError.detailCode
+        ? { detailCode: foreignAcpRuntimeError.detailCode }
+        : {}),
     });
   }
   if (params.error instanceof Error) {

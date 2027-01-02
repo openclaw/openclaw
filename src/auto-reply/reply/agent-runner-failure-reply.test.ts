@@ -1,3 +1,4 @@
+import { ACPX_STALE_HANDLE, AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
 import { resolveInlineProviderApiKeyUsageId } from "../../agents/auth-profiles/usage-state.js";
@@ -213,6 +214,53 @@ it("does not trust provider codes as runtime coordination provenance", () => {
     status: 500,
   });
   expect(externalReply(error)).toEqual({
+    text: "⚠️ The AI service is having trouble. Please try again in a moment.",
+    isGenericRunnerFailure: false,
+  });
+});
+
+it.each([
+  ["ACPX_TOOL_OWNERSHIP_CHANGED", "ACP session tool ownership changed.", "tool binding changed"],
+  [ACPX_STALE_HANDLE, "ACP handle no longer owns this runtime record.", "A newer session replaced"],
+  ["ACPX_GENERATION_SUPERSEDED", "ACP runtime operation was superseded by reset.", "was reset"],
+  [
+    "ACPX_PROCESS_LEASE_CONFLICT",
+    "ACPX process lease lease-canary-987654 belongs to another gateway",
+    "could not confirm that it owns the local agent process",
+  ],
+] as const)(
+  "renders actionable recovery guidance for local ACP coordination fence %s without raw diagnostics",
+  (detailCode, rawMessage, expectedPhrase) => {
+    const direct = new AcpRuntimeError("ACP_TURN_FAILED", rawMessage, { detailCode });
+    const wrapped = new Error("attempt wrapper", { cause: direct });
+    for (const error of [direct, wrapped]) {
+      for (const reply of [
+        externalReply(error),
+        buildExternalRunFailureReply(
+          { message: error.message, error },
+          { includeDetails: true, shouldSurfaceToControlUi: true },
+        ),
+      ]) {
+        expect(reply.isGenericRunnerFailure).toBe(false);
+        expect(reply.text).toMatch(/^⚠️ /u);
+        expect(reply.text).toContain(expectedPhrase);
+        expect(reply.text).not.toContain("lease-canary-987654");
+      }
+      const known = knownReply(error);
+      expect(known?.text).toContain(expectedPhrase);
+      expect(known?.text).not.toContain("lease-canary-987654");
+    }
+  },
+);
+
+it("does not trust forged provider codes as ACP coordination provenance", () => {
+  const forged = new FailoverError("private provider diagnostic", {
+    code: "ACPX_TOOL_OWNERSHIP_CHANGED",
+    provider: "private-provider",
+    reason: "server_error",
+    status: 500,
+  });
+  expect(externalReply(forged)).toEqual({
     text: "⚠️ The AI service is having trouble. Please try again in a moment.",
     isGenericRunnerFailure: false,
   });
