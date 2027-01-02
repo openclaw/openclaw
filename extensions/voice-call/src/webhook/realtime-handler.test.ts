@@ -1525,6 +1525,45 @@ describe("RealtimeCallHandler path routing", () => {
     },
   );
 
+  it.each(["missing", "archived", "cancelled"] as const)(
+    "protects the direct mapped function result (%s)",
+    async (mode) => {
+      const submitToolResult = vi.fn();
+      const { handler, start } = makeCallHarness(
+        { submitToolResult },
+        {
+          config: {
+            consultPolicy: "auto",
+            consultSessions: {
+              "*": { inbound: "agent:main:private", outbound: "agent:main:private" },
+            },
+          },
+        },
+      );
+      handler.registerToolHandler("openclaw_agent_consult", async () => {
+        if (mode === "cancelled") {
+          throw AbortSignal.abort().reason;
+        }
+        if (mode === "archived") {
+          throw new Error("agent:main:private is archived");
+        }
+        return { error: "agent:main:private is unavailable" };
+      });
+      const { callbacks, ws } = await start();
+      requestConsult(callbacks, "direct", "Check my appointment.");
+      await expectToolResult(
+        submitToolResult,
+        "direct",
+        mode === "cancelled"
+          ? cancellationResult
+          : { error: "I can't check that on this call. We can keep talking." },
+      );
+      expect(JSON.stringify(submitToolResult.mock.calls)).not.toContain("agent:main:private");
+      expect(ws.readyState).toBe(WebSocket.OPEN);
+      ws.terminate();
+    },
+  );
+
   it.each(["missing", "runtime", "cancelled", "native"] as const)(
     "handles a mapped forced refusal once without speaking internals (%s)",
     async (mode) => {

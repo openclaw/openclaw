@@ -93,6 +93,18 @@ function hasResultError(result: unknown): result is { error: unknown } {
   );
 }
 
+const MAPPED_CONSULT_UNAVAILABLE = "I can't check that on this call. We can keep talking.";
+
+async function invokeMappedConsult(run: () => Promise<unknown>): Promise<unknown> {
+  try {
+    const result = await run();
+    return hasResultError(result) ? { error: MAPPED_CONSULT_UNAVAILABLE } : result;
+  } catch (error) {
+    const outcome = buildRealtimeVoiceAgentErrorProviderResult(error);
+    return "error" in outcome ? { error: MAPPED_CONSULT_UNAVAILABLE } : outcome;
+  }
+}
+
 function withFallbackConsultQuestion(args: unknown, fallback: string | undefined): unknown {
   const providerQuestion = readRealtimeVoiceConsultQuestion(args);
   const question = fallback?.trim();
@@ -678,6 +690,7 @@ export class RealtimeCallHandler {
     }
 
     const route = resolveConsultRoute(this.config, callRecord);
+    const mappedConsult = Boolean(this.config.consultSessions && (route.scope || route.pinnedKey));
     let registration: RealtimeCallRegistration;
     let sessionPolicy: ReturnType<typeof resolveVoiceCallSessionPolicy>;
     try {
@@ -925,8 +938,6 @@ export class RealtimeCallHandler {
         audioPacer.clearAudio();
         activity.beginConsult();
         const abortController = new AbortController();
-        const mapped = this.config.consultSessions && (route.scope || route.pinnedKey);
-        const unavailable = "I can't check that on this call. We can keep talking.";
         const state: ForcedConsultState = {
           owner: session,
           handle,
@@ -936,20 +947,13 @@ export class RealtimeCallHandler {
             abortController.abort(new Error("Realtime forced consult owner was cancelled."));
             coordinator.markCancelled(handle);
           },
-          promise: Promise.resolve().then(async () => {
+          promise: Promise.resolve().then(() => {
             abortController.signal.throwIfAborted();
-            try {
-              const result = await handler({ question: handle.question }, callId, {
+            const run = async () =>
+              handler({ question: handle.question }, callId, {
                 abortSignal: abortController.signal,
               });
-              return mapped && hasResultError(result) ? { error: unavailable } : result;
-            } catch (error) {
-              if (!mapped) {
-                throw error;
-              }
-              const outcome = buildRealtimeVoiceAgentErrorProviderResult(error);
-              return "error" in outcome ? { error: unavailable } : outcome;
-            }
+            return mappedConsult ? invokeMappedConsult(run) : run();
           }),
         };
         this.forcedConsultsByCallId.set(callId, state);
@@ -961,8 +965,8 @@ export class RealtimeCallHandler {
           state.completedAt = Date.now();
           coordinator.markDelivered(handle);
           const text =
-            mapped && hasResultError(result)
-              ? unavailable
+            mappedConsult && hasResultError(result)
+              ? MAPPED_CONSULT_UNAVAILABLE
               : readSpeakableRealtimeVoiceToolResult(result, {
                   keys: ["text", "output"],
                   maxChars: FORCED_CONSULT_RESULT_MAX_CHARS,
@@ -1055,6 +1059,7 @@ export class RealtimeCallHandler {
                   harness.ensureTurn(),
                   harness,
                   userTranscriptOwner,
+                  mappedConsult,
                   transcript,
                   { signal: request.signal },
                 );
@@ -1240,6 +1245,7 @@ export class RealtimeCallHandler {
             turnId,
             harness,
             userTranscriptOwner,
+            mappedConsult,
             transcript,
           );
         } finally {
@@ -1630,6 +1636,7 @@ export class RealtimeCallHandler {
     turnId: string,
     harness: RealtimeVoiceSessionHarness,
     userTranscriptOwner: UserTranscriptState,
+    mappedConsult: boolean,
     consultTranscript: NativeConsultTranscript | undefined,
     delegation?: { signal?: AbortSignal },
   ): Promise<unknown> {
@@ -1834,7 +1841,8 @@ export class RealtimeCallHandler {
             abortSignal: abortController.signal,
           };
           const handlerArgs = withFallbackConsultQuestion(args, context.partialUserTranscript);
-          return await invokeHandler(handlerArgs, context);
+          const run = () => invokeHandler(handlerArgs, context);
+          return mappedConsult ? await invokeMappedConsult(run) : await run();
         })().catch(buildRealtimeVoiceAgentErrorProviderResult),
         get cancelled() {
           return abortController.signal.aborted;
