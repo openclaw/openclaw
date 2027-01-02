@@ -34,6 +34,7 @@ function readVisibleConversationPrefix(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,
+  onByteLimit: (rawSeq: number) => void,
 ): SessionTranscriptMessageEvent[] {
   const { database, resolved } = projection;
   const validity = transcriptPredicateSql(database.db, "navigation_valid", "event");
@@ -47,6 +48,7 @@ function readVisibleConversationPrefix(
     for (const row of iterateSqliteQuerySync(database.db, query)) {
       assertTranscriptNavigationValid(row.navigation_valid);
       if (row.serialized_bytes > remaining) {
+        onByteLimit(row.event_seq);
         break ranges;
       }
       remaining -= row.serialized_bytes;
@@ -116,8 +118,8 @@ export function readActivitySummaryBatch(params: SessionActivitySummaryBatchInpu
         rawSeqAt,
         isOnActivePath: (entryId) => isOnActivePathInProjection(projection, entryId),
         subagentCoordination,
-        recoveryRows: (start, end) =>
-          historyRows(readVisibleConversationPrefix(projection, start, end)),
+        recoveryRows: (start, end, onByteLimit) =>
+          historyRows(readVisibleConversationPrefix(projection, start, end, onByteLimit)),
         messageById: (id) =>
           readSessionTranscriptHistoryEventByIdFromProjection(projection, id, {
             currentOnly: true,

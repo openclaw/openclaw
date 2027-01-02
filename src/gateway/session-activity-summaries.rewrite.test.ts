@@ -121,7 +121,7 @@ async function enrichLatestUserMessage(eventId: string) {
   }));
 }
 
-async function readBatches(previous: SessionActivitySummary) {
+async function readBatches(previous?: SessionActivitySummary) {
   const input = { scope: readScope(), previous };
   const worker = readActivitySummaryBatch(input);
   const source = await readActivitySummarySource({ ...input, assertCurrent() {} });
@@ -203,6 +203,7 @@ it.each([false, true])(
           role: "assistant",
           content: oversized ? "x".repeat(129 * 1024) : "Booking confirmed.",
         }),
+        transcriptMessage("message-65", "message-64", { role: "user", content: "Thanks." }),
       ],
       touchSessionEntry: false,
     });
@@ -215,6 +216,12 @@ it.each([false, true])(
     }
     const previous = savedRecap(64, initial!);
     expect(previous.verifiedRawSeq).toBeGreaterThan(64);
+    const { worker: initialWorker } = await readBatches();
+    expect(initialWorker?.verifiedRawSeq).toBe(previous.verifiedRawSeq);
+    await enrichLatestUserMessage("message-65");
+    const continued = await readBatches(previous);
+    expect(continued.worker?.covered).toBe(64);
+    expect(continued.source?.covered).toBe(64);
 
     await rewriteMessage("message-64", (message) => ({
       ...message,

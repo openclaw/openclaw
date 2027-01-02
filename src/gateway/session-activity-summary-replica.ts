@@ -68,7 +68,7 @@ export function readActivitySummaryBatchFromReplica(
         ),
       messageById: (id) =>
         messageAt(messages.findIndex(({ event }) => isRecord(event) && event.id === id)),
-      *recoveryRows(start, end) {
+      *recoveryRows(start, end, onByteLimit) {
         let remaining = ACTIVITY_SUMMARY_MAX_BYTES;
         for (let i = start; i < end; i++) {
           const { event, serializedBytes } = messages[i]!;
@@ -76,6 +76,7 @@ export function readActivitySummaryBatchFromReplica(
             continue;
           }
           if (serializedBytes > remaining) {
+            onByteLimit(messages[i]!.rawSeq);
             break;
           }
           remaining -= serializedBytes;

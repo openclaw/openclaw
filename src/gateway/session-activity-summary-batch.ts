@@ -86,7 +86,11 @@ export function selectActivitySummaryBatch(params: {
   isOnActivePath: (entryId: string) => boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
   messageById: (id: string) => Row | undefined;
-  recoveryRows: (start: number, end: number) => Iterable<Row>;
+  recoveryRows: (
+    start: number,
+    end: number,
+    onByteLimit: (rawSeq: number) => void,
+  ) => Iterable<Row>;
   readPage: (
     start: number,
     count: number,
@@ -161,7 +165,11 @@ export function selectActivitySummaryBatch(params: {
   );
   if (recovery.pending && next < snapshot.totalMessages) {
     const end = Math.min(snapshot.totalMessages, next + SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES);
-    for (const row of params.recoveryRows(next, end)) {
+    let blockedRawSeq: number | undefined;
+    const rows = params.recoveryRows(next, end, (rawSeq) => {
+      blockedRawSeq = rawSeq;
+    });
+    for (const row of rows) {
       verifiedRawSeq = Math.max(verifiedRawSeq, rowRawSeq(row) ?? 0);
       recovery.append(projectRow(row));
       if (!recovery.pending) {
@@ -169,10 +177,9 @@ export function selectActivitySummaryBatch(params: {
       }
     }
     if (recovery.pending) {
-      // A byte-limited scan may stop before yielding the row that could resolve this failure.
       verifiedRawSeq = Math.max(
         verifiedRawSeq,
-        params.rawSeqAt?.(end - 1) ?? watermark.maxSeq ?? Number.MAX_SAFE_INTEGER,
+        blockedRawSeq ?? params.rawSeqAt?.(end - 1) ?? watermark.maxSeq ?? Number.MAX_SAFE_INTEGER,
       );
     }
   }
