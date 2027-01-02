@@ -387,6 +387,14 @@ describe.runIf("__vitest_browser__" in globalThis)("sidebar session filter popov
     await groupBy.click();
     const choices = query('[role="listbox"][aria-label="Group by"]')!;
     await expect.element(choices).toBeVisible();
+    const openPicker = grouping.closest("openclaw-select-picker");
+    const sectionChildren = [...panel.querySelectorAll(".sidebar-session-menu-section > *")];
+    expect(sectionChildren).toContain(openPicker);
+    expect(
+      sectionChildren
+        .filter((child) => child !== openPicker && getComputedStyle(child).display !== "none")
+        .map((child) => child.className),
+    ).toEqual([]);
     const choicePage = choices.closest<HTMLElement>(".picker-select__menu")!;
     await finishAnimations(choicePage);
     const inset = Number.parseFloat(getComputedStyle(panel).paddingInlineStart);

@@ -38,7 +38,9 @@ fixture.describe("personal background style scope", () => {
       },
     );
   });
+});
 
+fixture.describe("streamed reply style scope", () => {
   it("streams into a long reply without restyling the whole message after sidebar menus load", async () => {
     await fixture.withPage(
       "streamed-reply",

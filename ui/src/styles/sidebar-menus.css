@@ -1504,9 +1504,9 @@
   .sidebar-session-menu-section {
     display: contents;
 
-    & > .oc-menu-heading,
-    & > .sidebar-session-menu-row,
-    & > .sidebar-session-menu-switch,
+    & > .oc-menu-heading:not(.picker-select--sheet),
+    & > .sidebar-session-menu-row:not(.picker-select--sheet),
+    & > .sidebar-session-menu-switch:not(.picker-select--sheet),
     & > .picker-select--sheet:not(:has([aria-expanded="true"])) {
       display: none;
     }
