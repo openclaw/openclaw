@@ -724,6 +724,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    errorReason: () => errorReason,
     shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&

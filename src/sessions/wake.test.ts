@@ -322,7 +322,7 @@ test.each<Partial<SessionEventOutcome>>([
   { errorReason: "auth_permanent" },
   { retryable: false },
   { answered: true },
-  { deliveryAttempted: true, error: "Forbidden: bot was blocked by the user" },
+  { error: "the model failed", deliveryError: "Forbidden: bot was blocked by the user" },
 ])("a failed turn is not repeated with %o", async (outcome) => {
   readsRowThenFails(outcome);
   const result = owed("a");

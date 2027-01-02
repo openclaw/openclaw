@@ -157,12 +157,14 @@ it.skipIf(process.platform === "win32").for(cases)(
           ]);
         }
         if (billing) {
-          await setTimeout(12_000, undefined, { signal });
-          const shown = (await messages()).map((message) => JSON.stringify(message));
-          expect(turns.at(-1)).toBe("repeated");
+          await vi.waitFor(() => expect(turns.at(-1)).toBe("repeated"), {
+            timeout: 30_000,
+            interval: 20,
+          });
           const attempts = turns.length;
-          await setTimeout(4_000, undefined, { signal });
+          await setTimeout(12_000, undefined, { signal });
           expect(turns).toHaveLength(attempts);
+          const shown = (await messages()).map((message) => JSON.stringify(message));
           expect(
             shown.filter((message) => message.includes("Model refused this once")),
           ).toHaveLength(1);

@@ -274,8 +274,7 @@ function afterFailedTurn(owed: Owed, outcome: SessionEventOutcome): Owed | undef
     outcome.answered ||
     outcome.interruptedByRestart === true ||
     endsResultRetries(outcome.errorReason) ||
-    (outcome.deliveryAttempted &&
-      isPermanentDeliveryError(outcome.deliveryError ?? outcome.error ?? "")) ||
+    isPermanentDeliveryError(outcome.deliveryError ?? "") ||
     retry > MAX_FAILED_TURN_RETRIES
   ) {
     return undefined;
