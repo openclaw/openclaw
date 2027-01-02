@@ -527,6 +527,9 @@ export function createMSTeamsMessageHandler(deps: MSTeamsMessageHandlerDeps) {
       conversation: {
         kind: isDirectMessage ? "direct" : isChannel ? "channel" : "group",
         id: conversationId,
+        ...(!isDirectMessage && !isChannel
+          ? { routePeer: { kind: "group" as const, id: conversationId } }
+          : {}),
         label: envelopeFrom,
         spaceId: teamId,
         nativeChannelId,

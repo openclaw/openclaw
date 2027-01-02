@@ -218,69 +218,91 @@ async function runLocalPathSelfServeCase(params: {
 describe("getReplyFromConfig message hooks", () => {
   beforeEach(resetMocks);
 
-  it.each(["prepared", "missing", "canceled"])(
-    "observes only original Discord broadcast media once: %s",
-    async (mode) => {
-      const onMediaTitleSource = vi.fn();
-      const controller = new AbortController();
-      const turns: string[] = [];
-      const callbacks: unknown[] = [];
-      const cfg: OpenClawConfig = {
-        agents: { entries: { alice: {}, bob: {} } },
-        broadcast: {
-          "discord:channel-1": { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 4 },
-        },
+  it.each([
+    ["discord", "prepared"],
+    ["discord", "missing"],
+    ["discord", "canceled"],
+    ["msteams", "prepared"],
+    ["msteams", "missing"],
+    ["msteams", "canceled"],
+  ])("observes only original %s broadcast media once: %s", async (channel, mode) => {
+    const onMediaTitleSource = vi.fn();
+    const controller = new AbortController();
+    const turns: string[] = [];
+    const callbacks: unknown[] = [];
+    const routedKeys: string[] = [];
+    const cfg: OpenClawConfig = {
+      agents: { entries: { alice: {}, bob: {} } },
+      broadcast: {
+        [`${channel}:channel-1`]: { agents: ["alice", "bob"], maxRounds: 2, maxTurns: 4 },
+      },
+    };
+    mocks.applyMediaUnderstanding.mockImplementation(async ({ ctx }) => {
+      const initial = ctx.MessageSid === "physical-1";
+      if (mode === "canceled") {
+        controller.abort();
+      }
+      return {
+        extractedFileImages: [],
+        titleSource: initial
+          ? mode === "missing" || (channel === "msteams" && ctx.AgentId !== "alice")
+            ? undefined
+            : "Launch planning"
+          : "Digest",
       };
-      mocks.applyMediaUnderstanding.mockImplementation(async ({ ctx }) => {
-        const initial = ctx.MessageSid === "physical-1";
-        if (mode === "canceled") {
-          controller.abort();
+    });
+    const result = await dispatchGroupThread(
+      {
+        cfg,
+        ctx: finalizeInboundContext(
+          buildCtx({
+            Provider: channel,
+            Surface: channel,
+            OriginatingChannel: channel,
+            OriginatingTo: `${channel}:channel:channel-1`,
+            NativeChannelId: "channel-1",
+            MessageSid: "physical-1",
+            ...(channel === "msteams"
+              ? {
+                  AgentId: "alice",
+                  ConversationRoutePeerId: "channel-1",
+                  SessionKey: "agent:alice:main",
+                }
+              : { SessionKey: "agent:alice:discord:channel:channel-1" }),
+          }),
+        ),
+        dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
+        replyOptions: { onMediaTitleSource, abortSignal: controller.signal },
+      },
+      async (turn) => {
+        turns.push(turn.ctx.MessageSid ?? "");
+        callbacks.push(turn.replyOptions?.onMediaTitleSource);
+        if (turn.ctx.AgentId === "alice" && turn.ctx.SessionKey) {
+          routedKeys.push(turn.ctx.SessionKey);
         }
-        return {
-          extractedFileImages: [],
-          titleSource: initial ? (mode === "missing" ? undefined : "Launch planning") : "Digest",
-        };
-      });
-      const result = await dispatchGroupThread(
-        {
-          cfg,
-          ctx: finalizeInboundContext(
-            buildCtx({
-              Provider: "discord",
-              Surface: "discord",
-              OriginatingChannel: "discord",
-              OriginatingTo: "discord:channel:channel-1",
-              NativeChannelId: "channel-1",
-              MessageSid: "physical-1",
-              SessionKey: "agent:alice:discord:channel:channel-1",
-            }),
-          ),
-          dispatcher: createReplyDispatcher({ deliver: async () => undefined }),
-          replyOptions: { onMediaTitleSource, abortSignal: controller.signal },
-        },
-        async (turn) => {
-          turns.push(turn.ctx.MessageSid ?? "");
-          callbacks.push(turn.replyOptions?.onMediaTitleSource);
-          await reply(turn.ctx, cfg, turn.replyOptions);
-          turn.dispatcher.sendFinalReply({ text: "A participant reply" });
-          return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
-        },
-      );
-      expect(result).toBeDefined();
-      expect(turns.slice(0, 2)).toEqual(["physical-1", "physical-1"]);
-      expect(callbacks.every((callback) => callback === undefined)).toBe(true);
-      expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(turns.length);
-      if (mode !== "canceled") {
-        expect(turns).toHaveLength(4);
-        expect(result?.counts.final).toBe(4);
-      }
-      if (mode === "prepared") {
-        expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Launch planning");
-      } else {
-        expect(onMediaTitleSource).not.toHaveBeenCalled();
-      }
-    },
-  );
+        await reply(turn.ctx, cfg, turn.replyOptions);
+        turn.dispatcher.sendFinalReply({ text: "A participant reply" });
+        return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+      },
+    );
+    expect(result).toBeDefined();
+    expect(turns.slice(0, 2)).toEqual(["physical-1", "physical-1"]);
+    expect(callbacks.every((callback) => callback === undefined)).toBe(true);
+    if (channel === "msteams") {
+      expect(routedKeys.length).toBeGreaterThan(0);
+      expect(routedKeys.every((key) => key === "agent:alice:main")).toBe(true);
+    }
+    expect(mocks.applyMediaUnderstanding).toHaveBeenCalledTimes(turns.length);
+    if (mode !== "canceled") {
+      expect(turns).toHaveLength(4);
+      expect(result?.counts.final).toBe(4);
+    }
+    if (mode === "prepared") {
+      expect(onMediaTitleSource).toHaveBeenCalledExactlyOnceWith("Launch planning");
+    } else {
+      expect(onMediaTitleSource).not.toHaveBeenCalled();
+    }
+  });
 
   it.each([
     ["claude-cli", "audio/ogg", "audio-and-files"],
