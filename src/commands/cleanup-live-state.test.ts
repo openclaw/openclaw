@@ -833,7 +833,9 @@ it.runIf(process.platform === "linux").for([
   },
 );
 
-it.runIf(process.platform === "linux").for(["expired", "attempts", "restoring"] as const)(
+it
+  .runIf(process.platform === "linux")
+  .for(["first-attempt", "expired", "attempts", "restoring"] as const)(
   "reaches the previous Gateway after state cleanup removes %s recovery data",
   async (phase) => {
     const state = await createOpenClawTestState({
@@ -873,7 +875,7 @@ it.runIf(process.platform === "linux").for(["expired", "attempts", "restoring"] 
     const trial = {
       ...pending,
       phase: "trial" as const,
-      attempts: phase === "attempts" ? 2 : 0,
+      attempts: phase === "attempts" ? 2 : 1,
       createdAt: phase === "expired" ? Date.now() - TRIAL_BUDGET_MS - 1 : Date.now(),
     };
     await writeTrial(trial, prefix);

@@ -825,7 +825,7 @@ async function resolveStateCleanupWorkspaces(
       paths.add(installation);
     }
     if (process.platform === "linux") {
-      const { isManagedReleaseLauncher, TRIAL_BUDGET_MS } = await import("../update/launcher.js");
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
       const { readTrial, resolvePrefix, switchLink } = await import("../update/store.js");
       const prefix = resolvePrefix(env);
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
@@ -839,12 +839,7 @@ async function resolveStateCleanupWorkspaces(
           }
           throw error;
         });
-        if (
-          trial?.v === 2 &&
-          (trial.phase === "restoring" ||
-            (trial.phase === "trial" &&
-              (trial.attempts >= 2 || Date.now() - trial.createdAt >= TRIAL_BUDGET_MS)))
-        ) {
+        if (trial?.v === 2 && (trial.phase === "restoring" || trial.phase === "trial")) {
           const selected = await fs.realpath(slot);
           paths.add(selected);
           const previous = await fs.realpath(path.resolve(prefix, trial.previous));
