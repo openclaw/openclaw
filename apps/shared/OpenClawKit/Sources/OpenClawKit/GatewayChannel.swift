@@ -1754,7 +1754,9 @@ extension GatewayChannelActor {
                         }
                         do {
                             try await task.sendRequest(.data(payload.data), lifetime: transportLifetime)
-                            if preparingSend || (method == "chat.send" && params?["attachments"] == nil) {
+                            let sendsText = ["chat.send", "sessions.create"].contains(method) &&
+                                params?["attachments"] == nil
+                            if preparingSend || sendsText {
                                 self.pending[payload.id]?.chatProbe = Task { [weak self, id = payload.id] in
                                     await self?.checkSilentSend(id: id, generation: connectionGeneration)
                                 }
