@@ -107,8 +107,8 @@ describe("personal account fallback cooldown summaries", () => {
     ["skipped", true, 10],
     ["skipped", true, 90],
   ] as const)(
-    "reports only route-eligible accounts on a %s failure (bound to B: %s, A resets in %i minutes)",
-    async (stage, bound, minutesA) => {
+    "reports saved positions of eligible accounts on a %s failure (bound to B: %s, C resets in %i minutes)",
+    async (stage, bound, minutesC) => {
       await withOpenClawTestState(
         { layout: "home", prefix: "skipped-accounts-" },
         async (state) => {
@@ -121,10 +121,10 @@ describe("personal account fallback cooldown summaries", () => {
             cooldownModel: model,
             rateLimitReset: { at, model },
           });
-          const first = now + minutesA * 60_000;
+          const first = now + minutesC * 60_000;
           const last = now + 3_600_000;
-          const profiles = { "anthropic:a": key, "anthropic:b": key };
-          const usageStats = { "anthropic:a": limited(first), "anthropic:b": limited(last) };
+          const profiles = { "anthropic:a": key, "anthropic:b": key, "anthropic:c": key };
+          const usageStats = { "anthropic:b": limited(last), "anthropic:c": limited(first) };
           await state.writeAuthProfiles({
             version: 1,
             profiles,
@@ -135,6 +135,7 @@ describe("personal account fallback cooldown summaries", () => {
           const err = await runWithModelFallback({
             cfg: {
               plugins: { enabled: false },
+              auth: { order: { anthropic: ["anthropic:b", "anthropic:c"] } },
               ...(bound && {
                 models: {
                   providers: {
@@ -170,16 +171,16 @@ describe("personal account fallback cooldown summaries", () => {
             sessionCtx: { ChatType: "group" },
             resolvedVerboseLevel: undefined,
           })?.text;
+          expect(text).not.toMatch(/anthropic:[abc]/);
           if (bound) {
             expect(text).toMatch(/retry in (?:60 minutes|1 hour)/);
             expect(text).not.toContain("account 1");
             return;
           }
           expect(text).toMatch(
-            /^⚠️ Retry with account 1 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
+            /^⚠️ Retry with account 3 in 10 minutes .*Account 2 resets in (?:60 minutes|1 hour)/,
           );
           expect(text).toContain("choose another model or set up fallbacks in Settings");
-          expect(text).not.toContain("anthropic:a");
         },
       );
     },

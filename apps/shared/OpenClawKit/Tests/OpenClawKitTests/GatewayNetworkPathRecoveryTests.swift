@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawProtocol
 import Synchronization
 import Testing
 @testable import OpenClawKit
@@ -142,6 +143,14 @@ private struct PathRecoveryFixture: Sendable {
 }
 
 extension GatewayChannelActor {
+    fileprivate func announceRestart() {
+        self.connectFailureBackoff.restartAnnounced = true
+    }
+
+    fileprivate func nextRetry() -> ContinuousClock.Instant? {
+        self.connectFailureBackoff.deadline
+    }
+
     fileprivate func configurePathRecoveryTest(
         fixture: PathRecoveryFixture,
         probeTimeout: Duration,
@@ -294,6 +303,38 @@ struct GatewayNetworkPathRecoveryTests {
             #expect(fixture.session.snapshotMakeCount() == 2)
             #expect(fixture.session.latestTask()?.sentRequestCount(method: "connect") == 1)
             oldSocket.finishPongs()
+        }
+    }
+
+    @Test(arguments: ["chat.send", "sessions.create", "agents.list", "sessions.branches.list"])
+    func `a silent chat send reports socket loss without replaying the message`(method: String) async throws {
+        try await withPathRecoveryFixture { fixture in
+            await fixture.channel.setKeepaliveSleep(PathRecoverySleep())
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            socket.holdPongs()
+            let sending = Task {
+                try await GatewayChannelActor.$preparingChatSend
+                    .withValue(!["chat.send", "sessions.create"].contains(method)) {
+                        try await fixture.channel.request(
+                            method: method,
+                            params: nil,
+                            timeoutMs: 0,
+                            ifCurrentConnectionGeneration: generation,
+                            reportSocketLoss: true)
+                    }
+            }
+            for _ in 0..<1000 where socket.snapshotPingCount() == 0 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(socket.snapshotPingCount() == 1)
+            socket.finishPongs(error: URLError(.timedOut))
+            await #expect(throws: GatewayRequestSocketLost.self) { try await sending.value }
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            #expect(socket.sentRequestCount(method: method) == 1)
+            #expect(fixture.session.latestTask()?.sentRequestCount(method: method) == 0)
         }
     }
 
@@ -473,7 +514,7 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
-    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, duringAdmission }
+    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, app, duringAdmission }
 
     @Test(arguments: RecoveryWake.allCases)
     private func `a late challenge or readiness wake restores a shared keepalive reconnect`(
@@ -484,7 +525,7 @@ struct GatewayNetworkPathRecoveryTests {
         let disconnected = PathRecoveryEvents<UInt64>()
         let admission = PathRecoverySleep()
         let admissions = PathRecoveryEvents<UInt64>()
-        let helloDelay: UInt64 = wake == .afterLateNonce ? 1_000_000_000 : 0
+        let helloDelay: UInt64 = wake == .afterLateNonce || wake == .app ? 1_000_000_000 : 0
         try await withPathRecoveryFixture(helloDelayNanoseconds: helloDelay, onAdmission: { generation in
             admissions.record(generation)
             if wake == .duringAdmission, admissions.values.count == 2 { try? await admission.sleep(.seconds(30)) }
@@ -510,14 +551,15 @@ struct GatewayNetworkPathRecoveryTests {
                 if wake != .none {
                     if wake == .duringAdmission {
                         await admission.started.wait(forCount: 1)
-                    } else if wake == .afterLateNonce {
+                    } else if helloDelay > 0 {
                         let stalled = try #require(fixture.session.latestTask())
                         await stalled.waitForSentRequests(method: "connect", count: 1)
                     } else {
                         try await Task.sleep(for: .seconds(7))
                     }
                     fixture.session.delayChallenge(nanoseconds: 0)
-                    await fixture.channel.clearConnectFailureBackoff()
+                    if helloDelay > 0 { await fixture.channel.recoverAfterSuspension(replacing: nil) }
+                    if wake != .app { await fixture.channel.clearConnectFailureBackoff() }
                     if wake == .duringAdmission {
                         #expect(admission.cancelled.values.isEmpty)
                         admission.release()
@@ -536,6 +578,51 @@ struct GatewayNetworkPathRecoveryTests {
             #expect(fixture.session.snapshotMakeCount() == (wake == .beforeNonce || wake == .afterLateNonce ? 3 : 2))
             #expect(fixture.session.latestTask()?.sentRequestCount(method: "connect") == 1)
         }
+    }
+
+    @Test
+    func `returning to the app replaces an unresponsive socket without a retry delay`() async throws {
+        try await withPathRecoveryFixture { fixture in
+            try await fixture.channel.connect()
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            let oldSocket = try #require(fixture.session.latestTask())
+            let missed = Task { try await fixture.channel.request(method: "health", params: nil, timeoutMs: 0) }
+            await oldSocket.waitForSentRequests(method: "health", count: 1)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            await #expect(throws: (any Error).self) { try await missed.value }
+            #expect(oldSocket.state == .canceling)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.channel.recoverAfterSuspension(replacing: nil)
+            #expect(fixture.session.snapshotMakeCount() == 2)
+        }
+    }
+
+    @Test
+    func `returning to the app restarts only a handshake that stalled before it`() async throws {
+        let session = ScriptedGatewaySession { index in
+            index == 0
+                ? FakeGatewayWebSocketTask(challenge: (30_000_000_000, "nonce-1"))
+                : FakeGatewayWebSocketTask()
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: nil,
+            session: WebSocketSessionBox(session: session),
+            networkPathUpdates: nil)
+        let connecting = Task { try await channel.connect() }
+        await session.made.wait(forCount: 1)
+        await channel.recoverAfterSuspension(replacing: nil)
+        #expect(session.task(1) == nil)
+
+        try await Task.sleep(for: .milliseconds(1100))
+        await channel.recoverAfterSuspension(replacing: nil)
+        await session.made.wait(forCount: 2)
+        try await connecting.value
+        await channel.shutdown()
     }
 
     @Test
@@ -586,6 +673,102 @@ struct GatewayNetworkPathRecoveryTests {
         #expect(backoff.deadline == start.advanced(by: .seconds(36)))
         backoff.reset()
         #expect(backoff.beginChallenge(timeoutSeconds: 6, handshakeTimeoutSeconds: 30, now: start) == 6)
+    }
+
+    @Test
+    func `an announced restart keeps retries short for ninety seconds`() throws {
+        let start = ContinuousClock.now
+        func wait(_ policy: inout GatewayConnectFailureBackoff, _ error: Error, at seconds: Int) throws -> Duration {
+            let now = start.advanced(by: .seconds(seconds))
+            policy.record(error: error, pendingDeviceTokenRetry: false, supportedProtocols: 3...4, now: now)
+            return try now.duration(to: #require(policy.deadline))
+        }
+        let refused = URLError(.cannotConnectToHost)
+        var restarting = GatewayConnectFailureBackoff()
+        restarting.restartAnnounced = true
+        for (second, shortest) in [(0, 200), (9, 200), (10, 500), (34, 500), (35, 1500), (89, 1500)] {
+            let pause = try wait(&restarting, refused, at: second)
+            #expect(pause >= .milliseconds(shortest) && pause <= .milliseconds(shortest * 6 / 5))
+        }
+        for reason in ["startup-sidecars", "gateway-restarting"] {
+            let starting = GatewayConnectAuthError(
+                message: reason, detailCode: "UNAVAILABLE", canRetryWithDeviceToken: false, detailsReason: reason)
+            #expect(try wait(&restarting, starting, at: 34) <= .milliseconds(600))
+        }
+        restarting.resetDelay()
+        #expect(try wait(&restarting, refused, at: 50) >= .milliseconds(1500))
+        let signedOut = GatewayConnectAuthError(
+            message: "no", detailCode: "AUTH_PASSWORD_MISMATCH", canRetryWithDeviceToken: false)
+        #expect(try wait(&restarting, signedOut, at: 51) == .milliseconds(500))
+        restarting.resetDelay()
+        #expect(try wait(&restarting, refused, at: 90) == .milliseconds(500))
+        #expect(try wait(&restarting, refused, at: 91) == .seconds(1))
+
+        var stopped = GatewayConnectFailureBackoff()
+        #expect(try wait(&stopped, refused, at: 0) == .milliseconds(500))
+        #expect(try wait(&stopped, refused, at: 1) == .seconds(1))
+    }
+
+    @Test
+    func `an unreachable Gateway is tried again within five seconds`() throws {
+        func longestPause(_ error: Error, answered: Bool = false) throws -> Duration {
+            var policy = GatewayConnectFailureBackoff()
+            let now = ContinuousClock.now
+            for _ in 0..<10 {
+                if answered { policy.receivedChallenge() }
+                policy.record(error: error, pendingDeviceTokenRetry: false, supportedProtocols: 3...4, now: now)
+            }
+            return try now.duration(to: #require(policy.deadline))
+        }
+        #expect(try longestPause(URLError(.cannotConnectToHost)) == .seconds(5))
+        #expect(try longestPause(URLError(.timedOut)) == .seconds(5))
+        #expect(try longestPause(URLError(.timedOut), answered: true) == .seconds(30))
+        #expect(try longestPause(URLError(.badServerResponse)) == .seconds(30))
+        #expect(try longestPause(GatewayConnectAuthError(
+            message: "no", detailCode: "AUTH_PASSWORD_MISMATCH", canRetryWithDeviceToken: false)) == .seconds(30))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func `only a restart notice shortens the first retry`(restarts: Bool) async throws {
+        let reconnect = PathRecoverySleep()
+        try await withPathRecoveryFixture(reconnectSleep: { try await reconnect.sleep($0) }) { fixture in
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            var payload = ["reason": AnyCodable("update")]
+            if restarts { payload["restartExpectedMs"] = AnyCodable(1500) }
+            try socket.emitEvent(EventFrame(type: "event", event: "shutdown", payload: AnyCodable(payload)))
+            socket.emitReceiveFailure()
+            await reconnect.started.wait(forCount: 1)
+            let pause = try #require(reconnect.started.values.first)
+            #expect((pause <= .milliseconds(240)) == restarts)
+            reconnect.release()
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: ["startup-sidecars", "gateway-restarting"])
+    func `a restarting Gateway sets the shortest retry pause`(reason: String) async throws {
+        let session = ScriptedGatewaySession { _ in
+            FakeGatewayWebSocketTask(connectError: [
+                "code": "UNAVAILABLE",
+                "message": "gateway starting; retry shortly",
+                "retryable": true,
+                "retryAfterMs": 20000,
+                "details": ["reason": reason],
+            ])
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: nil,
+            session: WebSocketSessionBox(session: session),
+            networkPathUpdates: nil)
+        await channel.announceRestart()
+        let started = ContinuousClock.now
+        await #expect(throws: GatewayConnectAuthError.self) { try await channel.connect() }
+        let answered = ContinuousClock.now
+        let retry = try #require(await channel.nextRetry())
+        #expect(started.duration(to: retry) >= .seconds(20))
+        #expect(answered.duration(to: retry) <= .seconds(24))
+        await channel.shutdown()
     }
 
     @Test

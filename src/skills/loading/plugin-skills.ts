@@ -42,7 +42,8 @@ registerPluginMetadataProcessMemoLifecycleClear(() => {
 export function resolvePluginSkillRoots(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
-  agentSkillContainers?: Set<string>;
+  watchedSkillRoots?: Set<string>;
+  reportedMissingRoots?: Set<string>;
   pluginSkillsDir?: string;
   acpRuntimeAvailable?: boolean;
 }): ResolvedPluginSkillRoot[] {
@@ -62,7 +63,8 @@ export function resolvePluginSkillRoots(params: {
 export function resolvePluginSkillRootsFromMetadata(params: {
   workspaceDir: string | undefined;
   config?: OpenClawConfig;
-  agentSkillContainers?: Set<string>;
+  watchedSkillRoots?: Set<string>;
+  reportedMissingRoots?: Set<string>;
   pluginSkillsDir?: string;
   metadataSnapshot: PluginMetadataSnapshot;
   acpRuntimeAvailable?: boolean;
@@ -83,7 +85,8 @@ function resolvePluginSkillRootsInOwner(
   return resolvePluginSkillRootsFromContributions({
     contributions: capturePluginSkillContributions(params),
     pluginSkillsDir: params.pluginSkillsDir,
-    agentSkillContainers: params.agentSkillContainers,
+    watchedSkillRoots: params.watchedSkillRoots,
+    reportedMissingRoots: params.reportedMissingRoots,
   });
 }
 
@@ -166,16 +169,19 @@ export function resolvePluginAgentSkillsDirs(params: {
 export function resolvePluginSkillRootsFromContributions(params: {
   contributions: readonly PluginSkillContribution[];
   pluginSkillsDir?: string;
-  agentSkillContainers?: Set<string>;
+  watchedSkillRoots?: Set<string>;
+  reportedMissingRoots?: Set<string>;
 }): ResolvedPluginSkillRoot[] {
   const seen = new Set<string>();
   const resolved: ResolvedPluginSkillRoot[] = [];
 
   for (const record of params.contributions) {
-    for (const root of resolveDeclaredPluginSkillRoots(record, record.roots)) {
-      if (record.bundleFormat === "agent") {
-        params.agentSkillContainers?.add(root.dir);
-      }
+    for (const root of resolveDeclaredPluginSkillRoots(
+      record,
+      record.roots,
+      params.watchedSkillRoots,
+      params.reportedMissingRoots,
+    )) {
       const targets: ResolvedPluginSkillRoot[] =
         record.bundleFormat === "agent"
           ? listSkillChildDirectories(root.dir)
@@ -211,9 +217,26 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
   );
 }
 
+function isMissingPluginSkillPathInside(rootDir: string, candidate: string): boolean {
+  if (!isPathInside(rootDir, candidate)) {
+    return false;
+  }
+  let ancestor = path.dirname(candidate);
+  while (!pluginCacheExistsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) {
+      return false;
+    }
+    ancestor = parent;
+  }
+  return isPluginSkillPathInside(rootDir, ancestor);
+}
+
 function* resolveDeclaredPluginSkillRoots(
   record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
   roots: readonly string[],
+  watchedRoots?: Set<string>,
+  reportedMissingRoots?: Set<string>,
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
   for (const raw of roots) {
@@ -223,13 +246,21 @@ function* resolveDeclaredPluginSkillRoots(
     }
     const candidate = path.resolve(record.rootDir, trimmed);
     if (!pluginCacheExistsSync(candidate)) {
-      log.warn(`plugin skill path not found (${record.id}): ${candidate}`);
+      const message = `plugin skill path not found (${record.id}): ${candidate}`;
+      if (!reportedMissingRoots?.has(message)) {
+        reportedMissingRoots?.add(message);
+        log.warn(message);
+      }
+      if (watchedRoots && isMissingPluginSkillPathInside(record.rootDir, candidate)) {
+        watchedRoots.add(candidate);
+      }
       continue;
     }
     if (!isPluginSkillPathInside(record.rootDir, candidate)) {
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
+    watchedRoots?.add(candidate);
     yield { dir: candidate, rejectHardlinks };
   }
 }

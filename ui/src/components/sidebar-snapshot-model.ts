@@ -1,7 +1,7 @@
 import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession, SidebarSessionAttention } from "./app-sidebar-session-types.ts";
-import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
+import { isIncognitoInboxEntry, type SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import type { SidebarSnapshotSession, SidebarSnapshotModel } from "./sidebar-snapshot-data.ts";
 
 export {
@@ -13,17 +13,7 @@ export {
 export type SidebarPluginTab = Omit<SidebarSnapshotModel["plugins"][number], "key">;
 
 export function snapshotIssuesCount(entries: readonly SidebarInboxEntry[]): number {
-  return entries.filter((entry) => {
-    const keys =
-      entry.type === "outbox"
-        ? [entry.sessionKey]
-        : entry.type === "approval"
-          ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
-          : entry.type === "mention"
-            ? [entry.mention.sessionKey]
-            : [];
-    return entry.requiresAction && !keys.some((key) => isIncognitoSessionKey(key));
-  }).length;
+  return entries.filter((entry) => entry.requiresAction && !isIncognitoInboxEntry(entry)).length;
 }
 
 function containsIncognito(rows: readonly SidebarRecentSession[]): boolean {
@@ -134,12 +124,7 @@ export function snapshotSections(
   presentation?: Parameters<typeof snapshotSessions>[1],
 ) {
   const sections = source.flatMap(
-    ({
-      hiddenIncognitoCount = 0,
-      hiddenRunning: _running,
-      hiddenAttention: _attention,
-      ...section
-    }) => {
+    ({ hiddenIncognitoCount = 0, collapsedRunning: _running, ...section }) => {
       const rows = snapshotSessions(section.rows, presentation);
       if (section.rows.length > 0 && rows.length === 0) {
         return [];

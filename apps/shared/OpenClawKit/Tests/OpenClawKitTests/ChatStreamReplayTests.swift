@@ -463,7 +463,6 @@ struct ChatStreamReplayTests {
             OpenClawChatView(
                 viewModel: vm,
                 displayOptions: options,
-                showsAssistantAvatars: false,
                 showsComposer: false)
         }
         let host = NSHostingView(rootView: content(options: []))
@@ -542,7 +541,6 @@ struct ChatStreamReplayTests {
         let host = NSHostingView(rootView: OpenClawChatView(
             viewModel: harness.vm,
             displayOptions: [],
-            showsAssistantAvatars: false,
             showsComposer: false))
         window.contentView = host
         defer {
@@ -675,6 +673,27 @@ struct ChatStreamReplayTests {
         #expect(harness.vm.transcriptMessages.map { ChatMessageVisibleText.visibleText(in: $0) } == [
             "Review the layout", text,
         ])
+    }
+
+    @Test @MainActor func `a corrected final replaces the draft kept beside a cut saved reply`() async throws {
+        let harness = try await StreamReplayHarness.bootstrapped()
+        defer { harness.vm.detachTransport() }
+        let runId = try await harness.send("Review the layout")
+        let draft = "The layout is ready, with a draft ending."
+        harness.transport.emit(replayAssistantDeltaEvent(runId: runId, cumulativeText: draft, seq: 1))
+        await harness.converge("live words shown") { $0.liveAssistantTextShape == draft }
+        var saved = replayDurableMessage(
+            role: "assistant",
+            text: "The layout is ready\n...(truncated)...",
+            timestamp: Date().timeIntervalSince1970 * 1000,
+            runId: runId)
+        saved.isTruncated = true
+        harness.vm.replaceMessages(harness.vm.messages + [saved])
+        #expect(harness.vm.shownReply(for: saved)?.rawText == draft)
+
+        let corrected = "The layout is ready, with the corrected ending."
+        await harness.handleAndSettle(replayFinalEvent(runId: runId, text: corrected, timestamp: 2))
+        #expect(harness.vm.shownReply(for: saved)?.rawText == corrected)
     }
 
     @Test @MainActor func `live text comparison preserves supported text types and block boundaries`() {

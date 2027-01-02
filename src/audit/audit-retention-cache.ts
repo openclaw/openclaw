@@ -1,4 +1,4 @@
-import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { readSqliteDatabaseSiblingWriteRevision } from "../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 
@@ -24,7 +24,7 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
 
   return {
     prepare(db: EngineConnection): void {
-      if (!isPostgresSqlConnection(db) && !db.isTransaction) {
+      if (!db.isTransaction) {
         readSqliteDatabaseSiblingWriteRevision(db);
       }
     },
@@ -38,17 +38,17 @@ export function createAuditRetentionPruner(config: AuditRetentionPrunerConfig) {
       limits: { maxRows: number; pruneBatchRows: number },
       insertedCount = 1,
     ): void {
-      const siblingWriteRevision = isPostgresSqlConnection(db)
-        ? undefined
-        : readSqliteDatabaseSiblingWriteRevision(db);
-      if (siblingWriteRevision !== undefined) {
+      const siblingWriteRevision = readSqliteDatabaseSiblingWriteRevision(db);
+      if (siblingWriteRevision === undefined) {
+        cache.delete(db);
+      } else {
         stageSqliteTransactionState(db, {
           commit: () => {},
           rollback: () => cache.delete(db),
           invalidate: () => cache.delete(db),
         });
       }
-      const cached = siblingWriteRevision === undefined ? undefined : cache.get(db);
+      const cached = cache.get(db);
       const retention =
         cached && cached.siblingWriteRevision === siblingWriteRevision
           ? {

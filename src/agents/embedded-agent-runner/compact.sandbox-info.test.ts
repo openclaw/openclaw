@@ -87,6 +87,26 @@ async function compactionParams(required = false) {
   } satisfies Parameters<typeof compactEmbeddedAgentSessionDirect>[0];
 }
 
+it("compacts an imported session whose stored skills snapshot has no prompt", async () => {
+  const params = await compactionParams();
+  const imported = {
+    skills: [],
+    promptRef: { version: 1, algorithm: "sha256", hash: "a".repeat(64), bytes: 600 },
+    promptFormatVersion: 1,
+  };
+
+  const result = await compactEmbeddedAgentSessionDirect({
+    ...params,
+    skillsSnapshot: imported as never,
+  });
+
+  expect(result).toMatchObject({ ok: true, compacted: true });
+  expect(resolveSandboxContextMock.mock.lastCall?.[0].skillsSnapshot).toMatchObject({
+    prompt: expect.any(String),
+    resolvedSkills: [],
+  });
+});
+
 it.each([
   { name: "disabled", enabled: false, allowed: false, required: false },
   { name: "enabled but disallowed", enabled: true, allowed: false, required: false },

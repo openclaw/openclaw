@@ -8,6 +8,7 @@ import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fi
 import { chatMessage } from "./chat-flow.test-support.ts";
 import { expectTranscriptLayoutCommitted } from "./claude-sessions.test-support.ts";
 import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
+import { savedChatOpenedAt } from "./saved-chat.test-support.ts";
 import {
   controlUiSessionUrl,
   createSessionManagementE2eSuite,
@@ -47,6 +48,8 @@ suite.define(() => {
           [reportKey]: reportHistory,
         },
       });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, reportKey));
+      await expect.poll(() => savedChatOpenedAt(page, reportKey)).toBeGreaterThan(0);
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, workKey));
       await page.locator(".chat-thread-inner").getByText("Workspace ready.").waitFor();
       const requests = gateway.getRequests;
@@ -55,12 +58,12 @@ suite.define(() => {
       const reportLink = page
         .locator(`openclaw-app-sidebar [data-session-key="${reportKey}"] a`)
         .first();
-      await reportLink.hover();
-      await expect.poll(async () => (await requests("chat.history", reportTarget)).length).toBe(1);
-      expect(await requests("chat.startup")).toHaveLength(1);
       const before = (await requests("sessions.list")).length;
       await gateway.setSessionsListResponse(
-        sessionsListResponse([{ ...workspace, label: "Workspace updated", updatedAt: 3 }, report]),
+        sessionsListResponse([
+          { ...workspace, label: "Workspace updated", updatedAt: 3 },
+          { ...report, updatedAt: 4, lastActivityAt: 4 },
+        ]),
       );
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: workKey,
@@ -75,6 +78,8 @@ suite.define(() => {
           page.locator(`openclaw-app-sidebar [data-session-key="${workKey}"]`).textContent(),
         )
         .toContain("Workspace updated");
+      await expect.poll(async () => (await requests("chat.history", reportTarget)).length).toBe(1);
+      expect(await requests("chat.startup")).toHaveLength(1);
       const warmRequest = (await requests("chat.history", reportTarget))[0]!;
       const { limit, maxBytes } = warmRequest.params as { limit: number; maxBytes: number };
       const warmMessages: typeof reportMessages = [];
@@ -127,6 +132,114 @@ suite.define(() => {
       expect(
         await requests("chat.history", { ...reportTarget, cursor: "older-report" }),
       ).toHaveLength(0);
+    });
+  });
+
+  it("shows a reply that finished in another chat as soon as that chat opens", async () => {
+    const reportKey = "agent:main:weekly-report";
+    const workKey = "agent:main:workspace";
+    const notesKey = "agent:main:notes";
+    const workspace = createControlUiSessionRow(workKey, "Workspace", 2);
+    const notes = createControlUiSessionRow(notesKey, "Notes", 1);
+    const report = {
+      ...createControlUiSessionRow(reportKey, "Weekly report", 1),
+      lastActivityAt: 1,
+    };
+    const entry = (seq: number, content: string) => ({
+      ...chatMessage(seq % 2 ? "user" : "assistant", content),
+      __openclaw: { id: `report-${seq}`, seq },
+    });
+    const stateRevision = { sessionInfo: "saved-session", pendingInputs: "none" };
+    const notesHistory = {
+      sessionId: notes.sessionId,
+      sessionInfo: notes,
+      stateRevision,
+      messages: [{ role: "assistant", content: "Notes ready." }],
+    };
+    const savedHistory = {
+      sessionId: report.sessionId,
+      sessionInfo: report,
+      stateRevision,
+      messages: [entry(1, "Saved question"), entry(2, "Saved answer")],
+      deltaCursor: "saved-cursor",
+      completeSnapshot: true,
+      hasMore: false,
+    };
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const gateway = await installMockGateway(page, {
+        sessionKey: workKey,
+        methodResponses: { "sessions.list": sessionsListResponse([workspace, notes, report]) },
+        sessionTranscripts: {
+          [workKey]: { messages: [{ role: "assistant", content: "Workspace ready." }] },
+          [notesKey]: notesHistory,
+          [reportKey]: savedHistory,
+        },
+      });
+      const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+      const target = { sessionKey: reportKey };
+      const link = page.locator(`openclaw-app-sidebar [data-session-key="${reportKey}"] a`).first();
+      const reads = async () => (await gateway.getRequests("chat.history", target)).length;
+      const listReport = async (...rows: object[]) => {
+        const lists = (await gateway.getRequests("sessions.list")).length;
+        await gateway.setSessionsListResponse(sessionsListResponse([workspace, ...rows]));
+        await gateway.emitGatewayEvent("sessions.changed", { reason: "update" });
+        await expect
+          .poll(async () => (await gateway.getRequests("sessions.list")).length)
+          .toBeGreaterThan(lists);
+      };
+      for (const [key, text] of [
+        [reportKey, "Saved answer"],
+        [notesKey, "Notes ready."],
+        [workKey, "Workspace ready."],
+      ] as const) {
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        await pane.getByText(text).waitFor();
+        await expect.poll(() => savedChatOpenedAt(page, key)).toBeGreaterThan(0);
+      }
+      const openedAt = (await savedChatOpenedAt(page, reportKey))!;
+      const opened = await reads();
+
+      const finished = { ...report, updatedAt: 5, lastActivityAt: 5 };
+      await gateway.setMethodResponse("chat.history", {
+        kind: "delta",
+        sessionInfo: finished,
+        stateRevision: { ...stateRevision, sessionInfo: "finished-session" },
+        deltaCursor: "finished-cursor",
+        messages: [entry(3, "New question"), entry(4, "Finished answer")].map((message) => ({
+          message,
+          messageId: message["__openclaw"].id,
+          messageSeq: message["__openclaw"].seq,
+        })),
+      });
+      await listReport(
+        { ...finished, hasActiveRun: true, status: "running", label: "Report busy" },
+        { ...notes, updatedAt: 5, lastActivityAt: 5 },
+      );
+      await link.getByText("Report busy").waitFor();
+      await expect
+        .poll(
+          async () => (await gateway.getRequests("chat.history", { sessionKey: notesKey })).length,
+        )
+        .toBe(1);
+      expect(await reads()).toBe(opened);
+
+      await listReport({ ...finished, label: "Report done" });
+      await expect.poll(reads).toBe(opened + 1);
+      const refresh = (await gateway.getRequests("chat.history", target)).at(-1);
+      expect(refresh!.params).toMatchObject({ cursor: "saved-cursor" });
+      for (const method of ["chat.history", "chat.startup", "sessions.messages.subscribe"]) {
+        await gateway.setMethodDelay(method, "forever");
+      }
+      await link.click();
+      await expect
+        .poll(async () =>
+          (await pane.locator(".chat-thread .chat-text").allTextContents()).map((text) =>
+            text.trim(),
+          ),
+        )
+        .toEqual(["Saved question", "Saved answer", "New question", "Finished answer"]);
+      expect(await reads()).toBe(opened + 1);
+      await expect.poll(() => savedChatOpenedAt(page, reportKey)).toBeGreaterThan(openedAt);
     });
   });
 });

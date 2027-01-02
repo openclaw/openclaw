@@ -38,6 +38,25 @@ on:
         required: false
         default: false
         type: boolean
+      recover_resumed_activation:
+        description: Verify completed GitHub activation separately while duplicate Docker approval waits
+        type: boolean
+        default: false
+      closeout_pr:
+        description: Initial resumed activation only — merged main closeout PR number
+        type: string
+      resume_original:
+        description: Resumed activation only — original run_id/attempt
+        type: string
+      resume_npm:
+        description: Resumed activation only — npm run_id/attempt
+        type: string
+      resume_docker:
+        description: Resumed activation only — docker run_id/attempt
+        type: string
+      resume_activation:
+        description: Resumed activation only — activation run_id/attempt
+        type: string
 
 permissions:
   actions: read
@@ -53,6 +72,10 @@ concurrency:
 jobs:
   resolve:
     name: Resolve stable release closeout inputs
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -106,6 +129,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           GH_TOKEN: ${{ github.token }}
+          CLOSEOUT_PR: ${{ inputs.closeout_pr }}
+          RECOVER_RESUMED_ACTIVATION: ${{ inputs.recover_resumed_activation }}
           MANUAL_TAG: ${{ inputs.tag }}
           ROLLBACK_DRILL_DATE: ${{ inputs.rollback_drill_date || vars.RELEASE_ROLLBACK_DRILL_DATE }}
           ROLLBACK_DRILL_ID: ${{ inputs.rollback_drill_id || vars.RELEASE_ROLLBACK_DRILL_ID }}
@@ -263,6 +288,27 @@ jobs:
               echo "should_closeout=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+          elif [[ "$RECOVER_RESUMED_ACTIVATION" == "true" ]]; then
+            if [[ "$EVENT_NAME" != workflow_dispatch || "$GITHUB_REPOSITORY" != openclaw/openclaw ||
+              "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true ||
+              ! "$CLOSEOUT_PR" =~ ^[1-9][0-9]*$ ]]; then
+              echo "Initial resumed activation requires protected main and a merged closeout_pr number." >&2
+              exit 1
+            fi
+            # The PR identifies release data only. Never run tooling from its head.
+            main_ref="$(gh_with_retry api "repos/$GITHUB_REPOSITORY/pulls/$CLOSEOUT_PR" |
+              jq -er --arg repo "$GITHUB_REPOSITORY" --arg pr "$CLOSEOUT_PR" --arg version "$release_asset_version" '
+                select((.number | tostring) == $pr and .merged == true and
+                  .base.repo.full_name == $repo and .base.ref == "main" and
+                  .head.repo.full_name == $repo and .head.ref == "release/\($version)-main-closeout" and
+                  .title == "chore(release): close out \($version) on main") |
+                .merge_commit_sha | select(type == "string" and test("^[0-9a-f]{40}\\z"))
+              ')" || { echo "Expected a merged main closeout PR for $tag." >&2; exit 1; }
+            gh_with_retry api "repos/$GITHUB_REPOSITORY/compare/$main_ref...$TRIGGER_SHA?per_page=1" |
+              jq -e --arg sha "$main_ref" '
+                (.status == "ahead" or .status == "identical") and
+                .base_commit.sha == $sha and .merge_base_commit.sha == $sha
+              ' >/dev/null || { echo "Closeout merge is not on dispatch main." >&2; exit 1; }
           else
             main_ref="main"
           fi
@@ -433,7 +479,7 @@ jobs:
       - *github-api-backoff
 
       - name: Set up Docker verification for manual recovery
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery }}
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.allow_failed_publish_recovery || inputs.recover_resumed_activation) }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Setup supported Node runtime
@@ -457,7 +503,13 @@ jobs:
           FULL_RELEASE_VALIDATION_RUN_ID: ${{ needs.resolve.outputs.full_release_validation_run_id }}
           FULL_RELEASE_VALIDATION_RUN_ATTEMPT: ${{ needs.resolve.outputs.full_release_validation_run_attempt }}
           RELEASE_PUBLISH_RUN_ID: ${{ needs.resolve.outputs.release_publish_run_id }}
+          REPAIR_PARTIAL_CLOSEOUT: ${{ needs.resolve.outputs.repair_partial_closeout }}
+          RESUME_ORIGINAL: ${{ inputs.resume_original }}
+          RESUME_NPM: ${{ inputs.resume_npm }}
+          RESUME_DOCKER: ${{ inputs.resume_docker }}
+          RESUME_ACTIVATION: ${{ inputs.resume_activation }}
           ALLOW_FAILED_PUBLISH_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery && 'true' || 'false' }}
+          RECOVER_RESUMED_ACTIVATION: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_resumed_activation && 'true' || 'false' }}
         run: |
           set -euo pipefail
           . "$RUNNER_TEMP/github-api-backoff.sh"
@@ -578,7 +630,7 @@ jobs:
             --consumer stable-closeout --manifest "$manifest_dir/$manifest_asset"
 
           recovery_evidence="$manifest_dir/openclaw-${evidence_version}-postpublish-evidence.json"
-          if [[ "$ALLOW_FAILED_PUBLISH_RECOVERY" == "true" ]]; then
+          if [[ "$ALLOW_FAILED_PUBLISH_RECOVERY" == "true" || "$RECOVER_RESUMED_ACTIVATION" == "true" ]]; then
             gh_with_retry release download "$EVIDENCE_TAG" --repo "$GITHUB_REPOSITORY" \
               --pattern "$(basename "$recovery_evidence")" \
               --pattern "$(basename "$recovery_evidence").sha256" --dir "$manifest_dir"
@@ -588,46 +640,63 @@ jobs:
           import { verifyReleaseEvidenceChecksum } from "./.closeout-tooling/scripts/lib/stable-release-closeout.mjs";
           import { basename } from "node:path";
           const run = JSON.parse(readFileSync(process.argv[2], "utf8"));
+          const resumed = process.env.RECOVER_RESUMED_ACTIVATION === "true";
+          const settledReplay = resumed && process.env.REPAIR_PARTIAL_CLOSEOUT === "true" && run.status === "completed";
+          const inputs = {
+            original: process.env.RESUME_ORIGINAL, npm: process.env.RESUME_NPM,
+            docker: process.env.RESUME_DOCKER, activation: process.env.RESUME_ACTIVATION,
+          };
+          if (!resumed && Object.values(inputs).some(Boolean)) {
+            throw new Error("Resumed run inputs require manual resumed activation recovery.");
+          }
           for (const [key, expected] of [
             ["path", ".github/workflows/openclaw-release-publish.yml"],
             ["event", "workflow_dispatch"],
-            ["status", "completed"],
+            ["status", resumed && !settledReplay ? "waiting" : "completed"],
           ]) {
             if (run[key] !== expected) {
               throw new Error(`OpenClaw Release Publish must have ${key}=${expected}, got ${run[key] ?? "<missing>"}.`);
             }
           }
           const recoveryRequested = process.env.ALLOW_FAILED_PUBLISH_RECOVERY === "true";
+          if (resumed && (recoveryRequested || (settledReplay ? !["success", "failure", "cancelled"].includes(run.conclusion) : run.conclusion) || process.env.FAST_TRACK_REQUEST_JSON)) {
+            throw new Error("Resumed activation requires a waiting parent outside replay and a distinct recovery mode.");
+          }
           if (recoveryRequested && run.conclusion !== "failure") {
             throw new Error(
               `Failed-publish recovery requires conclusion=failure, got ${run.conclusion ?? "<missing>"}.`,
             );
           }
           const failedRecovery = recoveryRequested && run.conclusion === "failure";
-          if (run.conclusion !== "success" && !failedRecovery) {
+          if (!resumed && run.conclusion !== "success" && !failedRecovery) {
             throw new Error(
               `OpenClaw Release Publish must have conclusion=success, got ${run.conclusion ?? "<missing>"}.`,
             );
           }
           let recoveryEvidence = null;
-          if (failedRecovery) {
+          if (resumed || failedRecovery) {
             const bytes = readFileSync(process.argv[4]);
             const checksum = readFileSync(`${process.argv[4]}.sha256`, "utf8");
             verifyReleaseEvidenceChecksum({ assetName: basename(process.argv[4]), assetBytes: bytes, checksum });
             recoveryEvidence = JSON.parse(bytes);
           }
-          if (failedRecovery && (recoveryEvidence?.operatorRecovery?.npmPublishRunId !== undefined ||
-            recoveryEvidence?.operatorRecovery?.dockerPromotionRunId !== undefined)) {
+          if (resumed || (failedRecovery && (recoveryEvidence?.operatorRecovery?.npmPublishRunId !== undefined ||
+            recoveryEvidence?.operatorRecovery?.dockerPromotionRunId !== undefined))) {
             const { verifyStablePublishRecovery } = await import('./.closeout-tooling/scripts/lib/stable-publish-recovery.mjs');
             if (recoveryEvidence.releasePublishRunId !== process.env.RELEASE_PUBLISH_RUN_ID) {
               throw new Error("Recovery parent differs from resolved postpublish evidence.");
             }
             const recovery = await verifyStablePublishRecovery({
               evidence: recoveryEvidence,
+              resumedActivation: resumed ? inputs : undefined,
+              activationReplayConclusion: settledReplay ? run.conclusion : null,
               manifest: JSON.parse(readFileSync(process.argv[3], "utf8")),
               sourceSha: process.env.SOURCE_SHA,
               tag: process.env.RELEASE_TAG,
             });
+            if (resumed && (recovery.activation.toolingSha !== run.headSha || recovery.activation.runAttempt !== String(run.attempt))) {
+              throw new Error("Activation publisher identity changed.");
+            }
             writeFileSync(`${process.env.RUNNER_TEMP}/stable-publish-recovery.json`, JSON.stringify(recovery));
           } else if (failedRecovery) {
             // App failures cannot hold npm closeout; the Gateway distribution
@@ -673,6 +742,7 @@ jobs:
           ROLLBACK_DRILL_DATE: ${{ needs.resolve.outputs.rollback_drill_date }}
           REPAIR_PARTIAL_CLOSEOUT: ${{ needs.resolve.outputs.repair_partial_closeout }}
           ALLOW_FAILED_PUBLISH_RECOVERY: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_failed_publish_recovery && 'true' || 'false' }}
+          RECOVER_RESUMED_ACTIVATION: ${{ github.event_name == 'workflow_dispatch' && inputs.recover_resumed_activation && 'true' || 'false' }}
           CLOSEOUT_DIR: ${{ runner.temp }}/openclaw-stable-main-closeout
         run: |
           set -euo pipefail
@@ -722,6 +792,7 @@ jobs:
           node .closeout-tooling/scripts/verify-stable-main-closeout.mjs \
             --tag "$RELEASE_TAG" \
             --main-dir "$GITHUB_WORKSPACE" \
+            --dispatch-dir "$GITHUB_WORKSPACE/.closeout-tooling" \
             --tag-dir "$GITHUB_WORKSPACE/release-tag" \
             --publication-tooling-root "$GITHUB_WORKSPACE/.publication-notes" \
             --release-json "$CLOSEOUT_DIR/github-release.json" \
@@ -731,6 +802,7 @@ jobs:
             --rollback-drill-id "$ROLLBACK_DRILL_ID" \
             --rollback-drill-date "$ROLLBACK_DRILL_DATE" \
             --allow-stale-rollback-drill "$REPAIR_PARTIAL_CLOSEOUT" \
+            --recover-resumed-activation "$RECOVER_RESUMED_ACTIVATION" \
             --allow-failed-publish-recovery "$ALLOW_FAILED_PUBLISH_RECOVERY" \
             "${existing_manifest_args[@]}" \
             "${recovery_args[@]}" \

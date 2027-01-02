@@ -142,6 +142,7 @@ function projectChildLinkEntry(entry: SessionEntry) {
     parentSessionKey: entry.parentSessionKey,
     sidebarRoot: entry.sidebarRoot,
     $sidebarParentKey: entry.$sidebarParentKey,
+    $reportsToParent: entry.$reportsToParent,
     createdActor: entry.createdActor,
     visibility: entry.visibility,
     incognito: entry.incognito,
@@ -249,13 +250,15 @@ export function resolveTranscriptUsageFallbacks(params: {
     ) {
       continue;
     }
-    const estimatedCostUsd = resolveEstimatedSessionCostUsd({
-      provider: snapshot.modelProvider ?? resolvedModel.provider,
-      model: snapshot.model ?? resolvedModel.model,
-      explicitCostUsd: snapshot.costUsd,
-      entry: snapshot,
-      rowContext: params.rowContext,
-    });
+    const estimatedCostUsd = snapshot.costPartial
+      ? undefined
+      : resolveEstimatedSessionCostUsd({
+          provider: snapshot.modelProvider ?? resolvedModel.provider,
+          model: snapshot.model ?? resolvedModel.model,
+          explicitCostUsd: snapshot.costUsd,
+          entry: snapshot,
+          rowContext: params.rowContext,
+        });
     fallbacks.set(fallbackModelRef, {
       usageReport: snapshot.usageReport,
       totalTokens:

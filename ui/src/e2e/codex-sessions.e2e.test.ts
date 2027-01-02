@@ -453,13 +453,17 @@ suite.define(() => {
           .first();
         const showMore = project.locator(".sidebar-session-pagination__button");
         await showMore.waitFor({ state: "visible" });
-        const titleLeft = await project
-          .locator(".sidebar-recent-session__title-row")
-          .first()
-          .evaluate((element) => element.getBoundingClientRect().left);
-        const showMoreLeft = await showMore.evaluate(
-          (element) => element.getBoundingClientRect().left,
-        );
+        const { titleLeft, showMoreLeft } = await project.evaluate((element) => {
+          const title = element.querySelector(".sidebar-recent-session__title-row");
+          const button = element.querySelector(".sidebar-session-pagination__button");
+          if (!title || !button) {
+            throw new Error("Expected a session title and Show more button");
+          }
+          return {
+            titleLeft: title.getBoundingClientRect().left,
+            showMoreLeft: button.getBoundingClientRect().left,
+          };
+        });
         expect(Math.abs(showMoreLeft - titleLeft)).toBeLessThan(0.5);
       }
     } finally {

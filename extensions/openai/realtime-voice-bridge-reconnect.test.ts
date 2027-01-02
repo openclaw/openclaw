@@ -251,19 +251,26 @@ describe("OpenAI realtime voice bridge reconnect", () => {
     await bridge.close();
   });
 
-  it("exhausts retries when sockets open but never become provider-ready", async () => {
+  it.each([
+    { reason: "websocket-close", end: dropSocket },
+    {
+      reason: "max-duration",
+      end: (socket: ReturnType<typeof requireSocket>) =>
+        providerError(socket, "Your session hit the maximum duration of 60 minutes."),
+    },
+  ])("exhausts retries that never become provider-ready after $reason", async ({ reason, end }) => {
     vi.useFakeTimers();
     const { bridge, onClose, onError, onEvent } = observedBridge("onClose", "onError", "onEvent");
     const firstSocket = await connectReadyBridge(bridge);
 
-    dropSocket(firstSocket);
+    end(firstSocket);
 
     for (let attempt = 1; attempt <= 5; attempt += 1) {
       await vi.waitFor(() =>
         expectEvent(
           onEvent,
           "session.reconnect.scheduled",
-          `reason=websocket-close attempt=${attempt} delayMs=${1000 * 2 ** (attempt - 1)}`,
+          `reason=${reason} attempt=${attempt} delayMs=${1000 * 2 ** (attempt - 1)}`,
         ),
       );
       await vi.advanceTimersByTimeAsync(1000 * 2 ** (attempt - 1));
@@ -276,7 +283,7 @@ describe("OpenAI realtime voice bridge reconnect", () => {
     expect(onClose).toHaveBeenCalledOnce();
     expect(onError).toHaveBeenCalledTimes(5);
     expect(FakeWebSocket.instances).toHaveLength(6);
-    expectEvent(onEvent, "session.reconnect.exhausted", "reason=websocket-close attempts=5");
+    expectEvent(onEvent, "session.reconnect.exhausted", `reason=${reason} attempts=5`);
 
     void bridge.close();
     expect(onClose).toHaveBeenCalledOnce();

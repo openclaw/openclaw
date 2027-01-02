@@ -124,6 +124,14 @@ suite.define(() => {
               .toBe(true);
           }
           await page.mouse.move(0, 0);
+          await page.evaluate(() =>
+            Promise.allSettled(
+              document
+                .getAnimations()
+                .filter((animation) => animation instanceof CSSTransition)
+                .map((animation) => animation.finished),
+            ),
+          );
           const composer = page.locator(".chat-pane-cache__pane--active .agent-chat__input");
           const send = composer.locator(".chat-send-btn--send");
           await send.waitFor({ state: "visible" });

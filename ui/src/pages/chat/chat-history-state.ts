@@ -2,7 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { classifyControlUiErrorOutcome } from "../../app/interaction-timing.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -14,6 +14,7 @@ import type {
   ObservedChatHistoryResult,
 } from "./chat-history-snapshot.ts";
 import { clearChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
+import type { CommitOwnInputs } from "./chat-pending-inputs.types.ts";
 import { retirePullRequestRefreshes } from "./chat-pull-request-refresh.ts";
 import type { ChatHistorySessions, ChatState } from "./chat-state-contract.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
@@ -21,6 +22,7 @@ import type { ChatHistoryRunObservation } from "./run-lifecycle.ts";
 
 export type InitialChatHistoryReceipt = {
   paramsKey: string;
+  commandRevision?: string;
   result: GatewaySessionInitialHistoryResult;
   observation: Omit<ChatHistoryObservation, "run">;
   owner: object;
@@ -61,6 +63,7 @@ type ChatHistoryLoadState =
       promise: Promise<ObservedChatHistoryResult | undefined>;
       refresh?: {
         promise: Promise<ObservedChatHistoryResult | undefined>;
+        completedRun?: () => string | undefined;
         startup: boolean;
         deferBranches: boolean;
         fresh: boolean;
@@ -75,10 +78,16 @@ type ChatHistoryLoadState =
       sessionKey: string;
       requestAgentId: string | undefined;
       sessionInfo: ChatHistoryResult["sessionInfo"];
+      deferredReply?: { runId: string; version: number };
       deltaCursor?: string;
       sessionId?: string | null;
     }
-  | ({ phase: "failed"; message: string; retryable: boolean } & ChatHistoryLoadRequest);
+  | ({
+      phase: "failed";
+      message: string;
+      retryable: boolean;
+      outcome: ReturnType<typeof classifyControlUiErrorOutcome>;
+    } & ChatHistoryLoadRequest);
 
 type CommittedChatHistory = Extract<ChatHistoryLoadState, { phase: "committed" }>;
 
@@ -89,6 +98,7 @@ export type ChatRefreshSendTarget = {
 };
 
 type ChatHistoryPaneRequests = {
+  recallInvalidated?: true;
   delayedAck?: { runId: string; sessionId: string; connectionEpoch: number; readAfter: number };
   windowReset?: { isCurrent: () => boolean };
   historyVersion: number;
@@ -101,11 +111,20 @@ type ChatHistoryPaneRequests = {
   subscriptionReady?: Promise<boolean>;
   resumeOutboxOnSubscription?: () => void;
   openingSubscription?: { isCurrent: () => boolean; admit: () => void };
-  subscriptionError?: string;
+  subscriptionError?: Pick<
+    Extract<ChatHistoryLoadState, { phase: "failed" }>,
+    "message" | "outcome"
+  >;
   subscriptionRetry?: AbortController;
   initialHistory?: InitialChatHistoryReceipt;
   compactOpeningSessionKey?: string;
+  compactOpeningMs?: number;
   historyRead?: AbortController;
+  queueNotice?: AbortController;
+  ownInputLookup?: {
+    current: () => boolean;
+    resume: (isCurrent: () => boolean, commit: CommitOwnInputs) => Promise<void>;
+  };
   retireOlderPages?: () => void;
   syncRetries: Map<
     "subscription" | "history",
@@ -114,7 +133,11 @@ type ChatHistoryPaneRequests = {
   historyLoad: ChatHistoryLoadState;
   acceptedHistory: CommittedChatHistory | undefined;
   sendTarget?: CommittedChatHistory;
-  branchChanges?: Set<{ isCurrent: () => boolean; ready: Promise<boolean> }>;
+  branchChanges?: Set<{
+    isCurrent: () => boolean;
+    ready: Promise<boolean>;
+    ownsRewind?: (id: string) => boolean;
+  }>;
   initialSnapshotHydration?: InitialChatSnapshotHydration;
 };
 
@@ -231,6 +254,11 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
     return;
   }
   delete requests.historyRead;
+  delete requests.ownInputLookup;
+  const view = getChatPendingInputs(state);
+  if (view) {
+    delete view.ownCancellationRuns;
+  }
   requests.historyVersion += 1;
   if (!resume && isChatHistoryLoading(load)) {
     setChatHistoryLoad(state, { phase: "idle" });
@@ -248,20 +276,39 @@ export function retireChatHistoryRead(state: ChatState, resume = false): void {
   read?.abort();
 }
 
+const isRetryableFailure = (load: ChatHistoryLoadState) =>
+  load.phase === "failed" && load.retryable;
+
 export function setChatHistoryLoad(state: ChatState, load: ChatHistoryLoadState): void {
   const requests = chatHistoryRequests(state);
-  const wasLoading = isChatHistoryLoading(requests.historyLoad);
+  const previous = requests.historyLoad;
+  if (requests.queueNotice && !isChatHistoryLoading(load)) {
+    requests.queueNotice.abort();
+    delete requests.queueNotice;
+  }
   requests.historyLoad = load;
   if (load.phase === "failed" && !ownsChatInputHistory(state)) {
     state.resetChatInputHistoryNavigation?.();
   } else if (load.phase === "committed") {
+    delete requests.recallInvalidated;
+    const accepted = requests.acceptedHistory;
+    if (
+      accepted?.deferredReply?.version === requests.historyVersion &&
+      accepted.sessionId === load.sessionId &&
+      matchesChatSendTarget(state, accepted)
+    ) {
+      load.deferredReply = accepted.deferredReply;
+    }
     requests.acceptedHistory = load;
     const target = requests.sendTarget;
     if (!target || target.sessionId !== load.sessionId || !matchesChatSendTarget(state, target)) {
       requests.sendTarget = load;
     }
   }
-  if (wasLoading !== isChatHistoryLoading(load)) {
+  if (
+    isChatHistoryLoading(previous) !== isChatHistoryLoading(load) ||
+    (isRetryableFailure(load) && !isRetryableFailure(previous))
+  ) {
     state.transcriptLoadingChanged?.();
   }
 }
@@ -277,7 +324,7 @@ export function getChatHistoryLoadState(state: ChatState): ChatHistoryLoadState 
     : undefined;
   const current = load.sessionKey === state.sessionKey && load.requestAgentId === requestAgentId;
   if (!current) {
-    requests.historyLoad = { phase: "idle" };
+    setChatHistoryLoad(state, { phase: "idle" });
     state.chatLoading = false;
   } else if (
     load.phase === "in-flight" &&
@@ -306,7 +353,7 @@ export function matchesChatHistoryTarget(
   );
 }
 
-function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
+export function getAcceptedPaneHistory(state: ChatState, requireCurrentEpoch = true) {
   const accepted = chatHistoryRequests(state).acceptedHistory;
   return accepted &&
     matchesHistoryConnection(state, accepted, requireCurrentEpoch) &&
@@ -319,6 +366,24 @@ export function ownsChatInputHistory(state: ChatState): boolean {
   return Boolean(
     state.currentSessionId &&
     getAcceptedPaneHistory(state, false)?.sessionId === state.currentSessionId,
+  );
+}
+
+export function invalidateChatInputHistory(state: ChatState, replaceTranscript = true) {
+  chatHistoryRequests(state).recallInvalidated = true;
+  if (replaceTranscript) {
+    delete state.chatLocalInputHistoryBySession?.[state.sessionKey];
+  }
+  state.resetChatInputHistoryNavigation?.();
+}
+
+export function canRecallChatInput(state: ChatState, phase: "start" | "continue"): boolean {
+  const requests = chatHistoryRequests(state);
+  return (
+    !requests.recallInvalidated &&
+    !requests.windowReset?.isCurrent() &&
+    !pendingChatBranchChange(state) &&
+    (phase === "continue" || !state.chatLoading || Boolean(getAcceptedChatHistorySessionId(state)))
   );
 }
 
@@ -346,11 +411,11 @@ function displayedSendLeaf(state: ChatState) {
     : null;
 }
 
-export function pendingChatBranchChange(state: ChatState) {
+export function pendingChatBranchChange(state: ChatState, entryId?: string) {
   const changes = chatHistoryRequests(state).branchChanges;
   if (changes) {
     for (const change of changes) {
-      if (change.isCurrent()) {
+      if (change.isCurrent() && (entryId === undefined || change.ownsRewind?.(entryId))) {
         return change.ready;
       }
     }
@@ -411,31 +476,25 @@ export function getAcceptedChatHistorySession(state: ChatState) {
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
 }
 
-export function getAcceptedChatRetryTarget(host: ChatState) {
-  const session = getAcceptedChatHistorySession(host);
-  if (
-    !session &&
-    (host.currentSessionId || host.chatMessages.length || !isChatSessionProvenAbsent(host))
-  ) {
-    return undefined;
+export function getNewerChatHistorySession(
+  state: ChatState,
+  row: ReturnType<typeof getAcceptedChatHistorySession>,
+) {
+  const accepted = getAcceptedChatHistorySession(state);
+  if (!accepted || !row) {
+    return accepted;
   }
-  return {
-    sessionId: session?.sessionId,
-    retryLifecycleRevision: session?.lifecycleRevision ?? null,
-  };
+  const readAt = ({ snapshotAt, updatedAt }: typeof accepted) =>
+    Math.max(snapshotAt ?? 0, updatedAt ?? 0);
+  return readAt(accepted) > readAt(row) ? accepted : undefined;
 }
 
-export function reviewedChatRetryMatches(
-  host: ChatState,
-  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
-): boolean {
-  const current = getAcceptedChatRetryTarget(host);
-  return (
-    current !== undefined &&
-    current.sessionId === item.sessionId &&
-    current.retryLifecycleRevision === item.retryLifecycleRevision &&
-    getChatHistoryLoadState(host).phase !== "failed"
-  );
+export function getAcceptedChatRevision(state: ChatState): string | null | undefined {
+  const session =
+    getChatHistoryLoadState(state).phase === "failed"
+      ? undefined
+      : getAcceptedChatHistorySession(state);
+  return session && (session.lifecycleRevision ?? null);
 }
 
 export function isChatSessionProvenAbsent(
@@ -522,7 +581,7 @@ export function resetChatHistoryProjection(
   agentId?: string,
   retainedHistory: unknown[] = [],
 ): void {
-  state.resetChatInputHistoryNavigation?.();
+  invalidateChatInputHistory(state);
   retireChatHistoryRead(state);
   retireInitialChatSnapshot(state);
   retirePullRequestRefreshes(state);
@@ -532,6 +591,7 @@ export function resetChatHistoryProjection(
   delete requests.delayedAck;
   delete requests.initialHistory;
   delete requests.compactOpeningSessionKey;
+  delete requests.compactOpeningMs;
   delete requests.windowReset;
   delete requests.sendTarget;
   requests.acceptedHistory = undefined;

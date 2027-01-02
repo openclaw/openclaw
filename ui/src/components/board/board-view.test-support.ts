@@ -34,6 +34,12 @@ export async function openBoardMenu(
   await waitForSolid(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
 }
 
+export async function answerDelete(label: string): Promise<void> {
+  await vi.waitFor(() => expect(document.querySelector(".confirm-dialog")).not.toBeNull());
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>(".confirm-dialog button")];
+  buttons.find((button) => button.textContent?.trim() === label)!.click();
+}
+
 export const boardWidget = (overrides: Partial<BoardWidget> = {}): BoardWidget =>
   createBoardWidget({ title: "Alpha status", ...overrides });
 

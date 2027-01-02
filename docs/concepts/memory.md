@@ -125,7 +125,7 @@ dashboards, bridge mode, and Obsidian-friendly workflows.
 
 ## Automatic memory flush
 
-Before [compaction](/concepts/compaction) summarizes your conversation, OpenClaw runs a silent turn that reminds the agent to save important context to memory. This is on by default. To turn it off, set `agents.defaults.compaction.memoryFlush.enabled: false`.
+Before [compaction](/concepts/compaction) summarizes your conversation, OpenClaw runs a silent turn that reminds the agent to save important context to memory. If a reply compacts before that, the notes are saved after the reply. This is on by default. To turn it off, set `agents.defaults.compaction.memoryFlush.enabled: false`.
 
 - The built-in plugin adds new text to the daily note. It never rewrites existing notes. Another memory plugin can save with its own tools.
 - The built-in flush is skipped when the sandbox gives read-only or no workspace access. Skipping or failing the flush does not stop compaction.
@@ -139,14 +139,16 @@ Use **Import memory → From past sessions** or [`openclaw memory session-backfi
 
 ## Existing Dreaming data
 
-Dreaming is removed after stable `2026.12.15` and beta `2026.12.18-beta.1`. Those versions and earlier ones still support it. Their guides:
+Dreaming is removed from builds that include the retirement change. Builds that
+do not include that change still support it. Archived guides from releases that
+included Dreaming:
 
 - Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
 - Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
 - Memory commands: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/memory.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/cli/memory.md).
 - File permissions: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode).
 
-When you upgrade past those versions:
+When you upgrade to a build that includes the retirement change:
 
 - Your `MEMORY.md` (with earlier promotions), daily notes, `DREAMS.md`, existing reports, and session transcripts stay in place. Reports are not searchable.
 - OpenClaw removes the scheduled sweeps, recognized machine files under `memory/.dreams/`, and old Dreaming records in the database. It does not make a Dreaming archive.

@@ -193,6 +193,20 @@ describe("irc client server password", () => {
 });
 
 describe("irc client readiness timeout", () => {
+  it("reports a 463 host denial instead of a generic disconnect", async () => {
+    const server = await startLoopbackIrcServer({
+      register: false,
+      onLine(socket, line) {
+        if (line.startsWith("USER ")) {
+          socket.end(":server 463 * :Your host isn't among the privileged\r\n");
+        }
+      },
+    });
+    await expect(connectTestClient(server)).rejects.toThrow(
+      "IRC login failed (463): Your host isn't among the privileged",
+    );
+  });
+
   it("closes the socket when registration never becomes ready", async () => {
     const server = await startLoopbackIrcServer({ register: false });
     await expect(connectTestClient(server, { connectTimeoutMs: 50 })).rejects.toThrow(

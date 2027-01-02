@@ -4,6 +4,7 @@ import {
   createInboundDebouncer,
   resolveInboundDebounceMs,
 } from "openclaw/plugin-sdk/channel-inbound-debounce";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
@@ -36,6 +37,7 @@ import {
   buildTelegramThreadParams,
   buildTelegramGroupPeerId,
   getTelegramTextParts,
+  isCaptionlessTelegramAudio,
   joinTelegramTextParts,
   resolveTelegramPrimaryMedia,
   type TelegramThreadSpec,
@@ -138,7 +140,7 @@ export function createTelegramInboundBuffers({
     entries: readonly TelegramDebounceEntry[],
     participants: readonly TelegramSpooledReplayDeferredParticipant[],
   ): Promise<TelegramDebounceEntry[]> => {
-    const mediaRuntime = resolveMediaRuntime(
+    using mediaRuntime = resolveMediaRuntime(
       ...participants.map((participant) => participant.abortSignal),
     );
     const hydrated: TelegramDebounceEntry[] = [];
@@ -151,7 +153,9 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
   let cancelledCount = 0;
+  const handovers = new Map<string, Promise<void>>();
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
     maxWaitMs: (entry) => (entry.debounceLane === "forward" ? undefined : fragmentGapMs * 5),
@@ -161,7 +165,7 @@ export function createTelegramInboundBuffers({
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (first?.debounceLane !== "forward") {
+      if (!first || entries.at(-1)?.debounceLane !== "forward") {
         return false;
       }
       const participant = entries.findLast(
@@ -180,17 +184,35 @@ export function createTelegramInboundBuffers({
         );
       });
     },
-    canAppend: (entry, pending) =>
-      entry.debounceLane === pending[0]?.debounceLane &&
-      (entry.debounceLane === "forward" ||
-        (pending.length < 12 &&
-          pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-            getTelegramTextParts(entry.msg).text.length <=
-            50_000)),
+    canAppend: (entry, pending) => {
+      const forwarded = entry.debounceLane === "forward";
+      if (pending[0]?.debounceLane === "forward") {
+        return forwarded;
+      }
+      if (
+        forwarded
+          ? (entry.msg.chat.type !== "private" && isCaptionlessTelegramAudio(entry.msg)) ||
+            pending.some((item) => item.debounceLane === "default" && isNearLimit(item))
+          : pending.at(-1)?.debounceLane === "forward"
+      ) {
+        return false;
+      }
+      return (
+        pending.length < 12 &&
+        pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+          getTelegramTextParts(entry.msg).text.length <=
+          50_000
+      );
+    },
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
+          const key = bufferedEntries[0]?.debounceKey;
+          const handover = createDeferred<void>();
+          if (key) {
+            handovers.set(key, handover.promise);
+          }
           try {
             const assembleText = (messages: readonly Message[]) =>
               joinTelegramTextParts(
@@ -287,12 +309,18 @@ export function createTelegramInboundBuffers({
               spooledReplayParticipants: participants,
               onTurnDeferred: () => {
                 lifecycle.onDeferred();
+                handover.resolve();
               },
             });
             settleSpooledReplayParticipants(participants, result);
           } catch (error) {
             settleSpooledReplayParticipants(participants, { kind: "failed-retryable", error });
             throw error;
+          } finally {
+            handover.resolve();
+            if (key && handovers.get(key) === handover.promise) {
+              handovers.delete(key);
+            }
           }
         },
       }),
@@ -330,20 +358,46 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+  const cancelPending = ({
+    chatId,
+    threadSpec,
+    senderId,
+    stopUpdateId,
+  }: TelegramPendingInboundTarget) => {
     if (!senderId) {
       return 0;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     cancelledCount = 0;
-    inboundDebouncer.cancelKey(
+    let lastCancelled: TelegramDebounceEntry | undefined;
+    inboundDebouncer.cancelKeyWhere(
       buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
+      (entry) => {
+        const continuesCancelled =
+          lastCancelled !== undefined &&
+          isNearLimit(lastCancelled) &&
+          lastCancelled.debounceLane === "default" &&
+          entry.debounceLane === "default" &&
+          entry.msg.message_id === lastCancelled.msg.message_id + 1 &&
+          entry.msg.date - lastCancelled.msg.date <= 1;
+        if (updateIdOf(entry) > (stopUpdateId ?? Infinity) && !continuesCancelled) {
+          return false;
+        }
+        lastCancelled = entry;
+        return true;
+      },
     );
     return cancelledCount;
   };
 
+  const flushPending = async (key: string) => {
+    await inboundDebouncer.flushKey(key);
+    await handovers.get(key);
+  };
+
   return {
     cancelPending,
+    flushPending,
     inboundDebouncer,
     resolveTelegramDebounceLane,
   };

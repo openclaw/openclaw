@@ -15,7 +15,11 @@ import {
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { openChatDetails } from "./chat-details.test-support.ts";
-import { captureUiProofEnabled, chatMessage } from "./chat-flow.test-support.ts";
+import {
+  captureUiProofEnabled,
+  chatMessage,
+  waitForTranscriptScrollIdle,
+} from "./chat-flow.test-support.ts";
 import {
   publicationMethods,
   publicationOptions,
@@ -119,6 +123,10 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), colorScheme: "dark", deviceScaleFactor: 2 },
       async ({ page }) => {
+        await page.addInitScript(
+          (key) => localStorage.setItem(key, JSON.stringify({ chatFollowUpMode: "queue" })),
+          controlUiBundledSettingsStorageKey(suite.server.baseUrl),
+        );
         const errors: string[] = [];
         page.on("pageerror", (error) => errors.push(error.message));
         const gateway = await installMockGateway(page, {
@@ -134,16 +142,17 @@ suite.define(() => {
             subagent("agent:main:subagent:tests", "Test pass", now - 100),
           ],
           historyMessages: [
-            chatMessage("user", "Can you check the release branch before we ship?"),
-            chatMessage(
-              "assistant",
-              "I started two reviews and opened the fix. I'll report back when checks finish.",
+            ...Array.from({ length: 12 }, (_, index) =>
+              chatMessage(index % 2 ? "user" : "assistant", `Review step ${index + 1}`),
             ),
+            chatMessage("user", "Can you check the release branch before we ship?"),
+            chatMessage("assistant", "I started two reviews."),
           ],
           featureMethods: [
             "chat.history",
             "chat.metadata",
             "chat.startup",
+            "chat.steerNow",
             "progressCard.get",
             SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
           ],
@@ -176,10 +185,43 @@ suite.define(() => {
         expect(await subagents.textContent()).toContain("2");
         // The dock pills navigate instead of opening a sheet over the conversation.
         expect(await progress.getAttribute("aria-haspopup")).toBeNull();
-        // The strip sits directly above the dock composer input.
+        const composer = dock.locator(".agent-chat__composer-combobox textarea");
+        await composer.fill("Check the examples, too.");
+        await composer.press("Enter");
+        const queued = dock.locator(".chat-queue__item", { hasText: "Check the examples, too." });
+        await queued.locator(".chat-queue__steer").waitFor();
         const strip = (await pills.boundingBox())!;
         const input = (await dock.locator(".agent-chat__input").boundingBox())!;
-        expect(strip.y + strip.height).toBeLessThanOrEqual(input.y + 1);
+        const row = (await queued.boundingBox())!;
+        const transcript = dock.locator(".chat-thread");
+        const thread = (await transcript.boundingBox())!;
+        expect(thread.y + thread.height).toBeGreaterThanOrEqual(input.y);
+        expect(strip.y + strip.height).toBeLessThanOrEqual(row.y);
+        expect(row.y + row.height).toBeLessThanOrEqual(input.y);
+        const viewport = page.viewportSize()!;
+        await page.setViewportSize({ ...viewport, height: 520 });
+        for (const text of ["Check the docs", "Check the links", "Check the build"]) {
+          await composer.fill(text);
+          await composer.press("Enter");
+          await dock.locator(".chat-queue__item", { hasText: text }).waitFor();
+        }
+        await composer.fill("Review notes\n".repeat(12));
+        await transcript.press("Home");
+        const latest = dock.locator('.chat-scroll-to-bottom[data-visible="true"]');
+        await latest.click();
+        await latest.waitFor({ state: "hidden" });
+        await waitForTranscriptScrollIdle(transcript);
+        const final = (await dock.getByText("I started two reviews.").boundingBox())!;
+        const name = (await dock.locator(".assistant-panel-identity").boundingBox())!;
+        expect(final.y).toBeGreaterThanOrEqual(name.y + name.height);
+        expect(final.y + final.height).toBeLessThanOrEqual((await pills.boundingBox())!.y);
+        await composer.fill("");
+        await page.setViewportSize(viewport);
+        const removals = await dock.locator(".chat-queue__remove").all();
+        for (const remove of removals.toReversed()) {
+          await remove.click();
+        }
+        await queued.waitFor({ state: "detached" });
         // The dock sizes the task pill to its title instead of the fixed mobile width.
         const short = await progressGeometry(progress);
         expect(short.labelToCount).toBeLessThanOrEqual(12);

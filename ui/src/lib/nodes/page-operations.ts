@@ -63,10 +63,12 @@ type QueuedRefresh = "none" | "quiet" | "visible";
 type InventoryState = NodesRequestState & {
   nodesLoading: boolean;
   nodesQueuedRefresh: QueuedRefresh;
+  nodesLoadError: string | null;
   nodes: NodeListNode[];
   lastError: string | null;
   devicesLoading: boolean;
   devicesQueuedRefresh: QueuedRefresh;
+  devicesLoadError: string | null;
   devicesError: string | null;
   devicesList: DevicePairingList | null;
   devicesDeciding: readonly { requestId: string }[];
@@ -95,10 +97,12 @@ export function createInitialDevicesState(
     requestGeneration: 0,
     nodesLoading: false,
     nodesQueuedRefresh: "none",
+    nodesLoadError: null,
     nodes: [],
     lastError: null,
     devicesLoading: false,
     devicesQueuedRefresh: "none",
+    devicesLoadError: null,
     devicesError: null,
     devicesList: null,
     devicesDeciding: [],
@@ -121,18 +125,20 @@ function isCurrentNodesRequest(
   return state.connected && state.client === client && state.requestGeneration === generation;
 }
 
-export function loadNodes(state: InventoryState, opts?: { quiet?: boolean }) {
+type InventoryReadOptions = { quiet?: boolean; onSettled?: () => void };
+
+export function loadNodes(state: InventoryState, opts?: InventoryReadOptions) {
   return loadInventory(state, "nodes", opts);
 }
 
-export function loadDevices(state: InventoryState, opts?: { quiet?: boolean }) {
+export function loadDevices(state: InventoryState, opts?: InventoryReadOptions) {
   return loadInventory(state, "devices", opts);
 }
 
 async function loadInventory(
   state: InventoryState,
   kind: "nodes" | "devices",
-  opts?: { quiet?: boolean },
+  opts?: InventoryReadOptions,
 ) {
   const client = state.client;
   if (!client || !state.connected) {
@@ -140,7 +146,7 @@ async function loadInventory(
   }
   const loading = `${kind}Loading` as const;
   const queuedRefresh = `${kind}QueuedRefresh` as const;
-  const error = kind === "nodes" ? "lastError" : "devicesError";
+  const loadError = `${kind}LoadError` as const;
   if (state[loading]) {
     state[queuedRefresh] =
       state[queuedRefresh] === "visible" || opts?.quiet !== true ? "visible" : "quiet";
@@ -148,7 +154,8 @@ async function loadInventory(
   }
   state[loading] = true;
   if (!opts?.quiet) {
-    state[error] = null;
+    state[loadError] = null;
+    state[kind === "nodes" ? "lastError" : "devicesError"] = null;
   }
   const generation = state.requestGeneration;
   try {
@@ -156,22 +163,25 @@ async function loadInventory(
       const res = await client.request<{ nodes: NodeListNode[] }>("node.list", {});
       if (isCurrentNodesRequest(state, client, generation)) {
         state.nodes = res.nodes;
+        state.nodesLoadError = null;
       }
     } else {
       const res = await client.request<DevicePairingList>("device.pair.list", {});
       if (isCurrentNodesRequest(state, client, generation)) {
         state.devicesList = res;
+        state.devicesLoadError = null;
       }
     }
   } catch (err) {
     if (!opts?.quiet && isCurrentNodesRequest(state, client, generation)) {
-      state[error] = formatUiError(err);
+      state[loadError] = formatUiError(err);
     }
   } finally {
     if (isCurrentNodesRequest(state, client, generation)) {
       state[loading] = false;
       const queued = state[queuedRefresh];
       state[queuedRefresh] = "none";
+      opts?.onSettled?.();
       if (queued !== "none") {
         await loadInventory(state, kind, { quiet: queued === "quiet" });
       }

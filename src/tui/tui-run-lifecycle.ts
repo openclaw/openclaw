@@ -30,9 +30,11 @@ type TuiRunLifecycleContext = {
   state: TuiStateAccess;
   runCoordinator: TuiSessionRunCoordinator;
   chatLog: {
+    showFailureHint?: (runId: string, hint?: string) => boolean;
     addSystem: (text: string) => void;
     addPendingSystem: (runId: string, text: string) => void;
     dismissPendingSystem: (runId: string) => void;
+    finishAssistant?: (runId: string) => void;
   };
   btw: { clear: () => void };
   tui: { requestRender: (force?: boolean) => void };
@@ -259,12 +261,16 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       return;
     }
     if (runOutcome && runOutcome.state !== "active") {
+      const saved = chatLog.showFailureHint?.(activeRunId);
       if (runOutcome.state === "failed") {
         runCoordinator.notePersistedRun(activeRunId);
-        renderTerminalRunError({ runId: activeRunId, errorMessage: runOutcome.errorMessage });
+        renderTerminalRunError({
+          runId: activeRunId,
+          errorMessage: saved ? undefined : runOutcome.errorMessage,
+        });
         return;
       }
-      if (runOutcome.state === "interrupted") {
+      if (runOutcome.state === "interrupted" && !saved) {
         chatLog.addSystem("run aborted");
         liveTerminalErrorMessages.set(activeRunId, "run aborted");
       }
@@ -290,6 +296,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
       wasActiveRun: boolean;
       status: "idle" | "aborted" | "error";
       runOutcome?: TuiRunOutcome;
+      firstEventFinal?: boolean;
       localModelMayStillBeFinishing?: boolean;
     },
     reconcileIdle: boolean,
@@ -304,6 +311,8 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
         clearCancellationNotice();
         if (params.runOutcome === "completed" && hasPendingSubmit(state)) {
           setActivityStatus(state.pendingSubmit?.phase === "sending" ? "sending" : "waiting");
+        } else if (params.firstEventFinal && params.runOutcome === "completed") {
+          setActivityStatus("idle", "completed", "first-event-final");
         } else if (params.runOutcome) {
           setActivityStatus(params.status, params.runOutcome);
         } else {
@@ -344,6 +353,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     wasActiveRun: boolean;
     status: "idle" | "error";
     runOutcome?: TuiRunOutcome;
+    firstEventFinal?: boolean;
     displayedFinal?: boolean;
     reconcileIdle?: boolean;
   }) => {
@@ -401,7 +411,7 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
 
   const renderTerminalRunError = (params: {
     runId: string;
-    errorMessage: string;
+    errorMessage: string | undefined;
     requireActiveOrPending?: boolean;
   }): boolean => {
     const { runId, errorMessage } = params;
@@ -413,11 +423,16 @@ export function createTuiRunLifecycle(context: TuiRunLifecycleContext) {
     ) {
       return false;
     }
-    const renderedError = formatRawAssistantErrorForUi(errorMessage);
     chatLog.dismissPendingSystem(runId);
-    const displayMessage = resolveAuthErrorHint(errorMessage) ?? `run error: ${renderedError}`;
-    liveTerminalErrorMessages.set(runId, displayMessage);
-    chatLog.addSystem(displayMessage);
+    chatLog.finishAssistant?.(runId);
+    if (errorMessage !== undefined) {
+      const renderedError = formatRawAssistantErrorForUi(errorMessage);
+      const displayMessage = resolveAuthErrorHint(errorMessage) ?? `run error: ${renderedError}`;
+      liveTerminalErrorMessages.set(runId, displayMessage);
+      if (!chatLog.showFailureHint?.(runId, displayMessage)) {
+        chatLog.addSystem(displayMessage);
+      }
+    }
     runCoordinator.noteFinalizedRun(runId, { displayedFinal: true });
     settleRunActivity({ runId, wasActiveRun, status: "error" }, false);
     maybeRefreshHistoryForRun(runId, { hasDisplayableFinal: true });

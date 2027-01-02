@@ -634,6 +634,7 @@ const createOllamaSharedProviderHooks = (api: OpenClawPluginApi) =>
   ({
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     supportsSystemPromptCacheBoundary: true,
+    isCacheTtlEligible: ({ modelApi }) => (modelApi === "ollama" ? true : undefined),
     async resolveRequestOutputTokens(model, options) {
       if (model.api !== "ollama") {
         return undefined;
@@ -896,6 +897,7 @@ export default definePluginEntry({
               opts: {
                 customBaseUrl: ctx.opts.customBaseUrl as string | undefined,
                 customModelId: ctx.opts.customModelId as string | undefined,
+                reset: ctx.opts.reset === true,
               },
               runtime: ctx.runtime,
             });

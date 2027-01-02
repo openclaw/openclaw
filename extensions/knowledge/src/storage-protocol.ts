@@ -1,4 +1,5 @@
 import type { VaultAccess } from "./access.js";
+import type { GitChannel } from "./git-command.js";
 import type { LiveState } from "./live-state.js";
 
 export type HostMessage<Op extends string = string> =
@@ -14,6 +15,7 @@ export type HostMessage<Op extends string = string> =
     };
 export type WorkerMessage =
   | { type: "changed" }
+  | GitChannel
   | { type: "assert"; id: number }
   | { type: "done"; id: number; ok: true; value: unknown; live: LiveState["state"] }
   | { type: "done"; id: number; ok: false; message: string };

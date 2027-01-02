@@ -16,7 +16,7 @@ Manage isolated agents. Each agent has its own workspace, credentials, and routi
 openclaw agents list
 openclaw agents list --bindings
 openclaw agents add work --workspace ~/.openclaw/workspace-work
-openclaw agents add work --workspace ~/.openclaw/workspace-work --bind telegram:*
+openclaw agents add work --workspace ~/.openclaw/workspace-work --bind "telegram:*"
 openclaw agents add ops --workspace ~/.openclaw/workspace-ops --bind telegram:ops --non-interactive
 openclaw agents add research --role researcher --non-interactive
 openclaw agents team create --non-interactive
@@ -62,6 +62,8 @@ If your config already has an agent with a reserved ID, move it to another ID an
 
 `--workspace`, `--model`, `--agent-dir`, and `--bind` also turn prompts off.
 
+When the local Gateway creates the agent, a relative `--workspace` resolves from the Gateway’s working directory. For offline creation, it resolves from the directory where you run the command. Use an absolute path to select the same workspace in either case.
+
 Stop the local Gateway before interactive setup, or when you use `--role`, `--agent-dir`, or `--bind`. Basic non-interactive creation works while the Gateway runs. If the result is unclear, check `agents list` before you retry.
 
 - If a binding already belongs to another agent, the new agent is kept without that binding and the command exits `1`. Fix it with `agents bind` and `agents unbind`.
@@ -91,9 +93,9 @@ Create a chief of staff with a researcher, writer, and reviewer. Stop the local 
 | Flag                     | Default                     | Description                                                             |
 | ------------------------ | --------------------------- | ----------------------------------------------------------------------- |
 | `--preset <name>`        | `team`                      | Team preset. `team` is the only one.                                    |
-| `--coordinator <id>`     | `coordinator`               | Coordinator agent ID.                                                   |
+| `--coordinator <id>`     | `coordinator`               | Coordinator ID. Omit for the default. A blank value fails.              |
 | `--prefix <p>`           | none                        | Prefix for all four IDs, such as `editorial-researcher`.                |
-| `--workspace-root <dir>` | default workspace directory | Parent directory for the four workspaces.                               |
+| `--workspace-root <dir>` | default workspace directory | Parent of all four workspaces. Omit for the default. Blank values fail. |
 | `--non-interactive`      |                             | Do not prompt.                                                          |
 | `--json`                 |                             | Print the created agents, paths, `coordinatorId`, and `ambientOwnerId`. |
 
@@ -111,7 +113,7 @@ If any of the IDs exists, no agents are added. The coordinator can delegate only
 | `--force` | Skip the confirmation. Required when there is no terminal. |
 | `--json`  | Output JSON.                                               |
 
-The workspace, agent state, and transcripts move to Trash. The confirmation lists the paths. You cannot delete the only configured agent.
+The agent's state and transcripts move to Trash. Its workspace does too, unless another agent uses it. For a local Gateway, the confirmation also shows the workspace path from this machine's config. For an agent that is no longer in your config, it lists the paths that still exist. You cannot delete the only configured agent.
 
 What happens during deletion:
 

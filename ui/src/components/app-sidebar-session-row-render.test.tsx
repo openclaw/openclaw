@@ -484,6 +484,27 @@ it("keeps the rendered preview slot after caching without restoring live run aut
 });
 
 it.each([
+  { name: "a cached preview", savedPreview: "Saved preview" },
+  { name: "a cached row without a preview", savedPreview: undefined },
+])("replaces $name with the live preview when the session list arrives", ({ savedPreview }) => {
+  const { host, container, dom } = createHost("chip");
+  host.sessionsShowPreview = true;
+  const key = "agent:main:thread";
+  const saved = projectSidebarSession({ key, lastMessagePreview: savedPreview });
+  const [cached] = snapshotSessions([saved], (row) => ({
+    snapshotSubtitle: resolveSidebarSessionRowSubtitle(host, row),
+  }));
+  const [current, setCurrent] = createSignal(restoreSnapshotSession(cached!));
+  const update = mountObservedHost(host, container, (observedHost) => (
+    <SessionTree host={observedHost} session={current()} />
+  ));
+  expect(dom.query(".sidebar-recent-session__subtitle")?.textContent?.trim()).toBe(savedPreview);
+  setCurrent(projectSidebarSession({ key, lastMessagePreview: "Live preview" }));
+  update();
+  expect(dom.text(".sidebar-recent-session__subtitle")).toBe("Live preview");
+});
+
+it.each([
   {
     name: "connected with creation access",
     connected: true,

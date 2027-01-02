@@ -481,6 +481,18 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     return readScopedWriteToken(sqlPublicationAnchor(connection), scope);
   }
 
+  function sqliteDatabaseWriteScopeOwnerForPath(
+    location: string,
+    sessionKey: string,
+  ): object | undefined {
+    const record = owner.pathAdmission(location);
+    if (!record || isRetired(record)) {
+      return undefined;
+    }
+    const revision = record.writeScopes.get(normalizedWriteScopes(sessionKey)[0]!);
+    return revision && Atomics.load(revision.state, 1) === 0 ? revision : undefined;
+  }
+
   function readSqliteDatabaseScopedWriteTokenForPath(
     location: string,
     scope: string | readonly SqliteDatabaseWriteScope[],
@@ -629,6 +641,7 @@ export function createSqliteDatabaseWriteReceipts(owner: {
     withoutSqliteDatabaseWriteScope,
     readSqliteDatabaseScopedWriteToken,
     readSqliteDatabaseScopedWriteTokenForPath,
+    sqliteDatabaseWriteScopeOwnerForPath,
     readSqliteDatabaseScopedWriteTokensForPath,
     readSqliteDatabasePendingScopedWriteToken,
     readSqliteDatabaseWriteTokenForPath,

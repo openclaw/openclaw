@@ -6,6 +6,7 @@ export type SidebarAttentionFocus = {
   ref(kind?: SidebarAttentionFocusKind): (element: HTMLElement) => void;
   rows(): HTMLElement[];
   controls(): HTMLElement[];
+  keepRow(target: HTMLElement, work: Promise<unknown>): Promise<void>;
 };
 
 export const SidebarAttentionFocusContext = createContext<SidebarAttentionFocus | null>(null);

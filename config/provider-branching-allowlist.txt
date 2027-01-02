@@ -4,7 +4,7 @@
 packages/ai/src/env-api-keys.ts	3
 packages/ai/src/host.ts	2
 packages/ai/src/internal/google-model-family.ts	3
-packages/ai/src/model-utils.ts	3
+packages/ai/src/model-utils.ts	1
 packages/ai/src/openai-completions-messages.ts	2
 packages/ai/src/providers/agent-tools-parameter-schema.ts	4
 packages/ai/src/providers/anthropic-auth-headers.ts	1
@@ -32,12 +32,12 @@ packages/ai/src/providers/openai-responses-stream-compat.ts	1
 packages/ai/src/providers/openai-responses.ts	2
 packages/ai/src/transcript-transform.ts	1
 packages/ai/src/transports/anthropic-messages.ts	11
-packages/ai/src/transports/anthropic-payload-policy.ts	12
+packages/ai/src/transports/anthropic-payload-policy.ts	11
 packages/ai/src/transports/anthropic-stream-lifecycle.ts	4
 packages/ai/src/transports/anthropic-transport-options.ts	5
 packages/ai/src/transports/anthropic-transport-stream.ts	8
 packages/ai/src/transports/google-thinking-level.ts	2
-packages/ai/src/transports/openai-completions-compat.ts	58
+packages/ai/src/transports/openai-completions-compat.ts	57
 packages/ai/src/transports/openai-completions-host.ts	3
 packages/ai/src/transports/openai-completions-params.ts	10
 packages/ai/src/transports/openai-completions-replay.ts	8
@@ -77,7 +77,7 @@ src/agents/cli-auth-epoch.ts	2
 src/agents/codex-native-web-search-core.ts	6
 src/agents/codex-native-web-search.ts	2
 src/agents/command/attempt-execution.helpers.ts	3
-src/agents/command/attempt-execution.ts	4
+src/agents/command/attempt-execution.ts	3
 src/agents/command/cli-compaction.ts	3
 src/agents/context-resolution.ts	8
 src/agents/context-window-guard.ts	2
@@ -131,7 +131,6 @@ src/agents/execution-contract.ts	2
 src/agents/failover-error.ts	1
 src/agents/failover/user-copy.ts	4
 src/agents/fast-mode.ts	1
-src/agents/gpt5-prompt-overlay.ts	2
 src/agents/harness/compaction.ts	1
 src/agents/harness/native-hook-relay-bridge-record.ts	1
 src/agents/harness/runtime-plugin-load-plan.ts	1
@@ -149,6 +148,7 @@ src/agents/model-fallback-rate-limit.ts	1
 src/agents/model-fallback-runner.ts	2
 src/agents/model-fast-mode.ts	2
 src/agents/model-native-command-auth.ts	1
+src/agents/model-profiles/openai-personality.ts	2
 src/agents/model-runtime-policy.ts	1
 src/agents/model-scan.ts	1
 src/agents/models-config.merge.ts	1

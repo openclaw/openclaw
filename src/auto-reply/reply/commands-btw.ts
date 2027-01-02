@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../../agents/core-tool-facts.js";
+import { isAgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   runSessionSideFork,
@@ -9,6 +10,7 @@ import {
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { normalizeAnyChannelId } from "../../channels/registry.js";
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -16,15 +18,48 @@ import {
 } from "../../gateway/message-action-turn-capability.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
+import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
+import { buildInboundMediaNoteProjection } from "../media-note.js";
+import type { MsgContext } from "../templating.js";
 import { extractBtwQuestion } from "./btw-command.js";
 import { commandReply, defineAuthorizedTextCommand } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";
 import { resolveCurrentTurnImages } from "./current-turn-images.js";
+import { applyMediaUnderstandingIfNeeded } from "./get-reply-preprocessing.js";
+import { withExtractedFileImages } from "./get-reply.types.js";
+import { buildInboundUserContext } from "./inbound-meta.js";
 import { inboundRequesterRestrictsTools } from "./reply-tool-authority-inbound.js";
 
 const BTW_USAGE = "Type your side question after /btw.";
 
 const log = createSubsystemLogger("auto-reply/commands-btw");
+
+function buildSideQuestion(ctx: MsgContext, question: string): string {
+  const media = buildInboundMediaNoteProjection(ctx).text;
+  const body = media ? `${media}\n\n${question}` : question;
+  if (
+    !ctx.ReplyToBody &&
+    !ctx.ReplyToQuoteText &&
+    !ctx.ReplyChain?.length &&
+    !ctx.ReplyToStructuredContext?.length
+  ) {
+    return body;
+  }
+  const reply = buildInboundUserContext({
+    Provider: ctx.Provider,
+    Surface: ctx.Surface,
+    OriginatingChannel: ctx.OriginatingChannel,
+    ReplyToId: ctx.ReplyToId,
+    ReplyToSender: ctx.ReplyToSender,
+    ReplyToBody: ctx.ReplyToBody,
+    ReplyToQuoteText: ctx.ReplyToQuoteText,
+    ReplyToIsQuote: ctx.ReplyToIsQuote,
+    ReplyToStructuredContext: ctx.ReplyToStructuredContext,
+    ReplyChain: ctx.ReplyChain,
+  });
+  return [reply.text, body].filter(Boolean).join("\n\n");
+}
 
 export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
   { label: "/btw", match: (body) => extractBtwQuestion(body) },
@@ -54,6 +89,7 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         ctx: params.ctx,
         config: params.cfg,
         sessionKey: params.sessionKey,
+        userTurnTranscriptRecorder: params.opts?.userTurnTranscriptRecorder,
       })
     ) {
       return rejectQuestion(
@@ -62,12 +98,25 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
     }
 
     try {
+      const nativeMedia = isNativeCommandTurn(resolveCommandTurnContext(params.ctx))
+        ? await applyMediaUnderstandingIfNeeded({
+            ctx: params.ctx,
+            cfg: params.cfg,
+            agentId: sessionAgentId,
+            agentDir,
+            workspaceDir: params.workspaceDir,
+            processingMode: "files-only",
+            selfServeLocalPaths: false,
+          })
+        : undefined;
+      const renderMediaBody = params.renderMediaBody ?? nativeMedia?.renderMediaBody;
+      const opts = withExtractedFileImages(params.opts, nativeMedia?.extractedFileImages);
       const { images } = await resolveCurrentTurnImages({
         ctx: params.ctx,
         cfg: params.cfg,
-        images: params.opts?.images,
-        imageOrder: params.opts?.imageOrder,
-        extractedFileImages: params.opts?.extractedFileImages,
+        images: opts?.images,
+        imageOrder: opts?.imageOrder,
+        extractedFileImages: opts?.extractedFileImages,
       });
       await params.typing?.startTypingLoop();
       const messageTo =
@@ -106,6 +155,13 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
               },
             })
           : undefined;
+      if (params.storePath) {
+        recordAcceptedSessionParticipantInput(params.ctx, {
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey,
+          storePath: params.storePath,
+        });
+      }
       let reply: Awaited<ReturnType<typeof runSessionSideFork>>;
       const senderId = params.ctx.SenderId ?? params.command.senderId;
       const groupChannel =
@@ -115,7 +171,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
         reply = await runSessionSideFork({
           owner: "btw",
           concurrentOwner: true,
-          prompt: { sideQuestion: question },
+          prompt: {
+            sideQuestion: buildSideQuestion(params.ctx, renderMediaBody?.(question) ?? question),
+          },
           tools: [],
           optionalTools: listReadOnlyCoreToolIds(),
           requester: {
@@ -167,9 +225,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
           ...(groupChannel ? { groupChannel } : {}),
           ...(groupSpace ? { groupSpace } : {}),
           ...(params.ctx.MemberRoleIds ? { memberRoleIds: params.ctx.MemberRoleIds } : {}),
-          ...(targetSessionEntry.parentSessionKey
-            ? { spawnedBy: targetSessionEntry.parentSessionKey }
-            : {}),
+          spawnedBy:
+            targetSessionEntry.parentSessionKey ??
+            resolveSessionLimitSource(targetSessionEntry).sessionKey,
           ...(senderId ? { senderId } : {}),
           ...(params.ctx.SenderName ? { senderName: params.ctx.SenderName } : {}),
           ...(params.ctx.SenderUsername ? { senderUsername: params.ctx.SenderUsername } : {}),
@@ -193,7 +251,9 @@ export const handleBtwCommand: CommandHandler = defineAuthorizedTextCommand(
       return rejectQuestion(
         error instanceof SideQuestionUnavailableError
           ? error.message
-          : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
+          : isAgentHarnessPreflightError(error) && error.userMessage
+            ? error.userMessage
+            : "⚠️ Couldn't answer that side question. Try again, or ask it in the chat without /btw.",
       );
     }
   },

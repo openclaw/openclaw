@@ -328,7 +328,16 @@ describe("renderAgents", () => {
 });
 
 describe("renderAgentChannels", () => {
-  function renderChannelStatus(accounts: ChannelAccountSnapshot[]) {
+  it("distinguishes a missing channel report from a successful empty account list", () => {
+    expect(renderChannelStatus(undefined, true).label).toBe(t("common.unknown"));
+    expect(renderChannelStatus([], true).label).toBe(t("agents.channels.noAccounts"));
+  });
+
+  function renderChannelStatus(accounts: ChannelAccountSnapshot[] | undefined, partial = false) {
+    const channelAccounts: Record<string, ChannelAccountSnapshot[]> = {};
+    if (accounts) {
+      channelAccounts.discord = accounts;
+    }
     const container = document.createElement("div");
     mountSolid(
       AgentChannels,
@@ -349,7 +358,8 @@ describe("renderAgentChannels", () => {
             channelOrder: ["discord"],
             channelLabels: { discord: "Discord" },
             channels: {},
-            channelAccounts: { discord: accounts },
+            partial,
+            channelAccounts,
             channelDefaultAccountId: { discord: "default" },
           },
           channelsRead: null,
@@ -370,6 +380,15 @@ describe("renderAgentChannels", () => {
       label: status?.textContent?.trim(),
     };
   }
+
+  it("counts only connected accounts while another worker reconnects", () => {
+    expect(
+      renderChannelStatus([
+        { accountId: "online", connected: true },
+        { accountId: "recovering", connected: false, running: true, probe: { ok: true } },
+      ]).label,
+    ).toBe("1/2 connected");
+  });
 
   it("does not let a successful probe override an explicitly stopped runtime", () => {
     expect(

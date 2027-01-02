@@ -247,7 +247,10 @@ describe("portable research", () => {
         gaps: [],
         queries: extra("follow-up", 6),
       },
-      { verdicts: [verdict], unanswered: [detailedQuestion, ...extra("open question", 9)] },
+      {
+        verdicts: [{ ...verdict, reason: `${verdict.reason} `.repeat(12) }],
+        unanswered: [detailedQuestion, ...extra("open question", 9)],
+      },
     ];
     io.complete = vi.fn(async () => ({ text: JSON.stringify(responses.shift()) }));
     const result = await runPortableResearch(

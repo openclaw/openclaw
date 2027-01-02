@@ -12,6 +12,7 @@ import type { DiffStat } from "../../lib/chat/tool-call-diff.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+import type { ProjectedContinuationSource } from "./chat-turn-boundary.ts";
 
 export type ChatReasoning = {
   runId: string;
@@ -67,6 +68,10 @@ export type ProviderPolicyNotice = {
   fallbackModel?: string;
 };
 
+export function isProviderPolicyError(notice: ProviderPolicyNotice | null | undefined) {
+  return notice?.state === "blocked" || notice?.state === "unavailable";
+}
+
 export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;
@@ -92,6 +97,12 @@ export type FallbackStatus = {
   reason?: string;
   attempts: string[];
   occurredAt: number;
+};
+
+export type ChatRunContinuation = {
+  runId: string;
+  source: ProjectedContinuationSource;
+  startedAt: number;
 };
 
 export type WaitingApprovalStatus = {
@@ -120,12 +131,14 @@ export type ToolStreamHost = {
   activityEventSeqById?: Map<string, number>;
   chatToolMessages: Record<string, unknown>[];
   guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   providerPolicyNotice?: ProviderPolicyNotice | null;
   compactionStatus?: CompactionStatus | null;
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
   chatContextHandoff?: ChatContextHandoff | null;
+  chatRunContinuation?: ChatRunContinuation | null;
   toolStreamSyncTimer?: number | null;
   toolStreamPublishedAt?: number;
   toolStreamStructureChanged?: boolean;
