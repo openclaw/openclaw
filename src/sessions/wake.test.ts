@@ -360,6 +360,7 @@ test.each<Partial<SessionEventOutcome>>([
   { errorReason: "auth_permanent" },
   { retryable: false },
   { answered: true },
+  { error: "the model failed", deliveryError: "Forbidden: bot was blocked by the user" },
 ])("a failed turn is not repeated with %o", async (outcome) => {
   readsRowThenFails(outcome);
   const result = owed("a");
@@ -405,6 +406,20 @@ test("a next try that could not be saved is saved again", async () => {
     "a:retry-1",
   ]);
 });
+
+test.each<Partial<SessionEventOutcome>>([{ status: "completed" }, { answered: true }])(
+  "a read error right after an answer keeps it answered with %o",
+  async (outcome) => {
+    readsRowThenFails(outcome);
+    vi.mocked(owedStore.readPendingOwed)
+      .mockImplementationOnce(async (item) => ({ ...item, text: "a" }))
+      .mockRejectedValueOnce(new Error("read interrupted"));
+    const result = owed("a");
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(mocks.enqueue).toHaveBeenCalledOnce();
+    await expect(result.settled).resolves.toBe(true);
+  },
+);
 
 test("a read error right after a failed turn does not lose the next try", async () => {
   readsRowThenFails();

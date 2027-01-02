@@ -1,7 +1,6 @@
 import {
   createContext,
   createSignal,
-  createUniqueId,
   onCleanup,
   onSettled,
   type Element as SolidElement,
@@ -35,7 +34,12 @@ export type ChatModelSearchCatalog = {
 
 type SearchMatch = { row: ChatModelSearchRow; rank: number };
 export type ChatModelSearchView = {
-  onSearchKeydown(event: KeyboardEvent): void;
+  open(): boolean;
+  listId(key: string): string;
+  optionId(key: string): string;
+  activeDescendant(): string | undefined;
+  navigate(keys: readonly string[]): void;
+  resetHighlight(): void;
   status?: () => SolidElement;
   focusOnRowMount(key: string): void;
   onPickerKeydown(event: KeyboardEvent): void;
@@ -47,7 +51,7 @@ export type ChatModelSearchView = {
   isHighlighted(key: string): boolean;
   highlight(value: string | undefined): void;
   providerOpen(provider: string): boolean;
-  resetProvider(): void;
+  reset(closed: boolean): void;
   moreOpen(provider: string): boolean;
   filtering(): boolean;
   empty(): boolean;
@@ -67,20 +71,14 @@ type ModelSearchState = {
   summary?: HTMLElement;
   input?: HTMLInputElement;
   pendingSearchFocus?: Element | null;
-  focusRow?: string;
-  rows: Map<string, HTMLElement>;
-  setQuery(value: string): void;
+  pendingKeys?: string[];
   view?: ChatModelSearchView;
 };
-const pickers = new WeakMap<HTMLDetailsElement, ModelSearchState>();
 
 export function createChatModelSearch() {
-  const prefix = `chat-model-picker-${createUniqueId()}`;
   const [query, setQuery] = createSignal("");
   const [open, setOpen] = createSignal(false);
-  const state: ModelSearchState = { rows: new Map(), setQuery };
-  const optionId = (key: string) => `${prefix}-option-${encodeURIComponent(key)}`;
-  const listId = (key: string) => `${prefix}-list-${encodeURIComponent(key)}`;
+  const state: ModelSearchState = {};
   const [inputView, setInputView] = createSignal<ChatModelSearchView>();
   function focusSearch() {
     const details = state.details;
@@ -95,28 +93,53 @@ export function createChatModelSearch() {
       state.pendingSearchFocus = undefined;
     } else if (state.input?.isConnected) {
       state.pendingSearchFocus = undefined;
-      state.input.focus({ preventScroll: true });
+      focusModelSearch(state.input);
     }
+  }
+  function reset(closed: boolean) {
+    if (closed) {
+      state.pendingSearchFocus = undefined;
+    }
+    state.pendingKeys = undefined;
+    state.view?.reset(closed);
+    setQuery("");
   }
   return {
     inputView,
-    activeDescendant() {
-      const key = inputView()?.highlighted();
-      return key ? optionId(key) : undefined;
+    onEscape(this: void, event: KeyboardEvent) {
+      if (!state.input?.value || !event.composedPath().includes(state.input)) {
+        return false;
+      }
+      reset(false);
+      return true;
     },
-    updateQuery(this: void, value: string) {
-      setQuery(value);
-      const view = state.view;
-      if (!view) {
+    get input() {
+      return state.input;
+    },
+    onSearchKeydown(this: void, event: KeyboardEvent) {
+      if (
+        event.isComposing ||
+        event.keyCode === 229 ||
+        !["Enter", "ArrowDown", "ArrowUp"].includes(event.key) ||
+        (event.key !== "Enter" &&
+          (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey))
+      ) {
         return;
       }
-      view.highlight(undefined);
-      onSettled(() => {
-        const key = view.highlighted();
-        if (key) {
-          view.reveal(key);
-        }
-      });
+      const view = state.view;
+      if (!view) {
+        (state.pendingKeys ??= []).push(event.key);
+      } else if (view.selectable().length) {
+        view.navigate([event.key]);
+      } else {
+        return;
+      }
+      event.preventDefault();
+    },
+    updateQuery(this: void, value: string) {
+      state.pendingKeys = undefined;
+      setQuery(value);
+      state.view?.resetHighlight();
     },
     inputRef() {
       return elementRef<HTMLInputElement>((element) => {
@@ -131,31 +154,19 @@ export function createChatModelSearch() {
     },
     query,
     open,
-    optionId,
-    listId,
-    setOpen,
-    detailsRef: elementRef<HTMLDetailsElement>((element) => {
-      state.details = element;
-      pickers.set(element, state);
-      return () => pickers.delete(element);
-    }),
-    summaryRef(this: void, element: HTMLElement) {
-      state.summary = element;
-    },
-    focusOnOpen() {
-      state.pendingSearchFocus = state.details?.ownerDocument.activeElement;
+    setOpen(details: HTMLDetailsElement, summary: HTMLElement) {
+      setOpen(details.open);
+      if (!details.open) {
+        reset(true);
+        return;
+      }
+      state.details = details;
+      state.summary = summary;
+      state.pendingSearchFocus = details.ownerDocument.activeElement;
       if (state.input) {
         queueMicrotask(focusSearch);
       }
     },
-    rowRef(readKey: () => string) {
-      return state.view?.rowRef(readKey);
-    },
-    row(key: string) {
-      return state.view?.row(key);
-    },
-    highlighted: () => state.view?.highlighted(),
-    isHighlighted: (key: string) => state.view?.isHighlighted(key) ?? false,
     bindView(view: ChatModelSearchView) {
       state.view = view;
       onSettled(() => {
@@ -172,55 +183,8 @@ export function createChatModelSearch() {
   };
 }
 
-export const ChatModelSearchContext = createContext<ReturnType<
-  typeof createChatModelSearch
-> | null>(null);
+export const ChatModelSearchContext = createContext<ChatModelSearchView | null>(null);
 
-export function chatModelSearchState(target: EventTarget | null): ModelSearchState | undefined {
-  const details =
-    target instanceof Element
-      ? target.closest<HTMLDetailsElement>(".chat-controls__model-picker")
-      : null;
-  return details ? pickers.get(details) : undefined;
-}
-
-export function resetModelSearch(details: HTMLDetailsElement): void {
-  const state = pickers.get(details);
-  if (state) {
-    state.focusRow = undefined;
-  }
-  state?.view?.highlight(undefined);
-  if (!details.open) {
-    if (state) {
-      state.pendingSearchFocus = undefined;
-    }
-    state?.view?.resetProvider();
-  }
-  state?.setQuery("");
-}
-
-export function clearChatModelSearchOnEscape(event: KeyboardEvent): boolean {
-  if (event.key !== "Escape") {
-    return false;
-  }
-  const input = event
-    .composedPath()
-    .find(
-      (target): target is HTMLInputElement =>
-        target instanceof HTMLInputElement && target.matches("[data-chat-model-search]"),
-    );
-  if (!input?.value) {
-    return false;
-  }
-  const details = chatModelSearchState(input)?.details;
-  if (details) {
-    resetModelSearch(details);
-  }
-  event.preventDefault();
-  event.stopPropagation();
-  return true;
-}
-
-export function handleModelPickerKeydown(event: KeyboardEvent): void {
-  chatModelSearchState(event.currentTarget)?.view?.onPickerKeydown(event);
+export function focusModelSearch(input: HTMLInputElement | undefined) {
+  input?.focus({ preventScroll: true });
 }

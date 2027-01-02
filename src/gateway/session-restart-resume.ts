@@ -15,6 +15,7 @@ import { hasRequesterTurnYielded } from "../agents/subagents/registry/subagent-r
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { findInterruptedResult } from "../agents/subagents/result.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
+import { completionRequiresMessageToolDelivery } from "../auto-reply/reply/completion-delivery-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
@@ -980,6 +981,13 @@ async function resumeRestartStore(
                 channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
                 chatType: entry.chatType,
               }) === "allow";
+            const progress = completionRequiresMessageToolDelivery({
+              cfg: context.getRuntimeConfig(),
+              requesterEntry: entry,
+              requesterSessionKey: sessionKey,
+            })
+              ? { startTyping: context.lifecycleRuntime?.startTyping }
+              : context.lifecycleRuntime;
             admissionStage = "session-event";
             const savedImport =
               memoryImport &&
@@ -1011,7 +1019,7 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     restartTraceparent: marker.traceparent,
-                    restartProgress: showProgress ? context.lifecycleRuntime : undefined,
+                    restartProgress: showProgress ? progress : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
                     recoverQueuedInput: unreadTask?.row,
@@ -1024,7 +1032,7 @@ async function resumeRestartStore(
                       !memoryImport &&
                       (originalRoute
                         ? {
-                            restartReplyToId: shellRoute?.replyToId,
+                            restartReplyToId: originalRoute.replyToId,
                             deliveryContext: {
                               channel: originalRoute.channel,
                               to: originalRoute.to,

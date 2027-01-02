@@ -1,13 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { isChannelAccountExplicitlyDisabled } from "../channels/account-config-enabled.js";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
-import {
-  getToolPolicyChannelPlugin,
-  scheduledAccountStatus,
-} from "../channels/tool-policy-account.js";
+import { isChannelAccountRetired } from "../channels/tool-policy-account.js";
 import { resolveSessionLimitSource } from "../config/sessions/session-entry-provenance.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -237,9 +233,9 @@ function resolveConversationToolPolicy(
             (params.requesterOrigin && !operatorInSameSession ? undefined : params.spawnedBy),
           messageProvider: requester.messageProvider ?? undefined,
           groupId: params.requesterOrigin?.groupId,
-          groupParentId: params.requesterOrigin?.groupParentId,
-          groupChannel: requester.groupChannel,
-          groupSpace: requester.groupSpace,
+          groupParentId: params.requesterOrigin?.groupParentId ?? room?.groupParentId,
+          groupChannel: requester.groupChannel ?? room?.groupChannel,
+          groupSpace: requester.groupSpace ?? room?.groupSpace,
           accountId: room?.accountId === undefined ? requester.accountId : room.accountId,
           requireConfiguredAccount: params.requireConfiguredGroupAccount,
           senderId: requester.senderId,
@@ -296,16 +292,25 @@ function readRoom(params: RequesterToolPolicyParams) {
   if (normalizeChatType(roomOrigin?.chatType) === "direct") {
     return undefined;
   }
-  const channel = resolveSessionKeyConversationScope(sessionKey)?.channel;
+  const scope = resolveSessionKeyConversationScope(sessionKey);
+  const channel = scope?.channel;
   const accountId = roomOrigin?.accountId && normalizeAccountId(roomOrigin.accountId);
   const retired =
     accountId &&
     channel &&
     params.config &&
-    (isChannelAccountExplicitlyDisabled({ cfg: params.config, channel, accountId }) ||
-      scheduledAccountStatus(getToolPolicyChannelPlugin(channel), params.config, accountId) ===
-        "account not listed");
-  return { sessionKey, accountId: retired ? null : accountId };
+    isChannelAccountRetired(params.config, channel, accountId);
+  const threadId = roomOrigin?.threadId;
+  const threadIsRoom =
+    threadId != null && String(threadId).toLowerCase() === scope?.id.toLowerCase();
+  const groupParentId = roomOrigin?.threadParentId;
+  return {
+    sessionKey,
+    accountId: retired ? null : accountId,
+    groupParentId,
+    groupChannel: roomOrigin?.policyChannel ?? (threadId == null ? room?.groupChannel : undefined),
+    groupSpace: threadIsRoom && !groupParentId ? undefined : room?.space,
+  };
 }
 
 /**

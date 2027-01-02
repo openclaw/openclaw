@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { formatCliCommand } from "../cli/command-format.js";
@@ -339,12 +340,16 @@ export function readStaleDeferredPluginSessionImport(
 export function resolveDeferredPluginSessionStoreSource(params: {
   target: LegacySessionStoreTarget;
   env: NodeJS.ProcessEnv;
+  declared: boolean;
 }): string | undefined {
   const { path: sqlitePath } = resolveSqliteTargetFromSessionStorePath(params.target.storePath, {
     agentId: params.target.agentId,
     env: params.env,
   });
   const receipt = readDeferredPluginSessionImportBindingReceipt({ ...params, sqlitePath });
+  if (receipt && !params.declared && !fs.lstatSync(sqlitePath, { throwIfNoEntry: false })) {
+    return undefined;
+  }
   const binding = receipt && parseSessionImportReceipt({ sqlitePath }, receipt);
   const index =
     binding && !binding.stale

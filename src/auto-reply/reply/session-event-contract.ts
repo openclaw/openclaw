@@ -164,13 +164,14 @@ export type SessionEventOptions = {
   groupSpace?: string;
   groupParentId?: string;
   groupChannel?: string;
+  groupPolicyChannel?: string;
   restartReplyToId?: string;
   restartTraceparent?: string;
   restartProgress?: {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
     ) => () => void;
-    sendNotice: (
+    sendNotice?: (
       params: RestartProgressTarget & {
         replyToId?: string;
         text: string;

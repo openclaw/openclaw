@@ -20,6 +20,7 @@ import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawn
 import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
+import { isSideChatEntry } from "../../config/sessions/session-entry-provenance.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
@@ -80,7 +81,10 @@ import {
   resolveInboundUserContextPromptJoiner,
 } from "./inbound-meta.js";
 import { normalizeInboundTextNewlines } from "./inbound-text.js";
-import { prepareReplyConversation } from "./prompt-session-context.js";
+import {
+  prepareReplyConversation,
+  resolveConversationSystemPrompt,
+} from "./prompt-session-context.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { resolveReplyOperationRunState } from "./reply-operation-run-state.js";
 import { readReplySourceInput } from "./reply-source-binding.js";
@@ -175,8 +179,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   // An internal turn carries its producer's route. The session-stable prompt describes the
   // session's recorded conversation, so every turn in the session renders the same bytes;
   // the event's own route still decides delivery.
-  const storedConversation =
-    isSyntheticTurn &&
+  const recordedConversation =
+    (isSyntheticTurn || isInternalPromptChannel) &&
     sessionEntry &&
     (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
       ? prepareReplyConversation({
@@ -188,7 +192,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
           },
         })
       : undefined;
-  const stored = storedConversation?.fields.ChatType ? storedConversation : undefined;
+  const recorded = recordedConversation?.fields.ChatType ? recordedConversation : undefined;
+  const stored = isSyntheticTurn ? recorded : undefined;
   const stableConversationCtx = stored
     ? {
         ...promptSessionCtx,
@@ -313,7 +318,13 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     }
   };
   setReplyCompletion("empty");
-  const groupSystemPrompt = normalizeOptionalString(promptSessionCtx.GroupSystemPrompt) ?? "";
+  const groupSystemPrompt =
+    resolveConversationSystemPrompt({
+      cfg,
+      conversation: recorded ?? conversation,
+      recorded: isSyntheticTurn || isInternalPromptChannel,
+      messagePrompt: promptSessionCtx.GroupSystemPrompt,
+    }) ?? "";
   const inboundMetaPrompt = buildInboundMetaSystemPrompt(
     isNewSession ? promptSessionCtx : { ...promptSessionCtx, ThreadStarterBody: undefined },
     cfg,
@@ -334,7 +345,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
-    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+    sessionEntry?.forkSource && isSideChatEntry(sessionEntry)
       ? [
           "## Side chat",
           `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,

@@ -60,6 +60,16 @@ export function configIncludesDraftEdits(
   return replayed !== null && stableStringify(replayed) === stableStringify(canonical);
 }
 
+export function configIncludesPatch(config: unknown, patch: unknown): boolean {
+  return isRecord(config) && isRecord(patch)
+    ? Object.entries(patch).every(
+        ([key, value]) =>
+          value === undefined ||
+          (value === null ? !Object.hasOwn(config, key) : configIncludesPatch(config[key], value)),
+      )
+    : stableStringify(config) === stableStringify(patch);
+}
+
 function projectConfigContent(
   config: Record<string, unknown>,
   canonical: Record<string, unknown>,

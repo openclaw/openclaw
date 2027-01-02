@@ -40,6 +40,7 @@ type DirectOperatorAuthorityParams = {
   grant?: TurnGrant;
   child?: true;
   personalEditsOnly?: boolean;
+  isReplayedUserTurn?: boolean;
   disallowed: boolean;
 };
 
@@ -61,7 +62,7 @@ export function isDirectGatewayUserClient(client: GatewayClient | null | undefin
 function isDirectGatewayUserTurn(params: DirectOperatorAuthorityParams): boolean {
   return (
     params.runId.trim().length > 0 &&
-    isDirectGatewayUserClient(params.client) &&
+    (params.isReplayedUserTurn || isDirectGatewayUserClient(params.client)) &&
     Boolean(params.resolvedSessionKey?.trim()) &&
     !params.spawnedBy?.trim() &&
     params.inputProvenance === undefined &&
@@ -217,6 +218,7 @@ type GatewayChatUserTurn = {
   isSystemGenerated: boolean;
   turnKind: "btw" | "main";
   isDirectExternalUser: boolean;
+  isReplayedUserTurn?: boolean;
 };
 
 function directChatUserSource(params: GatewayChatUserTurn): DirectOperatorAuthorityParams {

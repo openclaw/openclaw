@@ -51,7 +51,7 @@ export async function loadPackagedSettingsView(
   disposers.add(listen(lifetime, "abort", dispose, { once: true }));
   const styles: HTMLLinkElement[] = [];
   try {
-    const { loadControlUiPluginAssets } = await import("./control-ui-loader.ts");
+    const { loadControlUiPluginAssets } = await import("./control-ui-asset-loader.ts");
     const module = await raceWithTimeout(
       loadControlUiPluginAssets(
         distribution.pluginId,

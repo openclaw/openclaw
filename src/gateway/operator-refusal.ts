@@ -135,8 +135,7 @@ const refusalCauses = {
   },
   "automation-turn-limited": {
     why: "This turn has limited access to automations.",
-    nextStep:
-      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+    nextStep: "Use the Automations page if you have access.",
   },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",

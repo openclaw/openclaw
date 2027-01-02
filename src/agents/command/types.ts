@@ -40,6 +40,7 @@ export type AgentRunContext = {
   messageChannel?: string;
   accountId?: string;
   groupId?: string | null;
+  groupParentId?: string;
   groupChannel?: string | null;
   groupSpace?: string | null;
   currentChannelId?: string;

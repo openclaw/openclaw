@@ -98,6 +98,7 @@ struct RootSidebarCardMotionDriver: View {
             motion: self.motion,
             presentation: self.presentation,
             isPresented: self.presentation.isPresented,
+            shadeColor: OpenClawIOSBrand.canvas,
             layout: .init(
                 openOffset: RootSidebarCardMotion.openOffset(
                     sidebarWidth: self.sidebarWidth,
@@ -110,7 +111,13 @@ struct RootSidebarCardMotionDriver: View {
                 sidebarInset: self.isDrawerLayout ? 0 : self.sidebarWidth,
                 slidesPage: self.slidesPage && !self.presentation.resizesPage,
                 pageSlidesLeft: self.layoutDirection == .rightToLeft))
-            .onChange(of: pageOffset, initial: true) { _, width in self.presentation.chatPane.sidebarWidth = width }
+            .onChange(of: pageOffset, initial: true) { _, width in
+                self.presentation.chatPane.sidebarWidth = width
+                if width > 0 { self.presentation.chatPane.isInset = self.presentation.isPresented }
+            }
+            .onChange(of: self.isDrawerLayout, initial: true) { _, isDrawer in
+                self.presentation.updateLayout(isDrawerLayout: isDrawer)
+            }
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -121,6 +128,7 @@ private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
     let motion: RootSidebarCardMotion
     let presentation: RootSidebarPresentation
     let isPresented: Bool
+    let shadeColor: UIColor
     let layout: RootSidebarCardMotion.Layout
 
     func makeUIView(context _: Context) -> UIView {
@@ -135,6 +143,7 @@ private struct RootSidebarCardMotionUpdater: UIViewRepresentable {
             presentation: self.presentation,
             isPresented: self.isPresented,
             layout: self.layout,
+            shadeColor: self.shadeColor,
             animated: context.transaction.animation != nil && !context.transaction.disablesAnimations)
     }
 }
@@ -318,8 +327,17 @@ final class RootSidebarCardMotion {
         self.containerView.content = content
     }
 
-    func update(presentation: RootSidebarPresentation, isPresented: Bool, layout: Layout, animated: Bool) {
+    func update(
+        presentation: RootSidebarPresentation,
+        isPresented: Bool,
+        layout: Layout,
+        shadeColor: UIColor = OpenClawIOSBrand.canvas,
+        animated: Bool)
+    {
         self.presentation = presentation
+        if self.shadeView.backgroundColor !== shadeColor {
+            self.shadeView.backgroundColor = shadeColor
+        }
         var previous = self.layout
         // One toggle can slide the page after another resized it. That is not a new layout.
         if isPresented != self.isPresented, self.slidingViews.isEmpty { previous?.slidesPage = layout.slidesPage }

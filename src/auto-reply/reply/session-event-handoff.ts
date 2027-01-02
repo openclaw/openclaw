@@ -97,6 +97,7 @@ import type { ReplyPayload } from "../types.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
+import { endsResultRetries } from "./result-retry-policy.js";
 import {
   prepareCronRunContinuationCleanup,
   prepareScheduledAutomationStart,
@@ -179,6 +180,9 @@ function wakeRouteMatchesOrigin(
     channel === "telegram" && value ? /^(.+):(?:direct-)?topic:([^:]+)$/i.exec(value) : null;
   const routeThread = stringifyRouteThreadId(route.threadId);
   const originThread = stringifyRouteThreadId(origin.messageThreadId);
+  if (channel === "discord" && peer === originThread && (routeThread ?? peer) === peer) {
+    return true;
+  }
   const originPeer = norm(origin.conversationId);
   const routeTopic = parseTelegramTopic(peer);
   const originTopic = parseTelegramTopic(originPeer);
@@ -472,7 +476,7 @@ export function enqueueSessionEventForHost(
     try {
       assertEffectCurrent();
       void progress
-        .sendNotice({
+        .sendNotice?.({
           ...destination,
           replyToId: options.deliveryContext ? options.restartReplyToId : undefined,
           text: "Resumed after gateway restart.",
@@ -657,7 +661,9 @@ export function enqueueSessionEventForHost(
           : sentBeforeFailure === "delivered"
             ? "answered"
             : status === "failed" || unconfirmed
-              ? "failed"
+              ? startedAtMs === undefined || endsResultRetries(errorReason)
+                ? "blocked"
+                : "failed"
               : answered
                 ? "answered"
                 : undefined,
@@ -706,7 +712,9 @@ export function enqueueSessionEventForHost(
         nextCheckMs,
         sourceDeliveryOutcome,
         automationResult,
-        ...(failure ? { error: String(failure) } : {}),
+        ...(failure
+          ? { error: (failure instanceof Error && failure.message) || String(failure) }
+          : {}),
         ...(failure instanceof SessionWorkStartError
           ? {
               retryable:
@@ -742,6 +750,7 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
+    errorReason: () => errorReason,
     shouldSuppressFinal: (payload) =>
       sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
       (options.execDelivery?.reportRoute !== undefined &&

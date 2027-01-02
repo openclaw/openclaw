@@ -20,6 +20,7 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
+import { AsyncWorkScope, getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
@@ -119,12 +120,13 @@ it.each([false, true])(
 );
 
 it.each([
-  { outcome: "completed", idle: true, kept: false },
-  { outcome: "failed", idle: true, kept: true },
-  { outcome: "failed", idle: false, kept: true },
+  { outcome: "completed", idle: true, kept: false, retire: false },
+  { outcome: "completed", idle: true, kept: false, retire: true },
+  { outcome: "failed", idle: true, kept: true, retire: false },
+  { outcome: "failed", idle: false, kept: true, retire: false },
 ])(
-  "runs the notes an applied idle summary owes ($outcome, idle $idle)",
-  ({ outcome, idle, kept }) =>
+  "runs the notes an applied idle summary owes ($outcome, idle $idle, foreground retires $retire)",
+  ({ outcome, idle, kept, retire }) =>
     withOpenClawTestState({ label: "maintenance-owed-notes" }, async ({ env }) => {
       const { scope, schedule, request } = await setup(env, "maintenance-owed-notes");
       request.prepared.cfg = { agents: { defaults: { compaction: { idle } } } };
@@ -145,9 +147,19 @@ it.each([
         row: scope,
         result: { summary: "Summary", firstKeptEntryId: "reply", tokensBefore: 1 },
       });
-      memory.runMemoryFlushIfNeeded.mockResolvedValueOnce({ outcome });
-      schedule();
+      const foreground = retire ? new AsyncWorkScope() : undefined;
+      memory.runMemoryFlushIfNeeded.mockImplementationOnce(async () => {
+        foreground?.beginClose();
+        getAsyncWorkSignal()?.throwIfAborted();
+        return { outcome };
+      });
+      if (foreground) {
+        foreground.run(() => schedule());
+      } else {
+        schedule();
+      }
       await waitForSessionMaintenance(scope.sessionKey);
+      await foreground?.drain();
       expect(memory.runMemoryFlushIfNeeded.mock.calls[0]?.[0]).toMatchObject({
         compactionPending: true,
         sessionEntry: { idleSummary: { applied: true, source: { entryId: "reply" } } },

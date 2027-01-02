@@ -595,6 +595,44 @@ forced in the measured interval. Traced and sampled timings are attribution,
 not untraced cost gates. Per-minute rates use this workload's measured duration,
 not a production assertion-rate estimate.
 
+## Browser screenshot handoff
+
+Use two built OpenClaw checkouts, Chrome or Chromium, and a disposable
+environment with only loopback networking. Run from the candidate checkout.
+The script starts its own Gateway, browser profile, page and scripted HTTP
+providers. Keep Chrome's sandbox enabled unless your isolated container
+requires `--no-sandbox`. Do not pass a running browser or a real profile.
+
+```bash
+bench=(node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts
+  --baseline "$BASE" --candidate "$HEAD" --chrome "$CHROME")
+"${bench[@]}" --count --pairs 5 --screenshots 6 --output native
+"${bench[@]}" --count --mode explicit --pairs 3 --screenshots 3 --output explicit
+"${bench[@]}" --count --mode explicit-inferred --pairs 3 --screenshots 3 --output inferred
+"${bench[@]}" --pairs 5 --screenshots 6 --max-load 8 --output timing
+node --import ./scripts/tsx.mjs scripts/perf/browser-screenshot.mts \
+  --baseline "$HEAD" --candidate "$HEAD" --chrome "$CHROME" \
+  --pairs 5 --screenshots 6 --max-load 8 --output control
+"${bench[@]}" --cpu-profile --pairs 1 --screenshots 2 --max-load 8 --output profile
+```
+
+The fixture checks Chat Completions `image_url` parts and Responses
+`input_image` parts. A data URL in text does not count as an image.
+Count runs require one registry build per native screenshot on the baseline
+and zero on the candidate. Both explicit-provider cases require one build
+and a description in place of the image. The inferred case omits the
+capability tag. Use a fresh output directory for each run. Add `--save-images`
+to keep one local copy of each distinct image received by a scripted provider.
+
+Use only the separate timing run for latency. The clock starts when the
+model sends the screenshot tool call and stops when its next request arrives.
+Both sides discard a warm-up Gateway and alternate order in each pair.
+`summary.json` reports the first screenshot separately from later screenshots,
+with median, p95, range and host load. Repeat timing with both paths set to
+the candidate to measure noise. Look for a first-call improvement beyond
+that variation and check for regressions in warm median and p95. Profile
+the first screenshot separately. Share only redacted summaries.
+
 ## Limited-scope Control UI RPCs
 
 `control-ui-forbidden-rpc-measure.ts` opens the real Control UI against a synthetic,

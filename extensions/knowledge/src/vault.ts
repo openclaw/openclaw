@@ -5,7 +5,7 @@ import { Check } from "typebox/value";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_DOWNLOAD_CHUNK_BYTES } from "./attachment-contract.js";
 import { claimCard } from "./claim-card.js";
-import { EvidenceInspector, inspectEvidence, withEvidenceFile } from "./evidence-files.js";
+import { EvidenceInspector, verifyEvidenceFileHandle, withEvidenceFile } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { readEvidence } from "./evidence-read.js";
 import { mergeDetail } from "./merge-view.js";
@@ -272,12 +272,13 @@ export class SampleVault extends VaultScanner {
       throw new Error("Attachment unavailable in this record and scope");
     }
     const offset = input.offset ?? 0;
-    return withEvidenceFile(this.root, evidence.path, (fd, size) => {
-      inspectEvidence(this.root, evidence);
+    const verified = this.cache ? (this.cache.evidence ??= new Map()) : undefined;
+    return withEvidenceFile(this.root, evidence.path, (fd, size, stamp) => {
+      verifyEvidenceFileHandle(fd, size, stamp, evidence, verified);
       if (offset > size) {
         throw new Error("Attachment offset exceeds file size");
       }
-      const bytes = Buffer.alloc(Math.min(ATTACHMENT_DOWNLOAD_CHUNK_BYTES, size - offset));
+      const bytes = Buffer.allocUnsafe(Math.min(ATTACHMENT_DOWNLOAD_CHUNK_BYTES, size - offset));
       let used = 0;
       while (used < bytes.length) {
         const n = fs.readSync(fd, bytes, used, bytes.length - used, offset + used);
