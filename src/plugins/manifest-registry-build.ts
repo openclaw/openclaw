@@ -45,6 +45,7 @@ import {
   pluginCacheRealpathSync,
   pluginCacheStatSync,
   readPluginCacheFile,
+  resolveOnDiskSpelling,
 } from "./plugin-cache-files.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "./record-groups.js";
@@ -208,6 +209,11 @@ export type PluginManifestRegistryBuildParams = {
   discovery?: PluginDiscoveryResult;
 };
 
+function resolveSelectedFileIdentity(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return path.join(resolveOnDiskSpelling(path.dirname(resolved)), path.basename(resolved));
+}
+
 export function buildPluginManifestRegistry(
   params: PluginManifestRegistryBuildParams,
 ): PluginManifestRegistry {
@@ -244,7 +250,7 @@ export function buildPluginManifestRegistry(
     normalized.loadPaths
       .map((loadPath) => resolveUserPath(loadPath, env))
       .filter((loadPath) => pluginCacheStatSync(loadPath)?.isFile() === true)
-      .map((loadPath) => path.resolve(loadPath)),
+      .map(resolveSelectedFileIdentity),
   );
 
   for (const discoveredCandidate of candidates) {
@@ -261,7 +267,7 @@ export function buildPluginManifestRegistry(
     const isBundleRecord = (candidate.format ?? "openclaw") === "bundle";
     const isManifestlessConfiguredFile =
       candidate.origin === "config" &&
-      explicitConfiguredFileSources.has(path.resolve(candidate.source)) &&
+      explicitConfiguredFileSources.has(resolveSelectedFileIdentity(candidate.source)) &&
       !pluginCacheExistsSync(path.join(candidate.rootDir, PLUGIN_MANIFEST_FILENAME));
     if (isManifestlessConfiguredFile && isCoreReservedPluginId(candidate.idHint)) {
       diagnostics.push({
