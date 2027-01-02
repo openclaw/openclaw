@@ -467,6 +467,13 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "packages/gateway-protocol/src/install-policy-warning-error-details.ts":
     case "packages/gateway-protocol/src/schema/plugin-declared-surface-groups.ts":
       return "plugin-contracts-runtime";
+    case "src/plugins/provider-auth-failure.ts":
+    case "ui/src/components/wizard-login-controller.tsx":
+    case "ui/src/i18n/locales/en-model-setup.ts":
+    case "ui/src/pages/model-setup/model-dialog.tsx":
+    case "ui/src/pages/model-setup/wizard-copy.ts":
+    case "ui/src/pages/model-setup/wizard-view-solid.tsx":
+      return "wizard-login-runtime";
     case "ui/src/components/login-gate-solid.tsx":
     case "ui/src/components/login-gate-feedback.ts":
     case "ui/src/i18n/locales/en-login.ts":
