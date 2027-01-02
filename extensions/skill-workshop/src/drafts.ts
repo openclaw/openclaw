@@ -20,7 +20,7 @@ import {
 import { resolveSkillWorkshopConfig } from "./config.js";
 import {
   EXISTING_SKILL_NAME_PATTERN,
-  mutateSkill,
+  resolveSkillPaths,
   NEW_SKILL_NAME_PATTERN,
   normalizeWorkshopFilePath,
   validateWorkshopSkillFile,
@@ -28,15 +28,11 @@ import {
   publishSkillOverlay,
   type WorkshopMutationContext,
 } from "./library.js";
+import { prepareSkillMutation } from "./skill-mutation.js";
 import { ignoreMissingPath } from "./skill-versions.js";
-import {
-  resolveWorkshopDraftsDir,
-  resolveWorkshopSkillsDir,
-  WORKSHOP_DRAFTS_DIR,
-} from "./skills-root.js";
+import { resolveWorkshopDraftsDir, WORKSHOP_DRAFTS_DIR } from "./skills-root.js";
 
 const REASON_FILE = ".reason";
-const BASE_FILE = ".base";
 const DRAFT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{5,120}$/u;
 const MAX_DRAFTS = 50;
 const draftMutations = new KeyedAsyncQueue();
@@ -104,15 +100,24 @@ export async function listWorkshopDrafts(
   return drafts.toSorted((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id));
 }
 
-async function skillRevision(config: OpenClawConfig, agentId: string, skillName: string) {
-  const content = await readSkillFile({ config, agentId, skillName, filePath: SKILL_FILE });
+export function skillRevision(content: string | null) {
   return content === null ? "missing" : createHash("sha256").update(content).digest("hex");
+}
+
+async function currentSkillRevision(config: OpenClawConfig, agentId: string, skillName: string) {
+  return skillRevision(await readSkillFile({ config, agentId, skillName, filePath: SKILL_FILE }));
 }
 
 export async function saveWorkshopDraft(
   config: OpenClawConfig,
   agentId: string,
-  params: { name: string; content: string; reason?: string; assertLive?: () => void },
+  params: {
+    name: string;
+    content: string;
+    baseRevision?: string;
+    reason?: string;
+    assertLive?: () => void;
+  },
 ): Promise<string> {
   if (!EXISTING_SKILL_NAME_PATTERN.test(params.name)) {
     throw new WorkshopWriteError(
@@ -126,7 +131,9 @@ export async function saveWorkshopDraft(
     );
   }
   const draftsDir = resolveWorkshopDraftsDir(config, agentId);
-  const id = `${params.name.slice(0, 60).replace(/-+$/u, "")}-${randomUUID().slice(0, 8)}`;
+  const base = params.baseRevision ?? (await currentSkillRevision(config, agentId, params.name));
+  const prefix = params.name.slice(0, 44).replace(/-+$/u, "");
+  const id = `${prefix}-${randomUUID().slice(0, 8)}--${base}`;
   await fs.mkdir(draftsDir, { recursive: true });
   await readSkillCopyFile({ config, agentId, copyDir: WORKSHOP_DRAFTS_DIR, filePath: SKILL_FILE });
   const drafts = await root(draftsDir);
@@ -137,7 +144,6 @@ export async function saveWorkshopDraft(
       overwrite: false,
       ...(params.assertLive ? { assertBeforeMutation: params.assertLive } : {}),
     });
-  await write(BASE_FILE, await skillRevision(config, agentId, params.name));
   const reason = params.reason?.trim();
   if (reason) {
     await write(REASON_FILE, `${reason}\n`);
@@ -220,21 +226,16 @@ async function applyDraft(
     );
   }
   const name = draft.skillName;
-  const skillDir = path.join(resolveWorkshopSkillsDir(ctx.config, ctx.agentId), name);
-  const live =
-    EXISTING_SKILL_NAME_PATTERN.test(name) && (await pathExists(path.join(skillDir, SKILL_FILE)));
+  const paths = resolveSkillPaths(ctx.config, ctx.agentId, name);
+  const live = await pathExists(path.join(paths.skillDir, SKILL_FILE));
   if (!(live ? EXISTING_SKILL_NAME_PATTERN : NEW_SKILL_NAME_PATTERN).test(name)) {
     throw new WorkshopWriteError(
       `Draft "${id}" names no valid skill; its SKILL.md frontmatter needs a name like "deploy-staging".`,
     );
   }
   const draftRoot = await root(draftDir);
-  const base = (await draftRoot.exists(BASE_FILE))
-    ? (
-        await draftRoot.read(BASE_FILE, { maxBytes: 64, symlinks: "reject", hardlinks: "reject" })
-      ).buffer.toString("utf8")
-    : undefined;
-  const files: Array<[string, Buffer]> = [];
+  const base = /-[a-f0-9]{8}--([^-]*)$/u.exec(id)?.[1];
+  const proposed: Array<[string, Buffer]> = [];
   for (const file of draft.files) {
     const content = (
       await draftRoot.read(file, {
@@ -247,37 +248,43 @@ async function applyDraft(
       })
     ).buffer;
     validateWorkshopSkillFile(ctx.config, name, file, content.toString("utf8"));
-    const liveContent = await fs.readFile(path.join(skillDir, file)).catch(() => null);
-    if (!liveContent?.equals(content)) {
-      files.push([file, content]);
-    }
+    proposed.push([file, content]);
   }
-  const summary = draft.reason ?? "applied a draft";
-  const changes =
-    files.length === 0
-      ? []
-      : [
-          await mutateSkill(ctx, name, live ? "write_file" : "create", async (paths) => {
-            const exists = await pathExists(
-              live ? path.join(paths.skillDir, SKILL_FILE) : paths.skillDir,
-            );
-            if (exists !== live) {
-              throw new WorkshopWriteError(
-                `Skill "${name}" changed while the draft was being applied; open the draft again.`,
-              );
-            }
-            if (
-              base !== undefined &&
-              base !== (await skillRevision(ctx.config, ctx.agentId, name))
-            ) {
-              throw new WorkshopWriteError(
-                `Skill "${name}" changed since this draft was saved. Review the current skill and save a new draft.`,
-              );
-            }
-            const versionId = await publishSkillOverlay(paths, files);
-            return { summary, ...(versionId ? { versionId } : {}) };
-          }),
-        ];
-  await removeDraft(draftDir, id, ctx.assertLive);
-  return changes;
+  const files: Array<[string, Buffer]> = [];
+  const mutation = prepareSkillMutation(
+    ctx,
+    name,
+    paths,
+    live ? "write_file" : "create",
+    async (target) => {
+      const versionId = await publishSkillOverlay(target, files);
+      return { summary: draft.reason ?? "applied a draft", ...(versionId ? { versionId } : {}) };
+    },
+  );
+  return mutation.withLock(async (commit) => {
+    const exists = await pathExists(live ? path.join(paths.skillDir, SKILL_FILE) : paths.skillDir);
+    if (exists !== live) {
+      throw new WorkshopWriteError(
+        `Skill "${name}" changed while the draft was being applied; open the draft again.`,
+      );
+    }
+    for (const [file, content] of proposed) {
+      const current = await fs.readFile(path.join(paths.skillDir, file)).catch(ignoreMissingPath);
+      if (!current?.equals(content)) {
+        files.push([file, content]);
+      }
+    }
+    if (
+      files.length &&
+      base !== undefined &&
+      base !== (await currentSkillRevision(ctx.config, ctx.agentId, name))
+    ) {
+      throw new WorkshopWriteError(
+        `Skill "${name}" changed since this draft was prepared. Review the current skill and save a new draft.`,
+      );
+    }
+    const changes = files.length ? [await commit()] : [];
+    await removeDraft(draftDir, id, ctx.assertLive);
+    return changes;
+  });
 }

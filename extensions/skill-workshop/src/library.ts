@@ -62,7 +62,11 @@ const ARCHIVE_DIR = ".archive";
 export const NEW_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const EXISTING_SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,254}$/;
 
-function resolveSkillPaths(config: OpenClawConfig, agentId: string, name: string): SkillPaths {
+export function resolveSkillPaths(
+  config: OpenClawConfig,
+  agentId: string,
+  name: string,
+): SkillPaths {
   if (!EXISTING_SKILL_NAME_PATTERN.test(name)) {
     throw new WorkshopWriteError(
       `Invalid skill name "${name}": use lowercase letters, digits, or hyphens, starting with a letter or digit (e.g. "deploy-staging").`,

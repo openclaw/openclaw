@@ -17,6 +17,7 @@ import {
   discardWorkshopDraft,
   listWorkshopDrafts,
   saveWorkshopDraft,
+  skillRevision,
   viewWorkshopDraft,
 } from "./drafts.js";
 import {
@@ -59,7 +60,7 @@ ${SKILL_AUTHORING_STANDARDS_PROMPT}`;
 
 const GUARDED_ACTIONS = new Set(["patch", "write_file", "remove_file", "archive"]);
 const MAX_TRACKED_RUNS = 256;
-const viewedSkillsByRun = new Map<string, Set<string>>();
+const viewedSkillsByRun = new Map<string, Map<string, string | undefined>>();
 
 export type SkillWorkshopToolOptions = {
   config: OpenClawConfig;
@@ -79,7 +80,7 @@ function formatChange(verb: string, change: WorkshopChange): string {
 }
 
 export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyAgentTool {
-  let viewed = new Set<string>();
+  let viewed = new Map<string, string | undefined>();
   if (options.runId) {
     viewed = viewedSkillsByRun.get(options.runId) ?? viewed;
     viewedSkillsByRun.set(options.runId, viewed);
@@ -191,7 +192,10 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         version,
       );
       if (!version) {
-        viewed.add(name);
+        viewed.set(
+          name,
+          view.filePath === "SKILL.md" ? skillRevision(view.content) : viewed.get(name),
+        );
       }
       if (!version && !options.reviewOf) {
         getWorkshopRuntime().skills.recordUsed({
@@ -211,6 +215,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       const savedId = await runMutation(() =>
         saveWorkshopDraft(options.config, options.agentId, {
           name,
+          baseRevision: viewed.get(name),
           content: readToolStringParam(params, "content", { required: true, trim: false }),
           ...(reason ? { reason } : {}),
           assertLive: ctx.assertLive,
@@ -260,7 +265,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
             ...(reason ? { summary: reason } : {}),
           }),
         );
-        viewed.add(name);
+        viewed.set(name, skillRevision(content));
         verb = "Created";
         break;
       }

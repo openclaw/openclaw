@@ -1,9 +1,11 @@
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { listWorkshopChanges } from "openclaw/plugin-sdk/skill-workshop-host-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as drafts from "./drafts.js";
 import * as library from "./library.js";
 import { setWorkshopRuntime } from "./runtime.js";
 import * as skillsRoot from "./skills-root.js";
@@ -12,6 +14,7 @@ import { createSkillWorkshopTool, type SkillWorkshopToolOptions } from "./tool.j
 
 const { run, scoped } = useWorkshopPluginScope();
 const { listWorkshopArchive } = scoped(library);
+const { applyWorkshopDraft, listWorkshopDrafts } = scoped(drafts);
 const { resolveWorkshopDraftsDir } = scoped(skillsRoot);
 let runtimeConfig: OpenClawConfig = {};
 const recordUsed = vi.fn<PluginRuntime["skills"]["recordUsed"]>(() => true);
@@ -155,6 +158,21 @@ describe("skill_workshop", () => {
     expect(await foreground("view", { draft: id })).toContain("1. Run make ship.");
     expect(await foreground("discard", { draft: id })).toBe(`Discarded draft ${id}.`);
     expect(await foreground("list")).not.toContain("Drafts waiting");
+  });
+
+  it("keeps the reviewer's base when an edit lands between view and draft", async () => {
+    setRuntimeConfigSnapshot(workshopPluginConfig({ autonomous: { mode: "propose" } }));
+    const review = { runId: "draft-review", reviewOf: "agent:main:main" };
+    const viewed = await workshop(review)("view");
+    await workshop()("patch", patch);
+    await workshop(review)("draft", { content: viewed.replace("make deploy", "make publish") });
+    const [draft] = await listWorkshopDrafts({}, "main");
+    assert.ok(draft, "the proposal must remain available for review");
+    const ctx = { config: {}, agentId: "main", actor: "user" as const };
+    await expect(applyWorkshopDraft(ctx, draft.id)).rejects.toThrow(/changed since/);
+    expect(await workshop()("view")).toContain("make ship");
+    expect(await listWorkshopDrafts({}, "main")).toEqual([draft]);
+    expect(await listWorkshopChanges("main", {})).toHaveLength(2);
   });
 
   it("stops draft saves and discards whose run is aborted while they prepare", async () => {

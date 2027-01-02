@@ -92,6 +92,15 @@ it("keeps the draft and the newer skill edit when approval is stale", async () =
   expect(await listWorkshopChanges("main", {})).toHaveLength(2);
 });
 
+it("does not depend on a separate file to protect a pending draft", async () => {
+  const id = await saveWorkshopDraft({}, "main", {
+    name: "deploy",
+    content: skillFile("deploy", "Run make ship."),
+  });
+  const dir = path.join(resolveWorkshopDraftsDir({}, "main"), id);
+  expect(await fs.readdir(dir)).toEqual(["SKILL.md"]);
+});
+
 it("applies a multi-file draft as one change that a single undo reverts", async () => {
   const instructions = path.join(resolveWorkshopSkillsDir({}, "main"), "deploy", "SKILL.md");
   await fs.chmod(instructions, 0o444);

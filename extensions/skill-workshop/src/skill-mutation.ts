@@ -151,6 +151,8 @@ export function prepareSkillMutation(
     return change;
   };
   return {
+    withLock: <T>(run: (commit: () => Promise<WorkshopChange>) => Promise<T>) =>
+      withSkillLocks(lockKeys, () => run(commit)),
     commit: () => withSkillLocks(lockKeys, commit),
     commitIfInactiveSince: (cutoffMs: number) =>
       withSkillLocks(lockKeys, async () => {
