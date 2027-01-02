@@ -114,7 +114,9 @@ function readWindowsProbe() {
 
 describe("check-workflows", () => {
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
-    { store: "ready", expected: ["probe", "offline"], status: 7 },
+    { store: "ready", expected: ["probe", "checkout", "offline"], status: 7 },
+    { store: "misplaced", expected: ["probe", "checkout", "fallback"], status: 0 },
+    { store: "unverified", expected: ["probe", "checkout", "fallback"], status: 0 },
     { store: "missing-runner", expected: ["probe", "fallback"], status: 0 },
     { store: "different-revision", expected: ["fallback"], status: 0 },
     { store: "missing-hook", expected: ["fallback"], status: 0 },
@@ -135,7 +137,11 @@ describe("check-workflows", () => {
       const repo = "https://github.com/rhysd/actionlint";
       const rev = "011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7";
       if (store !== "no-repos") {
-        const checkout = path.join(home, "repos", "checkout");
+        const checkout = path.join(
+          home,
+          "repos",
+          store === "misplaced" ? "moved" : "990497df645efd94",
+        );
         mkdirSync(checkout, { recursive: true });
         if (store !== "missing-checkout-marker") {
           writeFileSync(
@@ -168,6 +174,13 @@ describe("check-workflows", () => {
         store === "missing-runner" ? "  exit 1" : "  echo 'prek 0.6.2'",
         "  exit 0",
         "fi",
+        'if [ "$4" = validate-config ]; then',
+        '  test "$PREK_HOME" = "$HOME/prek" && test "$PREK_QUIET" = 0 && test "$#" = 5 && test -f "$5" || exit 25',
+        "  echo checkout >> calls",
+        '  test -f "$PREK_HOME/repos/990497df645efd94/.prek-repo.json" || echo "warning: Skipped hooks from 1 uncached repository" >&2',
+        store === "unverified" ? "  exit 0" : "  echo 'success: All configs are valid' >&2",
+        "  exit 0",
+        "fi",
         'test "$4 $5" = "run --config" && test -f "$6" || exit 22',
         'test "$7 $8 $9" = "actionlint --files0-from -" || exit 23',
         'test "$PREK_HOME" = "$HOME/prek" || exit 24',
@@ -198,7 +211,7 @@ describe("check-workflows", () => {
       const result = spawnSync(testNodeExecPath, [scriptPath], {
         cwd: base,
         encoding: "utf8",
-        env: { PATH: bin, HOME: base, PREK_HOME: home, SKIP: "zizmor" },
+        env: { PATH: bin, HOME: base, PREK_HOME: home, PREK_QUIET: "1", SKIP: "zizmor" },
       });
       expect(result.status, result.stderr).toBe(status);
       expect(readFileSync(path.join(base, "calls"), "utf8").trimEnd().split("\n")).toEqual(

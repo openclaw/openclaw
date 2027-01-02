@@ -383,10 +383,11 @@ other users. This includes the staging area, hook sources, managed Go
 toolchain and module cache used for rebuilds. A cached Go hook matching the repository,
 revision and dependencies must point back to its own installation, either
 directly or through a protected store alias. To reuse prek offline, restore both
-the pinned checkout in `repos/` and the compiled hook in `hooks/`. If either is
-missing, the checker prefers an installed pre-commit runner over downloading a
-replacement. If you uninstall Go, the checker can still use
-the hook offline when other users cannot recreate the toolchain directory.
+the pinned checkout in `repos/` and the compiled hook in `hooks/` at their original
+paths. The checker asks prek to validate the cached checkout without fetching.
+If either part is missing, it prefers an installed pre-commit runner over a
+download. If you uninstall Go, the checker can still use the hook offline when
+other users cannot recreate the toolchain directory.
 Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
 ShellCheck and Pyflakes commands and any names set by the hook arguments.

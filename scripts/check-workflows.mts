@@ -645,7 +645,7 @@ function runManagedHook(plan: WorkflowPlan, files: string[]) {
   const local = installedPrek(env);
   const packaged = !local && hasPrekPackage();
   const warm = packaged ? cachedPrekConfig(configText, plan.cache) : undefined;
-  const offline = Boolean(warm && cachedPrekAvailable(env));
+  const offline = Boolean(warm && cachedPrekAvailable(env, warm));
   if (packaged && !offline) {
     const runner = installedPreCommit(env);
     if (runner) {
@@ -670,15 +670,34 @@ function npmPrek(env: NodeJS.ProcessEnv, args: string[], offline: boolean) {
   });
 }
 
-function cachedPrekAvailable(env: NodeJS.ProcessEnv) {
-  const spec = npmPrek(env, ["--version"], true);
-  const probe = spawnSync(spec.command, spec.args, {
-    ...spec.options,
-    stdio: "pipe",
-    encoding: "utf8",
-  });
+function cachedPrekAvailable(
+  env: NodeJS.ProcessEnv,
+  { home, file }: NonNullable<ReturnType<typeof cachedPrekConfig>>,
+) {
+  const probe = (...args: string[]) => {
+    const spec = npmPrek({ ...env, PREK_HOME: home, PREK_QUIET: "0" }, args, true);
+    return spawnSync(spec.command, spec.args, {
+      ...spec.options,
+      stdio: "pipe",
+      encoding: "utf8",
+    });
+  };
+  const version = probe("--version");
+  if (
+    version.status !== 0 ||
+    !PREK_BUILDS.includes(version.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
+  ) {
+    return false;
+  }
+  // Let prek resolve its private checkout key. In 0.6.2 validate-config
+  // without --full skips uncached repos with a warning and still exits 0.
+  const config = probe("validate-config", file);
+  if (config.status !== 0) {
+    return false;
+  }
+  const output = stripVTControlCharacters(config.stderr);
   return (
-    probe.status === 0 && PREK_BUILDS.includes(probe.stdout.split(/\r?\n/u, 1)[0]?.trim() ?? "")
+    /^success: All configs are valid$/mu.test(output) && !/^warning: Skipped hooks /mu.test(output)
   );
 }
 
