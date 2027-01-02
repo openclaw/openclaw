@@ -35,8 +35,7 @@ export function resolveCronCompletionStatus(params: {
   if (
     !params.requiredDelivery ||
     params.deliveryStatus === "delivered" ||
-    ((params.deliveryStatus === "not-delivered" || params.deliveryStatus === "unknown") &&
-      params.deliverySuppressionReason !== undefined)
+    (params.deliveryStatus === "not-delivered" && params.deliverySuppressionReason !== undefined)
   ) {
     return "succeeded";
   }

@@ -15,7 +15,6 @@ import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { FailoverError } from "../../agents/failover/error.js";
-import { MISSING_REPLY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -39,7 +38,6 @@ import { unadmittedScheduledOccurrence } from "../../cron/scheduled-occurrence.j
 import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import type { DeferredCronNotifications } from "../../cron/service/state.js";
 import { applyJobResult } from "../../cron/service/timer-outcomes.js";
-import { resolveDeliveryState } from "../../cron/service/timer-trigger.js";
 import { runCronSessionTurn } from "../../cron/session-run.js";
 import type { CronStoredJob } from "../../cron/types.js";
 import { createChatAbortSignalReason } from "../../gateway/chat-abort.js";
@@ -51,7 +49,6 @@ import {
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
-import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -66,7 +63,6 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   noteReplyOperationJoinedChannelInput,
   noteReplyOperationSourceReply,
@@ -75,7 +71,6 @@ import {
 import { abortSessionControllerInput } from "../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
-import { readScheduledReplyAutomation } from "../../sessions/session-controller.steer.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
@@ -1087,9 +1082,6 @@ it.for<{
   text?: string;
   quiet?: boolean;
   reported?: boolean;
-  thrown?: boolean;
-  rejected?: Error;
-  noId?: boolean;
   late?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
@@ -1098,12 +1090,6 @@ it.for<{
   {
     label: "keeps deliberate silence over a conflict notice",
     meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
-    sent: [],
-  },
-  {
-    label: "lets nobody join a job that started hours late",
-    late: true,
-    meta: { durationMs: 1 },
     sent: [],
   },
   { ...joined, label: "answers a person who joined a quiet job", sent: ["Joined answer"] },
@@ -1115,58 +1101,23 @@ it.for<{
   },
   {
     ...joined,
-    label: "tells a person who joined a quiet job that no answer came",
-    meta: {
-      durationMs: 1,
-      terminalReply: { disposition: "silent" },
-      error: { kind: "incomplete_turn", message: MISSING_REPLY_NOTICE_TEXT },
-    },
-    sent: [MISSING_REPLY_NOTICE_TEXT],
-  },
-  {
-    ...joined,
-    label: "keeps a quiet job done when the chat rejects the joined person's answer",
-    rejected: new PlatformMessageNotDispatchedError("chat rejected it", { cause: undefined }),
+    label: "answers a person who joined a job that started hours late",
+    late: true,
     sent: ["Joined answer"],
   },
-  {
-    ...joined,
-    label: "keeps a quiet job done when the joined person's answer may not have arrived",
-    rejected: Object.assign(new Error("chat rejected it"), { code: "ECONNRESET", syscall: "read" }),
-    sent: ["Joined answer", "Joined answer"],
-  },
-  {
-    ...joined,
-    label: "keeps a quiet job done when the chat returns no message id for the joined answer",
-    noId: true,
-    sent: ["Joined answer"],
-  },
-  { ...joined, label: "fails a joined job that breaks", thrown: true, sent: ["finish this reply"] },
-])("$label", ({ text, quiet, reported, thrown, rejected, noId, late, meta, sent }, { signal }) =>
+])("$label", ({ text, quiet, reported, late, meta, sent }, { signal }) =>
   withOpenClawTestState(
     { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
     async (state) => {
       const { scope, sessionId } = await prepareAutomationSession(state, "notice-only");
       const { sendText, restore } = useTelegram();
-      if (noId) {
-        sendText.mockResolvedValue({ channel: "telegram", messageId: "" });
-      }
-      if (rejected) {
-        sendText.mockRejectedValue(rejected);
-      }
-      let joinable: boolean | undefined;
       model.mockReset().mockImplementation(async (params) => {
         await admitModelTurn(params);
-        joinable = Boolean(readScheduledReplyAutomation(params.replyOperation)?.readReplyRoute?.());
         const route = { provider: "telegram", to: "-100001", accountId: "default" };
         if (quiet) {
           const operation = expectDefined(params.replyOperation, "job operation");
           if (reported) {
             noteReplyOperationSourceReply(operation);
-          }
-          if (meta.error || thrown) {
-            markReplyOperationUserReplyAccepted(operation, "result-required");
-            noteReplyOperationSteeredUserInput(operation);
           }
           noteReplyOperationJoinedChannelInput(operation);
           const tool = createCronTool({
@@ -1179,11 +1130,8 @@ it.for<{
           await tool.execute("result", { action: "record_result", outcome: "no_change" });
           await tool.execute("next", { action: "next_check", in: "5m" });
         }
-        if (thrown) {
-          throw new Error(failure);
-        }
         return {
-          payloads: meta.terminalReply && quiet ? [] : [{ text: text ?? "Workspace conflict" }],
+          payloads: [{ text: text ?? "Workspace conflict" }],
           meta,
           ...(reported
             ? {
@@ -1204,37 +1152,10 @@ it.for<{
       });
       try {
         const outcome = await runScheduledEvent(state, signal, job, request);
-        expect(joinable).toBe(!late);
         expect(outcome, outcome.error).toMatchObject({
-          status: thrown ? "error" : "ok",
-          ...(quiet && !thrown ? { nextCheck: { delayMs: 300_000 } } : {}),
+          status: "ok",
+          ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
         });
-        expect(outcome.diagnostics?.entries.map((entry) => entry.severity) ?? []).toEqual(
-          thrown ? ["error"] : [],
-        );
-        if (rejected || noId) {
-          const delivery =
-            outcome.deliveryState ??
-            resolveDeliveryState({
-              job,
-              runStatus: outcome.status,
-              delivered: outcome.delivered,
-              error: outcome.deliveryError,
-              deliverySuppressionReason: outcome.deliverySuppressionReason,
-            });
-          expect(delivery.error).toContain(rejected ? "chat rejected it" : "did not confirm");
-          expect(delivery.status).toBe(
-            rejected instanceof PlatformMessageNotDispatchedError ? "not-delivered" : "unknown",
-          );
-          expect(
-            resolveAdmittedCronCompletionStatus(
-              job,
-              outcome.status,
-              delivery.status,
-              delivery.deliverySuppressionReason,
-            ),
-          ).toBe("succeeded");
-        }
         expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(
           sent.map((line) => expect.stringContaining(line)),
         );

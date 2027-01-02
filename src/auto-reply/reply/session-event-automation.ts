@@ -239,7 +239,7 @@ export async function settleSessionEventTurn(params: {
   const settled = {
     summary,
     nextCheckMs:
-      params.outcome !== "aborted"
+      params.outcome === "completed"
         ? consumeCronNextCheckProposal(runId, automation.job.id)
         : undefined,
     sourceDeliveryOutcome,

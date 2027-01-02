@@ -398,9 +398,9 @@ export async function runCronSessionTurn(
       confirmedNoticeFailure ?? result.automationResult?.errorClassification;
     const conversationDelivered =
       conversationDelivery && result.conversationResultCommitted === true;
-    const deliveryUnknown =
-      result.deliveryAmbiguous && !result.sourceDeliveryOutcome?.satisfiesSourceDelivery;
-    const delivered = deliveryUnknown ? undefined : result.delivered || conversationDelivered;
+    const delivered = result.deliveryAmbiguous
+      ? undefined
+      : result.delivered || conversationDelivered;
     return {
       ...result.automationResult,
       ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),
@@ -424,11 +424,9 @@ export async function runCronSessionTurn(
       sessionKey: expectedTarget.sessionKey,
       executionStarted: result.executionStarted,
       delivered,
-      deliveryState: deliveryUnknown
+      deliveryState: result.deliveryAmbiguous
         ? ({
             status: "unknown",
-            error: result.deliveryError,
-            deliverySuppressionReason: result.deliverySuppressionReason,
             failureNotification: { status: "not-requested" },
           } satisfies CronResolvedDeliveryState)
         : undefined,

@@ -72,6 +72,7 @@ export function createSessionEventReplyDelivery(params: {
   assertCurrent: () => void;
   assertEffectCurrent: () => void;
   errorReason?: () => SessionEventOutcome["errorReason"];
+  joinedReplyOwed: () => boolean;
   shouldSuppressFinal: (payload: ReplyPayload) => boolean;
   onDelivered?: () => void;
 }) {
@@ -100,7 +101,6 @@ export function createSessionEventReplyDelivery(params: {
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
     readonly shownInSession: boolean;
-    resolveStaleError: () => Promise<string | undefined>;
     deliver: (payload: ReplyPayload, kind: "tool" | "block" | "final") => Promise<void>;
   } = {
     delivered: false,
@@ -113,14 +113,6 @@ export function createSessionEventReplyDelivery(params: {
     get shownInSession() {
       const current = conversation();
       return current !== undefined && !current.route?.channel;
-    },
-    async resolveStaleError() {
-      if (job?.payload.kind !== "agentTurn") {
-        return undefined;
-      }
-      const { resolveStaleCronDeliveryError } =
-        await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
-      return resolveStaleCronDeliveryError({ job, runStartedAt });
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
@@ -202,10 +194,17 @@ export function createSessionEventReplyDelivery(params: {
       }
       const deliverReply = await prepareSessionEventDelivery(route, params.assertCurrent);
       state.deliveryAttempted = true;
-      const stale = await state.resolveStaleError();
-      if (stale) {
-        state.deliveryError = stale;
-        return;
+      if (job?.payload.kind === "agentTurn") {
+        const { resolveStaleCronDeliveryError } =
+          await import("../../cron/isolated-agent/delivery-dispatch-policy.js");
+        const stale = resolveStaleCronDeliveryError({
+          job,
+          runStartedAt,
+        });
+        if (stale && !params.joinedReplyOwed()) {
+          state.deliveryError = stale;
+          return;
+        }
       }
       const assertDeliveryCurrent = () => {
         params.assertEffectCurrent();

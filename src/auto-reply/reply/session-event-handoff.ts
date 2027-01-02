@@ -11,10 +11,7 @@ import { resolveSourceReplyDelivery } from "../../agents/embedded-agent-runner/d
 import { joinExecWakeProgress, type ExecWakeProgress } from "../../agents/exec-progress-draft.js";
 import { findErrorProperty, isFailoverError } from "../../agents/failover/error.js";
 import { FAILOVER_REASONS } from "../../agents/failover/signal.js";
-import {
-  isHostMissingReplyNoticeText,
-  type ReplyDeliveryState,
-} from "../../agents/reply-completion.js";
+import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import {
   isAgentRunRestartAbortReason,
@@ -580,23 +577,6 @@ export function enqueueSessionEventForHost(
           signal.removeEventListener("abort", onAbort);
           generationLease?.release();
           generationLease = undefined;
-          const cause =
-            failure ?? (operation?.result?.kind === "failed" ? operation.result.cause : undefined);
-          const quietJobDone =
-            error === undefined &&
-            automationResult?.result?.outcome === "no_change" &&
-            owesJoinedChannelReply(operation) &&
-            isHostMissingReplyNoticeText(cause instanceof Error ? cause.message : String(cause));
-          if (quietJobDone && operation?.result?.kind !== "aborted" && !signal.aborted) {
-            const entries = automationResult?.diagnostics?.entries.filter(
-              (entry) => !isHostMissingReplyNoticeText(entry.message),
-            );
-            automationResult = {
-              ...automationResult,
-              diagnostics: entries?.length ? { entries } : undefined,
-            };
-            return resolveSessionEventTerminalOutcome({ signal });
-          }
           return resolveSessionEventTerminalOutcome({
             operation,
             signal,
@@ -691,17 +671,6 @@ export function enqueueSessionEventForHost(
           };
         }
       }
-      const onlyPersonalReplyFailed =
-        status === "completed" &&
-        (delivery.deliveryError !== undefined || delivery.deliveryAmbiguous) &&
-        automationResult?.result?.outcome === "no_change" &&
-        owesJoinedChannelReply(operation);
-      if (onlyPersonalReplyFailed) {
-        deliverySuppressionReason = "silent";
-        delivery.deliveryError ??= "The chat did not confirm the answer to a joined message.";
-      } else if (delivery.deliveryAmbiguous) {
-        deliverySuppressionReason = undefined;
-      }
       resolve({
         status,
         executionStarted: startedAtMs !== undefined,
@@ -767,6 +736,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     errorReason: () => errorReason,
+    joinedReplyOwed: () => owesJoinedChannelReply(operation),
     shouldSuppressFinal: (payload) =>
       (sourceDeliveryOutcome?.satisfiesSourceDelivery === true &&
         !owesJoinedChannelReply(operation)) ||
@@ -1013,7 +983,6 @@ export function enqueueSessionEventForHost(
         ? run()
         : runWithDiagnosticTraceContext(createDiagnosticTraceContextFromActiveScope(), run);
     };
-    const stale = await delivery.resolveStaleError();
     const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
@@ -1051,7 +1020,7 @@ export function enqueueSessionEventForHost(
         scheduledAutomation: withScheduledSessionProviderAdmission(
           options.scheduledAutomation && {
             ...options.scheduledAutomation,
-            readReplyRoute: () => (stale ? undefined : delivery.channelRoute),
+            readReplyRoute: () => delivery.channelRoute,
           },
           (provider) => {
             waitingProvider = provider;
