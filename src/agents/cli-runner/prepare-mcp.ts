@@ -255,7 +255,6 @@ export function prepareCliMcpGrant(
     run.disableTools !== true &&
     !options.promptBuildRestrictsTools &&
     options.context?.toolExecutionAllow === undefined &&
-    !options.context?.excludedToolNames?.length &&
     (options.runtimeToolsAllowPolicy === undefined
       ? run.cliToolAvailability === undefined || run.cliMcpStartup?.implicit === true
       : !isExactToolGrant(options.runtimeToolsAllowPolicy) &&
