@@ -318,7 +318,6 @@ builtinSandboxBackends.set("podman", {
 builtinSandboxBackends.set("ssh", {
   factory: createSshSandboxBackend,
   manager: sshSandboxBackendManager,
-  capabilities: { managedSkillRuntime: true },
   resolveWorkdir: ({ cfg, scopeKey }) =>
     resolveSshRuntimePaths(cfg.ssh.workspaceRoot, scopeKey).remoteWorkspaceDir,
 });

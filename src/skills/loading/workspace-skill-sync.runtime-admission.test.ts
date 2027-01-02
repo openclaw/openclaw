@@ -10,6 +10,7 @@ import {
 import { prepareEmbeddedSkills } from "../../agents/embedded-agent-runner/skill-runtime.js";
 import { resolveRuntimeSkillsPrompt } from "../../agents/embedded-agent-runner/skills-prompt.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { retainSandboxContainerUsage } from "../../agents/sandbox/container-usage.js";
 import * as persistent from "../../agents/sandbox/persistent-exec.js";
 import { acquireSandboxRuntimeUse } from "../../agents/sandbox/registry-lifecycle.js";
@@ -20,8 +21,11 @@ import {
   withSandboxRegistryEntryLock,
 } from "../../agents/sandbox/registry.js";
 import { useSandboxRegistryState } from "../../agents/sandbox/registry.test-support.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
+import * as sandboxPaths from "../../agents/sandbox/shared.js";
 import { retireUnusedSandboxSkillGenerations } from "../../agents/sandbox/skill-runtime-retirement.js";
 import * as runtimeAdmission from "../../agents/sandbox/skill-runtime.js";
+import { ensureSandboxWorkspaceLayout } from "../../agents/sandbox/workspace-layout.js";
 import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-tools-sandbox-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
@@ -622,6 +626,99 @@ it("preserves an unowned retirement until each registered guest qualifies its ow
   await expect(fs.access(helper)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+function installedNodeProbe() {
+  return {
+    code: 0,
+    stdout: Buffer.from(
+      JSON.stringify({
+        platform: "linux",
+        supported: true,
+        family: "node",
+        executable: "/usr/bin/node",
+      }),
+    ),
+    stderr: Buffer.alloc(0),
+  };
+}
+
+it.each([true, false])(
+  "protects a writable workspace across a backend plugin upgrade (approved predecessor: %s)",
+  async (approved) => {
+    const f = await createFixture();
+    f.admission.mockRestore();
+    const { helper, readPath, revision } = await seedReleased(f);
+    if (!approved) {
+      await fs.appendFile(helper, "# locally changed\n");
+    }
+    const original = await fs.readFile(helper);
+    await writeSkillFixture(
+      path.join(f.workspace, "skills", "ordinary"),
+      "ordinary",
+      "Plain helper",
+    );
+    const rawSessionKey = "agent:main:upgrade";
+    const backend = { ...guest("existing"), id: "fixture-mirror" };
+    const config: OpenClawConfig = {
+      ...f.config,
+      agents: {
+        defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess: "rw" } },
+      },
+    };
+    const selected = {
+      rawSessionKey,
+      cfg: resolveSandboxConfigForAgent(config, "main"),
+      runtime: resolvePreparedSandboxRuntimeStatus({
+        cfg: config,
+        sessionKey: rawSessionKey,
+        preparedSessionEntry: null,
+      }),
+    };
+    vi.spyOn(sandboxPaths, "resolveSandboxWorkspaceLayoutPaths").mockReturnValue({
+      scopeKey: "upgrade",
+      agentWorkspaceDir: f.workspace,
+      sandboxWorkspaceDir: f.target,
+      workspaceDir: f.workspace,
+      skillsWorkspaceDir: f.target,
+      workspaceSource: "agent",
+    });
+    const prepare = () =>
+      ensureSandboxWorkspaceLayout(
+        { config, workspaceDir: f.workspace, deferRuntimeAdmission: true },
+        selected,
+      );
+    vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", path.join(f.packageRoot, "skills"));
+    try {
+      const layout = await prepare();
+      expect(await fs.readFile(helper)).toEqual(original);
+      const legacy = await layout.completeSkillRuntime!(backend);
+      expect(legacy.skillUsagePaths?.some((row) => row.skillName === "ordinary")).toBe(true);
+      const choice = legacy.skillUsagePaths?.find((row) => row.skillName === "demo");
+      if (approved) {
+        expect(choice).toMatchObject({ readPath, sourceRevision: revision });
+        expect(legacy.skillsPending).toBeUndefined();
+      } else {
+        expect(choice).toBeUndefined();
+        expect(legacy.skillsPending).toContain("Update the sandbox backend plugin");
+      }
+      const runCommand = vi
+        .fn<SandboxBackendHandle["runShellCommand"]>()
+        .mockResolvedValue(installedNodeProbe());
+      const next = await prepare();
+      const upgraded = await next.completeSkillRuntime!({
+        ...backend,
+        skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand },
+      });
+      const current = upgraded.skillUsagePaths?.find((row) => row.skillName === "demo");
+      expect(current?.sourceRevision).toBe(f.revision);
+      expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
+      expect(await fs.readFile(helper)).toEqual(original);
+      expect(backend.runShellCommand).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it("keeps a released remote helper until the guest can run the replacement", async () => {
   const f = await createFixture();
   f.admission.mockRestore();
@@ -655,18 +752,7 @@ it("keeps a released remote helper until the guest can run the replacement", asy
   expect(f.pending).not.toHaveBeenCalled();
   expect(prepare).toHaveBeenCalledBefore(runCommand);
   expect(runShellCommand).not.toHaveBeenCalled();
-  runCommand.mockResolvedValue({
-    code: 0,
-    stdout: Buffer.from(
-      JSON.stringify({
-        platform: "linux",
-        supported: true,
-        family: "node",
-        executable: "/usr/bin/node",
-      }),
-    ),
-    stderr: Buffer.alloc(0),
-  });
+  runCommand.mockResolvedValue(installedNodeProbe());
   const [current] = await sync();
   expect(current?.sourceRevision).toBe(f.revision);
   expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");

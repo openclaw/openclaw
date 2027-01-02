@@ -99,7 +99,6 @@ export default definePluginEntry({
         reserveRuntimeId: mintCrabboxSandboxLeaseId,
         manager: createCrabboxSandboxBackendManager(backendDependencies),
         resolveWorkdir: resolveCrabboxSandboxWorkdir,
-        capabilities: { managedSkillRuntime: true },
       });
       api.lifecycle.registerRuntimeLifecycle({
         id: "crabbox-sandbox-cleanup",

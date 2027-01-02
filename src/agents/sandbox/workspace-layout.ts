@@ -20,7 +20,6 @@ import { runWorkspaceFilesystemOperation } from "../workspace-filesystem.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { ensureSandboxWorkspace } from "../workspace.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
-import { getSandboxBackendCapabilities } from "./backend.js";
 import type { prepareLocalSandboxWorkspace } from "./local-workspace.js";
 import { acquireSandboxRuntimeUse, type SandboxRuntimeUse } from "./registry-lifecycle.js";
 import type { resolveSandboxSession } from "./session-selection.js";
@@ -94,7 +93,8 @@ export async function ensureSandboxWorkspaceLayout(
     }
     assertCurrent?.();
   }
-  if (cfg.workspaceAccess !== "rw") {
+  const writableSkills = cfg.workspaceAccess === "rw";
+  if (!writableSkills) {
     await ensureSandboxWorkspace(
       sandboxWorkspaceDir,
       agentWorkspaceDir,
@@ -106,15 +106,11 @@ export async function ensureSandboxWorkspaceLayout(
     await runWorkspaceFilesystemOperation({ kind: "mkdir", dir: workspaceDir }, guard);
   }
   assertCurrent?.();
-  const targetWorkspaceDir =
-    cfg.workspaceAccess === "rw" ? skillsWorkspaceDir : sandboxWorkspaceDir;
+  const targetWorkspaceDir = writableSkills ? skillsWorkspaceDir : sandboxWorkspaceDir;
   const { config, execOverrides, skillsSnapshot } = params;
   const agentId = runtime.agentId;
   const containerSkills = cfg.backend === "docker" || cfg.backend === "podman";
-  const managedRemoteSkills =
-    cfg.workspaceAccess === "rw" &&
-    getSandboxBackendCapabilities(cfg.backend)?.managedSkillRuntime === true;
-  const managedSshSkills = managedRemoteSkills && cfg.backend === "ssh";
+  const managedSshSkills = writableSkills && cfg.backend === "ssh";
   const contextKey = sha256Hex(
     JSON.stringify([
       scopeKey,
@@ -130,7 +126,7 @@ export async function ensureSandboxWorkspaceLayout(
       workdir: cfg.docker.workdir,
       workspaceAccess: cfg.workspaceAccess,
     }) ?? cfg.docker.workdir,
-    ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
+    ...(writableSkills ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
   let runtimeRequired = false;
@@ -187,7 +183,7 @@ export async function ensureSandboxWorkspaceLayout(
         skillsSnapshot,
         assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
-        ...(containerSkills || managedRemoteSkills
+        ...(containerSkills || writableSkills
           ? {
               sandboxRuntime: {
                 backend,
@@ -276,6 +272,14 @@ export async function ensureSandboxWorkspaceLayout(
     ...(params.deferRuntimeAdmission && runtimeRequired
       ? {
           completeSkillRuntime: async (backend: SandboxBackendHandle, setupUse?: () => void) => {
+            if (!containerSkills && !backend.skillRuntimeTransport) {
+              return syncedSkills.skillsPending
+                ? {
+                    ...syncedSkills,
+                    skillsPending: `Update the sandbox backend plugin to check bundled skill runtimes.\n${syncedSkills.skillsPending}`,
+                  }
+                : syncedSkills;
+            }
             let qualified: SyncedSkillGeneration[] = [];
             const result = await syncSandboxSkillsToWorkspace(backend, (current) => {
               qualified = current;
@@ -286,7 +290,7 @@ export async function ensureSandboxWorkspaceLayout(
                 await import("./skill-runtime-retirement.js");
               await retireUnusedSandboxSkillGenerations({
                 workspaceDir,
-                materializedScopeKey: cfg.workspaceAccess === "rw" ? scopeKey : undefined,
+                materializedScopeKey: writableSkills ? scopeKey : undefined,
                 managedSsh: managedSshSkills ? backend : undefined,
                 targetWorkspaceDir,
                 qualified,
