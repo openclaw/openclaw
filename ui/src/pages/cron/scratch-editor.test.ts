@@ -239,7 +239,6 @@ describe("ordinary automation scratch editor", () => {
       .mockResolvedValueOnce(snapshot("Original notes", 4))
       .mockResolvedValueOnce({ ok: false, reason: "revision-conflict", currentRevision: 5 })
       .mockResolvedValueOnce(snapshot("Other writer's notes", 5))
-      .mockResolvedValueOnce(snapshot("Other writer's notes", 5))
       .mockResolvedValueOnce({ ok: true, ...snapshot("", 6) })
       .mockResolvedValueOnce({ ok: true, ...snapshot(null, 7) });
     const { editor } = await mount(request);
@@ -248,12 +247,11 @@ describe("ordinary automation scratch editor", () => {
     const textarea = fillInput(editor, "textarea", "My draft");
     await settle();
     await click(editor, "Save scratch");
-    expect(request).toHaveBeenNthCalledWith(2, "cron.scratch.set", {
+    expect(request).toHaveBeenLastCalledWith("cron.scratch.set", {
       id: "ordinary-job",
       content: "My draft",
       expectedRevision: 4,
     });
-    await waitForSolid(() => expect(editor.textContent).toContain("Scratch changed"));
     expect(textarea.value).toBe("My draft");
     expect(editor.textContent).toContain(
       "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
@@ -326,6 +324,7 @@ describe("ordinary automation scratch editor", () => {
     { stored: "Saved notes", revision: 1, message: "Scratch saved.", owner: "nobody" },
     { stored: "My draft", revision: 2, message: "Scratch saved.", owner: "this person" },
     { stored: "Other notes", revision: 2, message: "Scratch changed", owner: "someone else" },
+    { stored: null, revision: 2, message: "Scratch changed", owner: "an unreadable edit" },
   ])(
     "settles a save whose answer was lost after $owner changed the notes",
     async ({ stored, revision, message }) => {
@@ -334,6 +333,9 @@ describe("ordinary automation scratch editor", () => {
       let sends = 0;
       const request = vi.fn(async (method: string, params?: unknown) => {
         if (method === "cron.scratch.get") {
+          if (stored === null && sends > 0) {
+            throw new Error("Synthetic read unavailable");
+          }
           return current;
         }
         sends++;
@@ -364,21 +366,28 @@ describe("ordinary automation scratch editor", () => {
       await waitForSolid(() => expect(editor.textContent).toContain(message));
       expect(editor.querySelector("textarea")?.value).toBe("My draft");
       expect(sends).toBe(2);
-      expect(current.scratch?.content).toBe(stored === "Other notes" ? stored : "My draft");
+      expect(current.scratch?.content ?? null).toBe(
+        message === "Scratch saved." ? "My draft" : stored,
+      );
     },
   );
 
-  it("drops an open draft when another person signs in", async () => {
-    const request = savedRequest();
-    const { editor, gateway } = await loadDraft(request, "Private draft");
+  it("drops an unanswered save when another person signs in", async () => {
+    const lost = createDeferred<unknown>();
+    const request = savedRequest().mockImplementationOnce(() => lost.promise);
+    const { editor, gateway, save } = await loadDraft(request, "Private draft");
     gateway.emitSnapshot({ selfUser: { id: "first" } });
     await settle();
     expect(editor.querySelector("textarea")?.value).toBe("Private draft");
+    save.click();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
     gateway.emitSnapshot({ phase: "reconnecting" });
+    lost.reject(new Error("socket closed"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
     gateway.emitSnapshot({ phase: "connected", selfUser: { id: "second" } });
     await settle();
     expect(editor.querySelector("textarea")).toBeNull();
-    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each([

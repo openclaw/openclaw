@@ -2,7 +2,6 @@ import { readMissingScopeError } from "@openclaw/gateway-client/browser";
 import {
   action,
   affects,
-  createEffect,
   createMemo,
   createOptimistic,
   createSignal,
@@ -42,9 +41,11 @@ export function CronScratchEditor(props: Props) {
     lifetime.resolve();
     lifetime = Promise.withResolvers<void>();
   };
+  let resumeSave: (() => void) | undefined;
   const page = useGatewayPage({
     getGateway: () => props.gateway,
     invalidateRequests: retire,
+    ensureInitialData: () => resumeSave?.(),
     onSnapshot: ({ snapshot }) => {
       if (!readGatewayOperatorAccess(snapshot).canAdmin) {
         retire();
@@ -76,9 +77,11 @@ export function CronScratchEditor(props: Props) {
             getRetired={props.getRetired}
             getConnectionRetired={() => lifetime.promise}
             readEpoch={page.readEpoch}
+            onResume={(resume) => (resumeSave = resume)}
             isCurrent={() =>
               props.gateway === owner.gateway &&
               props.jobId === owner.jobId &&
+              gatewayPresentationScope(owner.gateway).key === owner.owner &&
               owner.gateway.snapshot.phase === "connected" &&
               readGatewayOperatorAccess(owner.gateway.snapshot).canAdmin
             }
@@ -96,6 +99,7 @@ function ScratchFields(props: {
   getRetired: () => Promise<void>;
   getConnectionRetired: () => Promise<void>;
   readEpoch: () => number;
+  onResume: (resume: () => void) => void;
 }) {
   const [view, setView] = createStore<{
     snapshot: CronScratchGetResult | null;
@@ -145,14 +149,11 @@ function ScratchFields(props: {
     }
   });
 
-  createEffect(
-    () => props.connected,
-    (connected) => {
-      if (connected && unanswered !== undefined) {
-        void save(unanswered);
-      }
-    },
-  );
+  props.onResume(() => {
+    if (unanswered !== undefined) {
+      void save(unanswered);
+    }
+  });
 
   async function save(content: string | null) {
     const lifetime = props.getRetired();
@@ -193,6 +194,7 @@ function ScratchFields(props: {
       return undefined;
     }
     pending = true;
+    const resumed = unanswered !== undefined;
     unanswered = content;
     const epoch = props.readEpoch();
     const ownsAnswer = () => isCurrent() && props.readEpoch() === epoch;
@@ -210,9 +212,9 @@ function ScratchFields(props: {
               expectedRevision: snapshot?.currentRevision,
             })
           : await readStored();
-        if ("reason" in result && ownsAnswer()) {
-          const stored = await readStored();
-          result = (stored.scratch?.content ?? null) === content ? stored : result;
+        if (resumed && "reason" in result && ownsAnswer()) {
+          const stored = await readStored().catch(() => null);
+          result = stored && (stored.scratch?.content ?? null) === content ? stored : result;
         }
         if (!ownsAnswer()) {
           return;

@@ -86,6 +86,7 @@ suite.define(() => {
         let saves = 0;
         let connections = 0;
         let connectionsAtDrop: number | undefined;
+        let lostAnswer: unknown;
         let dropNow: (() => Promise<void>) | undefined;
         await page.routeWebSocket(`ws://127.0.0.1:${owner.port}/**`, (socket) => {
           connections++;
@@ -118,6 +119,7 @@ suite.define(() => {
             const observed = frames.received(message);
             if (saveId !== undefined && observed?.responseId === saveId) {
               if (connectionsAtDrop === undefined) {
+                lostAnswer = JSON.parse(observed.text);
                 void drop();
               }
               return;
@@ -172,6 +174,12 @@ suite.define(() => {
           currentRevision: revision + 1,
         });
         expect(saves).toBe(lost === "nothing" ? 1 : 2);
+        if (lost === "answer") {
+          expect(lostAnswer).toMatchObject({
+            ok: true,
+            payload: { ok: true, currentRevision: revision + 1 },
+          });
+        }
       });
     },
   );
