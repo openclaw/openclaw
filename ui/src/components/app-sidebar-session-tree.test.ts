@@ -69,7 +69,6 @@ it("keeps side chats off the list and shows their activity on the main chat", ()
     subagentSummary: {
       unreadChildCount: 1,
       runningChildCount: 1,
-      runningSideChatCount: 1,
       unreadHiddenRuns: [{ key: sideChatKey }],
     },
   });

@@ -56,6 +56,7 @@ export async function restoreArchivedSession(params: {
     if (
       currentEntry.sessionId !== snapshotSessionId ||
       currentEntry.archivedAt !== snapshotArchivedAt ||
+      currentEntry.createdSurface !== entry.createdSurface ||
       currentEntry.lifecycleRevision !== snapshotLifecycleRevision
     ) {
       return false;

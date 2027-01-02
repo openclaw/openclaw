@@ -12,7 +12,6 @@ import {
   type SidebarSessionMutationScope,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
-import { markableHiddenRuns } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import type { SessionOrganizer } from "./session-organizer.ts";
 
@@ -175,15 +174,7 @@ export async function runSessionAction(
       return organizer.setPersonalSessionPin(session.key);
     case "toggle-unread":
       return session.subagentSummary?.unreadHiddenRuns?.length
-        ? organizer.runOperation((operations, scope) =>
-            operations.runBatchSessionAction(
-              organizer.deps,
-              action,
-              [session],
-              session.unread || markableHiddenRuns(scope.gateway.snapshot, session).length > 0,
-              scope,
-            ),
-          )
+        ? runBatchSessionAction(organizer, action, [session], true)
         : organizer.patchSession(session, { unread: !session.unread }, { sessionScope: true });
     case "set-color":
       return organizer.patchSession(session, { color: action.color }, { sessionScope: true });

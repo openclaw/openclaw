@@ -492,15 +492,10 @@ export function renderSessionLeadingState(props: {
   );
   const runningLabel = createMemo(() => {
     const label = waitLabel();
-    const hidden = session().subagentSummary;
     return !ownRunActive() && label
       ? t(label)
       : subagentsWorking() && (!ownRunActive() || ownRunQueued())
-        ? t(
-            hidden && hidden.runningChildCount === hidden.runningSideChatCount
-              ? "sessionsView.sideChatWorking"
-              : "sessionsView.subagentsWorking",
-          )
+        ? t("sessionsView.subagentsWorking")
         : undefined;
   });
   const icon = createMemo(() => session().icon);

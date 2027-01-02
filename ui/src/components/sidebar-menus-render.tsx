@@ -553,7 +553,12 @@ function renderSidebarMenus(
             onAction={(action: SessionMenuAction) => {
               const actionContext = context();
               const actionSignal = pluginActionSignal();
-              const batch = batchRows();
+              const batch =
+                batchRows() ??
+                (action.kind === "toggle-unread" &&
+                session().subagentSummary?.unreadHiddenRuns?.length
+                  ? [session()]
+                  : null);
               if (batch) {
                 void runBatchSessionAction(view.sessionOrganizer, action, batch, allUnread());
                 return;

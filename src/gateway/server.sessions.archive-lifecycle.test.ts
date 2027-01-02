@@ -4,7 +4,11 @@ import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import * as processControl from "../agents/bash-process-control.js";
 import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
-import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import {
+  loadSessionEntry,
+  replaceSessionEntrySync,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
 import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { restoreArchivedSession } from "../sessions/session-archive-restore.js";
@@ -481,6 +485,7 @@ test("a side chat that cannot be restored does not stop its main chat from reope
   const mainChat = "agent:main:dashboard:main-chat";
   const stuck = "agent:main:dashboard:a-stuck-side-chat";
   const sideChat = "agent:main:dashboard:side-chat";
+  const moved = "agent:main:dashboard:z-moved-side-chat";
   const archived = { archivedAt: 1, $archivedWithParentAt: 1 };
   const child = { ...archived, parentSessionKey: mainChat, createdSurface: "side-chat" } as const;
   await writeSessionStore({
@@ -490,6 +495,7 @@ test("a side chat that cannot be restored does not stop its main chat from reope
       [mainChat]: sessionStoreEntry("main-chat", { archivedAt: 1 }),
       [stuck]: sessionStoreEntry("stuck-side-chat", child),
       [sideChat]: sessionStoreEntry("side-chat", child),
+      [moved]: sessionStoreEntry("moved-side-chat", child),
     },
   });
   const read = (sessionKey: string) => loadSessionEntry({ agentId: "main", storePath, sessionKey });
@@ -504,6 +510,11 @@ test("a side chat that cannot be restored does not stop its main chat from reope
         ...placementReader(() => undefined),
         getMany(sessionIds: readonly string[]) {
           if (sessionIds.includes("stuck-side-chat")) {
+            const { createdSurface: _sideChat, ...entry } = read(moved)!;
+            replaceSessionEntrySync(
+              { agentId: "main", storePath, sessionKey: moved },
+              { ...entry, sidebarRoot: true },
+            );
             throw new Error("cloud worker unavailable");
           }
           return new Map();
@@ -515,6 +526,7 @@ test("a side chat that cannot be restored does not stop its main chat from reope
   expect(restored?.archivedAt).toBeUndefined();
   expect(read(sideChat)?.archivedAt).toBeUndefined();
   expect(read(stuck)?.archivedAt).toBe(1);
+  expect(read(moved)?.archivedAt).toBe(1);
 });
 
 test("reconciliation repairs prior archives without interrupting work or modifying missing-parent rows", async ({

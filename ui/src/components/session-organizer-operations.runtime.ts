@@ -33,7 +33,6 @@ import {
 import { showConfirmDialog, type ConfirmDialogSkipPreference } from "./confirm-dialog.ts";
 import { showInputDialog } from "./input-dialog.tsx";
 import { confirmAutomationDelete } from "./session-automation-delete.ts";
-import { markableHiddenRuns } from "./session-menu-access.ts";
 import type { SessionMenuAction } from "./session-menu-solid.tsx";
 import { archiveSessionsWithUndo } from "./session-organizer-archive.runtime.ts";
 import {
@@ -242,11 +241,21 @@ export async function runBatchSessionAction(
     case "toggle-unread":
       await patchSessionRows(deps, rows, { unread: !allUnread }, scope, { sessionScope: true });
       if (allUnread) {
-        const sideChats = rows.flatMap((row) =>
-          markableHiddenRuns(scope.gateway.snapshot, row).filter((run) => run.isSideChat),
-        );
+        const patch = { unread: false };
+        const sideChats = rows
+          .flatMap((row) => row.subagentSummary?.unreadHiddenRuns ?? [])
+          .filter(
+            (run) =>
+              run.isSideChat &&
+              readSessionMethodAccess(scope.gateway.snapshot, {
+                method: "sessions.patchMany",
+                params: { patch },
+                sessionScope: true,
+                session: run,
+              }).allowed,
+          );
         if (sideChats.length > 0) {
-          await patchSessionRows(deps, sideChats, { unread: false }, scope, { sessionScope: true });
+          await patchSessionRows(deps, sideChats, patch, scope, { sessionScope: true });
         }
         await acknowledgeUnreadHiddenRuns(deps, rows, scope);
       }

@@ -127,7 +127,7 @@ struct CommandSessionActionsModifier: ViewModifier {
             for chat in unread == false ? self.session.unreadSideChats : [] {
                 try await $0.patchSession(
                     key: chat.key,
-                    expectedSessionID: nil,
+                    expectedSessionID: chat.sessionId,
                     label: nil,
                     category: nil,
                     color: nil,

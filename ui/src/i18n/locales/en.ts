@@ -306,7 +306,6 @@ type EnglishCatalog = TranslationMap & {
       | "lastActive"
       | "activeRun"
       | "subagentsWorking"
-      | "sideChatWorking"
       | "showChildSessions"
       | "hideChildSessions"
       | "childSessions"
@@ -702,7 +701,6 @@ const startupEnglish = {
     waitingForBackgroundProcess: "Waiting for a background command",
     waitingForSubagents: "Waiting for subagents",
     subagentsWorking: "Subagents working",
-    sideChatWorking: "Side chat working",
     showChildSessions: "Show {count} child sessions for {session}",
     hideChildSessions: "Hide {count} child sessions for {session}",
     childSessions: "Child sessions",
