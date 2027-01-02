@@ -749,20 +749,23 @@ class OpenShellSandboxBackendImpl {
       runRemoteShellScript,
     };
     const { cfg, skillsWorkspaceDir } = this.params.createParams;
-    if (cfg.workspaceAccess === "rw" && skillsWorkspaceDir) {
+    if (
+      skillsWorkspaceDir &&
+      (cfg.workspaceAccess === "rw" || this.params.execContext.config.mode === "mirror")
+    ) {
       handle.skillRuntimeTransport = {
         prepare: (signal) =>
           this.runRuntimeProbeOperation(() => this.ensureSandboxCreated(), signal),
-        runCommand: (command) =>
-          this.runRuntimeProbeOperation(
-            () =>
-              this.runRemoteShellScriptInternal({
-                ...command,
-                script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\n${command.script}`,
-                args: [handle.workdir],
-              }),
-            command.signal,
-          ),
+        runCommand: (command, lookupPaths) =>
+          this.runRuntimeProbeOperation(async () => {
+            await this.prepareRuntimeProbe(lookupPaths ?? [], command.signal);
+            command.signal?.throwIfAborted();
+            return this.runRemoteShellScriptInternal({
+              ...command,
+              script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\n${command.script}`,
+              args: [handle.workdir],
+            });
+          }, command.signal),
       };
     }
     this.handle = handle;
@@ -836,6 +839,33 @@ class OpenShellSandboxBackendImpl {
           ),
       },
     };
+  }
+
+  private async prepareRuntimeProbe(lookupPaths: readonly string[], signal?: AbortSignal) {
+    await this.ensureSandboxCreated();
+    signal?.throwIfAborted();
+    if (this.params.execContext.config.mode === "remote") {
+      if (!this.remoteWorkspaceReady) {
+        await this.seedUninitializedRemoteWorkspace(signal);
+      }
+      return;
+    }
+    const roots = this.workspaceUploadRoots();
+    const readsMirror = (entry: string) => {
+      const candidate = path.posix.resolve(this.params.remoteWorkspaceDir, entry);
+      return roots.some(({ remote }) => isOpenShellRemotePathInside(remote, candidate));
+    };
+    if (!lookupPaths.some(readsMirror)) {
+      const image = await this.runRemoteShellScriptInternal({
+        script: 'printf %s "$PATH"',
+        signal,
+      });
+      if (!image.stdout.toString("utf8").split(":").some(readsMirror)) {
+        return;
+      }
+    }
+    signal?.throwIfAborted();
+    await this.syncWorkspaceToRemote(undefined, signal);
   }
 
   private runRuntimeProbeOperation<T>(
@@ -1238,11 +1268,7 @@ class OpenShellSandboxBackendImpl {
         return;
       }
       await this.ensureSandboxCreated();
-      const key = openShellRuntimeIdentityKey(this.params.execContext);
-      if (!pendingWorkspaceSeeds.has(key) && (await this.remoteManagedRootsEmpty())) {
-        pendingWorkspaceSeeds.add(key);
-      }
-      if (!(await this.maybeSeedRemoteWorkspace())) {
+      if (!(await this.seedUninitializedRemoteWorkspace())) {
         await this.syncSkillsWorkspaceToRemote();
       }
       this.remoteWorkspaceReady = true;
@@ -1386,13 +1412,20 @@ class OpenShellSandboxBackendImpl {
     return this.publicationPlan().workspaces;
   }
 
-  private async syncWorkspaceToRemote(baseline?: Map<string, string>): Promise<void> {
+  private async syncWorkspaceToRemote(
+    baseline?: Map<string, string>,
+    signal?: AbortSignal,
+  ): Promise<void> {
     const roots = this.workspaceUploadRoots();
     const stage = async (index: number, plans: StagedWorkspaceUpload[]): Promise<void> => {
       const root = roots[index];
       if (!root) {
         await this.withStagedSkillsUpload(
           async (skills) => {
+            signal?.throwIfAborted();
+            if (this.params.execContext.config.mode === "remote") {
+              pendingWorkspaceSeeds.add(openShellRuntimeIdentityKey(this.params.execContext));
+            }
             const all = skills ? [...plans, skills] : plans;
             for (const plan of all) {
               await plan.publish();
@@ -1574,9 +1607,20 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private async remoteManagedRootsEmpty(): Promise<boolean> {
+  private async seedUninitializedRemoteWorkspace(signal?: AbortSignal): Promise<boolean> {
+    const key = openShellRuntimeIdentityKey(this.params.execContext);
+    if (!pendingWorkspaceSeeds.has(key) && !(await this.remoteManagedRootsEmpty(signal))) {
+      return false;
+    }
+    signal?.throwIfAborted();
+    await this.syncWorkspaceToRemote(undefined, signal);
+    return true;
+  }
+
+  private async remoteManagedRootsEmpty(signal?: AbortSignal): Promise<boolean> {
     const result = await this.runRemoteShellScriptInternal({
       script: REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
+      signal,
       args: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
     });
     return result.stdout.toString("utf8").trim() === "0";

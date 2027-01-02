@@ -665,6 +665,7 @@ it.each(
     const backend = { ...guest("existing"), id: "fixture-mirror", runShellCommand };
     const config: OpenClawConfig = {
       ...f.config,
+      tools: { exec: { pathPrepend: ["/sandbox/bin"] } },
       agents: {
         defaults: { sandbox: { mode: "all", backend: backend.id, workspaceAccess } },
       },
@@ -706,13 +707,14 @@ it.each(
         expect(legacy.skillsPending).toContain("Update the sandbox backend plugin");
       }
       const runCommand = vi
-        .fn<SandboxBackendHandle["runShellCommand"]>()
+        .fn<NonNullable<SandboxBackendHandle["skillRuntimeTransport"]>["runCommand"]>()
         .mockResolvedValue(installedNodeProbe());
       const next = await prepare();
       const upgraded = await next.completeSkillRuntime!({
         ...backend,
         skillRuntimeTransport: { prepare: vi.fn(async () => {}), runCommand },
       });
+      expect(runCommand.mock.calls[0]?.[1]).toContain("/sandbox/bin");
       const current = upgraded.skillUsagePaths?.find((row) => row.skillName === "demo");
       expect(current?.sourceRevision).toBe(f.revision);
       expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");

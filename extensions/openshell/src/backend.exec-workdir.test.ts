@@ -796,11 +796,108 @@ it.skipIf(process.platform === "win32").each(["mirror", "remote"] as const)(
   },
 );
 
+async function connectProbeGuest() {
+  const guest = await createWorkspace("probe-guest");
+  sdkMocks.remoteRoot = guest;
+  sdkMocks.remoteAgentRoot = await createWorkspace("probe-agent");
+  resetOpenShellBackendMocks();
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload") {
+      const source = args.at(-2)!;
+      const remote = path.posix.normalize(args.at(-1)!);
+      expect(remote).toMatch(/^\/sandbox\//);
+      const target = path.join(guest, remote.slice("/sandbox/".length), path.basename(source));
+      await fs.cp(source, target, { recursive: true });
+    }
+    if (args[1] === "download") {
+      expect(args.at(-2)).toBe("/sandbox");
+      await fs.cp(guest, args.at(-1)!, { recursive: true });
+    }
+    return cliResult();
+  });
+  return guest;
+}
+
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "rw", prior: "stale", current: "", lookup: "/sandbox/bin" },
+  { workspaceAccess: "ro", prior: "", current: "added", lookup: "bin" },
+  { workspaceAccess: "none", prior: "old", current: "new", lookup: "/sandbox/bin/node" },
+] as const)(
+  "qualifies the $workspaceAccess mirror using the next exec contents at $lookup",
+  async ({ workspaceAccess, prior, current, lookup }) => {
+    const workspaceDir = await createWorkspace();
+    const guest = await connectProbeGuest();
+    if (prior) {
+      await writeFiles(guest, { "bin/node": prior });
+    }
+    if (current) {
+      await writeFiles(workspaceDir, { "bin/node": current });
+    }
+    const backend = await createBackend("agent:mirror-probe-" + workspaceAccess, workspaceDir, {
+      mode: "mirror",
+      workspaceAccess,
+      skillsWorkspaceDir: workspaceAccess === "rw" ? await createWorkspace("skills") : workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand(
+      { script: 'if [ -f "$1/bin/node" ]; then cat "$1/bin/node"; else printf missing; fi' },
+      [lookup],
+    );
+    expect(reply.stdout.toString()).toBe(current || "missing");
+    await withExec(backend, async () => {
+      const file = path.join(guest, "bin", "node");
+      if (current) {
+        expect(await fs.readFile(file, "utf8")).toBe(current);
+      } else {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    });
+  },
+);
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "decides whether to seed before a probe creates the nested workdir (empty: %s)",
+  async (empty) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "seed" });
+    const guest = await connectProbeGuest();
+    await fs.mkdir(path.join(guest, "agent"));
+    if (!empty) {
+      await writeFiles(guest, { "agent/owned.txt": "operator" });
+    }
+    const backend = await createBackend("agent:nested-probe-" + String(empty), workspaceDir, {
+      mode: "remote",
+      skillsWorkspaceDir: await createWorkspace("skills"),
+      remoteWorkspaceDir: "/sandbox/agent/project",
+      remoteAgentWorkspaceDir: "/sandbox/agent",
+    });
+    const transport = backend.skillRuntimeTransport!;
+    await transport.prepare();
+    const reply = await transport.runCommand({ script: 'test -d "$1" && printf ready' });
+    expect(reply.stdout.toString()).toBe("ready");
+    await withExec(backend, async () => {
+      const seed = path.join(guest, "agent/project/seed.txt");
+      const seeds = seedUploadCalls().filter(
+        ([params]) => path.basename(params.args.at(-2)) === "seed.txt",
+      );
+      expect(seeds).toHaveLength(empty ? 1 : 0);
+      if (empty) {
+        expect(await fs.readFile(seed, "utf8")).toBe("seed");
+      } else {
+        await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await fs.readFile(path.join(guest, "agent/owned.txt"), "utf8")).toBe("operator");
+      }
+    });
+  },
+);
+
 it("preserves non-materialized workspaces when selecting a runtime", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills");
   for (const options of [
-    { workspaceAccess: "ro", skillsWorkspaceDir },
+    { mode: "remote", workspaceAccess: "ro", skillsWorkspaceDir },
+    { mode: "remote", workspaceAccess: "none", skillsWorkspaceDir },
     { workspaceAccess: "rw" },
   ] as const) {
     const backend = await createBackend("agent:unmanaged", workspaceDir, options);

@@ -69,7 +69,10 @@ export type SandboxBackendHandle = {
   };
   skillRuntimeTransport?: {
     prepare: (signal?: AbortSignal) => Promise<void>;
-    runCommand: (params: SandboxBackendCommandParams) => Promise<SandboxBackendCommandResult>;
+    runCommand: (
+      params: SandboxBackendCommandParams,
+      lookupPaths?: readonly string[],
+    ) => Promise<SandboxBackendCommandResult>;
   };
   buildExecSpec(params: {
     command: string;

@@ -41,7 +41,7 @@ type ContainerSkillRuntimeOwner = {
   mountPlan: SandboxMountPlan;
   containerOnlyMounts: readonly string[];
   runRuntimeProbe: (
-    input: SandboxBackendCommandParams & { pathPrepend?: string[] },
+    input: SandboxBackendCommandParams & { pathPrepend?: string[]; executable?: string },
   ) => Promise<SandboxBackendCommandResult>;
   assertCurrent: () => void;
 };
@@ -71,7 +71,7 @@ function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeO
   }
   return {
     prepareRuntime: transport.prepare,
-    runRuntimeProbe: ({ script, args, pathPrepend, ...probeOptions }) => {
+    runRuntimeProbe: ({ script, args, pathPrepend, executable, ...probeOptions }) => {
       const workdir = backend.workdir;
       const validate = buildRemoteWorkdirValidationCommand({ workdir, root: workdir });
       const env = buildSandboxEnv({
@@ -79,18 +79,21 @@ function remoteRuntimeOwner(backend: SandboxBackendHandle): SandboxSkillRuntimeO
         sandboxEnv: backend.env,
         pathPrepend,
       });
-      return transport.runCommand({
-        ...probeOptions,
-        script: "exec /bin/sh -s",
-        stdin: [
-          "imagePath=$PATH",
-          ...remoteExecEnvironment(env),
-          `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
-          buildRemoteCommand(["set", "--", ...(args ?? [])]),
-          script,
-          "",
-        ].join("\n"),
-      });
+      return transport.runCommand(
+        {
+          ...probeOptions,
+          script: "exec /bin/sh -s",
+          stdin: [
+            "imagePath=$PATH",
+            ...remoteExecEnvironment(env),
+            `${validate} >/dev/null && cd ${shellEscape(workdir)} || exit 3`,
+            buildRemoteCommand(["set", "--", ...(args ?? [])]),
+            script,
+            "",
+          ].join("\n"),
+        },
+        [...(env.PATH ?? "").split(":"), ...(executable ? [executable] : [])],
+      );
     },
   };
 }
@@ -199,6 +202,7 @@ async function probeInstalledRuntime(
 done
 exit 3`
     }`,
+    ...(!("engine" in owner) && requiredRuntime ? { executable: requiredRuntime.executable } : {}),
     args: requiredRuntime ? [requiredRuntime.executable, requiredRuntime.family] : undefined,
     allowFailure: true,
     signal,
