@@ -687,7 +687,8 @@ function runHookRunner(
       run(runner.command, [...args, ...selected], env);
     });
   };
-  const cached = temporaryPrek && cachedPreCommitHome(preCommit(installed?.command ?? "python3"));
+  const cached =
+    temporaryPrek && cachedPreCommitHome(configText, preCommit(installed?.command ?? "python3"));
   if (installed && (!temporaryPrek || cached)) {
     return invoke(installed);
   }

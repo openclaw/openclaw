@@ -1469,12 +1469,15 @@ function protectedPrekHome(dir: string, hook: GoHook, cachedOnly: boolean) {
   return home;
 }
 
+const hookConfigFile = ".pre-commit-config.yaml";
+
+function hookConfigDirectory(home: string, bytes: Buffer) {
+  return join(home, "openclaw-" + createHash("sha256").update(bytes).digest("base64url"));
+}
+
 function writeHookConfig(home: string, bytes: Buffer, mode: "cached" | "temporary" = "cached") {
-  const dir =
-    mode === "temporary"
-      ? home
-      : join(home, "openclaw-" + createHash("sha256").update(bytes).digest("base64url"));
-  const name = ".pre-commit-config.yaml";
+  const dir = mode === "temporary" ? home : hookConfigDirectory(home, bytes);
+  const name = hookConfigFile;
   const file = join(dir, name);
   if (mode === "temporary") {
     writeFileSync(file, bytes, { mode: 0o600, flag: "wx" });
@@ -1548,11 +1551,23 @@ function privateHookHome() {
   return ownCacheDirectory(join(cacheHome(), "openclaw", "hooks"));
 }
 
-export function cachedPreCommitHome(plan: PreCommitPlan) {
-  const warmed = configuredPreCommitHome(plan);
-  if (warmed) return warmed;
-  const home = tryToolInstall(privateHookHome);
-  return home ? configuredPreCommitHome(plan, home) : undefined;
+export function cachedPreCommitHome(contents: string, plan: PreCommitPlan) {
+  const external = configuredPreCommitHome(plan);
+  if (external) {
+    return { home: external, root: external };
+  }
+  const root = tryToolInstall(privateHookHome);
+  if (!root) {
+    return;
+  }
+  const dir = hookConfigDirectory(root, Buffer.from(contents));
+  if (!existsSync(join(dir, "db.db")) || !cachePathAllowed(dir, root)) {
+    return;
+  }
+  const home = configuredPreCommitHome(plan, dir);
+  if (home) {
+    return { home, root };
+  }
 }
 
 export function withConfiguredHook<T>(
@@ -1561,17 +1576,23 @@ export function withConfiguredHook<T>(
   run: (location: { home: string; file: string }) => T,
 ) {
   const bytes = Buffer.from(contents);
-  const warmed = preCommit && cachedPreCommitHome(preCommit);
+  const warmed = preCommit && cachedPreCommitHome(contents, preCommit);
   const usableConfig = (file: string) =>
     preCommit && process.platform === "win32"
       ? windowsPreCommitConfigFits(process.cwd(), file)
       : onCheckoutDrive(file);
-  const file = tryToolInstall(() => {
-    const root = warmed && onCheckoutDrive(warmed) ? warmed : privateHookHome();
-    return writeHookConfig(root, bytes);
-  });
+  const missingConfig =
+    warmed &&
+    warmed.home !== warmed.root &&
+    !lstatSync(join(warmed.home, hookConfigFile), { throwIfNoEntry: false });
+  const file = missingConfig
+    ? null
+    : tryToolInstall(() => {
+        const root = warmed && onCheckoutDrive(warmed.root) ? warmed.root : privateHookHome();
+        return writeHookConfig(root, bytes);
+      });
   if (file !== undefined) {
-    let home = warmed ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
+    let home = warmed?.home ?? (file ? ownCacheDirectory(dirname(file)) : undefined);
     if (!warmed && preCommit && home && lstatSync(join(home, "db.db"), { throwIfNoEntry: false })) {
       home = configuredPreCommitHome(preCommit, home, "allow-install");
     }
