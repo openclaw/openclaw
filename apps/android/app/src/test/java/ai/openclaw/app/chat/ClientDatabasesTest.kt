@@ -60,45 +60,77 @@ class ClientDatabasesTest {
       val sent = ChatComposerOwner("gateway-a", "main", "agent:main:sent")
       val edited = sent.copy(sessionKey = "agent:main:edited")
       val parked = sent.copy(sessionKey = "agent:main:parked")
-      withDatabases(names) { databases ->
-        val binding = databases.prepareComposerDrafts().bind(null)
-        val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
-        state.textDrafts[parked] = "Other existing draft"
-        for (owner in listOf(sent, edited)) {
-          state.textDrafts[owner] = "Send once"
-          val request = requireNotNull(state.beginSend(owner).request)
+      try {
+        withDatabases(names) { databases ->
+          val binding = databases.prepareComposerDrafts().bind(null)
+          val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+          state.textDrafts[parked] = "Other existing draft"
+          state.textDrafts[sent] = "Send once"
           binding.flush()
-          if (owner == edited) state.textDrafts[owner] = "Words typed after Send"
-          assertTrue(
+          val database = databases.clientStateDatabase()
+          database.withWriteTransaction {
+            executeSQL("CREATE TRIGGER reject_composer_checkpoint BEFORE UPDATE OF composerDraftCheckpoint ON outbox_branch_scopes BEGIN SELECT RAISE(FAIL, 'synthetic draft write failure'); END")
+          }
+          val request = requireNotNull(state.beginSend(sent).request)
+          assertTrue(runCatching { binding.flush() }.isFailure)
+
+          suspend fun admit() =
             databases.commandOutbox().enqueue(
               gatewayId = "gateway-a",
-              sessionKey = owner.sessionKey,
+              sessionKey = sent.sessionKey,
               text = request.message,
               thinkingLevel = "off",
               nowMs = 1,
-              ownerAgentId = owner.agentId,
+              ownerAgentId = sent.agentId,
+              idempotencyKey = request.commandId,
+            )
+          assertTrue(runCatching { admit() }.isFailure)
+          assertTrue(databases.commandOutbox().load("gateway-a").isEmpty())
+          assertFalse(databases.commandOutbox().wasAdmitted(request.commandId))
+          database.withWriteTransaction { executeSQL("DROP TRIGGER reject_composer_checkpoint") }
+          assertTrue(admit() is ChatOutboxEnqueueResult.Queued)
+        }
+        withDatabases(names) { databases ->
+          val binding = databases.prepareComposerDrafts().bind(null)
+          val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+          assertEquals("", state.textDrafts[sent])
+          assertEquals("Other existing draft", state.textDrafts[parked])
+          state.textDrafts[edited] = "Send once"
+          val request = requireNotNull(state.beginSend(edited).request)
+          binding.flush()
+          state.textDrafts[edited] = "Words typed after Send"
+          binding.flush()
+          assertTrue(
+            RoomChatCommandOutbox(databases.clientStateDatabase()).enqueue(
+              gatewayId = "gateway-a",
+              sessionKey = edited.sessionKey,
+              text = request.message,
+              thinkingLevel = "off",
+              nowMs = 2,
+              ownerAgentId = edited.agentId,
               idempotencyKey = request.commandId,
             ) is ChatOutboxEnqueueResult.Queued,
           )
-          if (owner == sent) state.completeSend(request, accepted = true)
         }
-        binding.flush()
-      }
-      withCleanDatabases(names) { databases ->
-        val binding = databases.prepareComposerDrafts().bind(null)
-        val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
-        for (pending in state.recoveredSends()) {
-          assertTrue(databases.commandOutbox().wasAdmitted(pending.commandId))
-          state.resolveRecoveredSend(pending.commandId, pending.owner, admitted = true)
+        withDatabases(names) { databases ->
+          val binding = databases.prepareComposerDrafts().bind(null)
+          val state = ChatComposerStateStore(chatComposerTextDraftsFromSnapshot(binding.initial), binding::save)
+          assertEquals(1, state.recoveredSends().size)
+          for (pending in state.recoveredSends()) {
+            assertTrue(databases.commandOutbox().wasAdmitted(pending.commandId))
+            state.resolveRecoveredSend(pending.commandId, pending.owner, admitted = true)
+          }
+          binding.flush()
+          assertEquals("", state.textDrafts[sent])
+          assertEquals("Words typed after Send", state.textDrafts[edited])
+          assertEquals("Other existing draft", state.textDrafts[parked])
+          assertEquals(2, databases.commandOutbox().load("gateway-a").size)
+          val reopened = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
+          assertEquals("", reopened[sent])
+          assertEquals("Words typed after Send", reopened[edited])
         }
-        binding.flush()
-        assertEquals("", state.textDrafts[sent])
-        assertEquals("Words typed after Send", state.textDrafts[edited])
-        assertEquals("Other existing draft", state.textDrafts[parked])
-        assertEquals(2, databases.commandOutbox().load("gateway-a").size)
-        val reopened = ChatComposerTextDraftStore(chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial))
-        assertEquals("", reopened[sent])
-        assertEquals("Words typed after Send", reopened[edited])
+      } finally {
+        delete(names)
       }
     }
 
@@ -147,7 +179,25 @@ class ClientDatabasesTest {
         first.flush()
         b[owner] = "Newer words"
         second.flush()
-        a[owner] = ""
+        val database = databases.clientStateDatabase()
+        database.withWriteTransaction {
+          executeSQL("CREATE TRIGGER reject_composer_checkpoint BEFORE UPDATE OF composerDraftCheckpoint ON outbox_branch_scopes BEGIN SELECT RAISE(FAIL, 'synthetic draft write failure'); END")
+        }
+        assertTrue(a.beginAdmission("older-activity-send", owner, "First words"))
+        assertTrue(runCatching { first.flush() }.isFailure)
+        database.withWriteTransaction { executeSQL("DROP TRIGGER reject_composer_checkpoint") }
+        assertTrue(
+          databases.commandOutbox().enqueue(
+            gatewayId = owner.gatewayStableId,
+            sessionKey = owner.sessionKey,
+            text = "First words",
+            thinkingLevel = "off",
+            nowMs = 1,
+            ownerAgentId = owner.agentId,
+            idempotencyKey = "older-activity-send",
+          ) is ChatOutboxEnqueueResult.Queued,
+        )
+        a.resolveAdmission("older-activity-send", admitted = true)
         first.flush()
         assertEquals("Newer words", chatComposerTextDraftsFromSnapshot(databases.prepareComposerDrafts().bind(null).initial).drafts[owner])
         for (index in 0..CHAT_COMPOSER_MAX_DRAFT_OWNERS) {

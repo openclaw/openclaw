@@ -535,6 +535,31 @@ internal class AndroidClientDatabases private constructor(
   private val composerDrafts = ChatComposerDraftPersistence(scope, { ready().clientState }, outbox::wasAdmitted)
   private val commandOutbox =
     object : ChatCommandOutbox by outbox {
+      override suspend fun enqueue(
+        gatewayId: String,
+        sessionKey: String,
+        text: String,
+        thinkingLevel: String,
+        nowMs: Long,
+        attachments: List<OutboxAttachmentPayload>,
+        gatedEpoch: Long?,
+        ownerAgentId: String,
+        idempotencyKey: String?,
+        mentions: List<ChatHumanMention>,
+        delivery: ChatSendDelivery,
+      ): ChatOutboxEnqueueResult =
+        composerDrafts
+          .enqueue { database ->
+            val commandId = idempotencyKey?.trim()?.takeIf(String::isNotEmpty)
+            val admission = commandId?.let { composerDrafts.admission(gatewayId.trim(), it) }
+            database.withWriteTransaction {
+              if (admission != null && !hasPersistedComposerDrafts()) return@withWriteTransaction ChatOutboxEnqueueResult.Unavailable
+              val result = outbox.enqueue(gatewayId, sessionKey, text, thinkingLevel, nowMs, attachments, gatedEpoch, ownerAgentId, idempotencyKey, mentions, delivery)
+              if (result is ChatOutboxEnqueueResult.Queued && admission != null && commandId != null) settleComposerDraftAdmission(commandId, admission)
+              result
+            }
+          }.await()
+
       override suspend fun deleteForSession(
         gatewayId: String,
         sessionKey: String,

@@ -439,7 +439,7 @@ class MainViewModel internal constructor(
   private val durableDrafts =
     draftCheckpoint?.bind(
       savedStateHandle[CHAT_COMPOSER_DRAFTS_STATE_KEY],
-      restorePersisted = nodeApp.composerDraftsRestored.compareAndSet(false, true),
+      recoverPendingSends = nodeApp.composerSendsRestored.compareAndSet(false, true),
     )
   internal val chatComposerState =
     ChatComposerStateStore(
@@ -1012,7 +1012,6 @@ class MainViewModel internal constructor(
     // Repeat after suspending share cleanup. Any callback that raced the first tombstone is
     // serialized with this final token-and-attachment purge before cleanup returns.
     chatComposerState.removeMediaOwners(matches)
-    durableDrafts?.flush()
   }
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
@@ -2832,7 +2831,6 @@ class MainViewModel internal constructor(
       try {
         accepted =
           runCatchingCancellable {
-            durableDrafts?.flush()
             ensureRuntime().sendChatForOwnerAwaitAcceptance(
               owner = request.owner,
               message = request.message,

@@ -24,9 +24,9 @@ internal const val CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS = 64 * 1024
 internal const val CHAT_COMPOSER_MAX_SEND_CHARS = 20_000
 internal const val CHAT_COMPOSER_DRAFT_SNAPSHOT_FIELDS = 8
 internal const val CHAT_COMPOSER_DRAFT_RECORD = "draft"
-private const val CHAT_COMPOSER_PENDING_SEND_RECORD = "pending-send"
-private const val CHAT_COMPOSER_PENDING_SEND_WITHOUT_INPUT_RECORD = "pending-send-without-input"
-private const val CHAT_COMPOSER_PENDING_MENTIONS_RECORD = "pending-mentions"
+internal const val CHAT_COMPOSER_PENDING_SEND_RECORD = "pending-send"
+internal const val CHAT_COMPOSER_PENDING_SEND_WITHOUT_INPUT_RECORD = "pending-send-without-input"
+internal const val CHAT_COMPOSER_PENDING_MENTIONS_RECORD = "pending-mentions"
 
 internal data class PendingChatComposerSend(
   val commandId: String,

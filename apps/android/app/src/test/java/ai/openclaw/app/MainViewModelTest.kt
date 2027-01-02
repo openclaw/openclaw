@@ -1,7 +1,9 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.chat.AndroidClientDatabases
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatReplyTarget
+import ai.openclaw.app.chat.PreparedChatComposerDrafts
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.chat.ChatAttachmentSource
@@ -13,6 +15,8 @@ import android.net.Uri
 import android.os.Looper
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import androidx.room3.executeSQL
+import androidx.room3.withWriteTransaction
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -47,11 +51,18 @@ class MainViewModelTest {
         assertNull(app.peekRuntime())
         val first = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("first", it) }
         val owner = ChatComposerOwner("gateway-a", "main", "agent:main:pending")
+        val parked = owner.copy(sessionKey = "agent:main:parked")
+        first.chatComposerState.textDrafts[parked] = "Committed text from the first Activity"
         first.chatComposerState.textDrafts[owner] = "Sending from the first Activity"
         assertNotNull(first.chatComposerState.beginSend(owner).request)
         val second = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("second", it) }
         assertTrue(second.chatComposerState.recoveredSends().isEmpty())
         assertEquals("", second.chatComposerState.textDrafts[owner])
+        assertEquals("Committed text from the first Activity", second.chatComposerState.textDrafts[parked])
+        models.clear()
+        val replacement = MainViewModel(app, SavedStateHandle(), app.prepareChatComposerDrafts()).also { models.put("replacement", it) }
+        assertEquals("Committed text from the first Activity", replacement.chatComposerState.textDrafts[parked])
+        assertTrue(replacement.chatComposerState.recoveredSends().isEmpty())
         assertNull(app.peekRuntime())
       } finally {
         models.clear()
@@ -504,6 +515,34 @@ class MainViewModelTest {
     }
 
   @Test
+  fun deletedSessionCleanupDoesNotRethrowAnEarlierDraftFailure() =
+    runBlocking {
+      val app = RuntimeEnvironment.getApplication() as NodeApp
+      val databases = AndroidClientDatabases.inMemory(app)
+      val models = ViewModelStore()
+      try {
+        val (viewModel, _) = createViewModel(draftCheckpoint = databases.prepareComposerDrafts())
+        models.put("cleanup", viewModel)
+        val owner = ChatComposerOwner("gateway-a", "main", "agent:main:kept")
+        viewModel.chatComposerState.textDrafts[owner] = "Saved draft"
+        databases.prepareComposerDrafts()
+        val database = databases.clientStateDatabase()
+        database.withWriteTransaction {
+          executeSQL("CREATE TRIGGER reject_composer_checkpoint BEFORE UPDATE OF composerDraftCheckpoint ON outbox_branch_scopes BEGIN SELECT RAISE(FAIL, 'synthetic draft write failure'); END")
+        }
+        viewModel.chatComposerState.textDrafts[owner] = "Keep the unsaved edit"
+        assertTrue(waitUntil { viewModel.chatDraftSaveFailed.value })
+        database.withWriteTransaction { executeSQL("DROP TRIGGER reject_composer_checkpoint") }
+        databases.commandOutbox().deleteForSession("gateway-a", "agent:main:deleted", "main")
+        viewModel.clearChatComposerSession("gateway-a", "main", "agent:main:deleted", "agent:main:main")
+        assertEquals("Keep the unsaved edit", viewModel.chatComposerState.textDrafts[owner])
+      } finally {
+        models.clear()
+        databases.close()
+      }
+    }
+
+  @Test
   fun replyDraftRejectsACallbackCapturedForAnotherChat() {
     val (viewModel, _) = createViewModel()
     viewModel.handleAssistantLaunch(
@@ -556,6 +595,7 @@ class MainViewModelTest {
   private fun createViewModel(
     resolveShareMimeType: (Uri) -> String? = { null },
     shareLaunchCapacity: Int = MAX_PENDING_CHAT_SHARES,
+    draftCheckpoint: PreparedChatComposerDrafts? = null,
   ): Pair<MainViewModel, SecurePrefs> {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val prefs =
@@ -574,6 +614,7 @@ class MainViewModelTest {
         savedStateHandle = SavedStateHandle(),
         resolveShareMimeType = resolveShareMimeType,
         shareLaunchCapacity = shareLaunchCapacity,
+        draftCheckpoint = draftCheckpoint,
       ) to
         prefs
     )
