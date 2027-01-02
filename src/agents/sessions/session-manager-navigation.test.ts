@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { SessionManagerCore } from "./session-manager-core.js";
-import { SessionManagerNavigation } from "./session-manager-navigation.js";
 import type { SessionEntry } from "./session-manager-types.js";
 import {
+  sessionManagerReadPromptHistory,
   sessionManagerReadTranscriptBranch,
   type SessionManagerBoundedContext,
 } from "./session-manager-view-types.js";
@@ -46,10 +46,23 @@ it.each(["compaction", "reset"] as const)(
       transcriptMutationAt: 1,
       limits: { compaction: true },
     };
-    const branch = new SessionManagerNavigation({ events, bounded }).getBranch();
+    const manager = new SessionManagerCore("/synthetic", undefined, events, bounded);
+    const branch = manager[sessionManagerReadTranscriptBranch]();
     expect(branch.map((entry) => entry.id)).toEqual(["retained", "boundary", "selected"]);
     expect(branch[1]).toMatchObject({ parentId: "retained", firstKeptEntryId: "retained" });
-    const manager = new SessionManagerCore("/synthetic", undefined, events, bounded);
-    expect(branch).toEqual(manager[sessionManagerReadTranscriptBranch]());
+    expect(
+      new SessionManagerCore("/synthetic", undefined, events, {
+        ...bounded,
+        boundaryCount: 3,
+      })[sessionManagerReadPromptHistory](),
+    ).toEqual({ entries: branch, historyBoundaryCount: 3 });
+    const detached = new SessionManagerCore("/synthetic", undefined, events.slice(0, -1));
+    const promptHistory = detached[sessionManagerReadPromptHistory]();
+    expect(promptHistory.entries.map((entry) => entry.id)).toEqual([
+      "retained",
+      "boundary",
+      "selected",
+    ]);
+    expect(promptHistory.historyBoundaryCount).toBe(1);
   },
 );

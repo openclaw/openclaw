@@ -53,7 +53,13 @@ const APPROVAL_DEFAULT_TTL_MS = 30 * ONE_MINUTE_MS;
 
 type BridgeInternals = Pick<
   OpenClawChannelBridge,
-  "handleClaudePermissionRequest" | "listPendingApprovals" | "respondToApproval" | "close" | "start"
+  | "handleClaudePermissionRequest"
+  | "listPendingApprovals"
+  | "respondToApproval"
+  | "close"
+  | "start"
+  | "waitUntilReady"
+  | "listConversations"
 > & {
   queue: QueueEvent[];
   pendingClaudePermissions: Map<string, unknown>;
@@ -110,6 +116,7 @@ function requestApproval(bridge: BridgeInternals, payload: Record<string, unknow
 afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.close()));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   vi.useRealTimers();
 });
 
@@ -138,7 +145,7 @@ test.each([
     await started;
     expect(await result).toEqual({ ok: true });
     expect(startup.request.mock.calls).toEqual([
-      ["sessions.subscribe", {}],
+      ["sessions.subscribe", { includeMessageBodies: true }],
       [`${kind}.approval.resolve`, { id: "pending-approval", decision }],
     ]);
   },
@@ -173,6 +180,29 @@ test.each(["authentication", "shutdown"] as const)(
     expect(startup.request).not.toHaveBeenCalled();
   },
 );
+
+test("fails a tool call loudly when the Gateway accepts the connection but never answers", async () => {
+  vi.useFakeTimers();
+  vi.stubEnv("OPENCLAW_CONNECT_CHALLENGE_TIMEOUT_MS", "45000");
+  const bridge = makeBridge();
+  const started = bridge.start();
+  await vi.waitFor(() => expect(startup.options).not.toBeNull());
+
+  const call = bridge.listConversations({ limit: 1 });
+  const rejected = expect(call).rejects.toThrow(
+    /did not complete its handshake.*within 240s.*never answered/,
+  );
+  await vi.advanceTimersByTimeAsync(240_000);
+  await rejected;
+
+  const onHelloOk = startup.options?.onHelloOk;
+  if (typeof onHelloOk !== "function") {
+    throw new Error("Expected Gateway hello callback");
+  }
+  onHelloOk();
+  await expect(started).resolves.toBeUndefined();
+  await expect(bridge.waitUntilReady()).resolves.toBeUndefined();
+});
 
 describe("OpenClawChannelBridge", () => {
   beforeEach(() => {

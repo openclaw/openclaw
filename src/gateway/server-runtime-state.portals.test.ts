@@ -6,6 +6,12 @@ import * as portals from "./portals/portal-service.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
 
+const switches = vi.hoisted(() => ({ portals: true, nodes: true }));
+vi.mock(import("../infra/gateway-subsystems.js"), async (original) => ({
+  ...(await original()),
+  gatewaySubsystems: switches,
+}));
+
 vi.mock("../infra/tailscale.js", () => ({ claimTailscaleServePort: vi.fn() }));
 
 const runtimes: Array<Awaited<ReturnType<typeof createGatewayRuntimeStateForTest>>> = [];
@@ -41,6 +47,37 @@ async function status(port: number, host: string, path: string) {
 }
 
 describe("Gateway portal ingress startup", () => {
+  it("leaves ingress and permanent routes inactive and refuses even a later direct open", async () => {
+    const create = vi.spyOn(portals, "createGatewayPortalService");
+    switches.portals = false;
+    try {
+      const runtime = await createGatewayRuntimeStateForTest(undefined, {
+        cfg: {
+          gateway: {
+            portals: {
+              ingress: { domain: "previews.example.net", port: 0 },
+              permanent: { notes: { port: 3000 } },
+            },
+          },
+        },
+      });
+      runtimes.push(runtime);
+      await runtime.startListening();
+      runtime.startPermanentPortals(vi.fn());
+      expect(runtime.portalService.list()).toEqual([]);
+      switches.portals = true;
+      const onClose = vi.fn();
+      await expect(runtime.portalService.open({ targetPort: 3000, onClose })).rejects.toThrow(
+        "portals unavailable",
+      );
+      expect(onClose).toHaveBeenCalledOnce();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      switches.portals = true;
+      create.mockRestore();
+    }
+  });
+
   it("rejects the first open after shutdown without starting the portal service", async () => {
     const create = vi.spyOn(portals, "createGatewayPortalService");
     try {

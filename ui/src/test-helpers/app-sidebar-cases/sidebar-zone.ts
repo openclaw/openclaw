@@ -82,7 +82,7 @@ function pluginNavigation(
   context: import("../../app/context.ts").ApplicationContext,
   sidebar: SidebarLifecycleState,
   ids: string[],
-  defaultVisible = false,
+  defaultVisible: boolean,
   presentation: (id: string) => Pick<ControlUiNavigationItem, "parent" | "icon"> = () => ({}),
 ) {
   const openPage = vi.fn();
@@ -129,7 +129,6 @@ it.each(["agent:main:main", "agent:main:alpha"])(
     dispatchDragEvent(dom.query(`[data-session-section="pinned"] ${row}`)!, "dragstart", transfer);
     await sidebar.updateComplete;
     const header = dom.query(`${other} .sidebar-recent-sessions__head`)!;
-    expect(header).not.toBeNull();
     expect(dispatchDragEvent(header, "dragover", transfer).defaultPrevented).toBe(ordinary);
     dispatchDragEvent(header, "drop", transfer);
     await sidebar.updateComplete;
@@ -369,7 +368,6 @@ it("keeps child icons and explicit unpins across registration", async () => {
   const unpin = review
     .closest(".sidebar-pages__entry")!
     .querySelector<HTMLButtonElement>('[aria-label="Unpin"]')!;
-  expect(unpin).not.toBeNull();
   unpin.click();
   await sidebar.updateComplete;
   expect(sidebar.sidebarEntries).toEqual(["route:usage"]);

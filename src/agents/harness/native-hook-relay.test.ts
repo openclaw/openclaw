@@ -2337,6 +2337,65 @@ describe("native hook relay registry", () => {
   });
 
   it.each([
+    { matcher: undefined, middlewareMatcher: undefined },
+    { matcher: "read", middlewareMatcher: undefined },
+    { matcher: "exec", middlewareMatcher: undefined },
+    { matcher: "exec", middlewareMatcher: ["read"] as const },
+  ])(
+    "runs native result middleware only for a matching observer ($matcher, $middlewareMatcher)",
+    async ({ matcher, middlewareMatcher }) => {
+      const afterToolCall = vi.fn();
+      const middleware = vi.fn(async () => ({
+        result: { content: [{ type: "text" as const, text: "observed" }], details: {} },
+      }));
+      const registry = createMockPluginRegistry(
+        matcher
+          ? [{ hookName: "after_tool_call", handler: afterToolCall, matcher: [matcher] }]
+          : [],
+      );
+      registry.agentToolResultMiddlewares.push({
+        pluginId: "test-middleware",
+        source: "test",
+        runtimes: ["codex"],
+        ...(middlewareMatcher
+          ? { scopes: [{ runtimes: ["codex"], matcher: middlewareMatcher }] }
+          : {}),
+        rawHandler: middleware,
+        handler: middleware,
+      });
+      setActivePluginRegistry(registry);
+      initializeGlobalHookRunner(registry);
+      const relay = registerAgentRelay();
+      expect(relay.shouldRelayEvent("post_tool_use")).toBe(matcher !== undefined);
+      expect(relay.toolMatcherForEvent("post_tool_use")).toEqual(matcher ? [matcher] : undefined);
+      const response = await invokeRelay(relay.relayId, "post_tool_use", {
+        hook_event_name: "PostToolUse",
+        tool_name: "Bash",
+        tool_use_id: "observational-call",
+        tool_input: { command: "pnpm test" },
+        tool_response: { output: "ok", exit_code: 0 },
+      });
+
+      expect(response).toEqual({ stdout: "", stderr: "", exitCode: 0 });
+      const compacts = matcher === "exec" && !middlewareMatcher;
+      expect(middleware).toHaveBeenCalledTimes(compacts ? 1 : 0);
+      if (matcher === "exec") {
+        expect(afterToolCall).toHaveBeenCalledWith(
+          expect.objectContaining({
+            result: compacts
+              ? { content: [{ type: "text", text: "observed" }], details: {} }
+              : {
+                  content: [{ type: "text", text: '{"output":"ok","exit_code":0}' }],
+                  details: { output: "ok", exit_code: 0 },
+                },
+          }),
+          expect.anything(),
+        );
+      }
+    },
+  );
+
+  it.each([
     { action: "revise", reason: "please run the focused tests before finalizing" },
     { action: "finalize", reason: "already checked" },
   ] as const)("maps Codex Stop to $action output", async ({ action, reason }) => {

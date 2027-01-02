@@ -20,6 +20,7 @@ import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
+import type { EmbeddedAgentRunResult } from "./types.js";
 
 // mock-isolation: Candidate outcomes are explicit; exclude ambient credential-store discovery.
 vi.mock("../auth-profiles/source-check.js", () => ({
@@ -52,6 +53,8 @@ describe("run entry durable fallback notices", () => {
       omitSessionKey?: boolean;
       abortSignal?: AbortSignal;
       unadmittedPrimary?: boolean;
+      lastFallback?: string;
+      backupResult?: EmbeddedAgentRunResult;
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
@@ -59,6 +62,7 @@ describe("run entry durable fallback notices", () => {
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
       sessionKey?: string;
+      privateCompletion?: true;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
@@ -102,7 +106,7 @@ describe("run entry durable fallback notices", () => {
           model: "gpt-4.1-mini",
           sessionEntry: loadSessionEntry(scope) ?? entry,
           userLockedAuthProfileId: entry.authProfileOverride,
-          fallbacksOverride: ["anthropic/claude-haiku-3-5"],
+          fallbacksOverride: options.lastFallback ? [backup, options.lastFallback] : [backup],
         },
         identity: {
           ...identity,
@@ -120,6 +124,7 @@ describe("run entry durable fallback notices", () => {
           : { kind: "command-rpc" as const, hasCommittedSideEffect: () => false },
         sessionOverride: { kind: "preserve" },
         abortSignal: options.abortSignal,
+        privateCompletion: options.privateCompletion,
         onFallbackStep: async (step) => {
           steps.push(step);
           await options.onStep?.(step);
@@ -199,11 +204,43 @@ describe("run entry durable fallback notices", () => {
               reason: "rate_limit",
             });
           }
-          return makeResult({ provider, model });
+          return provider === "anthropic" && options.backupResult
+            ? options.backupResult
+            : makeResult({ provider, model });
         },
       });
     return { scope, entry, candidates, steps, run, [Symbol.dispose]: () => admission.close() };
   }
+
+  it.each([true, false])(
+    "keeps a terminal error with recorded metadata=%s without reporting success or replaying the turn",
+    async (recorded) => {
+      const message = "OpenClaw couldn't finish this reply.";
+      using f = await fixture({
+        lastFallback: "minimax/minimax-m3",
+        backupResult: {
+          payloads: [{ text: message, isError: true }],
+          meta: {
+            durationMs: 10,
+            ...(recorded
+              ? {
+                  replayInvalid: true,
+                  stopReason: "error",
+                  error: { kind: "incomplete_turn", message, fallbackSafe: false },
+                }
+              : {}),
+          },
+        },
+      });
+
+      const result = await f.run();
+
+      expect(result.terminal.outcome.status).toBe("error");
+      expect(result.result.payloads).toEqual([{ text: message, isError: true }]);
+      expect(f.candidates).toEqual([primary, backup]);
+      expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual(["next_fallback"]);
+    },
+  );
 
   it("completes repeated turns with one durable System Access notice outside model context", async () => {
     using f = await fixture({ accessFallback: true });
@@ -225,11 +262,15 @@ describe("run entry durable fallback notices", () => {
     ]);
   });
 
-  it.each(["agent:main:fallback-notice", "agent:main:cron:speed-job"])(
-    "records one speed notice per transition in %s",
-    async (sessionKey) => {
+  it.each([
+    { sessionKey: "agent:main:fallback-notice", privateCompletion: undefined },
+    { sessionKey: "agent:main:cron:speed-job", privateCompletion: undefined },
+    { sessionKey: "agent:main:private-speed-job", privateCompletion: true as const },
+  ])(
+    "records one visible speed notice per transition in $sessionKey (privateCompletion=$privateCompletion)",
+    async ({ sessionKey, privateCompletion }) => {
       const speed: { current?: "fast" | "standard" } = { current: "fast" };
-      using f = await fixture({ sessionKey, ultrafastFallback: speed });
+      using f = await fixture({ sessionKey, privateCompletion, ultrafastFallback: speed });
       const notices = [];
       for (const next of ["fast", "fast", "standard", undefined, "fast"] as const) {
         speed.current = next;
@@ -252,41 +293,55 @@ describe("run entry durable fallback notices", () => {
         })),
       );
       expect(readModelFallbackNotice(messages[0])).toBeUndefined();
+      // A private completion must not hide the speed notice: the speed owner persists the
+      // model/speed pair first, and hiding this notice would suppress the next transition.
+      expect(messages.every((message) => asOptionalRecord(message)?.display !== false)).toBe(true);
     },
   );
 
-  it("persists a real transition once, preserving callbacks and source-session binding", async () => {
-    using f = await fixture();
-    const result = await f.run();
-    expect(result.provider).toBe("anthropic");
-    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    resetStickySessionFallbacksForTest();
-    expect((await f.run()).provider).toBe("anthropic");
-    expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
-      "next_fallback",
-      "succeeded",
-      "next_fallback",
-      "succeeded",
-    ]);
-    await f.run();
-    expect(f.candidates).toEqual([primary, backup, primary, backup, backup]);
-    const events = await loadTranscriptEvents(f.scope);
-    const notices = events
-      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
-      .filter(Boolean);
-    expect(notices).toEqual([
-      {
-        kind: "model-fallback",
-        runId: f.scope.runId,
-        fromModel: primary,
-        toModel: backup,
-        reason: "rate_limit",
-      },
-    ]);
-    expect(JSON.stringify(events)).not.toContain("synthetic-secret");
-    expect(JSON.stringify(events)).not.toContain("policy-only");
-    expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
-  });
+  it.each([undefined, true] as const)(
+    "persists a real transition once (privateCompletion=%s), preserving callbacks and source-session binding",
+    async (privateCompletion) => {
+      using f = await fixture({ privateCompletion });
+      const result = await f.run();
+      expect(result.provider).toBe("anthropic");
+      expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
+      resetStickySessionFallbacksForTest();
+      expect((await f.run()).provider).toBe("anthropic");
+      expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
+        "next_fallback",
+        "succeeded",
+        "next_fallback",
+        "succeeded",
+      ]);
+      await f.run();
+      expect(f.candidates).toEqual([primary, backup, primary, backup, backup]);
+      const events = await loadTranscriptEvents(f.scope);
+      const noticeMessages = events
+        .map((event) => asOptionalRecord(event)?.message)
+        .filter((message) => readModelFallbackNotice(message));
+      if (privateCompletion) {
+        expect(noticeMessages[0]).toMatchObject({ display: false });
+      } else {
+        // Ordinary notices must stay user-visible; an empty-object match would not
+        // catch a future projection that silently sets display:false here.
+        expect(asOptionalRecord(noticeMessages[0])?.display).not.toBe(false);
+      }
+      const notices = noticeMessages.map((message) => readModelFallbackNotice(message));
+      expect(notices).toEqual([
+        {
+          kind: "model-fallback",
+          runId: f.scope.runId,
+          fromModel: primary,
+          toModel: backup,
+          reason: "rate_limit",
+        },
+      ]);
+      expect(JSON.stringify(events)).not.toContain("synthetic-secret");
+      expect(JSON.stringify(events)).not.toContain("policy-only");
+      expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
+    },
+  );
 
   it("records the Access retry's return to the selected model as one restoration", async () => {
     using f = await fixture({ cyberReturn: true });

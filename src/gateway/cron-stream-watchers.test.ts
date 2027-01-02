@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 
 // mock-isolation: this suite exercises process lifecycle/output; requester admission is covered
 
@@ -35,6 +36,7 @@ import {
   job,
   settle,
 } from "./cron-stream-watchers.test-helpers.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 
 describe("cron stream watchers", () => {
   const createBroker = useSpawnBrokerTestFixture(afterEach);
@@ -80,6 +82,33 @@ describe("cron stream watchers", () => {
     },
   );
 
+  it("starts the other streams when one can't save its fresh start, and retries that one", async () => {
+    const { fake, updateState, watchers } = createCronStreamWatcherFixture();
+    const waiting = job({
+      id: "waiting-stream",
+      state: {
+        streamRestartExhausted: true,
+        streamError:
+          "The operator authority that authorized this stream is no longer current; re-enable it from an authenticated turn.",
+      },
+    });
+    const jobs = [waiting, job({ id: "healthy-stream" })];
+    updateState.mockRejectedValueOnce(new Error("database is locked"));
+    try {
+      await watchers.reconcile(jobs, true);
+      await settle();
+      expect(watchers.inspect("healthy-stream")?.state).toBe("running");
+      expect(watchers.activeJobIds()).toEqual(["healthy-stream"]);
+
+      await watchers.reconcile(jobs, true);
+      await settle();
+      expect(watchers.inspect("waiting-stream")?.state).toBe("running");
+      expect(fake.spawn).toHaveBeenCalledTimes(2);
+    } finally {
+      await watchers.stopAll("shutdown");
+    }
+  });
+
   it("rechecks ownership after persisting stream admission and before spawning", async () => {
     let defaultAgentId: string | undefined = "main";
     const { fake, updateState, watchers } = createCronStreamWatcherFixture({
@@ -110,7 +139,7 @@ describe("cron stream watchers", () => {
       const owner = ensureProfileForEmail("stream-owner@example.test");
       const assigned = { ...missing, ownerProfileId: owner.id };
       let current = assigned;
-      const { fake, updateState, watchers } = createCronStreamWatcherFixture({
+      const { fake, recordFailure, watchers } = createCronStreamWatcherFixture({
         getJob: () => current,
       });
       const spawn = fake.spawn.getMockImplementation()!;
@@ -121,8 +150,9 @@ describe("cron stream watchers", () => {
       try {
         await watchers.start(assigned);
         expect(fake.runs).toHaveLength(0);
-        expect(updateState).toHaveBeenLastCalledWith(
+        expect(recordFailure).toHaveBeenCalledExactlyOnceWith(
           missing.id,
+          expect.stringContaining("human owner no longer exists"),
           expect.objectContaining({
             streamStatus: "error",
             streamError: expect.stringContaining("human owner no longer exists"),
@@ -141,6 +171,41 @@ describe("cron stream watchers", () => {
       }
     });
   });
+
+  it.each([
+    { recorded: false, failures: 1 },
+    { recorded: true, failures: 0 },
+  ])(
+    "reports a missing owner unless that failure is recorded (recorded: $recorded)",
+    async ({ recorded, failures }) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const message = operatorRefusalText("automation-owner-removed", "run this automation");
+          const saved = job();
+          const missing = {
+            ...saved,
+            ownerProfileId: "removed-profile",
+            state: {
+              ...saved.state,
+              streamError: message,
+              ...(recorded ? { lastError: message } : {}),
+            },
+          };
+          const { fake, recordFailure, watchers } = createCronStreamWatcherFixture({
+            getJob: () => missing,
+          });
+          try {
+            await watchers.reconcile([missing], true);
+            expect(recordFailure).toHaveBeenCalledTimes(failures);
+            expect(fake.runs).toHaveLength(0);
+          } finally {
+            await watchers.stopAll("shutdown");
+          }
+        },
+      );
+    },
+  );
 
   it("marks a source stable once after a late scheduler wake", async () => {
     const clock = createGatewaySchedulerClock();
@@ -194,20 +259,18 @@ describe("cron stream watchers", () => {
   it("joins a scheduled stability write while the source owner stops", async () => {
     const clock = createGatewaySchedulerClock();
     const scheduler = createTestGatewayScheduler(clock.clock);
-    const writing = createDeferred();
-    const releaseWrite = createDeferred();
+    const writeGate = createEnteredGate();
     const { watchers } = createCronStreamWatcherFixture({
       scheduler,
       updateState: vi.fn(async (_id: string, patch: Partial<CronJob["state"]>) => {
         if (patch.streamStatus === "running" && patch.streamConsecutiveFailures === 0) {
-          writing.resolve();
-          await releaseWrite.promise;
+          await writeGate.hold();
         }
       }),
     });
     await watchers.start(job({ state: { streamConsecutiveFailures: 4 } }));
     const wake = clock.advanceBy(60_000);
-    await writing.promise;
+    await writeGate.entered;
     let stopped = false;
     const stoppingScheduler = scheduler.stop().then(() => {
       stopped = true;
@@ -217,7 +280,7 @@ describe("cron stream watchers", () => {
       await settle();
       expect(stopped).toBe(false);
     } finally {
-      releaseWrite.resolve();
+      writeGate.release();
       await Promise.all([wake, stoppingSource, stoppingScheduler]);
     }
     expect(watchers.inspect("stream-job")?.state).toBe("stopped");

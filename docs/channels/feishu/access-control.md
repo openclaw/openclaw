@@ -8,21 +8,15 @@ title: "Feishu access control"
 sidebarTitle: "Access control"
 ---
 
-Who can talk to the Feishu bot, the group configuration examples that express those rules, and how to look up the IDs they need.
+Decide who can talk to the Feishu bot, and look up the IDs you need.
 
 ## Access control
 
 ### Direct messages
 
-Configure `channels.feishu.dmPolicy` (default: `pairing`) to control who can DM the bot:
+`channels.feishu.dmPolicy` (default `pairing`) and `channels.feishu.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). `allowFrom` entries are user `open_id` values (`ou_xxx`).
 
-| Value         | Behavior                                                                                                      |
-| ------------- | ------------------------------------------------------------------------------------------------------------- |
-| `"pairing"`   | Unknown users receive a pairing code; approve via CLI                                                         |
-| `"allowlist"` | Only users listed in `allowFrom` can chat                                                                     |
-| `"open"`      | Public DMs; config validation requires `allowFrom` to include `"*"`. Non-wildcard entries still narrow access |
-
-**Approve a pairing request:**
+Approve a pairing request:
 
 ```bash
 openclaw pairing list feishu
@@ -31,21 +25,12 @@ openclaw pairing approve feishu <CODE>
 
 ### Owner requests after a restart
 
-A Feishu sender whose Open ID is listed in `commands.ownerAllowFrom` can resume interrupted work
-after a Gateway restart without linking a personal profile. OpenClaw saves the
-original sender and checks that the same account is still configured as an owner
-before continuing. Missing requester information still requires a new message.
-See [Restart recovery](/gateway/restart-recovery).
+Work requested by a sender whose Open ID is in `commands.ownerAllowFrom` can resume
+after a Gateway restart without a linked personal profile. See [Restart recovery](/gateway/restart-recovery).
 
 ### Group chats
 
-**Group policy** (`channels.feishu.groupPolicy`, default: `allowlist`):
-
-| Value         | Behavior                                                                                     |
-| ------------- | -------------------------------------------------------------------------------------------- |
-| `"open"`      | Respond to all messages in groups                                                            |
-| `"allowlist"` | Only respond to groups in `groupAllowFrom` or explicitly configured under `groups.<chat_id>` |
-| `"disabled"`  | Disable all group messages; explicit `groups.<chat_id>` entries do not override this         |
+`channels.feishu.groupPolicy` (default `allowlist`) follows the shared [group policy](/channels/groups#group-policy), with one difference: Feishu `groupAllowFrom` lists group chat IDs (`oc_xxx`), not senders. Under `allowlist`, a group is admitted when it is in `groupAllowFrom` or has an explicit `groups.<chat_id>` entry. Under `disabled`, explicit `groups.<chat_id>` entries do not override the block.
 
 **Mention requirement** (`channels.feishu.requireMention`):
 
@@ -53,15 +38,8 @@ See [Restart recovery](/gateway/restart-recovery).
 - Set `true` or `false` explicitly to override; per-group override: `channels.feishu.groups.<chat_id>.requireMention`.
 - Broadcast-only `@all` and `@_all` are not treated as bot mentions. A message that mentions both `@all` and the bot directly still counts as a bot mention.
 
-Mentions of other people stay readable in the text sent to the agent,
-including when consecutive messages are combined.
-The receiving bot's own mention is kept as well. Command matching ignores addressing
-without removing it from the agent's context.
-
-Card actions with a chat ID must have a known conversation type before running a
-command or opening a confirmation card. If a card omits the type and Feishu cannot
-resolve it, OpenClaw sends a refusal to the same chat. Click again after lookup
-recovers; unresolved chats do not use DM policy.
+If a card action cannot resolve whether its chat is a DM or a group, OpenClaw sends
+a refusal to the same chat. Click again later.
 
 ### Group history context
 
@@ -70,8 +48,7 @@ with a reply. Set `channels.feishu.accounts.<accountId>.historyLimit` to overrid
 it for one account. If neither is set, OpenClaw uses
 `messages.groupChat.historyLimit`, then a default of 50 messages.
 
-The automatic window is capped at 200 messages. The JSON integer maximum
-(`9007199254740991`) selects the 50-message default. Set `0` to disable this extra
+The automatic window is capped at 200 messages. Set `0` to disable this extra
 context; it does not erase the session transcript.
 
 ### Mentions in bot-started threads
@@ -79,7 +56,7 @@ context; it does not erase the session transcript.
 Set `requireMentionInBotThreads: false` to accept messages without an @mention in
 threads or topics whose root message was sent by this bot. Set it to `true` to
 require an @mention in those threads, even when `requireMention` is `false`.
-Omitting the setting preserves the existing mention behavior.
+If you omit it, `requireMention` applies.
 
 ```json5
 {
@@ -94,15 +71,12 @@ Omitting the setting preserves the existing mention behavior.
 
 Configure the setting at `channels.feishu`, under `accounts.<id>`, or under
 `groups.<chat_id>`. The selected group entry takes precedence over the account
-setting, which takes precedence over the top-level setting. `groups["*"]` supplies
-the group entry when no exact group entry exists, matching `requireMention`.
+setting, which takes precedence over the top-level setting. `groups["*"]` applies
+when no exact group entry exists.
 
-This applies only to actual threads and topics owned by the current bot. Ordinary
-quoted replies, threads started by someone else, and roots that cannot be read or
-verified keep the regular mention policy. Group access, sender allowlists, and
-bot-message restrictions still apply. Receiving unmentioned group messages also
-requires the app's `im:message.group_msg` scope and group message event delivery;
-this setting does not change which events Feishu sends.
+Quoted replies and threads started by someone else keep the regular mention policy.
+Receiving unmentioned group messages also requires the app's `im:message.group_msg`
+scope and group message event delivery.
 
 ## Group configuration examples
 
@@ -145,7 +119,7 @@ this setting does not change which events Feishu sends.
 }
 ```
 
-In `allowlist` mode, you can also admit a group by adding an explicit `groups.<chat_id>` entry. Explicit entries do not override `groupPolicy: "disabled"`. Wildcard defaults under `groups.*` configure matching groups, but they do not admit groups by themselves.
+You can also admit a group with an explicit `groups.<chat_id>` entry. A `groups["*"]` entry sets defaults but does not admit groups.
 
 ```json5
 {

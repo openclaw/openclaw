@@ -1,15 +1,36 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 
-export function describePendingSteerWait(steerNow: {
-  status: string;
-  tools: readonly string[];
-}): string {
-  return t(
-    steerNow.status === "blocked" && !steerNow.tools.length
-      ? "chat.pendingInputs.steerUnavailable"
-      : "chat.pendingInputs.steerBlocked",
-  );
+export type ChatQueueRetryActions = {
+  onRetryQueuedMessage?: (id: string) => void;
+  editingQueuedMessageId?: string | null;
+  queuedMessageAction?: {
+    id: string;
+    label?: string;
+    waitingForPlacement?: boolean;
+    onAction?: () => void;
+    onDiscard?: () => void;
+  };
+};
+
+export function chatQueueRetryAction(
+  status: {
+    id: string;
+    state: ChatQueueItem["sendState"];
+    savedRecording?: ChatQueueItem["savedRecording"];
+  },
+  actions: ChatQueueRetryActions,
+) {
+  if (
+    status.savedRecording === "local" ||
+    status.id === actions.editingQueuedMessageId ||
+    (status.state !== "failed" && status.state !== "held")
+  ) {
+    return undefined;
+  }
+  return actions.queuedMessageAction?.id === status.id
+    ? (actions.queuedMessageAction.onAction ?? actions.onRetryQueuedMessage)
+    : actions.onRetryQueuedMessage;
 }
 
 export function isChatSendReconnecting(

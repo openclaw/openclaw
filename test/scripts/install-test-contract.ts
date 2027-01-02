@@ -456,7 +456,7 @@ function npmRetryFixture(
                 "NPM_LOGLEVEL=error",
                 `npm_global_bin_dir() { printf '%s\\n' ${JSON.stringify(bin)}; }`,
               ]),
-          `OPENCLAW_VERSION=${requested}`,
+          `OPENCLAW_VERSION=${JSON.stringify(requested)}`,
           ...(packageProduced
             ? ["set +e", "install_openclaw", "status=$?", 'exit "$status"']
             : ["install_openclaw"]),
@@ -474,6 +474,19 @@ function npmRetryFixture(
 }
 
 export function defineInstallerNpmRetryContract(installer: InstallerContract) {
+  it.each(["", " \u00a0"])(
+    "warns once on stderr for blank npm version %j across a retry",
+    (pin) => {
+      const fixture = npmRetryFixture(installer);
+      const result = fixture.run(pin, "transient", "ECONNRESET socket hang up");
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+      expect(readFileSync(fixture.calls, "utf8").trimEnd().split("\n")).toHaveLength(2);
+      expect(result.stdout).not.toContain("version was blank");
+      expect(result.stderr.match(/version was blank/g)).toHaveLength(1);
+      expect(result.stderr).toContain("Pass --version latest or omit --version");
+    },
+  );
+
   it.each([
     { requested: "latest", outcome: "success", error: "", calls: 1, status: 0 },
     {
@@ -537,6 +550,7 @@ export function defineInstallerNpmRetryContract(installer: InstallerContract) {
           expect(output).toContain("showing last log lines");
         }
       }
+      expect(output).not.toContain("version was blank");
       if (requested !== "next") {
         expect(output).not.toContain("openclaw@next");
       }
@@ -563,6 +577,7 @@ export function defineInstallerNpmRetryContract(installer: InstallerContract) {
     ]);
     const output = installer.prefix ? result.stdout : `${result.stdout}\n${result.stderr}`;
     expect(output).toContain("npm install did not produce a usable OpenClaw package");
+    expect(output).toContain("npm view openclaw dist-tags");
     expect(output).not.toContain("openclaw@next");
     if (installer.prefix) {
       expect(result.stdout).not.toContain('"status":"ok"');
@@ -593,7 +608,7 @@ export function defineInstallerNpmFreshnessContract({
       const installPrefix = join(root, "prefix");
       const home = join(root, "home");
       const project = join(root, "project");
-      const nodeDir = join(installPrefix, "tools", "node-v24.22.1");
+      const nodeDir = join(installPrefix, "tools", "node-v24.24.0");
       const bin = prefix ? join(nodeDir, "bin") : join(root, "bin");
       const argsLog = join(root, "npm-args.log");
       if (prefix) {

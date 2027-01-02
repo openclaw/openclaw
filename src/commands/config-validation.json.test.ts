@@ -3,6 +3,7 @@ import {
   applyResolvedCommandOutputMode,
   withConsoleLogsRoutedToStderrForJson,
 } from "../cli/json-output-mode.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { requireValidConfig, requireValidConfigFileSnapshot } from "./config-validation.js";
 import { baseConfigSnapshot, createTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -76,4 +77,60 @@ it("returns valid config without writing any failure document", async () => {
   expect(await withJsonOutput(() => requireValidConfigFileSnapshot(rt))).toBe(snapshot);
   expect(rt.writeJson).not.toHaveBeenCalled();
   expect(rt.exit).not.toHaveBeenCalled();
+});
+
+it.each([
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw"],
+  [{ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile work"],
+  [
+    { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+    "openclaw --profile default",
+  ],
+  [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo"],
+])("keeps the active CLI context in JSON repairHint (%j)", async (env, cli) => {
+  const rt = runtime();
+  await withEnvAsync(env, () =>
+    withJsonOutput(() =>
+      expect(requireValidConfig(rt)).rejects.toMatchObject({ name: "ExitError", code: 1 }),
+    ),
+  );
+  expect(rt.writeJson).toHaveBeenCalledExactlyOnceWith(
+    { ...expectedFailure, repairHint: `Run \`${cli} doctor --fix\` to repair, then retry.` },
+    2,
+  );
+});
+
+it.each([
+  [{ OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined }, "openclaw --profile work"],
+  [
+    { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+    "openclaw --profile default",
+  ],
+])("keeps the active CLI context in the JSON suffix repairHint (%j)", async (env, cli) => {
+  read.mockResolvedValue({
+    ...invalidSnapshot,
+    raw: 'broken-prefix\n{"gateway":{"mode":"local"}}',
+    issues: [
+      {
+        path: "<root>",
+        errorCode: "CONFIG_SOURCE_INVALID",
+        source: configPath,
+        message: "Invalid JSON",
+      },
+    ],
+  });
+  const rt = runtime();
+  await withEnvAsync(env, () =>
+    withJsonOutput(() =>
+      expect(requireValidConfig(rt)).rejects.toMatchObject({ name: "ExitError", code: 1 }),
+    ),
+  );
+  expect(rt.writeJson).toHaveBeenCalledExactlyOnceWith(
+    {
+      ...expectedFailure,
+      repairHint: `Try ${cli} doctor --fix to remove the extra text before the config.`,
+      issues: [{ path: "<root>", message: "Invalid JSON" }],
+    },
+    2,
+  );
 });

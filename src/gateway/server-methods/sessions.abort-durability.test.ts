@@ -2,16 +2,13 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it, vi, type MockInstance } from "vitest";
 import { createMockSubsystemLogger } from "../../../test/helpers/mock-subsystem-logger.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
@@ -135,6 +132,9 @@ it.each([
   { mode: "embedded-run", outcome: "persisted" },
   { mode: "embedded-session", outcome: "persisted" },
   { mode: "controller", outcome: "write-failed" },
+  { mode: "controller", outcome: "disk-full" },
+  { mode: "controller-embedded-session", outcome: "disk-full" },
+  { mode: "embedded-run", outcome: "disk-full" },
   { mode: "embedded-run", outcome: "replacement" },
   { mode: "embedded-session", outcome: "replacement" },
 ])(
@@ -198,9 +198,13 @@ it.each([
       let heldWriter: Promise<unknown> | undefined;
       let request: Promise<void> | undefined;
       let replacement: Promise<void> | undefined;
-      const writeFailure = new Error("terminal session write failed");
+      const writeFailure = Object.assign(
+        new Error("terminal session write failed"),
+        outcome === "disk-full" ? { code: "SQLITE_FULL" } : {},
+      );
       let persistenceSpy:
         | MockInstance<typeof lifecycleState.prepareGatewaySessionLifecycleEvent>
+        | MockInstance<typeof sqliteEntry.applySessionEntryTargetOperation>
         | undefined;
       const responseRows: Array<ReturnType<typeof loadSessionEntry>> = [];
       const respond = vi.fn<RespondFn>(() => {
@@ -243,6 +247,12 @@ it.each([
             .mockReturnValueOnce(async () => {
               throw writeFailure;
             });
+        } else if (outcome === "disk-full") {
+          persistenceSpy = vi
+            .spyOn(sqliteEntry, "applySessionEntryTargetOperation")
+            .mockRejectedValue(writeFailure);
+          releaseWriter.resolve();
+          await heldWriter;
         }
         request = Promise.resolve(
           stopSession(
@@ -259,7 +269,11 @@ it.each([
           clearActiveEmbeddedRun(sessionId, embedded, target.sessionKey);
         }
         await setImmediate();
-        expect.soft(respond).not.toHaveBeenCalled();
+        if (outcome === "disk-full") {
+          await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
+        } else {
+          expect.soft(respond).not.toHaveBeenCalled();
+        }
         expect(loadSessionEntry(target)?.status).toBeUndefined();
         releaseWriter.resolve();
         await heldWriter;
@@ -275,6 +289,19 @@ it.each([
           true,
           expect.objectContaining({ ok: true, status: "aborted" }),
         ]);
+        if (outcome === "disk-full") {
+          expect(persistenceSpy).toHaveBeenCalled();
+          expectActiveRow();
+          persistenceSpy?.mockRestore();
+          await vi.waitFor(() =>
+            expect(loadSessionEntry(target)).toMatchObject({
+              status: "killed",
+              abortedLastRun: true,
+              lastRunId: runId,
+            }),
+          );
+          return;
+        }
         if (outcome === "replacement") {
           expectActiveRow("replacement-run");
           return;
@@ -414,7 +441,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
               })
           : undefined;
       void failure;
-      const armed = createDeferred();
+      const armed = createTestCheckpoint();
       const acknowledge = abortLifecycle.waitForChatAbortAcknowledgment;
       using _ = vi
         .spyOn(abortLifecycle, "waitForChatAbortAcknowledgment")
@@ -429,10 +456,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
         client,
       );
       owned.push(request);
-      await withinTest(
-        awaitGateBeforeSettlement(armed.promise, request, "Stop skipped terminal cleanup"),
-        signal,
-      );
+      await armed.waitBefore(request, "Stop skipped terminal cleanup", signal);
       expect(registration.controller.signal.aborted).toBe(true);
       await vi.advanceTimersByTimeAsync(14_999);
       expect(frames).toStrictEqual(expectedFrames);
@@ -537,6 +561,8 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const injection = beginSessionControllerSourceInjection(injecting.input);
     resources.defer(() => injection.finish(false));
     expect(await injection.admit()).toBe(true);
+    const queuedIds = Array.from({ length: 150 }, (_, i) => `queued-${i}`);
+    const queued = queuedIds.map(register);
     const startedAt = Date.now();
     await lifecycleState.persistGatewaySessionLifecycleEvent({
       sessionKey: identity.sessionKey,
@@ -554,7 +580,7 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
     const releaseWriter = createDeferred();
     resources.defer(releaseWriter.resolve);
     const prepareWriter = lifecycleState.prepareGatewaySessionLifecycleEvent;
-    resources.use(
+    const preparations = resources.use(
       vi
         .spyOn(lifecycleState, "prepareGatewaySessionLifecycleEvent")
         .mockImplementation((params) => {
@@ -591,15 +617,26 @@ it("clearQueued Stop waits for the claimed writer after the injecting input sett
       client,
     );
     owned.push(request);
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([armed.promise, writerEntered.promise]),
-        request,
-        "Stop did not reach the claimed writer",
-      ),
+    await waitForGate(
+      Promise.all([armed.promise, writerEntered.promise]),
+      request,
+      "Stop did not reach the claimed writer",
       signal,
     );
-    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual([injectingId, claimedId]);
+    const stoppedIds = [...queuedIds, injectingId, claimedId];
+    expect(plans.mock.results.at(-1)?.value.result.runIds).toEqual(stoppedIds);
+    expect(
+      vi.mocked(context.broadcast).mock.calls.filter(([name]) => name === "chat"),
+    ).toMatchObject(
+      stoppedIds.map((runId) => ["chat", { runId, state: "aborted" }, expect.anything()]),
+    );
+    await withinTest(
+      Promise.all(queued.map(abortLifecycle.waitForChatAbortTerminalPersistence)),
+      signal,
+    );
+    expect(
+      preparations.mock.calls.filter(([{ event }]) => queuedIds.includes(event.runId ?? "")),
+    ).toHaveLength(0);
     expect([injecting, claimed].map((source) => source.input.abortSignal.aborted)).toEqual([
       true,
       true,

@@ -9,6 +9,7 @@ import {
   createChatFlowE2eSuite,
   installMockGateway,
 } from "./chat-flow.test-support.ts";
+import { twoFrames } from "./chat-presentation.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const messageBody = ".chat-session-activity__message";
@@ -73,6 +74,214 @@ async function openRun(page: Page, job: string, run: string) {
 }
 
 suite.define(() => {
+  it("shows a sent message as queued until the receiving chat has it", async () => {
+    const key = "agent:main:dashboard:sender";
+    const artifacts = createControlUiE2eArtifactDir("sent-message-states");
+    const sends = [
+      ["release", "Release notes", "The release notes are ready.", {}],
+      ["review", "Code review", "Please also check the login page.", { unread: true }],
+      ["deploy", "Deploy watch", "The deploy finished at noon.", { failed: true }],
+      ["docs", "Docs update", "Please add the new setting.", { unread: true }],
+      ["billing", "Billing", "Please check the invoice.", { notSent: true }],
+    ] as const;
+    const target = (id: string) => "agent:main:dashboard:" + id;
+    const receipts = (id: string, receipt: { state: string; cancelled?: true }) => ({
+      messages: [],
+      inputReceipts: [{ runId: "send-" + id, ...receipt }],
+      sessionId: id + "-id",
+    });
+    await suite.withPage(
+      { viewport: { width: 1000, height: 900 }, locale: "en-US", serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          sessionKey: key,
+          sessions: [
+            { ...row(key, "Coordinator"), hasActiveRun: true, activeRunIds: ["sender-run"] },
+            ...sends.map(([id, name]) => row(target(id), name)),
+            row(target("wiki"), "Wiki"),
+          ],
+          methodResponses: {
+            "sessions.get": {
+              cases: sends.map(([id]) => ({
+                match: { key: target(id) },
+                response:
+                  id === "billing"
+                    ? { messages: [], inputReceipts: [] }
+                    : receipts(id, {
+                        state: id === "deploy" || id === "release" ? "consumed" : "pending",
+                        ...(id === "docs" ? { cancelled: true as const } : {}),
+                      }),
+              })),
+            },
+          },
+          historyMessages: [
+            turn("user", "Tell the other chats what they need to know.", 1000),
+            ...sends.flatMap(([id, , message, kind], index) => [
+              {
+                ...turn("assistant", "", 2000 + index * 2),
+                content: [
+                  ...(index ? [] : [{ type: "text", text: "I will tell them now." }]),
+                  {
+                    type: "toolCall",
+                    id: "call-" + id,
+                    name: "sessions_send",
+                    arguments: { sessionKey: target(id), message },
+                  },
+                ],
+                __openclaw: { id: "call-" + id, seq: 2 + index * 2, runId: "sender-run" },
+              },
+              {
+                role: "toolResult",
+                toolCallId: "call-" + id,
+                toolName: "sessions_send",
+                timestamp: 2001 + index * 2,
+                content: [
+                  {
+                    type: "text",
+                    text: JSON.stringify({
+                      runId: "send-" + id,
+                      sessionKey: target(id),
+                      ...("failed" in kind
+                        ? { status: "error", error: "The run failed.", sentBeforeError: true }
+                        : "notSent" in kind
+                          ? { status: "error", error: "It was not sent.", notSent: true }
+                          : {
+                              status: "accepted",
+                              targetDisposition: "unread" in kind ? "steered" : "queued",
+                            }),
+                    }),
+                  },
+                ],
+                __openclaw: { id: "result-" + id, seq: 3 + index * 2, runId: "sender-run" },
+              },
+            ]),
+            {
+              ...turn("assistant", "", 3000),
+              content: [
+                {
+                  type: "toolCall",
+                  id: "call-wiki",
+                  name: "sessions_send",
+                  arguments: { sessionKey: target("wiki"), message: "Please update the page." },
+                },
+              ],
+              __openclaw: { id: "call-wiki", seq: 20, runId: "sender-run" },
+            },
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, key));
+        const cards = page.locator(".chat-group--sent-message");
+        await cards.nth(4).waitFor();
+        const labels = () => cards.locator(".chat-reply-attribution").allInnerTexts();
+        const picture = async (name: string) => {
+          await twoFrames(page);
+          await page
+            .locator(".chat-thread")
+            .screenshot({ path: path.join(artifacts, name + ".png"), animations: "disabled" });
+        };
+        await page.waitForTimeout(1_000);
+        await picture("states");
+        const gaps = await page.locator(".chat-thread").evaluate((thread) => {
+          const text = [...thread.querySelectorAll(".chat-text")].find(
+            (element) => element.textContent?.trim() === "I will tell them now.",
+          );
+          const sent = [...thread.querySelectorAll(".chat-group--sent-message")];
+          const top = (card?: Element) =>
+            card?.querySelector(".chat-reply-attribution")?.getBoundingClientRect().top ??
+            Number.NaN;
+          const end = sent[0]?.querySelector(".chat-session-activity__meta");
+          return [
+            top(sent[0]) - (text?.getBoundingClientRect().bottom ?? Number.NaN),
+            top(sent[1]) - (end?.getBoundingClientRect().bottom ?? Number.NaN),
+          ];
+        });
+        expect(Math.min(...gaps)).toBeGreaterThanOrEqual(0);
+        expect(Math.max(...gaps)).toBeLessThanOrEqual(20);
+        await expect
+          .poll(labels)
+          .toEqual([
+            expect.stringMatching(/^Sent message/u),
+            expect.stringMatching(/^Queued message/u),
+            expect.stringMatching(/^Sent message/u),
+            expect.stringMatching(/^Message not sent/u),
+            expect.stringMatching(/^Message not sent/u),
+          ]);
+        await gateway.setMethodResponse("sessions.get", receipts("review", { state: "consumed" }));
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: target("review"),
+          reason: "turn",
+        });
+        await expect.poll(async () => (await labels())[1]).toMatch(/^Sent message/u);
+        await picture("arrived");
+        const buttons = page.getByRole("button", { name: "Send again" });
+        const again = cards.nth(3).getByRole("button", { name: "Send again" });
+        expect(await again.count()).toBe(1);
+        expect(await buttons.count()).toBe(1);
+        const receipt = (runId: string, state: string, cancelled?: true) => ({
+          runId,
+          state,
+          ...(cancelled ? { cancelled } : {}),
+        });
+        const first = receipt("send-docs", "pending", true);
+        const second = (state: string) => ({
+          messages: [],
+          inputReceipts: [first, receipt("send-docs:resend", state)],
+          sessionId: "docs-id",
+        });
+        await gateway.setMethodResponse("sessions.get", {
+          messages: [],
+          inputReceipts: [first],
+          sessionId: "docs-id",
+        });
+        await gateway.deferNext("chat.send");
+        await again.click();
+        const sent = await gateway.waitForRequest("chat.send");
+        expect(sent.params).toMatchObject({
+          sessionKey: target("docs"),
+          message: "Please add the new setting.",
+          expectedSessionId: "docs-id",
+          idempotencyKey: "send-docs:resend",
+        });
+        expect(await again.count()).toBe(0);
+        await gateway.setMethodResponse("sessions.get", second("pending"));
+        await gateway.resolveDeferred("chat.send", {
+          runId: "send-docs:resend",
+          status: "started",
+        });
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Queued message/u);
+        await picture("sent-again");
+        await gateway.setMethodResponse("sessions.get", second("consumed"));
+        await page.reload();
+        await cards.nth(3).waitFor();
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
+        expect(await again.count()).toBe(0);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+        for (const sessionCreatedAt of [null, 5_000]) {
+          await gateway.setMethodResponse("sessions.get", {
+            messages: [],
+            inputReceipts: [],
+            sessionCreatedAt,
+            ...(sessionCreatedAt ? { sessionId: "new-id" } : {}),
+          });
+          await page.reload();
+          await cards.nth(4).waitFor();
+          await expect
+            .poll(labels)
+            .toEqual(sends.map(() => expect.stringMatching(/^Chat deleted/u)));
+          expect(await buttons.count()).toBe(0);
+        }
+        await picture("deleted");
+        await gateway.setMethodResponse("sessions.get", {
+          ...second("consumed"),
+          sessionCreatedAt: 5_000,
+        });
+        await page.reload();
+        await cards.nth(3).waitFor();
+        await expect.poll(async () => (await labels())[3]).toMatch(/^Sent message/u);
+        await picture("sent-to-new-chat");
+      },
+    );
+  });
   it.each([true, false])(
     "keeps automation disclosure and run navigation stable (labeled=%s)",
     async (labeled) => {
@@ -338,9 +547,12 @@ suite.define(() => {
             ],
           );
           await thread.getByText("Later transcript paragraph 36.", { exact: true }).waitFor();
-          await thread.hover();
-          await page.mouse.wheel(0, -3000);
+          await thread.evaluate((element) => {
+            element.scrollTop = 0;
+          });
           const group = page.locator(".chat-group--inter-session");
+          const user = thread.locator(".chat-group.user:not(.chat-group--inter-session)");
+          await user.waitFor();
           const source = group.locator(".chat-group-messages > .chat-reply-attribution");
           const link = source.locator("a[data-session-key]");
           await link.getByText(label, { exact: true }).waitFor();
@@ -373,12 +585,11 @@ suite.define(() => {
             expect(collapsed.avatarWidth).toBeGreaterThan(0);
           }
           expect(collapsed.avatarRight).toBeLessThan(collapsed.bubbleLeft);
-          const columns = await page.evaluate(() =>
-            [".chat-group--inter-session", ".chat-group.user:not(.chat-group--inter-session)"].map(
-              (selector) =>
-                getComputedStyle(document.querySelector(selector)!).getPropertyValue(
-                  "--chat-message-column-max",
-                ),
+          const columns = await Promise.all(
+            [group, user].map((locator) =>
+              locator.evaluate((element) =>
+                getComputedStyle(element).getPropertyValue("--chat-message-column-max"),
+              ),
             ),
           );
           expect(columns[0]).toBe(columns[1]);
@@ -532,6 +743,7 @@ suite.define(() => {
           });
           expect(await first.locator(".chat-reply-attribution, .chat-bubble").count()).toBe(0);
           await toggle.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await toggle.press("Space");
           await first.getByText(/End of receipt 1$/).waitFor({ state: "detached" });
           expect(await first.locator(".chat-message-disclosure__original").count()).toBe(0);
@@ -627,6 +839,8 @@ suite.define(() => {
           );
           expect(searchGap).toBeGreaterThanOrEqual(-1);
           await pane.getByRole("button", { name: "Close search", exact: true }).click();
+          await link.scrollIntoViewIfNeeded();
+          await twoFrames(page);
           await link.click();
           await page.waitForURL((url) => url.pathname.includes("activity-source"));
         },

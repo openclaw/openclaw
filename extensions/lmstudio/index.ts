@@ -21,6 +21,7 @@ import { LMSTUDIO_LOCAL_API_KEY_PLACEHOLDER, LMSTUDIO_PROVIDER_LABEL } from "./s
 import {
   createLmstudioEmbeddingProvider,
   DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
+  normalizeLmstudioModel,
 } from "./src/embedding-provider.js";
 import {
   normalizeLmstudioConfiguredCatalogEntries,
@@ -33,24 +34,36 @@ const lmstudioMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter = {
   defaultModel: DEFAULT_LMSTUDIO_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "lmstudio",
+  resolveIndexModel: (model) => normalizeLmstudioModel(model),
   create: async (options) => {
     const providerId = options.provider?.trim() || "lmstudio";
-    const { provider, client } = await createLmstudioEmbeddingProvider({
+    const { provider, client, requestedInstanceId } = await createLmstudioEmbeddingProvider({
       ...options,
       provider: providerId,
       fallback: "none",
     });
+    const cacheKeyData = {
+      provider: providerId,
+      baseUrl: client.baseUrl,
+      model: client.model,
+      headers: sanitizeEmbeddingCacheHeaders(client.headers, ["authorization", "x-api-key"]),
+    };
     return {
       provider,
       runtime: {
         id: "lmstudio",
         inlineBatchTimeoutMs: 10 * 60_000,
-        cacheKeyData: {
-          provider: providerId,
-          baseUrl: client.baseUrl,
-          model: client.model,
-          headers: sanitizeEmbeddingCacheHeaders(client.headers, ["authorization", "x-api-key"]),
-        },
+        cacheKeyData,
+        // Older indexes used a mutable instance name. It can be reassigned,
+        // so rebuild from source instead of reusing its vectors as an alias.
+        ...(requestedInstanceId
+          ? {
+              indexRebuildFrom: {
+                model: requestedInstanceId,
+                cacheKeyData: { ...cacheKeyData, model: requestedInstanceId },
+              },
+            }
+          : {}),
       },
     };
   },

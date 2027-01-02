@@ -32,7 +32,7 @@ async function configureWriters(
   required = true,
   roles?: NonNullable<OpenClawConfig["gateway"]>["roles"],
 ) {
-  const dedicated = { provider: "device", settings: { device: "paired", inference: "worker" } };
+  const dedicated = { provider: "device", settings: { device: "paired" } };
   const auth: GatewayAuthConfig = {
     mode: "trusted-proxy",
     identityScopes,
@@ -116,8 +116,7 @@ test.each([false, true])(
               requiredProfile: {
                 id: "dedicated",
                 providerId: "device",
-                executionModes: ["worker-turn"],
-                inference: "worker",
+                executionModes: ["worker-turn", "remote-exec"],
               },
             }
           : {},

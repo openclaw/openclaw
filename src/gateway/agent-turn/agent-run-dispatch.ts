@@ -16,6 +16,7 @@ import {
 import { findReplaySafeRunAbort } from "../../agents/embedded-agent-runner/transcript-conflict.js";
 import { isTimeoutError } from "../../agents/failover-error.js";
 import { isHostMissingReplyNoticeText } from "../../agents/reply-completion.js";
+import { isAgentRunDeadlineError } from "../../agents/run-termination.js";
 import type {
   FollowupCompletionOwner,
   FollowupReply,
@@ -39,7 +40,7 @@ import {
   isRpcSourceRegistered,
   type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { readSessionWatchdogExecStopMessage } from "../../sessions/session-controller.watchdog-error.js";
+import { readSessionWatchdogStopMessage } from "../../sessions/session-controller.watchdog-error.js";
 import { readWithdrawnUserTurnInputId } from "../../sessions/user-turn-transcript-admission.js";
 import { completeUserTurnProcessing } from "../../sessions/user-turn-transcript-processing.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -48,6 +49,8 @@ import { armAbortedPartialFallback } from "../server-methods/chat-aborted-partia
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import type { GatewayCronCreatorAuthorityAdmission } from "../server-methods/cron-creator-authority-admission.js";
 import type { DedupeEntry } from "../server-shared.js";
+import { deliverCommittedAgentReply } from "./agent-committed-delivery.js";
+import { readCommittedAgentReply } from "./agent-committed-reply.js";
 import { setGatewayDedupeEntries } from "./agent-dedupe.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
@@ -77,6 +80,8 @@ export function dispatchAgentRunFromGateway(params: {
   followupCompletion?: FollowupCompletionOwner;
   admittedRunEntry: RpcSourceRef | undefined;
   ingressOpts: Parameters<typeof agentCommandFromGatewayIngress>[0];
+  validateCommittedInput?: () => Promise<string | undefined>;
+  turnSignal?: AbortSignal;
   loadMedia?: () => Promise<AgentRunMediaCustody | undefined>;
   runId: string;
   cronCreatorAuthority?: GatewayCronCreatorAuthorityAdmission;
@@ -99,8 +104,8 @@ export function dispatchAgentRunFromGateway(params: {
   );
   const assertSettlementCurrent = params.assertSettlementCurrent;
   const registeredRunEntry = params.admittedRunEntry;
-  const readWatchdogExecStop = () => {
-    return readSessionWatchdogExecStopMessage(
+  const readWatchdogStop = () => {
+    return readSessionWatchdogStopMessage(
       registeredRunEntry?.input.claim?.operation?.abortSignal.reason,
     );
   };
@@ -265,7 +270,7 @@ export function dispatchAgentRunFromGateway(params: {
       },
     });
   };
-  const complete = async (producerError?: unknown) => {
+  const completeTerminalProducer = async (producerError?: unknown) => {
     producerCompletion.resolve(producerError);
     let joined: Promise<void> | undefined;
     do {
@@ -273,25 +278,12 @@ export function dispatchAgentRunFromGateway(params: {
       await joined;
     } while (joined !== terminalSettlement);
   };
-  const terminalProducer = {
-    complete,
-    async settle<T>(execution: Promise<T>): Promise<T> {
-      let producerError: unknown;
-      try {
-        return await execution;
-      } catch (error) {
-        producerError = error;
-        throw error;
-      } finally {
-        await complete(producerError);
-      }
-    },
-  };
   const activateAgent = (media?: AgentRunMediaCustody) => {
     assertCurrent();
     const ingressOptsWithSpawnFacts = withAgentCommandExecutionIdentitySpawnFacts(
       {
         ...params.ingressOpts,
+        ...(params.turnSignal ? { abortSignal: params.turnSignal } : {}),
         ...(media
           ? { prepareAssistantTranscriptMessage: media.prepareAssistantTranscriptMessage }
           : {}),
@@ -304,7 +296,7 @@ export function dispatchAgentRunFromGateway(params: {
           try {
             await media?.finalize(reply);
           } finally {
-            await terminalProducer.complete(producerError);
+            await completeTerminalProducer(producerError);
           }
         },
         isTerminalOutcomeObserved: () =>
@@ -337,6 +329,24 @@ export function dispatchAgentRunFromGateway(params: {
   const runAgent = () => {
     try {
       assertCurrent();
+      const validate = params.validateCommittedInput;
+      if (validate && registeredRunEntry) {
+        const identity = getRpcSourceIdentity(registeredRunEntry);
+        return validate().then(async (id) => {
+          if (!id) {
+            throw new Error("A plugin blocked this message. It was not run again.");
+          }
+          return await deliverCommittedAgentReply({
+            saved: await readCommittedAgentReply(identity, params.runId, id),
+            identity,
+            opts: params.ingressOpts,
+            context: params.context,
+            runtime: diagnostics.runtime,
+            signal: params.abortController.signal,
+            assertCurrent,
+          });
+        });
+      }
       return params.loadMedia ? params.loadMedia().then(activateAgent) : activateAgent();
     } catch (error) {
       const failure = toErrorObject(error, formatErrorMessage(error));
@@ -380,7 +390,7 @@ export function dispatchAgentRunFromGateway(params: {
       producerError = error;
       throw error;
     } finally {
-      await terminalProducer.complete(producerError);
+      await completeTerminalProducer(producerError);
     }
   })();
   let inputCompletionWriteFailed = false;
@@ -398,9 +408,9 @@ export function dispatchAgentRunFromGateway(params: {
           ? (result?.meta?.stopReason ?? "rpc")
           : undefined;
       const timeoutPhase = normalizeAgentRunTimeoutPhase(result?.meta?.timeoutPhase);
-      const watchdogExecStop = readWatchdogExecStop();
+      const watchdogStop = readWatchdogStop();
       const terminalError =
-        watchdogExecStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
+        watchdogStop ?? readAgentRunTerminalError(result) ?? result?.meta?.error?.message;
       let terminalOutcome = buildAgentRunTerminalOutcome({
         status:
           aborted || result?.meta?.stopReason === "timeout" || timeoutPhase
@@ -411,7 +421,11 @@ export function dispatchAgentRunFromGateway(params: {
               ? "error"
               : "ok",
         error: terminalError ? formatErrorMessage(terminalError) : undefined,
-        stopReason: stopReason ?? result?.meta?.stopReason,
+        stopReason:
+          stopReason ??
+          (recordedOutcome === "failed" && result?.meta?.stopReason === "stop"
+            ? undefined
+            : result?.meta?.stopReason),
         livenessState: result?.meta?.livenessState,
         timeoutPhase,
         providerStarted: result?.meta?.providerStarted,
@@ -457,7 +471,7 @@ export function dispatchAgentRunFromGateway(params: {
               ? "failed"
               : "completed",
         ...(responseStatus !== "ok" &&
-        (watchdogExecStop ||
+        (watchdogStop ||
           (responseStatus === "error" && isHostMissingReplyNoticeText(terminalOutcome.error)))
           ? { error: terminalOutcome.error }
           : {}),
@@ -514,9 +528,18 @@ export function dispatchAgentRunFromGateway(params: {
       const aborted =
         controllerAbortCommitted ||
         isGatewayAgentAbortRejection(abortCause, params.abortController.signal);
-      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause);
-      const watchdogExecStop = readWatchdogExecStop() ?? readSessionWatchdogExecStopMessage(cause);
-      const renderedErr = watchdogExecStop ?? error.message;
+      const deadlineError =
+        !controllerAbortCommitted &&
+        !params.abortController.signal.aborted &&
+        isAgentRunDeadlineError(abortCause)
+          ? abortCause
+          : undefined;
+      const stopped = aborted && !deadlineError;
+      const error = errorShapeFromError(ErrorCodes.UNAVAILABLE, cause, {
+        message: deadlineError?.message,
+      });
+      const watchdogStop = readWatchdogStop() ?? readSessionWatchdogStopMessage(cause);
+      const renderedErr = watchdogStop ?? error.message;
       const stopReason = aborted
         ? resolveGatewayAgentAbortStopReason(params.abortController.signal, abortCause)
         : isAbortError(cause)
@@ -549,8 +572,8 @@ export function dispatchAgentRunFromGateway(params: {
       const payload = {
         runId: params.runId,
         status: responseStatus,
-        summary: aborted ? "aborted" : renderedErr,
-        ...(watchdogExecStop ? { error: watchdogExecStop } : {}),
+        summary: stopped ? "aborted" : renderedErr,
+        ...(watchdogStop ? { error: watchdogStop } : {}),
         ...(aborted
           ? {
               stopReason,
@@ -564,9 +587,9 @@ export function dispatchAgentRunFromGateway(params: {
       const persistTerminalDedupe = (settlementPersisted: boolean) => {
         publishReplay({
           ts: Date.now(),
-          ok: aborted && settlementPersisted,
+          ok: stopped && settlementPersisted,
           payload,
-          ...(aborted ? {} : { error }),
+          ...(stopped ? {} : { error }),
         });
       };
       const settled = await settle({
@@ -575,10 +598,10 @@ export function dispatchAgentRunFromGateway(params: {
       });
       persistTerminalDedupe(settled);
       await cleanupRunOwner();
-      const responseError = aborted && settled ? undefined : error;
-      params.io.emitFinal([aborted && settled, projectInputOutcome(payload), responseError], {
+      const responseError = stopped && settled ? undefined : error;
+      params.io.emitFinal([stopped && settled, projectInputOutcome(payload), responseError], {
         runId: params.runId,
-        ...diagnostics.errorMeta(responseError?.message, !aborted),
+        ...diagnostics.errorMeta(responseError?.message, !stopped),
       });
       return { terminalOutcome, settled };
     });

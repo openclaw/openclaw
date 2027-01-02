@@ -1194,9 +1194,11 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
           status,
         });
       }
+      const runTurn = vi.fn(async () => ({ delivered: true, path: "none" as const }));
       const { result, callGateway, sendMessage } = await runDelivery("discord", {
         sourceTool: "music_generate",
         internalEvents: musicCompletionEvents(),
+        runTurn,
       });
 
       expectRecordFields(result, {
@@ -1204,6 +1206,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
         path: "none",
         reason: "completion_handoff_unavailable",
       });
+      expect(runTurn).not.toHaveBeenCalled();
       expect(callGateway).not.toHaveBeenCalled();
       expect(sendMessage).not.toHaveBeenCalled();
       if (status !== "unavailable") {
@@ -1443,7 +1446,7 @@ describe("deliverSubagentAnnouncement completion delivery", () => {
     });
     expect(result).toMatchObject(expected);
     expect(result.requesterVisibleFinalDelivered).toBe(
-      testCase.recordsVisibleFinal && !route.requesterIsSubagent ? true : undefined,
+      route.requesterIsSubagent ? undefined : testCase.recordsVisibleFinal,
     );
     expect(result.finalAssistantVisibleText).toBe(
       route.requesterIsSubagent ? undefined : testCase.expectedFinalText,

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { rename, rm } from "node:fs/promises";
+import { lstat, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
@@ -129,9 +129,65 @@ type FileLogQueueEntry = {
   targetPreparation?: FileLogTargetPreparation;
 };
 
+export function fileLogRevision(info: fs.BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+}
+
+type FileLogPrefix = {
+  bytes: number;
+  revision: string;
+  suffix: Iterable<Uint8Array>;
+};
+
+async function cloneFileLogPrefix(file: string, temp: string, prefix: FileLogPrefix) {
+  const info = await lstat(file, { bigint: true });
+  if (
+    !info.isFile() ||
+    info.nlink !== 1n ||
+    (info.mode & 0o777n) !== 0o600n ||
+    prefix.bytes <= 0 ||
+    prefix.bytes >= info.size
+  ) {
+    return false;
+  }
+  if (fileLogRevision(info) !== prefix.revision) {
+    throw new Error("File log changed before its replacement");
+  }
+  // The full source may exceed a quota even when the rolled file fits. Only the
+  // optional clone may fail here. The ordinary writer still reports write errors.
+  let cloned = true;
+  try {
+    await fs.promises.copyFile(
+      file,
+      temp,
+      fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+    );
+  } catch {
+    cloned = false;
+  }
+  if (fileLogRevision(await lstat(file, { bigint: true })) !== prefix.revision) {
+    throw new Error("File log changed while preparing its replacement");
+  }
+  if (!cloned) {
+    return false;
+  }
+  await using clone = await open(temp, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
+  const staged = await clone.stat({ bigint: true });
+  if (
+    !staged.isFile() ||
+    staged.nlink !== 1n ||
+    staged.size !== info.size ||
+    staged.ino === info.ino
+  ) {
+    throw new Error("Invalid file log replacement");
+  }
+  await clone.truncate(prefix.bytes);
+  return true;
+}
+
 type FileLogBatch = { file: string; assertCurrent: () => void } & (
   | { append: Uint8Array }
-  | { replace: Iterable<Uint8Array> }
+  | { replace: Iterable<Uint8Array>; prefix?: FileLogPrefix }
 );
 type QueuedWrite =
   | FileLogQueueEntry
@@ -146,8 +202,12 @@ async function writeBatch(batch: FileLogBatch) {
   }
   const temp = file + ".tmp";
   try {
-    for (const block of fileLogBlocks(temp, batch.replace)) {
-      await runFileLogIO(block);
+    const cloned =
+      batch.prefix && (await cloneFileLogPrefix(file, temp, batch.prefix))
+        ? batch.prefix
+        : undefined;
+    for (const block of fileLogBlocks(temp, cloned?.suffix ?? batch.replace)) {
+      await runFileLogIO(cloned ? { ...block, create: false } : block);
     }
     assertCurrent();
     await rename(temp, file);
@@ -161,9 +221,11 @@ type FileCursor = {
   bytes: number;
 };
 
+type ClaimedWrites = Array<QueuedWrite | undefined>;
+
 const queue = new Map<number | symbol, QueuedWrite>();
 let nextRecordSlot = 0;
-let activeBatch: QueuedWrite[] | null = null;
+let activeBatch: ClaimedWrites | null = null;
 let activeIndex = 0;
 let droppedCount = 0;
 let droppedTarget: FileLogQueueEntry | null = null;
@@ -278,7 +340,7 @@ function prepareWrite(
   entry: FileLogQueueEntry,
   currentBytes: number,
   synchronous: boolean,
-  entries: QueuedWrite[],
+  entries: ClaimedWrites,
   index: number,
 ): { payload: string; payloadBytes: number; nextIndex: number } {
   let payloadBytes = Buffer.byteLength(entry.payload, "utf8");
@@ -311,7 +373,7 @@ function prepareWrite(
   return { payload: payloads.join(""), payloadBytes, nextIndex };
 }
 
-async function writeEntries(entries: QueuedWrite[]): Promise<void> {
+async function writeEntries(entries: ClaimedWrites): Promise<void> {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     if (processExiting) {
@@ -322,6 +384,7 @@ async function writeEntries(entries: QueuedWrite[]): Promise<void> {
       return;
     }
     if ("batch" in entry) {
+      entries[index] = undefined;
       activeIndex = ++index;
       await writeBatch(entry.batch).then(entry.resolve, entry.reject);
       continue;
@@ -373,17 +436,17 @@ async function writeEntries(entries: QueuedWrite[]): Promise<void> {
       cursors.delete(file);
       warnAboutDroppedRecords(entry, false);
     } finally {
-      for (const written of entries.slice(index, batch.nextIndex)) {
-        if ("payload" in written) {
+      for (; index < batch.nextIndex; index++) {
+        const written = entries[index];
+        if (written && "payload" in written) {
           written.payload = "";
         }
       }
-      index = batch.nextIndex;
     }
   }
 }
 
-function writeEntriesSync(entries: QueuedWrite[]): void {
+function writeEntriesSync(entries: ClaimedWrites): void {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     const entry = entries[index];

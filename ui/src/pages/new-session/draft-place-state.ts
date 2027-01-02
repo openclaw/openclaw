@@ -104,7 +104,8 @@ export class DraftPlaceState {
   }
 
   get deviceFolderRuntimeUnsupportedReason(): string | undefined {
-    return this.devicePlacementRuntime()?.cloudPlacementExecutionMode !== "worker-turn"
+    const runtime = this.devicePlacementRuntime();
+    return runtime?.id !== "openclaw" || runtime.cloudPlacementExecutionMode !== "remote-exec"
       ? t("newSession.deviceFolderRuntimeUnsupported")
       : undefined;
   }
@@ -180,7 +181,7 @@ export class DraftPlaceState {
     );
     this.modelControl = new NewSessionModelControl(
       callbacks.changed,
-      (selection) => void this.gateway.persistModelPreference(this.agentIdValue, selection),
+      (...change) => void this.gateway.persistModelPreference(this.agentIdValue, ...change),
       (catalogId) =>
         this.read().context?.navigate("new-session", {
           search: newSessionSearch(this.agentIdValue, { catalogId }),
@@ -507,7 +508,9 @@ export class DraftPlaceState {
     this.repositoryState.invalidate();
     this.agentsHydrated = false;
     this.modelControl.invalidate(resetHostSelection);
-    this.browser.close();
+    if (this.gateway.connectionEpoch > 0) {
+      this.browser.close();
+    }
     this.folderValidation.reset();
     this.browser.resetProjectSearch();
     this.browser.resetProjects(resetHostSelection);

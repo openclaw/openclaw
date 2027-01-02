@@ -2,7 +2,6 @@ import type { MessagePort } from "node:worker_threads";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import {
@@ -89,6 +88,8 @@ import {
 } from "./session-turn.kernel.js";
 import { resolveSessionWorkStartError } from "./session-work-start.js";
 import { prepareTranscriptPayloadForReuse } from "./transcript-payload.js";
+import { isolateTranscriptRows } from "./transcript-v2-ranges.js";
+import { getTranscriptKysely } from "./transcript-v2-reads.js";
 
 export type SessionColdMutationPlan = { databaseOptions: SessionColdPlan["databaseOptions"] } & (
   | {
@@ -191,7 +192,7 @@ export async function prepareSessionColdRestoreInWorker(
       const retainedProjection =
         executeSqliteQueryTakeFirstSync(
           database,
-          getNodeSqliteKysely<DB>(database)
+          getTranscriptKysely<DB>(database)
             .selectFrom("session_transcript_index_state")
             .select("indexed_seq")
             .where("session_id", "=", plan.sessionId),
@@ -204,7 +205,7 @@ export async function prepareSessionColdRestoreInWorker(
         const navigation = new Map(
           executeSqliteQuerySync(
             database,
-            getNodeSqliteKysely<DB>(database)
+            getTranscriptKysely<DB>(database)
               .selectFrom("transcript_events")
               .select(["seq", "navigation_json"])
               .where("session_id", "=", plan.sessionId)
@@ -240,7 +241,7 @@ export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   preparedNavigation?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq?: number } {
+): { rows: number; afterSeq?: number; phaseComplete?: true } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
   }
@@ -260,10 +261,10 @@ export function sweepSessionColdInTransaction(
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
         maxRows: input.maxRows,
       });
-      if (rows > 0) {
+      if (rows >= input.maxRows) {
         return { rows };
       }
-      const db = getNodeSqliteKysely<DB>(database.db);
+      const db = getTranscriptKysely<DB>(database.db);
       const chunk = executeSqliteQueryTakeFirstSync(
         database.db,
         db
@@ -275,7 +276,10 @@ export function sweepSessionColdInTransaction(
           .limit(1),
       );
       if (!chunk) {
-        return { rows: 0 };
+        return rows === 0 ? { rows } : { rows, phaseComplete: true };
+      }
+      if (rows > 0) {
+        return { rows };
       }
       executeSqliteQuerySync(
         database.db,
@@ -298,7 +302,7 @@ function writeSessionColdCleanupMarksInTransaction(
     return;
   }
   ensureSessionTranscriptColdCleanupMarksSchema(database.db);
-  const db = getNodeSqliteKysely<DB>(database.db);
+  const db = getTranscriptKysely<DB>(database.db);
   const verifiedAt = Date.now();
   for (const verdict of verdicts) {
     const verified = {
@@ -489,7 +493,7 @@ export function mutateSessionColdTranscriptInWorker(
   const startedAt = performance.now();
   const completed = runOpenClawAgentWriteTransaction(
     (database) => {
-      const db = getNodeSqliteKysely<DB>(database.db);
+      const db = getTranscriptKysely<DB>(database.db);
       const result: SessionColdMutationResult = {
         archivedTranscripts: 0,
         externalizedTranscripts: 0,
@@ -646,6 +650,7 @@ export function mutateSessionColdTranscriptInWorker(
         const session_id = plan.sessionId;
         withSqliteDatabaseWriteScope(database.db, [sqliteSessionIdWriteScope(session_id)], () => {
           if (restore.phase === "clear") {
+            isolateTranscriptRows(database.db, session_id, { firstSeq: 1, removed: "search" });
             result.restoreCleanupRows = deleteSessionTranscriptFtsRowsInTransaction(
               database.db,
               session_id,

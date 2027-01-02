@@ -68,7 +68,10 @@ export function resolveRuntimeWorkerArgv(url: URL, execPath = process.execPath):
   return [...args, entry];
 }
 
-export function resolveRuntimeWorkerEnv(url: URL, env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+export function resolveRuntimeWorkerEnv<Env extends NodeJS.ProcessEnv>(
+  url: URL,
+  env: Env,
+): Env & { BUN_BE_BUN?: string } {
   if (isEmbeddedStandaloneModule(url.href)) {
     return { ...env, BUN_BE_BUN: "0" };
   }

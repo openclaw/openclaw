@@ -324,3 +324,36 @@ it("keeps a submit captured before /new blocked across the transition epoch", as
   expect(editor.setText).toHaveBeenCalledWith("must remain in the editor");
   expectCall(harness.addSystem, ["session change in progress; wait for /new to finish"]);
 });
+
+it("queues messages, forwarded commands, and shell lines via onBusyQueueSubmit without immediate dispatch", () => {
+  const { editor, handleCommand, sendMessage, handleBangLine, onSubmitError } =
+    createSubmitHarness();
+  const queued: Array<{ action: string; value: string; raw: string }> = [];
+  const submit = createEditorSubmitHandler({
+    editor,
+    handleCommand,
+    sendMessage,
+    handleBangLine,
+    onSubmitError,
+    onBusyQueueSubmit: (entry) => {
+      queued.push(entry);
+      return true;
+    },
+  });
+
+  submit("  follow up  ");
+  submit("/compact");
+  submit("!git status");
+
+  expect(queued).toEqual([
+    { action: "message", value: "follow up", raw: "  follow up  " },
+    { action: "command", value: "/compact", raw: "/compact" },
+    { action: "local shell", value: "!git status", raw: "!git status" },
+  ]);
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(handleCommand).not.toHaveBeenCalled();
+  expect(handleBangLine).not.toHaveBeenCalled();
+  expect(editor.addToHistory).toHaveBeenNthCalledWith(1, "follow up");
+  expect(editor.addToHistory).toHaveBeenNthCalledWith(2, "/compact");
+  expect(editor.addToHistory).toHaveBeenNthCalledWith(3, "!git status");
+});

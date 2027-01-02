@@ -30,10 +30,58 @@ describe("resolveSessionBoundaryPromptCacheKey", () => {
     }
   });
 
+  it("isolates materialized wire targets without invalidating ordinary keys", () => {
+    const selected = resolveSessionBoundaryPromptCacheKey(scope);
+    const routed = (wireModelId: string, promptCacheKey?: string) =>
+      resolveSessionBoundaryPromptCacheKey({ ...scope, wireModelId, promptCacheKey });
+    expect(routed(scope.modelId)).toBe(selected);
+    expect(routed("wire-a")).not.toBe(selected);
+    expect(routed("wire-a")).not.toBe(routed("wire-b"));
+    expect(routed("wire-b")).toBe(routed("wire-b"));
+    expect(routed("wire-b", "caller")).toBe("caller");
+  });
+
   it("preserves an explicit caller cache key", () => {
     expect(resolveSessionBoundaryPromptCacheKey({ ...scope, promptCacheKey: "caller-key" })).toBe(
       "caller-key",
     );
+  });
+
+  it("separates interleaved conversation-affine requests without exposing session IDs", () => {
+    const route = { ...scope, api: "openai-completions" };
+    const key = (sessionId: string, promptCacheKey?: string) =>
+      resolveSessionBoundaryPromptCacheKey({
+        ...route,
+        sessionId,
+        promptCacheKey,
+        promptCacheKeyScope: "session",
+      });
+    const first = key("private-session-a");
+    expect(first).toMatch(/^openclaw-[0-9a-f]{32}$/);
+    expect(key("private-session-b")).not.toBe(first);
+    expect(key("private-session-a")).toBe(first);
+    expect(key("private-session-b", "explicit")).toBe("explicit");
+    expect(resolveSessionBoundaryPromptCacheKey({ ...route, sessionId: "private-session-a" })).toBe(
+      resolveSessionBoundaryPromptCacheKey(route),
+    );
+    expect(key("wire-a")).not.toBe(
+      resolveSessionBoundaryPromptCacheKey({ ...route, wireModelId: "wire-a" }),
+    );
+  });
+
+  it("rotates only derived session hints on a same-ID conversation reset", () => {
+    const key = (lifecycleRevision: string, promptCacheKey?: string, scoped = true) =>
+      resolveSessionBoundaryPromptCacheKey({
+        ...scope,
+        sessionId: "retained",
+        lifecycleRevision,
+        promptCacheKeyScope: scoped ? "session" : undefined,
+        promptCacheKey,
+      });
+    expect(key("before")).not.toBe(key("after"));
+    expect(key("after")).toBe(key("after"));
+    expect(key("after", "explicit")).toBe("explicit");
+    expect(key("before", undefined, false)).toBe(key("after", undefined, false));
   });
 
   it("sends no derived key to non-OpenAI APIs", () => {

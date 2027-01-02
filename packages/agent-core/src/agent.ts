@@ -14,12 +14,14 @@ import { TranscriptNotContinuableError } from "./errors.js";
 import {
   attachInternalSyncSteeringGetter,
   getInternalBeforeRequest,
+  getInternalBeforeNextModel,
   getInternalToolRepeatPolicy,
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
+  setInternalBeforeNextModel,
 } from "./internal-hooks.js";
 import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
-import { PendingMessageQueue } from "./pending-message-queue.js";
+import { PendingMessageQueue, type SteeringTiming } from "./pending-message-queue.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
 import { ToolInterruptions, type ToolInterruptionResult } from "./tool-interruption.js";
@@ -185,9 +187,13 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
-    this.steeringQueue.subscribe(() => {
-      if (this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message))) {
-        this.toolInterruptions.interrupt();
+    this.steeringQueue.subscribe((message, timing) => {
+      if (
+        timing !== "after-step" &&
+        !isOpenClawSystemUpdateMessage(message) &&
+        this.steeringQueue.hasPending((pending) => pending === message)
+      ) {
+        this.toolInterruptions.interrupt(timing);
       }
     });
     this.sessionId = options.sessionId;
@@ -228,8 +234,8 @@ export class Agent {
     this.admitSteeringMessage(message)();
   }
 
-  admitSteeringMessage(message: AgentMessage): () => void {
-    return this.steeringQueue.admit(message);
+  admitSteeringMessage(message: AgentMessage, timing?: SteeringTiming): () => void {
+    return this.steeringQueue.admit(message, timing);
   }
 
   cancelSteeringMessage(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
@@ -409,7 +415,11 @@ export class Agent {
       await this.processEvents({ type: "turn_end", message: failureMessage, toolResults: [] });
       const failureMessages: AgentMessage[] = [failureMessage];
       if (aborted && !isTurnHandoffAbort(this.signal)) {
-        await appendInterruptedTurnMessage(failureMessages, (event) => this.processEvents(event));
+        await appendInterruptedTurnMessage(
+          failureMessages,
+          (event) => this.processEvents(event),
+          abortController.signal,
+        );
       }
       await this.processEvents({ type: "agent_end", messages: failureMessages });
     } finally {
@@ -425,13 +435,13 @@ export class Agent {
 
   private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
-    let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
+    let firstPoll = true;
     const drainSteeringMessages = () => {
-      if (skipInitialSteeringPoll) {
-        skipInitialSteeringPoll = false;
-        return [];
-      }
-      return this.steeringQueue.drain();
+      const joiningPrompt = firstPoll;
+      firstPoll = false;
+      return joiningPrompt && options.skipInitialSteeringPoll
+        ? []
+        : steeringQueue.drain({ joiningPrompt });
     };
     const getSteeringMessages = attachInternalSyncSteeringGetter(
       async () => drainSteeringMessages(),
@@ -439,17 +449,19 @@ export class Agent {
       {
         peek: () => this.steeringQueue.peek(),
         hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
+        interruptsStep: () => this.steeringQueue.interruptsStep(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),
         ],
-        reserve: (messages) => this.steeringQueue.reserve(messages),
+        reserve: (messages, claimed) => this.steeringQueue.reserve(messages, claimed),
         set onChange(callback: (() => void) | undefined) {
           steeringQueue.onChange = callback;
         },
       },
     );
+    const repeatPolicy = getInternalToolRepeatPolicy(this);
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
@@ -467,8 +479,11 @@ export class Agent {
       maxRetryDelayMs: this.maxRetryDelayMs,
       toolExecution: this.toolExecution,
       beforeToolCall: this.beforeToolCall,
-      toolRepeatGuard: getInternalToolRepeatPolicy(this)?.enabled,
-      onToolRepeat: getInternalToolRepeatPolicy(this)?.onVerdict,
+      toolRepeatGuard: repeatPolicy?.enabled,
+      toolRepeatRecovery: repeatPolicy?.recoveryAttempts
+        ? { attempts: repeatPolicy.recoveryAttempts, budget: repeatPolicy.recoveryBudget }
+        : undefined,
+      onToolRepeat: repeatPolicy?.onVerdict,
       completesToolTurn: getInternalToolTurnCompletion(this),
       toolRepeatState: this.toolRepeatState,
       resolveDeferredTool: this.resolveDeferredTool,
@@ -493,6 +508,7 @@ export class Agent {
         this.followUpQueue.consumeCancellation(message),
     };
     providerToolResultObserver.copy(this, config);
+    setInternalBeforeNextModel(config, getInternalBeforeNextModel(this));
     const beforeRequest = getInternalBeforeRequest(this);
     if (beforeRequest) {
       setInternalBeforeRequest(config, async (signal) => {

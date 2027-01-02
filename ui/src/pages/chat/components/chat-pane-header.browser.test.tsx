@@ -5,7 +5,8 @@ import { i18n, t } from "../../../i18n/index.ts";
 import { KEYBOARD_SHORTCUT_COMBOS } from "../../../lib/keyboard-shortcut-contract.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSidebarRegionCallbackMocks } from "../../../test-helpers/sidebar-region-callbacks.ts";
-import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { phase } from "../../../test-helpers/solid-menu.tsx";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import "../../../styles.css";
 import "../../../styles/chat/startup-layout.css";
 import "../../../styles/chat/layout.css";
@@ -258,6 +259,7 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       const project = [
         ...container.querySelectorAll<HTMLButtonElement>(".chat-pane__workspace-chip"),
       ].find((button) => button.checkVisibility())!;
+      const menu = document.getElementById(project.getAttribute("aria-controls")!)!;
       const icon = project.querySelector<SVGElement>("svg")!;
       const title = [
         ...container.querySelectorAll<HTMLElement>(".chat-pane__session-title-text"),
@@ -285,6 +287,7 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
           expect(getComputedStyle(title).overflow).toBe("hidden");
         }
         await userEvent.keyboard("{Escape}");
+        await phase(menu, "hidden");
       }
     });
 
@@ -502,3 +505,38 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
     });
   },
 );
+
+it("positions desktop Details on opening even when the pane width just changed", () => {
+  const pane = document.createElement("div");
+  const frame = document.createElement("div");
+  pane.style.cssText = "width: 900px; --desktop-side-reserve: 0px; --desktop-divider-reserve: 0px";
+  frame.style.cssText = "position: relative; width: 900px; height: 500px";
+  pane.append(frame);
+  document.body.append(pane);
+  onTestFinished(() => pane.remove());
+  const { container } = mountChatPaneHeader([], {
+    detailsControl: {
+      chat: {
+        sessionKey: "agent:main:test",
+        currentAgentId: "main",
+        messages: [],
+        progressCardError: "access-denied",
+        selectedSession: undefined,
+      },
+      elements: { pane, frame },
+      mobile: false,
+      nativePresentation: "desktop",
+      presentation: true,
+      setRef() {},
+    },
+  });
+  pane.style.setProperty("--desktop-side-reserve", "300px");
+  container.querySelector<HTMLButtonElement>(".chat-details-toggle")!.click();
+  flush();
+  const panel = frame.querySelector<HTMLElement>(".chat-details")!;
+  expect(panel.hidden).toBe(false);
+  expect(frame.style.getPropertyValue("--chat-details-frame-width")).toBe("600px");
+  expect(panel.style.top).toBe("8px");
+  expect(panel.style.left).not.toBe("");
+  expect(panel.style.maxHeight).not.toBe("");
+});

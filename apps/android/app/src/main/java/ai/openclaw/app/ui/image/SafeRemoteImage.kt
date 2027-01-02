@@ -40,9 +40,7 @@ private val remoteImageContentTypes =
   setOf("image/gif", "image/jpeg", "image/png", "image/svg+xml", "image/webp")
 
 internal data class SafeWebBody(
-  val url: HttpUrl,
   val bytes: ByteArray,
-  val charset: java.nio.charset.Charset,
   val contentType: String,
 )
 
@@ -56,7 +54,6 @@ internal class SafeWebFetcher(
     accept: String,
     allowedContentTypes: Set<String>,
     maxBytes: Int,
-    rejectOversizedBody: Boolean,
   ): SafeWebBody? =
     withContext(Dispatchers.IO) {
       var currentUrl =
@@ -90,13 +87,8 @@ internal class SafeWebFetcher(
           val contentTypeName = "${contentType.type}/${contentType.subtype}".lowercase(Locale.US)
           if (contentTypeName !in allowedContentTypes) return@withContext null
 
-          val bytes = call.readCancellable { readBody(it.body, maxBytes, rejectOversizedBody) } ?: return@withContext null
-          return@withContext SafeWebBody(
-            url = currentUrl,
-            bytes = bytes,
-            charset = contentType.charset(Charsets.UTF_8) ?: Charsets.UTF_8,
-            contentType = contentTypeName,
-          )
+          val bytes = call.readCancellable { readBody(it.body, maxBytes) } ?: return@withContext null
+          return@withContext SafeWebBody(bytes = bytes, contentType = contentTypeName)
         }
       }
       null
@@ -125,7 +117,6 @@ internal class SafeRemoteImageFetcher(
         accept = REMOTE_IMAGE_ACCEPT,
         allowedContentTypes = remoteImageContentTypes,
         maxBytes = REMOTE_IMAGE_BODY_MAX_BYTES,
-        rejectOversizedBody = true,
       ) ?: return RemoteImageResult.Failed
     if (response.contentType == "image/svg+xml") {
       return RemoteImageResult.Svg(response.bytes)
@@ -332,7 +323,7 @@ internal val safePublicHttpClient: OkHttpClient =
     .build()
 
 // Build the shared stores only after their public-only client; top-level initialization can
-// otherwise re-enter the client field and expose a null default to preview/avatar callers.
+// otherwise re-enter the client field and expose a null default to avatar callers.
 private val safeRemoteImageFetcher = SafeRemoteImageFetcher()
 internal val safeRemoteImageStore = SafeRemoteImageStore(fetcher = safeRemoteImageFetcher::fetch)
 
@@ -360,16 +351,15 @@ private suspend fun <T> Call.readCancellable(
 private fun readBody(
   body: ResponseBody,
   maxBytes: Int,
-  rejectOversizedBody: Boolean,
 ): ByteArray? {
-  if (rejectOversizedBody && body.contentLength() > maxBytes) return null
+  if (body.contentLength() > maxBytes) return null
   val buffer = Buffer()
   val source = body.source()
-  val readLimit = maxBytes.toLong() + if (rejectOversizedBody) 1L else 0L
+  val readLimit = maxBytes + 1L
   while (buffer.size < readLimit) {
     val remaining = readLimit - buffer.size
     if (source.read(buffer, remaining) == -1L) break
   }
-  if (rejectOversizedBody && buffer.size > maxBytes) return null
+  if (buffer.size > maxBytes) return null
   return buffer.readByteArray()
 }

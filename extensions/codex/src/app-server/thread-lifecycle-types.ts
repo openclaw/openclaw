@@ -1,4 +1,8 @@
-import type { AgentHarnessSessionRuntimeParamsV1 } from "openclaw/plugin-sdk/codex-mcp-projection";
+import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
+import type {
+  AgentHarnessSessionRuntimeParamsV1,
+  prepareCodexMcpOAuthProjection,
+} from "openclaw/plugin-sdk/codex-mcp-projection";
 import type {
   CodexAppServerLiveThreadOwnership,
   CodexEphemeralThreadPolicy,
@@ -92,6 +96,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   nativeHookRelayRequired?: boolean;
   nativeModelAdmission?: "required" | "optional" | "disabled";
   userMcpServersEnabled?: boolean;
+  mcpOAuthProjection?: Awaited<ReturnType<typeof prepareCodexMcpOAuthProjection>>;
   mcpServersFingerprint?: string;
   mcpServersFingerprintEvaluated?: boolean;
   configuredMcpOwnershipVersion?: 1;
@@ -99,8 +104,11 @@ export type CodexStartOrResumeThreadParams = Omit<
   pluginThreadConfig?: CodexPluginThreadConfigProvider;
   contextEngineProjection?: CodexContextEngineThreadBootstrapProjection;
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
-  historyDeltaItems?: JsonValue[];
+  historyDeltaItems?:
+    | JsonValue[]
+    | ((omit: (missed: AgentMessage[]) => Promise<AgentMessage[]>) => Promise<JsonValue[]>);
   signal?: AbortSignal;
+  onPrewriteHandoffWait?: (waiting: boolean) => void;
   onPrewriteHandoffCancelled?: () => void;
 };
 

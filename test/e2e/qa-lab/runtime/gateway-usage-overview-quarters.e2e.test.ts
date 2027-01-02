@@ -2,7 +2,6 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
 } from "../../../../src/config/config.js";
 import { formatSqliteSessionFileMarker } from "../../../../src/config/sessions/legacy-sqlite-marker.js";
@@ -158,7 +157,6 @@ it(
     try {
       await state.writeConfig(config);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       await captureRuntimeConfigAsyncReader()();
       for (const { id, turns } of SESSIONS) {
         const scope = {

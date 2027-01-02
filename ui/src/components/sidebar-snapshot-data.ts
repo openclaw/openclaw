@@ -115,6 +115,7 @@ const sidebarSnapshotSchema = json.object({
     ),
   ),
   issuesCount: optionalNumber,
+  issuesNewCount: optionalNumber,
   sections: json.array(
     json.object({
       id: sectionId,

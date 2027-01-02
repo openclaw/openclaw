@@ -13,7 +13,6 @@ import type { EmbeddedAgentRunMeta, EmbeddedAgentRunPayload } from "./result.typ
 export type {
   EmbeddedAgentMeta,
   EmbeddedAgentRunMeta,
-  EmbeddedRunFailureSignal,
   EmbeddedRunLivenessState,
   ToolSummaryTrace,
   TraceAttempt,
@@ -61,6 +60,7 @@ export type EmbeddedAgentCompactResult = {
   reason?: string;
   failure?: {
     reason?: string;
+    provider?: string;
     status?: number;
     code?: string;
     rawError?: string;

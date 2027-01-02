@@ -4,10 +4,14 @@ import { interruptCodexTurnAndWaitBestEffort } from "./attempt-client-cleanup.js
 import { createCodexSteeringQueue } from "./attempt-steering.js";
 import type { CodexDynamicToolRuntimeResponse } from "./dynamic-tool-response-state.js";
 import type { buildEmptyToolTelemetry, createProjector } from "./event-projector.test-harness.js";
+import type { CaptureNativeWaitDecisions } from "./native-subagent-monitor-types.js";
 import { prepareCodexServerNotification } from "./protocol-validators.js";
 import type { JsonObject, CodexServerNotification } from "./protocol.js";
 import { createCodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
-import { createCodexAttemptNotificationController } from "./run-attempt-notification-controller.js";
+import {
+  createCodexAttemptNotificationController,
+  type CodexAttemptNotificationController,
+} from "./run-attempt-notification-controller.js";
 
 export const scope = { threadId: "thread-1", turnId: "turn-1" };
 export const rawCall = (callId: string, name = callId, namespace?: string) => ({
@@ -22,6 +26,9 @@ export function createTerminalReleaseHarness(options?: {
   projector?: Awaited<ReturnType<typeof createProjector>>;
   telemetry?: ReturnType<typeof buildEmptyToolTelemetry>;
   yieldDetected?: boolean;
+  resumed?: boolean;
+  unbound?: boolean;
+  pluginRuntimeRefreshPending?: () => boolean;
 }) {
   const order: string[] = [];
   const notificationHandlers = new Set<(notification: unknown) => void>();
@@ -45,6 +52,7 @@ export function createTerminalReleaseHarness(options?: {
   const activeTurnItemIds = new Set<string>();
   const client = {
     request,
+    getCloseError: () => undefined,
     addNotificationHandler: (handler: (notification: unknown) => void) => {
       notificationHandlers.add(handler);
       return () => notificationHandlers.delete(handler);
@@ -76,29 +84,43 @@ export function createTerminalReleaseHarness(options?: {
     cancel();
     return undefined;
   });
+  const runAbortController = new AbortController();
+  const toolState: {
+    yieldDetected: boolean;
+    captureNativeWaitDecisions?: CaptureNativeWaitDecisions;
+  } = {
+    yieldDetected: options?.yieldDetected ?? false,
+  };
   const resources = {
     prompt: {
       turnState: { codexTurnPromptText: "test" },
       context: {
         attemptTools: {
-          toolState: { yieldDetected: options?.yieldDetected ?? false },
+          toolState,
           toolBridge: {
             telemetry: options?.telemetry ?? { messagingToolSourceReplyPayloads: sourceReplies },
           },
         },
         runtime: {
           connection: {
-            params: {},
+            params: { pluginRuntimeRefreshPending: options?.pluginRuntimeRefreshPending },
             attemptStartedAt: 0,
-            runAbortController: new AbortController(),
+            runAbortController,
             fastModeAutoProgressState: {},
           },
         },
       },
     },
-    state: { client, thread: { threadId: "thread-1" } },
+    state: {
+      client,
+      thread: {
+        threadId: scope.threadId,
+        lifecycle: { action: options?.resumed ? "resumed" : "started" },
+      },
+    },
     projectorRef: {
       current: options?.projector ?? {
+        settlement: {},
         handleNotification: vi.fn(async () => {}),
         recordMcpToolCallReceipt: vi.fn(),
       },
@@ -106,7 +128,7 @@ export function createTerminalReleaseHarness(options?: {
   };
   const turnRuntime = {
     state,
-    turnIdRef: { current: "turn-1" },
+    turnIdRef: { current: options?.unbound ? undefined : scope.turnId },
     noteProgress: vi.fn(),
     deadlines: { beginSettlement: vi.fn() },
     activeTurnItemIds,
@@ -125,12 +147,10 @@ export function createTerminalReleaseHarness(options?: {
   const controller = createCodexAttemptLifecycleController(
     resources as never,
     turnRuntime as never,
+    (signal) => notifications.waitForNativeTerminalItems(signal),
   );
-  const notifications = createCodexAttemptNotificationController(
-    resources as never,
-    turnRuntime as never,
-    controller,
-  );
+  const notifications: CodexAttemptNotificationController =
+    createCodexAttemptNotificationController(resources as never, turnRuntime as never, controller);
   let responseIndex = 0;
   const notify = async (notification: CodexServerNotification) => {
     const prepared = prepareCodexServerNotification(notification, scope);
@@ -158,6 +178,7 @@ export function createTerminalReleaseHarness(options?: {
     });
   return {
     async [Symbol.asyncDispose]() {
+      controller[Symbol.dispose]();
       steeringQueue.cancel();
       completeTurn();
       await yieldImmediate();
@@ -167,8 +188,12 @@ export function createTerminalReleaseHarness(options?: {
     sealAdmission,
     cancel,
     sourceReplies,
+    runAbortController,
+    stageReceipt: (...args: Parameters<CaptureNativeWaitDecisions>) =>
+      toolState.captureNativeWaitDecisions?.(...args),
     completeTurn,
     controller,
+    turnIdRef: turnRuntime.turnIdRef,
     receive: (notification: CodexServerNotification) =>
       notifications.noteNotificationReceived(
         prepareCodexServerNotification(notification),

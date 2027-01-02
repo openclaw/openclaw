@@ -1,6 +1,7 @@
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
 import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import type { OAuthRenewal } from "./auth-profiles/oauth-shared.js";
 import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "./prepared-model-runtime-generation-scope.js";
 import {
@@ -28,10 +29,12 @@ export type PreparedModelRuntimeAuthMutation = {
   affectsInheritedStores: boolean;
   profileSetChanged: boolean;
   availabilityOnly?: boolean;
+  oauthRenewal?: OAuthRenewal;
 };
 
 type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
+  publishedOwners: Set<PreparedModelRuntimeOwner>;
   ownerGates: Map<
     PreparedModelRuntimeOwner,
     Deferred<PreparedModelRuntimeSnapshot> & { retries?: number }
@@ -79,6 +82,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     const transaction =
       this.#transaction ??
       (this.#transaction = {
+        publishedOwners: new Set(),
         ownerGates: new Map(),
         publicationQueued: false,
         profileSetChanged: false,
@@ -156,6 +160,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       const published =
         owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
       if (published?.snapshot && !published.needsRefresh && !published.pending) {
+        transaction.publishedOwners.add(published);
         gate.resolve(published.snapshot);
       } else {
         gate.reject(
@@ -211,7 +216,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       throw error;
     }
-    for (const { owner, gate, snapshot } of completed) {
+    for (const { owner, gate, published, snapshot } of completed) {
+      transaction.publishedOwners.add(published);
       transaction.ownerGates.delete(owner);
       gate.resolve(snapshot);
     }
@@ -440,6 +446,28 @@ export class PreparedModelRuntimeAuthPublicationOwner {
   }
 }
 
+export function isPreparedModelRuntimeOwnerAffectedByAuthMutation(
+  owner: PreparedModelRuntimeOwner,
+  event: PreparedModelRuntimeAuthMutation,
+): boolean {
+  const agentDir = normalizeOptionalDir(event.agentDir);
+  if (
+    !event.affectsInheritedStores &&
+    owner.input.agentDir !== agentDir &&
+    owner.input.inheritedAuthDir !== agentDir
+  ) {
+    return false;
+  }
+  return !(
+    !owner.snapshot &&
+    owner.buildCompletion &&
+    !owner.authCaptureStarted &&
+    !owner.refreshError &&
+    owner.input.inheritedAuthDir ===
+      normalizeOptionalDir(resolveLegacyInheritedAuthDir(owner.input.config, owner.input.env))
+  );
+}
+
 export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
   owners: Map<string, PreparedModelRuntimeOwner>,
   event: PreparedModelRuntimeAuthMutation,
@@ -450,26 +478,13 @@ export function invalidatePreparedModelRuntimeOwnersForAuthMutation(
   if (event.availabilityOnly) {
     return { invalidatedOwners: [], invalidatedConfiguredAgentIds: new Set() };
   }
-  const agentDir = normalizeOptionalDir(event.agentDir);
   const staleError = capturePreparedModelRuntimeRefreshError(
     new Error("prepared model runtime owner is stale after auth mutation"),
   );
   const invalidatedOwners: PreparedModelRuntimeOwner[] = [];
   const invalidatedConfiguredAgentIds = new Set<string>();
   for (const owner of owners.values()) {
-    if (
-      (!owner.snapshot &&
-        owner.buildCompletion &&
-        !owner.authCaptureStarted &&
-        !owner.refreshError &&
-        owner.input.inheritedAuthDir ===
-          normalizeOptionalDir(
-            resolveLegacyInheritedAuthDir(owner.input.config, owner.input.env),
-          )) ||
-      (!event.affectsInheritedStores &&
-        owner.input.agentDir !== agentDir &&
-        owner.input.inheritedAuthDir !== agentDir)
-    ) {
+    if (!isPreparedModelRuntimeOwnerAffectedByAuthMutation(owner, event)) {
       continue;
     }
     invalidatedOwners.push(owner);

@@ -2,6 +2,8 @@
   "id": "facetime",
   "name": "FaceTime",
   "description": "Experimental FaceTime realtime voice carrier for OpenClaw agents",
+  "homepage": "https://support.apple.com/facetime",
+  "privacyPolicyUrl": "https://www.apple.com/legal/privacy/data/en/face-time/",
   "categories": ["voice"],
   "enabledByDefault": false,
   "activation": {

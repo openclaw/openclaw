@@ -1,5 +1,5 @@
 import path from "node:path";
-import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
@@ -26,6 +26,7 @@ import {
 } from "../../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { resolveConfiguredSelfPrefixedModelId } from "../../agents/configured-provider-model.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import {
   resolveAgentHarnessOwnerPluginIds,
@@ -42,13 +43,14 @@ import {
   resolveProviderEnvAuthLookupMaps,
 } from "../../agents/model-auth-env-vars.js";
 import { resolveEnvApiKey } from "../../agents/model-auth.js";
+import { resolveIndependentFallbackRoutes } from "../../agents/model-fallback-routes.js";
 import { resolveNativeCommandAuthRoute } from "../../agents/model-native-command-auth.js";
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-shared.js";
 import {
   buildModelAliasIndex,
   isCliProvider,
-  modelKey,
+  type ModelRef,
   normalizeProviderId,
   resolveConfiguredModelRef,
   resolveModelRefFromString,
@@ -85,6 +87,7 @@ import {
 import { type RuntimeEnv, writeRuntimeJson, writeRuntimeStdout } from "../../runtime.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { stripRedundantProviderPrefix } from "../../shared/model-key.js";
 import { resolveUserPath, shortenHomePath } from "../../utils.js";
 import { listUnavailableAuthProfiles } from "./auth-unavailability.js";
 import {
@@ -174,6 +177,22 @@ function parseProbeOption(
   return parsed;
 }
 
+function parseProbeProfileIds(probeProfile: ModelsStatusOptions["probeProfile"]): string[] {
+  if (probeProfile === undefined) {
+    return [];
+  }
+  const occurrences = [probeProfile].flat().map((value) =>
+    (value ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter(Boolean),
+  );
+  if (occurrences.length === 0 || occurrences.some((ids) => ids.length === 0)) {
+    throwExpectedCliError("--probe-profile requires at least one auth profile id.");
+  }
+  return occurrences.flat();
+}
+
 function syntheticAuthCredential(
   provider: string,
   auth: StatusSyntheticAuth,
@@ -215,6 +234,10 @@ async function runModelsStatusCommand(
   if (opts.plain && opts.probe) {
     throwExpectedCliError("--probe cannot be used with --plain output.");
   }
+  if (opts.probeProvider !== undefined && opts.probeProvider.trim() === "") {
+    throwExpectedCliError("--probe-provider requires a provider id.");
+  }
+  const probeProfileIds = parseProbeProfileIds(opts.probeProfile);
   const configPath = createConfigIO().configPath;
   const cfg = await loadModelsConfig({
     commandName: "models status",
@@ -289,12 +312,12 @@ async function runModelsStatusCommand(
   return withPluginMetadataSnapshotScope(
     metadataSnapshot,
     async () => {
-      const resolved = resolveConfiguredModelRef({
+      const modelOptions = {
         cfg,
-        agentId,
         defaultProvider: DEFAULT_PROVIDER,
         ...DISPLAY_MODEL_PARSE_OPTIONS,
-      });
+      };
+      const resolved = resolveConfiguredModelRef({ ...modelOptions, agentId });
 
       type ModelConfigSource = "agent" | "defaults";
       const modelConfig:
@@ -307,11 +330,24 @@ async function runModelsStatusCommand(
         : undefined;
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
-      const resolvedLabel = resolved && modelKey(resolved.provider, resolved.model);
+      const resolvedLabel = resolved && buildModelCatalogRef(resolved.provider, resolved.model);
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
-      const textModelRefs = [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
+      const implicitDefault =
+        opts.check && !agentId && !rawModel && !resolved
+          ? resolveConfiguredModelRef({ ...modelOptions, agentId: workspaceAgentId })
+          : undefined;
+      const textModelRefs = implicitDefault
+        ? [
+            implicitDefault,
+            ...resolveIndependentFallbackRoutes({
+              cfg,
+              agentId: workspaceAgentId,
+              ...DISPLAY_MODEL_PARSE_OPTIONS,
+            }),
+          ]
+        : [...(defaultLabel ? [defaultLabel] : []), ...fallbacks];
       const imageModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.imageModel) ?? "";
       const imageFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.imageModel);
       const utility = resolveStatusUtilityModel({ cfg, agentId: workspaceAgentId, gatewayCatalog });
@@ -329,11 +365,14 @@ async function runModelsStatusCommand(
       const aliases = Object.fromEntries(
         [...aliasIndex.byAlias.values()].map((match) => [
           match.alias,
-          modelKey(match.ref.provider, match.ref.model),
+          buildModelCatalogRef(match.ref.provider, match.ref.model),
         ]),
       );
-      const resolveStatusModelRef = (raw: string | undefined) => {
-        const modelRef = raw?.trim();
+      const resolveStatusModelRef = (raw: string | ModelRef | undefined) => {
+        if (typeof raw !== "string") {
+          return raw;
+        }
+        const modelRef = raw.trim();
         if (!modelRef) {
           return undefined;
         }
@@ -411,7 +450,7 @@ async function runModelsStatusCommand(
       }
       const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
-        ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
+        ? buildModelCatalogRef(resolvedUtilityRef.provider, resolvedUtilityRef.model)
         : (utility.ref ?? null);
 
       const envLookupParams = {
@@ -490,10 +529,14 @@ async function runModelsStatusCommand(
         ? []
         : [
             ...new Set([
-              ...visibilityPolicy.allowedCatalog.map((entry) => modelKey(entry.provider, entry.id)),
+              ...visibilityPolicy.allowedCatalog.map((entry) =>
+                buildModelCatalogRef(entry.provider, entry.id),
+              ),
               ...configuredAllowRefs.flatMap((raw) => {
                 const key = parseModelPolicyWildcardRef(raw)?.key;
-                const keys = catalog.entries.map((entry) => modelKey(entry.provider, entry.id));
+                const keys = catalog.entries.map((entry) =>
+                  buildModelCatalogRef(entry.provider, entry.id),
+                );
                 return key && !keys.some((k) => modelPolicyWildcardMatches(key, k)) ? [key] : [];
               }),
             ]),
@@ -504,9 +547,13 @@ async function runModelsStatusCommand(
       >();
       const resolveStatusRouteIdentityKey = (entry: { provider: string; id: string }) => {
         const provider = normalizeProviderId(entry.provider);
+        // Physical variants can carry an extra provider prefix. Only strip it
+        // when it is not part of the configured model's literal identity.
         return resolveModelCatalogIdentityKey({
           provider,
-          id: stripSelfProviderModelPrefix(provider, modelKey(provider, entry.id)),
+          id:
+            resolveConfiguredSelfPrefixedModelId({ cfg, provider, model: entry.id }) ??
+            stripRedundantProviderPrefix(provider, entry.id),
         });
       };
       for (const entry of catalog.routeVariants) {
@@ -917,11 +964,6 @@ async function runModelsStatusCommand(
         )
         .toSorted((a, b) => a.localeCompare(b));
 
-      const probeProfileIds = [opts.probeProfile ?? []]
-        .flat()
-        .flatMap((value) => (value ?? "").split(","))
-        .map((value) => value.trim())
-        .filter(Boolean);
       const probeTimeoutMs = parseProbeOption(opts.probeTimeout, "--probe-timeout", 8000);
       const probeConcurrency = parseProbeOption(
         opts.probeConcurrency,
@@ -1023,6 +1065,7 @@ async function runModelsStatusCommand(
         };
         const routeAuthHealth = new Set(providerUses.map(resolveRouteAuthHealth));
         const hasExpiredOrMissing =
+          (!resolved && !implicitDefault) ||
           dedupedModelRouteIssues.some(
             (issue) => issue.kind === "incompatible" || issue.kind === "indeterminate",
           ) ||

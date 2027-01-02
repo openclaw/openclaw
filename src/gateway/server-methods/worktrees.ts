@@ -22,11 +22,13 @@ import {
   WorktreeRecordNotFoundError,
   WorktreeRestoreError,
 } from "../../agents/worktrees/errors.js";
+import { withReportedCleanupReason } from "../../agents/worktrees/gc-removal.js";
 import { WORKTREE_CHECKOUT_TIMEOUT_MS } from "../../agents/worktrees/git.js";
 import {
   readLiveRegistryWorktreeByPath,
   readRegistryWorktree,
 } from "../../agents/worktrees/registry-read.js";
+import { WorktreePendingMergeError } from "../../agents/worktrees/removal-errors.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
@@ -42,6 +44,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { resolveRecordedProjectByRoot } from "../../projects/project-registry.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
+import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
@@ -51,7 +54,10 @@ import {
   resolveAuthorizedWorktreeRepository,
   resolveWriteScopedWorktreeRepository,
 } from "../worktree-authorization.js";
-import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
+import {
+  requestGatewayWorktreeMaintenance,
+  WorktreeCleanupRetryConflictError,
+} from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -344,22 +350,20 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     try {
       if (params.ifLossless) {
         let cleanup: ManagedWorktreeRunEndCleanup | undefined;
-        const removed = await managedWorktrees.removeIfLossless(
-          id,
-          params.ownerCleanup
-            ? {
-                ...guard,
-                ownerCleanup: params.ownerCleanup,
-                onCleanup: (outcome) => {
-                  cleanup = outcome;
-                },
-              }
-            : guard,
-        );
+        const removed = await managedWorktrees.removeIfLossless(id, {
+          ...guard,
+          ...(params.ownerCleanup ? { ownerCleanup: params.ownerCleanup } : {}),
+          onCleanup: (outcome) => {
+            cleanup = outcome;
+          },
+        });
         if (!params.ownerCleanup) {
           readingCleanupStatus = true;
-          cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
-            ?.runEndCleanup;
+          cleanup = withReportedCleanupReason(
+            (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+              ?.runEndCleanup,
+            cleanup,
+          );
         }
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
@@ -385,6 +389,8 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
       }
+      const { UnstagedWorkspacePathError } =
+        await import("../worker-environments/local-workspace-checkpoint.js");
       const context = readingCleanupStatus
         ? "Cleanup status could not be read."
         : "Finalization reported an error.";
@@ -394,7 +400,11 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
-          : {}),
+          : !recorded && error instanceof UnstagedWorkspacePathError
+            ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
+            : !recorded && error instanceof WorktreePendingMergeError
+              ? { details: { code: "WORKSPACE_INTEGRATION_PENDING" } }
+              : {}),
         retryable: false,
       });
       return;
@@ -462,6 +472,13 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         signal: opts.signal ? AbortSignal.any([opts.signal, deadline.signal]) : deadline.signal,
       });
       commitGuard?.();
+      if (
+        existingRecord?.removedAt === undefined &&
+        record.ownerKind === "session" &&
+        record.ownerId
+      ) {
+        sessionChanges.emit({ sessionKey: record.ownerId, factsInvalidated: true });
+      }
       respond(true, publicWorktreeRecord(record, Boolean(params.expectedOwnerId)), undefined);
     } catch (error) {
       const reason = deadline.signal.aborted
@@ -526,10 +543,22 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     commitGuard?.();
-    const receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
-      jobId: params.jobId,
-      retryDeferred: params.retryDeferred,
-    });
+    let receipt;
+    try {
+      receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
+        jobId: params.jobId,
+        retryDeferred: params.retryDeferred,
+      });
+    } catch (error) {
+      if (!(error instanceof WorktreeCleanupRetryConflictError)) {
+        throw error;
+      }
+      respondError(respond, ErrorCodes.UNAVAILABLE, error.message, {
+        details: { mutationAccepted: false },
+        retryable: false,
+      });
+      return;
+    }
     respond(true, receipt, undefined);
   }),
   "worktrees.recoverFile": worktreeHandler(

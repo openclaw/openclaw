@@ -44,6 +44,7 @@ export function buildCommonCommandRunParams(
       : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
+    thinkingTurnExplicit: params.thinkingTurnExplicit,
     fastMode: params.fastMode,
     fastModeStartedAtMs: params.fastModeStartedAtMs,
     fastModeAutoOnSeconds: params.fastModeAutoOnSeconds,
@@ -83,6 +84,7 @@ export function buildCommonCommandRunParams(
     oneShotCliRun: params.opts.oneShotCliRun,
     userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
     prepareAssistantTranscriptMessage: params.opts.prepareAssistantTranscriptMessage,
+    modelWorkState: params.modelWorkState,
     contextEngineLogicalTurnLease: params.contextEngineLogicalTurnLease,
     onContextEngineTurnCandidate: params.onContextEngineTurnCandidate,
     suppressNextUserMessagePersistence: params.suppressPromptPersistenceOnRetry === true,
@@ -98,10 +100,15 @@ export function buildCommonCommandRunParams(
 }
 
 export function publishCliStartOnExecution(params: AgentAttemptParams, assertCurrent: () => void) {
-  return async () => {
+  let started: Promise<void> | undefined;
+  const start = async () => {
+    const signal = params.deferredLifecycle?.signal ?? params.opts.abortSignal;
+    signal?.throwIfAborted();
+    assertCurrent();
     await params.opts.onExecutionStarted?.();
-    (params.deferredLifecycle?.signal ?? params.opts.abortSignal)?.throwIfAborted();
+    signal?.throwIfAborted();
     assertCurrent();
     params.emitLifecycleStart?.();
   };
+  return () => (started ??= start());
 }

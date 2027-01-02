@@ -11,6 +11,7 @@ import {
 } from "../../plugins/official-external-plugin-repair-hints.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import {
   isDeliverableMessageChannel,
   normalizeMessageChannel,
@@ -152,6 +153,7 @@ export async function resolveMessageChannelSelection(params: {
 }): Promise<{
   channel: string;
   plugin: ChannelPlugin;
+  channelInferred?: true;
 }> {
   const normalized = normalizeMessageChannel(params.channel);
   for (const field of ["channel", "fallbackChannel"] as const) {
@@ -175,6 +177,11 @@ export async function resolveMessageChannelSelection(params: {
 
   if (normalized) {
     if (!isDeliverableMessageChannel(normalized) && !getRuntimeVisibleChannelPlugin(normalized)) {
+      if (normalized === INTERNAL_MESSAGE_CHANNEL) {
+        throw new Error(
+          "WebChat replies stay in the current conversation. WebChat cannot be selected as an outbound channel.",
+        );
+      }
       throw new Error(formatUnknownChannelMessage({ channel: normalized }));
     }
     const repairHint = isConfiguredChannel(params.cfg, normalized)
@@ -199,6 +206,7 @@ export async function resolveMessageChannelSelection(params: {
     return {
       channel: plugin.id,
       plugin,
+      channelInferred: true,
     };
   }
   if (configured.length === 0) {

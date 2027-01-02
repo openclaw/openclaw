@@ -95,7 +95,7 @@ class SessionSnoozeTest {
     val cases =
       listOf(
         "2026-09-30T18:00:00Z" to "11:00 AM",
-        "2026-10-01T16:00:00Z" to "tomorrow 9:00 AM",
+        "2026-10-01T16:00:00Z" to "Tomorrow, 9:00 AM",
         "2026-10-02T16:00:00Z" to "Fri 9:00 AM",
         "2026-10-07T17:00:00Z" to "Wed 10:00 AM",
         "2026-10-07T17:00:00.001Z" to "10/7/26, 10:00 AM",
@@ -111,7 +111,7 @@ class SessionSnoozeTest {
   fun wakeLabelsUseCalendarDaysAcrossDaylightSavingChanges() {
     val now = instant("2026-03-07T18:00:00Z")
 
-    assertEquals("tomorrow 9:00 AM", normalizedLabel(SessionSnooze.wakeLabel(instant("2026-03-08T16:00:00Z"), now, zone)))
+    assertEquals("Tomorrow, 9:00 AM", normalizedLabel(SessionSnooze.wakeLabel(instant("2026-03-08T16:00:00Z"), now, zone)))
     assertEquals("Sat 10:00 AM", normalizedLabel(SessionSnooze.wakeLabel(instant("2026-03-14T17:00:00Z"), now, zone)))
     assertEquals("3/14/26, 10:00 AM", normalizedLabel(SessionSnooze.wakeLabel(instant("2026-03-14T17:00:00.001Z"), now, zone)))
   }

@@ -9,6 +9,7 @@ import {
   RealtimeTalkPcmInputPump,
   RealtimeTalkPcmOutputQueue,
 } from "./audio.ts";
+import { RealtimeTalkCameraFramePublisher } from "./camera-frames.ts";
 import { RealtimeTalkCameraOwner } from "./camera-owner.ts";
 import { buildGoogleLiveUrl, GOOGLE_LIVE_SETUP_TIMEOUT_MS } from "./google-live-lifecycle.ts";
 import { GoogleLiveToolOwner, type GoogleLiveFunctionCall } from "./google-live-tools.ts";
@@ -21,7 +22,7 @@ import {
   type RealtimeTalkTransportContext,
   type RealtimeTalkTransportStartResult,
 } from "./shared.ts";
-import { captureRealtimeTalkVideoFrame, type RealtimeTalkVideoFrame } from "./video.ts";
+import type { RealtimeTalkVideoFrame } from "./video.ts";
 
 type GoogleLiveMessage = {
   setupComplete?: unknown;
@@ -46,7 +47,6 @@ type GoogleLiveMessage = {
   };
 };
 
-const GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS = 1_000;
 const GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES = 512 * 1024;
 const GOOGLE_LIVE_MAX_TRANSCRIPT_BYTES = 256 * 1024;
 const utf8Encoder = new TextEncoder();
@@ -84,9 +84,17 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
   private active = false;
   private readonly startup = Promise.withResolvers<RealtimeTalkTransportStartResult>();
   private cameraPublished = false;
-  private videoFramesActive = false;
-  private hasSentVideoFrame = false;
-  private videoFrameTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+  private readonly frames = new RealtimeTalkCameraFramePublisher({
+    camera: () => this.camera,
+    maxBytes: () => GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES,
+    message: googleLiveVideoMessage,
+    send: (message) => {
+      if (!this.send(message)) {
+        throw new Error("Google Live socket is not open");
+      }
+    },
+    onError: (error) => this.reportToolResultSubmissionError(error),
+  });
   private readonly outputQueue = new RealtimeTalkPcmOutputQueue();
   private readonly toolOwner?: GoogleLiveToolOwner;
   private readonly pendingTranscripts = {
@@ -121,8 +129,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         : ctx,
       isClosed: () => this.closed,
       failConnection: (detail) => this.failConnection(this.ws, detail),
-      isDescribeViewActive: () =>
-        this.videoFramesActive && this.hasSentVideoFrame && this.camera?.hasUsableTrack() === true,
+      isDescribeViewActive: () => this.frames.hasSentFrame(),
       sendResult: (callId, name, result) => this.sendToolResult(callId, name, result),
     });
     const camera = new RealtimeTalkCameraOwner({
@@ -143,10 +150,10 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
       },
       onAcquired: () => {
         if (this.active) {
-          this.startVideoFrames();
+          this.frames.start();
         }
       },
-      onReleased: () => this.stopVideoFrames(),
+      onReleased: () => this.frames.stop(),
     });
     this.camera = camera;
     this.setVideoEnabled = (enabled) => camera.setEnabled(enabled);
@@ -235,7 +242,7 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
         this.cameraPublished = true;
         this.ctx.callbacks.onVideoStream?.(this.camera.stream);
       }
-      this.startVideoFrames();
+      this.frames.start();
     } catch (error) {
       try {
         this.stop({ emitClosed: false });
@@ -499,69 +506,5 @@ export class GoogleLiveRealtimeTalkTransport implements RealtimeTalkTransport {
     }
     const message = formatUiError(error);
     this.ctx.callbacks.onStatus?.("error", message);
-  }
-
-  private startVideoFrames(): void {
-    if (!this.camera?.video || this.videoFramesActive || this.closed) {
-      return;
-    }
-    this.videoFramesActive = true;
-    this.scheduleVideoFrame(0);
-  }
-
-  private scheduleVideoFrame(delayMs: number): void {
-    if (!this.videoFramesActive || this.closed) {
-      return;
-    }
-    this.videoFrameTimer = globalThis.setTimeout(() => {
-      this.videoFrameTimer = null;
-      void this.sendVideoFrame();
-    }, delayMs);
-  }
-
-  private async sendVideoFrame(): Promise<void> {
-    const video = this.camera?.video;
-    if (!this.camera || !video || !this.camera.hasLiveTrack()) {
-      this.stopVideoFrames();
-      return;
-    }
-    if (!this.camera.hasUsableTrack()) {
-      this.scheduleVideoFrame(GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS);
-      return;
-    }
-    try {
-      const frame = await captureRealtimeTalkVideoFrame(
-        video,
-        GOOGLE_LIVE_VIDEO_MESSAGE_MAX_BYTES,
-        googleLiveVideoMessage,
-      );
-      if (!this.videoFramesActive || this.closed || this.camera.video !== video) {
-        return;
-      }
-      if (this.camera.hasUsableTrack()) {
-        if (!this.send(googleLiveVideoMessage(frame))) {
-          throw new Error("Google Live socket is not open");
-        }
-        this.hasSentVideoFrame = true;
-      }
-    } catch (error) {
-      if (!this.closed && this.camera.video === video) {
-        this.videoFramesActive = false;
-        this.reportToolResultSubmissionError(error);
-      }
-      return;
-    }
-    if (this.camera.video === video) {
-      this.scheduleVideoFrame(GOOGLE_LIVE_VIDEO_FRAME_INTERVAL_MS);
-    }
-  }
-
-  private stopVideoFrames(): void {
-    this.videoFramesActive = false;
-    this.hasSentVideoFrame = false;
-    if (this.videoFrameTimer !== null) {
-      globalThis.clearTimeout(this.videoFrameTimer);
-      this.videoFrameTimer = null;
-    }
   }
 }

@@ -425,7 +425,7 @@ export function renderTable(opts: RenderTableOptions): string {
     opts.columns.filter((column) => column.preserveHomePaths).map((column) => column.key),
   );
   const rows = opts.rows.map((row) => {
-    const next: Record<string, string> = {};
+    const next: Record<string, string> = Object.create(null);
     for (const [key, value] of Object.entries(row)) {
       next[key] = literalColumns.has(key) ? value : displayString(value);
     }
@@ -435,9 +435,11 @@ export function renderTable(opts: RenderTableOptions): string {
   const padding = 1;
   const columns = opts.columns;
 
+  const readCell = (row: Record<string, string>, { key }: TableColumn) =>
+    Object.hasOwn(row, key) ? (row[key] ?? "") : "";
   const metrics = columns.map((c) => {
     const headerW = naturalCellWidth(c.header);
-    const cellW = rows.reduce((max, row) => Math.max(max, naturalCellWidth(row[c.key] ?? "")), 0);
+    const cellW = rows.reduce((max, row) => Math.max(max, naturalCellWidth(readCell(row, c))), 0);
     return { headerW, cellW };
   });
 
@@ -517,7 +519,7 @@ export function renderTable(opts: RenderTableOptions): string {
 
   const lines: string[] = [];
   const renderRow = (record: Record<string, string>, isHeader: boolean) => {
-    const cells = columns.map((c) => (isHeader ? c.header : (record[c.key] ?? "")));
+    const cells = columns.map((c) => (isHeader ? c.header : readCell(record, c)));
     const wrapped = contentWidths.map((width, i) => ({
       width,
       lines: wrapLine(cells[i] ?? "", width),

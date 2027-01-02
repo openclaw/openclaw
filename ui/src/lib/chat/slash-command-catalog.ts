@@ -83,6 +83,7 @@ function loadRemoteSlashCommands(
         ...(sessionKey ? { sessionKey } : {}),
         ...(projectId ? { projectId } : {}),
         includeArgs: true,
+        provider: "webchat",
         scope: "text",
       });
       return buildSlashCommandsFromEntries(result.commands);
@@ -107,7 +108,7 @@ function loadRemoteSlashCommands(
 
 export function invalidateSessionSlashCommands(
   client: GatewayBrowserClient,
-  scope: { agentId?: string; sessionKey: string },
+  scope: { agentId?: string; sessionKey?: string },
 ): void {
   refreshSeq += 1;
   remoteSlashCommandCache.get(client)?.delete(sessionCacheKey(scope));
@@ -139,7 +140,7 @@ export async function refreshSlashCommands(params: {
         agentId,
         sessionKey: params.sessionKey,
         projectId,
-        sessionSkillScope: params.sessionKey ? params.sessionSkillScope || undefined : undefined,
+        sessionSkillScope: params.sessionSkillScope || undefined,
       })
     : undefined;
   if (params.shouldApply?.() === false) {

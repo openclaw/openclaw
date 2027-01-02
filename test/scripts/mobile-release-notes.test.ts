@@ -86,7 +86,7 @@ function fixture(platform: "ios" | "android" = "ios") {
 const claim = { text: "Clearer labels when sending messages.", evidenceIds: ["e1"] };
 const noisyTranslation = { state: "translated", value: "LOCALIZATION_ONLY_NOISE".repeat(24) };
 const renderIdentity = { version: "2026.7.40", build: "2", audience: "ios" as const };
-const completed = (output_parsed: unknown) => ({ status: "completed", output_parsed });
+const completed = (output_parsed: unknown) => ({ status: "completed", output_parsed, output: [] });
 const approvedReview = completed({ approved: true, problems: [] });
 const requestInput = (index: number) => JSON.parse(api.parse.mock.calls[index]![0].input);
 const savePlan = (f: ReturnType<typeof fixture>, overrides: object = {}) =>
@@ -129,6 +129,177 @@ function accept(file: string, changes = [claim], focus = "label") {
 }
 
 describe("generated mobile store notes", () => {
+  it.each(["ios", "android"] as const)(
+    "retries a token-limited %s review without accepting partial notes",
+    async (platform) => {
+      const f = fixture(platform);
+      api.useSdk = true;
+      const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
+      const reviewLimits: number[] = [];
+      const stages: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+          if (typeof init?.body !== "string") {
+            throw new Error("Expected a serialized Responses request.");
+          }
+          const request = JSON.parse(init.body);
+          const stage = request.text.format.name;
+          const isWear = request.instructions.includes("Target audience: wear.");
+          stages.push(`${isWear ? "wear" : platform === "ios" ? "ios" : "phone"}:${stage}`);
+          let output: unknown;
+          if (stage === "release_notes_selection") {
+            output = { files: [selection(JSON.parse(request.input), f.file)] };
+          } else if (stage === "release_notes") {
+            output = { changes: isWear ? [] : [claim] };
+          } else if (stage === "release_notes_review") {
+            if (!isWear) {
+              reviewLimits.push(request.max_output_tokens);
+              if (reviewLimits.length === 1) {
+                return Response.json({
+                  status: "incomplete",
+                  incomplete_details: { reason: "max_output_tokens" },
+                  usage: {
+                    input_tokens: 1200,
+                    output_tokens: 4000,
+                    output_tokens_details: { reasoning_tokens: 3900 },
+                  },
+                  output: [
+                    {
+                      type: "message",
+                      role: "assistant",
+                      content: [
+                        {
+                          type: "output_text",
+                          text: '{"private":"DO_NOT_LOG","approved":',
+                          annotations: [],
+                        },
+                      ],
+                    },
+                  ],
+                });
+              }
+            }
+            output = { approved: true, problems: [] };
+          } else {
+            throw new Error(`Unexpected notes stage: ${stage}`);
+          }
+          return Response.json({
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: JSON.stringify(output), annotations: [] }],
+              },
+            ],
+          });
+        }),
+      );
+
+      const saved = await generateMobileReleaseNotes(f);
+      expect(saved.entries.map(({ audience, text }) => [audience, text])).toEqual([
+        [platform === "ios" ? "ios" : "phone", `- ${claim.text}`],
+        ...(platform === "android" ? [["wear", "Bug fixes and improvements."]] : []),
+      ]);
+      expect(JSON.parse(readNotes(f))).toEqual(saved);
+      expect(reviewLimits).toEqual([4000, 16000]);
+      expect(stages.slice(0, 4)).toEqual(
+        [
+          "release_notes_selection",
+          "release_notes",
+          "release_notes_review",
+          "release_notes_review",
+        ].map((stage) => `${platform === "ios" ? "ios" : "phone"}:${stage}`),
+      );
+      expect(stages.slice(4)).toEqual(
+        platform === "android"
+          ? ["wear:release_notes_selection", "wear:release_notes", "wear:release_notes_review"]
+          : [],
+      );
+      const logged = diagnostics.mock.calls.flat().join("\n");
+      expect(logged).toContain('"incompleteReason":"max_output_tokens"');
+      expect(logged).toContain('"inputTokens":1200');
+      expect(logged).toContain('"outputTokens":4000');
+      expect(logged).toContain('"reasoningTokens":3900');
+      expect(logged).not.toContain("DO_NOT_LOG");
+    },
+  );
+
+  it.each(["exhausted", "filtered", "refused", "deadline"] as const)(
+    "stops an %s review without saving or leaking partial notes",
+    async (failure) => {
+      const f = fixture();
+      api.useSdk = true;
+      const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
+      const limits: number[] = [];
+      const started = Date.now();
+      let now = started;
+      if (failure === "deadline") {
+        vi.spyOn(Date, "now").mockImplementation(() => now);
+      }
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+          if (typeof init?.body !== "string") {
+            throw new Error("Expected a serialized Responses request.");
+          }
+          const request = JSON.parse(init.body);
+          const stage = request.text.format.name;
+          if (stage === "release_notes_review") {
+            limits.push(request.max_output_tokens);
+            if (failure === "deadline") {
+              now = started + 300_001;
+            }
+            return Response.json({
+              status: failure === "refused" ? "completed" : "incomplete",
+              incomplete_details:
+                failure === "refused"
+                  ? null
+                  : { reason: failure === "filtered" ? "content_filter" : "max_output_tokens" },
+              output: [
+                {
+                  type: "message",
+                  role: "assistant",
+                  content: [
+                    failure === "refused"
+                      ? { type: "refusal", refusal: "DO_NOT_LOG" }
+                      : { type: "output_text", text: '{"private":"DO_NOT_LOG",', annotations: [] },
+                  ],
+                },
+              ],
+            });
+          }
+          const output =
+            stage === "release_notes_selection"
+              ? { files: [selection(JSON.parse(request.input), f.file)] }
+              : { changes: [claim] };
+          return Response.json({
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: JSON.stringify(output), annotations: [] }],
+              },
+            ],
+          });
+        }),
+      );
+
+      await expect(generateMobileReleaseNotes(f)).rejects.toThrow(
+        failure === "deadline" ? /budget/u : /did not complete/u,
+      );
+      expect(limits).toEqual(failure === "exhausted" ? [4000, 16000] : [4000]);
+      expect(fs.existsSync(f.outputPath)).toBe(false);
+      const logged = diagnostics.mock.calls.flat().join("\n");
+      expect(logged).not.toContain("DO_NOT_LOG");
+      if (failure === "refused") {
+        expect(logged).toContain('"refused":true');
+      }
+    },
+  );
+
   it.each(["timeout", "server", "permanent", "exhausted", "deadline"] as const)(
     "handles %s transport failures without bypassing review or its generation deadline",
     async (failure) => {
@@ -387,7 +558,9 @@ describe("generated mobile store notes", () => {
       });
     } else {
       api.parse.mockResolvedValueOnce(
-        files ? completed({ files }) : { status: "incomplete", output_parsed: { changes: [] } },
+        files
+          ? completed({ files })
+          : { status: "incomplete", output_parsed: { changes: [] }, output: [] },
       );
     }
     await expect(generateMobileReleaseNotes(f)).rejects.toThrow(error);

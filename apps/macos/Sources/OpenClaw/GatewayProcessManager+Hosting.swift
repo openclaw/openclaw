@@ -35,7 +35,8 @@ extension GatewayProcessManager {
 
     func clearCompletedServiceResumeCommand(pid: Int32?, generation: UInt64) async {
         guard self.isCurrentGatewayStart(generation),
-              self.retainedServiceCLI != nil, self.installation == .managed,
+              AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) != nil,
+              self.installation == .managed,
               let pid,
               pid != self.childSupervisor.processIdentifier,
               let snapshot = GatewayLaunchAgentManager.launchdConfigSnapshot()
@@ -45,14 +46,17 @@ extension GatewayProcessManager {
             directory: state.appendingPathComponent("service-env"), profile: .current)
         guard let cli = GatewayLaunchAgentManager.installedServiceCLI(
             snapshot: snapshot, environmentFile: artifacts.environment, environmentWrapper: artifacts.wrapper),
+            self.retainedServiceCLI != nil || cli.selectsRelease,
             GatewayLaunchAgentManager.bundledRuntimeReplacementError(
                 appManaged: true, installedRuntimePath: cli.prefix.first, stateDirectory: state) == nil
         else { return }
-        guard await GatewayLaunchAgentManager.runningGatewayPID() == pid,
+        let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
+        guard Self.serviceOwnsListener(listenerPID: pid, managedServicePID: servicePID),
               self.isCurrentGatewayStart(generation),
               GatewayLaunchAgentManager.launchdConfigSnapshot() == snapshot
         else { return }
         self.retainedServiceCLI = nil
+        if cli.selectsRelease { PostUpdateController.shared.resumeDeferredLauncherUpdate() }
     }
 
     func attemptManagedNodeMigration(generation: UInt64) async {
@@ -491,8 +495,9 @@ extension GatewayProcessManager {
             if self.bundledUpdateTask != nil { continue }
             let id = UUID()
             let generation = activationGeneration
+            let paused = AppStateStore.shared.isPaused
             let task = Task { @MainActor in
-                try await self.performBundledRuntimeUpdate(source: source, generation: generation)
+                try await self.performBundledRuntimeUpdate(source: source, generation: generation, paused: paused)
             }
             self.bundledUpdateTask = task
             self.bundledUpdateTaskID = id
@@ -529,6 +534,7 @@ extension GatewayProcessManager {
 
     private func currentBundledRuntimeActivation(_ result: BundledRuntimeUpdateResult) throws -> CLIInstaller
     .LocalGatewayActivation {
+        if result.activation == .deferred { return .deferred }
         if try self.bundledRuntimeUpdateIsPaused(generation: result.generation) { return .deferred }
         if result.activation == .ready {
             guard self.desiredActive else { return self.inactiveBundledRuntimeActivation() }
@@ -562,7 +568,9 @@ extension GatewayProcessManager {
     }
 
     private func performBundledRuntimeUpdate(
-        source: ActivationSource, generation updateGeneration: UInt64) async throws -> BundledRuntimeUpdateResult
+        source: ActivationSource,
+        generation updateGeneration: UInt64,
+        paused: Bool) async throws -> BundledRuntimeUpdateResult
     {
         await self.waitForStartupAttempt()
         if let activation = try self.validateBundledRuntimeArrival(generation: updateGeneration) {
@@ -583,16 +591,16 @@ extension GatewayProcessManager {
         let custody = try await ManagedNodeGatewayMigration.captureServiceCustody(requireService: false)
         let preservedRuntime = custody.runtimePin?.status == .migrationPending ? try await self
             .currentBundledRuntime() : nil
-        if preservedRuntime != nil, AppStateStore.shared.isPaused { return completion(.deferred) }
-        let pausedUpdate = AppStateStore.shared.isPaused ? try self.preparePausedServiceUpdate() : nil
+        if preservedRuntime != nil, paused { return completion(.deferred) }
+        let pausedUpdate = paused ? try self.preparePausedServiceUpdate() : nil
         self.hostingChangeInProgress = true
         defer { self.hostingChangeInProgress = false }
         let runtime = try await BundledRuntime.seed()
-        if try self.bundledRuntimeUpdateIsPaused(generation: updateGeneration) {
+        if try self.bundledRuntimeUpdateIsPaused(generation: updateGeneration) || pausedUpdate != nil {
             if self.gatewayStartGeneration == updateGeneration {
                 try await self.completePausedServiceUpdate(pausedUpdate, runtime: runtime) {
                     guard !self.isTerminating, !Task.isCancelled,
-                          self.gatewayStartGeneration == updateGeneration, AppStateStore.shared.isPaused
+                          self.gatewayStartGeneration == updateGeneration
                     else { throw CancellationError() }
                 }
             }
@@ -606,6 +614,15 @@ extension GatewayProcessManager {
             generation: updateGeneration,
             selection: (hosting, port, allowUnconfigured),
             expectedService: custody) { return completion(activation) }
+        if let cli = GatewayLaunchAgentManager.installedServiceCLI(), cli.selectsRelease {
+            guard preservedRuntime == nil,
+                  cli.usesBundledPackage(stateDirectory: AppProfile.current.stateDirectoryURL()),
+                  let replacement = StaleGatewayServiceReplacement.replacing(cli, with: runtime)
+            else { throw GatewayHostingError(message: Installation.ownershipFailure) }
+            try await replacement.run()
+            let ready = await self.waitForGatewayReady(launchAgentInstalled: true)
+            return completion(ready ? .ready : .failed(reason: self.lastFailureReason))
+        }
         return try await self.repairPreparedBundledRuntime(
             runtime: runtime, source: source, expectedService: custody, preservedRuntime: preservedRuntime)
     }
