@@ -205,9 +205,27 @@ it("preserves accepted user work while an automation backend is detached between
 
 it.each(
   [true, false].flatMap((savedFirst) => [
-    { savedFirst, message: "command", answerInChat: true, route: { channel: "webchat" } },
-    { savedFirst, message: "command with delivery", answerInChat: false, route: undefined },
-    { savedFirst, message: "channel message", answerInChat: undefined, route: undefined },
+    {
+      savedFirst,
+      message: "command",
+      answerInChat: true,
+      joined: false,
+      route: { channel: "webchat" },
+    },
+    {
+      savedFirst,
+      message: "command with delivery",
+      answerInChat: false,
+      joined: false,
+      route: undefined,
+    },
+    {
+      savedFirst,
+      message: "channel message",
+      answerInChat: undefined,
+      joined: false,
+      route: undefined,
+    },
     {
       savedFirst,
       message: "command joined by a channel message",
@@ -310,8 +328,8 @@ it.each(
         });
 
         expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
-          ...(!joined && { sourceRunId: runId }),
-          operatorSource,
+          ...(savedFirst && !joined && { sourceRunId: runId }),
+          ...(!(savedFirst && joined) && { operatorSource }),
         });
         expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.route).toEqual(route);
       } finally {

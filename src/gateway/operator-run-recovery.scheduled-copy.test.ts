@@ -57,8 +57,8 @@ const savers: Array<[string, Save, refusal?: string]> = [
       });
       try {
         return captureSessionRestartSource(
-          Object.assign(operation, {
-            personalToolParticipants: { resolve: () => ({ operatorAuthority }) },
+          Object.defineProperty(operation, "personalToolParticipants", {
+            value: { resolve: () => ({ operatorAuthority }) },
           }),
         )?.operatorSource;
       } finally {
