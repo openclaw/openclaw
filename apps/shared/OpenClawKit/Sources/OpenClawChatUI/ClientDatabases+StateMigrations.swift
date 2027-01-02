@@ -245,26 +245,5 @@ extension OpenClawClientDatabases {
         migrator.registerMigration("client-state-outbox-new-chat-v14") { db in
             try db.execute(sql: "ALTER TABLE outbox_commands ADD COLUMN new_chat_settings_json TEXT")
         }
-        migrator.registerMigration("client-state-outbox-inherit-thinking-v15") { db in
-            try db.execute(sql: """
-            UPDATE outbox_commands AS queued SET thinking = ''
-            WHERE queued.status = 'queued' AND queued.thinking = 'off'
-              AND queued.attempt_version = 1 AND queued.retry_count = 0
-              AND queued.had_unacknowledged_send = 0 AND queued.parked_was_accepted = 0
-              AND queued.last_error = '' AND (
-                SELECT CASE WHEN draft.status = 'queued'
-                    AND json_valid(draft.new_chat_settings_json)
-                    THEN json_type(draft.new_chat_settings_json, '$.thinkingLevel') IS NULL END
-                FROM outbox_commands AS draft
-                WHERE draft.gateway_id = queued.gateway_id
-                  AND draft.delivery_session_key = queued.delivery_session_key
-                  AND draft.routing_contract = queued.routing_contract
-                  AND draft.agent_id = queued.agent_id
-                  AND draft.enqueue_sequence <= queued.enqueue_sequence
-                  AND draft.new_chat_settings_json IS NOT NULL
-                ORDER BY draft.enqueue_sequence DESC LIMIT 1
-            )
-            """)
-        }
     }
 }
