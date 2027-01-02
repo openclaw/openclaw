@@ -9,8 +9,9 @@ export type SessionRowDeltaFields = {
 type SessionRowDelta = {
   patch: { set: Record<string, unknown>; remove: string[] };
   encoding?: {
+    prefix: string;
     suffix: string;
-    utf8Bytes: number;
+    fixedBytes: number;
     headers: Map<string, string>;
   };
 };

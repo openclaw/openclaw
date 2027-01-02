@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -46,7 +45,6 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 
 /** Search remains an IME target; the existing picker opening still owns native-window admission. */
 @Composable
@@ -106,9 +104,6 @@ internal fun ChatComposerPopover(
           val next = composerPopoverAnchorBounds(currentAnchor, mapping)
           if (next == null) retireUnsafeAnchor() else anchorBounds = next
         }
-      }
-      SideEffect {
-        (destination.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
       }
       BackHandler { if (admitAction()) currentDismiss() }
 

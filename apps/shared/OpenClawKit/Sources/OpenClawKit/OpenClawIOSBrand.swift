@@ -1,36 +1,95 @@
 #if os(iOS)
 import UIKit
 
+/// The app's palette roles, resolved from the Control UI theme in `OpenClawAppearanceStore`. Reading one inside a
+/// SwiftUI body redraws that view when the theme changes. Danger stays fixed: red keeps its meaning in every theme.
 public enum OpenClawIOSBrand {
-    public static let canvas = adaptive((247, 246, 245), (27, 27, 26))
-    public static let raisedSurface = adaptive((251, 250, 250), (43, 43, 41))
-    public static let mutedSurface = adaptive((239, 238, 237), (35, 35, 34))
-    public static let border = adaptive((233, 232, 231), (50, 50, 49))
-    public static let strongText = adaptive((32, 32, 30), (243, 243, 238))
-    public static let text = adaptive((53, 53, 49), (221, 221, 215))
-    public static let secondaryText = adaptive((94, 94, 88), (160, 159, 152))
-    public static let tertiaryText = adaptive((139, 138, 132), (133, 132, 126))
-    public static let accent = UIColor(red: 205 / 255.0, green: 53 / 255.0, blue: 53 / 255.0, alpha: 1)
-    public static let switchOn = UIColor { traits in
-        traits.userInterfaceStyle == .dark
-            ? UIColor(red: 229 / 255.0, green: 75 / 255.0, blue: 90 / 255.0, alpha: 1)
-            : UIColor(red: 200 / 255.0, green: 40 / 255.0, blue: 63 / 255.0, alpha: 1)
+    private static var colors: OpenClawThemeUIColors {
+        OpenClawAppearanceStore.shared.colors
     }
 
-    public static let prominentFill = adaptive((32, 32, 30), (243, 243, 238))
-    public static let prominentForeground = adaptive((251, 250, 250), (27, 27, 26))
+    /// True in the app's own look: Claw without a chosen accent.
+    public static var isNative: Bool {
+        OpenClawAppearanceStore.shared.appearance.palette == .native
+    }
+
+    public static var canvas: UIColor {
+        self.colors.canvas
+    }
+
+    public static var sidebarSurface: UIColor {
+        self.colors.sidebarSurface
+    }
+
+    public static var raisedSurface: UIColor {
+        self.colors.raisedSurface
+    }
+
+    public static var mutedSurface: UIColor {
+        self.colors.mutedSurface
+    }
+
+    public static var selection: UIColor {
+        self.colors.selection
+    }
+
+    public static var border: UIColor {
+        self.colors.border
+    }
+
+    public static var strongText: UIColor {
+        self.colors.strongText
+    }
+
+    public static var text: UIColor {
+        self.colors.text
+    }
+
+    public static var secondaryText: UIColor {
+        self.colors.secondaryText
+    }
+
+    public static var tertiaryText: UIColor {
+        self.colors.tertiaryText
+    }
+
+    public static var accent: UIColor {
+        self.colors.accent
+    }
+
+    /// Filled accent surfaces carry `accentFillForeground` content.
+    public static var accentFill: UIColor {
+        self.colors.accentFill
+    }
+
+    public static var accentFillForeground: UIColor {
+        self.colors.accentFillForeground
+    }
+
+    public static var accentFillGlyph: UIColor {
+        self.colors.accentFillGlyph
+    }
+
+    public static var stopGlyph: UIColor {
+        self.colors.stopGlyph
+    }
+
+    public static var switchOn: UIColor {
+        self.colors.switchOn
+    }
+
+    public static var prominentFill: UIColor {
+        self.colors.prominentFill
+    }
+
+    public static var prominentForeground: UIColor {
+        self.colors.prominentForeground
+    }
 
     public static let danger = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 240 / 255.0, green: 133 / 255.0, blue: 122 / 255.0, alpha: 1)
             : UIColor(red: 185 / 255.0, green: 28 / 255.0, blue: 28 / 255.0, alpha: 1)
-    }
-
-    private static func adaptive(_ light: (CGFloat, CGFloat, CGFloat), _ dark: (CGFloat, CGFloat, CGFloat)) -> UIColor {
-        UIColor { traits in
-            let rgb = traits.userInterfaceStyle == .dark ? dark : light
-            return UIColor(red: rgb.0 / 255, green: rgb.1 / 255, blue: rgb.2 / 255, alpha: 1)
-        }
     }
 }
 #endif

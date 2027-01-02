@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { ModelAuthStatusResult } from "../api/types.ts";
+import { createApplicationConfigCapability } from "../app/config.ts";
 import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { client as mockClient, createGatewayHarness } from "../app/overlays-access.test-support.ts";
@@ -13,11 +14,13 @@ import { listStoredChatOutboxes } from "../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../lib/chat/outbox-store.ts";
 import { readCronInventory } from "../lib/cron/inventory.ts";
+import "../lib/cron/reset-recovery.ts";
 import { invalidateModelAuthStatusRequests } from "../lib/model-auth-request-state.ts";
 import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
 } from "../pages/chat/composer-queue-persistence.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -27,7 +30,15 @@ import {
   loadDismissals,
   resolveSidebarAttentionKey,
 } from "./sidebar-attention-dismissals.ts";
-import { sidebarInboxTabCounts } from "./sidebar-attention-entries.ts";
+import {
+  inboxEntryIdentity,
+  inboxSeenId,
+  isNewInboxEntry,
+  sidebarInboxEntryDismissals,
+  sidebarInboxEntryMembers,
+  sidebarInboxTabCounts,
+} from "./sidebar-attention-entries.ts";
+import "./sidebar-attention-items.ts";
 import {
   createStore,
   cronPage,
@@ -149,7 +160,10 @@ describe("sidebar attention source publication", () => {
       "models.authStatus": () => emptyAuth(),
     });
     const harness = gateway(request, true);
-    const connect = (scope = role, methods = ["system.info", "health", "openclaw.chat"]) =>
+    const connect = (
+      scope = role,
+      methods = ["system.info", "health", "sessions.create", "chat.send"],
+    ) =>
       harness.update({
         phase: "connected",
         hello: {
@@ -172,7 +186,7 @@ describe("sidebar attention source publication", () => {
       requiresAction: true,
       dismissal: null,
       detail: "Running v26.15.0 · Recommended 26.15.1+",
-      action: { facts: [expect.stringContaining("26.15.1")] },
+      action: { canOpenChat: true, facts: [expect.stringContaining("26.15.1")] },
     });
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     harness.update({ sessionKey: "other" });
@@ -207,7 +221,7 @@ describe("sidebar attention source publication", () => {
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     expect(read).toHaveBeenCalledTimes(2);
     expect(harness.attention.entries[0]).toMatchObject({
-      action: { canAsk: false },
+      action: { canOpenChat: false },
       detail: expect.stringContaining("24.24.0"),
     });
     await vi.advanceTimersByTimeAsync(60_000);
@@ -360,6 +374,43 @@ describe("sidebar attention source publication", () => {
     expectLabels();
   });
 
+  it("keeps the recurring Gateway, automation and credential warnings new after a visit", async () => {
+    const request = respond({
+      "system.info": () => ({}),
+      health: () => healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } }),
+      "cron.list": () => cronPage(),
+      "cron.listSuspended": () => ({
+        jobs: [{ id: "digest", name: "Morning digest", revision: "rev1", wasEnabled: true }],
+      }),
+      "models.authStatus": () => missingAuth(1),
+    });
+    const harness = gateway(request, true);
+    harness.update({
+      phase: "connected",
+      hello: {
+        ...harness.gateway.snapshot.hello!,
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["system.info", "health"], events: ["health"] },
+      },
+    });
+    const config = createApplicationConfigCapability({ resourceBasePath: "" });
+    store = createStore(harness.gateway, undefined, undefined, {
+      current: { ...config.current, openclawIdEnabled: true },
+      subscribe: () => () => undefined,
+    });
+    store.activate(SidebarAttentionStoreOwner);
+    const warnings = () =>
+      store!.entries.filter(
+        (entry) =>
+          entry.type === "attention" &&
+          ["gatewayOverload", "automationReset", "modelAuthExpired"].includes(entry.kind),
+      );
+    await waitForFast(() => expect(warnings()).toHaveLength(3));
+
+    const visited = new Set(store.entries.flatMap((entry) => inboxSeenId(entry) ?? []));
+    expect(warnings().map((entry) => isNewInboxEntry(entry, visited))).toEqual([true, true, true]);
+  });
+
   it("prefers a live health event to the late passive read and ignores incomplete samples", async () => {
     const initial = pending(healthSnapshot());
     const harness = runtimeGateway(
@@ -379,6 +430,31 @@ describe("sidebar attention source publication", () => {
     harness.emitEvent("health", healthSnapshot({ eventLoop: { degraded: false } }));
     expectLabels();
   });
+
+  it.each([true, false])(
+    "uses health received while connecting in a hidden tab on return (complete: %s)",
+    async (complete) => {
+      const visibility = visibilityControl();
+      visibility("hidden");
+      const fallback = pending(healthSnapshot());
+      const harness = runtimeGateway(
+        () => ({}),
+        "operator.admin",
+        () => fallback.promise,
+      );
+      const overloaded = healthSnapshot({ eventLoop: { degraded: true, degradedSinceMs: 80_000 } });
+      harness.emitEvent("health", complete ? overloaded : { ok: true });
+      expectCalls(harness.request, 0, ["health", "system.info"]);
+      visibility("visible");
+      await settleRefresh();
+      expectLabels(...(complete ? ["Gateway overload"] : []));
+      expectCalls(harness.request, complete ? 0 : 1, ["health"]);
+      expectCalls(harness.request, 1, ["system.info"]);
+      fallback.resolve(overloaded);
+      await settleRefresh();
+      expectLabels("Gateway overload");
+    },
+  );
 
   it("samples only the state volume on visible ticks and waits for disk headroom before clearing", async () => {
     vi.useFakeTimers();
@@ -592,7 +668,8 @@ describe("sidebar attention source publication", () => {
       harness.emitEvent("chat.metadata.changed", { authChanged: true });
       await settleRefresh();
     };
-    await waitLabels("OpenAI");
+    await vi.dynamicImportSettled();
+    expectLabels("OpenAI");
     attention.dismiss(attention.entries[0]!.dismissal!);
     await select({ profileId: "second" });
     await select(failed);
@@ -865,9 +942,7 @@ describe("sidebar attention source publication", () => {
           retry();
           throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
         }
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Automation not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Automation not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
         });
       },
@@ -921,9 +996,7 @@ describe("sidebar attention source publication", () => {
       localStorage.setItem(deferredKey, newerTimestamp);
     }
     acknowledgement.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Automation not found",
+      gatewayRequestError("INVALID_REQUEST", "Automation not found", {
         details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
       }),
     );
@@ -1620,15 +1693,18 @@ describe("sidebar attention source publication", () => {
       sendState: "held" as const,
       sendRunId: "run-review",
     };
-    expect(
-      admitStoredChatComposerQueueItemResult(
-        host,
-        captureChatOutboxAdmission(host, host.sessionKey),
-        row,
-      ),
-    ).toBe("admitted");
+    for (const item of [row, { ...row, id: "local-review-2", createdAt: 2 }]) {
+      expect(
+        admitStoredChatComposerQueueItemResult(
+          host,
+          captureChatOutboxAdmission(host, host.sessionKey),
+          item,
+        ),
+      ).toBe("admitted");
+    }
     const storedOutboxes = listStoredChatOutboxes(host);
-    const storedRow = storedOutboxes[0]?.queue[0];
+    const storedRows = storedOutboxes[0]?.queue ?? [];
+    const storedRow = storedRows[0];
     expect(storedRow).toMatchObject({
       id: row.id,
       text: row.text,
@@ -1641,8 +1717,8 @@ describe("sidebar attention source publication", () => {
       expect(store?.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]),
     );
     const hello = harness.gateway.snapshot.hello;
-    const dismissal = store.entries[0]?.dismissal;
-    expect(dismissal?.kind).toBe("outbox");
+    const dismissals = sidebarInboxEntryDismissals(store.entries[0]!);
+    expect(dismissals.map(({ kind }) => kind)).toEqual(["outbox", "outbox"]);
     expect(JSON.stringify(store.entries[0])).not.toContain("private submission");
     harness.update({ phase: "reconnecting", hello: null });
     const calls = request.mock.calls.length;
@@ -1651,17 +1727,96 @@ describe("sidebar attention source publication", () => {
       all: 2,
       system: 2,
     });
-    store.dismiss(dismissal!);
+    store.dismiss(dismissals[0]!);
+    expect(store.entries.map((entry) => entry.type)).toEqual(["outbox", "attention"]);
+    expect(store.entries[0]?.members).toBeUndefined();
+    store.dismiss(dismissals[1]!);
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
     expect(request.mock.calls).toHaveLength(calls);
     harness.update({ phase: "connected", hello });
     expect(store.entries.some((entry) => entry.type === "outbox")).toBe(false);
     expect(listStoredChatOutboxes(host)).toEqual(storedOutboxes);
     expect(
-      updateStoredChatComposerQueueItems(host, host.sessionKey, [
-        { expected: storedRow!, next: null },
-      ]),
+      updateStoredChatComposerQueueItems(
+        host,
+        host.sessionKey,
+        storedRows.map((expected) => ({ expected, next: null })),
+      ),
     ).toBe("committed");
     expect(store.entries.map((entry) => entry.type)).toEqual(["attention"]);
+  });
+  it("collapses held Reef messages into one row per person and direction", async () => {
+    const review = (id: string, direction: string, peer = "mira") => ({
+      id,
+      direction,
+      peer,
+      reason: "Held",
+    });
+    const reviews = [
+      ...[1, 2, 3, 4].map((index) => review(`to-mira-${index}`, "outbound")),
+      review("from-mira", "inbound"),
+      review("to-nora", "outbound", "nora"),
+    ];
+    const request = respond({
+      "cron.list": () => cronPage(),
+      "models.authStatus": () => emptyAuth(),
+      "reef.reviews.list": () => reviews,
+      "channels.pairing.list": () => ({
+        accounts: [],
+        requests: [],
+        commandOwnerConfigured: true,
+        limits: { pendingPerAccount: 3, ttlMs: 60_000 },
+      }),
+    });
+    const harness = gateway(request);
+    harness.update({
+      hello: {
+        auth: { role: "operator", scopes: ["operator.admin"] },
+        features: { methods: ["reef.reviews.list"] },
+      } as NonNullable<typeof harness.gateway.snapshot.hello>,
+    });
+    const { createChannelCapability } = await import("../lib/channels/index.ts");
+    const channels = createChannelCapability(harness.gateway);
+    store = createStore(
+      harness.gateway,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      () => channels,
+    );
+    store.activate(SidebarAttentionStoreOwner);
+    await waitLabels(
+      "4 messages to @mira need review",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    const [group] = store.entries;
+    expect(
+      sidebarInboxEntryMembers(group!).map(
+        (entry) => entry.type === "attention" && entry.signature,
+      ),
+    ).toEqual(["to-mira-1", "to-mira-2", "to-mira-3", "to-mira-4"]);
+    expect(group).toMatchObject({
+      action: { routeId: "channels", hash: "#channelsPage.reefReviews.to-mira-1" },
+    });
+    expect(sidebarInboxTabCounts(store.entries)).toMatchObject({ all: 3, approvals: 3 });
+    const seen = new Set(sidebarInboxEntryMembers(group!).map((entry) => inboxSeenId(entry)!));
+    expect(isNewInboxEntry(group!, seen)).toBe(false);
+    seen.delete(inboxSeenId(sidebarInboxEntryMembers(group!)[3]!)!);
+    expect(isNewInboxEntry(group!, seen)).toBe(true);
+    const identity = inboxEntryIdentity(group!, 0, undefined);
+    reviews.splice(0, 3);
+    harness.emitEvent("tick", {});
+    await waitLabels(
+      "Review message to @mira",
+      "Review message from @mira",
+      "Review message to @nora",
+    );
+    expect(inboxEntryIdentity(store.entries[0]!, 0, undefined)).toBe(identity);
+    expect(store.entries[0]).toMatchObject({
+      action: { hash: "#channelsPage.reefReviews.to-mira-4" },
+    });
+    channels.dispose();
   });
 });

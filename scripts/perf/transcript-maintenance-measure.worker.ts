@@ -149,7 +149,7 @@ export async function measureCodeModeMaintenance(options: Options) {
     const writes: CodeModeStoreWrites =
       facts.store?.writes ?? collectCodeModeStoreWrites(facts.events ?? []);
     const result = new Map(facts.store?.incremental ? initial : undefined);
-    for (const [key, write] of writes) {
+    for (const [key, write] of writes.get(null) ?? []) {
       if (write) {
         result.set(key, {
           json: stringifyCodeModeJsonSafe(write.value),

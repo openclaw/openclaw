@@ -198,6 +198,7 @@ it
     "chunks-unavailable",
     "wrong-disk-build",
     "missing-middle",
+    "missing-old",
     "unfinished-middle",
     "forced-middle",
     "overlap",
@@ -208,6 +209,10 @@ it
     "wrong-pid",
     "wrong-rpc-version",
     "one-fallback",
+    "oversize-fallback",
+    "disk-fallback",
+    "disk-wrong-job-fallback",
+    "wrong-new-owner-fallback",
     "wrong-unit",
     "wrong-port",
     "wrong-candidate",
@@ -263,7 +268,7 @@ it
             ...stop,
             MESSAGE_ID: "9d1aaa27d60140bd96365438aad20286",
             __REALTIME_TIMESTAMP: scenario === "disk-late-stop" ? "5200" : "4200",
-            JOB_ID: scenario === "disk-wrong-job" ? "8" : stop.JOB_ID,
+            JOB_ID: scenario.startsWith("disk-wrong-job") ? "8" : stop.JOB_ID,
             JOB_RESULT: scenario === "disk-failed-stop" ? "failed" : "done",
           },
         ]
@@ -282,7 +287,12 @@ it
   if (scenario === "reversed-journal") {
     journal.reverse();
   }
-  f.file("journal", journal.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  f.file(
+    "journal",
+    scenario === "oversize-fallback"
+      ? "{}\n".repeat(4097)
+      : journal.map((row) => JSON.stringify(row)).join("\n") + "\n",
+  );
   f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: candidate }));
   f.file("native.sh", readFileSync("scripts/e2e/install-cli-stopped-systemd.sh", "utf8"));
   f.executable("id", [
@@ -312,6 +322,7 @@ it
   f.file(
     "install.sh",
     `touch installed
+    if [[ "$OPENCLAW_DIAGNOSTIC_EXPECTED_BUILD" == "${candidate}" ]]; then echo 'archive available'; fi
     cp package/dist/build-info.json "$HOME/.local/lib/node_modules/openclaw/dist/"
     ${disk ? "echo 'Could not check whether the Gateway was running; leaving it unchanged'" : ":"}
     echo 'Doctor: maintenance begin'
@@ -350,13 +361,17 @@ it
   }
   const reason = Object.hasOwn(reasons, scenario) ? reasons[scenario] : handoff;
   const boots = [
-    [
-      scenario === "wrong-original-pid" ? 99 : 41,
-      1,
-      scenario === "overlap" ? 4 : 2,
-      scenario === "not-planned" ? "clean_stop" : "planned_restart",
-      reason,
-    ],
+    ...(scenario === "missing-old"
+      ? []
+      : [
+          [
+            scenario === "wrong-original-pid" ? 99 : 41,
+            1,
+            scenario === "overlap" ? 4 : 2,
+            scenario === "not-planned" ? "clean_stop" : "planned_restart",
+            reason,
+          ],
+        ]),
     ...(scenario === "missing-middle"
       ? []
       : [
@@ -403,7 +418,7 @@ it
           : {
               port: 28789,
               status: "busy",
-              listeners: [{ pid: scenario === `wrong-${phase}-owner` ? 99 : pid }],
+              listeners: [{ pid: scenario.startsWith(`wrong-${phase}-owner`) ? 99 : pid }],
             },
       rpc: { ok: true, server: { version: rpcVersion, buildId } },
     });
@@ -441,7 +456,16 @@ SH
   );
   expect(result.stderr.includes("supervisor-handoff=true")).toBe(scenario === "supervisor-handoff");
   expect(result.stderr).not.toContain(before.slice(0, 8));
-  if (disk) {
+  if (scenario.endsWith("fallback")) {
+    expect(result.stdout).toContain("archive available");
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "Unexpected installer fallback after published Gateway upgrade.",
+      `Published-running: fallback old-owned=true new-owned=${scenario !== "wrong-new-owner-fallback"}`,
+      scenario === "oversize-fallback"
+        ? "Published-running: fallback journal unavailable"
+        : `Published-running: fallback starts=${scenario === "one-fallback" ? 1 : 2} linked=true stop-events=${disk ? 2 : 0} stop-job=${scenario === "disk-fallback"}`,
+    ]);
+  } else if (disk) {
     expect(result.stderr).toContain(
       `disk-trigger=${!["disk-prefix", "disk-wrong-tail", "disk-untruncated"].includes(scenario)}`,
     );
@@ -456,6 +480,30 @@ SH
     expect(result.stderr).not.toContain(published);
     expect(result.stderr).not.toContain(candidate);
   }
+  const linkage = result.stderr
+    .split("\n")
+    .find((line) => line.startsWith("Published-running: rejected "));
+  if (scenario === "missing-middle" || scenario === "missing-old") {
+    expect(linkage).toBe(
+      `Published-running: rejected manager=true invocations=true first-process=true final-process=true boot-roles=${scenario === "missing-middle" ? "old,current" : "middle,current"} stop-pair=false`,
+    );
+  } else if (scenario === "conflicting-link") {
+    expect(linkage).toContain(
+      "first-process=false final-process=true boot-roles=old,other,current",
+    );
+  } else if (scenario === "duplicate-invocation" || scenario === "missing-invocation") {
+    expect(linkage).toContain("invocations=false first-process=false");
+  } else if (scenario === "foreign-manager") {
+    expect(linkage).toContain("manager=false");
+  } else if (scenario === "disk-exact" || scenario === "disk-wrong-job") {
+    expect(linkage).toContain(`stop-pair=${scenario === "disk-exact"}`);
+  } else if (
+    scenario === "one" ||
+    scenario === "supervisor-handoff" ||
+    scenario.endsWith("fallback")
+  ) {
+    expect(linkage).toBeUndefined();
+  }
   const failures: Record<string, string> = {
     unexplained: "reason:unexpected",
     "missing-reason": "reason:missing",
@@ -463,6 +511,7 @@ SH
     "extra-boot": "rows:extra",
     "wrong-disk-build": "disk:mismatch",
     "missing-middle": "rows:missing",
+    "missing-old": "rows:missing",
     "unfinished-middle": "middle-end:missing",
     "forced-middle": "middle-outcome:forced_stop",
     overlap: "old-to-middle:overlap",

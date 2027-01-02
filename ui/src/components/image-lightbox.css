@@ -164,6 +164,52 @@ openclaw-image-lightbox {
     touch-action: none;
   }
 
+  .stage--files {
+    padding-top: calc(76px + var(--safe-area-top, 0px));
+  }
+
+  .stage--files ~ .navigation {
+    top: max(16px, calc(12px + var(--safe-area-top, 0px)));
+    transform: none;
+  }
+
+  .stage--files ~ .previous {
+    inset-inline-start: calc(50% - 48px);
+  }
+
+  .stage--files ~ .next {
+    inset-inline-end: calc(50% - 48px);
+  }
+
+  .preview-document {
+    width: min(100%, 880px);
+    margin-inline: auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    touch-action: pan-y pinch-zoom;
+    padding: clamp(16px, 4vw, 36px);
+    border-radius: var(--radius-lg);
+    background: var(--bg);
+    overflow-wrap: anywhere;
+  }
+
+  .preview-document pre {
+    white-space: pre;
+  }
+
+  .preview-document .code-content {
+    margin-top: 0.75em;
+    overflow-x: auto;
+  }
+
+  .preview-document .code-chunk {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    overflow: visible;
+  }
+
   .stage.stage--video {
     padding: calc(76px + var(--safe-area-top, 0px)) calc(64px + var(--safe-area-right, 0px))
       calc(76px + var(--safe-area-bottom, 0px)) calc(64px + var(--safe-area-left, 0px));
@@ -317,6 +363,10 @@ openclaw-image-lightbox {
 
   @media (max-width: 768px),
     (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
+    .preview-document--text .code-chunk {
+      white-space: pre-wrap;
+    }
+
     .stage {
       padding: calc(68px + var(--safe-area-top, 0px)) calc(12px + var(--safe-area-right, 0px))
         calc(64px + var(--safe-area-bottom, 0px)) calc(12px + var(--safe-area-left, 0px));

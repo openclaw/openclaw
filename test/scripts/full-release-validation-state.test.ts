@@ -36,11 +36,7 @@ import {
 } from "../../scripts/full-release-validation-state.mjs";
 import { sortJsonValueKeys } from "../../scripts/lib/canonical-json.mjs";
 import { hasErrnoCode } from "../../src/infra/errno.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { fullReleaseCandidateManifestFixture } from "../helpers/full-release-candidate.js";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -2593,13 +2589,7 @@ describe("release state artifacts", () => {
 });
 
 describe("collector subprocess", () => {
-  let receipts: FixtureReceiptChannel;
-  beforeAll(async () => {
-    receipts = await openFixtureReceiptChannel();
-  });
-  afterAll(async () => {
-    await receipts.close();
-  });
+  const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
   function collectorClosed(childProcess: ReturnType<typeof spawn>) {
     return new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
@@ -2612,7 +2602,7 @@ describe("collector subprocess", () => {
 
   async function fixtureReadyBeforeSettlement(readyPath: string, operation: Promise<unknown>) {
     await Promise.race([
-      receipts.waitFor(readyPath, "ready"),
+      getReceipts().waitFor(readyPath, "ready"),
       operation.then(() => {
         if (!existsSync(readyPath)) {
           throw new Error(`timeout waiting for ${readyPath}`);
@@ -3317,7 +3307,7 @@ printf '%s\\n' '{"id":101,"event":"workflow_dispatch","path":".github/workflows/
       gh,
       `#!${process.execPath}
 import { writeFileSync } from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 writeFileSync(process.env.FRV_GH_READY, "ready");
 sendReceipt(process.env.FRV_GH_READY, "ready");
 setTimeout(() => {}, 30000);
@@ -3446,7 +3436,7 @@ setTimeout(() => {}, 30000);
       gh,
       `#!${process.execPath}
 import { writeFileSync } from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 writeFileSync(process.env.FRV_GH_READY, "ready");
 sendReceipt(process.env.FRV_GH_READY, "ready");
 if (process.argv.slice(2).join(" ") !== "api --paginate repos/openclaw/openclaw/actions/runs/101/attempts/1/jobs?per_page=100 --jq .jobs[] | @json") {

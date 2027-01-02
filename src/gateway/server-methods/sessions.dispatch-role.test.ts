@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -11,7 +11,6 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../../plugins/runtime.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   prepareUserProfileIdentity,
@@ -124,12 +123,8 @@ it.each([
       const database = openOpenClawStateDatabase({ env: state.env });
       const store = await createWorkerEnvironmentStore({ database });
       const placements = createWorkerSessionPlacementStore({ database });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
-      const pause = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const pause = enteredGate.wait;
       const node = createNodeWorkerBundleTestNode({
         workerHost: {
           capturedExecPolicy: true,
@@ -243,11 +238,7 @@ it.each([
       );
       try {
         if (scenario === "installation" || scenario === "provider preparation") {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            dispatch,
-            "dispatch never reached preparation",
-          );
+          await enteredGate.waitForEntry(dispatch, "dispatch never reached preparation");
           expect(allocate).not.toHaveBeenCalled();
           cfg = {
             ...cfg,
@@ -263,7 +254,7 @@ it.each([
             },
           };
           setRuntimeConfigSnapshot(cfg);
-          release.resolve();
+          enteredGate.release();
         }
         const respond = await dispatch;
         if (scenario === "allowed" || scenario === "legacy admin") {
@@ -300,7 +291,7 @@ it.each([
           expect(store.list()).toEqual([]);
         }
       } finally {
-        release.resolve();
+        enteredGate.release();
         await dispatch;
         await environmentService.stop();
       }

@@ -10,7 +10,6 @@ import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-p
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
-import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
 import { reduceSessionActorEntry } from "../../config/sessions/session-actor-reducers.js";
@@ -643,11 +642,7 @@ export async function accountFollowupTurn(params: {
   });
   const queueKey = turn.queued.run.sessionKey ?? defaults.sessionKey ?? sessionKey;
   const entry = accounting.activeSessionEntry;
-  const refreshModel =
-    accounting.fallbackTransition.stateChanged &&
-    !accounting.fallbackExhausted &&
-    !accounting.preserveUserFacingSessionState;
-  if (queueKey?.trim() && (refreshModel || (accounting.autoCompactionCount > 0 && entry))) {
+  if (queueKey?.trim() && accounting.autoCompactionCount > 0 && entry) {
     refreshQueuedFollowupSession({
       target: resolveFollowupSessionTarget(
         queueKey,
@@ -656,18 +651,8 @@ export async function accountFollowupTurn(params: {
         turn.operation,
       ),
       previousSessionId: turn.queued.run.sessionId,
-      nextSessionId: entry?.sessionId ?? turn.queued.run.sessionId,
+      nextSessionId: entry.sessionId,
       nextSessionFile: queueKey,
-      ...(refreshModel
-        ? {
-            nextProvider: accounting.sessionModel.provider,
-            nextModel: accounting.sessionModel.model,
-            nextModelOverrideSource:
-              entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,
-            nextAuthProfileId: entry?.authProfileOverride,
-            nextAuthProfileIdSource: resolveCollapsedSessionAuthPinSource(entry),
-          }
-        : {}),
     });
   }
   const diagnosticsPayload = await buildReplyDiagnosticsPayload({

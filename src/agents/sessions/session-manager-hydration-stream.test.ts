@@ -2,7 +2,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.entry.js";
 import { replaceTranscriptEventsSync } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
@@ -29,6 +29,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager, type SessionMessageEntry } from "./session-manager.js";
 
@@ -160,8 +161,8 @@ for (const cancelled of ["leader", "follower"] as const) {
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       const source = await SessionManager.openAsync(target);
       await source.appendMessageAsync(makeUserMessage("shared bounded context", 1));
-      const entered = createDeferredCore();
-      const joined = createDeferredCore();
+      const entered = createTestCheckpoint();
+      const joined = createTestCheckpoint();
       const release = createDeferredCore();
       const controllers = [new AbortController(), new AbortController()];
       const run = historyLane.pool.run.bind(historyLane.pool);
@@ -185,10 +186,7 @@ for (const cancelled of ["leader", "follower"] as const) {
       const leader = read(0);
       const pending = [leader];
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(entered.promise, leader, "Hydration missed transport gate"),
-          signal,
-        );
+        await entered.waitBefore(leader, "Hydration missed transport gate", signal);
         const revision = sqliteAdmission.readSqliteDatabaseScopedWriteTokenForPath;
         const observer = vi
           .spyOn(sqliteAdmission, "readSqliteDatabaseScopedWriteTokenForPath")
@@ -203,10 +201,7 @@ for (const cancelled of ["leader", "follower"] as const) {
         try {
           const follower = read(1);
           pending.push(follower);
-          await withinTest(
-            awaitGateBeforeSettlement(joined.promise, follower, "Follower missed revision join"),
-            signal,
-          );
+          await joined.waitBefore(follower, "Follower missed revision join", signal);
           const index = cancelled === "leader" ? 0 : 1;
           const reason = new Error(`cancelled ${cancelled}`);
           expect(dispatches).toBe(1);
@@ -256,7 +251,7 @@ async function seedTranscript(state: OpenClawTestState) {
 }
 
 function holdFirstChunk() {
-  const entered = createDeferredCore();
+  const entered = createTestCheckpoint();
   const release = createDeferredCore();
   const run = historyLane.pool.run.bind(historyLane.pool);
   const observed = { chunks: 0, splitUtf8: false };
@@ -299,11 +294,7 @@ function holdFirstChunk() {
     restore: () => spy.mockRestore(),
     observed,
     wait: (pending: Promise<unknown>) =>
-      awaitGateBeforeSettlement(
-        entered.promise,
-        pending,
-        "Hydration finished without transferring a transcript chunk",
-      ),
+      entered.waitBefore(pending, "Hydration finished without transferring a transcript chunk"),
   };
 }
 

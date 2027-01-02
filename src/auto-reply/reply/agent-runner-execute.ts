@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { appendCurrentInboundContext } from "../../agents/internal-runtime-context.js";
 import {
   combineAgentRunTerminalOutcomes,
   type AgentRunTerminalOutcome,

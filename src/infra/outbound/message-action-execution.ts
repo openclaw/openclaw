@@ -1,5 +1,9 @@
 import { asOptionalRecord as asResultRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeTrimmedStringList,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
 import { GatewayErrorDetailCodes } from "../../../packages/gateway-protocol/src/gateway-error-details.js";
 import { stripPlainTextToolCallBlocks } from "../../../packages/tool-call-repair/src/index.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
@@ -31,6 +35,7 @@ import { stripUnsupportedCitationControlMarkers } from "../../shared/text/citati
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import { assertOutboundHandoffCurrent } from "./deliver-handoff.js";
+import { isConcreteDeliveryMessageId } from "./delivery-placement-evidence.js";
 import {
   createChannelActionContext,
   type MessageActionInput,
@@ -76,13 +81,20 @@ export function captureMessageDeliveryAuthority(input: MessageActionInput): Sess
   );
 }
 
-export async function beforeMessageDeliveryAttempt(input: MessageActionInput): Promise<void> {
+export async function beforeMessageDeliveryAttempt(
+  input: MessageActionInput,
+  phase: "send" | "lookup" | "after-lookup" = "send",
+): Promise<void> {
   const deliveryAttempt = input.messageActionAuthorization?.deliveryAttempt;
   if (!deliveryAttempt) {
     return;
   }
   assertMessageDeliveryCurrent(input);
-  await deliveryAttempt.beforeAttempt();
+  if (phase === "lookup" && deliveryAttempt.prepare) {
+    await deliveryAttempt.prepare();
+  } else if (phase !== "after-lookup" || deliveryAttempt.prepare) {
+    await deliveryAttempt.beforeAttempt();
+  }
   assertMessageDeliveryCurrent(input);
 }
 
@@ -104,18 +116,46 @@ export function projectMessageActionPartialDelivery(error: unknown) {
       };
 }
 
+export function describeMessageActionPartialDelivery(error: unknown): unknown {
+  const partial = projectMessageActionPartialDelivery(error);
+  if (!partial || !(error instanceof Error)) {
+    return error;
+  }
+  const delivery = asResultRecord(partial.result);
+  const messageIds = uniqueStrings([
+    ...normalizeTrimmedStringList(delivery?.messageIds),
+    ...normalizeTrimmedStringList(asResultRecord(delivery?.receipt)?.platformMessageIds),
+  ]).filter(isConcreteDeliveryMessageId);
+  const acceptedIds = messageIds.length
+    ? ` (accepted message ids, may be incomplete: ${messageIds.join(", ")})`
+    : "";
+  const prefix = `Delivered some content before the send failed${acceptedIds}. Do not resend what was delivered. Delivery of the rest is unconfirmed. Error: `;
+  if (!error.message.startsWith(prefix)) {
+    error.message = prefix + error.message;
+  }
+  return error;
+}
+
 export function projectGatewayQueuedDeliveryResult(error: unknown) {
   if (!(error instanceof Error) || error.name !== "GatewayClientRequestError") {
     return undefined;
   }
   const details = asResultRecord(asResultRecord(error)?.details);
+  if (details?.reason === "REVIEW_PENDING") {
+    return {
+      status: "review_pending",
+      reviewId: details.reviewId,
+      delivered: false as const,
+      message: "Not sent. Waiting for review in Inbox. Do not resend.",
+    };
+  }
   if (details?.code !== GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED) {
     return undefined;
   }
   return {
     status: "delivery_queued",
     delivered: false as const,
-    message: `Delivery is pending: ${error.message}. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.`,
+    message: `Delivery is pending: ${error.message.replace(/\.$/, "")}. Do not resend it.`,
   };
 }
 

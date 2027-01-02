@@ -19,16 +19,19 @@ import {
   FIREWORKS_DEFAULT_CONTEXT_WINDOW,
   FIREWORKS_DEFAULT_MAX_TOKENS,
   FIREWORKS_DEFAULT_MODEL_ID,
+  buildFireworksProvider,
   isFireworksCatalogModelId,
   isFireworksNativeModel,
+  withFireworksCatalogNames,
 } from "./provider-catalog.js";
 import { resolveFireworksThinkingProfile } from "./thinking-policy.js";
 
 const PROVIDER_ID = "fireworks";
+const PROVIDER_ALIASES = ["fireworks-ai"];
 
 function isFireworksProviderId(providerId: string): boolean {
   const normalized = normalizeProviderId(providerId);
-  return normalized === "fireworks" || normalized === "fireworks-ai";
+  return normalized === PROVIDER_ID || PROVIDER_ALIASES.includes(normalized);
 }
 
 function isFireworksGlmModelId(modelId: string): boolean {
@@ -51,15 +54,29 @@ function resolveFireworksDynamicModel(ctx: ProviderResolveDynamicModelContext) {
       {
         match: () => true,
         templateIds: [FIREWORKS_DEFAULT_MODEL_ID],
-        patch: ({ template }) =>
-          template
+        patch: ({ template }) => {
+          const defaults = template
             ? undefined
             : {
-                api: "openai-completions",
+                api: "openai-completions" as const,
                 baseUrl: FIREWORKS_BASE_URL,
                 contextWindow: FIREWORKS_DEFAULT_CONTEXT_WINDOW,
                 maxTokens: FIREWORKS_DEFAULT_MAX_TOKENS,
-              },
+              };
+          const route = {
+            api: ctx.providerConfig?.api ?? template?.api ?? defaults?.api,
+            baseUrl: ctx.providerConfig?.baseUrl?.trim() || template?.baseUrl || defaults?.baseUrl,
+          };
+          return isFireworksNativeModel(route)
+            ? {
+                ...defaults,
+                compat: {
+                  ...template?.compat,
+                  supportsUsageInStreaming: true,
+                },
+              }
+            : defaults;
+        },
       },
     ],
     patch: {
@@ -78,22 +95,47 @@ export default defineSingleProviderPluginEntry({
   manifest,
   provider: {
     label: "Fireworks",
-    aliases: ["fireworks-ai"],
+    aliases: PROVIDER_ALIASES,
     docsPath: "/providers/fireworks",
     manifestAuth: { applyConfig: applyFireworksConfig },
     catalog: {
-      discoveryMode: "strict",
-      allowExplicitBaseUrl: true,
-      liveModelDiscovery: true,
+      run: async (ctx) => {
+        const { buildOpenAICompatibleProviderCatalog } =
+          await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+        const result = await buildOpenAICompatibleProviderCatalog({
+          ctx,
+          providerId: PROVIDER_ID,
+          providerAliases: PROVIDER_ALIASES,
+          buildProvider: buildFireworksProvider,
+          manifestModelDefaults: ctx.manifestModelDefaults,
+          discoveryMode: "strict",
+          allowExplicitBaseUrl: true,
+        });
+        return result && "provider" in result
+          ? { ...result, provider: withFireworksCatalogNames(result.provider) }
+          : result;
+      },
+      staticRun: async (ctx) => ({ provider: buildFireworksProvider(ctx.manifestModelDefaults) }),
     },
     ...buildProviderReplayFamilyHooks({ family: "openai-compatible" }),
-    normalizeResolvedModel: ({ model }) =>
-      isFireworksNativeModel(model)
-        ? applyModelCompatPatch(model, {
-            supportsPromptCacheKey: model.compat?.supportsPromptCacheKey ?? true,
-            supportsLongCacheRetention: model.compat?.supportsLongCacheRetention ?? false,
-          })
-        : model,
+    normalizeResolvedModel: ({ model, configuredCompat: preferences }) => {
+      if (!isFireworksNativeModel(model)) {
+        return model;
+      }
+      const normalized = applyModelCompatPatch(model, {
+        supportsUsageInStreaming:
+          preferences?.supportsUsageInStreaming ?? model.compat?.supportsUsageInStreaming ?? true,
+        supportsPromptCacheKey:
+          preferences?.supportsPromptCacheKey ?? model.compat?.supportsPromptCacheKey ?? true,
+        supportsLongCacheRetention:
+          preferences?.supportsLongCacheRetention ??
+          model.compat?.supportsLongCacheRetention ??
+          false,
+      });
+      return normalized.compat?.supportsPromptCacheKey && !normalized.promptCacheKeyScope
+        ? { ...normalized, promptCacheKeyScope: "session" }
+        : normalized;
+    },
     wrapStreamFn(ctx) {
       if (
         !isFireworksProviderId(ctx.provider) ||
@@ -151,11 +193,7 @@ export default defineSingleProviderPluginEntry({
           usage.input -= cache.read;
           usage.cacheRead = cache.read;
           usage.cacheTelemetry = { state: "available" };
-          const billedTotal = usage.cost.total;
           calculateCost(model, usage);
-          if (usage.cost.totalOrigin === "provider-billed") {
-            usage.cost.total = billedTotal;
-          }
         });
       };
     },

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelAuthStatusProvider } from "../../api/types.ts";
@@ -12,7 +12,7 @@ import {
   renderComposerFixture,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { ContextNotice } from "./components/chat-composer-context.tsx";
+import { ChatComposerContextPanel, ContextNotice } from "./components/chat-composer-context.tsx";
 
 type ComposerOverrides = Parameters<typeof renderComposerFixture>[0];
 
@@ -97,6 +97,13 @@ const assistant = (overrides: Record<string, unknown>) => ({
 const weekly = (provider: string, displayName: string, usedPercent: number) =>
   planProvider(provider, displayName, [["Week", usedPercent]]);
 
+beforeAll(async () => {
+  await Promise.all([
+    ChatComposerContextPanel.preload(),
+    import("./components/chat-composer-quota-metrics.tsx"),
+  ]);
+});
+
 afterEach(async () => {
   await resetComposerFixture();
 });
@@ -104,15 +111,15 @@ afterEach(async () => {
 describe("renderChatComposer context usage", () => {
   it("reads provider costs only while the usage popover is open", () => {
     let costReads = 0;
-    const message = (output: number) => ({
+    const message = (output: number, cacheWrite: number) => ({
       role: "assistant",
       provider: "example",
       get cost() {
         costReads += 1;
-        return { output };
+        return { input: 0, output, cacheRead: 0, cacheWrite };
       },
     });
-    const [messages, setMessages] = createSignal([message(0.01)]);
+    const [messages, setMessages] = createSignal([message(0.01, 0.02)]);
     const view = mountSolid(() =>
       createComponent(ContextNotice, {
         session: sessionRow({ estimatedCostUsd: 0.03 }),
@@ -130,15 +137,15 @@ describe("renderChatComposer context usage", () => {
       expect(costReads).toBe(0);
       toggle();
       expect(view.container.textContent).toContain("$0.03");
-      expect(statsTitle(view.container)).toBe("Output $0.01");
+      expect(statsTitle(view.container)).toBe("Output $0.01 · Cache write $0.02");
       expect(costReads).toBe(1);
       toggle();
-      setMessages([message(0.02)]);
+      setMessages([message(0.02, 0.01)]);
       flush();
       expect(costReads).toBe(1);
       toggle();
       expect(view.container.textContent).toContain("$0.03");
-      expect(statsTitle(view.container)).toBe("Output $0.02");
+      expect(statsTitle(view.container)).toBe("Output $0.02 · Cache write $0.01");
       expect(costReads).toBe(2);
     } finally {
       view.unmount();
@@ -324,6 +331,35 @@ describe("renderChatComposer context usage", () => {
     }
   });
 
+  it.each(["empty", "invalid budget", "valid budget", "unknown account"])(
+    "keeps the context trigger visibility correct without token data: %s",
+    (scenario) => {
+      const provider = planProvider("openai", "OpenAI", [], {
+        usage: {
+          billing:
+            scenario === "empty"
+              ? []
+              : [
+                  {
+                    type: "budget",
+                    used: 2,
+                    limit: scenario === "valid budget" ? 10 : 0,
+                    unit: "USD",
+                  },
+                ],
+        },
+      });
+      const container = renderComposer({
+        session: { modelProvider: "openai", totalTokens: undefined },
+        authProfileId: scenario === "unknown account" ? null : "openai",
+        providerUsage: planUsage([provider]),
+      });
+      expect(Boolean(contextRingFor(container))).toBe(
+        scenario === "valid budget" || scenario === "unknown account",
+      );
+    },
+  );
+
   it("omits empty or invalid subscription quotas and clamps displayed window usage", async () => {
     const providers = [
       planProvider("anthropic", "Claude", []),
@@ -369,7 +405,10 @@ describe("renderChatComposer context usage", () => {
     const composerProps = {
       messages: [
         { role: "user", content: "hi" },
-        assistant({ cost: { input: 0.01, output: 0.02 }, responseModel: "gpt-5.5" }),
+        assistant({
+          cost: { input: 0.01, output: 0.02, cacheRead: 0, cacheWrite: 0 },
+          responseModel: "gpt-5.5",
+        }),
       ],
       selectedSession: session,
       providerUsage: planUsage([weekly("anthropic", "Claude", 25), weekly("openai", "OpenAI", 72)]),
@@ -500,7 +539,7 @@ describe("renderChatComposer context usage", () => {
     expect(statsTitle(unknown)).toBeUndefined();
   });
 
-  it("uses measured tokens inside a mixed turn and keeps the most recent cost breakdown", () => {
+  it("uses measured tokens inside a mixed turn without showing an incomplete cost breakdown", () => {
     const messages = [
       { role: "user", content: "hi" },
       assistant({
@@ -524,7 +563,7 @@ describe("renderChatComposer context usage", () => {
       "90.00%",
       "$0.03",
     ]);
-    expect(statsTitle(view)).toBe("Input $0.01 · Output $0.02");
+    expect(statsTitle(view)).toBeUndefined();
   });
 
   it("omits the cost tooltip when every recorded cost is zero", () => {

@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  ErrorCodes,
+  GatewayErrorDetailCodes,
+} from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { CliDeps } from "../cli/deps.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
@@ -253,6 +258,72 @@ describe("messageCommand", () => {
     },
   );
 
+  it.each([
+    { json: false, withOwner: false },
+    { json: true, withOwner: true },
+  ])(
+    "reports pending Gateway delivery without inviting a resend (json=$json)",
+    async ({ json, withOwner }) => {
+      const cause = new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message:
+          "No active WhatsApp Web listener (account: default). The connection is reconnecting and did not become ready within 10s.",
+        details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+      });
+      const requestOwner = vi.fn().mockRejectedValue(new Error("Gateway send failed", { cause }));
+      if (!withOwner) {
+        runMessageActionMock.mockRejectedValueOnce(cause);
+      }
+      await messageCommand(
+        { action: "send", channel: "whatsapp", target: "+15555550101", message: "hi", json },
+        makeDeps(),
+        runtime,
+        withOwner ? { config: {}, requestOwner } : undefined,
+      );
+      expect(requestOwner).toHaveBeenCalledTimes(withOwner ? 1 : 0);
+      expect(runMessageActionMock).toHaveBeenCalledTimes(withOwner ? 0 : 1);
+      const output = vi
+        .mocked(runtime.log)
+        .mock.calls.map(([line]) => String(line))
+        .join("\n");
+      expect(output).toContain("Delivery is pending");
+      expect(output).toContain("Do not resend");
+      expect(output).not.toMatch(/retry the send|Sent via/);
+      if (json) {
+        expect(jsonOutput()).toMatchObject({
+          handledBy: "core",
+          payload: { status: "delivery_queued", delivered: false },
+        });
+        expect(jsonOutput()).not.toHaveProperty("messageId");
+      }
+    },
+  );
+
+  it.each([
+    [
+      "No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default.",
+      "Delivery is pending: No active WhatsApp Web listener (account: default). Start the gateway, then link WhatsApp with: openclaw channels login --channel whatsapp --account default. Do not resend it.",
+    ],
+    [
+      "Delivery queue publication could not be confirmed",
+      "Delivery is pending: Delivery queue publication could not be confirmed. Do not resend it.",
+    ],
+  ])("keeps the Gateway reason in the pending notice: %s", async (reason, notice) => {
+    runMessageActionMock.mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: reason,
+        details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+      }),
+    );
+    await messageCommand(
+      { action: "send", channel: "whatsapp", target: "+15555550101", message: "hi" },
+      makeDeps(),
+      runtime,
+    );
+    expect(vi.mocked(runtime.log).mock.calls).toEqual([[notice]]);
+  });
+
   it("preserves a confirmed partial receipt from the selected Gateway", async () => {
     const cause = Object.assign(new Error("second attachment rejected"), {
       name: "GatewayClientRequestError",
@@ -272,6 +343,38 @@ describe("messageCommand", () => {
       deliveryStatus: "partial_failed",
       sentBeforeError: true,
       messageId: "$first",
+    });
+  });
+
+  it("includes the auto-selected Gateway channel in JSON when delivery is queued", async () => {
+    const cause = new GatewayClientRequestError({
+      code: ErrorCodes.UNAVAILABLE,
+      message: "No active WhatsApp Web listener (account: default).",
+      details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+    });
+    const requestOwner = vi
+      .fn()
+      .mockResolvedValueOnce({
+        channelAccounts: { whatsapp: [{ configured: true, enabled: true }] },
+      })
+      .mockRejectedValueOnce(new Error("Gateway send failed", { cause }));
+    await messageCommand(
+      { action: "send", target: "chat-1", message: "hi", json: true },
+      makeDeps(),
+      runtime,
+      { config: {}, requestOwner },
+    );
+    expect(requestOwner).toHaveBeenCalledTimes(2);
+    expect(requestOwner).toHaveBeenNthCalledWith(1, "channels.status", {});
+    expect(requestOwner).toHaveBeenNthCalledWith(
+      2,
+      "message.action",
+      expect.objectContaining({ channel: "whatsapp" }),
+    );
+    expect(jsonOutput()).toMatchObject({
+      action: "send",
+      channel: "whatsapp",
+      payload: { status: "delivery_queued", delivered: false },
     });
   });
 

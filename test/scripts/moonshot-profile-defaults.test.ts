@@ -8,7 +8,7 @@ import {
   applyExtraParamsToAgent,
   resolvePreparedExtraParams,
 } from "../../src/agents/embedded-agent-runner/extra-params.js";
-import { mapThinkingLevelForProvider } from "../../src/agents/embedded-agent-runner/utils.js";
+import { prepareEmbeddedThinking } from "../../src/agents/embedded-agent-runner/utils.js";
 import { configuredModelCatalogEntry } from "../../src/agents/model-catalog-entry.js";
 import { overlayCatalogMetadata } from "../../src/agents/model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
@@ -53,6 +53,10 @@ import { createPluginRegistry } from "../../src/plugins/registry.js";
 import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import type { OpenClawPluginApi, ProviderPlugin } from "../../src/plugins/types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const extensions = path.resolve(import.meta.dirname, "../../extensions");
@@ -116,7 +120,7 @@ async function expectMoonshotRequest(
     { provider: entry.provider, modelId: entry.id, plugin: { ...provider, wrapStreamFn } },
   );
   const agent = { streamFn: createOpenAICompletionsTransportStreamFn() };
-  const thinkingLevel = mapThinkingLevelForProvider(level, model);
+  const { providerThinkingLevel: thinkingLevel } = prepareEmbeddedThinking(level, model);
   const preparedExtraParams = resolvePreparedExtraParams({
     cfg: undefined,
     provider: model.provider,
@@ -194,14 +198,14 @@ function requiredLevel(modelId: string): "low" | "max" {
 }
 
 const moonshotProfiles = Object.entries(installedProfiles);
-it.each(moonshotProfiles)(
-  "publishes %s as plain data in all three catalogs",
-  async (modelId, profileId) => {
+it.each(["kimi-k3", "kimi-k2.7-code"] as const)(
+  "publishes every Moonshot row and verifies the mandatory default for %s",
+  async (modelId) => {
     const level = requiredLevel(modelId);
     await expectPublishedProfileDefaults({
       pluginDir: "moonshot",
       provider: "moonshot",
-      profileFile: `model-profiles/${profileId.slice("openclaw/moonshot-".length)}.yml`,
+      profileSource: "compiled",
       modelId,
       installedProfiles,
       alternate: level === "low" ? "high" : "low",
@@ -412,6 +416,13 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
       const { resolved } = preparedModelProfile.modelProfile;
       expect(resolved.profileId).toBe(profileId);
       expect(resolved.selection.source).toBe("model");
+      expect(
+        prepareCandidateModelProfile({
+          ...route,
+          runtime: "openclaw",
+          config: { agents: { defaults: { modelProfile: profileId } } },
+        }).modelProfile.resolved,
+      ).toMatchObject({ profileId, selection: { source: "defaults-explicit" } });
       expect(resolved.ancestry.map((item) => item.profileId)).toEqual(["openclaw/base", profileId]);
       expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(level);
       expect(resolved.origins["/behavior/chat/defaults/reasoning/level"]).toMatchObject({
@@ -420,18 +431,11 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
         inherited: false,
       });
       const selected = resolveThinkingSelectionForModel({ ...params, preparedModelProfile });
-      expect(selected).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selected).toStrictEqual(expectedProfileThinking(level, level, true));
       await expectMoonshotRequest(provider, entry, preparedModelProfile, selected.level);
-      expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-      });
+      expect(resolveThinkingSelectionForModel(params)).toStrictEqual(
+        expectedThinking(level, level, true),
+      );
       expect(
         resolveThinkingSelectionForModel({ ...params, preparedModelProfile, level: "off" }),
       ).toStrictEqual({ requestedLevel: "off", level, supported: false });
@@ -443,12 +447,7 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
         ...params,
         preparedModelProfile: changed,
       });
-      expect(alternate).toStrictEqual({
-        requestedLevel: alternateLevel,
-        level,
-        supported: false,
-        requestedProfileDefault: true,
-      });
+      expect(alternate).toStrictEqual(expectedProfileThinking(alternateLevel, level, false));
       await expectMoonshotRequest(provider, entry, changed, alternate.level);
       expect(entry.compat?.defaultThinkingLevel).toBe(level);
       expect(captureProfileDefaultSources([entry.compat])[0]).toBe(source);

@@ -2,7 +2,7 @@
 
 import { GatewayProtocolClient } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayErrorFrame,
   gatewayEventFrame,
@@ -81,9 +81,7 @@ it.each([
         };
       },
       createRequestError: (error) =>
-        new GatewayRequestError({
-          code: error.code ?? "UNAVAILABLE",
-          message: error.message ?? "request failed",
+        gatewayRequestError(error.code ?? "UNAVAILABLE", error.message ?? "request failed", {
           details: error.details,
           retryable: error.retryable,
           retryAfterMs: error.retryAfterMs,

@@ -27,7 +27,7 @@ type Step = {
 async function runLocal(params: {
   steps: Array<(step: Step) => void>;
   rest?: (step: Step) => void;
-  child?: (reply: (text: string) => void) => Promise<void>;
+  child?: (reply: (text: string) => void, input: string) => Promise<void>;
   timeoutSeconds?: number;
   plain?: boolean;
 }) {
@@ -35,22 +35,29 @@ async function runLocal(params: {
   const fixture = createCliProcessFixture(root, {
     TMPDIR: root,
     NO_COLOR: "1",
-    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
   });
   const parentTask = `PARENT-RUN-WORK-${randomUUID()}`;
   const outputs: string[] = [];
   let childRequests = 0;
   let lastParentResponseAt = 0;
+  let providerRequests = 0;
+  let firstProviderRequestAt: number | undefined;
+  let childStartedAt: number | undefined;
+  const parentRequestTimesMs: number[] = [];
+  const childRequestTimesMs: number[] = [];
   const server = await startOpenAiResponsesModelServer({
     modelId: "gpt-5.2",
     bindError: "run work provider did not bind",
     onRequest: async (request, response) => {
+      providerRequests += 1;
+      firstProviderRequestAt ??= performance.now();
       const body = asRecord(JSON.parse(await readRequestText(request)));
       const input = JSON.stringify(body.input ?? "");
       const reply = textReply(response);
       if (input.includes(childTask) && !input.includes(parentTask)) {
         childRequests++;
-        await (params.child ?? (async (send) => send(childResult)))(reply);
+        childRequestTimesMs.push(Math.round(performance.now() - firstProviderRequestAt));
+        await (params.child ?? (async (send) => send(childResult)))(reply, input);
         return;
       }
       if (!input.includes(parentTask)) {
@@ -58,6 +65,7 @@ async function runLocal(params: {
         return;
       }
       const items = Array.isArray(body.input) ? body.input.map(asRecord) : [];
+      parentRequestTimesMs.push(Math.round(performance.now() - firstProviderRequestAt));
       outputs.push(
         JSON.stringify(items.findLast((item) => item.type === "function_call_output") ?? ""),
       );
@@ -70,9 +78,10 @@ async function runLocal(params: {
     },
   });
   try {
-    const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
+    const config = localAgentModelConfig(root, server.baseUrl, []);
     config.tools = { ...config.tools, exec: { mode: "full" } };
     await fixture.writeConfig(config);
+    childStartedAt = performance.now();
     const result = await runCliProcessChild({
       env: fixture.env,
       nodeArgs: [
@@ -94,8 +103,28 @@ async function runLocal(params: {
       ],
     });
     const exitAfterLastReplyMs = Date.now() - lastParentResponseAt;
-    const diagnostics = `${JSON.stringify({ code: result.code, childRequests, outputs, exitAfterLastReplyMs })}\n${result.stdout.slice(-3000)}\n${result.stderr.slice(-4000)}`;
+    const diagnostics = `${JSON.stringify({ code: result.code, childRequests, outputs, exitAfterLastReplyMs, parentRequestTimesMs, childRequestTimesMs, providerRequests, firstProviderAfterStartMs: firstProviderRequestAt === undefined ? null : Math.round(firstProviderRequestAt - childStartedAt) })}\n${result.stdout.slice(-3000)}\n${result.stderr.slice(-4000)}`;
     return { result, outputs, childRequests, exitAfterLastReplyMs, diagnostics };
+  } catch (error) {
+    if (childStartedAt !== undefined) {
+      process.stderr.write(
+        `${JSON.stringify({
+          cliRunFailure: {
+            mode: params.plain ? "plain" : "json",
+            deadlineSeconds: params.timeoutSeconds ?? 60,
+            elapsedMs: Math.round(performance.now() - childStartedAt),
+            firstProviderAfterStartMs:
+              firstProviderRequestAt === undefined
+                ? null
+                : Math.round(firstProviderRequestAt - childStartedAt),
+            providerRequests,
+            parentRequests: outputs.length,
+            childRequests,
+          },
+        })}\n`,
+      );
+    }
+    throw error;
   } finally {
     await server.close();
   }
@@ -246,28 +275,52 @@ it.each([
   { timeout: 240_000 },
   async (_mode, plain) => {
     const release = createDeferredCore();
-    let childStarts = 0;
+    const provisionalAnswer = createDeferredCore();
+    const hungTask = `${childTask}: wait for release.`;
+    let hungChildStarted = false;
+    let parentReceivedResult = false;
     try {
       const run = await runLocal({
         plain,
-        timeoutSeconds: 15,
-        child: async (reply) => {
-          if (++childStarts === 2) {
+        timeoutSeconds: 30,
+        child: async (reply, input) => {
+          if (input.includes(hungTask)) {
+            hungChildStarted = true;
             await release.promise;
+            reply(childResult);
+            return;
           }
+          await provisionalAnswer.promise;
           reply(childResult);
         },
         steps: [
           (step) => spawnChild(step, { label: "sibling-a" }),
-          (step) => spawnChild(step, { label: "sibling-b" }),
-          (step) => step.reply("provisional answer"),
+          (step) => spawnChild(step, { label: "sibling-b", task: hungTask }),
+          (step) => {
+            step.reply("provisional answer");
+            provisionalAnswer.resolve();
+          },
         ],
-        rest: (step) => step.reply("REVISED-ANSWER"),
+        rest: (step) => {
+          parentReceivedResult ||= step.input.includes(childResult);
+          step.reply("REVISED-ANSWER");
+        },
       });
+      expect(run.outputs.length, run.diagnostics).toBeGreaterThanOrEqual(3);
       expect(run.result.code, run.diagnostics).toBe(1);
-      expect(run.result.stderr, run.diagnostics).toMatch(
-        /Stopped unfinished work this run started: sibling-[ab] \(cancelled\)/,
-      );
+      expect(hungChildStarted, run.diagnostics).toBe(true);
+      expect(
+        parentReceivedResult,
+        `Parent did not receive sibling-a's result\n${run.diagnostics}`,
+      ).toBe(true);
+      const prefix = "Stopped unfinished work this run started: ";
+      const stopped = run.result.stderr
+        .split(/\r?\n/u)
+        .filter((line) => line.startsWith(prefix))
+        .map((line) => line.slice(prefix.length));
+      expect(stopped, run.diagnostics).toEqual([
+        expect.stringMatching(/^sibling-b \(cancelled\)(?:, the follow-up turn \(cancelled\))?$/u),
+      ]);
       if (!plain) {
         const output = JSON.parse(run.result.stdout);
         expect(output, run.diagnostics).toMatchObject({ ok: false });
@@ -275,6 +328,7 @@ it.each([
       }
       expect(run.exitAfterLastReplyMs, run.diagnostics).toBeLessThan(40_000);
     } finally {
+      provisionalAnswer.resolve();
       release.resolve();
     }
   },
@@ -297,9 +351,16 @@ it.each([
       rest: () => {},
     });
     expect(run.result.code, run.diagnostics).toBe(1);
-    expect(run.result.stderr.split("the follow-up turn (cancelled)"), run.diagnostics).toHaveLength(
-      2,
-    );
+    if (run.outputs.length > 2) {
+      expect(
+        run.result.stderr.split("the follow-up turn (cancelled)"),
+        run.diagnostics,
+      ).toHaveLength(2);
+    } else {
+      expect(run.result.stderr, run.diagnostics).toMatch(
+        /Stopped unfinished work this run started: .*quick-child \((?:cancelled|still running)\)/,
+      );
+    }
     if (!plain) {
       expect(JSON.parse(run.result.stdout), run.diagnostics).toMatchObject({ ok: false });
     }

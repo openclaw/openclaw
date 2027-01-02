@@ -2,7 +2,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { childSessionListQuery } from "../../lib/sessions/child-session-data.ts";
 import {
@@ -12,6 +11,7 @@ import {
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   gatewayHelloForMethods,
@@ -964,11 +964,7 @@ describe("subagent roster pages and selected membership", () => {
           return page([parent, sibling]);
         }
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Child window unavailable",
-            retryable: true,
-          });
+          throw gatewayRequestError("UNAVAILABLE", "Child window unavailable", { retryable: true });
         }
         return page([reviewer]);
       },
@@ -1246,11 +1242,7 @@ describe("subagent roster pages and selected membership", () => {
       ({ subagentView, offset, limit }) => {
         const working = subagentView === "working";
         if (working && offset && ++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Working timed out",
-            retryable: true,
-          });
+          throw gatewayRequestError("UNAVAILABLE", "Working timed out", { retryable: true });
         }
         if (!working && offset) {
           return finished.promise;
@@ -1337,6 +1329,7 @@ describe("subagent roster pages and selected membership", () => {
     await ready(f, () => f.data.hasCompleteRoster && f.data.rows.length === 1);
     const finished = f.refreshWindow("finished");
     await vi.waitFor(() => expect(finishedReads).toBe(2));
+    expect(f.data.hasCompleteRoster).toBe(true);
     moved = true;
     await f.refreshWindow("working");
     expect(f.data.hasCompleteRoster).toBe(false);
@@ -1567,10 +1560,7 @@ describe("subagent roster pages and selected membership", () => {
       () => history(selected),
       ({ key }) => {
         if (key === selected.key) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "Session request rejected",
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "Session request rejected");
         }
         return { session: null };
       },
@@ -1880,9 +1870,7 @@ describe("subagent roster pages and selected membership", () => {
         const limit = Number(params.limit);
         reads.push([offset, limit]);
         if (offset && fail) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Working page timed out",
+          throw gatewayRequestError("UNAVAILABLE", "Working page timed out", {
             retryable: true,
             details: { method: "sessions.list" },
           });
@@ -1950,9 +1938,7 @@ describe("subagent roster pages and selected membership", () => {
     await received.promise;
     expect(f.data.hasCompleteRoster).toBe(false);
     verification.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "Verification temporarily unavailable",
+      gatewayRequestError("UNAVAILABLE", "Verification temporarily unavailable", {
         retryable: true,
       }),
     );
@@ -2056,38 +2042,63 @@ describe("subagent roster pages and selected membership", () => {
 
   it("keeps an inspected worker while its working and finished windows settle separately", async () => {
     const active = runningChild("settling");
-    const done = { ...active, hasActiveRun: false, activeRunIds: [], status: "done" } as const;
+    const next = runningChild("next");
+    const removed = runningChild("removed");
+    const older = child("older");
+    const done = child("settling");
     const confirmed = createDeferred<SessionsListResult>();
-    let settled = false;
+    let working = [active, next, removed];
     const f = fixture(
       (params) =>
         params.subagentView === "working"
-          ? page(settled ? [] : [active])
-          : params.subagentView === "finished" && settled
+          ? page(working)
+          : working.length < 3
             ? confirmed.promise
-            : page([]),
+            : page([older]),
       () => history(active),
-      (params) => ({ session: params.key === active.key ? (settled ? done : active) : null }),
+      (params) => ({ session: params.key === active.key ? done : null }),
     );
-    onTestFinished(() => confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 })));
+    const finalPage = page([done, older], { ts: 2 });
+    onTestFinished(() => confirmed.resolve(finalPage));
     await ready(f, () => f.data.hasCompleteRoster && view(f)?.session.key === active.key);
     f.data.selection.select(active.key);
-    settled = true;
-    f.connection.publishEvent("sessions.changed", {
-      sessionKey: active.key,
-      reason: "run-end",
-      ts: Date.now(),
-      ancestorSessions: [],
-      session: { ...done, updatedAt: Date.now(), childOwnerSessionKeys: [parentKey] },
-    });
+    const change = (row: GatewaySessionRow, reason = "run-end") =>
+      f.connection.publishEvent("sessions.changed", {
+        sessionKey: row.key,
+        reason,
+        ancestorSessions: [],
+        session: {
+          ...row,
+          status: "done",
+          hasActiveRun: false,
+          activeRunIds: [],
+          updatedAt: Date.now(),
+          childOwnerSessionKeys: [parentKey],
+        },
+      });
+    const keys = () => f.data.rows.map((row) => row.session.key);
+    change(active);
     expect(view(f)?.session.key).toBe(active.key);
+    working = [next, removed];
     await f.refreshWindow("working");
+    expect(keys()).toEqual([next.key, removed.key, active.key, older.key]);
+    change(next);
+    working = [removed];
+    await f.refreshWindow("working");
+    expect(keys()).toEqual([removed.key, next.key, active.key, older.key]);
+    expect(f.data.hasCompleteRoster).toBe(true);
+    change(removed);
+    change(removed, "delete");
+    expect(keys()).toEqual([next.key, active.key, older.key]);
+    change(next, "delete");
+    expect(keys()).toEqual([active.key, older.key]);
+    expect(f.data.hasCompleteRoster).toBe(true);
     const transfer = f.refreshWindow("finished");
     expect(f.data.selection.target?.key).toBe(active.key);
-    confirmed.resolve(page([{ ...done, activeRunIds: [] }], { ts: 2 }));
+    confirmed.resolve(finalPage);
     await transfer;
-    await f.when(() => view(f)?.session.status === "done" && f.data.hasCompleteRoster);
-    expect(view(f)?.session.key).toBe(active.key);
+    await f.when(() => f.data.hasCompleteRoster && f.data.rows.length === 2);
+    expect(view(f)?.session).toMatchObject({ key: active.key, status: "done" });
   });
 
   it.each([false, true])(

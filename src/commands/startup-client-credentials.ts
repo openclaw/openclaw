@@ -418,6 +418,13 @@ export async function preparePostgresClientCredentials(
       pendingMigrations: migrations,
       databasePaths: paths,
     });
+    const { updateDoctorMigrationContext } =
+      await import("../infra/update-doctor-migration-context.js");
+    if (updateDoctorMigrationContext.getStore()?.postgresRetention) {
+      for (const change of result.changes) {
+        runtime.log(change);
+      }
+    }
     for (const warning of result.warnings) {
       runtime.error(warning);
     }

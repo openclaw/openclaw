@@ -12,6 +12,7 @@ import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js
 import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import { selectBySessionId } from "../config/sessions/session-entry-view.js";
 import {
   releaseSessionSourceAuthorities,
   type SessionSourceAssertion,
@@ -24,6 +25,7 @@ import {
   resolveGatewayOperatorRoleActor,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureGatewayClientRequesterOrigin } from "./server-methods/gateway-client-identity.js";
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { defineValidatedGatewayHandler } from "./server-methods/validation.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
@@ -348,9 +350,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
               sessionKey: target.sessionKey,
               storePath: sourceTarget.storePath,
             }).then((execution) =>
-              execution?.sessionId === initialSharingTarget?.entry?.sessionId
-                ? execution
-                : undefined,
+              selectBySessionId(execution, initialSharingTarget?.entry?.sessionId),
             ),
           question,
           ...(params.askId ? { askId: params.askId } : {}),
@@ -362,6 +362,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           assertSourceCurrent,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
+          requesterOrigin: captureGatewayClientRequesterOrigin(client, target.sessionKey),
           readOnlyViewer,
           modelSupportsImages: (ref) =>
             resolveGatewayModelSupportsImages({

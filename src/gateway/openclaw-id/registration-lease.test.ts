@@ -88,6 +88,19 @@ describe("registration lease", () => {
     await expect(lease(result, 404)).rejects.toThrow();
   });
 
+  it("renews one third into Discovery’s 299-second window for a five-minute lease", async () => {
+    const { lease, requests } = harness([
+      { status: "granted", holder, validForMs: 299_000, current: "head" },
+      { status: "granted", holder, validForMs: 299_000 },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(99_665);
+    expect(requests.map((r) => r.op)).toEqual(["acquire"]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests.map((r) => r.op)).toEqual(["acquire", "renew"]);
+    expect(lease.status()).toMatchObject({ state: "held", remainingMs: 299_000 });
+  });
+
   it("holds the registration only after a grant and renews before expiry", async () => {
     const { lease, requests, changes } = harness([
       { status: "granted", holder, validForMs: 9_000, current: "head" },

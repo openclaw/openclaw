@@ -10,6 +10,7 @@ import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { createTestSessionCapability } from "../../lib/sessions/session-capability.test-support.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createState } from "./chat-gateway.test-support.ts";
 import { handleChatGatewayEvent, type ChatEventPayload } from "./chat-gateway.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
@@ -35,7 +36,8 @@ import {
   readChatMessagesFromCache,
   readChatSessionSnapshot,
 } from "./session-message-cache.ts";
-import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
+import { createSnapshotRecord } from "./session-snapshot-projection.ts";
+import { parseSnapshotRecord } from "./session-snapshot-record.ts";
 import {
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,
@@ -1467,13 +1469,11 @@ describe("loadChatHistory filtering", () => {
 
 describe("loadChatHistory retry handling", () => {
   it("expires shared startup readers together and allows an explicit retry", async () => {
-    const unavailable = new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "chat.history unavailable during gateway startup",
-      details: { method: "chat.history" },
-      retryable: true,
-      retryAfterMs: 59_000,
-    });
+    const unavailable = gatewayRequestError(
+      "UNAVAILABLE",
+      "chat.history unavailable during gateway startup",
+      { details: { method: "chat.history" }, retryable: true, retryAfterMs: 59_000 },
+    );
     const secondAttempt = createDeferred<unknown>();
     const request = vi
       .fn()

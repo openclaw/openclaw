@@ -8,6 +8,7 @@ import {
   runWithSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
 } from "./session-transcript-read-fence.js";
+import { transcriptWriteScopeIsCurrent } from "./session-transcript-write-scope-match.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 import {
   sameTranscriptEntryAnchor,
@@ -27,7 +28,6 @@ export function readSessionActorTranscriptAnchors(
   residentAnchors?: readonly TranscriptEntryAnchor[],
 ): SessionTranscriptAnchorFacts | undefined {
   if (
-    selection.inheritedMessage !== undefined ||
     selection.includeHeader ||
     selection.includeMetadata ||
     selection.activePathEntryId !== undefined
@@ -71,14 +71,7 @@ export function readSessionActorTranscriptAnchors(
     if (!current && replay.allowInitial) {
       return undefined;
     }
-    if (
-      !current ||
-      current.sessionId !== scope.sessionId ||
-      (replay.expectedLifecycleRevision !== undefined &&
-        current.lifecycleRevision !== replay.expectedLifecycleRevision) ||
-      (replay.expectedWriterRunId !== undefined &&
-        current.activeWriterRunId !== replay.expectedWriterRunId)
-    ) {
+    if (!transcriptWriteScopeIsCurrent(current, scope.sessionId, replay)) {
       throw new SessionTranscriptWriterClaimReboundError();
     }
   }
@@ -116,7 +109,6 @@ export function readSessionActorTranscriptAnchors(
     if (
       expected &&
       (!current ||
-        current.sessionId !== scope.sessionId ||
         current.permissionMode !== expected.permissionMode ||
         (current.lifecycleRevision ?? null) !== (expected.lifecycleRevision ?? null))
     ) {

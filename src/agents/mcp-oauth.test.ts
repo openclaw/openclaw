@@ -703,6 +703,25 @@ describe("MCP OAuth provider", () => {
     });
   });
 
+  itWithHome(
+    "does not reuse an interrupted browser relay callback for a new CLI login",
+    async () => {
+      seedMcpOAuthStoreForTest(REMOTE_IDENTITY.storeKey, {
+        clientInformation: { client_id: "https://clients.example/openclaw.json", issuer: ISSUER },
+        redirectUrl: "https://clients.example/oauth/relay/callback",
+        codeVerifier: "previous-verifier",
+        lastAuthorizationUrl: "https://auth.example.com/authorize?state=previous",
+      });
+      authMock.mockImplementationOnce(persistRedirect);
+      const started = await startAuthorization();
+      expect(started).toMatchObject({
+        status: "redirect",
+        redirectUrl: "http://127.0.0.1:8989/oauth/callback",
+      });
+      expect(started).not.toHaveProperty("callbackRelayUrl");
+    },
+  );
+
   itWithHome("persists the localhost retry and clears completed sessions", async () => {
     authMock
       .mockRejectedValueOnce(new Error("invalid_client_metadata: redirect_uri rejected"))

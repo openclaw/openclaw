@@ -10,6 +10,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createGatewaySession } from "../session-create-service.js";
 import { sessionCreateHandlers } from "./sessions-create.js";
@@ -428,6 +429,7 @@ export function createSessionMutationContext(
     broadcastToConnIds: vi.fn(),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
     ...(cron ? { cron } : {}),
   } as unknown as GatewayRequestContext;
 }

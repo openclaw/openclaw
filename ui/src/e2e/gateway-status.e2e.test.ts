@@ -170,6 +170,21 @@ suite.define(() => {
     },
   );
 
+  it("keeps the Home chat composer until a failed connection needs recovery", async () => {
+    await withPage(390, async ({ page }) => {
+      await page.clock.install();
+      const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+      await gateway.waitForRequest("connect");
+      const composer = page.locator("openclaw-app-shell #openclaw-boot-composer");
+      await composer.waitFor();
+      await page.clock.fastForward(3_000);
+      expect(await composer.isVisible()).toBe(true);
+      await gateway.setOnline(false);
+      await page.getByRole("heading", { name: "Still connecting", exact: true }).waitFor();
+    });
+  });
+
   it.each([1280, 390])("shows an honest automatic retry at %spx", async (width) => {
     await withPage(width, async ({ page }) => {
       const gateway = await installMockGateway(page, { deferredMethods: ["connect"] });

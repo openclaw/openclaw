@@ -16,6 +16,7 @@ describe("openclaw id status", () => {
     const elsewhere = describeKeysState({ state: "standby", reason: "held_elsewhere" });
     expect(elsewhere).toContain("another copy of this claw is running");
     expect(elsewhere).toContain("stop the Gateway on the old computer");
+    expect(elsewhere).toContain("up to 5 minutes");
     const stale = describeKeysState({ state: "standby", reason: "stale" });
     expect(stale).toContain("out of date");
     expect(stale).toContain("Stop this Gateway");

@@ -74,6 +74,8 @@ export default defineSingleProviderPluginEntry({
       allowExplicitBaseUrl: true,
       liveModelDiscovery: true,
     },
+    matchesContextOverflowError: ({ errorMessage }) =>
+      /\binput token length too long\b/i.test(errorMessage),
     normalizeResolvedModel: (ctx) =>
       ({
         ...ctx.model,

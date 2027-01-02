@@ -46,7 +46,7 @@ export type ChatHistoryResult = {
   thinkingLevel?: string;
   verboseLevel?: string;
   defaults?: GatewaySessionsDefaults;
-  sessionInfo?: GatewaySessionRow;
+  sessionInfo?: GatewaySessionRow & { silentReplyRunId?: string };
   sessionInfoSnapshotAt?: number;
   metadata?: Partial<ChatMetadataResult>;
   inFlightRun?: {
@@ -79,11 +79,13 @@ export type ChatHistoryResponse =
 export type ChatHistoryObservation = {
   owner: ChatHistorySessions;
   reconcile: ReturnType<ChatHistorySessions["captureReconcile"]>;
+  pendingInputRevision?: number;
   run?: ChatHistoryRunObservation;
 };
 
 export type ObservedChatHistoryResult = ChatHistoryResult & {
   observation: ChatHistoryObservation;
+  receivedDelta?: ChatHistoryDeltaResult;
 };
 
 export type ObservedChatHistoryResponse = ChatHistoryResponse & {

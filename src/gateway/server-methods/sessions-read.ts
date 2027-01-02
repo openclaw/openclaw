@@ -1,13 +1,10 @@
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import {
-  GATEWAY_CLIENT_CAPS,
-  hasGatewayClientCap,
-} from "../../../packages/gateway-protocol/src/client-info.js";
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import {
   ErrorCodes,
   errorShape,
-  validateSessionsListParams,
   validateSessionsPreviewParams,
   validateSessionsResolveParams,
   validateSessionsSearchParams,
@@ -49,24 +46,28 @@ import {
 } from "../session-sharing.js";
 import { resolveSessionStoreAgentId } from "../session-store-key.js";
 import { readSessionPreviewItemsFromTranscriptAsync } from "../session-transcript-preview.js";
-import {
-  listProjectedSessions,
-  type SessionsPreviewEntry,
-  type SessionsPreviewResult,
-} from "../session-utils.js";
+import type { SessionsPreviewEntry, SessionsPreviewResult } from "../session-utils.js";
 import { withPreparedSessionResolve } from "../sessions-resolve.js";
+import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import { transcriptWorkerMemoryErrorMessage } from "../worker-overload-error.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
-import { createPreparedReadHandler } from "./prepared-read.js";
 import { PERSONAL_PIN_PROFILE_REQUIRED, prepareSessionPinRead } from "./session-pin-requester.js";
-import { startSessionListDiagnostics } from "./sessions-list-diagnostics.js";
+import { sessionsListHandler } from "./sessions-list.js";
 import { sessionMaintenanceHandlers } from "./sessions-maintenance.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
 import { searchProjectedSessionTranscripts } from "./sessions-search-projected.js";
-import { searchRecallSessionTranscripts } from "./sessions-search-recall.js";
+import {
+  mergeSessionTranscriptSearchPages,
+  searchRecallSessionTranscripts,
+} from "./sessions-search-recall.js";
 import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+const windowSearches = new Map<
+  string,
+  { query: string; controller: AbortController; running: number }
+>();
 
 function sessionSearchError(error: unknown) {
   if (error instanceof SessionMutationAuthorizationChangedError) {
@@ -89,7 +90,22 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "query must not be empty"));
       return;
     }
+    using timing =
+      context.logGateway &&
+      startSlowRequestDiagnostics<
+        | "preflight"
+        | "recall"
+        | "pins"
+        | "prepareSelection"
+        | "select"
+        | "transcripts"
+        | "titles"
+        | "rows"
+        | "unscoped"
+        | "response"
+      >(context.logGateway, "slow session search", "sessions.search", "preflight");
     if (params.recall) {
+      timing?.mark("recall");
       await searchRecallSessionTranscripts({
         query,
         limit: params.limit,
@@ -97,6 +113,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         projection: requireSessionRowProjection(context),
         client: client ?? null,
         onResult: (result) => {
+          timing?.mark("response");
           sessionMutationAuthorization?.assertCurrent();
           respond(true, result);
         },
@@ -113,6 +130,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const windowKey = client?.connId && stableStringify([client.connId, params.scope]);
+      let search = windowKey ? windowSearches.get(windowKey) : undefined;
+      if (windowKey && search?.query !== query) {
+        search?.controller.abort(new WorkerTaskQueueAbortError("Replaced by a newer search"));
+        search = { query, controller: new AbortController(), running: 0 };
+        windowSearches.set(windowKey, search);
+      }
+      if (search) {
+        search.running += 1;
+      }
       try {
         const pins = prepareSessionPinRead(options);
         if (!pins.canFilter && params.scope.pinned !== undefined) {
@@ -123,6 +150,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           );
           return;
         }
+        timing?.mark("pins");
         await searchProjectedSessionTranscripts({
           personalPins: await pins.read(),
           query,
@@ -130,7 +158,10 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           scope: params.scope,
           context,
           client: client ?? null,
+          superseded: search?.controller.signal,
+          onPhase: timing?.mark,
           onResult: (result) => {
+            timing?.mark("response");
             pins.assertCurrent?.();
             sessionMutationAuthorization?.assertCurrent();
             respond(true, result);
@@ -138,9 +169,19 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         });
       } catch (error) {
         respond(false, undefined, sessionSearchError(error));
+      } finally {
+        if (
+          windowKey &&
+          search &&
+          --search.running === 0 &&
+          windowSearches.get(windowKey) === search
+        ) {
+          windowSearches.delete(windowKey);
+        }
       }
       return;
     }
+    timing?.mark("unscoped");
     const discoveredTargets = new Map<string, Promise<readonly SessionStoreTarget[]>>();
     const prepareSearch = async () => {
       sessionMutationAuthorization?.assertCurrent();
@@ -321,38 +362,16 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         if (JSON.stringify(current) !== JSON.stringify(requests)) {
           continue;
         }
-        const archivedTranscriptsExcluded = targetResults.reduce(
-          (count, result) => count + (result.archivedTranscriptsExcluded ?? 0),
-          0,
-        );
-        const limit = params.limit ?? 10;
-        const sortedHits = targetResults
-          .flatMap((result) => result.hits)
-          // oxlint-disable-next-line unicorn/no-array-sort -- flatMap returns a fresh, private array.
-          .sort(
-            (left, right) =>
-              right.score - left.score ||
-              right.timestamp - left.timestamp ||
-              left.messageId.localeCompare(right.messageId),
-          );
-        const seenHits = new Set<string>();
-        const hits = sortedHits.filter((hit) => {
-          const identity = `${hit.sessionKey}\u0000${hit.sessionId}\u0000${hit.messageId}`;
-          if (seenHits.has(identity)) {
-            return false;
-          }
-          seenHits.add(identity);
-          return true;
+        const result = mergeSessionTranscriptSearchPages(targetResults, params.limit ?? 10, {
+          getPage: (page) => page,
+          compare: (left, right) =>
+            right.score - left.score ||
+            right.timestamp - left.timestamp ||
+            left.messageId.localeCompare(right.messageId),
+          identity: (hit) => `${hit.sessionKey}\u0000${hit.sessionId}\u0000${hit.messageId}`,
         });
         sessionMutationAuthorization?.assertCurrent();
-        respond(true, {
-          results: hits.slice(0, limit),
-          ...(archivedTranscriptsExcluded ? { archivedTranscriptsExcluded } : {}),
-          ...(targetResults.some((result) => result.indexing) ? { indexing: true } : {}),
-          ...(targetResults.some((result) => result.truncated) || hits.length > limit
-            ? { truncated: true }
-            : {}),
-        });
+        respond(true, result);
         return;
       }
       throw new Error("Session search scope changed while reading; retry the request");
@@ -360,70 +379,7 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       respond(false, undefined, sessionSearchError(error));
     }
   },
-  "sessions.list": createPreparedReadHandler((args) => {
-    const { params, client, context } = args;
-    const diagnostics = startSessionListDiagnostics(
-      args.respond,
-      args.req.method === "sessions.subscribe" ? "sessions.subscribe" : "sessions.list",
-      params,
-    );
-    const respondToCaller = diagnostics?.respond ?? args.respond;
-    try {
-      if (
-        !assertValidParams(params, validateSessionsListParams, "sessions.list", respondToCaller)
-      ) {
-        diagnostics?.finish("returned");
-        return undefined;
-      }
-      const projection = requireSessionRowProjection(context);
-      const pins = prepareSessionPinRead(args, params);
-      if (!pins.canFilter && params.pinned !== undefined) {
-        respondToCaller(
-          false,
-          undefined,
-          errorShape(ErrorCodes.FORBIDDEN, PERSONAL_PIN_PROFILE_REQUIRED),
-        );
-        diagnostics?.finish("returned");
-        return undefined;
-      }
-      const assertCurrent = () => {
-        args.sessionMutationAuthorization?.assertCurrent();
-        pins.assertCurrent?.();
-      };
-      return {
-        shareable: pins.shareable,
-        respond: respondToCaller,
-        assertCurrent,
-        beforeRespond: () => {
-          if (
-            client?.connId &&
-            !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS)
-          ) {
-            context.forgetConnectionAncestors(client.connId);
-          }
-        },
-        release: (outcome) => diagnostics?.finish(outcome),
-        run: async (respond) => {
-          await listProjectedSessions({
-            personalPins: await pins.read(),
-            projection,
-            opts: params,
-            context,
-            client,
-            acceptsSerializedJson: args.acceptsSerializedJson,
-            diagnostics,
-            onResult: (result) => {
-              assertCurrent();
-              respond(true, result);
-            },
-          });
-        },
-      };
-    } catch (error) {
-      diagnostics?.finish("threw");
-      throw error;
-    }
-  }),
+  "sessions.list": sessionsListHandler,
   "sessions.preview": defineValidatedGatewayHandler(
     "sessions.preview",
     validateSessionsPreviewParams,
@@ -609,4 +565,4 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
   ...sessionMaintenanceHandlers,
 };
 
-export const sessionsListHandler = sessionReadHandlers["sessions.list"]!;
+export { sessionsListHandler };

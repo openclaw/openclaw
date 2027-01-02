@@ -105,7 +105,32 @@ describe("Crabbox Control UI", () => {
     ]);
   });
   it.each([
+    { sessionId: "current", attached: true },
+    { sessionId: undefined, attached: false },
+    { sessionId: "", attached: false },
+    { sessionId: 12, attached: false },
+  ])(
+    "requires a valid session ID on the attachment while the session roster is pending: %o",
+    async ({ sessionId, attached }) => {
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ environments })
+        .mockResolvedValueOnce({
+          attachment: { environmentId: "worker-3", sessionId },
+          closed: false,
+          environment: environments[1],
+        });
+      const { machines } = await loadMachines(request, target);
+      expect(machines).toMatchObject([{ environmentId: "worker-3", attached }]);
+    },
+  );
+  it.each([
     { attachment: null },
+    {
+      attachment: { environmentId: "worker-3", sessionId: "current" },
+      closed: false,
+      environment: { id: "worker-3", worker: { providerId: "other" } },
+    },
     {
       attachment: { environmentId: "worker-3", sessionId: "other" },
       closed: false,
@@ -119,7 +144,7 @@ describe("Crabbox Control UI", () => {
     {
       attachment: { environmentId: "worker-3", sessionId: "current" },
       closed: false,
-      environment: environments[0],
+      environment: { ...environments[1], id: "worker-4" },
     },
     new Error("Not available"),
   ])("keeps unattached workers visible without offering attachment actions: %o", async (status) => {

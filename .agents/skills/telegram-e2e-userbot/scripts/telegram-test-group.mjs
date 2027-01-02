@@ -1,17 +1,14 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { runCommand, sanitizeChildEnvironment } from "./run-mock-sut-user-e2e.mjs";
 import { withTelegramRun } from "./telegram-run-scope.mjs";
-import { telegramPythonArgs } from "./telegram-runtime.mjs";
-
-const USER_DRIVER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "user-driver.py");
+import { telegramDriverResult, USER_DRIVER_PATH } from "./telegram-runtime.mjs";
 
 // Runs one run-owned fixture's driver setup and chains its cleanup ahead of the
 // credential release, so every exit path deletes it under the same lease.
 async function ownTelegramFixture(
   credential,
-  { kind, evidenceKey, prepare, cleanup, runCommandImpl, timeoutMs = 60_000 },
+  { kind, evidenceKey, prepare, cleanup, runCommandImpl },
 ) {
   const evidence = { setup: { status: "started" }, cleanup: { status: "pending" } };
   credential[evidenceKey] = evidence;
@@ -19,19 +16,14 @@ async function ownTelegramFixture(
   let releasing;
   const run = async (args) => {
     credential.assertLeaseHealthy();
-    const result = await runCommandImpl(
-      "uv",
-      telegramPythonArgs(credential.driverEnv, USER_DRIVER_PATH, ...args, "--json"),
-      {
-        cwd: process.cwd(),
-        env: { ...sanitizeChildEnvironment(), ...credential.driverEnv },
-        timeoutMs,
-      },
-    );
-    if (result.status !== 0 || result.timedOut) {
-      throw new Error(`Telegram test ${kind} ${args[0]} failed: ${result.stderr || result.stdout}`);
-    }
-    return JSON.parse(result.stdout);
+    const result = await runCommandImpl(process.execPath, [USER_DRIVER_PATH, ...args, "--json"], {
+      cwd: process.cwd(),
+      env: { ...sanitizeChildEnvironment(), ...credential.driverEnv },
+      // Every creation step can wait out a Telegram rate limit before it is refused.
+      timeoutMs: 300_000,
+    });
+    credential.assertLeaseHealthy();
+    return telegramDriverResult(result, `Telegram test ${kind} ${args[0]} failed`);
   };
   credential.release = () => {
     releasing ??= (async () => {
@@ -44,8 +36,13 @@ async function ownTelegramFixture(
             whenUnhealthy: credential.whenLeaseUnhealthy,
           },
         });
-        if (evidence.cleanup.ok !== true)
-          throw new Error(`Telegram ${kind} cleanup was not confirmed.`);
+        if (evidence.cleanup.ok !== true) {
+          throw new Error(
+            [`Telegram ${kind} cleanup was not confirmed.`, evidence.cleanup.error]
+              .filter(Boolean)
+              .join(" "),
+          );
+        }
       } catch (error) {
         evidence.cleanup = { ...evidence.cleanup, status: "failed", error: error.message };
         if (kind === "forum" && credential.driverEnv.TELEGRAM_USER_DRIVER_STATE_DIR) {
@@ -132,7 +129,6 @@ export async function prepareTelegramTestDmTopic(credential, { runCommandImpl = 
     prepare: ["prepare-dm-topic"],
     cleanup: "cleanup-dm-topic",
     runCommandImpl,
-    timeoutMs: 180_000,
   });
   if (!Number.isSafeInteger(topic.forumTopicId) || topic.forumTopicId < 1) {
     throw new Error("Telegram DM topic setup returned an invalid topic identity.");
