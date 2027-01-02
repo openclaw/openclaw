@@ -332,6 +332,7 @@ export function createRealtimeVoiceBridgeSession(
     providerConfig: params.providerConfig,
     audioFormat: params.audioFormat,
     instructions: params.instructions,
+    ...(params.talkHistory ? { talkHistory: params.talkHistory } : {}),
     language: params.language,
     autoRespondToAudio: params.autoRespondToAudio,
     interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,

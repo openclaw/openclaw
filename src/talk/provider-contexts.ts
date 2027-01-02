@@ -30,6 +30,11 @@ export type RealtimeVoiceBridgeCreateRequest = RealtimeVoiceBridgeCallbacks & {
   providerConfig: RealtimeVoiceProviderConfig;
   audioFormat?: RealtimeVoiceAudioFormat;
   instructions?: string;
+  /** Alternative to quoted history in instructions, never additive. */
+  talkHistory?: {
+    items: readonly { role: "user" | "assistant"; text: string }[];
+    baseInstructions: string;
+  };
   language?: string;
   autoRespondToAudio?: boolean;
   interruptResponseOnInputAudio?: boolean;
