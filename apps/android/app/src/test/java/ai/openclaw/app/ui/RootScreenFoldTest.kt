@@ -61,10 +61,12 @@ import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -82,6 +84,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeWithVelocity
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
@@ -653,6 +656,46 @@ class RootScreenFoldTest {
       emit(listOf(testFold(Rect(0, 420, view.width, 440))))
       assertEquals(position, scroll.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value())
       composeRule.onNodeWithText("Android QA").assertIsDisplayed()
+    }
+  }
+
+  @Test
+  fun openingTheDrawerClosesTheKeyboardAndKeepsTheDraft() {
+    withRoot(completed = true, destination = HomeDestination.Chat) {
+      val imm = shadowOf(view.context.getSystemService(InputMethodManager::class.java))
+      val inComposer = hasAnyAncestor(hasTestTag("chat-composer-surface"))
+      val editor = composeRule.onNode(hasSetTextAction() and inComposer)
+      val drawer = composeRule.onNodeWithTag("sidebar-new-chat")
+      val mainRoot = composeRule.onNode(isRoot() and hasAnyDescendant(hasTestTag("chat-composer-surface")))
+      editor.performClick().performTextReplacement("Keep this draft")
+      mainRoot.performTouchInput { down(Offset(5f, 300f)) }
+      for (x in listOf(150f, 340f)) mainRoot.performTouchInput { moveTo(Offset(x, 300f), delayMillis = 100) }
+      val dragged = windowBounds(composeRule.onNodeWithTag("sidebar-drawer"))
+      assertTrue("The swipe must drag the drawer past halfway", dragged.left < 0 && dragged.right > dragged.width() / 2)
+      for (x in listOf(150f, 20f)) mainRoot.performTouchInput { moveTo(Offset(x, 300f), delayMillis = 100) }
+      mainRoot.performTouchInput { up() }
+      drawer.assertIsNotDisplayed()
+      editor.assertIsFocused().assertTextEquals("Keep this draft")
+      assertTrue("A swipe dragged past halfway and back must keep the keyboard", imm.isSoftInputVisible)
+      val openings =
+        listOf<() -> Unit>(
+          { composeRule.onNodeWithContentDescription("Show Sidebar").performClick() },
+          { mainRoot.performTouchInput { swipeRight(startX = 5f, endX = 400f) } },
+        )
+      for (open in openings) {
+        editor.performClick().assertIsFocused()
+        assertTrue("The composer must have opened the keyboard", imm.isSoftInputVisible)
+        open()
+        drawer.assertIsDisplayed()
+        editor.assertIsNotFocused()
+        assertFalse("The drawer must not open behind the keyboard", imm.isSoftInputVisible)
+        composeRule.onNodeWithTag("sidebar-search").performClick()
+        drawer.assertIsNotDisplayed()
+        composeRule.onNode(hasSetTextAction() and !inComposer).assertIsFocused()
+        assertTrue("The closing drawer must leave the search page its keyboard", imm.isSoftInputVisible)
+        composeRule.onNodeWithContentDescription("Close search").performClick()
+        editor.assertIsDisplayed().assertTextEquals("Keep this draft")
+      }
     }
   }
 
