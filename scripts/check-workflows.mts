@@ -689,8 +689,6 @@ function cachedPrekAvailable(
   ) {
     return false;
   }
-  // Let prek resolve its private checkout key. In 0.6.2 validate-config
-  // without --full skips uncached repos with a warning and still exits 0.
   const config = probe("validate-config", file);
   if (config.status !== 0) {
     return false;

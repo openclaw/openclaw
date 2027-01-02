@@ -1237,8 +1237,6 @@ function nearestCacheParent(dir: string) {
   return parent;
 }
 
-// Prek resolves the repository before it reuses an installed hook. Its
-// checkout marker and the compiled Go environment can be restored separately.
 function hasPrekCheckout(home: string, hook: GoHook) {
   const repos = join(home, "repos");
   if (!lstatSync(repos, { throwIfNoEntry: false })?.isDirectory()) {
