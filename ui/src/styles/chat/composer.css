@@ -1982,7 +1982,7 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   visibility: hidden;
 }
 
-[data-model-pending] .chat-controls__effort-picker--reserved {
+.chat-controls__model[data-model-pending] .chat-controls__effort-picker--reserved {
   position: relative;
   display: block;
   visibility: visible;

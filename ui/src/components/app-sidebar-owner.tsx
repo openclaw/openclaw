@@ -38,7 +38,7 @@ import {
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
-import { loadSidebarPagination } from "./session-data-events.ts";
+import { hasSidebarListFilter, loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -493,6 +493,9 @@ export class AppSidebarOwner
         <LazyCatalog {...props} />
       </Boundary>
     );
+    const listPending = () =>
+      !host().sessionData.sessionsResult ||
+      (!hasSidebarListFilter(host()) && !host().context.sessions.canonicalListReady);
     const NativeList = () => (
       <>
         <SidebarReady />
@@ -503,7 +506,7 @@ export class AppSidebarOwner
             !host().sessionData.sessionsStartingUp &&
             !host().context.sessions.state.error &&
             !groups().sections.some((section) => section.totalRowCount > 0) &&
-            (!host().context.sessions.canonicalListReady || !host().sessionData.sessionsResult)
+            listPending()
           }
         >
           <GatewaySidebarRows />
@@ -511,6 +514,8 @@ export class AppSidebarOwner
         <SessionList
           host={host()}
           empty={
+            !listPending() &&
+            !host().sessionData.sessionsLoading &&
             visibleSessions().length === 0 &&
             (host().sessionsStatusFilter !== "active" ||
               !host().sessionData.sessionsResult?.hasMore)
