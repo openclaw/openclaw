@@ -67,6 +67,12 @@ class ToolActivityPresentationTest {
   }
 
   @Test
+  fun `a running step names its file or command`() {
+    assertEquals("Reading a.md", runningToolLabel(tool("read", buildJsonObject { put("path", "notes/a.md") })))
+    assertEquals("Running npm test", runningToolLabel(tool("bash", buildJsonObject { put("command", "npm test") })))
+  }
+
+  @Test
   fun `command row omits tool name and shell wrapper`() {
     val tool =
       tool(
@@ -132,78 +138,19 @@ class ToolActivityPresentationTest {
   }
 
   @Test
-  fun `error flag makes blank result expandable with web failure copy`() {
-    val presentation = completedToolResultPresentation(tool("read", isError = true))
-
-    assertEquals(true, presentation.expandable)
-    assertEquals("Tool error", presentation.outputLabel)
-    assertEquals("No output — tool failed.", presentation.output)
-    assertEquals("Failed", presentation.outcome)
-  }
-
-  @Test
-  fun `command errors preserve result and expose failure presentation`() {
-    val presentation =
-      completedToolResultPresentation(tool("exec", result = "permission denied", isError = true))
-
-    assertEquals(true, presentation.expandable)
-    assertEquals("Tool error", presentation.outputLabel)
-    assertEquals("permission denied", presentation.output)
-    assertEquals("Failed", presentation.outcome)
-  }
-
-  @Test
-  fun `prepared outcomes override raw errors in result and progress presentation`() {
-    val outcomes =
-      listOf(
-        Triple("skipped", "Skipped", false),
-        Triple("blocked", "Blocked", false),
-        Triple("failed", "Failed", true),
-        Triple("completed", null, false),
-        Triple(null, null, false),
-      )
-    for ((status, outcome, failed) in outcomes) {
-      for (rawError in listOf(false, true)) {
-        for (result in listOf(null, "Result detail")) {
-          val call =
-            tool("exec", result = result, isError = rawError).copy(
-              activity = ChatAgentActivity("exec-id", "tool", "end", "Check draft", status = status),
-              activityPrepared = true,
-            )
-          val presentation = completedToolResultPresentation(call)
-          assertEquals(result != null || failed, presentation.expandable)
-          assertEquals(if (failed) "Tool error" else null, presentation.outputLabel)
-          assertEquals(result ?: if (failed) "No output — tool failed." else null, presentation.output)
-          assertEquals(outcome, presentation.outcome)
-          val receipt = if (failed) "Progress update failed" else outcome ?: "Progress cleared"
-          assertEquals(receipt, progressReceiptLabel(call.copy(name = "progress_card")))
-        }
-      }
-    }
-  }
-
-  @Test
-  fun `command without text or output remains nonexpandable and neutral`() {
-    val presentation = completedToolResultPresentation(tool("exec"))
-
-    assertEquals(false, presentation.expandable)
-    assertEquals(null, presentation.outputLabel)
-    assertEquals(null, presentation.output)
-    assertEquals(null, presentation.outcome)
-  }
-
-  @Test
-  fun `commands remain inspectable without output`() {
-    val commands = listOf("mkdir -p reports\ncp report.txt reports/", "printf '%s' " + "long-argument".repeat(40))
-    for (command in commands) {
-      for (result in listOf(null, "", " \n\t")) {
-        val call = tool("exec", arguments = buildJsonObject { put("command", command) }, result = result)
-        val presentation = completedToolResultPresentation(call)
-        assertEquals(true, presentation.expandable)
-        assertEquals(command, completedCommandText(call, singleLine = false))
-        assertEquals(null, presentation.output)
-        assertEquals(null, presentation.outcome)
-      }
+  fun `a step states only the outcome and duration the Gateway reported`() {
+    fun status(
+      tool: ChatToolActivity,
+      settled: Boolean = true,
+    ) = ChatActivityStep.Tool("step", tool, running = false, settled = settled).status()
+    val command = tool("exec", buildJsonObject { put("command", "npm test") })
+    assertEquals("Done · 4s", status(command.copy(durationMs = 4_000)))
+    assertEquals("Exit 1 · 3s", status(command.copy(isError = true, exitCode = 1, durationMs = 3_000)))
+    assertEquals("Failed", status(command.copy(isError = true)))
+    assertEquals(null, status(command, settled = false))
+    listOf("skipped" to "Skipped", "blocked" to "Blocked", "failed" to "Failed", "completed" to "Done", null to null).forEach { (reported, shown) ->
+      val prepared = command.copy(isError = true, activityPrepared = true, activity = ChatAgentActivity("exec-id", "tool", "end", "Check draft", status = reported))
+      assertEquals(shown, status(prepared))
     }
   }
 

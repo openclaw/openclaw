@@ -16,18 +16,13 @@ import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.provider.Settings
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -301,98 +296,6 @@ class SidebarCatalogGroupingTest {
   }
 
   @Test
-  fun inlinePageDragSkipsHiddenPagesWhileEditKeepsTheFullOrder() {
-    val app = RuntimeEnvironment.getApplication() as NodeApp
-    val originalAnimatorScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
-    val prefs = SecurePrefs(app, app.getSharedPreferences("sidebar-pages-${UUID.randomUUID()}", Context.MODE_PRIVATE))
-    val runtime = NodeRuntime(app, prefs, NodeRuntimeMode.ScreenshotFixture)
-    val viewModel = MainViewModel(app, prefs, SavedStateHandle())
-    val viewModels = ViewModelStore().apply { put("sidebar", viewModel) }
-    val dragStates = mutableListOf<Boolean>()
-    val dragOnePageDown: TouchInjectionScope.() -> Unit = {
-      down(center)
-      advanceEventTime(viewConfiguration.longPressTimeoutMillis + 1L)
-      moveBy(Offset(0f, 52.dp.toPx()))
-      up()
-    }
-
-    try {
-      Settings.Global.putFloat(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
-      prefs.setSidebarPageOrder(listOf("agents", "work", "home", "skills", "threads"))
-      prefs.setSidebarVisiblePages(listOf("agents", "home", "skills", "threads"))
-      ReflectionHelpers.getField<MutableStateFlow<NodeRuntime?>>(viewModel, "runtimeRef").value = runtime
-      composeRule.setContent {
-        ClawDesignTheme {
-          OpenClawSidebar(
-            viewModel = viewModel,
-            agents = emptyList(),
-            selectedAgentId = "main",
-            sessions = emptyList(),
-            activeSessionKey = "main",
-            activeDestination = null,
-            connection = GatewayConnectionDisplay(false, "Offline", null),
-            visible = true,
-            showCloseButton = false,
-            onClose = {},
-            onDragActiveChange = { dragStates += it },
-            onNewSession = {},
-            onSelectAgent = {},
-            onSelectSession = {},
-            onSelectCatalogSession = {},
-            onCreateCatalogSession = {},
-            onSelectDestination = {},
-          )
-        }
-      }
-      composeRule.onNodeWithText("Overview").assertDoesNotExist()
-      composeRule.onNodeWithText("Home").assertIsDisplayed()
-      composeRule.onNodeWithText("Agents").assertIsDisplayed().performTouchInput(dragOnePageDown)
-
-      composeRule.runOnIdle {
-        assertEquals(listOf(true, false), dragStates)
-        assertEquals(
-          listOf("home", "work", "agents", "skills", "threads", "automations", "usage", "terminal", "desktop"),
-          prefs.sidebarPageOrder.value,
-        )
-      }
-      val homeTop =
-        composeRule
-          .onNodeWithText("Home")
-          .fetchSemanticsNode()
-          .boundsInRoot.top
-      val agentsTop =
-        composeRule
-          .onNodeWithText("Agents")
-          .fetchSemanticsNode()
-          .boundsInRoot.top
-      assertTrue("One drag must move Agents below the next visible page", homeTop < agentsTop)
-
-      composeRule.onNodeWithTag("sidebar-pages-menu").performClick()
-      composeRule.onNodeWithText("Edit pinned items").performScrollTo().performClick()
-      composeRule.onNodeWithText("EDIT PINNED ITEMS").performScrollTo().assertIsDisplayed()
-      composeRule
-        .onNodeWithText("Overview")
-        .performScrollTo()
-        .assertIsDisplayed()
-        .performTouchInput(dragOnePageDown)
-      composeRule.runOnIdle {
-        assertEquals(
-          listOf("home", "agents", "work", "skills", "threads", "automations", "usage", "terminal", "desktop"),
-          prefs.sidebarPageOrder.value,
-        )
-        assertEquals(listOf("agents", "home", "skills", "threads"), prefs.sidebarVisiblePages.value)
-      }
-    } finally {
-      viewModels.clear()
-      try {
-        closeNodeRuntimeTestFixture(runtime)
-      } finally {
-        Settings.Global.putString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, originalAnimatorScale)
-      }
-    }
-  }
-
-  @Test
   fun catalogRefreshKeepsPinnedSessionsWhileDeduplicatingRecent() {
     val app = RuntimeEnvironment.getApplication() as NodeApp
     val originalAnimatorScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
@@ -428,10 +331,10 @@ class SidebarCatalogGroupingTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
             onClose = {},
-            onDragActiveChange = {},
+            onOpenSessionActions = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = { selectedSessionKey = it.key },
             onSelectCatalogSession = {},
@@ -440,10 +343,8 @@ class SidebarCatalogGroupingTest {
           )
         }
       }
-      composeRule.onNodeWithText("Pinned").performScrollTo().performClick()
       composeRule.onNodeWithText("Pinned catalog session").performScrollTo().assertIsDisplayed()
       composeRule.onNodeWithText("No sessions").assertDoesNotExist()
-      composeRule.onNodeWithText("Recent").performScrollTo().performClick()
       composeRule.onNodeWithText("Catalog recent session").performScrollTo().assertIsDisplayed()
 
       composeRule.runOnIdle {
@@ -517,10 +418,10 @@ class SidebarCatalogGroupingTest {
             activeDestination = null,
             connection = GatewayConnectionDisplay(false, "Offline", null),
             visible = true,
-            showCloseButton = false,
             onClose = {},
-            onDragActiveChange = {},
+            onOpenSessionActions = {},
             onNewSession = {},
+            onOpenSearch = {},
             onSelectAgent = {},
             onSelectSession = {},
             onSelectCatalogSession = {},

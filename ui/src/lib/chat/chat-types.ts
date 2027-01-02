@@ -224,14 +224,15 @@ export type ChatQueueItem = {
   localCommandName?: string;
   widgetPrompt?: true;
   pendingRunId?: string;
-  offlineTarget?: "captured" | "guarded";
+  offlineTarget?: "captured";
   waitingForInjection?: true;
+  paused?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
-  retryAbortedAttempt?: string;
   retryLifecycleRevision?: string | null;
   supersededFailureRunId?: string;
+  replacesQueued?: string;
   queueMode?: QueueMode;
   intent?: ChatSendIntent;
   sessionId?: string;

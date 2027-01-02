@@ -24,6 +24,7 @@ import {
   listUserProfileAuthLinksAsync,
   readUserProfileAuthLinksAsync,
 } from "../../state/user-model-accounts.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareChatAccountSelection } from "./chat-account-selection.js";
 import type {
   ChatMetadataReadParams,
@@ -267,6 +268,7 @@ export function createGatewayChatMetadataRuntime(params: {
                 cfg: generation.facts.config,
                 agentId,
                 includeArgs: true,
+                provider: INTERNAL_MESSAGE_CHANNEL,
                 scope: "text",
               })
             ).commands;

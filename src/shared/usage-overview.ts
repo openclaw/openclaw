@@ -6,7 +6,7 @@ import {
 import type { UsageDailyBucket } from "../infra/session-cost-usage.types.js";
 import { createUsageAggregateAccumulator, UNKNOWN_USAGE_CREATOR_KEY } from "./usage-aggregates.js";
 import { createUsageCalendar, type UsageCalendar } from "./usage-calendar.js";
-import { hasExactCreatorModelSelection } from "./usage-creator-model.js";
+import { createCreatorModelUsage, hasExactCreatorModelSelection } from "./usage-creator-model.js";
 import { extractQueryTerms } from "./usage-query.js";
 import {
   sessionRowTotals,
@@ -446,7 +446,7 @@ function creatorModelUsage(
   if (!hasExactCreatorModelSelection(pair)) {
     return { ...pair, unavailable: true };
   }
-  const tokensByCreator = new Map<string, number>();
+  const comparison = createCreatorModelUsage(pair);
   for (const { creatorKey = UNKNOWN_USAGE_CREATOR_KEY, usage, computing } of rows) {
     if (computing || usage?.refreshing || usage?.staleSince !== undefined) {
       return { ...pair, unavailable: true };
@@ -463,10 +463,10 @@ function creatorModelUsage(
         continue;
       }
       const amount = "tokens" in entry ? entry.tokens : entry.totals.totalTokens;
-      tokensByCreator.set(creatorKey, (tokensByCreator.get(creatorKey) ?? 0) + amount);
+      comparison.add(creatorKey, amount, entry.provider);
     }
   }
-  return { ...pair, rows: Array.from(tokensByCreator, ([key, tokens]) => ({ key, tokens })) };
+  return comparison.finish();
 }
 
 export function selectUsageOverviewPage(params: {
@@ -641,18 +641,7 @@ export function buildUsageOverview(params: {
   const aggregates = accumulator.finish();
   overview.selectedSessionCount = aggregates.sessionCount ?? 0;
   if (days.size) {
-    for (const creator of aggregates.byCreator ?? []) {
-      creator.daily = creator.daily.filter((day) => days.has(day.date));
-      creator.totals = createEmptyCostUsageTotals();
-      for (const day of creator.daily) {
-        addCostUsageTotals(creator.totals, day);
-      }
-      creator.sessionCount = creator.sessionActivity.reduce(
-        (count, activity) =>
-          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
-        0,
-      );
-    }
+    scopeCreatorUsageToDays(aggregates, days);
   }
   return {
     sessions: usageOverviewPage(roster, options).map(toRow),
@@ -660,6 +649,21 @@ export function buildUsageOverview(params: {
     aggregates,
     overview,
   };
+}
+
+function scopeCreatorUsageToDays(aggregates: SessionsUsageAggregates, days: ReadonlySet<string>) {
+  for (const creator of aggregates.byCreator ?? []) {
+    creator.daily = creator.daily.filter((day) => days.has(day.date));
+    creator.totals = createEmptyCostUsageTotals();
+    for (const day of creator.daily) {
+      addCostUsageTotals(creator.totals, day);
+    }
+    creator.sessionCount = creator.sessionActivity.reduce(
+      (count, activity) =>
+        count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
+      0,
+    );
+  }
 }
 
 function addOverviewHours(
@@ -793,18 +797,7 @@ export function buildSummedUsageOverview(params: {
     const totals = scoped.totalsForDays(days);
     const matchedAggregates = scoped.finish();
     view.selectedSessionCount = matchedAggregates.sessionCount ?? 0;
-    for (const creator of matchedAggregates.byCreator ?? []) {
-      creator.daily = creator.daily.filter((day) => days.has(day.date));
-      creator.totals = createEmptyCostUsageTotals();
-      for (const day of creator.daily) {
-        addCostUsageTotals(creator.totals, day);
-      }
-      creator.sessionCount = creator.sessionActivity.reduce(
-        (count, activity) =>
-          count + (activity.dates.some((day) => days.has(day)) ? activity.sessionCount : 0),
-        0,
-      );
-    }
+    scopeCreatorUsageToDays(matchedAggregates, days);
     const rowsByKey = new Map(params.rows.map((row) => [usageOverviewRowKey(row), row]));
     return {
       sessions: params.pageKeys.flatMap((key) => {

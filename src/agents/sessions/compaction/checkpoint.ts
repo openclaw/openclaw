@@ -718,7 +718,7 @@ export function fitColdHistory(
   shortenRole("toolResult", SHORTENED_TOOL_RESULT_CHARS, historyBudget);
   for (let index = 0; index < history.length && tokens > historyBudget; index += 1) {
     const { id, message } = history[index]!;
-    if (message.role !== "toolResult") {
+    if (message.role !== "toolResult" || keepWhole.has(messages[index]!)) {
       continue;
     }
     const stub: AgentMessage = {

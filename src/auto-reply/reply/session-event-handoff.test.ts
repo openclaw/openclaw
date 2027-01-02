@@ -1585,6 +1585,37 @@ describe("session event requester origin", () => {
       expect(readSessionEventTargetTurnSender(target)?.senderName).toBe("Alice");
     }));
 
+  it.for(["ordinary", "mcp", "scheduled"] as const)(
+    "preserves the model-policy origin facts for a completed %s result",
+    async (kind, { receiptState: { env }, signal }) => {
+      const target = await withCaller(
+        { runId: `completion-${kind}`, scheduled: kind === "scheduled" ? true : undefined },
+        () => captureTarget("main", sessionKey, { env, retainScheduledOrigin: true }),
+      );
+      const receipt = enqueueEvent("Finished result", {
+        ...eventScope,
+        source: "exec",
+        expectedTarget: target,
+        execResultStored: true,
+        mcpTask: kind === "mcp" ? true : undefined,
+      });
+      await expect(withinTest(receipt.settled, signal)).resolves.toMatchObject({
+        error: expect.stringContaining("Unexpected reply dispatch"),
+      });
+      expect(dispatch).toHaveBeenCalledOnce();
+      const call = dispatch.mock.calls[0]?.[0];
+      expect(call?.ctx.InputProvenance).toMatchObject({
+        kind: "internal_system",
+        sourceTool: "exec",
+      });
+      expect(call?.ctx.InputProvenance?.mcpTask).toBe(kind === "mcp" ? true : undefined);
+      expect(call?.replyOptions?.internalEventExecution?.execCompletion).toBe(true);
+      expect(call?.replyOptions?.internalEventExecution?.scheduledOrigin).toBe(
+        kind === "scheduled" ? true : undefined,
+      );
+    },
+  );
+
   it.for(originCases)(
     "%s",
     async ([_name, opts, expectedOrigin], { receiptState: { env, storePath }, signal }) => {
