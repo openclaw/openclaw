@@ -184,6 +184,99 @@ export const pluginStatePublication = {
   subscribeFacts: publication.subscribeFacts,
 };
 
+type ReceiptNamespaceIndex = {
+  readonly namespaces: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly hasUnparsedKey: boolean;
+};
+
+const dependencyPublicationKeysCache = new WeakMap<PluginStateReadDependency, readonly string[]>();
+const receiptNamespacesCache = new WeakMap<Receipt, ReceiptNamespaceIndex>();
+
+function addReceiptNamespace(
+  namespaces: Map<string, Set<string>>,
+  pluginId: string,
+  namespace: string,
+): void {
+  let entries = namespaces.get(pluginId);
+  if (!entries) {
+    entries = new Set<string>();
+    namespaces.set(pluginId, entries);
+  }
+  entries.add(namespace);
+}
+
+function getReceiptNamespaceIndex(receipt: Receipt): ReceiptNamespaceIndex {
+  let cached = receiptNamespacesCache.get(receipt);
+  if (!cached) {
+    const namespaces = new Map<string, Set<string>>();
+    let hasUnparsedKey = false;
+    for (const [key, fact] of receipt.facts) {
+      if (fact.kind === "postimage") {
+        addReceiptNamespace(namespaces, fact.value.plugin_id, fact.value.namespace);
+        continue;
+      }
+      try {
+        const parsed: unknown = JSON.parse(key);
+        if (
+          Array.isArray(parsed) &&
+          parsed.length === 3 &&
+          typeof parsed[0] === "string" &&
+          typeof parsed[1] === "string" &&
+          typeof parsed[2] === "string"
+        ) {
+          addReceiptNamespace(namespaces, parsed[0], parsed[1]);
+        } else {
+          hasUnparsedKey = true;
+        }
+      } catch {
+        hasUnparsedKey = true;
+      }
+    }
+    cached = { namespaces, hasUnparsedKey };
+    receiptNamespacesCache.set(receipt, cached);
+  }
+  return cached;
+}
+
+function dependencyMatchesReceiptFacts(
+  dependency: PluginStateReadDependency,
+  facts: Receipt["facts"],
+): boolean {
+  if (Object.isFrozen(dependency) && Object.isFrozen(dependency.keys)) {
+    let cached = dependencyPublicationKeysCache.get(dependency);
+    if (!cached) {
+      cached = dependency.keys.map((key) =>
+        pluginStatePublicationKey({
+          plugin_id: dependency.pluginId,
+          namespace: dependency.namespace,
+          entry_key: key,
+        }),
+      );
+      dependencyPublicationKeysCache.set(dependency, cached);
+    }
+    for (const pubKey of cached) {
+      if (facts.has(pubKey)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const key of dependency.keys) {
+    if (
+      facts.has(
+        pluginStatePublicationKey({
+          plugin_id: dependency.pluginId,
+          namespace: dependency.namespace,
+          entry_key: key,
+        }),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function recordPluginStateReadDependency(
   dependency: PluginStateReadDependency,
   source?: ReadSource,
@@ -199,10 +292,19 @@ export function recordPluginStateReadDependency(
   if (capture.keyCount > 10_000) {
     throw new Error("Plugin state ownership reads exceeded 10,000 dependency keys");
   }
+  const recorded: PluginStateReadDependency =
+    Object.isFrozen(dependency) && Object.isFrozen(dependency.keys)
+      ? dependency
+      : Object.freeze({
+          ...(dependency.identity !== undefined ? { identity: dependency.identity } : {}),
+          pluginId: dependency.pluginId,
+          namespace: dependency.namespace,
+          keys: Object.freeze([...dependency.keys]),
+        });
   if (capture.dependencies) {
-    capture.dependencies.push(dependency);
+    capture.dependencies.push(recorded);
   } else {
-    capture.dependencies = [dependency];
+    capture.dependencies = [recorded];
     activeReadCaptures.add(capture);
   }
   if (source) {
@@ -218,27 +320,39 @@ export function pluginStateReadDependenciesAffected(
   dependencies: readonly PluginStateReadDependency[],
   change: PluginStateChange,
 ): boolean {
-  if (change.kind === "pending" || change.kind === "settled") {
+  if (change.kind === "pending" || change.kind === "settled" || dependencies.length === 0) {
     return false;
   }
-  const identity = change.kind === "committed" ? change.receipt.source.identity : change.identity;
-  return dependencies.some((dependency) => {
-    if (dependency.identity !== undefined && dependency.identity !== identity) {
+  if (change.kind === "committed") {
+    if (change.receipt.facts.size === 0) {
       return false;
     }
-    if (change.kind === "committed") {
-      return dependency.keys.some((key) =>
-        change.receipt.facts.has(
-          pluginStatePublicationKey({
-            plugin_id: dependency.pluginId,
-            namespace: dependency.namespace,
-            entry_key: key,
-          }),
-        ),
-      );
+    const identity = change.receipt.source.identity;
+    const affected = getReceiptNamespaceIndex(change.receipt);
+    for (const dependency of dependencies) {
+      if (dependency.identity !== undefined && dependency.identity !== identity) {
+        continue;
+      }
+      if (
+        !affected.hasUnparsedKey &&
+        !affected.namespaces.get(dependency.pluginId)?.has(dependency.namespace)
+      ) {
+        continue;
+      }
+      if (dependencyMatchesReceiptFacts(dependency, change.receipt.facts)) {
+        return true;
+      }
     }
-    return change.kind === "unknown";
-  });
+    return false;
+  }
+  const identity = change.identity;
+  for (const dependency of dependencies) {
+    if (dependency.identity !== undefined && dependency.identity !== identity) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 export async function capturePluginStateReadDependencies<T>(read: () => Promise<T>) {
