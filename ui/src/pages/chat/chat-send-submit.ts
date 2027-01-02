@@ -1041,7 +1041,6 @@ async function submitChat(
             ...(pendingSettings ? { pendingSettings } : {}),
             restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
             routingSessionKey: submittedSessionKey,
-            storageMode: admittedDurably ? "durable" : "memory",
           }),
       );
     } catch (err) {

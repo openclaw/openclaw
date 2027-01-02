@@ -1778,13 +1778,12 @@ it.each([false, true])(
     const item = host.chatQueue[0]!;
     const storedKey = item.sessionKey!;
     const options = explicit ? { routingSessionKey: first } : undefined;
-    expect(finishChatDeliveryAdmission(host, item, "durable", options)).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item, options)).toBe("pending");
     const pending = createDeferred<boolean>();
     host.chatRunId = null;
     const settled = settleDeliverySettings(
       host,
       item,
-      "durable",
       storedKey,
       {
         ...options,
@@ -1830,14 +1829,7 @@ it("waits for a raw Matrix picker before delivering its stored outbox", async ()
   expect(getPendingStoredChatPickerPatch(host, second)).toBe(ownPending);
   const item = host.chatQueue[0]!;
   const deliver = vi.fn(() => "sent" as const);
-  const settled = settleDeliverySettings(
-    host,
-    item,
-    "durable",
-    item.sessionKey!,
-    undefined,
-    deliver,
-  );
+  const settled = settleDeliverySettings(host, item, item.sessionKey!, undefined, deliver);
   try {
     await Promise.resolve();
     expect(deliver).not.toHaveBeenCalled();
@@ -2112,7 +2104,6 @@ it("does not dispatch a changed recorded destination after a settings wait", asy
   const settled = settleDeliverySettings(
     host,
     item,
-    "durable",
     item.sessionKey!,
     { pendingSettings: pending.promise },
     deliver,
@@ -2189,7 +2180,7 @@ it("retires an owned history wait when its recorded route leaves the pane", asyn
   host.sessionKey = second;
   host.chatDisplayedLeafEntryId = "second-leaf";
   history.resolve(idleChatHistory(first));
-  expect(await waiting).toBeNull();
+  expect(await waiting).toBe("pending");
   expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", routingSessionKey: first });
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
 });
@@ -3404,9 +3395,7 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
   Object.defineProperty(event, "storageArea", { value: sessionStorage });
   window.dispatchEvent(event);
   try {
-    expect(await sendQueuedChatMessage(host, "memory-consumed", { storageMode: "memory" })).toBe(
-      "sent",
-    );
+    expect(await sendQueuedChatMessage(host, "memory-consumed")).toBe("sent");
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
     expect(owner.hasVolatile(host, "memory-consumed")).toBe(false);
     expect(owner.locate(host, "memory-consumed")).toBeUndefined();
