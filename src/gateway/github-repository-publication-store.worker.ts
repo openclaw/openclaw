@@ -25,12 +25,10 @@ import {
   readRepositoryGitHubPublicationInputInDatabase,
 } from "./github-repository-publication-read.worker.js";
 import {
-  terminalRepositoryGitHubPublication,
-  retryableRepositoryGitHubPublication,
-} from "./github-repository-publication-store.js";
-import {
   checkRepositoryGitHubPublication as checked,
   repositoryGitHubPublicationDigest,
+  retryableRepositoryGitHubPublication,
+  terminalRepositoryGitHubPublication,
 } from "./github-repository-publication.kernel.js";
 
 const checkpointColumns = [
