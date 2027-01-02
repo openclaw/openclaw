@@ -167,7 +167,7 @@ const skillDecorations = StateField.define<ReturnType<typeof decorations>>({
             /^[ \t]/u.test(line.text) ||
             /^ {0,3}(?:[\d>#*+_=:-]|`{3,}|~{3,})/u.test(line.text) ||
             /[\r\n]/u.test(removed + added))) ||
-        /[$`~\\[\]!|]/u.test(
+        /[$/`~\\[\]!|]/u.test(
           doc.sliceString(Math.max(0, from - 1), from) + doc.sliceString(to, to + 1),
         ) ||
         / {4}/u.test(transaction.newDoc.sliceString(Math.max(0, newFrom - 3), newTo + 3));

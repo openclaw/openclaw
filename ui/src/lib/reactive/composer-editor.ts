@@ -141,7 +141,7 @@ export function createReferenceComposerBinding(
         : undefined;
       startsGroup = false;
       const standalone = isStandaloneInsertion(inputType);
-      if (standalone || !hasCompletedSkill()) {
+      if (standalone || journal.length || !hasCompletedSkill()) {
         entryHistory = snapshot();
         if (previousInput) {
           const history = inputType?.startsWith("history");

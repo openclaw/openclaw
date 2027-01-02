@@ -727,22 +727,27 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).not.toHaveBeenCalled();
     });
 
-    it("keeps both pastes undoable when a skill follows a URL", async () => {
+    it.each(["typed", "pasted"])("keeps a URL paste and a %s skill undoable", async (mode) => {
       const { f, input } = withSkill("");
       const initial = "Budget $20: ";
       focusComposerInput(input);
       await userEvent.keyboard(initial);
       await vi.dynamicImportSettled();
-      const url = "https://example.org/notes ";
+      const url = "`https://example.org/notes` ";
       const pasted = initial + url;
       f.edit(pasted, { inputType: "insertFromPaste", data: url });
-      f.edit(`${pasted}$clawhub`, { inputType: "insertFromPaste", data: "$clawhub" });
+      const skill = mode === "typed" ? "$clawhub " : "$clawhub";
+      if (mode === "typed") {
+        await userEvent.keyboard(skill);
+      } else {
+        f.edit(pasted + skill, { inputType: "insertFromPaste", data: skill });
+      }
       await expect.poll(() => readComposerEditor(input)).toBeDefined();
       for (const value of [pasted, initial]) {
         await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
         f.expectValue(value);
       }
-      for (const value of [pasted, `${pasted}$clawhub`]) {
+      for (const value of [pasted, pasted + skill]) {
         await userEvent.keyboard(`{${historyModifier}>}{Shift>}Z{/Shift}{/${historyModifier}}`);
         f.expectValue(value);
       }

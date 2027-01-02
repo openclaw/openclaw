@@ -74,17 +74,22 @@ it("reveals a fenced session reference when only its opening fence is removed", 
   expect(session()?.textContent).toBe("Design notes");
 });
 
-it("keeps a corrected web address editable beside a mention", async () => {
-  const url = "https//example.org/?ref=$clawhub#notes";
-  const f = fixture(`@Alex ${url}`, true);
-  await expect.poll(f.chip).not.toBeNull();
-  const from = f.input.value.indexOf("//");
-  f.view().dispatch({ changes: { from, insert: ":" } });
-  expect(f.view().contentDOM.textContent).toContain("https://example.org/?ref=$clawhub#notes");
-  expect(f.chip()).toBeNull();
-  const at = f.input.value.indexOf("$clawhub");
-  expect(readComposerEditor(f.input)?.isAtomicRange(at, at + 8)).toBe(false);
-});
+it.each([
+  ["https//", "//", 0, ":"],
+  ["https:/x/", "x/", 1, ""],
+] as const)(
+  "keeps a corrected web address editable after fixing %s",
+  async (scheme, at, remove, insert) => {
+    const f = fixture(`@Alex ${scheme}example.org/?ref=$clawhub#notes`, true);
+    await expect.poll(f.chip).not.toBeNull();
+    const from = f.input.value.indexOf(at);
+    f.view().dispatch({ changes: { from, to: from + remove, insert } });
+    expect(f.view().contentDOM.textContent).toContain("https://example.org/?ref=$clawhub#notes");
+    expect(f.chip()).toBeNull();
+    const dollar = f.input.value.indexOf("$clawhub");
+    expect(readComposerEditor(f.input)?.isAtomicRange(dollar, dollar + 8)).toBe(false);
+  },
+);
 
 it("restores the selected draft text as soon as the rich composer regains focus", async () => {
   const f = fixture("Use $clawhub later");
