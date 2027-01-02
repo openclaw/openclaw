@@ -252,8 +252,10 @@ function subagentLine(rows: UnfinishedSubagent[]) {
   }
   const states = (["running", "waiting", "queued", "paused"] as const)
     .filter((state) => groups[state])
-    .map((state) => t(`chat.subagentStates.${state}`, { count: String(groups[state]!.length) }));
-  return t("chat.subagentSummary", { states: states.join(" · ") });
+    .map((state) =>
+      t(`chat.toolCards.subagentStates.${state}`, { count: String(groups[state]!.length) }),
+    );
+  return t("chat.toolCards.subagentSummary", { states: states.join(" · ") });
 }
 
 function byLaunch(a: GatewaySessionRow, b: GatewaySessionRow) {

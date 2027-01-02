@@ -12,7 +12,10 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { installTalkBrowserFixtures } from "./browser-talk-start-stop.fixtures.ts";
+import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  installTalkBrowserFixtures,
+} from "./browser-talk-start-stop.fixtures.ts";
 import { assertServedUi, chatControls, pairFixture } from "./chat-lifecycle.test-support.ts";
 import { callGateway } from "./chat-real-gateway.test-support.ts";
 import {
@@ -248,9 +251,7 @@ let fixture: Awaited<ReturnType<typeof startTalkFixtureServer>>;
 const suite = createControlUiE2eSuite({
   name: "Control UI End Talk detaches accepted work while Stop response cancels it",
   startServerBeforeBrowser: true,
-  browserLaunchOptions: {
-    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-  },
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   async startServer() {
     await fs.access("dist/control-ui/index.html");
     fixture = await startTalkFixtureServer();

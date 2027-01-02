@@ -306,6 +306,24 @@ it("shimmers only while a counted subagent is running or waiting", () => {
   }
 });
 
+it("shows the swarm artwork only from ten working subagents on", () => {
+  const view = mountPills({});
+  const onOpen = vi.fn();
+  for (const [working, artwork] of [
+    [1, false],
+    [9, false],
+    [10, true],
+  ] as const) {
+    const rows = Array.from({ length: 10 }, (_, index) => ({
+      key: "agent:main:subagent:" + index,
+      status: index < working ? ("running" as const) : ("queued" as const),
+    }));
+    view.update({ subagents: { rows, onOpen } });
+    const button = view.button("10 subagents");
+    expect(Boolean(button.querySelector(".activity-pill__flow")), String(working)).toBe(artwork);
+  }
+});
+
 it("retains the goal action while approval hides subagent activity, then restores it", () => {
   const onGoal = vi.fn();
   const onSubagents = vi.fn();

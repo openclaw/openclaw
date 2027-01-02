@@ -11,7 +11,7 @@ const {
   detectNodeFastScope,
   hasMlxNativeProofInputs,
   isNodeTestDataOnlyPath,
-  listChangedPaths,
+  listChangedFiles,
   parseArgs,
   shouldRunIosScreenshots,
 } = await import("../../scripts/ci-changed-scope.mjs");
@@ -191,7 +191,7 @@ it("treats base and head as literal git args", () => {
       ? `HEAD & echo injected > "${markerPath}" & rem`
       : `HEAD; touch "${markerPath}" #`;
 
-  expect(() => listChangedPaths(injectedBase, "HEAD")).toThrow(injectedBase);
+  expect(() => listChangedFiles(injectedBase, "HEAD")).toThrow(injectedBase);
   expect(fs.existsSync(markerPath)).toBe(false);
 });
 
@@ -205,7 +205,7 @@ it("uses the merge commit first parent instead of a stale PR payload base", () =
   writeFiles(repoDir, { "src/main-only.ts": "export const mainOnly = true;\n" });
   commitRepo(repoDir, "main only");
   git(repoDir, ["merge", "--no-ff", "feature", "-m", "synthetic merge"]);
-  expect(listChangedPaths(staleBase, "HEAD", repoDir, true)).toEqual(["src/pr.ts"]);
+  expect(listChangedFiles(staleBase, "HEAD", repoDir, true).paths).toEqual(["src/pr.ts"]);
 });
 
 it.each(["rename", "raw paths"])("preserves %s in Git diff filename tokens", (change) => {
@@ -226,8 +226,40 @@ it.each(["rename", "raw paths"])("preserves %s in Git diff filename tokens", (ch
     }
   }
   commitRepo(repoDir, change);
-  const actual = listChangedPaths(base, "HEAD", repoDir);
+  const { paths: actual } = listChangedFiles(base, "HEAD", repoDir);
   expect(change === "rename" ? actual : actual.toSorted()).toEqual(changedPaths.toSorted());
+});
+
+it.each(["edit", "delete", "rename"])("routes a Swift test %s while on the base", (change) => {
+  const file = "apps/shared/OpenClawKit/Tests/OpenClawKitTests/ChatPasteboardTests.swift";
+  const moved = file.replace("ChatPasteboard", "NewPasteboard");
+  const repoDir = createRepo(file, "let x = 1\n");
+  const base = git(repoDir, ["rev-parse", "HEAD"]);
+  if (change === "edit") {
+    writeFiles(repoDir, { [file]: "let x = 2\n" });
+  } else if (change === "delete") {
+    fs.unlinkSync(path.join(repoDir, file));
+  } else {
+    fs.renameSync(path.join(repoDir, file), path.join(repoDir, moved));
+  }
+  commitRepo(repoDir, change);
+  const head = git(repoDir, ["rev-parse", "HEAD"]);
+  git(repoDir, ["switch", "--detach", base]);
+  fs.copyFileSync("package.json", path.join(repoDir, "package.json"));
+  const outputPath = path.join(repoDir, "scope.out");
+  execFileSync(
+    process.execPath,
+    [path.resolve("scripts/ci-changed-scope.mjs"), "--base", base, "--head", head],
+    {
+      cwd: repoDir,
+      env: { ...process.env, GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_OUTPUT: outputPath },
+    },
+  );
+  expect(parseGitHubOutput(fs.readFileSync(outputPath, "utf8"))).toMatchObject({
+    changed_paths_json: JSON.stringify(change === "rename" ? [file, moved] : [file]),
+    run_ios_screenshots: String(change !== "edit"),
+    run_ios_build: "true",
+  });
 });
 
 const androidSource = "apps/android/app/src/main/java/ai/openclaw/app/MainActivity.kt";

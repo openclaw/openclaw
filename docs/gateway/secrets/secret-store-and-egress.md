@@ -80,7 +80,7 @@ In **Settings → Secrets**, open the entry's menu and choose **Edit allowed hos
 
 Hosts are exact lowercase names. Wildcards and ports are not supported. A secret with no allowed hosts is never used by the proxy.
 
-Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command.
+Running commands keep the values and hosts they started with. After a change, start a new command. To revoke access at once, stop the running command. Everything a command starts shares its access. If it leaves processes behind, that access ends when the last one OpenClaw tracks stops. If OpenClaw [tracks none of them](/gateway/background-process), it ends with the command.
 
 ### Configuration
 

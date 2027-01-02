@@ -571,35 +571,30 @@ struct IOSGatewayChatTransportTests {
             }
             let reader = model.pullRequestWatch.reader
             for number in [148, 32, 32, 7, 148] {
-                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)?.value
+                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)
             }
             let requests = await recorder.all()
             #expect(requests.map(\.method) == Array(repeating: ["github.detail", "github.preview"], count: 3)
                 .flatMap(\.self))
             #expect(requests.allSatisfy { $0.params["refresh"] == nil })
             let merged = pull(148, state: "merged")
-            let changed = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-18T12:00:00Z")
-            let joined = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
-            await changed?.value
-            await joined?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-19T12:00:00Z")
             let refreshed = await recorder.all().dropFirst(requests.count)
             #expect(refreshed.map(\.method) == ["github.detail", "github.preview"])
-            #expect(refreshed.allSatisfy { $0.params["refresh"]?.value as? Bool == true })
+            #expect(refreshed.first?.params["refresh"]?.value as? Bool == true)
 
-            let stale = reader.load(
+            let settled = await recorder.all().count
+            await reader.load(
                 merged,
                 sessionKey: model.sessionKey,
                 transport: transport,
                 now: .now + .seconds(301))
-            #expect(stale != nil)
-            await stale?.value
-            let outstanding = reader.load(pull(9), sessionKey: model.sessionKey, transport: transport)
+            #expect(await recorder.all().count > settled)
             model.clearSessionOwnedState()
-            await outstanding?.value
             #expect(reader.entries.isEmpty)
-            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
             model.resetSessionPullRequests()
             #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)

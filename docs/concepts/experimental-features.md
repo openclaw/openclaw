@@ -92,7 +92,7 @@ OpenClaw stores tool IDs, scores, and timestamps in the agent's database, plus r
 
 ## Decision assistance
 
-Decision assistance enables [group participation](/concepts/decision-models#group-participation) and conversational tool filtering in the built-in OpenClaw runtime. Other harnesses keep their normal tools. Use the Labs switch or set:
+Decision assistance enables [group participation](/concepts/decision-models#group-participation) and filters optional lookups in the built-in OpenClaw runtime. Use the Labs switch or set:
 
 ```json5
 {
@@ -114,7 +114,7 @@ The explicit `decision_evaluate` tool does not depend on this switch.
 
 ### Conversational tool filtering
 
-Before the primary model request, the filter asks the Decision model whether the latest message needs tools. If it clearly does not, OpenClaw omits optional tools for that turn. It never grants a denied tool or removes a required one, and the next turn starts from the normal tool set.
+When a plugin can look up context before a reply, the Decision model can skip that optional lookup for a message like “Thanks.” The assistant can still call any tool the turn allows. Tool restrictions and approvals still apply.
 
 <Warning>
 **Upgrade behavior:** a saved `decisionAssistance: true` also opts in to automatic Decision features added later. To stop them, turn the switch off or clear the agent’s Decision model.
@@ -130,7 +130,7 @@ Before the primary model request, the filter asks the Decision model whether the
 | That text plus hook text              | 8,000 characters |
 | Time (not configurable)               | 500 ms           |
 
-A timeout, error, uncertain answer, or oversized request keeps the normal tools. The filter can be wrong, so a request that needs an optional tool can occasionally lose it. DEBUG logging shows each decision.
+A timeout, error, uncertain answer, or oversized request leaves optional lookups enabled. DEBUG logging shows each decision.
 
 ## OpenClaw ID remote access
 
@@ -271,6 +271,7 @@ Under **Your devices**:
 
 - Save an optional recovery kit. It restores your access until you replace or clear it, the owner removes you, or remote access is reset.
 - To add a browser, choose **Use another of my devices** or **Ask the claw owner**. Only the person you choose can approve the code.
+- [Lost browser keys or a misused kit](/cli/id#use-a-recovery-kit)
 - If cancelling a request isn't confirmed, check **Your devices** before starting again.
 - Removing a device also removes the devices it approved. Removing an owner device, which you must do from a different owner device, also disconnects its linked tool node, but not separately invited nodes.
 
