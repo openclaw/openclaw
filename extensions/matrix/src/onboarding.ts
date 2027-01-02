@@ -33,7 +33,11 @@ import {
 } from "./matrix/client/url-validation.js";
 import { updateMatrixAccountConfig } from "./matrix/config-update.js";
 import { ensureMatrixSdkInstalled, isMatrixSdkAvailable } from "./matrix/deps.js";
-import { isMatrixInviteAutoJoinTarget, isMatrixRoomId } from "./matrix/target-ids.js";
+import {
+  isMatrixInviteAutoJoinTarget,
+  isMatrixRoomId,
+  normalizeMatrixRoomLookupEntry,
+} from "./matrix/target-ids.js";
 import { moveSingleMatrixAccountConfigToNamedAccount } from "./setup-config.js";
 import { finishMatrixSetupAfterConfigWrite } from "./setup-core.js";
 import { createMatrixSetupDmPolicy } from "./setup-dm-policy.js";
@@ -323,6 +327,21 @@ async function runMatrixConfigure(params: {
           rooms: null,
         });
       }
+    }
+
+    const saved = resolveMatrixAccountConfig({ cfg: accessCfg, accountId: selectedAccountId });
+    const mode = saved.groupPolicy ?? accessCfg.channels?.defaults?.groupPolicy ?? "allowlist";
+    const rooms = Object.entries(saved.groups ?? saved.rooms ?? {});
+    const ids = rooms.map(([key]) => normalizeMatrixRoomLookupEntry(key.trim()));
+    const silent = rooms.filter(([, { enabled, users = [] }], index) => {
+      const decides = ids.indexOf(ids[index]!) === index && enabled !== false;
+      return decides && !mergeAllowFromEntries(saved.groupAllowFrom, users).length;
+    });
+    if (silent.length && (mode === "allowlist" || (mode === "open" && saved.allowlistOnly))) {
+      await prompter.note(
+        `These room entries allow no one yet: ${silent.map(([key]) => key).join(", ")}\nThe bot ignores everyone in a room where no one is allowed. How to allow people:\n${formatDocsLink("/channels/matrix/access-control#allow-room-users")}`,
+        "Matrix rooms",
+      );
     }
 
     async function configureMatrixInviteAutoJoin(inviteCfg: CoreConfig): Promise<CoreConfig> {

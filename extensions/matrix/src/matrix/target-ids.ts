@@ -74,6 +74,13 @@ export function normalizeMatrixResolvableTarget(raw: string): string {
   return stripKnownPrefixes(raw, [MATRIX_PREFIX, ROOM_PREFIX, CHANNEL_PREFIX]);
 }
 
+export function normalizeMatrixRoomLookupEntry(raw: string): string {
+  return raw
+    .replace(/^matrix:/i, "")
+    .replace(/^(room|channel):/i, "")
+    .trim();
+}
+
 export function normalizeMatrixMessagingTarget(raw: string): string | undefined {
   const normalized = stripKnownPrefixes(raw, [
     MATRIX_PREFIX,

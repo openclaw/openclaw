@@ -11,7 +11,11 @@ import { normalizeStringEntries } from "openclaw/plugin-sdk/string-normalization
 import { resolveMatrixTargets } from "../../resolve-targets.js";
 import type { CoreConfig, MatrixRoomConfig } from "../../types.js";
 import { resolveMatrixAccountConfig } from "../account-config.js";
-import { isMatrixQualifiedUserId, isMatrixRoomId } from "../target-ids.js";
+import {
+  isMatrixQualifiedUserId,
+  isMatrixRoomId,
+  normalizeMatrixRoomLookupEntry,
+} from "../target-ids.js";
 import { normalizeMatrixUserId } from "./allowlist.js";
 
 type MatrixRoomsConfig = Record<string, MatrixRoomConfig>;
@@ -25,13 +29,6 @@ function normalizeMatrixUserLookupEntry(raw: string): string {
   return raw
     .replace(/^matrix:/i, "")
     .replace(/^user:/i, "")
-    .trim();
-}
-
-function normalizeMatrixRoomLookupEntry(raw: string): string {
-  return raw
-    .replace(/^matrix:/i, "")
-    .replace(/^(room|channel):/i, "")
     .trim();
 }
 

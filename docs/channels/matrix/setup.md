@@ -32,6 +32,8 @@ openclaw configure --section channels
 
 The wizard asks for the homeserver, credentials, E2EE, room access, and auto-join. It can use existing `MATRIX_*` env vars. To find a room ID for an allowlist, run `openclaw channels resolve --channel matrix "Project Room"`.
 
+After the room questions, the wizard names the room entries that allow no one yet. See [Allow room users](/channels/matrix/access-control#allow-room-users). When you enter the room list again, each room gets a new entry without its earlier settings.
+
 ### Minimal config
 
 Token-based:

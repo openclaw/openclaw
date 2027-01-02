@@ -9,7 +9,7 @@ import {
   runMatrixInteractiveConfigure as configureMatrix,
 } from "./onboarding.test-harness.js";
 import { installMatrixTestRuntime } from "./test-runtime.js";
-import type { CoreConfig } from "./types.js";
+import type { CoreConfig, MatrixConfig } from "./types.js";
 
 vi.mock("./matrix/deps.js", () => ({
   ensureMatrixSdkInstalled: vi.fn(async () => {}),
@@ -198,6 +198,108 @@ describe("matrix onboarding", () => {
     expect(result.cfg.channels?.["matrix"]?.groups).toBeUndefined();
   });
 
+  const namedAccount = (name: string) => ({
+    homeserver: `https://matrix.${name}.example.org`,
+    accessToken: `${name}-token`,
+  });
+
+  const room = "!ops:example.org";
+  const otherRoom = "!other:example.org";
+  const shared = `room:${room}`;
+  const alice = { users: ["@alice:example.org"] };
+  const ops = (account: MatrixConfig = {}): MatrixConfig => ({
+    defaultAccount: "ops",
+    accounts: { ops: { ...namedAccount("ops"), ...account } },
+  });
+  const configureRooms = async (
+    saved: MatrixConfig,
+    options: { enter?: string; groupPolicy?: "open" } = {},
+  ) => {
+    const { prompter, note } = createMatrixWizard({ selectValues: ["update", "allowlist"] });
+    vi.mocked(prompter.confirm).mockImplementation(
+      async ({ message }) =>
+        message.includes("Keep them?") ||
+        (message.includes("rooms access") && options.enter !== undefined),
+    );
+    vi.mocked(prompter.text).mockImplementation(async ({ message }) =>
+      message.startsWith("Matrix rooms") ? (options.enter ?? "") : "https://matrix.example.org",
+    );
+    const { channels } = matrixConfig({ ...namedAccount("main"), ...saved });
+    const defaults = { groupPolicy: options.groupPolicy };
+    const result = await configure({ cfg: { channels: { ...channels, defaults } }, prompter });
+    const notes = note.mock.calls.map(([message]) => String(message));
+    return {
+      matrix: result.cfg.channels?.matrix,
+      silent: notes.filter((message) => message.startsWith("These room entries allow no one yet")),
+    };
+  };
+  const silentNote = (names: string) => [
+    `These room entries allow no one yet: ${names}\nThe bot ignores everyone in a room where no one is allowed. How to allow people:\nhttps://docs.openclaw.ai/channels/matrix/access-control#allow-room-users`,
+  ];
+
+  it.each<{ name: string; saved: MatrixConfig; names?: string }>([
+    {
+      name: "several rooms in their saved order",
+      saved: { groups: { [otherRoom]: {}, "!b:example.org": alice, [room]: { enabled: true } } },
+      names: `${otherRoom}, ${room}`,
+    },
+    { name: "a room with blank users", saved: { groups: { [room]: { users: [" "] } } } },
+    {
+      name: "a room next to a blank list",
+      saved: { groupAllowFrom: [""], groups: { [room]: {} } },
+    },
+    { name: "a room under the older rooms key", saved: { rooms: { [room]: {} } } },
+    {
+      name: "an open room limited by allowlistOnly",
+      saved: { groupPolicy: "open", allowlistOnly: true, groups: { [room]: {} } },
+    },
+    { name: "a room of a named account", saved: ops({ groups: { [room]: {} } }) },
+    {
+      name: "the shared entry that decides for a named account",
+      saved: { groups: { [shared]: {} }, ...ops({ groups: { [room]: alice } }) },
+      names: shared,
+    },
+  ])("names $name when no one is allowed there", async ({ saved, names }) => {
+    const { matrix, silent } = await configureRooms(saved);
+    expect(silent).toEqual(silentNote(names ?? room));
+    expect(matrix?.groups).toEqual(saved.groups);
+    expect(matrix?.accounts?.ops?.groups).toEqual(saved.accounts?.ops?.groups);
+  });
+
+  it("names entered rooms and saves no people", async () => {
+    const saved = { groups: { [room]: alice } };
+    const { matrix, silent } = await configureRooms(saved, { enter: `${room}, ${otherRoom}` });
+    expect(silent).toEqual(silentNote(`${room}, ${otherRoom}`));
+    expect(matrix?.groups).toEqual({ [room]: { enabled: true }, [otherRoom]: { enabled: true } });
+    expect(matrix).not.toHaveProperty("groupAllowFrom");
+  });
+
+  it.each<{ name: string; saved: MatrixConfig; groupPolicy?: "open" }>([
+    { name: "a saved list", saved: { groupAllowFrom: alice.users } },
+    {
+      name: "a saved list next to empty room users",
+      saved: { groupAllowFrom: alice.users, groups: { [room]: { users: [] } } },
+    },
+    { name: "a shared list", saved: { groupAllowFrom: alice.users, ...ops() } },
+    { name: "room users", saved: { groups: { [room]: alice } } },
+    {
+      name: "users in the shared entry that decides",
+      saved: { groups: { [shared]: alice }, ...ops({ groups: { [room]: {} } }) },
+    },
+    {
+      name: "a switched-off shared entry that decides",
+      saved: { groups: { [shared]: { enabled: false } }, ...ops({ groups: { [room]: {} } }) },
+    },
+    { name: "switched-off rooms", saved: { groups: { [room]: { enabled: false } } } },
+    { name: "no rooms", saved: { groups: {} } },
+    { name: "open rooms", saved: { groupPolicy: "open" } },
+    { name: "open rooms by default", saved: {}, groupPolicy: "open" },
+    { name: "disabled rooms", saved: { groupPolicy: "disabled", allowlistOnly: true } },
+  ])("names no room with $name", async ({ saved, groupPolicy }) => {
+    const { silent } = await configureRooms({ groups: { [room]: {} }, ...saved }, { groupPolicy });
+    expect(silent).toEqual([]);
+  });
+
   it("clears Matrix invite auto-join allowlists when switching auto-join off", async () => {
     const result = await configure({
       cfg: createConfiguredMatrixTopLevelConfig({
@@ -256,10 +358,6 @@ describe("matrix onboarding", () => {
     });
   });
 
-  const namedAccount = (name: string) => ({
-    homeserver: `https://matrix.${name}.example.org`,
-    accessToken: `${name}-token`,
-  });
   it.each([true, false])(
     "reports named-account status with explicit default=%s",
     async (selected) => {
