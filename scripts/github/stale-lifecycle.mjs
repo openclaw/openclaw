@@ -1104,6 +1104,7 @@ function reviewAtApproval(snapshot, marker, handoff, approvalStart) {
     const authorAt = labelTime({ timeline }, AUTHOR_STATUSES, "labeled");
     if (
       !since ||
+      (start === approvalStart && !reviewed && !confirmed) ||
       (!outgoing && !confirmed && applied.actor?.id !== CLAWSWEEPER) ||
       !Number.isFinite(authorAt) ||
       (author.length && !authorAt) ||

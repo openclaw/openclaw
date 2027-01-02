@@ -443,8 +443,11 @@ describe("read-only maintainer queue", () => {
     };
     assert.partialDeepStrictEqual(await approval(), expected);
     const marker = proof.comments[0];
+    const typed = marker.body;
+    marker.body = typed.replace(" handoff_since=2026-12-12T00:00:00Z", "");
+    assert.equal((await approval()).since, "2026-12-31T00:00:00.000Z");
     marker.updated_at = "2026-12-14T00:00:00Z";
-    marker.body = marker.body.replaceAll(now, marker.updated_at);
+    marker.body = typed.replaceAll(now, marker.updated_at);
     proof.timeline.splice(2, 0, {
       actor: sweeper,
       event: "unlabeled",
