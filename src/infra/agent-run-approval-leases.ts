@@ -18,6 +18,7 @@ export class AgentRunApprovalLeases {
       authority: AgentRunDelegatedAuthority,
       reason: AgentRunApprovalClosureReason,
     ) => void,
+    private readonly onSignalAbort?: (authority: AgentRunDelegatedAuthority) => void,
   ) {}
 
   claim(
@@ -60,12 +61,23 @@ export class AgentRunApprovalLeases {
       }
       this.onClose(authority, reason);
     };
-    const onAbort = () => close();
+    const onAbort = () => {
+      this.onSignalAbort?.(authority);
+      close();
+    };
     this.leases.set(authority.claimId, { authority, parent, signals, close });
     for (const signal of signals) {
       signal.addEventListener("abort", onAbort, { once: true });
     }
     return authority;
+  }
+
+  getSignals(claimId: string): readonly AbortSignal[] | undefined {
+    return this.leases.get(claimId)?.signals;
+  }
+
+  isSignalAborted(claimId: string): boolean {
+    return this.leases.get(claimId)?.signals.some((signal) => signal.aborted) === true;
   }
 
   isActive(parent: AgentRunDelegatedAuthority, claimId: string): boolean {
