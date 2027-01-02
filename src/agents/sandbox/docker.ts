@@ -55,6 +55,7 @@ import {
   readRegistryEntry,
   removeRegistryEntry,
   type SandboxBrowserRegistryEntry,
+  type SandboxRegistryEntry,
   updateRegistry,
 } from "./registry.js";
 import { sameSandboxRegistryGeneration } from "./registry.kernel.js";
@@ -192,16 +193,16 @@ export async function checkDockerBindReceipts(
   files: readonly PinnedDockerBind[] = [],
   {
     started,
+    previous,
     browser,
     noVncEnabled,
-  }: { started?: boolean; browser?: SandboxBrowserRegistryEntry; noVncEnabled?: boolean } = {},
+  }: {
+    started?: boolean;
+    previous?: Record<string, string>;
+    browser?: SandboxBrowserRegistryEntry;
+    noVncEnabled?: boolean;
+  } = {},
 ) {
-  const { readConfigMachineStateAsync, writeConfigMachineStateAsync } =
-    await import("../../state/config-machine-state-async.js");
-  const key = "exec.dockerFileBinds." + hashTextSha256(name);
-  const previous = started
-    ? undefined
-    : await readConfigMachineStateAsync<Record<string, string>>(key);
   const receipts: Record<string, string> = {};
   assertDockerBindsCurrent(files, state.mounts);
   for (const mount of state.mounts) {
@@ -259,9 +260,9 @@ export async function checkDockerBindReceipts(
       }
     }
     assertDockerBindsCurrent(files);
-    await writeConfigMachineStateAsync(key, receipts);
   }
   legacyBrowsers.delete(name);
+  return receipts;
 }
 
 export async function startSandboxWithBinds(params: {
@@ -302,8 +303,9 @@ export async function startSandboxWithBinds(params: {
     if (!current.exists || current.id !== id || !current.running) {
       throw unverifiedDockerBind(tracked);
     }
-    await checkDockerBindReceipts(containerName, current, files, { started: true });
+    return checkDockerBindReceipts(containerName, current, files, { started: true });
   }
+  return undefined;
 }
 
 async function ensureSandboxContainerLifecycle<T>(
@@ -420,7 +422,7 @@ async function ensureSandboxContainerLifecycle<T>(
     const unsyncedRootArgs = rootIsReadOnly
       ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo?.volatileStorageConfigFile)
       : [];
-    await startSandboxWithBinds({
+    readyEntry.dockerBindReceipts = await startSandboxWithBinds({
       containerName,
       containerId,
       files,
@@ -523,13 +525,16 @@ async function ensureSandboxContainerLifecycle<T>(
       running &&
       (files || params.cfg.docker.binds?.length)
     ) {
-      await checkDockerBindReceipts(containerName, state, files);
+      await checkDockerBindReceipts(containerName, state, files, {
+        previous: registryEntry?.dockerBindReceipts,
+      });
       assertCurrent();
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_prepare");
-  const readyEntry = {
+  const readyEntry: SandboxRegistryEntry = {
     containerName,
+    dockerBindReceipts: hasContainer ? registryEntry?.dockerBindReceipts : undefined,
     backendId: engine.id,
     ...(podmanRuntimeInfo ? { backendTarget: podmanRuntimeInfo.target } : {}),
     ...(params.dockerTarget

@@ -310,7 +310,9 @@ beforeEach(() => {
     port === 9222 ? 49100 : port === 6080 ? 49101 : null,
   );
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
-  registryMocks.updateBrowserRegistry.mockResolvedValue(undefined);
+  registryMocks.updateBrowserRegistry.mockImplementation(async (entry) => {
+    registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [entry] });
+  });
   bridgeMocks.startBrowserBridgeServer.mockImplementation(async ({ resolved }) =>
     bridgeFixture(resolved),
   );
@@ -474,6 +476,7 @@ describe("sandbox browser lifecycle", () => {
           sessionKey: scopeKey,
           createdAtMs: 1,
           lastUsedAtMs: hot ? Date.now() : 0,
+          dockerBindReceipts: updateBrowserRegistry.mock.calls.at(-1)?.[0]?.dockerBindReceipts,
           image: cfg.browser.image,
           configHash: oldHash,
           cdpPort: 49100,
@@ -780,6 +783,7 @@ describe("sandbox browser lifecycle", () => {
     });
     await ensureTestSandboxBrowser({ cfg });
     reuseCreatedBrowser();
+    const previous = updateBrowserRegistry.mock.calls.at(-1)?.[0];
     const observed = { exists: true, id, startedAt, mounts };
     dockerContainerState.mockResolvedValue({ ...observed, running: true });
     renameSync(source, source + ".held");
@@ -791,6 +795,8 @@ describe("sandbox browser lifecycle", () => {
     await ensureTestSandboxBrowser({ cfg });
     expect(starts).toEqual([id, id]);
     dockerContainerState.mockResolvedValue({ ...observed, running: true });
+    registryMocks.readBrowserRegistry.mockResolvedValueOnce({ entries: [previous] });
+    await expect(ensureTestSandboxBrowser({ cfg })).rejects.toThrow(/Cannot verify/);
     await ensureTestSandboxBrowser({ cfg });
     dockerContainerState.mockResolvedValue({ ...observed, running: false });
     running = false;
@@ -952,9 +958,17 @@ describe("sandbox browser lifecycle", () => {
       await expect(attach()).rejects.toThrow("browser owner revoked");
       expect(dockerCalls("start")).toHaveLength(starts);
     } else {
+      const entry = updateBrowserRegistry.mock.calls.at(-1)?.[0];
       await attach();
+      expect(dockerCalls("start")).toHaveLength(starts + 1);
+      expect(updateBrowserRegistry.mock.calls.at(-1)?.[3]).toEqual(entry);
+      registryMocks.readBrowserRegistry.mockResolvedValueOnce({
+        entries: [{ ...entry, dockerBindReceipts: {} }],
+      });
+      await expect(attach()).rejects.toThrow("generation changed");
+      expect(dockerCalls("start")).toHaveLength(starts + 1);
     }
-    expect(entered).toHaveBeenCalledTimes(2);
+    expect(entered).toHaveBeenCalledTimes(revoked ? 2 : 3);
   });
 
   it.each([true, false])(

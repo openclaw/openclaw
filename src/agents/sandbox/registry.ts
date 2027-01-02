@@ -432,19 +432,20 @@ export async function updateBrowserRegistry(
   entry: SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
   guard?: WorkspaceStateGuard,
+  expected?: SandboxBrowserRegistryEntry | null,
 ) {
-  await writeRegistry({ operation: "updateBrowser", entry }, guard, assertCurrent);
+  await writeRegistry({ operation: "updateBrowser", entry, expected }, guard, assertCurrent);
 }
 
 export async function removeSandboxRegistryGeneration(
   kind: SandboxRegistryKind,
   entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; allowAbsent?: boolean } = {},
   guard?: WorkspaceStateGuard,
 ): Promise<void> {
   await writeRegistry(
-    { operation: "removeGeneration", kind, entry },
+    { operation: "removeGeneration", kind, entry, allowAbsent: options.allowAbsent },
     guard,
     assertCurrent,
     captureOpenClawStateWorkerContext(options),

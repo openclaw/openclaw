@@ -64,6 +64,10 @@ import {
   updateBrowserRegistry,
   type SandboxBrowserRegistryEntry,
 } from "./registry.js";
+import {
+  resolveSandboxBrowserRegistryEntry,
+  sameSandboxRegistryGeneration,
+} from "./registry.kernel.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxBrowserContext, SandboxConfig } from "./types.js";
 import {
@@ -298,7 +302,25 @@ async function ensureSandboxBrowserContainer(
   let hasContainer = state.exists;
   let running = state.running;
   let currentHash: string | null = null;
-  let retained: SandboxBrowserRegistryEntry | undefined;
+  const files = mountPlan.pinnedBinds;
+  const readEntry = async () => {
+    const registry = await readBrowserRegistry();
+    params.assertCurrent?.();
+    return registry.entries.find((entry) => entry.containerName === containerName);
+  };
+  let retained = hasContainer || files?.length ? await readEntry() : undefined;
+  const publish = async (entry: SandboxBrowserRegistryEntry, expected = retained) => {
+    params.assertCurrent?.();
+    const next = resolveSandboxBrowserRegistryEntry(entry, expected);
+    await updateBrowserRegistry(
+      next,
+      params.assertCurrent,
+      params.guard,
+      files?.length ? (expected ?? null) : undefined,
+    );
+    params.assertCurrent?.();
+    retained = next;
+  };
   const noVncEnabled = isNoVncEnabled(params.cfg.browser);
   let noVncPassword: string | undefined;
   let cdpAuthToken: string | undefined;
@@ -333,17 +355,13 @@ async function ensureSandboxBrowserContainer(
   }
 
   if (hasContainer) {
-    const registry = await readBrowserRegistry();
-    params.assertCurrent?.();
-    const registryEntry = registry.entries.find((entry) => entry.containerName === containerName);
-    retained = registryEntry;
     currentHash = await readDockerContainerLabel(containerName, "openclaw.configHash");
     params.assertCurrent?.();
     if (!currentHash) {
-      currentHash = registryEntry?.configHash ?? null;
+      currentHash = retained?.configHash ?? null;
     }
     if (!currentHash || currentHash !== expectedHash) {
-      const lastUsedAtMs = registryEntry?.lastUsedAtMs;
+      const lastUsedAtMs = retained?.lastUsedAtMs;
       const isHot =
         running && (typeof lastUsedAtMs !== "number" || now - lastUsedAtMs < HOT_BROWSER_WINDOW_MS);
       if (isHot) {
@@ -366,10 +384,11 @@ async function ensureSandboxBrowserContainer(
     }
   }
 
-  const files = mountPlan.pinnedBinds;
+  let receipts = hasContainer ? retained?.dockerBindReceipts : undefined;
   const verifyRunning = async (observed: typeof state) => {
     if (observed.exists && observed.running && (files || browserDockerCfg.binds?.length)) {
       await checkDockerBindReceipts(containerName, observed, files, {
+        previous: receipts,
         browser: retained,
         noVncEnabled,
       });
@@ -389,13 +408,11 @@ async function ensureSandboxBrowserContainer(
     configHash: currentHash !== expectedHash && running ? (currentHash ?? undefined) : expectedHash,
   };
   if (params.withWorkspace) {
-    params.assertCurrent?.();
-    await updateBrowserRegistry(
-      { ...registryEntry, cdpPort: 0 },
-      params.assertCurrent,
-      params.guard,
-    );
-    params.assertCurrent?.();
+    await publish({
+      ...registryEntry,
+      cdpPort: 0,
+      ...(receipts && { dockerBindReceipts: receipts }),
+    });
   }
 
   if (!hasContainer) {
@@ -460,7 +477,10 @@ async function ensureSandboxBrowserContainer(
     ...browserDockerCfg,
     allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
   };
-  const admitBrowser = async (observed: Awaited<ReturnType<typeof dockerContainerState>>) => {
+  const admitBrowser = async (
+    observed: Awaited<ReturnType<typeof dockerContainerState>>,
+    attaching = false,
+  ) => {
     params.assertCurrent?.();
     if (observed.exists && observed.running) {
       await verifyRunning(observed);
@@ -470,13 +490,31 @@ async function ensureSandboxBrowserContainer(
       validateSandboxBindsBeforeRestart(containerName, bindCheck);
     }
     if (files?.length) {
-      await startSandboxWithBinds({
+      let expected = retained;
+      if (attaching) {
+        const current = await readEntry();
+        if (!current || !retained || !sameSandboxRegistryGeneration(current, retained)) {
+          throw new Error("Sandbox browser generation changed before restart");
+        }
+        expected = current;
+      }
+      const dockerBindReceipts = await startSandboxWithBinds({
         containerName,
         containerId: observed.exists ? observed.id : undefined,
         engine,
         files,
         ...commandGuard,
       });
+      if (attaching || params.withWorkspace) {
+        await publish(
+          {
+            ...(attaching && expected ? expected : { ...registryEntry, cdpPort: 0 }),
+            dockerBindReceipts,
+          },
+          expected,
+        );
+      }
+      receipts = dockerBindReceipts;
     } else {
       const assertCurrent = () => {
         params.assertCurrent?.();
@@ -484,6 +522,7 @@ async function ensureSandboxBrowserContainer(
       };
       assertCurrent();
       await execDocker(["start", containerName], { ...commandGuard, assertCurrent });
+      receipts = undefined;
     }
   };
   if (!hasContainer || !running) {
@@ -548,7 +587,7 @@ async function ensureSandboxBrowserContainer(
         const currentState = await dockerContainerState(containerName);
         params.assertCurrent?.();
         if (currentState.exists) {
-          await admitBrowser(currentState);
+          await admitBrowser(currentState, true);
         }
         const ok = await waitForSandboxCdp({
           cdpPort: mappedCdp,
@@ -633,17 +672,12 @@ async function ensureSandboxBrowserContainer(
       });
     }
 
-    params.assertCurrent?.();
-    await updateBrowserRegistry(
-      {
-        ...registryEntry,
-        cdpPort: mappedCdp,
-        noVncPort: mappedNoVnc ?? undefined,
-      },
-      params.assertCurrent,
-      params.guard,
-    );
-    params.assertCurrent?.();
+    await publish({
+      ...registryEntry,
+      ...(receipts && { dockerBindReceipts: receipts }),
+      cdpPort: mappedCdp,
+      ...(mappedNoVnc ? { noVncPort: mappedNoVnc } : {}),
+    });
 
     const noVncUrl =
       mappedNoVnc && noVncEnabled

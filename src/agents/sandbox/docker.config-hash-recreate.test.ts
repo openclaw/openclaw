@@ -216,6 +216,9 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     cfg = createSandboxConfig([], [`${workspaceDir}:/workspace:rw`]);
     prepareCreation(true);
 
+    registryMocks.updateRegistry.mockImplementationOnce(async (entry) => {
+      registryMocks.readRegistryEntry.mockResolvedValue(entry);
+    });
     const params = containerParams();
     const [first, second] = await Promise.all([ensure(params), ensure(params)]);
 
@@ -751,6 +754,14 @@ describe("ensureSandboxContainer recreation and managed mounts", () => {
     spawnState.mounts = JSON.stringify([mount("C:/users/example/project", "/workspace")]);
     await expect(ensure()).resolves.toMatchObject(allocatedContainer());
     spawnState.mounts = JSON.stringify([mount("C:/Users/EXAMPLE/project", "/workspace")]);
+    const resumed = registryMocks.updateRegistry.mock.calls.at(-1)?.[0];
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    registryMocks.readRegistryEntry.mockResolvedValueOnce({
+      ...resumed,
+      dockerBindReceipts: "invalid",
+    });
+    await expect(ensure()).rejects.toThrow(/Cannot verify/);
+    registryMocks.readRegistryEntry.mockResolvedValue(resumed);
     await expect(ensure()).resolves.toMatchObject(allocatedContainer());
     expect(calls("create")).toHaveLength(1);
     expect(calls("start")).toHaveLength(2);
