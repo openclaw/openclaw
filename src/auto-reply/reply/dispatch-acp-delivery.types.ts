@@ -46,7 +46,7 @@ export type AcpDispatchDeliveryState = {
   blockTexts: AcpBlockText[];
   accumulatedBlockTtsText: string;
   responsePrefix?: string;
-  hiddenSpeechBesideContent: boolean;
+  hasNonTextAnswer: boolean;
   accumulatedFinalText: string;
   accumulatedDeliveredFinalText: string;
   pendingTranscriptOutcomes: Promise<void>[];

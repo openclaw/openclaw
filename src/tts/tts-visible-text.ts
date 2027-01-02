@@ -2,6 +2,8 @@ import {
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isReplyPayloadStatusNotice,
+  isReplyPayloadTerminalContent,
+  setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
@@ -32,6 +34,44 @@ export function applyExplicitSpeechVisibleFallback(
   return { ...payload, text: `${prefix}${explicitText}` };
 }
 
+export function markSpeechBesideContent(
+  payloads: readonly ReplyPayload[],
+  alreadyShown = false,
+): void {
+  const answers = payloads.flatMap((payload) => {
+    const metadata = getReplyPayloadMetadata(payload);
+    if (!isReplyPayloadTerminalContent(payload) || metadata?.precedingInputAnswer) {
+      return [];
+    }
+    const parsed = extractTtsDirectiveFacts(payload.text ?? "");
+    const text = dropBareResponsePrefix(
+      metadata?.ttsDirectivesParsed ? (payload.text ?? "") : parsed.cleanedText,
+      metadata?.responsePrefix,
+    );
+    return {
+      payload,
+      speech: metadata?.tts ?? parsed.facts,
+      visible: hasReplyPayloadContent({ ...payload, text }, { trimText: true }),
+    };
+  });
+  for (const { payload, speech, visible } of answers) {
+    if (
+      speech &&
+      !visible &&
+      (alreadyShown || answers.some((other) => other.visible && !other.payload.isError))
+    ) {
+      setReplyPayloadMetadata(payload, { speechBesideContent: true });
+    }
+  }
+}
+
+export function isHiddenSpeech(payload: ReplyPayload): boolean {
+  return (
+    getReplyPayloadMetadata(payload)?.speechBesideContent === true &&
+    !hasReplyPayloadContent(payload, { trimText: true })
+  );
+}
+
 export function renderReplyWithoutSpeech(
   payload: ReplyPayload,
   channel?: string,
@@ -52,12 +92,9 @@ export function renderReplyWithoutSpeech(
   const visibleText = parsed.cleanedText.trim();
   const visible =
     visibleText === text.trim() ? payload : { ...payload, text: visibleText || undefined };
-  const fallback = applyExplicitSpeechVisibleFallback(
-    visible,
-    channel,
-    facts.text?.trim(),
-    responsePrefix,
-  );
+  const fallback = metadata?.speechBesideContent
+    ? visible
+    : applyExplicitSpeechVisibleFallback(visible, channel, facts.text?.trim(), responsePrefix);
   const rendered =
     fallback.text && !dropBareResponsePrefix(fallback.text, responsePrefix)
       ? { ...fallback, text: undefined }

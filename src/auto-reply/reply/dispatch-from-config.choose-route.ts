@@ -15,7 +15,11 @@ import {
   cleanDeferredFinalText,
   mergeDeferredFinalText,
 } from "../../tts/captioned-final.js";
-import { dropBareResponsePrefix, renderReplyWithoutSpeech } from "../../tts/tts-visible-text.js";
+import {
+  dropBareResponsePrefix,
+  isHiddenSpeech,
+  renderReplyWithoutSpeech,
+} from "../../tts/tts-visible-text.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
   copyReplyPayloadMetadata,
@@ -278,7 +282,13 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     payload: ReplyPayload,
     abortSignal?: AbortSignal,
   ): Promise<BlockDelivery | undefined> => {
-    const visiblePayload = { ...payload, text: cleanDeferredFinalText(payload.text) };
+    const visiblePayload = {
+      ...payload,
+      text: dropBareResponsePrefix(
+        cleanDeferredFinalText(payload.text),
+        getReplyPayloadMetadata(payload)?.responsePrefix,
+      ),
+    };
     let contentKey = createBlockReplyContentKey(payload);
     if (
       !blockDeliveryOutcomes.has(contentKey) &&
@@ -409,6 +419,10 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         })
       : appliedTtsPayload;
     throwIfFinalDeliveryAborted();
+    if (isHiddenSpeech(ttsPayload)) {
+      await suppressPendingFinalDelivery(inputPayload);
+      return { queuedFinal: false, routedFinalCount: 0 };
+    }
     let normalizedPayload: ReplyPayload;
     try {
       normalizedPayload = await state.normalizeReplyMediaPayload(ttsPayload);

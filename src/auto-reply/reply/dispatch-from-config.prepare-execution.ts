@@ -83,7 +83,7 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
     accumulatedBlockText: "",
     accumulatedBlockTtsText: "",
     responsePrefix: undefined as string | undefined,
-    hiddenSpeechBesideContent: false,
+    hasNonTextAnswer: false,
     acceptedReplyPayload: false,
     channelTransformSuppressed: false,
     pendingDirectBlockReplyDelivery: Promise.resolve(),

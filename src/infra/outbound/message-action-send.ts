@@ -503,6 +503,7 @@ export async function executeMessageSend(
 
   let ttsPayload = sendPayload.payload;
   if (!dryRun) {
+    const literalText = input.actionOrigin !== "message-tool";
     const sessionKey = input.sourceReplySessionKey?.trim();
     let ttsAuto: TtsAutoMode | undefined;
     if (sessionKey) {
@@ -529,6 +530,7 @@ export async function executeMessageSend(
       ttsPayload = await maybeApplyTtsToPayload({
         payload: ttsPayload,
         textOnly: input.checkSessionRoute !== undefined,
+        literalText,
         preparedTtsPreferences,
         cfg,
         channel,
@@ -538,7 +540,7 @@ export async function executeMessageSend(
         agentId,
         accountId: accountId ?? undefined,
       });
-    } else {
+    } else if (!literalText) {
       ttsPayload = renderReplyWithoutSpeech(
         ttsPayload,
         channel,

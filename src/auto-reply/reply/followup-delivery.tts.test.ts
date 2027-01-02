@@ -192,6 +192,22 @@ it.each<{ mode: TtsAutoMode; text: string; expected: string }>([
   expect(outbound.mock.calls[0]?.[0].payloads).toEqual([{ text: expected }]);
 });
 
+it("sends only the image when queued speech is a separate message", async () => {
+  const mediaUrl = "https://example.com/chart.png";
+  const turn = createTurn({ config: { tts: { auto: "off", provider: providerId } } });
+  await deliverFollowupDecision({
+    turn,
+    decision: {
+      kind: "deliver",
+      payloads: [{ text: `[[tts:text]]${speech}[[/tts:text]]` }, { mediaUrl }],
+    },
+    defaults: createDefaults(vi.fn(async () => {})),
+    runId: "queued-tts-run",
+    runFollowup: vi.fn(async () => {}),
+  });
+  expect(outbound.mock.calls.map(([params]) => params.payloads)).toEqual([[{ mediaUrl }]]);
+});
+
 it("leaves queued tool output as written when speech is off", async () => {
   const text = `Use [[tts:text]]${speech}[[/tts:text]] here.`;
   const turn = createTurn({ config: { tts: { auto: "off", provider: providerId } } });

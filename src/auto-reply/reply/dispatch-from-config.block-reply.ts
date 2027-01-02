@@ -111,9 +111,11 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
           text: text.trim() ? text : undefined,
         });
         setReplyPayloadMetadata(cleanedPayload, { ttsDirectivesParsed: true });
-        state.progressState.hiddenSpeechBesideContent ||=
-          !text.trim() && hasOutboundReplyContent(cleanedPayload, { trimText: true });
       }
+      state.progressState.hasNonTextAnswer ||=
+        contributesToFinalReply &&
+        !cleanedPayload.text?.trim() &&
+        hasOutboundReplyContent(cleanedPayload, { trimText: true });
       const sendPrepared = async (preparedPayload: ReplyPayload, terminal = false) => {
         let visiblePayload = preparedPayload;
         if (terminal) {

@@ -119,7 +119,11 @@ const ttsMocks = vi.hoisted(() => ({
   }),
 }));
 
-const ttsCapabilityMocks = vi.hoisted(() => ({ captionedFinalText: false, autoMode: "always" }));
+const ttsCapabilityMocks = vi.hoisted(() => ({
+  captionedFinalText: false,
+  autoMode: "always",
+  overrides: true,
+}));
 
 const mediaUnderstandingMocks = vi.hoisted(() => ({
   attachmentRoots: vi.fn<(roots: readonly string[] | undefined) => void>(),
@@ -215,6 +219,7 @@ vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../tts/tts-settings.js")>()),
   resolveTtsSettingsSnapshot: () => ({
     autoMode: ttsCapabilityMocks.autoMode,
+    config: { modelOverrides: { enabled: ttsCapabilityMocks.overrides } },
   }),
 }));
 
@@ -396,6 +401,7 @@ describe("tryDispatchAcpReplyCore", () => {
     ttsMocks.maybeApplyTtsToPayload.mockReset();
     ttsCapabilityMocks.captionedFinalText = false;
     ttsCapabilityMocks.autoMode = "always";
+    ttsCapabilityMocks.overrides = true;
     mediaUnderstandingMocks.attachmentRoots.mockClear();
     mediaUnderstandingMocks.applyMediaUnderstanding.mockReset();
     acpAttachmentBuffers.clear();
@@ -2073,12 +2079,14 @@ describe("tryDispatchAcpReplyCore", () => {
 
   it.each([
     { autoMode: "tagged", mode: "all" },
+    { autoMode: "tagged", mode: "final", overrides: false },
     { autoMode: "off", mode: "final" },
     { autoMode: "off", mode: "all" },
   ] as const)(
     "sends only the image when an ACP block hides speech beside it: $autoMode $mode",
-    async ({ autoMode, mode }) => {
+    async ({ autoMode, mode, ...rest }) => {
       ttsCapabilityMocks.autoMode = autoMode;
+      ttsCapabilityMocks.overrides = !("overrides" in rest);
       mockVisibleTextTurn("[[tts:text]]Private.[[/tts:text]]");
       const mediaUrl = "https://example.test/chart.png";
       const attempted: Array<{ text?: string; mediaUrl?: string }> = [];
@@ -2101,6 +2109,46 @@ describe("tryDispatchAcpReplyCore", () => {
           ([params]) => (params as { kind?: string }).kind === "final",
         ),
       ).toEqual([]);
+      expect(attempted).toEqual([{ text: undefined, mediaUrl }]);
+    },
+  );
+
+  it.each([
+    { autoMode: "off", mode: "final" },
+    { autoMode: "off", mode: "all" },
+    { autoMode: "tagged", mode: "all" },
+  ] as const)(
+    "sends only the image when a separate ACP block carries it: $autoMode $mode",
+    async ({ autoMode, mode }) => {
+      ttsCapabilityMocks.autoMode = autoMode;
+      const mediaUrl = "https://example.test/chart.png";
+      managerMocks.runTurn.mockImplementationOnce(
+        async ({ onEvent }: { onEvent: (event: unknown) => Promise<void> }) => {
+          for (const text of ["[[tts:text]]Private.[[/tts:text]]\n\n", "IMAGE\n\n"]) {
+            await onEvent({ type: "text_delta", text, tag: "agent_message_chunk" });
+            await new Promise((resolve) => {
+              setTimeout(resolve, 50);
+            });
+          }
+          await onEvent({ type: "done" });
+        },
+      );
+      const attempted: Array<{ text?: string; mediaUrl?: string }> = [];
+      const dispatcher = createReplyDispatcher({
+        transformReplyPayload: (payload) =>
+          payload.text?.includes("IMAGE") ? { ...payload, text: undefined, mediaUrl } : payload,
+        deliver: async (payload) => {
+          attempted.push({ text: payload.text, mediaUrl: payload.mediaUrl });
+        },
+      });
+      await runDispatch({
+        bodyForAgent: "reply",
+        cfg: liveConfig({ auto: autoMode, mode }),
+        dispatcher,
+        ctxOverrides: { Provider: "telegram", Surface: "telegram" },
+      });
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
       expect(attempted).toEqual([{ text: undefined, mediaUrl }]);
     },
   );

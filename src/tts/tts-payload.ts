@@ -92,6 +92,7 @@ export async function maybeApplyTtsToPayloadCore(
     channel?: string;
     kind?: "tool" | "block" | "final";
     textOnly?: boolean;
+    literalText?: boolean;
     inboundAudio?: boolean;
     ttsAuto?: string;
     agentId?: string;
@@ -100,7 +101,7 @@ export async function maybeApplyTtsToPayloadCore(
   persistTtsAudio: TtsAudioPersistence,
 ): Promise<ReplyPayload> {
   const renderWithoutSpeech = () =>
-    params.kind === "tool"
+    params.kind === "tool" || params.literalText
       ? params.payload
       : renderReplyWithoutSpeech(params.payload, params.channel);
   if (!isSpeechRuntimeAvailable()) {
@@ -175,7 +176,7 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
   if (!explicitTts && autoMode === "inbound" && params.inboundAudio !== true) {
-    return speechFallback();
+    return ttsMetadata?.speechBesideContent ? nextPayload : speechFallback();
   }
 
   const mode = config.mode;

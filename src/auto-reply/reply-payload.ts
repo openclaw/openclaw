@@ -278,6 +278,7 @@ export type ReplyPayloadMetadata = {
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
   ttsTextFallback?: true;
+  speechBesideContent?: true;
   assistantTranscriptMediaUrls?: string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   toolCreatedMediaUrls?: readonly string[];

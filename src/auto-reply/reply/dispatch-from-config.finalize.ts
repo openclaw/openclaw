@@ -11,7 +11,7 @@ import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-comple
 import { cleanDeferredFinalText } from "../../tts/captioned-final.js";
 import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
 import { resolveTtsSettingsSnapshotAsync } from "../../tts/tts-settings.js";
-import { dropBareResponsePrefix } from "../../tts/tts-visible-text.js";
+import { dropBareResponsePrefix, markSpeechBesideContent } from "../../tts/tts-visible-text.js";
 import { isExplicitFollowupCommandTurn } from "../command-turn-context.js";
 import { registerReplyDispatcherSettledTask } from "../dispatch-dispatcher.js";
 import {
@@ -149,6 +149,16 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     if (!explicitSilence) {
       await state.flushPendingCommentaryProgress();
     }
+    markSpeechBesideContent(
+      replies,
+      state.progressState.hasNonTextAnswer ||
+        Boolean(
+          dropBareResponsePrefix(
+            cleanDeferredFinalText(deferredTtsTextPending),
+            state.progressState.responsePrefix,
+          ).trim(),
+        ),
+    );
     for (const [replyIndex, reply] of replies.entries()) {
       throwIfDispatchOperationAborted();
       if (queuedFollowup && reply === queueNotice) {
@@ -319,15 +329,16 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     });
     const speechSkipped =
       autoMode === "off" ||
+      (autoMode === "tagged" && !ttsConfig.modelOverrides.enabled) ||
       (autoMode === "inbound" &&
         !state.inboundAudio &&
         state.getDispatchReplyOperation()?.acceptedSteeredInboundAudio !== true);
-    const { responsePrefix, hiddenSpeechBesideContent } = state.progressState;
+    const { responsePrefix, hasNonTextAnswer } = state.progressState;
     const visibleBlockText = dropBareResponsePrefix(
       cleanDeferredFinalText(deferredTtsTextPending, { keepUnclosedText: state.keepUnclosedText }),
       responsePrefix,
     );
-    const hiddenOnly = !sentVisibleAnswer && !hiddenSpeechBesideContent && !visibleBlockText.trim();
+    const hiddenOnly = !sentVisibleAnswer && !hasNonTextAnswer && !visibleBlockText.trim();
     const taggedBlockSpeech =
       (autoMode === "tagged" || ((speechSkipped || ttsConfig.mode === "all") && hiddenOnly)) &&
       extractTtsDirectiveFacts(deferredTtsTextPending).facts;
@@ -371,7 +382,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
         } else if (
           ttsSyntheticReply.mediaUrl ||
           (deferFinalTtsText && ttsSyntheticReply.text?.trim()) ||
-          (!(speechSkipped && hiddenSpeechBesideContent) &&
+          ((hiddenOnly || !speechSkipped) &&
             needsTtsFallback(visibleBlockText, ttsSyntheticReply.text))
         ) {
           await sendTtsFinal(ttsSyntheticReply);

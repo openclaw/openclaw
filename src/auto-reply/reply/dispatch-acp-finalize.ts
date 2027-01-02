@@ -45,7 +45,7 @@ export async function finalizeAcpTurnOutput(params: {
   });
   const accumulatedBlockTtsText = params.delivery.getAccumulatedBlockTtsText();
   const hasAccumulatedBlockText = accumulatedBlockTtsText.trim().length > 0;
-  const { autoMode } = resolveTtsSettingsSnapshot({
+  const { autoMode, config: ttsConfig } = resolveTtsSettingsSnapshot({
     cfg: params.cfg,
     preparedTtsPreferences: params.preparedTtsPreferences,
     sessionAuto: params.sessionTtsAuto,
@@ -53,7 +53,10 @@ export async function finalizeAcpTurnOutput(params: {
     channelId: params.ttsChannel,
     accountId: params.ttsAccountId,
   });
-  const speechSkipped = autoMode === "off" || (autoMode === "inbound" && !params.inboundAudio);
+  const speechSkipped =
+    autoMode === "off" ||
+    (autoMode === "tagged" && !ttsConfig.modelOverrides.enabled) ||
+    (autoMode === "inbound" && !params.inboundAudio);
   const ttsInput = setReplyPayloadMetadata(
     { text: accumulatedBlockTtsText },
     { responsePrefix: params.delivery.getResponsePrefix() },
@@ -63,7 +66,7 @@ export async function finalizeAcpTurnOutput(params: {
     !speechSkipped &&
     (ttsMode === "final" ||
       Boolean(
-        !params.delivery.hasHiddenSpeechBesideContent() &&
+        !params.delivery.hasNonTextAnswer() &&
         !params.delivery.getAccumulatedVisibleBlockText().trim() &&
         extractTtsDirectiveFacts(accumulatedBlockTtsText).facts,
       ));
@@ -135,7 +138,7 @@ export async function finalizeAcpTurnOutput(params: {
     }
   }
 
-  if (speechSkipped && !params.delivery.hasHiddenSpeechBesideContent()) {
+  if (speechSkipped && !params.delivery.hasNonTextAnswer()) {
     const { text } = renderReplyWithoutSpeech(ttsInput, params.ttsChannel);
     if (needsTtsFallback(accumulatedVisibleBlockText, text)) {
       const delivered = await params.delivery.deliver(

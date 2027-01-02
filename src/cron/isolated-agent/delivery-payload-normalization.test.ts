@@ -103,25 +103,35 @@ it.each(["whatsapp", "telegram", "slack"] as const)(
   },
 );
 
-it("announces speech as plain text when speech is off", async () => {
-  const spokenText = "Three orders are due today.";
-  const notice = { text: "Workspace conflict", isStatusNotice: true };
-  const result = await maybeApplyTtsToCronPayloads({
-    cfg: createTtsConfig(`openclaw-cron-speech-${randomUUID()}`),
+const spokenText = "Three orders are due today.";
+const taggedSpeech = { text: `[[tts:text]]${spokenText}[[/tts:text]]` };
+const workspaceNotice = { text: "Workspace conflict", isStatusNotice: true };
+const chart = { mediaUrl: "https://example.com/chart.png" };
+it.each([
+  { payloads: [workspaceNotice, taggedSpeech], expected: [workspaceNotice, { text: spokenText }] },
+  {
     payloads: [
-      notice,
-      { text: `[[tts:text]]${spokenText}[[/tts:text]]\nDone.` },
-      { text: `[[tts:text]]${spokenText}[[/tts:text]]` },
-      setReplyPayloadMetadata({ text: "" }, { tts: { tagged: true, text: spokenText } }),
+      setReplyPayloadMetadata({ text: "" }, { tts: { tagged: true as const, text: spokenText } }),
     ],
-    delivery: { channel: "telegram" },
-    agentId: "main",
-    ttsAuto: "off",
-  });
+    expected: [{ text: spokenText }],
+  },
+  { payloads: [{ text: `${taggedSpeech.text}\nDone.` }], expected: [{ text: "Done." }] },
+  { payloads: [taggedSpeech, chart], expected: [chart] },
+])(
+  "announces a reply without speech tags when speech is off: $expected",
+  async ({ payloads, expected }) => {
+    const result = await maybeApplyTtsToCronPayloads({
+      cfg: createTtsConfig(`openclaw-cron-speech-${randomUUID()}`),
+      payloads,
+      delivery: { channel: "telegram" },
+      agentId: "main",
+      ttsAuto: "off",
+    });
 
-  expect(synthesizeMock).not.toHaveBeenCalled();
-  expect(result).toEqual([notice, { text: "Done." }, { text: spokenText }, { text: spokenText }]);
-});
+    expect(synthesizeMock).not.toHaveBeenCalled();
+    expect(result).toEqual(expected);
+  },
+);
 
 const labelsOn = { cron: { labelResults: true } };
 

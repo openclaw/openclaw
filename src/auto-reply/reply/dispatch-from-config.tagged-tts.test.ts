@@ -472,3 +472,144 @@ it.each(["final", "all"] as const)(
     expect(result.text).toBe(text);
   },
 );
+
+it.each([
+  { text: mixed, visible: "[Bot] All done for now." },
+  { text: speechOnly, visible: undefined },
+])("sends a prefixed image once when its block is repeated: $text", async ({ text, visible }) => {
+  dispatcher = createReplyDispatcher({
+    responsePrefix: "[Bot]",
+    deliver: async (payload) => {
+      delivered.push(payload);
+    },
+  });
+  const payload = { text, mediaUrl: "https://example.com/chart.png" };
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "off" } },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      await opts?.onBlockReply?.({ ...payload });
+      return { ...payload };
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(
+    delivered.map((reply) => ({
+      text: reply.text?.replace(/\s+/g, " ").trim(),
+      mediaUrl: reply.mediaUrl,
+    })),
+  ).toEqual([{ text: visible, mediaUrl: payload.mediaUrl }]);
+});
+
+const chart = "https://example.com/chart.png";
+const separated = (payload: ReplyPayload) =>
+  setReplyPayloadMetadata(payload, { tts: { tagged: true, text: spoken } });
+it.each<{
+  name: string;
+  tts: TtsConfig;
+  blocks: ReplyPayload[];
+  final?: ReplyPayload | ReplyPayload[];
+  expected: ReplyPayload[];
+}>([
+  {
+    name: "an image block after the speech",
+    tts: { auto: "off" },
+    blocks: [{ text: speechOnly }, { mediaUrl: chart }],
+    expected: [{ mediaUrl: chart }],
+  },
+  {
+    name: "an image block before the speech",
+    tts: { auto: "off", mode: "all" },
+    blocks: [{ mediaUrl: chart }, { text: speechOnly }],
+    expected: [{ mediaUrl: chart }],
+  },
+  {
+    name: "an image beside the speech with overrides disabled",
+    tts: { auto: "tagged", mode: "all", modelOverrides: { enabled: false } },
+    blocks: [{ text: speechOnly, mediaUrl: chart }],
+    expected: [{ mediaUrl: chart }],
+  },
+  {
+    name: "a different final with overrides disabled",
+    tts: { auto: "tagged", modelOverrides: { enabled: false } },
+    blocks: [{ text: speechOnly }],
+    final: { text: "All done for now." },
+    expected: [{ text: "All done for now." }],
+  },
+  {
+    name: "an image already sent when the runtime separates the speech",
+    tts: { auto: "off" },
+    blocks: [separated({ mediaUrl: chart })],
+    final: separated({ text: "" }),
+    expected: [{ mediaUrl: chart }],
+  },
+  {
+    name: "an image already sent with overrides disabled when the runtime separates the speech",
+    tts: { auto: "tagged", mode: "all", modelOverrides: { enabled: false } },
+    blocks: [separated({ mediaUrl: chart })],
+    final: separated({ text: "" }),
+    expected: [{ mediaUrl: chart }],
+  },
+  {
+    name: "a text block before the speech",
+    tts: { auto: "off" },
+    blocks: [{ text: "Hi there." }],
+    final: separated({ text: "" }),
+    expected: [{ text: "Hi there." }],
+  },
+  {
+    name: "an image final after the speech",
+    tts: { auto: "inbound" },
+    blocks: [],
+    final: [{ text: speechOnly }, { mediaUrl: chart }],
+    expected: [{ mediaUrl: chart }],
+  },
+])("keeps the words out of a reply that has $name", async ({ tts, blocks, final, expected }) => {
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts },
+    dispatcher,
+    replyResolver: async (_ctx, opts) => {
+      for (const block of blocks) {
+        await opts?.onBlockReply?.(block);
+      }
+      return final;
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+
+  expect(ttsSynthesis.textToSpeechCore).not.toHaveBeenCalled();
+  expect(delivered.map(({ text, mediaUrl }) => ({ text, mediaUrl }))).toEqual(
+    expected.map(({ text, mediaUrl }) => ({ text, mediaUrl })),
+  );
+});
+
+it("leaves text an operator supplied as written when overrides are disabled", async () => {
+  const result = await maybeApplyTtsToPayloadCore(
+    {
+      payload: { text: mixed },
+      cfg: { tts: { auto: "tagged", modelOverrides: { enabled: false } } },
+      channel: "telegram",
+      kind: "final",
+      literalText: true,
+    },
+    async () => audioPath,
+  );
+  expect(result.text).toBe(mixed);
+});
+
+it("keeps the words when the only other message is an error", async () => {
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "off" } },
+    dispatcher,
+    replyResolver: async () => [{ text: speechOnly }, { text: "A tool failed.", isError: true }],
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(delivered.map(({ text }) => text)).toEqual([spoken, "A tool failed."]);
+});
