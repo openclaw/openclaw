@@ -14,6 +14,9 @@ read_when:
 
     - **Local**: sessions, memory, config, and workspace, on the Gateway host.
     - **Sent out**: messages go to your model provider and your chat platform. With a local model, only the chat platform sees them.
+      Prompts for turns attributed to the shared owner also include that profile's display name, which defaults to the
+      Gateway host account's full name. Change it in **Settings → Profile → Identity** ([personal identity](/web/control-ui/settings#personal-identity));
+      new turns use the updated name, while earlier turns keep the name they recorded.
 
     For update checks and statistics, see [What does OpenClaw send to the Foundation?](/help/faq/what-is-openclaw#what-does-openclaw-send-to-the-foundation)
 
