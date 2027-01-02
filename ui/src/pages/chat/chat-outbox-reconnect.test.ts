@@ -1251,7 +1251,6 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
           sessionKey: second,
           routingSessionKey: second,
           sessionId: "saved-session",
-          offlineTarget: "captured",
           expectedLeafEntryId: "saved-leaf",
           sendRunId: "saved-key",
           sendAttempts: attempted ? 1 : 0,
@@ -1287,7 +1286,7 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
       requestCalls(host.request, "chat.history").map(
         ([, params]) => requireRecord(params, "history").sessionKey,
       ),
-    ).toEqual([first]);
+    ).toEqual(attempted ? [first] : [first, second]);
     const sends = requestCalls(host.request, "chat.send");
     expect(sends).toHaveLength(1);
     expect(sends[0]?.[1]).toMatchObject({
