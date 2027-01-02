@@ -200,7 +200,7 @@ If a reply hits its output token limit before any visible answer, OpenClaw repor
 
 For [Claude CLI](/gateway/cli-backends) agent turns that run on the Gateway host, OpenClaw passes `--thinking-display summarized`, so models with adaptive thinking return summarized thinking text instead of empty thinking blocks. Paired-node turns and `/compact` do not get it. A `--thinking-display` that a CLI backend plugin already puts in `args` is kept.
 
-## Heartbeats
+<a id="heartbeats" />
 
 ## Scheduled jobs
 
