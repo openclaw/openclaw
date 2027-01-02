@@ -373,7 +373,7 @@ it.for(rootWakeCases)(
         if (wakeKind === "writer changed at commit") {
           replaceSessionEntrySync(target, { ...entry, activeWriterRunId: "new-writer" });
         }
-        expect(named ? stop.stop("preserve", runId) : stop.stop("clear")).toBe(true);
+        expect(stop.stop(named ? { runId } : { clearQueued: true })).toBe(true);
         const previous = stopping;
         stopping = Promise.all([previous, stop.settle()]).then(() => undefined);
       };

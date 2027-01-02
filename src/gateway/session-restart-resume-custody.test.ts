@@ -167,6 +167,8 @@ it.each([
   { requester: "replaced before commit", ended: false, correction: false },
   { requester: "preserved with failed peer", ended: false, correction: false },
   { requester: "joined clear after preserve", ended: false, correction: false },
+  { requester: "revoked clear", ended: false, correction: false },
+  { requester: "revoked joined clear after preserve", ended: false, correction: false },
   { requester: "historical", ended: false, correction: false },
   { requester: "current", ended: false, correction: false },
   { requester: "current", ended: true, correction: false },
@@ -249,9 +251,16 @@ it.each([
           requester === "replaced before selection" ||
           requester === "replaced before commit" ||
           replacedTerminal;
-        const lateClear = requester === "joined clear after preserve";
+        const lateClear =
+          requester === "joined clear after preserve" ||
+          requester === "revoked joined clear after preserve";
+        const revokeClear =
+          requester === "revoked clear" || requester === "revoked joined clear after preserve";
+        const clearError = new Error(
+          revokeClear ? "Stop request expired" : "Queue storage unavailable",
+        );
         const failedPeer =
-          lateClear || requester === "preserved with failed peer"
+          lateClear || revokeClear || requester === "preserved with failed peer"
             ? { ...target, sessionKey: "agent:main:dashboard:peer", sessionId: "peer-session" }
             : undefined;
         if (failedPeer) {
@@ -577,7 +586,7 @@ it.each([
                 const stale = capture(target.storePath);
                 const broaden = async () => {
                   expect(capture(target.storePath).turns).toHaveLength(0);
-                  expect(stale.stop("preserve", "interrupted")).toBe(false);
+                  expect(stale.stop({ runId: "interrupted" })).toBe(false);
                   expect(await readSessionEntryReadOnlyInWorker(target)).toMatchObject({
                     namedRestartStopRunId: "interrupted",
                     lastRunId: "interrupted",
@@ -635,8 +644,9 @@ it.each([
               }
               expect(
                 stop.stop(
-                  clear || replaced ? "clear" : undefined,
-                  broadened ? "interrupted" : undefined,
+                  clear || replaced
+                    ? { clearQueued: true }
+                    : { runId: broadened ? "interrupted" : undefined },
                 ),
               ).toBe(true);
               await stop.settle();
@@ -720,22 +730,48 @@ it.each([
                     context.resolveGatewayContext,
                   );
                 if (lateClear) {
-                  expect(peer.stop("preserve", "peer-interrupted")).toBe(true);
+                  expect(peer.stop({ runId: "peer-interrupted" })).toBe(true);
                   await peer.settle();
                   expect(await readSessionEntryReadOnlyInWorker(failedPeer)).toMatchObject({
                     namedRestartStopRunId: "peer-interrupted",
                   });
                 }
-                using write = vi
-                  .spyOn(pendingStore, "preparePendingInputStore")
-                  .mockRejectedValueOnce(new Error("Queue storage unavailable"));
+                const prepare = pendingStore.preparePendingInputStore;
+                using write = vi.spyOn(pendingStore, "preparePendingInputStore");
+                const caller = new AbortController();
+                if (revokeClear) {
+                  write.mockImplementationOnce(async (...args) => {
+                    const pending = await prepare(...args);
+                    const mutate = pending.mutate;
+                    pending.mutate = (input, guard, publish) =>
+                      mutate(
+                        input,
+                        (...phase) => {
+                          if (phase[0] === "commit") {
+                            caller.abort(clearError);
+                          }
+                          guard(...phase);
+                        },
+                        publish,
+                      );
+                    return pending;
+                  });
+                } else {
+                  write.mockRejectedValueOnce(clearError);
+                }
                 const attempts = lateClear ? [captureQueue(), captureQueue()] : [peer];
-                for (const attempt of attempts) {
-                  expect(attempt.stop("clear")).toBe(true);
+                for (const [index, attempt] of attempts.entries()) {
+                  expect(
+                    attempt.stop({
+                      clearQueued: true,
+                      assertCurrent: index === 0 ? () => caller.signal.throwIfAborted() : undefined,
+                    }),
+                  ).toBe(true);
                 }
                 for (const attempt of attempts) {
-                  await expect(attempt.settle()).rejects.toThrow("Queue storage unavailable");
+                  await expect(attempt.settle()).rejects.toThrow(clearError.message);
                 }
+                expect(caller.signal.aborted).toBe(revokeClear);
                 if (lateClear) {
                   expect(captureQueue().turns).toHaveLength(0);
                   expect(
@@ -761,7 +797,7 @@ it.each([
               await Promise.allSettled([recovery]);
             }
             if (failedPeer) {
-              await expect(recovery).rejects.toThrow("Queue storage unavailable");
+              await expect(recovery).rejects.toThrow(clearError.message);
             } else {
               await recovery;
             }

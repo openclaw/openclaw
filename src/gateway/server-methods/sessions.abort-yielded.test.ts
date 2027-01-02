@@ -317,7 +317,7 @@ it.each([false, true])(
       );
       await fixture.settle();
       expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-      expect(stop).toHaveBeenCalledExactlyOnceWith("preserve", childRunId);
+      expect(stop).toHaveBeenCalledExactlyOnceWith({ runId: childRunId });
       if (pause) {
         expect(respond.mock.calls[0]?.[1]).toMatchObject({ queuePaused: false });
       }
@@ -368,7 +368,7 @@ it("drains the dormant restart turn on archive without clearing a different run"
     });
     await fixture.settle();
     expect(result.aborted).toBe(true);
-    expect(matching.stop).toHaveBeenCalledExactlyOnceWith("preserve");
+    expect(matching.stop).toHaveBeenCalledExactlyOnceWith({ runId: undefined });
     expect(other.stop).not.toHaveBeenCalled();
   } finally {
     other.unregister();
@@ -398,7 +398,9 @@ it.each([
     await fixture.settle();
     expect(respond.mock.calls[0]?.[0]).toBe(true);
     expect(respond.mock.calls[0]?.[1]).toMatchObject({ ok: true, status: "aborted" });
-    expect(stop).toHaveBeenCalledExactlyOnceWith(clear ? "clear" : "preserve");
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      clear ? { clearQueued: true, assertCurrent: expect.any(Function) } : { runId: undefined },
+    );
     expect(queued.input.abortSignal.aborted).toBe(clear);
     expect(Boolean(queued.input.paused)).toBe(mode === "pause");
     if (mode === "pause") {

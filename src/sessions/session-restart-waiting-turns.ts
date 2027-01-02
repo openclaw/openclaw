@@ -6,7 +6,8 @@ import { bindGatewayContextResolver } from "../plugins/runtime/gateway-context-b
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveGlobalSet } from "../shared/global-singleton.js";
 
-type RestartStopPolicy = "preserve" | "clear";
+export type RestartQueueClear = { clearQueued: true; assertCurrent?: () => void; runId?: never };
+type RestartStop = RestartQueueClear | { clearQueued?: false; runId?: string };
 
 export type WaitingRestartTurn = Readonly<{
   agentId: string;
@@ -15,7 +16,7 @@ export type WaitingRestartTurn = Readonly<{
   sessionId: string;
   runId?: string;
   queueOnly?: boolean;
-  stop: (policy: RestartStopPolicy, namedRunId?: string) => Promise<void>;
+  stop: (request: RestartStop) => Promise<void>;
 }>;
 
 const waitingTurns = resolveGlobalSet<WaitingRestartTurn>(
@@ -60,17 +61,18 @@ export function captureWaitingRestartTurns(
   return {
     turns,
     runIds: turns.flatMap((turn) => turn.runId ?? []),
-    stop(policy: RestartStopPolicy = "preserve", namedRunId?: string): boolean {
-      const filter = { runId: namedRunId ?? target.runId };
+    stop(request: RestartStop = {}): boolean {
+      const filter = { runId: request.runId ?? target.runId };
       const active = turns.filter(
-        (turn) => waitingTurns.has(turn) && matchesRestartTurnFilter(turn, filter),
+        (turn) =>
+          waitingTurns.has(turn) &&
+          (!turn.queueOnly || request.clearQueued) &&
+          matchesRestartTurnFilter(turn, filter),
       );
       if (settled || active.length === 0) {
         return false;
       }
-      settled = Promise.all(active.map((turn) => turn.stop(policy, namedRunId))).then(
-        () => undefined,
-      );
+      settled = Promise.all(active.map((turn) => turn.stop(request))).then(() => undefined);
       void settled.catch(() => {});
       return true;
     },

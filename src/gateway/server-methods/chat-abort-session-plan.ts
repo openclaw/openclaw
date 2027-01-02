@@ -500,10 +500,14 @@ export function prepareChatSessionAbort(
         if (
           !hasUnauthorizedOwner &&
           waitingTurns.stop(
-            clearWaitingQueue ? "clear" : "preserve",
-            params.stopSource === "client-run" && !isOtherRun(params.runId)
-              ? selectedRunId
-              : undefined,
+            clearWaitingQueue
+              ? { clearQueued: true, assertCurrent: params.assertCurrent }
+              : {
+                  runId:
+                    params.stopSource === "client-run" && !isOtherRun(params.runId)
+                      ? selectedRunId
+                      : undefined,
+                },
           )
         ) {
           result.aborted = true;

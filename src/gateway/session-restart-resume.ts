@@ -73,7 +73,10 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
-import { registerWaitingRestartTurn } from "../sessions/session-restart-waiting-turns.js";
+import {
+  registerWaitingRestartTurn,
+  type RestartQueueClear,
+} from "../sessions/session-restart-waiting-turns.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -359,7 +362,7 @@ class DeferredRestartInputs extends Map<string, () => Promise<void>> {
 
 type PendingRestartTurn = RestartStopSelection & {
   stop: AbortController;
-  clearQueued: boolean;
+  queueClear?: RestartQueueClear;
   takeQueue?: () => Promise<boolean> | undefined;
   retryStop?: () => Promise<void>;
   finish: (error?: unknown) => void;
@@ -377,7 +380,6 @@ function registerPendingRestartTurn(
   const pendingTurn: PendingRestartTurn = {
     stop,
     waitingRunId: restartTurnRunId(entry),
-    clearQueued: false,
     finish,
   };
   const unregister = registerWaitingRestartTurn(
@@ -389,11 +391,13 @@ function registerPendingRestartTurn(
       get runId() {
         return pendingTurn.waitingRunId;
       },
-      stop: async (policy, namedRunId) => {
-        if (!stop.signal.aborted || !namedRunId) {
-          pendingTurn.namedStopRunId = namedRunId;
+      stop: async (request) => {
+        if (!stop.signal.aborted || !request.runId) {
+          pendingTurn.namedStopRunId = request.runId;
         }
-        pendingTurn.clearQueued ||= policy === "clear";
+        if (request.clearQueued) {
+          pendingTurn.queueClear ??= request;
+        }
         stop.abort(new Error("The interrupted turn was stopped."));
         await (pendingTurn.retryStop?.() ?? finished.promise);
       },
@@ -1330,7 +1334,11 @@ async function resumeRestartStore(
         }
       });
     };
-    const clearSavedInputs = async (sessionKey: string, sessionId: string) => {
+    const clearSavedInputs = async (
+      sessionKey: string,
+      sessionId: string,
+      request: RestartQueueClear,
+    ) => {
       const targets = store.queuedInputDiscoveryComplete
         ? orphaned
         : await listOrphanedSessionPendingInputTargets(target);
@@ -1344,7 +1352,7 @@ async function resumeRestartStore(
         { ...target, ...queued, agentId },
         {
           signal,
-          assertCurrent: () => signal.throwIfAborted(),
+          assertCurrent: () => request.assertCurrent?.(),
           endCause: "user-stop",
         },
       );
@@ -1366,8 +1374,8 @@ async function resumeRestartStore(
       if (turn && result && "queueSessionId" in result) {
         const sessionId = result.queueSessionId;
         const queued = queuedByKey.get(sessionKey);
-        if (turn.clearQueued) {
-          cleared = (await clearSavedInputs(sessionKey, sessionId)) || !queued;
+        if (turn.queueClear) {
+          cleared = (await clearSavedInputs(sessionKey, sessionId, turn.queueClear)) || !queued;
         } else if (
           waitingForReplay &&
           turn.stop.signal.aborted &&
@@ -1375,11 +1383,11 @@ async function resumeRestartStore(
           matchesSessionTranscriptRef(queued, sessionKey, sessionId)
         ) {
           let clearing: Promise<boolean> | undefined;
-          const clear = async () => {
+          const clear = async (request: RestartQueueClear) => {
             if (turn.namedStopRunId) {
               await turn.revokeNamedStop?.();
             }
-            return clearSavedInputs(sessionKey, sessionId);
+            return clearSavedInputs(sessionKey, sessionId, request);
           };
           const unregister = registerWaitingRestartTurn(
             {
@@ -1388,8 +1396,10 @@ async function resumeRestartStore(
               agentId: parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId,
               storePath: target.storePath,
               queueOnly: true,
-              stop: async () => {
-                await (clearing ??= clear().finally(unregister));
+              stop: async (request) => {
+                if (request.clearQueued) {
+                  await (clearing ??= clear(request).finally(unregister));
+                }
               },
             },
             context.resolveGatewayContext,
