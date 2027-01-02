@@ -1855,6 +1855,8 @@ class MainViewModel internal constructor(
 
   fun loadCronJobDetail(id: String): Unit = ensureRuntime().loadCronJobDetail(id)
 
+  fun refreshCronJobDetail(id: String): Unit = ensureRuntime().refreshCronJobDetail(id)
+
   fun refreshCronRunHistory(id: String): Unit = ensureRuntime().refreshCronRunHistory(id)
 
   fun loadOlderCronRuns(id: String): Unit = ensureRuntime().loadOlderCronRuns(id)
@@ -1883,7 +1885,10 @@ class MainViewModel internal constructor(
     edit: GatewayCronJobEdit,
   ): Unit = ensureRuntime().updateCronJob(original = original, edit = edit)
 
-  fun deleteCronJob(id: String): Unit = ensureRuntime().deleteCronJob(id)
+  fun deleteCronJob(
+    id: String,
+    configRevision: String?,
+  ): Unit = ensureRuntime().deleteCronJob(id, configRevision)
 
   fun refreshUsage(): Unit = ensureRuntime().refreshUsage()
 

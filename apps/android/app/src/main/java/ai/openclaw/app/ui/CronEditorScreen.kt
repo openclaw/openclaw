@@ -52,7 +52,6 @@ private const val NO_STAGGER = "0"
 private enum class CronEditorDialog {
   Discard,
   Revert,
-  Delete,
 }
 
 @Composable
@@ -67,7 +66,6 @@ internal fun CronEditorScreen(
   gatewayName: String?,
   onSave: (GatewayCronJobEdit) -> Unit,
   onReconnect: () -> Unit,
-  onDelete: () -> Unit,
   onBack: () -> Unit,
 ) {
   val edit = draft.edit
@@ -112,7 +110,6 @@ internal fun CronEditorScreen(
   BackHandler(onBack = { goBack() })
 
   CronEditorDialogs(
-    job = job,
     dialog = dialog,
     onDismiss = { dialog = null },
     onDiscard = {
@@ -123,10 +120,6 @@ internal fun CronEditorScreen(
     onRevert = {
       dialog = null
       onDraftChange(CronEditorDraftState.from(job))
-    },
-    onDelete = {
-      dialog = null
-      onDelete()
     },
   )
 
@@ -184,14 +177,6 @@ internal fun CronEditorScreen(
           CronDestinationFields(edit, editable, { change(it) })
           if (cron != null && !customSchedule) CronModelFields(edit, models, editable, { change(it) })
         }
-        ClawTextButton(
-          nativeString("Delete automation"),
-          { dialog = CronEditorDialog.Delete },
-          Modifier.padding(top = 8.dp),
-          enabled = connected && editable && !draft.requiresResolution,
-          icon = ImageVector.vectorResource(R.drawable.ic_symbol_delete),
-          color = ClawTheme.colors.danger,
-        )
       }
       if (cron != null && !customSchedule) {
         WorkPair(
@@ -235,12 +220,10 @@ internal fun CronEditorScreen(
 
 @Composable
 private fun CronEditorDialogs(
-  job: GatewayCronJobDetail,
   dialog: CronEditorDialog?,
   onDismiss: () -> Unit,
   onDiscard: () -> Unit,
   onRevert: () -> Unit,
-  onDelete: () -> Unit,
 ) {
   when (dialog) {
     CronEditorDialog.Discard -> {
@@ -262,18 +245,6 @@ private fun CronEditorDialogs(
         onDismiss = onDismiss,
         confirmLabel = nativeString("Revert"),
         onConfirm = onRevert,
-      )
-    }
-
-    CronEditorDialog.Delete -> {
-      WorkDialog(
-        title = nativeString("Delete \${name}?", job.name),
-        text = nativeString("This permanently removes the automation and its schedule from the gateway."),
-        dismissLabel = nativeString("Cancel"),
-        onDismiss = onDismiss,
-        detail = job.id,
-        confirmLabel = nativeString("Delete"),
-        onConfirm = onDelete,
       )
     }
 

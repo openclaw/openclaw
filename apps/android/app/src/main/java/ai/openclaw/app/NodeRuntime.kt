@@ -2648,6 +2648,10 @@ class NodeRuntime internal constructor(
     scope.launch { loadCronRunHistoryFromGateway(historyRequest) }
   }
 
+  fun refreshCronJobDetail(id: String) {
+    cronJobDetailRequestGuard.beginIfCurrent(id) {}?.let { scope.launch { loadCronJobDetailFromGateway(it) } }
+  }
+
   fun refreshCronRunHistory(id: String) {
     val request = cronRunHistoryRequestGuard.begin(id) ?: return
     _cronRunHistoryState.value = _cronRunHistoryState.value.loading(request.id)
@@ -2833,13 +2837,46 @@ class NodeRuntime internal constructor(
     }
   }
 
-  fun deleteCronJob(id: String) {
+  fun deleteCronJob(
+    id: String,
+    configRevision: String?,
+  ) {
     launchCronAction(id = id, action = GatewayCronAction.Delete) { gatewayScope, jobId ->
-      requestGatewayData(
-        gatewayScope,
-        "cron.remove",
-        buildJsonObject { put("id", JsonPrimitive(jobId)) }.toString(),
-      )
+      val current = parseGatewayCronJobDetail(requestGatewayObject(gatewayScope, "cron.get", cronJobGetParams(jobId)))
+      if (current?.runningAtMs != null) {
+        return@launchCronAction CronActionResult(
+          message = nativeText("Wait for the run to finish before deleting this automation."),
+          kind = GatewayCronNoticeKind.Warning,
+          refresh = true,
+        )
+      }
+      if (configRevision != null && current?.configRevision != configRevision) {
+        return@launchCronAction CronActionResult(
+          message = nativeText("This automation changed on the gateway. Review the latest version and try again."),
+          kind = GatewayCronNoticeKind.Warning,
+          refresh = true,
+        )
+      }
+
+      suspend fun remove(expectedRevision: String?) =
+        requestGatewayData(
+          gatewayScope,
+          "cron.remove",
+          buildJsonObject {
+            put("id", JsonPrimitive(jobId))
+            expectedRevision?.let { put("expectedConfigRevision", JsonPrimitive(it)) }
+          }.toString(),
+        )
+
+      try {
+        remove(configRevision)
+      } catch (err: GatewayRequestRejected) {
+        val unsupported =
+          err.gatewayError.code == "INVALID_REQUEST" &&
+            err.gatewayError.message.contains("unexpected property 'expectedConfigRevision'")
+        if (configRevision == null || !unsupported) throw err
+        remove(null)
+      }
       CronActionResult(
         message = nativeText("Automation deleted."),
         kind = GatewayCronNoticeKind.Success,
@@ -8104,7 +8141,7 @@ class NodeRuntime internal constructor(
       var completionState: GatewayCronActionState? = null
       try {
         val result = perform(actionScope, jobId)
-        val deleted = action == GatewayCronAction.Delete
+        val deleted = action == GatewayCronAction.Delete && result.kind == GatewayCronNoticeKind.Success
         if (deleted) {
           clearDeletedCronSelection(jobId)
         }
