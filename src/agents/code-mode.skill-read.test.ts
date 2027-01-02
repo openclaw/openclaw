@@ -23,7 +23,7 @@ import {
   markAgentToolExecutionUnavailable,
 } from "./agent-tool-availability.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
-import { resolveCodeModeSkills } from "./code-mode-skills.js";
+import { resolveCodeModeSkills, type CodeModeSkill } from "./code-mode-skills.js";
 import {
   applyCodeModeCatalog,
   buildCodeModeCatalogPrompt,
@@ -31,6 +31,7 @@ import {
   hasCallableCodeModeShell,
 } from "./code-mode.js";
 import { createCatalogCodeModeHarness, resetCodeModeTestState } from "./code-mode.test-support.js";
+import { bindDeferredSkillCatalog } from "./deferred-skill-catalog.js";
 import { bindHostSkillCatalog } from "./harness/host-skills.js";
 import { prepareInstalledSkillCatalog } from "./installed-skill-runtime.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
@@ -467,6 +468,41 @@ it("reports bounded, redacted installed-skill failures returned by a Gateway", a
   });
   expect(String(result.error)).not.toContain(secret);
   expect(String(result.error).length).toBeLessThan(1_200);
+});
+
+it("lists and reads only selected skills from the same starting catalog", async () => {
+  const catalog: CodeModeSkill[] = [];
+  const metadata = { name: "report", description: "Usage", location: "/skills/report/SKILL.md" };
+  let preparations = 0;
+  bindDeferredSkillCatalog({
+    skills: catalog,
+    starting: ["report"],
+    start: async () => {},
+    load: async () => {
+      preparations++;
+      const ready = {
+        ...metadata,
+        source: { filePath: metadata.location },
+        reader: async () => "Ready to run.",
+      };
+      return [{ ...ready, name: "other" }, ready];
+    },
+  });
+  const h = createCatalogCodeModeHarness(createInstalledSkillTools(catalog), {
+    codeModeSkills: catalog,
+  });
+  expect(preparations).toBe(0);
+  const result = await h.complete(`
+    const listed = await skills.list();
+    const body = await skills.read("report");
+    return { listed, body };
+  `);
+  expect(result).toMatchObject({
+    status: "completed",
+    value: { listed: [metadata], body: expect.stringContaining("Ready to run.") },
+  });
+  expect(preparations).toBe(1);
+  expect(catalog).toEqual([]);
 });
 
 it("reads a known skill with resource context before discovery through the worker bridge", async () => {

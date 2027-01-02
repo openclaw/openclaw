@@ -111,6 +111,9 @@ export function createStartingSandboxContext(
     get skillsSelectionBound() {
       return (started ?? planned).skillsSelectionBound;
     },
+    get startingSkills() {
+      return started ? undefined : planned.startingSkills;
+    },
     get skillsPending() {
       return (started ?? planned).skillsPending;
     },

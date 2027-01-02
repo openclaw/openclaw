@@ -12,8 +12,8 @@ import {
 import { hydratePromptMediaMessages } from "../embedded-agent-runner/run/images.js";
 import { prepareEmbeddedAttemptPromptExecution } from "../embedded-agent-runner/run/prompt-image-preparation.js";
 import { prepareEmbeddedSkills } from "../embedded-agent-runner/skill-runtime.js";
-import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
 import { prepareCronStreamExecPolicy } from "../tools/cron-tool-write.js";
+import { createInstalledSkillTools } from "../tools/installed-skill-tools.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
 import { registerSandboxBackend } from "./backend.js";
 import type { CreateSandboxBackendParams } from "./backend.types.js";
@@ -219,20 +219,54 @@ it.each(["docker", "podman"] as const)(
       const planned = sandbox.skillUsagePaths;
       expect(planned).toEqual([]);
       expect(sandbox.skillsSelectionBound).toBe(true);
-      const prompt = () =>
-        resolveRuntimeSkillsPrompt({
-          sandbox,
-          config,
-          skillsAnchorWorkspace: workspaceDir,
-          agentId: "main",
-        });
-      const pendingTurn = await prompt();
-      expect(pendingTurn.prompt).toContain("Reporter needs the engine");
-      expect(pendingTurn.usagePaths).toEqual([]);
+      const embedded = await prepareEmbeddedSkills({
+        attempt: { config },
+        effectiveWorkspace: workspaceDir,
+        sandbox,
+        sessionAgentId: "main",
+        includeCodeModeSkills: true,
+        resolveSkillEnvironment: false,
+      });
+      expect(embedded.installedSkills).toEqual([]);
+      expect(embedded.skillsPrompt).toContain("report");
+      expect(embedded.skillsPrompt).not.toContain(root);
+      expect(embedded.codeModeSkills).toBe(embedded.installedSkills);
+      const tools = createInstalledSkillTools(embedded.installedSkills);
+      expect(tools.map((tool) => tool.name)).toEqual(["skills_search", "skills_read"]);
+      const search = tools[0]!;
+      const read = tools[1]!;
+      await expect(read.execute("unselected", { name: "other" })).rejects.toThrow("not available");
+      const cancel = new AbortController();
+      const aborted = read.execute("cancelled", { name: "report" }, cancel.signal);
+      const reading = read.execute("first", { name: "report" });
+      const searching = search.execute("lookup", { query: "report" });
+      cancel.abort(new Error("cancel one read"));
+      await expect(aborted).rejects.toThrow("cancel one read");
+      expect(await pending(reading)).toBe(true);
       const command = sandbox.backend.runShellCommand({ script: "true" });
       expect(await pending(command)).toBe(true);
-      start.resolve(startedBackend({ id: engine }));
+      start.resolve(
+        startedBackend({
+          id: engine,
+          createFsBridge: ({ sandbox: ready }) => {
+            const bridge = createSandboxFsBridge({
+              sandbox: { ...ready, backend: ready.backend! },
+            });
+            bridge.readFile = async ({ filePath }) => {
+              const selected = sandbox.skillUsagePaths![0]!;
+              expect(filePath).toMatch(/\/skills\/[^/]+\/SKILL\.md$/u);
+              expect(filePath).not.toContain(root);
+              expect(path.basename(path.dirname(filePath))).toBe(
+                path.basename(path.dirname(selected.readPath)),
+              );
+              return await fs.readFile(selected.readPath);
+            };
+            return bridge;
+          },
+        }),
+      );
       await checking.promise;
+      expect(await pending(searching)).toBe(true);
       expect(await pending(command)).toBe(true);
       expect(sandbox.skillUsagePaths).toBe(planned);
       qualified.resolve();
@@ -244,22 +278,16 @@ it.each(["docker", "podman"] as const)(
       expect(await fs.readFile(sandbox.skillUsagePaths![0]!.readPath, "utf8")).toContain(
         "'/usr/bin/node'",
       );
-      const readyTurn = await prompt();
-      expect(readyTurn.prompt).not.toContain("Reporter needs the engine");
-      expect(readyTurn.usagePaths).toMatchObject([{ skillName: "report" }]);
       const directory = path.basename(path.dirname(sandbox.skillUsagePaths![0]!.readPath));
-      expect(readyTurn.prompt).toContain("/skills/" + directory + "/SKILL.md");
-      expect(readyTurn.prompt).not.toContain(root);
-      const embedded = await prepareEmbeddedSkills({
-        attempt: { config },
-        effectiveWorkspace: workspaceDir,
-        sandbox,
-        sessionAgentId: "main",
-        includeCodeModeSkills: false,
-        resolveSkillEnvironment: false,
+      const location = expect.stringContaining("/skills/" + directory + "/SKILL.md");
+      expect((await searching).details).toMatchObject({ skills: [{ name: "report", location }] });
+      expect((await reading).details).toMatchObject({
+        name: "report",
+        location,
+        content: expect.stringContaining("'/usr/bin/node'"),
       });
-      expect(embedded.skillsPrompt).toContain("/skills/" + directory + "/SKILL.md");
-      expect(embedded.skillsPrompt).not.toContain(root);
+      expect(sandbox.startingSkills).toBeUndefined();
+      expect(embedded.installedSkills).toEqual([]);
       expect(packageRoot).toHaveBeenCalled();
       expect(admission).toHaveBeenCalledTimes(2);
     } finally {

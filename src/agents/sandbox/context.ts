@@ -567,7 +567,7 @@ async function resolveSandboxContextWithAuthority(
             throw failure;
           });
           const starting = createStartingSandboxContext(
-            planned,
+            { ...planned, startingSkills: layout.startingSkills },
             started,
             localWorkspace?.leftUnsaved,
           );

@@ -61,6 +61,7 @@ export async function ensureSandboxWorkspaceLayout(
   skillUsagePaths?: SkillUsagePath[];
   skillsSelectionBound?: boolean;
   skillsPending?: string;
+  startingSkills?: readonly string[];
   completeSkillRuntime?: (
     backend: SandboxBackendHandle,
     setupUse?: () => void,
@@ -130,6 +131,7 @@ export async function ensureSandboxWorkspaceLayout(
     ...(writableSkills ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
+  const startingSkills = new Set<string>();
   let runtimeRequired = false;
   async function syncSandboxSkillsToWorkspace({
     backend,
@@ -197,8 +199,17 @@ export async function ensureSandboxWorkspaceLayout(
           seedReleased,
           signal: params.abortSignal,
           onQualified,
+          onStarting:
+            containerSkills && params.deferRuntimeAdmission && !backend
+              ? (name) => startingSkills.add(name)
+              : undefined,
           onPending: (reason: string, skillName: string) => {
-            pending.set(skillName, reason);
+            pending.set(
+              skillName,
+              !backend && startingSkills.has(skillName)
+                ? "Request this skill by name to wait for sandbox startup and check availability."
+                : reason,
+            );
           },
           onSelection: (mode) => {
             skillsSelectionBound = true;
@@ -214,7 +225,9 @@ export async function ensureSandboxWorkspaceLayout(
         ...(pending.size
           ? {
               skillsPending: [
-                "Unavailable sandbox skills (other selected skills remain usable):",
+                !backend && startingSkills.size
+                  ? "Sandbox skill status:"
+                  : "Unavailable sandbox skills (other selected skills remain usable):",
                 ...[...pending]
                   .slice(0, 8)
                   .map(
@@ -272,6 +285,7 @@ export async function ensureSandboxWorkspaceLayout(
     scopeKey,
     skillsWorkspaceDir,
     ...syncedSkills,
+    ...(startingSkills.size ? { startingSkills: [...startingSkills] } : {}),
     ...(params.deferRuntimeAdmission && runtimeRequired
       ? {
           completeSkillRuntime: async (

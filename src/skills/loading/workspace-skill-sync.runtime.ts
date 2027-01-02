@@ -30,6 +30,7 @@ import {
 } from "../../shared/sandbox-node-runtime.js";
 import { resolveUserPath } from "../../utils.js";
 import { isSessionSkillEnabled } from "../discovery/agent-filter.js";
+import { isSkillPromptVisible } from "../discovery/skill-index.js";
 import { prepareSkillBundle, readSkillBundleTree } from "../library/bundle.js";
 import {
   prepareSkillLibrarySelection,
@@ -402,6 +403,7 @@ export async function syncWorkspaceSkills(params: {
   > & {
     contextKey: string;
     seedReleased?: boolean;
+    onStarting?: (skillName: string) => void;
     onPending: (reason: string, skillName: string) => void;
     onSelection: (mode: "bind" | "qualify") => void;
     onQualified?: (qualified: SyncedSkillGeneration[]) => void;
@@ -1215,6 +1217,13 @@ export async function syncWorkspaceSkills(params: {
             if (isSkillRuntimeDestination(previousDestination)) {
               preservedRuntime.add(previousDestination);
               plan.destinationPath = path.join(targetSkillsDir, previousDestination);
+            }
+            if (
+              source.kind === "ready" &&
+              !sandboxRuntime.backend &&
+              isSkillPromptVisible(plan.entry)
+            ) {
+              sandboxRuntime.onStarting?.(plan.entry.skill.name);
             }
             runtimePending.set(
               plan.entry.skill.name,
