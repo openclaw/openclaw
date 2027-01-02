@@ -20,12 +20,14 @@ struct SettingsHubTests {
         #expect(!GatewaySessionInfo(hasAdminScope: true).offersPairingUpgrade)
     }
 
-    @Test func `Settings navigation bar keeps theme font while updating interface style`() throws {
+    @Test(arguments: [[], [SettingsRoute.appearance]])
+    func `Settings navigation bar keeps theme font while updating interface style`(path: [SettingsRoute]) async throws {
         let model = NodeAppModel(audioAdmissionInitiallyAllowed: false)
         let gateway = GatewayConnectionController(appModel: model, startDiscovery: false)
-        let host = UIHostingController(rootView: SettingsHubScreen(navigationPath: .constant([]))
-            .environment(model).environment(AppAppearanceModel()).environment(gateway).preferredColorScheme(.dark))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 393, height: 852))
+        let host = UIHostingController(rootView: SettingsHubScreen(navigationPath: .constant(path))
+            .environment(model).environment(AppAppearanceModel()).environment(gateway))
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
         window.rootViewController = host
         window.makeKeyAndVisible()
         defer { window.isHidden = true
@@ -41,7 +43,13 @@ struct SettingsHubTests {
             pending += current.children
         }
         let nav = try #require(navigation)
-        #expect(nav.navigationBar.overrideUserInterfaceStyle == .dark)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            window.overrideUserInterfaceStyle = style
+            try await waitForDashboardCondition(until: deadline) {
+                nav.navigationBar.overrideUserInterfaceStyle == style
+            }
+        }
         #expect(nav.topViewController?.navigationItem.standardAppearance == nil)
     }
 
