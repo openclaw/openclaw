@@ -23,36 +23,6 @@ export function isTruncatedPartialReply(params: {
   );
 }
 
-export const UNVERIFIED_TEXT_TOOL_CALL_NOTICE_TEXT =
-  "Note: No tool ran for the tool-call text above. If you wanted OpenClaw to run the tool, ask again or use a model with native tool calling.";
-
-function createInternalHostNotice(
-  runParams: {
-    runId: string;
-    sessionKey?: string;
-    messageChannel?: string;
-    messageProvider?: string;
-  },
-  text: string,
-  idempotencySuffix: string,
-): ReplyPayload {
-  return setReplyPayloadMetadata(
-    { text },
-    {
-      hostNotice: true,
-      sourceReplyTranscriptMirror:
-        (runParams.messageChannel ?? runParams.messageProvider) === INTERNAL_MESSAGE_CHANNEL &&
-        runParams.sessionKey
-          ? {
-              sessionKey: runParams.sessionKey,
-              text,
-              idempotencyKey: `${runParams.runId}:${idempotencySuffix}`,
-            }
-          : undefined,
-    },
-  );
-}
-
 /** Host notice after a reply cut off at the output limit, mirrored once into internal chats. */
 export function createTruncatedReplyNotice(runParams: {
   runId: string;
@@ -60,20 +30,20 @@ export function createTruncatedReplyNotice(runParams: {
   messageChannel?: string;
   messageProvider?: string;
 }): ReplyPayload {
-  return createInternalHostNotice(runParams, TRUNCATED_REPLY_NOTICE_TEXT, "truncated-reply");
-}
-
-/** Informational host notice when printed tool-call intent could not be confirmed. */
-export function createUnverifiedTextToolCallNotice(runParams: {
-  runId: string;
-  sessionKey?: string;
-  messageChannel?: string;
-  messageProvider?: string;
-}): ReplyPayload {
-  return createInternalHostNotice(
-    runParams,
-    UNVERIFIED_TEXT_TOOL_CALL_NOTICE_TEXT,
-    "text-tool-call-notice",
+  return setReplyPayloadMetadata(
+    { text: TRUNCATED_REPLY_NOTICE_TEXT },
+    {
+      hostNotice: true,
+      sourceReplyTranscriptMirror:
+        (runParams.messageChannel ?? runParams.messageProvider) === INTERNAL_MESSAGE_CHANNEL &&
+        runParams.sessionKey
+          ? {
+              sessionKey: runParams.sessionKey,
+              text: TRUNCATED_REPLY_NOTICE_TEXT,
+              idempotencyKey: `${runParams.runId}:truncated-reply`,
+            }
+          : undefined,
+    },
   );
 }
 

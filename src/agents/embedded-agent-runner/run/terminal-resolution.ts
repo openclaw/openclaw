@@ -10,6 +10,7 @@ import {
   getReplyPayloadMetadata,
   retainSilentFinalPayloads,
 } from "../../../auto-reply/reply-payload.js";
+import { unwrapTaggedReplyEnvelope } from "../../../auto-reply/reply/tagged-reply-control.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
@@ -21,6 +22,7 @@ import {
   formatProviderRefusalText,
   withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
+import { isLiteralToolCallExampleTag } from "../../../utils/directive-tags-batch.js";
 import { isInternalMessageChannel } from "../../../utils/message-channel.js";
 import {
   classifyAgentRunTerminalOutcome,
@@ -28,7 +30,6 @@ import {
 } from "../../agent-run-terminal-outcome.js";
 import {
   endsWithSilentReplyLine,
-  prepareAgentRunTerminalReply,
   sanitizeAgentRunTerminalReply,
 } from "../../agent-run-terminal-reply.js";
 import {
@@ -38,16 +39,11 @@ import {
 import type { AuthProfileFailureReason, AuthProfileStore } from "../../auth-profiles.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../embedded-agent-helpers/user-facing-text.js";
-import { extractEmbeddedAssistantText } from "../../embedded-agent-utils.js";
 import { describeFailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
 import {
   renderAssistantRequestFailureCopy,
   renderStorageFailureSummary,
 } from "../../failover/assistant-request-failure-copy.js";
-import type {
-  AgentHarnessImplementation,
-  AgentHarnessIsolatedCompletionParamsV2,
-} from "../../harness/types.js";
 import type { ResolvedProviderAuth } from "../../model-auth.js";
 import {
   createMissingReplyNotice,
@@ -60,15 +56,9 @@ import {
 } from "../../reply-completion.js";
 import { persistedUserTurnKey } from "../../tool-outcome-instructions.js";
 import { hasPendingSessionToolHandoff } from "../../tools/session-tool-handoff.js";
-import { normalizeUsage } from "../../usage.js";
 import { log } from "../logger.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
-import type { EmbeddedAgentMeta, EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
-import {
-  mergeUsageIntoAccumulator,
-  toNormalizedUsage,
-  type UsageAccumulator,
-} from "../usage-accumulator.js";
+import type { EmbeddedAgentRunResult, TraceAttempt } from "../types.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import {
   hasAttemptTerminalState,
@@ -103,11 +93,7 @@ import {
 import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
-import {
-  createTruncatedReplyNotice,
-  createUnverifiedTextToolCallNotice,
-  isTruncatedPartialReply,
-} from "./terminal-notices.js";
+import { createTruncatedReplyNotice, isTruncatedPartialReply } from "./terminal-notices.js";
 import {
   isEmbeddedRunTerminalAbort,
   isEmbeddedRunTerminalInterrupted,
@@ -126,188 +112,6 @@ const COMPACTION_CONTINUATION_RETRY_INSTRUCTION =
   "The previous attempt compacted the conversation context before producing a final user-visible answer. Continue from the compacted transcript and produce the final answer now. Do not restart from scratch, do not repeat completed work, and do not rerun tools unless the transcript clearly lacks required evidence.";
 const BEFORE_AGENT_FINALIZE_RETRY_PROMPT_PREFIX =
   "Before accepting the previous final answer, apply this revision request and produce the revised final answer. Do not repeat completed work or rerun tools unless the request explicitly requires it.";
-const TEXT_TOOL_CALL_INTENT_SYSTEM_PROMPT =
-  "Classify the user's intent for the assistant reply that printed a tool call as text instead of running it. Reply with exactly one word: EXECUTE, LITERAL, or UNCERTAIN. Reply EXECUTE only if the conversation gives clear affirmative evidence that the user wanted the tool to be executed. Reply LITERAL if the user asked for a tool-call example, format, or literal text without executing it. Otherwise reply UNCERTAIN.";
-
-const MAX_INTENT_CONTEXT_MESSAGES = 6;
-const MAX_INTENT_CONTEXT_CHARS_PER_MESSAGE = 600;
-
-function extractIntentContextMessageText(
-  message: EmbeddedRunAttemptResult["messagesSnapshot"][number],
-): string {
-  const content = (message as { content?: unknown }).content;
-  if (typeof content === "string") {
-    return content.trim();
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .filter(
-      (block): block is { type: "text"; text: string } =>
-        Boolean(block) &&
-        typeof block === "object" &&
-        (block as { type?: unknown }).type === "text" &&
-        typeof (block as { text?: unknown }).text === "string",
-    )
-    .map((block) => block.text.trim())
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-}
-
-function formatRecentTextToolCallConversationContext(params: {
-  messages?: readonly EmbeddedRunAttemptResult["messagesSnapshot"][number][];
-  userPrompt: string;
-  assistantText: string;
-}): string {
-  if (!params.messages?.length) {
-    return "";
-  }
-  const turns: Array<{ role: "User" | "Assistant"; text: string }> = [];
-  for (const message of params.messages) {
-    const record = message as {
-      role?: unknown;
-      display?: unknown;
-      provenance?: { kind?: unknown };
-    };
-    if (record.role !== "user" && record.role !== "assistant") {
-      continue;
-    }
-    if (record.display === false || record.provenance?.kind === "internal_system") {
-      continue;
-    }
-    const text = extractIntentContextMessageText(message);
-    if (!text) {
-      continue;
-    }
-    turns.push({ role: record.role === "user" ? "User" : "Assistant", text });
-  }
-  const trimmedAssistant = params.assistantText.trim();
-  if (turns.at(-1)?.role === "Assistant" && turns.at(-1)?.text === trimmedAssistant) {
-    turns.pop();
-  }
-  const trimmedPrompt = params.userPrompt.trim();
-  if (turns.at(-1)?.role === "User" && turns.at(-1)?.text === trimmedPrompt) {
-    turns.pop();
-  }
-  if (turns.length === 0) {
-    return "";
-  }
-  return turns
-    .slice(-MAX_INTENT_CONTEXT_MESSAGES)
-    .map((turn) => {
-      const clipped =
-        turn.text.length > MAX_INTENT_CONTEXT_CHARS_PER_MESSAGE
-          ? `${turn.text.slice(0, MAX_INTENT_CONTEXT_CHARS_PER_MESSAGE)}...`
-          : turn.text;
-      return `${turn.role}: ${clipped}`;
-    })
-    .join("\n");
-}
-
-export type DeliveredTextToolCallIntent = "execute" | "literal" | "indeterminate";
-
-export async function runDeliveredTextToolCallIntentCheck(params: {
-  harness: Pick<AgentHarnessImplementation, "runIsolatedCompletionV2">;
-  pluginHarnessOwnsTransport: boolean;
-  auth: ResolvedProviderAuth | null;
-  model: Extract<
-    AgentHarnessIsolatedCompletionParamsV2["authorization"],
-    { owner: "host" }
-  >["model"];
-  provider: string;
-  modelId: string;
-  config: AgentHarnessIsolatedCompletionParamsV2["config"];
-  agentId: string;
-  agentDir: string | undefined;
-  workspaceDir: string;
-  conversationMessages?: readonly EmbeddedRunAttemptResult["messagesSnapshot"][number][];
-  userPrompt: string;
-  toolName: string;
-  assistantText: string;
-  timeoutMs: number;
-  abortSignal?: AbortSignal;
-  assertCurrent?: () => void;
-  usageAccumulator: UsageAccumulator;
-  agentMeta: EmbeddedAgentMeta;
-}): Promise<DeliveredTextToolCallIntent> {
-  if (
-    !params.auth ||
-    !params.agentDir ||
-    params.pluginHarnessOwnsTransport ||
-    !params.harness.runIsolatedCompletionV2 ||
-    !params.userPrompt.trim() ||
-    !params.assistantText.trim()
-  ) {
-    return "indeterminate";
-  }
-  const recentContext = formatRecentTextToolCallConversationContext({
-    messages: params.conversationMessages,
-    userPrompt: params.userPrompt,
-    assistantText: params.assistantText,
-  });
-  const intentPrompt = [
-    ...(recentContext ? [`Recent conversation:\n${recentContext}`] : []),
-    `Latest user request:\n${params.userPrompt.trim()}`,
-    `Assistant reply (tool "${params.toolName}" was not executed):\n${params.assistantText}`,
-  ].join("\n\n");
-  try {
-    const isolated = await params.harness.runIsolatedCompletionV2({
-      authorization: { owner: "host", model: params.model, auth: params.auth },
-      provider: params.provider,
-      modelId: params.modelId,
-      config: params.config,
-      agentId: params.agentId,
-      agentDir: params.agentDir,
-      workspaceDir: params.workspaceDir,
-      purpose: "isolated-completion",
-      systemPrompt: TEXT_TOOL_CALL_INTENT_SYSTEM_PROMPT,
-      prompt: intentPrompt,
-      timeoutMs: params.timeoutMs,
-      streamParams: { maxTokens: 16, temperature: 0 },
-      streamParamsMode: "preferred",
-      thinkLevel: "off",
-      outputTextPolicy: "strict-visible",
-      abortSignal: params.abortSignal,
-      assertCurrent: params.assertCurrent,
-    });
-    const isolatedUsage = normalizeUsage(isolated.assistant.usage);
-    if (isolatedUsage) {
-      mergeUsageIntoAccumulator(params.usageAccumulator, isolatedUsage);
-      const updatedUsage = toNormalizedUsage(params.usageAccumulator);
-      params.agentMeta.usage = updatedUsage;
-      if (updatedUsage?.cost && updatedUsage.costStatus !== "partial") {
-        params.agentMeta.costUsd = updatedUsage.cost.total;
-      } else {
-        delete params.agentMeta.costUsd;
-      }
-    }
-    if (isolated.assistant.stopReason === "error" || isolated.assistant.stopReason === "aborted") {
-      return "indeterminate";
-    }
-    const verdict = prepareAgentRunTerminalReply({
-      rawText: extractEmbeddedAssistantText(isolated.assistant),
-    })
-      .text.trim()
-      .toUpperCase();
-    if (verdict === "EXECUTE") {
-      return "execute";
-    }
-    if (verdict === "LITERAL") {
-      return "literal";
-    }
-    return "indeterminate";
-  } catch (error) {
-    if (params.abortSignal?.aborted) {
-      throw error;
-    }
-    log.debug(
-      `delivered text-tool-call intent check indeterminate; skipping tool retry: ${formatErrorMessage(error)}`,
-    );
-    return "indeterminate";
-  }
-}
 
 type TerminalResolution =
   | { action: "retry" }
@@ -357,22 +161,39 @@ export async function resolveEmbeddedRunTerminal(input: {
   traceAttempts: TraceAttempt[];
   thinkLevel?: string;
   contextRecoveryState: EmbeddedRunContextRecoveryState;
-  resolveDeliveredTextToolCallIntent?: (params: {
-    toolName: string;
-    assistantText: string;
-  }) => Promise<DeliveredTextToolCallIntent>;
 }): Promise<TerminalResolution> {
   const { runParams, attempt, retryState, sessionPromptState } = input;
+  const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
+  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
+  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const pendingToolName = retryState.pendingTextToolCallName;
+  const literalToolCallConfirmed = Boolean(
+    pendingToolName &&
+    retryState.allowLiteralTextToolCallConfirmation &&
+    !terminalAborted &&
+    !terminalTimedOut &&
+    !promptError &&
+    !attempt.lastToolError &&
+    attempt.toolMetas.length === 0 &&
+    !attempt.clientToolCalls?.length &&
+    isLiteralToolCallExampleTag(
+      unwrapTaggedReplyEnvelope(
+        input.prepared.finalAssistantRawText ?? attempt.assistantTexts.join("\n"),
+      ),
+    ),
+  );
   if (
     pendingToolName &&
-    (resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
+    (literalToolCallConfirmed ||
+      resolveSuccessfulToolNames(attempt).includes(pendingToolName) ||
       attempt.clientToolCalls?.some((call) => call.name === pendingToolName))
   ) {
     retryState.pendingTextToolCallName = undefined;
+    retryState.allowLiteralTextToolCallConfirmation = undefined;
   }
   const textToolCallAttempt =
-    attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName);
+    !literalToolCallConfirmed &&
+    (attempt.textToolCallAttempt || Boolean(retryState.pendingTextToolCallName));
   const completionAttempt =
     textToolCallAttempt && !attempt.textToolCallAttempt
       ? { ...attempt, textToolCallAttempt: true }
@@ -380,9 +201,6 @@ export async function resolveEmbeddedRunTerminal(input: {
   const replyExpectation = resolveReplyExpectation(runParams);
   const runLogContext = `runId=${runParams.runId} sessionId=${runParams.sessionId}`;
   const modelLogContext = `${runLogContext} provider=${input.activeErrorContext.provider}/${input.activeErrorContext.model}`;
-  const { externalAbort, promptError } = projectAgentRunAttemptTerminal(attempt.terminal);
-  const terminalAborted = isEmbeddedRunTerminalAbort(input.terminalState.outcome);
-  const terminalTimedOut = isEmbeddedRunTerminalTimeout(input.terminalState.outcome);
   const terminalInterrupted = isEmbeddedRunTerminalInterrupted(input.terminalState.outcome);
   const { signalOwnedInterruption } = input.terminalState;
   const payloadsForTerminalPath =
@@ -405,6 +223,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     isOptionalTopLevelSettleWake(runParams) &&
     (endsWithSilentReplyLine(input.prepared.finalAssistantRawText) || terminalPendingYield);
   const emptyAssistantReplyIsSilent =
+    literalToolCallConfirmed ||
     quietSettleWake ||
     shouldTreatEmptyAssistantReplyAsSilent({
       terminalReplyExpectation: replyExpectation,
@@ -412,6 +231,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     });
   const collectorResultRecorded = hasRecordedCollectorResult(attempt.toolMetas);
   const authoredSilenceRequiresResult =
+    !literalToolCallConfirmed &&
     replyExpectation === "result-required" &&
     !collectorResultRecorded &&
     classifyAssistantTurn(terminalFacts).silent;
@@ -421,40 +241,14 @@ export async function resolveEmbeddedRunTerminal(input: {
   const toolUseWithoutCall =
     input.attemptAssistant?.stopReason === "toolUse" &&
     !input.attemptAssistant.content.some((block) => block.type === "toolCall");
-  const deliveredTextToolCallCandidate =
+  const deliveredTextToolCall =
     textToolCallAttempt &&
     input.prepared.replyDeliveryState === "delivered" &&
     isInternalMessageChannel(runParams.messageChannel ?? runParams.messageProvider);
-  let deliveredTextToolCall = false;
-  let indeterminateTextToolCall = false;
-  if (deliveredTextToolCallCandidate) {
-    if (runParams.trigger === "cron" || Boolean(retryState.pendingTextToolCallName)) {
-      deliveredTextToolCall = true;
-    } else if (
-      !continuationPending &&
-      !collectorResultRecorded &&
-      !settledTurnFinalizationAttempted &&
-      retryState.textToolCallAttempts === 0 &&
-      !terminalAborted &&
-      !terminalTimedOut &&
-      !promptError &&
-      !attempt.lastToolError &&
-      !attempt.replayMetadata.hadPotentialSideEffects &&
-      Boolean(attempt.textToolCallName)
-    ) {
-      const intent: DeliveredTextToolCallIntent = input.resolveDeliveredTextToolCallIntent
-        ? await input.resolveDeliveredTextToolCallIntent({
-            toolName: attempt.textToolCallName!,
-            assistantText:
-              input.prepared.finalAssistantRawText?.trim() ||
-              attempt.assistantTexts.join("\n").trim(),
-          })
-        : "indeterminate";
-      deliveredTextToolCall = intent === "execute";
-      indeterminateTextToolCall = intent === "indeterminate";
-    }
-  }
+  const allowLiteralToolCallExample =
+    deliveredTextToolCall && runParams.trigger !== "cron" && retryState.textToolCallAttempts === 0;
   const replyRecoverySuppressed =
+    literalToolCallConfirmed ||
     continuationPending ||
     (input.prepared.replyDeliveryState !== "missing" && !deliveredTextToolCall) ||
     collectorResultRecorded ||
@@ -475,6 +269,7 @@ export async function resolveEmbeddedRunTerminal(input: {
           executionContract: input.executionContract,
           terminalReplyExpectation: replyExpectation,
           replyDeliveryState: input.prepared.replyDeliveryState,
+          allowLiteralToolCallExample,
           ...terminalFacts,
           settledToolPayloadCount: countSettledTurnDeliveryPayloads({
             payloads: input.prepared.payloadsForVisibleCompletion,
@@ -527,6 +322,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     retryState[emptyResponseRetryCounter] += 1;
     if (attempt.textToolCallName) {
       retryState.pendingTextToolCallName = attempt.textToolCallName;
+      retryState.allowLiteralTextToolCallConfirmation = allowLiteralToolCallExample || undefined;
     }
     sessionPromptState.activateInternalPrompt(nextEmptyResponseRetryInstruction);
     log.warn(
@@ -668,7 +464,6 @@ export async function resolveEmbeddedRunTerminal(input: {
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
-    indeterminateTextToolCall,
     intentionalTerminalCompletion: intentionalTerminalCompletion
       ? terminalPendingYield && !quietSettleWake
         ? "pending-yield"
@@ -684,7 +479,6 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
-    indeterminateTextToolCall?: boolean;
     intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
@@ -894,15 +688,8 @@ async function completeEmbeddedRun(
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : (truncatedPartialReply || input.indeterminateTextToolCall) &&
-              input.payloadsForTerminalPath?.length
-            ? [
-                ...input.payloadsForTerminalPath,
-                ...(truncatedPartialReply ? [createTruncatedReplyNotice(input.runParams)] : []),
-                ...(input.indeterminateTextToolCall
-                  ? [createUnverifiedTextToolCallNotice(input.runParams)]
-                  : []),
-              ]
+          : truncatedPartialReply && input.payloadsForTerminalPath?.length
+            ? [...input.payloadsForTerminalPath, createTruncatedReplyNotice(input.runParams)]
             : input.payloadsForTerminalPath;
   if (
     providerRefusalMessage &&

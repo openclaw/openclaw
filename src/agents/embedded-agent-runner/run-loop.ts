@@ -18,7 +18,6 @@ import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
-import { resolveAgentTimeoutMs } from "../timeout.js";
 import {
   persistedUserTurnKey,
   turnHoldsToolFailureInstruction,
@@ -70,10 +69,7 @@ import {
   resolveEmbeddedRunAttemptTerminalState,
   yieldSilentTurnToOwedResult,
 } from "./run/terminal-outcome.js";
-import {
-  resolveEmbeddedRunTerminal,
-  runDeliveredTextToolCallIntentCheck,
-} from "./run/terminal-resolution.js";
+import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
 import { resolveEmbeddedRunTerminalTimeout } from "./run/terminal-timeout.js";
 import { createTerminalToolPresentationTracker } from "./run/terminal-tool-presentation.js";
@@ -766,31 +762,6 @@ export async function runPreparedEmbeddedLoop(
           traceAttempts,
           thinkLevel: assistantFailureOutcome.thinkLevel,
           contextRecoveryState,
-          resolveDeliveredTextToolCallIntent: ({ toolName, assistantText }) =>
-            runDeliveredTextToolCallIntentCheck({
-              harness: agentHarness,
-              pluginHarnessOwnsTransport,
-              auth: getApiKeyInfo(),
-              model: dispatchedAttempt.preparedAttempt.model,
-              provider,
-              modelId,
-              config: params.config ?? {},
-              agentId: sessionAgentId,
-              agentDir: dispatchedAttempt.preparedAttempt.agentDir,
-              workspaceDir: dispatchedAttempt.preparedAttempt.workspaceDir,
-              conversationMessages: terminalAttempt.messagesSnapshot,
-              userPrompt: params.prompt,
-              toolName,
-              assistantText,
-              timeoutMs: resolveAgentTimeoutMs({
-                cfg: params.config,
-                overrideMs: params.timeoutMs,
-              }),
-              abortSignal: input.laneController.abortSignal,
-              assertCurrent: assertAdmittedActive,
-              usageAccumulator,
-              agentMeta: terminalPrepared.agentMeta,
-            }),
         });
         if (terminalResolution.action === "retry") {
           continue;

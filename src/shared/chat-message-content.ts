@@ -5,9 +5,13 @@ import {
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { hasAnyNonEmptyString as hasNonEmptyStringArray } from "../agents/delivery-evidence-values.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
-import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
+import {
+  readTaggedReplyControl,
+  unwrapTaggedReplyEnvelope,
+} from "../auto-reply/reply/tagged-reply-control.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
+import { isLiteralToolCallExampleTag } from "../utils/directive-tags-batch.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
@@ -216,7 +220,11 @@ function collectAssistantSilenceBlockFact(value: unknown): AssistantSilenceBlock
   const phase = textType && block ? parseAssistantTextSignature(block)?.phase : undefined;
   const raw = textType && typeof block?.text === "string" ? block.text : undefined;
   const tagged = raw === undefined ? undefined : readTaggedReplyControl(raw);
-  const text = tagged && tagged.text === undefined ? SILENT_REPLY_TOKEN : raw;
+  const text =
+    (tagged && tagged.text === undefined) ||
+    (raw !== undefined && isLiteralToolCallExampleTag(unwrapTaggedReplyEnvelope(raw)))
+      ? SILENT_REPLY_TOKEN
+      : raw;
   const trimmed = text?.trim().toUpperCase();
   return {
     ignored:
@@ -255,7 +263,9 @@ function assistantSilenceOverride(message: unknown): boolean | undefined {
     return undefined;
   }
   const tagged = readTaggedReplyControl(inline);
-  return tagged ? tagged.text === undefined : isSilentReplyText(inline);
+  return tagged
+    ? tagged.text === undefined
+    : isSilentReplyText(inline) || isLiteralToolCallExampleTag(unwrapTaggedReplyEnvelope(inline));
 }
 
 function isSilentAssistantFromFacts(
