@@ -6,7 +6,6 @@ import {
   withTrailingNewline,
 } from "openclaw/plugin-sdk/memory-host-markdown";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   assessPageFreshness,
   buildClaimContradictionClusters,
@@ -18,15 +17,9 @@ import { appendMemoryWikiLog } from "./log.js";
 import {
   decodeWikiPageUtf8,
   isUnmanagedRawSourceSummary,
-  normalizeWikiFilename,
-  wikiFoldedFilenames,
-  wikiLiteralAliases,
-  wikiPathKeys,
-  normalizeWikiAlias,
+  createWikiLinkResolver,
   parseWikiMarkdown,
   renderWikiMarkdown,
-  slugifyWikiSegment,
-  wikiLinkLookupKeys,
   type WikiPageSummary,
 } from "./markdown.js";
 import { readMemoryWikiSourceSyncState } from "./source-sync-state.js";
@@ -66,101 +59,6 @@ type LintMemoryWikiResult = {
   issuesByCategory: Record<MemoryWikiLintIssue["category"], MemoryWikiLintIssue[]>;
   reportPath: string;
 };
-
-type WikiLinkTargetIndex = {
-  pathTargets: Set<string>;
-  importedStems: Set<string>;
-  foldedFilenames: ReturnType<typeof wikiFoldedFilenames>;
-  importedSlugs: Set<string>;
-  aliasTargets: Set<string>;
-  slugTargets: Set<string>;
-};
-
-function addPathTarget(index: WikiLinkTargetIndex, raw: string | undefined) {
-  if (raw) {
-    for (const key of wikiPathKeys(raw, index.foldedFilenames.ambiguous)) {
-      index.pathTargets.add(key);
-    }
-  }
-}
-
-function addSlugAliasTarget(targets: Set<string>, raw: string | undefined) {
-  const normalized = raw ? normalizeWikiAlias(raw) : "";
-  if (normalized) {
-    targets.add(slugifyWikiSegment(normalized));
-  }
-}
-
-function addPathSuffixTargets(index: WikiLinkTargetIndex, raw: string | undefined) {
-  if (!raw) {
-    return;
-  }
-  const normalized = normalizeWikiFilename(raw.split(/[?#]/)[0] ?? "");
-  for (const target of new Set([normalized, normalizeWikiFilename(raw)])) {
-    const parts = target.split("/").filter(Boolean);
-    for (let partIndex = 0; partIndex < parts.length; partIndex++) {
-      const suffix = parts.slice(partIndex).join("/");
-      index.importedStems.add(normalizeWikiAlias(suffix).trimEnd());
-      if (target === normalized) {
-        addSlugAliasTarget(index.importedSlugs, suffix);
-      }
-    }
-  }
-}
-
-function buildWikiLinkTargetIndex(pages: WikiPageSummary[]): WikiLinkTargetIndex {
-  const index: WikiLinkTargetIndex = {
-    pathTargets: new Set(),
-    importedStems: new Set(),
-    importedSlugs: new Set(),
-    foldedFilenames: wikiFoldedFilenames(pages.filter((page) => page.kind !== "report")),
-    aliasTargets: new Set(),
-    slugTargets: new Set(),
-  };
-  for (const page of pages) {
-    addPathTarget(index, page.relativePath);
-    for (const alias of wikiLiteralAliases(page)) {
-      index.aliasTargets.add(alias);
-    }
-    addSlugAliasTarget(index.slugTargets, page.title);
-    addPathSuffixTargets(index, page.sourcePath);
-    addPathSuffixTargets(index, page.bridgeRelativePath);
-    addPathSuffixTargets(index, page.unsafeLocalRelativePath);
-  }
-  return index;
-}
-
-function hasValidWikiLinkTarget(
-  index: WikiLinkTargetIndex,
-  rawTarget: string,
-  resolvedMarkdown: boolean,
-): boolean {
-  const keys = wikiLinkLookupKeys(
-    rawTarget,
-    resolvedMarkdown,
-    index.pathTargets,
-    index.foldedFilenames,
-    index.aliasTargets,
-  );
-  if (keys.fallbackPaths?.size || (!keys.path && !keys.alias)) {
-    return true;
-  }
-  if (
-    keys.path &&
-    (index.pathTargets.has(keys.path) ||
-      index.importedStems.has(normalizeWikiAlias(keys.path).trimEnd()))
-  ) {
-    return true;
-  }
-  const alias = keys.alias;
-  if (!alias) {
-    return keys.slug !== "" && index.importedSlugs.has(keys.slug);
-  }
-  return (
-    index.aliasTargets.has(normalizeLowercaseStringOrEmpty(alias)) ||
-    (keys.slug !== "" && (index.slugTargets.has(keys.slug) || index.importedSlugs.has(keys.slug)))
-  );
-}
 
 function collectPageIssues(
   pages: WikiPageSummary[],
@@ -314,16 +212,10 @@ function collectPageIssues(
     }
   }
 
-  const validTargets = buildWikiLinkTargetIndex(pages);
+  const resolveLink = createWikiLinkResolver(pages);
   for (const page of pages) {
     for (const [i, linkTarget] of page.linkTargets.entries()) {
-      if (
-        !hasValidWikiLinkTarget(
-          validTargets,
-          linkTarget,
-          page.markdownLinkStart !== undefined && i >= page.markdownLinkStart,
-        )
-      ) {
+      if (!resolveLink(page, i).valid) {
         addIssue("broken-wikilink", page.relativePath, `Broken wikilink target \`${linkTarget}\`.`);
       }
     }

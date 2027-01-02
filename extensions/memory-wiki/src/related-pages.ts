@@ -1,26 +1,14 @@
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
-import {
-  wikiFoldedFilenames,
-  wikiLiteralAliases,
-  wikiPathKeys,
-  normalizeWikiAlias,
-  slugifyWikiSegment,
-  wikiLinkLookupKeys,
-  type WikiPageSummary,
-} from "./markdown.js";
+import { createWikiLinkResolver, type WikiPageSummary } from "./markdown.js";
 
 const MAX_RELATED_PAGES_PER_SECTION = 12;
 const MAX_SHARED_SOURCE_FANOUT = 24;
 
 export type RelatedPageIndex = {
   candidatePages: WikiPageSummary[];
-  ambiguousStems: Set<string>;
   pagesById: Map<string, WikiPageSummary>;
   positionsBySourceId: Map<string, number[]>;
   sourceIdOccurrences: Map<string, number>;
   positionsByLinkTarget: Map<string, number[]>;
-  positionsByAlias: Map<string, number[]>;
-  positionsByTitleSlug: Map<string, number[]>;
 };
 
 function uniquePages(pages: WikiPageSummary[]): WikiPageSummary[] {
@@ -52,14 +40,7 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
   const positionsBySourceId = new Map<string, number[]>();
   const sourceIdOccurrences = new Map<string, number>();
   const positionsByLinkTarget = new Map<string, number[]>();
-  const positionsByTitleSlug = new Map<string, number[]>();
-  const positionsByAlias = new Map<string, number[]>();
-  const foldedFilenames = wikiFoldedFilenames(candidatePages);
-  const ambiguousStems = foldedFilenames.ambiguous;
-  const filenames = new Set(
-    candidatePages.flatMap((page) => wikiPathKeys(page.relativePath, ambiguousStems)),
-  );
-  const literalAliases = new Set(candidatePages.flatMap(wikiLiteralAliases));
+  const resolveLink = createWikiLinkResolver(allPages);
   candidatePages.forEach((candidate, position) => {
     if (candidate.id) {
       pagesById.set(candidate.id, candidate);
@@ -68,39 +49,18 @@ export function buildRelatedPageIndex(allPages: WikiPageSummary[]): RelatedPageI
       pushPosition(positionsBySourceId, sourceId, position);
       sourceIdOccurrences.set(sourceId, (sourceIdOccurrences.get(sourceId) ?? 0) + 1);
     }
-    for (const [i, target] of candidate.linkTargets.entries()) {
-      const keys = wikiLinkLookupKeys(
-        target,
-        candidate.markdownLinkStart !== undefined && i >= candidate.markdownLinkStart,
-        filenames,
-        foldedFilenames,
-        literalAliases,
-      );
-      if (keys.path) {
-        pushPosition(positionsByLinkTarget, keys.path, position);
-      }
-      for (const destination of keys.fallbackPaths ?? []) {
+    for (const i of candidate.linkTargets.keys()) {
+      for (const destination of resolveLink(candidate, i).destinations) {
         pushPosition(positionsByLinkTarget, destination, position);
-      }
-      if (keys.alias && !filenames.has(keys.path)) {
-        const alias = normalizeLowercaseStringOrEmpty(keys.alias);
-        if (literalAliases.has(alias)) {
-          pushPosition(positionsByAlias, alias, position);
-        } else if (keys.slug) {
-          pushPosition(positionsByTitleSlug, keys.slug, position);
-        }
       }
     }
   });
   return {
     candidatePages,
-    ambiguousStems,
     pagesById,
     positionsBySourceId,
     sourceIdOccurrences,
     positionsByLinkTarget,
-    positionsByAlias,
-    positionsByTitleSlug,
   };
 }
 
@@ -129,16 +89,10 @@ export function selectRelatedPages(
       return sourcePage ? [sourcePage] : [];
     }),
   );
-  const { positionsByLinkTarget, positionsByAlias, positionsByTitleSlug } = index;
-  const title = normalizeWikiAlias(page.title);
-  const slug = title ? slugifyWikiSegment(title) : "";
-  const pathKeys = wikiPathKeys(page.relativePath, index.ambiguousStems);
   const backlinks = uniquePages(
     collectCandidatePositions([
       positionsBySourceId.get(page.id ?? ""),
-      ...pathKeys.map((key) => positionsByLinkTarget.get(key)),
-      ...wikiLiteralAliases(page).map((alias) => positionsByAlias.get(alias)),
-      positionsByTitleSlug.get(slug),
+      index.positionsByLinkTarget.get(page.relativePath),
     ]).flatMap((position) => {
       const candidate = candidatePages[position]!;
       return candidate.relativePath === page.relativePath ? [] : [candidate];
