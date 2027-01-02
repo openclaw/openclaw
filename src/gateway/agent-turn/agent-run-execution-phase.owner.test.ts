@@ -30,6 +30,11 @@ import {
 } from "../../infra/main-thread-stall.js";
 import { PluginRuntimeCloseCompletedError } from "../../plugins/runtime-close-error.js";
 import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../../plugins/runtime.js";
+import {
   getCurrentSessionControllerOwner,
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
 } from "../../sessions/session-controller.lifecycle.js";
@@ -45,6 +50,10 @@ import {
 } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { classifySessionStateActor } from "../../sessions/session-state-events.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { isWebchatClient } from "../../utils/message-channel.js";
 import { readGatewayAccessRevision } from "../gateway-access-revision.js";
@@ -509,7 +518,10 @@ describe("startAgentRunExecution Gateway ownership", () => {
     sourceChannel?: string;
     replyChannel?: string;
     sessionDelivery?: SessionEntry["delivery"];
+    caps?: string[];
     expectedChannel?: string;
+    expectedCaps?: string[];
+    expectedChannelId?: string;
     ownSession?: boolean;
   }>([
     { name: "unbound CLI" },
@@ -520,6 +532,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
       name: "WebChat continuation addressing its session",
       sourceChannel: "webchat",
       expectedChannel: "webchat",
+      expectedChannelId: "agent:main:telegram:group:-100123",
       ownSession: true,
     },
     {
@@ -538,8 +551,46 @@ describe("startAgentRunExecution Gateway ownership", () => {
       },
       expectedChannel: "discord",
     },
+    {
+      name: "remembered channel that shows questions",
+      sessionDelivery: {
+        kind: "external",
+        route: { channel: "discord", target: { to: "channel:123" } },
+        context: { channel: "discord", to: "channel:123" },
+        origin: { provider: "discord" },
+      },
+      expectedChannel: "discord",
+      expectedCaps: ["questions-in-chat-only"],
+      expectedChannelId: "channel:123",
+    },
+    {
+      name: "remembered channel for a client without question input",
+      caps: ["no-question-input"],
+      sessionDelivery: {
+        kind: "external",
+        route: { channel: "discord", target: { to: "channel:123" } },
+        context: { channel: "discord", to: "channel:123" },
+        origin: { provider: "discord" },
+      },
+      expectedChannel: "discord",
+      expectedChannelId: "channel:123",
+    },
     { name: "explicit internal channel", replyChannel: "webchat", expectedChannel: "webchat" },
   ])("preserves $name provider context through command resolution", async (testCase) => {
+    const registry = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(registry));
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "discord",
+          source: "test",
+          plugin: {
+            ...createChannelTestPluginBase({ id: "discord" }),
+            agentPrompt: { questionInputMode: "buttons" },
+          },
+        },
+      ]),
+    );
     const execution = createExecution();
     const ownSessionKey = "agent:main:telegram:group:-100123";
     if (testCase.ownSession) {
@@ -561,6 +612,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
           version: "test",
           platform: "test",
         },
+        caps: testCase.caps ?? ["questions-in-chat-only"],
       },
     };
     const delivery = await resolveAgentDeliveryPhase({
@@ -594,6 +646,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
 
     expect(dispatchAgentRunFromGateway).toHaveBeenCalledOnce();
     const dispatch = dispatchAgentRunFromGateway.mock.calls[0]?.[0];
+    expect(dispatch.ingressOpts.clientCaps).toEqual(testCase.expectedCaps ?? ["no-question-input"]);
     const runId = execution.params.runId;
     try {
       const { runContext } = await prepareEmbeddedSessionState({
@@ -613,7 +666,7 @@ describe("startAgentRunExecution Gateway ownership", () => {
         sessionStateActor: classifySessionStateActor(dispatch.ingressOpts),
       });
       expect(runContext.messageChannel).toBe(testCase.expectedChannel);
-      expect(runContext.currentChannelId).toBe(testCase.ownSession ? ownSessionKey : undefined);
+      expect(runContext.currentChannelId).toBe(testCase.expectedChannelId);
     } finally {
       clearAgentRunContext(runId);
     }

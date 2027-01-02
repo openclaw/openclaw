@@ -102,6 +102,7 @@ export const GATEWAY_CLIENT_CAPS = {
   OPTIONAL_AUTH_ACCOUNT_NAME: OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   QUESTION_FORM_MESSAGE: "question-form-message",
   QUESTION_REQUESTER_SESSION: "question-requester-session",
+  QUESTIONS_IN_CHAT_ONLY: "questions-in-chat-only",
   RUN_TOOL_BINDINGS: "run-tool-bindings",
   ROSTER_MESSAGE_BODIES_OPTIONAL: "roster-message-bodies-optional",
   SECRET_STORE_OWNER: "secret-store-owner",

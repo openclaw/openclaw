@@ -9,6 +9,7 @@ import {
   buildAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../../agents/agent-run-terminal-outcome.js";
+import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
 import { modelRunOutputObservers } from "../../agents/model-run-output-observers.js";
 import {
   createPreparedModelRuntimeSnapshotBorrow,
@@ -495,7 +496,14 @@ async function executeAgentRun(
         );
         params.assertGatewayLifetimeCurrent?.();
         const callerContext = resolveChatSendCallerContext(params.client);
-        const clientCaps = [...(callerContext.GatewayClientCaps ?? [])];
+        const channelShowsQuestions =
+          params.delivery.resolvedTo &&
+          resolveConversationQuestionInputMode(runContext) === "buttons";
+        const clientCaps = (callerContext.GatewayClientCaps ?? []).map((cap) =>
+          cap === GATEWAY_CLIENT_CAPS.QUESTIONS_IN_CHAT_ONLY && !channelShowsQuestions
+            ? GATEWAY_CLIENT_CAPS.NO_QUESTION_INPUT
+            : cap,
+        );
         const gatewayUiCommandTarget = captureGatewayUiCommandTarget(params.client);
         const supportsTaskSuggestions =
           (isOperatorUiClient(params.client?.connect.client) ||

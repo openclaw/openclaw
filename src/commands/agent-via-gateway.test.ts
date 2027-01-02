@@ -381,6 +381,7 @@ it.each([
       clientName,
       mode,
       scopes: ["operator.admin"],
+      caps: ["chat-only-assistant-text", "questions-in-chat-only"],
       timeoutMs: null,
       params: { message, agentId: "solo", timeout: 20 },
     });
@@ -1452,6 +1453,7 @@ it("promotes gateway deliveryStatus to the top-level JSON response", async () =>
 
   await runJson({ to: "+1555", json: true, deliver: true });
 
+  expect(gatewayRequest().caps).toEqual(["chat-only-assistant-text"]);
   expect(jsonRuntime.writeJson).toHaveBeenCalledWith(
     {
       ...deliveredResponse,
