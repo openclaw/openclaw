@@ -47,7 +47,10 @@ import {
   isRecoverableChatInput,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
-import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
+import {
+  isReplayedUserInput,
+  readQueuedChatInputAdmission,
+} from "../queued-chat-input-admission.js";
 import { chatAbortPendingInputEndCause } from "../server-chat-state.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../session-lifecycle-projection.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
@@ -738,6 +741,9 @@ export async function handleChatSendWithStorage(
           client,
           context,
           sessionMutationCommitGuard: assertInputAdmissionCurrent,
+          replayedUserInput:
+            admission.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui" &&
+            isReplayedUserInput(clientRunId, client),
         },
         grant: admission.operatorAuthority?.grant,
       },

@@ -78,6 +78,38 @@ describe("profile generation defaults", () => {
     expect(extraParams(profile)).toEqual({ parallel_tool_calls: true, text_verbosity: "low" });
   });
 
+  it.each([
+    ["gpt-6-sol", "openclaw/openai-gpt-6-sol"],
+    ["gpt-6.1-sol", "openclaw/openai-gpt-6-sol"],
+    ["gpt-6.2-sol", "openclaw/openai-gpt-6-sol"],
+    ["gpt-5.6-sol", "openclaw/openai-gpt-5-6-sol"],
+  ])("preserves configured and automatic profile selection for %s", (modelId, profileId) => {
+    for (const runtime of ["embedded", "codex"] as const) {
+      const route = { ...context, canonicalModelId: modelId, wireModelId: modelId, runtime };
+      const select = (selection: { agent?: string; defaults?: string }) =>
+        resolveBuiltInModelProfile(route, selection, policy).resolved;
+      expect(select({ agent: profileId, defaults: "openclaw/base" })).toMatchObject({
+        profileId,
+        selection: { source: "agent-explicit" },
+      });
+      expect(select({ defaults: profileId })).toMatchObject({
+        profileId,
+        selection: { source: "defaults-explicit" },
+      });
+      expect(select({ agent: "auto", defaults: "openclaw/base" })).toMatchObject({
+        profileId,
+        selection: { source: "class" },
+      });
+      expect(() =>
+        resolveBuiltInModelProfile(
+          { ...route, providerId: "clawrouter" },
+          { agent: profileId },
+          policy,
+        ),
+      ).toThrow("Explicit profile does not apply");
+    }
+  });
+
   it("selects one leaf while inheriting the shared GPT prompt and unrelated classes", () => {
     const profile = resolveBuiltInModelProfile(
       { ...context, classes: ["caller-class"] },

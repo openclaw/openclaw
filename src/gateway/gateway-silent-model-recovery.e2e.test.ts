@@ -54,6 +54,7 @@ type Scenario = {
   refusal?: string;
   partialText?: readonly string[];
   answersWithTool?: boolean;
+  emptyAnswer?: boolean;
   toolStaysInBackground?: boolean;
   pausedProgramThenDrop?: boolean;
   primaryUnreachable?: boolean;
@@ -312,6 +313,12 @@ async function startSuite() {
               call_id: "call_effect",
               name: "exec",
               arguments: JSON.stringify(effect),
+            });
+          } else if (scenario.emptyAnswer && requests.length === 2) {
+            writeOpenAiResponsesText(response, {
+              text: "",
+              messageId: "empty",
+              responseId: "response-empty",
             });
           } else if (
             (model === BACKUP && scenario.backup === "answers") ||
@@ -686,6 +693,30 @@ it.each(["chat", "scheduled"] as const)(
 );
 
 it.each([
+  { backup: "none", toolStaysInBackground: false },
+  { backup: "none", toolStaysInBackground: true },
+  { backup: "silent", toolStaysInBackground: false },
+] as const)(
+  "answers once when the model goes silent after an empty answer: %o",
+  { timeout: TURN_TIMEOUT_MS + 30_000 },
+  async ({ backup, toolStaysInBackground }) => {
+    const outcome = await runSilentTurn({
+      route: "chat",
+      backup,
+      emptyAnswer: true,
+      silences: 3,
+      toolStaysInBackground,
+    });
+    expect(outcome.effects).toEqual(["ran"]);
+    expect(outcome.models).toEqual(Array(5).fill(PRIMARY));
+    expect(outcome.status).toBe("ok");
+    expect(outcome.replies).toHaveLength(1);
+    expect(JSON.stringify(outcome.finals)).toContain(ANSWER);
+    expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
+  },
+);
+
+it.each([
   { route: "chat", backup: "none", silences: 1 },
   { route: "chat", backup: "none", silences: 5 },
   { route: "chat", backup: "silent", silences: 5 },
@@ -707,7 +738,7 @@ it.each([
     if (scenario.route === "chat") {
       expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     }
-    expect(outcome.shown).not.toMatch(/stopped responding|did not answer|completed work/);
+    expect(outcome.shown).not.toMatch(/stopped responding|didn't answer|completed work/);
   },
 );
 
@@ -743,7 +774,7 @@ it.each(["/followup A separate question.", "Please also answer this."])(
     }
     expect(JSON.stringify(outcome.history).split(ANSWER)).toHaveLength(2);
     expect(outcome.shown).not.toMatch(
-      /did not answer|couldn't be completed|superseded by|"state":"error"/,
+      /didn't answer|couldn't be completed|superseded by|"state":"error"/,
     );
   },
 );
@@ -755,7 +786,7 @@ it(
     const outcome = await runSilentTurn({ route: "chat", backup: "none", limitsRetries: true });
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY]);
-    expect(outcome.shown).toContain("The AI service did not answer");
+    expect(outcome.shown).toContain("The model didn't answer before this request's time limit.");
     expect(outcome.shown).not.toMatch(
       /timeoutSeconds|models\.providers|agents\.defaults|--timeout/,
     );

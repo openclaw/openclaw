@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
 import { defaultRuntime } from "../../runtime.js";
+import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { ExpectedCliError } from "../expected-cli-error.js";
 import { formatCliJsonFailure } from "../failure-output.js";
 
@@ -537,6 +538,21 @@ describe("cron scratch", () => {
       ]),
     );
   }
+
+  it("does not replace scratch when interrupted while reading stdin", async () => {
+    const scope = new AsyncWorkScope();
+    const stdin = new Readable({
+      read() {
+        scope.beginClose();
+      },
+    });
+    stdin.push("partial note");
+    using _ = vi.spyOn(process, "stdin", "get").mockReturnValue(stdin as typeof process.stdin);
+
+    await scope.run(() => runScratch(["--file", "-"]));
+
+    expectRpc(["get", {}]);
+  });
 
   type ScratchFailure = {
     name: string;

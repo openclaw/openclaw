@@ -36,6 +36,7 @@ export type PreparedReplyConversation = {
   group: {
     channel?: string;
     groupId?: string;
+    groupParentId?: string;
     groupChannel?: string;
     groupSpace?: string;
     policyChannel?: string;
@@ -77,7 +78,10 @@ function isStoredConversationRoute(params: {
 
 export function prepareReplyConversation(params: {
   ctx: ReplyConversationFields &
-    Pick<TemplateContext, "From" | "InternalTurnSource" | "InputProvenance" | "GroupPolicyChannel">;
+    Pick<
+      TemplateContext,
+      "From" | "InternalTurnSource" | "InputProvenance" | "GroupPolicyChannel" | "ThreadParentId"
+    >;
   sessionEntry?: SessionEntry;
   groupResolution?: GroupKeyResolution;
 }): PreparedReplyConversation {
@@ -160,6 +164,10 @@ export function prepareReplyConversation(params: {
     })
       ? sessionEntry
       : undefined);
+  const savedParentId =
+    origin?.threadId != null && String(origin.threadId) === String(persisted?.threadId)
+      ? origin.threadParentId
+      : undefined;
   return {
     fields,
     group: {
@@ -171,6 +179,7 @@ export function prepareReplyConversation(params: {
             fields.MessageThreadId,
           )
         : (groupResolution?.id ?? extractExplicitGroupId(rawGroupId) ?? rawGroupId),
+      groupParentId: normalizeOptionalString(ctx.ThreadParentId) ?? savedParentId,
       groupChannel:
         normalizeOptionalString(fields.GroupChannel) ??
         normalizeOptionalString(fields.GroupSubject),
@@ -209,6 +218,7 @@ export function resolveConversationSystemPrompt(params: {
             channel,
             fields.MessageThreadId,
           ),
+          groupParentId: group.groupParentId,
           groupChannel: group.policyChannel ?? group.groupChannel,
           groupSpace: group.groupSpace,
         }),

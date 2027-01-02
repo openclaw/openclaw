@@ -46,9 +46,11 @@ import { appendTrajectoryLog, retainTrajectorySession } from "./runtime-log-stor
 import { trajectoryLogPath, trajectoryLogQueue } from "./runtime-log.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
-import { createMemoryTrajectoryRuntimeSink } from "./runtime-store-memory.js";
+import {
+  createMemoryTrajectoryRuntimeSink,
+  PendingTrajectoryQueue,
+} from "./runtime-store-memory.js";
 import type {
-  SerializedTrajectoryEvent,
   SqliteTrajectoryRuntimeAppend,
   TrajectoryRuntimeWindowFacts,
 } from "./runtime-store.contract.js";
@@ -236,31 +238,15 @@ function buildSqliteTrajectoryRuntimeSink(
     }
     return { maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes, trajectoryArchiveGuard: false };
   };
-  let pendingEvents = new Map<SerializedTrajectoryEvent, number>();
-  let queuedBytes = 0;
-  let discardPrevious = false;
-  let inFlight:
-    | { events: typeof pendingEvents; bytes: number; discardPrevious: boolean }
-    | undefined;
-  let unsettledAppend: SqliteWorkerError | undefined;
-  const trimPending = () => {
-    if (
-      !discardPrevious &&
-      queuedBytes > params.maxRuntimeFileBytes &&
-      pendingEvents.size > 1 &&
-      readRetentionPolicy().trajectoryArchiveGuard
-    ) {
+  const pending = new PendingTrajectoryQueue(params.maxRuntimeFileBytes, (queuedBytes) => {
+    if (readRetentionPolicy().trajectoryArchiveGuard) {
       createSubsystemLogger("trajectory").warn(
         `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${params.maxRuntimeFileBytes}).`,
       );
     }
-    while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
-      const [oldest, oldestBytes] = pendingEvents.entries().next().value!;
-      pendingEvents.delete(oldest);
-      queuedBytes -= oldestBytes;
-      discardPrevious = true;
-    }
-  };
+  });
+  let inFlight: ReturnType<typeof pending.take> | undefined;
+  let unsettledAppend: SqliteWorkerError | undefined;
   // Several cleanup callers can wait on the same recorder. A later enqueue
   // must not replace the stage of the batch that currently owns the log.
   let logFlushes = 0;
@@ -286,21 +272,18 @@ function buildSqliteTrajectoryRuntimeSink(
     if (unsettledAppend) {
       throw unsettledAppend;
     }
-    if (pendingEvents.size === 0 && !inFlight) {
+    if (pending.size === 0 && !inFlight) {
       return;
     }
     await serialize(async () => {
       if (unsettledAppend) {
         throw unsettledAppend;
       }
-      if (pendingEvents.size === 0) {
+      if (pending.size === 0) {
         return;
       }
-      const batch = { events: pendingEvents, bytes: queuedBytes, discardPrevious };
+      const batch = pending.take();
       inFlight = batch;
-      pendingEvents = new Map();
-      queuedBytes = 0;
-      discardPrevious = false;
       const events = [...batch.events.keys()];
       try {
         const input = {
@@ -371,15 +354,7 @@ function buildSqliteTrajectoryRuntimeSink(
       } finally {
         if (inFlight === batch && !unsettledAppend) {
           inFlight = undefined;
-          if (!discardPrevious) {
-            for (const [event, bytes] of pendingEvents) {
-              batch.events.set(event, bytes);
-            }
-            pendingEvents = batch.events;
-            queuedBytes += batch.bytes;
-            discardPrevious = batch.discardPrevious;
-            trimPending();
-          }
+          pending.restore(batch);
         }
       }
     });
@@ -391,7 +366,7 @@ function buildSqliteTrajectoryRuntimeSink(
       backgroundFlush ||
       backgroundFailed ||
       unsettledAppend ||
-      (pendingEvents.size < 32 && !discardPrevious)
+      (pending.size < 32 && !pending.discardPrevious)
     ) {
       return;
     }
@@ -406,11 +381,11 @@ function buildSqliteTrajectoryRuntimeSink(
   };
   return {
     describeFlushState: () => {
-      if (!pendingEvents.size && !inFlight && !logFlushes) {
+      if (!pending.size && !inFlight && !logFlushes) {
         return undefined;
       }
-      const rows = pendingEvents.size + (inFlight?.events.size ?? 0);
-      const bytes = queuedBytes + (inFlight?.bytes ?? 0);
+      const rows = pending.size + (inFlight?.events.size ?? 0);
+      const bytes = pending.bytes + (inFlight?.bytes ?? 0);
       const operation = postgres ? "sqlite-append" : "log-append";
       const stage = logFlushes ? ` flushStage=${logStage}` : "";
       return `pendingRows=${rows} queuedBytes=${bytes} activeOperation=${operation}${stage}`;
@@ -421,10 +396,7 @@ function buildSqliteTrajectoryRuntimeSink(
       await flushPending();
     },
     write: (event: TrajectoryEvent, line: string, lineBytes = Buffer.byteLength(line, "utf8")) => {
-      const bytes = lineBytes + 1;
-      pendingEvents.set({ runId: event.runId, ts: event.ts, type: event.type, line }, bytes);
-      queuedBytes += bytes;
-      trimPending();
+      pending.enqueue({ runId: event.runId, ts: event.ts, type: event.type, line }, lineBytes);
       scheduleFlush();
     },
   };

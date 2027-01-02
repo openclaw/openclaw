@@ -12,6 +12,7 @@ export type CronAuthenticatedChannelRequester = {
   channel: string;
   accountId: string;
   senderId: string;
+  chatType?: "direct";
 };
 
 export type CronManagementEntitlement = Readonly<{
