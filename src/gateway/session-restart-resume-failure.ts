@@ -20,7 +20,10 @@ import {
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import {
+  deliveryContextFromSession,
+  sessionDeliveryOrigin,
+} from "../utils/delivery-context.read.js";
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { isChannelOwner } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
@@ -184,7 +187,16 @@ export async function recordRestartResumeFailure(params: {
       normalizeAccountId(allowed.accountId) === normalizeAccountId(route.accountId)
     );
   });
-  const { channel, to, accountId, threadId } = destination || {};
+  const { channel, to: allowedTo, accountId, threadId } = destination || {};
+  const origin = sessionDeliveryOrigin(entry);
+  const isSavedDirectChannel =
+    channel &&
+    turnRoute?.to &&
+    turnRoute.channel === channel &&
+    origin?.chatType === "direct" &&
+    origin.to === allowedTo &&
+    origin.nativeChannelId === normalizeConversationPeerId(channel, turnRoute.to);
+  const to = isSavedDirectChannel ? turnRoute.to : allowedTo;
   if (
     channel &&
     to &&
