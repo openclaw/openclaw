@@ -2,6 +2,15 @@
 
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
+import type { ApplicationContext } from "../../../app/context.ts";
+import {
+  createContext,
+  createGatewayHarness,
+  createSessionsHarness,
+} from "../../../test-helpers/app-sidebar.ts";
+import { createApplicationContextProvider } from "../../../test-helpers/application-context.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { openSubmenu } from "../../../test-helpers/session-menu.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
@@ -13,7 +22,11 @@ import { chatPaneHeaderSessionMenu, mountChatPaneHeader } from "./chat-pane-head
 
 afterEach(() => document.body.replaceChildren());
 
-async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
+async function menuFixture(
+  mobile: boolean | undefined,
+  group = "Alpha",
+  context?: ApplicationContext,
+) {
   const menu = document.createElement("openclaw-chat-header-session-menu");
   const onAction = vi.fn();
   const [currentPage, setCurrentPage] = createSignal<HeaderSessionMenuPage>();
@@ -32,7 +45,11 @@ async function menuFixture(mobile: boolean | undefined, group = "Alpha") {
   menu.archiveAllowed = true;
   menu.groups = ["Zebra", group];
   menu.session = { ...menu.session, sessionId: "session-123", label: "Session", category: "Zebra" };
-  document.body.append(menu);
+  const container = context ? createApplicationContextProvider(context) : document.body;
+  container.append(menu);
+  if (context) {
+    document.body.append(container);
+  }
   await menu.updateComplete;
   expect(menu.openMenu()).toBe(true);
   flush();
@@ -111,7 +128,10 @@ it.each([
 });
 
 it("opens the list of chats to hand over to on a phone", async () => {
-  const { menu } = await menuFixture(true);
+  const gateway = createGatewayHarness(createTestGatewayClient(vi.fn()));
+  gateway.publish({ hello: gatewayHelloForMethods(["sessions.patch"]) });
+  const context = createContext(gateway.gateway, createSessionsHarness("main", []).sessions);
+  const { menu } = await menuFixture(true, "Alpha", context);
   menu.session = {
     ...menu.session,
     row: {
