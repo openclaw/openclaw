@@ -159,26 +159,7 @@ suite.define(() => {
             }),
           );
         };
-        const plugin = await owner.cli(["plugins", "inspect", channel, "--json"]);
-        console.log(
-          "DM plugin",
-          plugin.code,
-          plugin.stdout.replaceAll(/\s+/g, " ").slice(0, 700),
-          plugin.stderr.slice(0, 300),
-        );
-        const listed = await owner.cli(["gateway", "call", "channels.pairing.list", "--json"]);
-        console.log(
-          "DM listed",
-          listed.code,
-          listed.stdout.replaceAll(/\s+/g, " ").slice(0, 700),
-          listed.stderr.slice(0, 300),
-        );
-        try {
-          await row.waitFor({ timeout: 20_000 });
-        } catch (error) {
-          await shot("missing");
-          throw error;
-        }
+        await row.waitFor({ timeout: 60_000 });
         await row.getByRole("button", { name: new RegExp(`^${action}`) }).click();
         const confirm = dialog
           .locator("openclaw-modal-actions")
@@ -189,16 +170,19 @@ suite.define(() => {
           .poll(() => connections, { timeout: 60_000 })
           .toBeGreaterThan(connectionsAtDrop!);
         await waitForControlUiGatewayReady(page);
-        await page.waitForTimeout(3_000);
-        await look("reconnected");
-        if (await confirm.count()) {
-          await confirm.click({ timeout: 5_000 });
-          await page.waitForTimeout(3_000);
-          await look("again");
+        if (lost === "request") {
+          await toasts.filter({ hasText: "Couldn’t confirm" }).waitFor();
+          await look("unconfirmed");
+          await confirm.click();
         }
-        expect(await row.count()).toBe(0);
-        expect(await dialog.count()).toBe(0);
-        expect(sends).toBe(1);
+        await dialog.waitFor({ state: "hidden" });
+        await row.waitFor({ state: "hidden" });
+        await look("settled");
+        expect(sends).toBe(lost === "request" ? 2 : 1);
+        expect(await toasts.count()).toBe(lost === "request" ? 1 : 0);
+        expect(
+          (await readChannelAllowFromStore(channel, owner.env, accountId)).includes(sender),
+        ).toBe(action === "Approve");
       });
     },
   );

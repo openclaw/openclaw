@@ -83,6 +83,7 @@ export function ChannelsPage() {
     publishOperations();
   }
   let active = true;
+  let settleUnansweredPairing: (() => void) | undefined;
   const pairingPoll = useVisiblePoll(CHANNEL_PAIRING_POLL_INTERVAL_MS, pollPairing);
   let pairingRoot: HTMLElement | undefined;
   const gatewayProjection = projectGateway(context.gateway);
@@ -621,23 +622,44 @@ export function ChannelsPage() {
       const responseCode = isGatewayProtocolResponseError(error) ? error.gatewayCode : undefined;
       const forbidden = responseCode === ErrorCodes.FORBIDDEN;
       const rejected = forbidden || responseCode === ErrorCodes.INVALID_REQUEST;
-      showToast({
-        severity: "error",
-        message: t(
-          prompt.kind === "approve"
-            ? rejected
-              ? "channels.pairing.approveFailed"
-              : "channels.pairing.approveUnconfirmed"
-            : rejected
-              ? "channels.pairing.dismissFailed"
-              : "channels.pairing.dismissUnconfirmed",
-        ),
-        description: t(
-          forbidden
-            ? "channels.pairing.permissionDeniedNextStep"
-            : "channels.pairing.checkRequestBeforeRetry",
-        ),
-      });
+      const report = () =>
+        showToast({
+          severity: "error",
+          message: t(
+            prompt.kind === "approve"
+              ? rejected
+                ? "channels.pairing.approveFailed"
+                : "channels.pairing.approveUnconfirmed"
+              : rejected
+                ? "channels.pairing.dismissFailed"
+                : "channels.pairing.dismissUnconfirmed",
+          ),
+          description: t(
+            forbidden
+              ? "channels.pairing.permissionDeniedNextStep"
+              : "channels.pairing.checkRequestBeforeRetry",
+          ),
+        });
+      if (responseCode || context.gateway.snapshot.phase === "connected") {
+        report();
+        return;
+      }
+      const before = channelCapability.state.pairingSnapshot;
+      settleUnansweredPairing = () => {
+        const list = channelCapability.state.pairingSnapshot;
+        if (!list || list === before) {
+          return;
+        }
+        settleUnansweredPairing = undefined;
+        if (operations.prompt?.request !== prompt.request) {
+          return;
+        }
+        if (list.requests.some((row) => row.requestId === target.requestId)) {
+          report();
+        } else {
+          updateOperations({ prompt: null });
+        }
+      };
     }
   }
 
@@ -720,6 +742,7 @@ export function ChannelsPage() {
       }
       pluginPresentation.details.sync();
       reconcilePairingFilter(channelCapability.state.pairingSnapshot);
+      settleUnansweredPairing?.();
       pluginPresentation.ensure(context.gateway.snapshot.client);
     };
     const stopChannels = channelsProjection.subscribe(applyChannels);
