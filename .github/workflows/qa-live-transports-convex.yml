@@ -756,6 +756,10 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
 
+      - name: Prepare pinned TDLib before leasing
+        working-directory: .agents/skills/telegram-e2e-userbot/runtime
+        run: npm ci --include=optional --ignore-scripts --no-audit --no-fund
+
       - &qa_live_required_credentials_step
         name: Validate required QA credential env
         env:

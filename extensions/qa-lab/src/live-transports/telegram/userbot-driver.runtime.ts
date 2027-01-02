@@ -138,7 +138,7 @@ function waitForChildExit(child: ChildProcessWithoutNullStreams, timeoutMs: numb
 
 export class TelegramUserbotDriver {
   private activeUserId: number | undefined;
-  private closing = false;
+  private closing: Promise<void> | undefined;
   private commandId = 0;
   private readonly pending = new Map<string, PendingUserbotCommand>();
   private readyReject: (error: Error) => void = () => undefined;
@@ -167,11 +167,12 @@ export class TelegramUserbotDriver {
       this.stderr = `${this.stderr}${chunk}`.slice(-4_096);
     });
     child.once("error", (error) => this.fail(error));
+    child.stdin.on("error", (error) => this.fail(error));
     void leaseHealth.whenUnhealthy.then((error) => {
       this.fail(error);
       child.kill("SIGTERM");
     });
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
       if (this.terminalError || this.closing) {
         return;
       }
@@ -196,7 +197,7 @@ export class TelegramUserbotDriver {
   }): Promise<TelegramUserbotDriver> {
     params.leaseHealth.assertHealthy();
     const child = spawn(
-      "python3",
+      process.execPath,
       [
         params.userDriverPath,
         "serve",
@@ -205,7 +206,7 @@ export class TelegramUserbotDriver {
         ...(params.observeChatIds ?? []).flatMap((chatId) => ["--observe-chat", chatId]),
       ],
       {
-        env: { ...process.env, ...params.driverEnv },
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...params.driverEnv },
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
@@ -337,11 +338,13 @@ export class TelegramUserbotDriver {
     return await result;
   }
 
-  async close() {
-    if (this.closing) {
-      return;
-    }
-    this.closing = true;
+  close(): Promise<void> {
+    this.closing ??= this.shutdown();
+    return this.closing;
+  }
+
+  private async shutdown() {
+    this.fail(new Error("Telegram userbot is closed."));
     this.child.stdin.end();
     if (!(await waitForChildExit(this.child, 5_000))) {
       this.child.kill("SIGTERM");

@@ -395,6 +395,25 @@ function provenanceScenario(defaults: ProvenanceCase, block?: ProvenanceBlock) {
 }
 
 describe("release Telegram QA workflow", () => {
+  it.each([
+    [WORKFLOW_PATH, "run_telegram", "Download raw candidate archive"],
+    [
+      ".github/workflows/qa-live-transports-convex.yml",
+      "run_live_telegram",
+      "Validate required QA credential env",
+    ],
+  ])("installs TDLib in the trusted skill before %s runs Telegram QA", (file, name, boundary) => {
+    const steps = job(name, file).steps ?? [];
+    const index = steps.findIndex((entry) => entry.name === "Prepare pinned TDLib before leasing");
+    expect(index).toBeGreaterThan(0);
+    expect(steps[index]).toMatchObject({
+      "working-directory": ".agents/skills/telegram-e2e-userbot/runtime",
+      run: "npm ci --include=optional --ignore-scripts --no-audit --no-fund",
+    });
+    expect(steps[index]?.env).toBeUndefined();
+    expect(steps.findIndex((entry) => entry.name === boundary)).toBeGreaterThan(index);
+  });
+
   it("keeps the workflow wiring explicit and secret-scoped", () => {
     const release = workflow(RELEASE_CHECKS_PATH);
     const caller = release.jobs?.qa_live_telegram_release_checks;

@@ -50,6 +50,7 @@ type TelegramTestApiProxy = {
 
 type TelegramUserbotSkillRuntime = {
   createStateRoot(): string;
+  prepareRuntime(): Promise<void>;
   parseCredential(value: unknown): TelegramTestCredential;
   restoreCredential(value: unknown, stateRoot: string): RestoredTelegramTestCredential;
   startApiProxy(leaseHealth: {
@@ -116,25 +117,34 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
   );
   const credentialPath = path.join(skillDir, "scripts", "telegram-test-credential.mjs");
   const proxyPath = path.join(skillDir, "scripts", "telegram-test-api-proxy.mjs");
-  const userDriverPath = path.join(skillDir, "scripts", "user-driver.py");
-  for (const requiredPath of [credentialPath, proxyPath, userDriverPath]) {
+  const runtimePath = path.join(skillDir, "scripts", "telegram-runtime.mjs");
+  const userDriverPath = path.join(skillDir, "scripts", "user-driver.mjs");
+  for (const requiredPath of [credentialPath, proxyPath, runtimePath, userDriverPath]) {
     if (!fs.statSync(requiredPath, { throwIfNoEntry: false })?.isFile()) {
       throw new Error(
         `Telegram userbot skill is missing ${path.relative(skillDir, requiredPath)}.`,
       );
     }
   }
-  const [credentialModuleValue, proxyModuleValue]: unknown[] = await Promise.all([
-    import(pathToFileURL(credentialPath).href),
-    import(pathToFileURL(proxyPath).href),
-  ]);
-  if (!isRecord(credentialModuleValue) || !isRecord(proxyModuleValue)) {
+  const [credentialModuleValue, proxyModuleValue, runtimeModuleValue]: unknown[] =
+    await Promise.all([
+      import(pathToFileURL(credentialPath).href),
+      import(pathToFileURL(proxyPath).href),
+      import(pathToFileURL(runtimePath).href),
+    ]);
+  if (
+    !isRecord(credentialModuleValue) ||
+    !isRecord(proxyModuleValue) ||
+    !isRecord(runtimeModuleValue)
+  ) {
     throw new Error("Telegram userbot skill modules did not load.");
   }
+  const prepareRuntime = runtimeModuleValue.prepareTelegramRuntime;
   const parseCredential = credentialModuleValue.parseTelegramTestCredential;
   const restoreCredential = credentialModuleValue.restoreTelegramTestCredential;
   const startApiProxy = proxyModuleValue.startTelegramTestApiProxy;
   if (
+    typeof prepareRuntime !== "function" ||
     typeof parseCredential !== "function" ||
     typeof restoreCredential !== "function" ||
     typeof startApiProxy !== "function"
@@ -143,6 +153,9 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
   }
   return {
     userDriverPath,
+    async prepareRuntime() {
+      await Reflect.apply(prepareRuntime, undefined, []);
+    },
     createStateRoot: () =>
       fs.mkdtempSync(path.join(resolvePreferredOpenClawTmpDir(), "openclaw-qa-telegram-")),
     parseCredential(value) {
