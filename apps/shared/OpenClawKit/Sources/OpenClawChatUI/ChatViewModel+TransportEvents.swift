@@ -129,7 +129,9 @@ extension OpenClawChatViewModel {
         self.pullRequestWatch.key = nil
         self.modelAvailabilityIsSessionScoped = false
         if case .seqGap = evt {
+            #if os(iOS)
             self.sessionAccessRevision &+= 1
+            #endif
             self.invalidateComposerCapabilities(keepingCatalog: true)
         } else {
             self.invalidateComposerCapabilities()
@@ -339,10 +341,12 @@ extension OpenClawChatViewModel {
             key.map { self.matchesCurrentSessionKey(incoming: $0, agentId: change.agentId, current: self.sessionKey) }
                 ?? false
         }
+        #if os(iOS)
         if change.reason == "sharing", eventSessionKey == nil || matchesCurrentSession(eventSessionKey) {
             self.sessionAccessRevision &+= 1
             self.refreshSessions(limit: 50, openChatOnly: true)
         }
+        #endif
         let swarmEvent = self.observeSwarmEvent(change)
         let ownedSwarmActivityNote = swarmEvent && SelfContainedSwarmHelpers.isActivityNote(change)
 

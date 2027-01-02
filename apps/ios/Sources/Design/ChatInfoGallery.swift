@@ -16,6 +16,12 @@ struct ChatInfoGallery: View {
         return []
     }
 
+    private struct Refresh: Equatable {
+        let catalog: UUID
+        let attempt: UUID
+        let authority: UInt64
+    }
+
     @State private var attempt = UUID()
     @State private var tab = Tab.media
     @State private var requestedID: String?
@@ -58,7 +64,11 @@ struct ChatInfoGallery: View {
         .navigationTitle(Text("Media and files"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
-        .task(id: [self.catalog.id, self.attempt]) {
+        .task(id: Refresh(
+            catalog: self.catalog.id,
+            attempt: self.attempt,
+            authority: self.app.operatorAuthorityGeneration))
+        {
             if case .loading = self.catalog.media {
                 await self.catalog.refreshMedia(for: self.visit, in: self.app)
             }

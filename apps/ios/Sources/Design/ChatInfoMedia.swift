@@ -133,6 +133,10 @@ extension ChatInfoCatalog {
         guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return }
         switch media {
         case .loaded:
+            if !self.allowsSavedThumbnails, !app.isLocalChatFixtureEnabled {
+                await visit.model.refreshUnlistedMediaSession()
+                guard !Task.isCancelled, authority == app.operatorAuthorityGeneration else { return }
+            }
             let store = await ChatInfoThumbnailStore.open(for: visit, catalog: self, in: app)
             guard !Task.isCancelled, authority == app.operatorAuthorityGeneration,
                   self.accessRevision == visit.model.sessionAccessRevision,

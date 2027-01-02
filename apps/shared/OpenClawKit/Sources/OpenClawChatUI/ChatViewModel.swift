@@ -200,6 +200,8 @@ public final class OpenClawChatViewModel {
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
     public internal(set) var sessionAccessRevision: UInt64 = 0
+
+    #if os(iOS)
     private struct MediaAccess: Equatable {
         let session: SessionSnapshot
         let key: String
@@ -234,6 +236,12 @@ public final class OpenClawChatViewModel {
               self.sessionId == nil || self.sessionId == confirmedMediaAccess.sessionID else { return false }
         return self.mediaAccess(for: row) == confirmedMediaAccess
     }
+
+    public func refreshUnlistedMediaSession() async {
+        guard self.currentSessionEntry() == nil, self.openChatRowKey != nil else { return }
+        await self.fetchSessions(limit: 50, sessionSnapshot: self.currentSessionSnapshot(), openChatOnly: true)
+    }
+    #endif
 
     public internal(set) var sessionBranches: [OpenClawChatSessionBranch] = []
     public internal(set) var isLoadingSessionBranches = false
@@ -1636,7 +1644,9 @@ extension OpenClawChatViewModel {
                 self.hasWholeRoster = true
             }
             self.readySessionMetadataGeneration = metadataGeneration
+            #if os(iOS)
             self.confirmMediaAccess(from: res.sessions)
+            #endif
             self.syncSessionReactions()
             if self.healthOK {
                 reconcilePendingOutboxBranchScopes()
