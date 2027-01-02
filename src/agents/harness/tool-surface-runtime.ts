@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import {
@@ -16,6 +17,7 @@ import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/r
 import { gateEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
 import { createParticipationToolGate } from "../participation-ceiling.js";
+import { prepareCoreToolPolicy } from "../prepared-tool-surface.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { createToolPolicyMatcher } from "../tool-policy-match.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
@@ -37,7 +39,14 @@ const CODE_MODE_CONTROL_ALLOWLIST_NAMES = [CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_W
 type PreparedToolSurface = Pick<
   Parameters<typeof createCodeModeTools>[0],
   "abortSignal" | "executeTool" | "toolExecutionAllow" | "codeModeSkills"
-> & { preserveToolNames: Iterable<string> };
+> &
+  Pick<
+    Parameters<typeof prepareCoreToolPolicy>[0],
+    "sessionPermissionPolicy" | "requireWorkspaceOnly"
+  > & {
+    preserveToolNames: Iterable<string>;
+    pinnedTools?: readonly { name: string }[];
+  };
 
 export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   AgentToolSurfacePlanParams,
@@ -81,7 +90,7 @@ type PreparedPlan = Pick<
   exactGrantDisabledControls?: boolean;
 };
 
-function selectEditorTools(
+function resolveHiddenEditors(
   tools: AnyAgentTool[],
   preference: NonNullable<PreparedPlan["editorPreference"]>,
   preserveToolNames: Iterable<string>,
@@ -98,14 +107,16 @@ function selectEditorTools(
       ),
     )
   ) {
-    return tools;
+    return undefined;
   }
   const allow = [...preserveToolNames];
   if (allow.length && hidden.some(createToolPolicyMatcher({ allow }, false))) {
-    return tools;
+    return undefined;
   }
-  return tools.filter(
-    (tool) => !hidden.includes(tool.name) || getPluginToolMeta(tool) !== undefined,
+  return new Set(
+    tools
+      .filter((tool) => hidden.includes(tool.name) && !getPluginToolMeta(tool))
+      .map((tool) => tool.name),
   );
 }
 
@@ -210,11 +221,34 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     let effectiveTools = prepared
       ? projectedUncompactedTools
       : filterRuntimeCompatibleTools(projectedUncompactedTools).tools;
-    if (plan.editorPreference) {
-      effectiveTools = selectEditorTools(
+    let hiddenEditors =
+      plan.editorPreference &&
+      resolveHiddenEditors(
         effectiveTools,
         plan.editorPreference,
         preserveToolNames ?? preserveRuntimeTools(),
+      );
+    if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {
+      const scope = prepareCoreToolPolicy({
+        config: params.config,
+        agentId: params.agentId,
+        trigger: params.trigger,
+        pluginExecutionAuthority,
+        sessionPermissionPolicy: prepared?.sessionPermissionPolicy,
+        requireWorkspaceOnly: prepared?.requireWorkspaceOnly,
+      });
+      if (scope.applyPatchWorkspaceOnly && !scope.workspaceOnly) {
+        hiddenEditors = undefined;
+      }
+    }
+    if (prepared?.pinnedTools?.some((tool) => hiddenEditors?.has(tool.name))) {
+      hiddenEditors = undefined;
+    }
+    const deferredEditors =
+      hiddenEditors?.size && hasGlobalHooks("before_prompt_build") ? hiddenEditors : undefined;
+    if (hiddenEditors?.size && !deferredEditors) {
+      effectiveTools = effectiveTools.filter(
+        (tool) => !hiddenEditors?.has(tool.name) || getPluginToolMeta(tool) !== undefined,
       );
     }
     const codeModeSkills = prepared?.codeModeSkills ?? presentation?.skills;
@@ -280,7 +314,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
       catalog: compacted,
       projectedTools: projectedCompactedTools,
       diagnostics: schemaProjection.diagnostics,
+      hiddenEditors,
+      deferredEditors,
       promptToolPolicy: createAgentHarnessPromptToolPolicy({
+        deferredEditors,
         diagnosticIdentity: params,
         tools: effectiveTools,
         catalogRef: toolSearchCatalogRef,

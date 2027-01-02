@@ -1,7 +1,6 @@
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
-import { hasGlobalHooks } from "../plugins/hook-runner-global.js";
 import {
   resolveAgentConfig,
   resolveSelectedSessionAgentId,
@@ -23,7 +22,6 @@ import {
   BASE_TOOL_SEARCH_PROFILE,
   resolveBuiltInModelProfile,
 } from "./model-profiles/built-in.js";
-import { resolveToolFsConfig } from "./tool-fs-policy.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "./tool-policy-shared.js";
 import {
   copyToolSearchConfig,
@@ -172,16 +170,8 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
       ? resolveAgentConfig(runtimeConfig, owner)?.tools?.exec?.applyPatch
       : undefined) ??
       runtimeConfig?.tools?.exec?.applyPatch);
-  const narrowerPatchScope =
-    editor?.preference === "apply_patch" &&
-    patch?.workspaceOnly === true &&
-    !resolveToolFsConfig({ cfg: runtimeConfig, agentId: owner }).workspaceOnly;
   const editorPreference =
-    editor &&
-    patch?.enabled === undefined &&
-    !patch?.allowModels?.length &&
-    !narrowerPatchScope &&
-    !hasGlobalHooks("before_prompt_build")
+    editor && patch?.enabled === undefined && !patch?.allowModels?.length
       ? editor.preference
       : undefined;
   return {

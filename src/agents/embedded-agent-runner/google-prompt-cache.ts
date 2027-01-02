@@ -367,34 +367,40 @@ export async function prepareGooglePromptCacheStreamFn(
       if (expiry && !profileTierChanged && expiry.timestamp - now > refreshWindowMs) {
         return existingCachedContent;
       }
-      const reusableCachedContent = expiry ? existingCachedContent : null;
-      const refreshing = Boolean(reusableCachedContent);
+      let reusableCachedContent = expiry ? existingCachedContent : null;
       const ttl = resolvedRetention === "long" ? "3600s" : "300s";
-      let url: string;
-      let body: string;
-      if (reusableCachedContent) {
-        url = `${baseUrl}/${reusableCachedContent}?updateMask=ttl`;
-        body = JSON.stringify({ ttl });
-      } else {
-        const modelId = configuredModel.id;
-        url = `${baseUrl}/cachedContents`;
-        body = JSON.stringify({
-          model: modelId.startsWith("models/") ? modelId : `models/${modelId}`,
-          ttl,
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          ...(tools ? { tools } : {}),
-          ...(toolConfig ? { toolConfig } : {}),
-        });
-      }
       let result: { cachedContent: string; expireTime: string } | null = null;
       let response: Response | undefined;
       try {
-        response = await fetchImpl(url, {
-          method: refreshing ? "PATCH" : "POST",
-          headers,
-          body,
-          signal,
-        });
+        if (reusableCachedContent) {
+          response = await fetchImpl(`${baseUrl}/${reusableCachedContent}?updateMask=ttl`, {
+            method: "PATCH",
+            headers,
+            body: JSON.stringify({ ttl }),
+            signal,
+          });
+          if (profileTierChanged && response.status === 404) {
+            await cancelUnreadResponseBody(response);
+            response = undefined;
+            reusableCachedContent = null;
+            signal?.throwIfAborted();
+          }
+        }
+        if (!response) {
+          const modelId = configuredModel.id;
+          response = await fetchImpl(`${baseUrl}/cachedContents`, {
+            method: "POST",
+            headers,
+            signal,
+            body: JSON.stringify({
+              model: modelId.startsWith("models/") ? modelId : `models/${modelId}`,
+              ttl,
+              systemInstruction: { parts: [{ text: systemPrompt }] },
+              ...(tools ? { tools } : {}),
+              ...(toolConfig ? { toolConfig } : {}),
+            }),
+          });
+        }
         if (!response.ok) {
           throw new Error(`Google prompt cache request failed (${response.status})`);
         }
@@ -407,9 +413,8 @@ export async function prepareGooglePromptCacheStreamFn(
           requestHeaders: headers,
         });
         const responseExpiry = readFutureExpireTime(payload.expireTime, now);
-        const responseCachedContent = refreshing
-          ? reusableCachedContent
-          : readGooglePromptCacheName(payload.name);
+        const responseCachedContent =
+          reusableCachedContent ?? readGooglePromptCacheName(payload.name);
         if (!responseCachedContent || !responseExpiry) {
           throw new Error("Google prompt cache response is invalid");
         }

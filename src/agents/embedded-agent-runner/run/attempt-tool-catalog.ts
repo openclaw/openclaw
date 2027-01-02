@@ -198,6 +198,11 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         executeTool: input.executeCodeModeTool,
         codeModeSkills,
         preserveToolNames: localModelLeanPreserveToolNames,
+        sessionPermissionPolicy: input.setup.sessionPermissionPolicy,
+        requireWorkspaceOnly: attempt.requireWorkspaceOnly,
+        pinnedTools: preparedToolBase.toolSurfaceRuntime.plan.editorPreference
+          ? readToolPin?.()
+          : undefined,
       },
     });
     const toolSearch = compacted.catalog;
@@ -461,6 +466,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return legacyRefusalAliases;
       },
       catalogToolHookContext,
+      hiddenEditors: compacted.hiddenEditors,
+      deferredEditors: compacted.deferredEditors,
       deferredDirectoryToolsCallable,
       effectiveTools,
       emptyExplicitToolAllowlistError,
@@ -484,6 +491,8 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     refreshListing = true,
   ) => {
     const next = buildCatalog(recordQuarantine, refreshListing);
+    current.hiddenEditors = next.hiddenEditors;
+    current.deferredEditors = next.deferredEditors;
     current.effectiveTools.splice(0, current.effectiveTools.length, ...next.effectiveTools);
     for (const key of [...promptPlanKeys, "replayAllowedToolNames"] as const) {
       const target = current.toolSearchRunPlan[key];
@@ -516,7 +525,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       readBindings = readSavedBindings;
       const tools = input.bundleTools.uncompactedEffectiveTools;
       const restored = restorePinPlacement(tools);
-      let catalogChanged = restored.aliasesRequireRefresh;
+      let catalogChanged =
+        restored.aliasesRequireRefresh ||
+        Boolean(
+          current.hiddenEditors?.size &&
+          readToolPin?.()?.some((tool) => current.hiddenEditors?.has(tool.name)),
+        );
       if (catalogRef?.current) {
         const entries = catalogRef.current.entries;
         const previous = catalogRef.sessionPinnedToolNames;

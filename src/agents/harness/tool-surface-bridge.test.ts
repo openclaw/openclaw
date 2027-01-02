@@ -25,6 +25,7 @@ import { runWithAgentRingZeroTools } from "../agent-tools.ring-zero-context.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
 import { runUntilCompleted } from "../code-mode.test-support.js";
 import { resolvePromptBuildHookResult } from "../embedded-agent-runner/run/attempt-prompt-helpers.js";
+import { createPromptBuildToolPolicy } from "../embedded-agent-runner/run/attempt-prompt-support.js";
 import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "../model-profiles/base.generated.js";
@@ -404,6 +405,49 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
       const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
       expect(allowed.callableToolNames).toEqual(["edit"]);
       expect(toolNames(surface.tools)).toEqual(["edit", "write", "apply_patch"]);
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("applies the profile when a context-only hook adds no tool restrictions", async () => {
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_prompt_build",
+          handler: () => ({ prependContext: "A standing intent" }),
+        },
+      ]),
+    );
+    try {
+      const surface = patchRuntime().compactTools(tools(["edit", "write", "apply_patch"]));
+      const result = await resolvePromptBuildHookResult({
+        config: {},
+        prompt: "revise",
+        messages: [],
+        hookCtx: { runId: "context-only" },
+        hookRunner: getGlobalHookRunner(),
+      });
+      expect(result.toolsAllow).toBeUndefined();
+      const allowed = surface.promptToolPolicy.apply({ toolsAllow: result.toolsAllow });
+      expect(allowed.callableToolNames).toEqual(["apply_patch"]);
+      expect(toolNames(allowed.tools)).toEqual(["apply_patch"]);
+      const setActiveToolsByName = vi.fn();
+      const policy = createPromptBuildToolPolicy({
+        session: {
+          getActiveToolNames: () => toolNames(surface.tools),
+          getToolDefinition: (name) => getTool(surface.tools, name),
+          setActiveToolsByName,
+        },
+        tools: surface.tools,
+        uncompactedEffectiveTools: surface.tools,
+        effectiveTools: surface.tools,
+        codeModeControlsEnabled: false,
+        getDeferredEditors: () => surface.deferredEditors,
+      });
+      policy.apply(result.toolsAllow);
+      expect(setActiveToolsByName).toHaveBeenLastCalledWith(["apply_patch"], ["apply_patch"]);
+      expect(policy.apply(["edit"]).callableToolNames).toEqual(["edit"]);
     } finally {
       resetGlobalHookRunner();
     }

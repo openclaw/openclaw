@@ -20,6 +20,7 @@ import {
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { attachToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import type { AnyAgentTool } from "../../tools/common.js";
+import { parseToolSurfaceCheckpoint } from "../session-tool-checkpoint.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
@@ -29,6 +30,11 @@ const clientTools = [clientTool("client_pick_file")];
 async function plan(
   options: {
     visibleTools?: AnyAgentTool[];
+    editorPreference?: "apply_patch" | "edit_write";
+    workspaceSession?: boolean;
+    checkCatalog?: (
+      catalog: Awaited<ReturnType<typeof prepareEmbeddedAttemptToolCatalog>>,
+    ) => Promise<void>;
     uncompactedTools?: AnyAgentTool[];
     catalogToolCount?: number;
     codeMode?: boolean;
@@ -73,6 +79,9 @@ async function plan(
     modelToolsEnabled: options.toolsEnabled ?? true,
   });
   const runClientTools = options.clientTools ?? clientTools;
+  if (options.editorPreference) {
+    surface.plan.editorPreference = options.editorPreference;
+  }
   const profile = resolveConversationCapabilityProfile({ config, agentId: "main" });
   try {
     const authStorage = AuthStorage.inMemory();
@@ -152,24 +161,26 @@ async function plan(
       },
       releaseTools: async () => surface.cleanup(),
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
-      toolSurfaceRuntime: {
-        ...surface,
-        compactTools: () =>
-          visibleTools
-            ? {
-                ...seed,
-                tools: visibleTools,
-                projectedTools: visibleTools,
-                diagnostics: [],
-                catalog: {
-                  ...seed.catalog,
-                  tools: visibleTools,
-                  catalogRegistered: true,
-                  catalogToolCount: options.catalogToolCount ?? 0,
-                },
-              }
-            : seed,
-      },
+      toolSurfaceRuntime: options.editorPreference
+        ? surface
+        : {
+            ...surface,
+            compactTools: () =>
+              visibleTools
+                ? {
+                    ...seed,
+                    tools: visibleTools,
+                    projectedTools: visibleTools,
+                    diagnostics: [],
+                    catalog: {
+                      ...seed.catalog,
+                      tools: visibleTools,
+                      catalogRegistered: true,
+                      catalogToolCount: options.catalogToolCount ?? 0,
+                    },
+                  }
+                : seed,
+          },
       toolSearchConfig: surface.plan.toolSearchConfig,
       toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun: surface.toolSearchControlsEnabled,
@@ -183,6 +194,9 @@ async function plan(
     const result = await prepareEmbeddedAttemptToolCatalog({
       attempt,
       setup: createAttemptSetupFixture({
+        sessionPermissionPolicy: options.workspaceSession
+          ? { mode: "workspace", root: attempt.workspaceDir }
+          : undefined,
         sandbox: options.sandboxed ? createSandboxTestContext() : null,
         getProviderRuntimeHandle: () => ({
           provider: attempt.provider,
@@ -202,6 +216,7 @@ async function plan(
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
+    await options.checkCatalog?.(result);
     return {
       ...result.toolSearchRunPlan,
       emptyExplicitToolAllowlistError: result.emptyExplicitToolAllowlistError,
@@ -214,6 +229,49 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each([false, true])(
+    "restores callable editors from a saved listing (workspace session: %s)",
+    async (workspace) => {
+      const editors = ["edit", "write", "apply_patch"].map((name) => {
+        const editor = tool(name);
+        editor.execute = async () => ({ content: [], details: { name } });
+        return editor;
+      });
+      await plan({
+        uncompactedTools: editors,
+        editorPreference: "apply_patch",
+        toolSearch: false,
+        allow: null,
+        clientTools: [],
+        workspaceSession: workspace,
+        config: {
+          tools: {
+            fs: { workspaceOnly: false },
+            exec: { applyPatch: { workspaceOnly: workspace } },
+          },
+        },
+        checkCatalog: async (catalog) => {
+          expect(catalog.effectiveTools.map((t) => t.name)).toEqual(["apply_patch"]);
+          const pin = parseToolSurfaceCheckpoint({
+            tools: ["edit", "write"].map((name) => ({
+              name,
+              description: name,
+              parameters: { type: "object", properties: {} },
+              mcpIdentity: null,
+            })),
+          });
+          await catalog.installToolListingPin(
+            (current) => current,
+            () => pin?.tools,
+          );
+          for (const name of ["edit", "write"]) {
+            const restored = catalog.effectiveTools.find((t) => t.name === name);
+            expect(await restored?.execute("restored", {})).toMatchObject({ details: { name } });
+          }
+        },
+      });
+    },
+  );
   it.each(["direct", "catalog", "directory"] as const)(
     "keeps a refused %s tool listed without advertising a callable capability",
     async (mode) => {
