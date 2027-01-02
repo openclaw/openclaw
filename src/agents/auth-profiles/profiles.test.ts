@@ -991,4 +991,70 @@ describe("setAuthProfileOrder", () => {
       expect(updated?.order?.openai ?? null).toBeNull();
       expect(loadPersisted(agentDir)?.order?.openai ?? null).toBeNull();
     }, true));
+
+  it("rejects a dangling order when a locally owned profile is removed concurrently", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      saveProfile("anthropic:synthetic", apiKey("anthropic", "sk-synthetic"), agentDir, {
+        order: { anthropic: ["anthropic:synthetic"] },
+      });
+
+      await removeProviderAuthProfilesWithLock({
+        agentDir,
+        provider: "anthropic",
+        profileIds: ["anthropic:synthetic"],
+      });
+
+      await expect(
+        setAuthProfileOrder({
+          agentDir,
+          provider: "anthropic",
+          order: ["anthropic:synthetic"],
+        }),
+      ).rejects.toThrow(/no longer available.*not saved/i);
+
+      expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
+    }, true));
+
+  it("rejects a profile belonging to a different provider under the lock", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      saveProfile("openai:other", apiKey("openai", "sk-other"), agentDir);
+
+      await expect(
+        setAuthProfileOrder({
+          agentDir,
+          provider: "anthropic",
+          order: ["openai:other"],
+        }),
+      ).rejects.toThrow(/is for openai, not anthropic/i);
+
+      expect(loadPersisted(agentDir)?.order?.anthropic ?? null).toBeNull();
+    }, true));
+
+  it("preserves ordering for prepared external-only profiles and prepared provider aliases", () =>
+    withProfileState(async ({ agentDir }) => {
+      fs.mkdirSync(agentDir, { recursive: true });
+      const updated = await setAuthProfileOrder({
+        agentDir,
+        provider: "minimax-portal",
+        order: ["minimax-portal:minimax-cli"],
+        externalProfileProviders: { "minimax-portal:minimax-cli": "minimax-portal" },
+      });
+      expect(updated?.order?.["minimax-portal"]).toEqual(["minimax-portal:minimax-cli"]);
+      expect(loadPersisted(agentDir)?.order?.["minimax-portal"]).toEqual([
+        "minimax-portal:minimax-cli",
+      ]);
+      expect(loadPersisted(agentDir)?.profiles["minimax-portal:minimax-cli"]).toBeUndefined();
+
+      saveProfile("ws-alias:one", apiKey("ws-alias", "sk-alias"), agentDir);
+      const aliased = await setAuthProfileOrder({
+        agentDir,
+        provider: "ws-target",
+        order: ["ws-alias:one"],
+        resolveProvider: (provider) => (provider === "ws-alias" ? "ws-target" : provider),
+      });
+      expect(aliased?.order?.["ws-target"]).toEqual(["ws-alias:one"]);
+      expect(loadPersisted(agentDir)?.order?.["ws-target"]).toEqual(["ws-alias:one"]);
+    }, true));
 });

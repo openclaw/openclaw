@@ -1,7 +1,9 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { terminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
+  AuthProfileOrderStaleError,
   type AuthProfileStore,
+  collectExternalAuthProfileProviders,
   externalCliDiscoveryForProviderAuth,
   ensureAuthProfileStoreAsync,
   resolveAuthStatePathForDisplayAsync,
@@ -144,10 +146,18 @@ export async function saveModelAuthProfileOrder(params: {
   agentDir: string;
   provider: string;
   order: string[] | null;
+  externalProfileProviders?: Readonly<Record<string, string>>;
+  resolveProvider?: (provider: string, options?: { storedCredential?: boolean }) => string;
 }): Promise<{ store: AuthProfileStore; billingRouteWarnings: string[] } | null> {
-  const { cfg, agentDir, provider, order } = params;
+  const { cfg, agentDir, provider, order, externalProfileProviders, resolveProvider } = params;
   const previousRoutes = await captureBillingRoutesBeforeAuthStoreWrite(cfg);
-  const store = await setAuthProfileOrder({ agentDir, provider, order });
+  const store = await setAuthProfileOrder({
+    agentDir,
+    provider,
+    order,
+    ...(externalProfileProviders ? { externalProfileProviders } : {}),
+    ...(resolveProvider ? { resolveProvider } : {}),
+  });
   if (!store) {
     return null;
   }
@@ -204,12 +214,31 @@ export async function modelsAuthOrderUpdateCommand(
     }
   }
 
-  const updated = await saveModelAuthProfileOrder({
-    cfg,
-    agentDir,
-    provider: providerKey,
-    order: requested,
-  });
+  const externalProfileProviders = collectExternalAuthProfileProviders(store, requested);
+  let updated: Awaited<ReturnType<typeof saveModelAuthProfileOrder>>;
+  try {
+    updated = await saveModelAuthProfileOrder({
+      cfg,
+      agentDir,
+      provider: providerKey,
+      order: requested,
+      ...(externalProfileProviders ? { externalProfileProviders } : {}),
+      ...(requested
+        ? {
+            resolveProvider: (candidate: string, options?: { storedCredential?: boolean }) =>
+              resolveProviderIdForAuth(candidate, { config: cfg, ...options }),
+          }
+        : {}),
+    });
+  } catch (error) {
+    if (error instanceof AuthProfileOrderStaleError) {
+      throw new Error(
+        `${error.message} Run ${formatCliCommand(`openclaw models auth list ${target}`)} to see available profiles, then retry.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
   if (!updated) {
     const command = requested
       ? `openclaw models auth order set ${target} <profileIds...>`

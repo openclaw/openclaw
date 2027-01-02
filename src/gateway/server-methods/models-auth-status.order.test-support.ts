@@ -50,6 +50,7 @@ export function registerModelAuthOrderTests({
         agentDir: "/tmp/agent",
         provider: "openai",
         order: ["openai:two", "openai:one"],
+        resolveProvider: expect.any(Function),
       });
       expect(opts.respond).not.toHaveBeenCalled();
 
