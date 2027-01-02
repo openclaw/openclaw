@@ -755,6 +755,7 @@ async function resolveStateCleanupWorkspaces(
   opts?: StateRemovalOptions,
 ) {
   let selectRelease: (() => Promise<void>) | undefined;
+  let managedGitLauncher: string | undefined;
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -830,6 +831,7 @@ async function resolveStateCleanupWorkspaces(
       const prefix = resolvePrefix(env);
       const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
       if (await isManagedReleaseLauncher(launcher, env).catch(() => false)) {
+        managedGitLauncher = launcher;
         const slot = servingGitReleaseSlot(prefix);
         paths.add(launcher);
         paths.add(slot);
@@ -863,32 +865,41 @@ async function resolveStateCleanupWorkspaces(
     const npmInstalled =
       (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) ===
       "openclaw";
-    let gitCheckout: string | undefined;
-    if (!npmInstalled && launcherStat.size <= 4096) {
+    let gitInstallation: string | undefined;
+    if (launcherStat.size <= 4096) {
       const { parseStandaloneGitWrapper } = await import("../update/git-wrapper.js");
       const script = await readRegularFile({ filePath: launcher, maxBytes: 4096 });
       const wrapper = parseStandaloneGitWrapper(script.buffer.toString("utf8"));
       if (
         wrapper &&
         path.isAbsolute(wrapper.entry) &&
-        path.basename(wrapper.entry) === "entry.js" &&
-        path.basename(path.dirname(wrapper.entry)) === "dist" &&
-        (await realpathOrResolve(wrapper.node)) === path.join(prefix, "bin", "node")
+        (await realpathOrResolve(wrapper.node)) ===
+          (await realpathOrResolve(path.join(prefix, "bin", "node")))
       ) {
-        const checkout = path.dirname(path.dirname(wrapper.entry));
         if (
-          (await readPackageName(checkout)) === "openclaw" &&
-          (await lstatIfExists(path.join(checkout, ".git")))
+          managedGitLauncher &&
+          (await realpathOrResolve(wrapper.entry)) === (await realpathOrResolve(managedGitLauncher))
         ) {
-          gitCheckout = checkout;
+          gitInstallation = managedGitLauncher;
+        } else if (
+          path.basename(wrapper.entry) === "entry.js" &&
+          path.basename(path.dirname(wrapper.entry)) === "dist"
+        ) {
+          const checkout = path.dirname(path.dirname(wrapper.entry));
+          if (
+            (await readPackageName(checkout)) === "openclaw" &&
+            (await lstatIfExists(path.join(checkout, ".git")))
+          ) {
+            gitInstallation = checkout;
+          }
         }
       }
     }
-    if (npmInstalled || gitCheckout) {
+    if (npmInstalled || gitInstallation) {
       paths.add(launcher);
       paths.add(node);
-      if (gitCheckout) {
-        paths.add(gitCheckout);
+      if (gitInstallation) {
+        paths.add(gitInstallation);
       }
     }
   }
