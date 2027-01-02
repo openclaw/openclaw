@@ -775,6 +775,30 @@ ${ciStep("macos-swift-packages", "Install native asset dependencies").run}
     expect(args).toContain("--config.enable-pre-post-scripts=true");
   });
 
+  it.each(["", "present"])(
+    "sets up only the Node runtime for current MLX jobs (Mermaid %s)",
+    (hash) => {
+      const context = {
+        matrix: { phase: "mlx" },
+        fileHashes: { "scripts/prepare-apple-mermaid.mjs": hash },
+        env: { HISTORICAL_TARGET: "false" },
+      };
+      const tooling = ciStep("macos-swift-packages", "Setup Node.js for native test tooling");
+      expect(evaluateWorkflowExpression(tooling.if, context)).toBe(true);
+      expect(
+        evaluateWorkflowExpression(tooling.if, { ...context, env: { HISTORICAL_TARGET: "true" } }),
+      ).toBe(false);
+      for (const name of [
+        "Setup Node environment for Apple assets",
+        "Install native asset dependencies",
+      ]) {
+        expect(evaluateWorkflowExpression(ciStep("macos-swift-packages", name).if, context)).toBe(
+          false,
+        );
+      }
+    },
+  );
+
   it.each([
     { extended: false, exit: 0 },
     { extended: false, exit: 1 },
@@ -787,7 +811,7 @@ ${ciStep("macos-swift-packages", "Install native asset dependencies").run}
     const result = run(
       root,
       `
-python3() {
+node() {
   printf '%s\\n' "$@" >> "$TRACE"
   return "$DRIVER_EXIT"
 }
@@ -805,9 +829,7 @@ ${check.run}
       .slice("proof-path=".length);
     const args = readFileSync(path.join(root, "trace"), "utf8").trim().split("\n");
     expect(args).toEqual([
-      "-I",
-      "-S",
-      "scripts/test-macos-mlx-native.py",
+      "scripts/test-macos-mlx-native.mts",
       "--proof-dir",
       proof,
       "--started",
@@ -826,7 +848,9 @@ ${check.run}
   });
 
   it.each([
-    ["workflow_dispatch", true, "scripts/test-macos-mlx-native.py", true],
+    ["workflow_dispatch", true, "scripts/test-macos-mlx-native.mts", true],
+    ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/metal-capability.swift", true],
+    ["workflow_dispatch", true, "scripts/lib/macos-mlx-native/helper.mts", true],
     ["workflow_dispatch", true, "test/fixtures/macos-mlx-native/bad.Package.resolved", true],
     ["workflow_dispatch", true, ".github/workflows/ci.yml", true],
     ["workflow_dispatch", true, "scripts/ci-changed-scope.mjs", true],
@@ -989,6 +1013,7 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
     ["macos-swift-packages", "OpenClawKit tests", "select-xcode", "packages"],
     ["macos-swift-packages", "Swabble tests", "select-xcode", "packages"],
     ["macos-swift-packages", "MLX TTS helper build and tests", "select-xcode", "mlx"],
+    ["macos-swift-packages", "MLX TTS helper build and tests", "macos-node-tooling", "mlx"],
     ["macos-swift-packages", "MLX retained settings upgrade", "select-xcode", "mlx-settings"],
     [
       "macos-swift-packages",
@@ -1037,7 +1062,13 @@ ${ciStep("ios-build", "Run focused iOS lifecycle simulator tests").run!}`,
         run_ios_voice_cleanup_tests: "true",
         validation_tier: "full",
       },
-      steps: { ...setup, "macos-node-tooling": { outputs: {}, outcome: "skipped" as const } },
+      steps: {
+        ...setup,
+        "macos-node-tooling": {
+          outputs: {},
+          outcome: phase === "mlx" ? ("success" as const) : ("skipped" as const),
+        },
+      },
     };
     expect(ciWorkflow.jobs[job].steps.some((step: WorkflowStep) => step.id === producer)).toBe(
       true,
