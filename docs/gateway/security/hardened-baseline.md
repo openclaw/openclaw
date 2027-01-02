@@ -39,7 +39,11 @@ Senders who are not the owner can never use the `automations` (alias `cron`), `g
 
 ### Requester-scoped controls and prompt context
 
-`tools.toolsBySender` and owner-only tools look at who sent the current message. They do not check the rest of the prompt. Quoted text, room history, attachments, or web content from someone else can still influence a turn that you started.
+`tools.toolsBySender` and owner-only tools look at who sent the current message. They do not check the rest of the prompt. Quoted text, room history, attachments, web content, or a collaboratively steered message from another person can still influence a turn that you started.
+
+<Warning>
+**Collaborative steering and `toolsBySender`:** With the default `messages.queue.allowCollaborativeSteering: true`, a message from another person that is accepted as a collaborative steer joins that turn and runs with the turn owner's tools. `toolsBySender` checks the turn *starter*, not the person who steered it. If you use `toolsBySender` to limit some members of a shared conversation, set `messages.queue.allowCollaborativeSteering: false` (optionally `collaborativeSteeringFallback: "reject"`). See [Steering scope](/concepts/queue-steering#scope).
+</Warning>
 
 To reduce this risk, filter context with [`contextVisibility`](/gateway/security/access-control#context-visibility-vs-trigger-authorization), restrict tools, and sandbox the agent. For people who do not trust each other, run separate Gateways.
 
