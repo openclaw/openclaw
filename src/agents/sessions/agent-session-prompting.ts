@@ -330,7 +330,14 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         });
       const replayPersistedTurn = persistedUserIndex >= 0;
       const persistedUser = this.agent.state.messages[persistedUserIndex];
+      const continuing =
+        options?.replayPersistedInput &&
+        replayPersistedTurn &&
+        this.agent.state.messages
+          .slice(persistedUserIndex + 1)
+          .some((message) => message.role === "assistant");
       if (
+        !continuing &&
         !replayPersistedCarrier &&
         persistedUser?.role === "user" &&
         readModelPromptProjection(persistedUser) === undefined
@@ -340,6 +347,29 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       }
 
       messages = [];
+      if (continuing && persistedUser?.role === "user") {
+        if (currentImages?.length && readModelPromptProjection(persistedUser) === undefined) {
+          const content =
+            typeof persistedUser.content === "string"
+              ? [{ type: "text" as const, text: persistedUser.content }]
+              : persistedUser.content;
+          this.agent.state.messages = this.agent.state.messages.with(persistedUserIndex, {
+            ...persistedUser,
+            content: [
+              ...content,
+              ...currentImages.filter(
+                (image) =>
+                  !content.some(
+                    (part) =>
+                      part.type === "image" &&
+                      part.data === image.data &&
+                      part.mimeType === image.mimeType,
+                  ),
+              ),
+            ],
+          });
+        }
+      }
 
       if (!replayPersistedTurn) {
         messages.push({

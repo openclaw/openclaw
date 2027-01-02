@@ -21,6 +21,7 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import {
   projectModelContextEventSql,
+  projectModelContextJson,
   projectModelContextNavigationSql,
   projectResetBoundaryNavigationSql,
 } from "./session-model-context-projection.js";
@@ -484,6 +485,27 @@ describe("transcript payload storage boundary", () => {
     try {
       createTable(database);
       const original = `{"type":"message","type":"reset","id":"first","id":"last","parentId":"parent","targetId":"target","appendParentId":"append","appendMode":"preserve","firstKeptEntryId":"kept","timestamp":"2026-01-01","message":{"role":"assistant","content":[{"type":"toolCall","id":"call","name":"read","arguments":{"large":"${"argument ".repeat(512)}"}}],"providerReplay":{"type":"checkpoint","data":"opaque"}},"message":{"role":"user","role":"toolResult","toolCallId":"call"}}`;
+      for (const marker of [undefined, "entry-4", "", 42, "x".repeat(257)]) {
+        const event = JSON.stringify({
+          type: "compaction",
+          id: "checkpoint",
+          parentId: "entry-5",
+          timestamp: "2026-01-01",
+          firstKeptEntryId: "entry-0",
+          summary: "Done",
+          tokensBefore: 100,
+          details: { consumedBeforeEntryId: marker },
+        });
+        const projected = executeSqliteQueryTakeFirstSync(
+          database,
+          getNodeSqliteKysely(database).selectNoFrom(
+            projectModelContextNavigationSql(database, sql.val(event)).as("entry"),
+          ),
+        )!;
+        expect(JSON.parse(projected.entry)).toEqual(
+          JSON.parse(projectModelContextJson(event, true)),
+        );
+      }
       const prepared = prepareTranscriptPayload(database, original);
       expect(prepared.event_zstd).not.toBeNull();
       insert(database, 0, {

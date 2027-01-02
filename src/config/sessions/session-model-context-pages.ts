@@ -275,6 +275,7 @@ export function readModelContextNavigationPages(params: {
       }
     | undefined;
   readRows: (after: number, through: number) => Iterable<ModelContextNavigationRow>;
+  prepareEntries?: (entries: ContextEntry[]) => void;
 }) {
   const {
     database,
@@ -386,6 +387,7 @@ export function readModelContextNavigationPages(params: {
         page.bytes = bytes;
       }
     }
+    params.prepareEntries?.(appended.map(({ entry }) => entry));
     if (appendRows(snapshot, appended) && receiptsMatchSnapshot()) {
       snapshot.version = { ...version };
       snapshot.through = through;
@@ -433,6 +435,7 @@ export function readModelContextNavigationPages(params: {
     appendParentId = tree.appendParentId;
     anchorFound = anchorId === undefined || tree.byId.has(anchorId);
   }
+  params.prepareEntries?.(entries);
   if (cacheable && anchorFound) {
     const pages = new Map<number, NavigationPage>();
     for (const seq of compacted?.observedSeqs ?? rows.keys()) {

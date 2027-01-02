@@ -19,7 +19,7 @@ More on limits: [Token use and costs](/reference/token-use).
 
 ## Compaction: what it is
 
-Compaction replaces older conversation with one checkpoint, saved as a `compaction` entry in the transcript. Later turns see the checkpoint plus every message from `firstKeptEntryId` on. Compaction is **persistent**, unlike [session pruning](/concepts/session-pruning).
+Compaction replaces older conversation with one checkpoint, saved as a `compaction` entry in the transcript. Later turns see the checkpoint and the retained conversation. Finished tool steps covered by the summary can be skipped even when they follow the original request. Compaction is **persistent**, unlike [session pruning](/concepts/session-pruning).
 
 Compaction runs on the session's own model and account.
 
@@ -55,7 +55,6 @@ To confirm that compaction happened, check the compaction count in `/status` or 
     defaults: {
       compaction: {
         enabled: true,
-        keepRecentTokens: 20000,
       },
     },
   },
@@ -65,7 +64,7 @@ To confirm that compaction happened, check the compaction count in `/status` or 
 | Key                        | Default | Notes                                                                                                                                                                                                       |
 | -------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enabled`                  | `true`  | `false` turns off compaction before requests and after idle. Overflow recovery and `/compact` still work.                                                                                                   |
-| `keepRecentTokens`         | `20000` | How much recent conversation stays verbatim after the checkpoint.                                                                                                                                           |
+| `keepRecentTokens`         | unset   | Set a positive number to keep a recent token budget instead of summarizing finished tool steps. Manual compaction defaults to 20,000.                                                                       |
 | `maxActiveTranscriptBytes` | unset   | Bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness/compaction) and the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). `0` disables. |
 
 The other keys are in the [compaction configuration table](/concepts/compaction#configuration).

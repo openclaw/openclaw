@@ -423,6 +423,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
         prependContext: input.prependContext,
         appendContext: input.appendContext,
         shouldCapturePrompt: () => captureCurrentPromptForModel,
+        replayCurrentTranscript: attempt.replayCurrentTranscript !== undefined,
         recorder: projectionRecorder,
         recordPromptProjectionWait: recordPrepWait
           ? (startedAt) => {
@@ -458,6 +459,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
     ...(!input.runtimeOnly && input.images.length > 0 ? { images: input.images } : {}),
     ...(persistedUserIdempotencyKey ? { persistedUserIdempotencyKey } : {}),
     preflightResult: armModelPromptTransform,
+    ...(attempt.replayCurrentTranscript !== undefined && persistedUserIdempotencyKey
+      ? { replayPersistedInput: true }
+      : {}),
   };
   const cleanupProviderPromptHistoryTransform = installProviderPromptHistoryTransform();
   const modelOnlyPrompt = input.runtimeOnly || internalPrompt;

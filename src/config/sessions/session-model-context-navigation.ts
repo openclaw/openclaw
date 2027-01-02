@@ -1,5 +1,6 @@
 import type { SessionTreeEntry } from "@openclaw/agent-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readConsumedBoundary } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import {
@@ -51,6 +52,9 @@ export const MODEL_MESSAGE_NAVIGATION_KEYS = [
   "toolName",
   "isError",
   "stopReason",
+  "api",
+  "responseId",
+  "turnId",
   "customType",
   "display",
 ] as const;
@@ -76,7 +80,12 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
       "content" in message && Array.isArray(message.content)
         ? message.content.flatMap((item) =>
             isRecord(item) && ["toolCall", "toolUse", "functionCall"].includes(item.type)
-              ? [pickNavigation(item, ["type", "id", "name"])]
+              ? [
+                  {
+                    ...pickNavigation(item, ["type", "id", "name"]),
+                    ...(item.async === true ? { async: true } : {}),
+                  },
+                ]
               : [],
           )
         : [];
@@ -101,10 +110,20 @@ export function projectSessionModelContextNavigation(entry: SessionTreeEntry): S
           content: original.content,
         }),
         ...(operatorKind ? { kind: operatorKind } : {}),
+        ...(message.role === "toolResult"
+          ? { status: typeof details.status === "string" ? details.status : null }
+          : typeof details.status === "string"
+            ? { status: details.status }
+            : {}),
       },
     };
   } else if (entry.type === "compaction" || entry.type === "branch_summary") {
     projected.summary = "";
+    const consumedBeforeEntryId =
+      entry.type === "compaction" && readConsumedBoundary(entry.details);
+    if (consumedBeforeEntryId) {
+      projected.details = { consumedBeforeEntryId };
+    }
   } else if (entry.type === "custom_message") {
     projected.content = [];
     if (

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { SessionTreeEntry } from "@openclaw/agent-core";
-import { sql, type Expression, type RawBuilder } from "kysely";
+import { expressionBuilder, sql, type Expression, type RawBuilder } from "kysely";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/image-omission.js";
 import {
@@ -17,6 +17,7 @@ import {
   jsonSetPath,
   jsonType,
   jsonValid,
+  jsonValue,
 } from "../../infra/database-engine/json-values.js";
 import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { supportsNodeSqliteJsonb } from "../../infra/node-sqlite.js";
@@ -123,7 +124,7 @@ export function projectModelContextEventSql(
 
 function contentPropertySql(
   event: Expression<string | Uint8Array>,
-  property: "type" | "id" | "name" | "text",
+  property: "type" | "id" | "name" | "text" | "async",
 ): RawBuilder<unknown> {
   return /* kysely-allow-raw: bounded array paths avoid serializing and reparsing whole content objects. */ sql`CASE WHEN typeof(key) = 'integer' AND key < 8
     THEN json_extract(${event}, fullkey || ${`.${property}`})
@@ -274,20 +275,66 @@ export function projectModelContextNavigationSql(
   const messageOperatorKind = systemUpdateKindSql(db, message);
   const entryOperatorKind = systemUpdateKindSql(db, event);
   const customMessage = /* kysely-allow-raw: custom-message navigation omits payload text. */ sql<string>`json_set(${entry}, '$.content', json('[]'))`;
-  const calls = /* kysely-allow-raw: pairing needs call identities, never tool arguments or result bodies. */ sql<string>`(SELECT json_group_array(json_object(
-    'type', ${contentPropertySql(event, "type")}, 'id', ${contentPropertySql(event, "id")},
-    'name', ${contentPropertySql(event, "name")}))
+  const summary = jsonSetPath(db, entry, sql.lit("$.summary"), sql.lit(""));
+  const boundaryPath = sql.lit("$.details.consumedBeforeEntryId");
+  const boundary = jsonPathValue(db, event, boundaryPath);
+  const statusPath = sql.lit("$.message.details.status");
+  const call = jsonObjectValue(db, {
+    type: contentPropertySql(event, "type"),
+    id: contentPropertySql(event, "id"),
+    name: contentPropertySql(event, "name"),
+  });
+  const calls = /* kysely-allow-raw: pairing needs call identities, never tool arguments or result bodies. */ sql<string>`(SELECT json_group_array(json_patch(${call},
+    CASE WHEN ${contentPropertySql(event, "async")} = 1 THEN '{"async":true}' ELSE '{}' END))
     FROM json_each(${event}, '$.message.content') WHERE type = 'object'
     AND ${contentPropertySql(event, "type")} IN ('toolCall', 'toolUse', 'functionCall'))`;
   const synthetic = /* kysely-allow-raw: pairing prefers real results over synthetic missing-result placeholders. */ sql<number>`COALESCE(json_extract(${event}, ${`$.message.details.${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}`}), 0) = 1 OR EXISTS (
     SELECT 1 FROM json_each(${event}, '$.message.content') WHERE type = 'object'
     AND ${contentPropertySql(event, "type")} = 'text' AND ${contentPropertySql(event, "text")} = ${LEGACY_MISSING_TOOL_RESULT_TEXT})`;
+  const eb = expressionBuilder();
+  const details = eb.fn<string>("json_patch", [
+    jsonObjectValue(db, {
+      [SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY]: jsonValue(
+        db,
+        sql`CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END`,
+      ),
+    }),
+    eb
+      .case()
+      .when(messageOperatorKind, "is", null)
+      .then(sql.lit("{}"))
+      .else(jsonObjectValue(db, { kind: messageOperatorKind }))
+      .end(),
+  ]);
+  const status = jsonPathValue(db, event, statusPath);
+  const messageDetails = eb
+    .case()
+    .when(
+      eb.or([
+        eb(jsonPathValue(db, event, sql.lit("$.message.role")), "=", "toolResult"),
+        eb(jsonType(db, event, statusPath), "=", "text"),
+      ]),
+    )
+    .then(
+      jsonSetPath(
+        db,
+        details,
+        sql.lit("$.status"),
+        eb
+          .case()
+          .when(jsonType(db, event, statusPath), "=", "text")
+          .then(status)
+          .else(null)
+          .end(),
+      ),
+    )
+    .else(details)
+    .end();
   const navigation = /* kysely-allow-raw: retain readable empty bodies only for navigation outside the model window. */ sql<string>`CASE ${sqliteEntryType}
     WHEN 'message' THEN json_set(${entry}, '$.message', json_set(${messageFacts},
       '$.content', json(${calls}), '$.command', '', '$.output', '',
-      '$.providerReplay', json_object('type', json_extract(${event}, '$.message.providerReplay.type')),
-      '$.details', json_patch(json_object(${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}, json(CASE WHEN (${synthetic}) THEN 'true' ELSE 'false' END)),
-        CASE WHEN ${messageOperatorKind} IS NULL THEN json('{}') ELSE json_object('kind', ${messageOperatorKind}) END)))
+      '$.providerReplay', ${jsonObjectValue(db, { type: jsonPathValue(db, event, sql.lit("$.message.providerReplay.type")) })},
+      '$.details', json(${messageDetails})))
     WHEN 'custom_message' THEN CASE WHEN ${entryOperatorKind} IS NULL THEN ${customMessage}
       ELSE json_set(${customMessage}, '$.details', json_object('kind', ${entryOperatorKind})) END
     WHEN 'custom' THEN CASE WHEN ${jsonPathValue(db, event, sql.lit("$.customType"))} = 'openclaw.system-prompt'
@@ -308,8 +355,10 @@ export function projectModelContextNavigationSql(
         true,
       )}
       ELSE ${entry} END
-    WHEN 'compaction' THEN json_set(${entry}, '$.summary', '')
-    WHEN 'branch_summary' THEN json_set(${entry}, '$.summary', '')
+    WHEN 'compaction' THEN CASE WHEN ${jsonType(db, event, boundaryPath)} = 'text'
+      AND length(${boundary}) BETWEEN 1 AND 256
+      THEN ${jsonSetPath(db, summary, boundaryPath, boundary)} ELSE ${summary} END
+    WHEN 'branch_summary' THEN ${summary}
     ELSE ${entry} END`;
   return /* kysely-allow-raw: project deep text before retaining navigation; validated JSONB stays native. */ sql<string>`CASE WHEN ${nativeJsonValid} THEN ${navigation}
     ELSE ${projectDeepModelContextSql(db, event, true)} END`;
@@ -394,7 +443,7 @@ function postgresModelNavigationSql(
   const elements = /* kysely-allow-raw: Only array content contributes tool identities and legacy markers. */ sql`jsonb_array_elements(
     CASE WHEN jsonb_typeof(${content}) = 'array' THEN ${content} ELSE '[]'::jsonb END)`;
   const calls = /* kysely-allow-raw: Preserve content order and legacy text-valued call identifiers. */ sql`(
-    SELECT coalesce(jsonb_agg(jsonb_build_object('type', value ->> 'type', 'id', value ->> 'id', 'name', value ->> 'name')), '[]'::jsonb)
+    SELECT coalesce(jsonb_agg(jsonb_build_object('type', value ->> 'type', 'id', value ->> 'id', 'name', value ->> 'name') || CASE WHEN value -> 'async' = 'true'::jsonb THEN '{"async":true}'::jsonb ELSE '{}'::jsonb END), '[]'::jsonb)
     FROM ${elements} WHERE jsonb_typeof(value) = 'object' AND value ->> 'type' IN ('toolCall', 'toolUse', 'functionCall'))`;
   const synthetic = /* kysely-allow-raw: The textual marker comparison preserves numeric-scale behavior. */ sql`coalesce((${message} #> ${sql.lit(`{details,${SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY}}`)}::text[])::text, 'false') IN ('true', '1') OR EXISTS (
     SELECT 1 FROM ${elements} WHERE value ->> 'type' = 'text' AND value ->> 'text' = ${LEGACY_MISSING_TOOL_RESULT_TEXT})`;
@@ -407,7 +456,9 @@ function postgresModelNavigationSql(
       'content', ${calls}, 'command', '', 'output', '',
       'providerReplay', jsonb_build_object('type', ${message} #>> '{providerReplay,type}'),
       'details', jsonb_build_object(${sql.lit(SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY)}, (${synthetic})) ||
-        CASE WHEN ${kind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('kind', ${kind}) END))
+        CASE WHEN ${kind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('kind', ${kind}) END ||
+        CASE WHEN ${message} ->> 'role' = 'toolResult' OR jsonb_typeof(${message} #> '{details,status}') = 'string'
+          THEN jsonb_build_object('status', CASE WHEN jsonb_typeof(${message} #> '{details,status}') = 'string' THEN ${message} #> '{details,status}' ELSE 'null'::jsonb END) ELSE '{}'::jsonb END))
     WHEN 'custom_message' THEN ${entry} || jsonb_build_object('content', '[]'::jsonb) ||
       CASE WHEN ${customKind} IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('details', jsonb_build_object('kind', ${customKind})) END
     WHEN 'custom' THEN CASE WHEN ${event} ->> 'customType' = 'openclaw.system-prompt'
@@ -415,7 +466,10 @@ function postgresModelNavigationSql(
       WHEN ${event} ->> 'customType' IN (${BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE}, ${IMAGE_OMISSION_CUSTOM_TYPE})
       THEN ${entry} || jsonb_build_object('data', ${postgresNavigationObjectSql(sql`${event} -> 'data'`, ["afterEntryId", "resultEntryIds", "omissions"])})
       ELSE ${entry} END
-    WHEN 'compaction' THEN ${entry} || jsonb_build_object('summary', '')
+    WHEN 'compaction' THEN ${entry} || jsonb_build_object('summary', '') ||
+      CASE WHEN jsonb_typeof(${event} #> '{details,consumedBeforeEntryId}') = 'string'
+        AND length(${event} #>> '{details,consumedBeforeEntryId}') BETWEEN 1 AND 256
+        THEN jsonb_build_object('details', jsonb_build_object('consumedBeforeEntryId', ${event} #>> '{details,consumedBeforeEntryId}')) ELSE '{}'::jsonb END
     WHEN 'branch_summary' THEN ${entry} || jsonb_build_object('summary', '')
     ELSE ${entry} END`;
 }

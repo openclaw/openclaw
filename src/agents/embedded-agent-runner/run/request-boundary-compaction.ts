@@ -8,6 +8,7 @@ import { IMAGE_OMISSION_CUSTOM_TYPE } from "../../../../packages/agent-core/src/
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../../config/sessions/session-transcript-anchor-read.js";
+import type { TranscriptTurnAdmission } from "../../../config/sessions/transcript-entry-anchor.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -149,6 +150,7 @@ export function createRequestBoundaryCompaction(params: {
   session: AgentSession;
   contextTokenBudget: number;
   reserveTokens: number;
+  readAdmission?: () => TranscriptTurnAdmission | undefined;
   clientHistoryTokens?: number;
   engineRequest?: {
     owner: Pick<ContextEngine, "info">;
@@ -452,6 +454,13 @@ export function createRequestBoundaryCompaction(params: {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
         reason: compactionReason,
+        admission:
+          !params.modelSwitch &&
+          !params.projectedHistory &&
+          !source.writer &&
+          (!idle || source.tokensBefore !== undefined)
+            ? params.readAdmission?.()
+            : undefined,
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
@@ -851,6 +860,7 @@ export function createRequestBoundaryCompaction(params: {
                   {
                     promptTokens: retryInputTokens,
                     contextWindow: contextTokens,
+                    pendingUserEntryId: params.readAdmission?.()?.entryId,
                     onStarted: () => {
                       earlySummaryStarted = true;
                     },

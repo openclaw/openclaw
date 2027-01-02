@@ -159,6 +159,11 @@ function prepareAgentCompactionSource<
                   requestBoundary: {
                     entryId: requestBoundaryEntryId,
                     preserve: pathEntries[pendingEntryIndex]?.id === requestBoundaryEntryId,
+                    summarizeConsumed:
+                      options.mode === "auto" &&
+                      !options.minimumTail &&
+                      options.settings.keepRecentTokens === 0 &&
+                      options.pendingUserEntryId === requestBoundaryEntryId,
                   },
                 }
               : {}),

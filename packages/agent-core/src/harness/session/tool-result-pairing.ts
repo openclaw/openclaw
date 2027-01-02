@@ -14,6 +14,17 @@ export { createToolCallOccurrenceQueue } from "./tool-pairing-facts.js";
 
 const TOOL_CALL_TYPES = new Set(["toolCall", "toolUse", "functionCall"]);
 export const SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY = "openclawSyntheticMissingToolResult";
+export const UNSETTLED_TOOL_RESULT_DETAIL_KEY = "openclawUnsettledToolResult";
+
+export function hasUnsettledToolStatus(value: unknown): boolean {
+  const details = asOptionalObjectRecord(value);
+  return (
+    details?.[UNSETTLED_TOOL_RESULT_DETAIL_KEY] === true ||
+    (typeof details?.status === "string" &&
+      !["completed", "success", "ok", "done"].includes(details.status))
+  );
+}
+
 const STOPPED_RUN_TOOL_RESULT_TAIL =
   " Commands it was still waiting on were ended, and no result was recorded for this call, so whether it took effect is unknown. Check current state before relying on it. Do not resume the stopped work unless a newer message asks for it.";
 export const STOPPED_RUN_TOOL_RESULT_TEXT = {

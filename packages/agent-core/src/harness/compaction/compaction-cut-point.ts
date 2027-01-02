@@ -144,6 +144,7 @@ export interface CompactionRetentionConstraints {
   requestBoundary?: {
     entryId: string;
     preserve: boolean;
+    summarizeConsumed?: boolean;
   };
   budget?: {
     maxTokens: number;
@@ -430,7 +431,7 @@ export function findCutPointFromFacts(
     throw new Error("compaction cut point does not reference a session entry");
   }
   const startsTurn = cutEntry.isTurnStart;
-  while (cutIndex > startIndex) {
+  while (cutIndex > startIndex && !constraints?.requestBoundary?.summarizeConsumed) {
     const prevEntry = entries[cutIndex - 1];
     if (!prevEntry || !adjacentMetadata(prevEntry)) {
       break;

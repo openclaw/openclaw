@@ -589,6 +589,7 @@ export async function runEmbeddedAttemptPromptPhase(
           ? {
               compactBeforeRequest: createRequestBoundaryCompaction({
                 session: activeSession,
+                readAdmission: () => attempt.userTurnTranscriptRecorder?.getAdmissionReceipt(),
                 engineRequest: activeContextEngine?.info.ownsCompaction
                   ? {
                       owner: activeContextEngine,

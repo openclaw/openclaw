@@ -9,6 +9,12 @@ import { resolveAgentReasoningOption } from "../../../packages/agent-core/src/re
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { captureSessionModelContextView } from "../../config/sessions/session-model-context-view.js";
 import { SqliteTranscriptMutationConflictError } from "../../config/sessions/session-mutation-conflict-error.js";
+import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import {
+  sameTranscriptEntryAnchor,
+  type TranscriptTurnAdmission,
+} from "../../config/sessions/transcript-entry-anchor.js";
+import { findSessionTranscriptPrefixAnchor } from "../../config/sessions/transcript-store-identity.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -163,6 +169,7 @@ type CompactionWorkOptions = {
   requestState?: "unresolved";
   requestBudget?: CompactionRequestBudget;
   requestFromEntryId?: string;
+  admission?: TranscriptTurnAdmission;
   pendingUserEntryId?: string;
   minimumTail?: true;
   onSummaryReady?: () => void;
@@ -520,6 +527,33 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       (hasCompactHandlers
         ? this.sessionManager.getBranch()
         : this.sessionManager[sessionManagerReadTranscriptBranch]());
+    const { admission } = options;
+    const sourceView = admission && captureSessionModelContextView(this.sessionManager);
+    if (admission) {
+      const manager = this.sessionManager;
+      const index = findSessionTranscriptPrefixAnchor(admission, {
+        sessionId: manager.getSessionId(),
+        version: manager.getTranscriptSnapshotVersion(),
+        branch: pathEntries,
+      });
+      const entry = pathEntries[index];
+      const target = manager.getSessionTarget();
+      const current =
+        target &&
+        (await readActiveTranscriptEntryAnchorAsync(
+          { ...target, entryId: admission.entryId },
+          options.signal,
+        ));
+      if (
+        !sameTranscriptEntryAnchor(admission, current) ||
+        entry?.type !== "message" ||
+        entry.message.role !== "user" ||
+        ("excludeFromContext" in entry.message && entry.message.excludeFromContext) ||
+        pathEntries.slice(index + 1).some((item) => item.type === "reset")
+      ) {
+        throw new Error("The admitted request is not on the selected transcript.");
+      }
+    }
     const entryByMessage = new Map<AgentMessage, { id: string }>();
     const prepared = prepareAgentCompactionWork(pathEntries, options, (entry, message) =>
       entryByMessage.set(message, entry),
@@ -529,6 +563,25 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     }
     const { requestBudget, pendingEntryIndex, requestTokenLimit, preparation, projectReplacement } =
       prepared;
+    if (admission && options.precomputed && options.settings.keepRecentTokens === 0) {
+      const { source, result } = options.precomputed;
+      const through = pathEntries.findIndex((entry) => entry.id === source.entryId);
+      const consumed = parseCompactionDetails(result.details)?.consumedBeforeEntryId;
+      if (
+        through < 0 ||
+        (through >= pendingEntryIndex &&
+          (result.firstKeptEntryId !== preparation.firstKeptEntryId ||
+            (consumed &&
+              (!preparation.details?.consumedBeforeEntryId ||
+                !pathEntries
+                  .slice(pendingEntryIndex, through + 1)
+                  .some((entry) => entry.id === consumed)))))
+      ) {
+        throw new CheckpointFitError(
+          "The prepared summary does not match the current request boundary.",
+        );
+      }
+    }
     if (options.mode === "manual" && options.precomputed) {
       const { firstKeptEntryId: savedId } = options.precomputed.result;
       const savedCut = pathEntries.findIndex((entry) => entry.id === savedId);
@@ -820,6 +873,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         return undefined;
       }
       assertContextReplacementActive?.();
+      if (sourceView && !sourceView.isCurrent(this.sessionManager)) {
+        throw new Error("The transcript changed while summarizing the active request.");
+      }
       if (
         preparedIdle &&
         (preparedIdle.result !== compactionResult ||
@@ -871,6 +927,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           },
           tokensAfter,
           preparedIdle || options.writer ? options.itemId : undefined,
+          admission && preparation.details?.consumedBeforeEntryId ? true : undefined,
         );
       const target = this.sessionManager.getSessionTarget();
       if (preparedIdle) {
@@ -990,6 +1047,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       timeoutMs: number;
       transport?: CompactionTransportBudget;
       reason?: "threshold" | "history_guard";
+      admission?: TranscriptTurnAdmission;
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       writer?: UtilityCheckpointWriter;
@@ -999,7 +1057,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       onExtensionCancel?: () => void;
     },
   ): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
-    const settings = this.settingsManager.getCompactionSettings();
+    const settings = this.settingsManager.getCompactionSettings(options.admission ? 0 : undefined);
     const reason = options.reason ?? "threshold";
     const hooksHandled: { hooksHandled?: true } = options.hooksHandled
       ? { hooksHandled: true }
@@ -1032,6 +1090,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
+        admission: options.admission,
+        pendingUserEntryId:
+          settings.keepRecentTokens === 0 ? options.admission?.entryId : undefined,
         requestBudget: this.modelWindowRequestBudget(options.transport),
         transport: options.transport,
         settings,

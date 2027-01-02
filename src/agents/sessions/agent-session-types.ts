@@ -118,4 +118,5 @@ export interface PromptOptions {
   source?: InputSource;
   preflightResult?: (success: boolean) => void;
   persistedUserIdempotencyKey?: string;
+  replayPersistedInput?: boolean;
 }

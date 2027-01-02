@@ -7,7 +7,7 @@ read_when:
 title: "Compaction"
 ---
 
-When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is **compaction**. Your agent still sees recent messages in full.
+When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is **compaction**. Your agent continues from that summary and the work still in progress.
 
 The full conversation stays saved in the session. Compaction only changes what the model sees.
 
@@ -65,7 +65,11 @@ The checkpoint is about 6,000 tokens. Later compactions update it. If it gets to
 
 **Your own messages are kept word for word.** Only a very long message, over about 2,000 tokens, is shortened, with a pointer to the full text.
 
-The most recent part of the conversation is not summarized. `keepRecentTokens` sets how much stays as it was.
+When the model reaches its limit during a task, OpenClaw keeps the original request, later instructions and unfinished tool steps. Once a later reply has seen a complete tool result, that work can go into the summary. Failed, pending and uncertain exchanges stay in the conversation the model sees. An early summary also keeps work that arrived after it was written.
+
+You do not need to turn this on. If you explicitly set `keepRecentTokens` to a positive number, OpenClaw keeps that recent history instead. Manual compaction still defaults to 20,000 recent tokens. If OpenClaw cannot identify the active request, it uses the existing recent-history rules rather than guessing which messages to drop.
+
+Older checkpoints still work. An older version of OpenClaw can replay extra completed steps from a newer checkpoint, but the original messages remain available.
 
 ## Recovering older detail
 
@@ -98,7 +102,7 @@ These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction 
 | --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `enabled`                               | `true`    | Compact automatically. `false` keeps `/compact` and recovery from rejected requests.                                                                                                                                                                                           |
 | `idle`                                  | `true`    | Prepare summaries in the background, near the limit and while idle.                                                                                                                                                                                                            |
-| `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
+| `keepRecentTokens`                      | unset     | A positive value keeps a recent-token budget. Unset lets automatic compaction summarize consumed tool batches; manual compaction defaults to 20,000 tokens.                                                                                                                    |
 | `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
 | `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
 | `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, when older messages are omitted from a reply, and when a memory flush fails.                                                                                                                 |

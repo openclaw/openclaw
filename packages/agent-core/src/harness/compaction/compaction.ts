@@ -47,6 +47,7 @@ export interface ContextUsageEstimate {
 }
 
 export interface CompactionPreparation {
+  details?: Pick<CompactionDetails, "consumedBeforeEntryId">;
   summaryTokenBudget?: number;
   firstKeptEntryId: string;
   messagesToSummarize: AgentMessage[];

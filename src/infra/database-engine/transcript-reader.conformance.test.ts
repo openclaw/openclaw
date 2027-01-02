@@ -28,6 +28,7 @@ import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
 import { admitSqliteSchema } from "../sqlite-schema-facts.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
+import { jsonPathValue, jsonSetPath } from "./json-values.js";
 
 const configured = getEnvironmentData("openclaw.test.workboard.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -143,15 +144,30 @@ it.skipIf(typeof connection !== "string")(
             eb("seq", ">=", fixtures.length + passthrough.length),
           ]),
         );
+        const legacyNavigation = legacyModelNavigationSql(
+          postgres,
+          event,
+          /* kysely-allow-raw: The original query extracted its discriminant from JSONB. */ sql`${event}::jsonb ->> 'type'`,
+        );
         const legacy = readRows(
           postgres,
-          validRows.select([
+          validRows.select((eb) => [
             "seq",
-            legacyModelNavigationSql(
-              postgres,
-              event,
-              /* kysely-allow-raw: The original query extracted its discriminant from JSONB. */ sql`${event}::jsonb ->> 'type'`,
-            ).as("navigation_json"),
+            eb
+              .case()
+              .when(jsonPathValue(postgres, event, sql.lit("$.message.role")), "=", "toolResult")
+              .then(
+                jsonSetPath(
+                  postgres,
+                  legacyNavigation,
+                  sql.lit("$.message.details.status"),
+                  sql.lit("null"),
+                  true,
+                ),
+              )
+              .else(legacyNavigation)
+              .end()
+              .as("navigation_json"),
             /* kysely-allow-raw: Frozen legacy model-byte expression is the independent oracle. */ sql<number>`octet_length(${legacyModelContextEventSql(postgres, event, sql.lit(0))})`.as(
               "model_bytes",
             ),

@@ -4,6 +4,8 @@ import type { AgentMessage } from "../../types.js";
 import {
   buildSessionContext,
   collectSessionContextEntryFact,
+  consumedToolSteps,
+  collectConsumedToolSteps,
   iterateSessionContextEntryFacts,
   projectSessionContextMessage,
   selectResetKeptContextEntryFacts,
@@ -183,6 +185,7 @@ type Preparation<M> = Omit<CompactionPreparation, "messagesToSummarize" | "turnP
   turnPrefixMessages: M[];
 };
 type PreparationSource<T, M> = {
+  fact: (entry: T) => SessionContextEntryFact;
   message: (entry: T) => M | undefined;
   resetKept: (entries: T[]) => T[];
   context: (entries: readonly T[]) => M[];
@@ -208,6 +211,7 @@ export function prepareCompactionEntries(
   onMessageProjection?: CompactionMessageProjection,
 ): Result<CompactionPreparation | undefined, CompactionError> {
   const result = prepareCompactionSource(pathEntries, settings, requestState, constraints, {
+    fact: collectSessionContextEntryFact,
     message: getMessageFromEntryForCompaction,
     resetKept: selectResetKeptEntries,
     context: (entries) => buildSessionContext(entries).messages,
@@ -306,6 +310,7 @@ export function prepareCompactionEntryFacts<T extends CompactionPreparationEntry
   estimateEntryTokens: (entry: T) => number = (entry) => entry.message?.tokens ?? 0,
 ): Result<CompactionFactPreparation | undefined, CompactionError> {
   const result = prepareCompactionSource(entries, settings, requestState, constraints, {
+    fact: (entry) => entry,
     message: (entry) => entry.message,
     resetKept: selectResetKeptContextEntryFacts,
     context: (path) =>
@@ -356,12 +361,16 @@ function prepareCompactionSource<
   T extends PreparationEntry,
   M extends { role: AgentMessage["role"] },
 >(
-  pathEntries: readonly T[],
+  originalEntries: readonly T[],
   settings: CompactionSettings,
   requestState: "unresolved" | undefined,
   constraints: PreparationConstraints,
   source: PreparationSource<T, M>,
 ): Result<Preparation<M> | undefined, CompactionError> {
+  const previousConsumed = collectConsumedToolSteps(originalEntries.map(source.fact));
+  const pathEntries = previousConsumed.size
+    ? originalEntries.filter((entry) => !previousConsumed.has(entry.id))
+    : originalEntries;
   const lastEntry = pathEntries.at(-1);
   if (
     !lastEntry ||
@@ -498,7 +507,31 @@ function prepareCompactionSource<
       : settings.keepRecentTokens / triggerUnitScale + resetPreludeTokens,
   );
 
-  const cutPoint = source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
+  const activeIndex =
+    constraints?.requestBoundary?.summarizeConsumed && admittedEntry
+      ? effectiveEntries.indexOf(admittedEntry)
+      : -1;
+  if (activeIndex >= 0 && activeIndex < boundaryStart) {
+    return err(
+      new CompactionError(
+        "invalid_session",
+        "The admitted request is outside the active checkpoint.",
+      ),
+    );
+  }
+  const facts = activeIndex >= 0 ? effectiveEntries.slice(activeIndex).map(source.fact) : [];
+  const lastStep = facts.findLast(
+    (entry) =>
+      entry.toolStep &&
+      !entry.excluded &&
+      entry.pairing?.role === "assistant" &&
+      entry.pairing.calls.length,
+  );
+  const consumed = lastStep && consumedToolSteps(facts, 0, facts.length, lastStep.id);
+  const previousBefore = previousSummaryDetails?.consumedBeforeEntryId;
+  const cutPoint = consumed?.size
+    ? { firstKeptEntryIndex: activeIndex, isSplitTurn: false, turnStartIndex: -1 }
+    : source.cut(effectiveEntries, boundaryStart, boundaryEnd, keepRecentTokens);
   if (cutPoint.firstKeptEntryIndex === boundaryEnd) {
     return err(
       new CompactionError(
@@ -529,6 +562,18 @@ function prepareCompactionSource<
       (i < historyEnd ? messagesToSummarize : turnPrefixMessages).push(msg);
     }
   }
+  if (consumed?.size) {
+    for (let i = activeIndex; i < boundaryEnd; i++) {
+      const entry = effectiveEntries[i];
+      if (entry && consumed.has(entry.id)) {
+        const message = source.message(entry);
+        if (message) {
+          source.observe?.(entry, message);
+          messagesToSummarize.push(message);
+        }
+      }
+    }
+  }
   if (messagesToSummarize.length === 0 && turnPrefixMessages.length === 0) {
     return ok(undefined);
   }
@@ -541,10 +586,19 @@ function prepareCompactionSource<
     fileOps,
   );
 
+  const consumedBeforeEntryId =
+    consumed?.size && lastStep
+      ? lastStep.id
+      : previousBefore &&
+          effectiveEntries
+            .slice(cutPoint.firstKeptEntryIndex)
+            .some((entry) => entry.id === previousBefore)
+        ? previousBefore
+        : undefined;
   return ok({
     firstKeptEntryId,
-    firstKeptEntryIndex:
-      cutPoint.firstKeptEntryIndex + (effectiveEntries === pathEntries ? 0 : prevBoundaryIndex + 1),
+    ...(consumedBeforeEntryId ? { details: { consumedBeforeEntryId } } : {}),
+    firstKeptEntryIndex: originalEntries.indexOf(firstKeptEntry),
     messagesToSummarize,
     turnPrefixMessages,
     isSplitTurn: cutPoint.isSplitTurn,

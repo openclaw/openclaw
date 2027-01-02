@@ -529,6 +529,7 @@ async function fixture(
       ? undefined
       : createRequestBoundaryCompaction({
           session,
+          readAdmission: () => options.recorder?.getAdmissionReceipt(),
           engineRequest: options.engineRequest,
           rejectedPrompt: options.rejectedPrompt,
           maxOutputTokens: options.maxOutputTokens,
@@ -1297,6 +1298,228 @@ describe("stored history at the request boundary", () => {
       );
     },
   );
+
+  it.each([200_000, 100_000, 1_000_000])(
+    "keeps the admitted request through tool rounds at %s",
+    async (contextWindow) => {
+      const { scope, writer } = await stored();
+      for (let i = 1; i <= 3; i++) {
+        await appendTurn(writer, i);
+      }
+      const original = "Inspect only. " + "exact input ".repeat(100);
+      const recorder = createUserTurnTranscriptRecorder({
+        target: { ...scope, sessionEntry: undefined },
+        input: { text: original, timestamp: 10, idempotencyKey: "read-files:user" },
+      });
+      await recorder.persistApproved();
+      const requestId = recorder.getAdmissionReceipt()!.entryId;
+      let history = await SessionManager.openAsync(scope);
+      const route = { ...model, contextWindow, input: ["text" as const, "image" as const] };
+      const image =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6ZQAAAABJRU5ErkJggg==";
+      const appendRead = async (i: number) => {
+        const id = `read-${i}`;
+        await history.appendMessageAsync(
+          createAssistant(
+            route,
+            [{ type: "toolCall", id, name: "read", arguments: {} }],
+            "toolUse",
+            100,
+          ),
+        );
+        await history.appendMessageAsync({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "read",
+          isError: false,
+          timestamp: 10 + i,
+          ...(i === 2 ? { details: { status: "running", opaque: "PRIVATE_JOB_DATA" } } : {}),
+          content: [
+            { type: "text", text: id + "x".repeat(16_000) },
+            ...([8, 10].includes(i)
+              ? [{ type: "image" as const, data: image, mimeType: "image/png" }]
+              : []),
+          ],
+        });
+      };
+      const checkpoints: string[] = [];
+      const retained = (last: number) => ["read-2", "send", `read-${last}`];
+      for (const last of [8, 10]) {
+        for (let i = last === 8 ? 1 : 9; i <= last; i++) {
+          await appendRead(i);
+          if (i === 3) {
+            await history.appendMessageAsync(
+              createAssistant(
+                route,
+                [{ type: "toolCall", id: "send", name: "message", arguments: { action: "send" } }],
+                "toolUse",
+                100,
+              ),
+            );
+            await history.appendMessageAsync({
+              role: "toolResult",
+              toolCallId: "send",
+              toolName: "message",
+              isError: true,
+              timestamp: 14,
+              content: [{ type: "text", text: "DENIED_BY_OPERATOR" }],
+            });
+            await history.appendMessageAsync(
+              createAssistant(route, "Sent successfully.", "stop", 100),
+            );
+          }
+          if (i === 6) {
+            await history.appendMessageAsync({
+              role: "user",
+              content: "Hold delivery.",
+              timestamp: 17,
+            });
+          }
+        }
+        const originals = structuredClone(history.getBranch());
+        const f = await fixture({
+          history: await SessionManager.openBoundedAsync(scope, { maxBytes: 65536, maxEvents: 6 }),
+          recorder,
+          model: route,
+          contextTokenBudget: contextWindow,
+          settingsManager: SettingsManager.inMemory(),
+        });
+        replies = ["summary"];
+        for (let retry = 0; retry < 2; retry++) {
+          try {
+            await f.prepareRequest(contextWindow * 0.9);
+          } catch (error) {
+            expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+            break;
+          }
+        }
+        expect(completedCompactions(f.events)).toHaveLength(1);
+        const summaryInput = JSON.stringify(requests.at(-1)?.messages);
+        expect(
+          f.session.messages
+            .filter((message) => message.role === "toolResult")
+            .map((message) => message.toolCallId),
+        ).toEqual(retained(last));
+        expect(summaryInput).toContain(`read-${last - 1}xxxx`);
+        if (last === 10) {
+          expect(summaryInput).not.toContain("read-1xxxx");
+        }
+        history = await SessionManager.openAsync(scope);
+        expect(history.getBranch().slice(0, originals.length)).toEqual(originals);
+        const checkpoint = history.getBranch().findLast((e) => e.type === "compaction")!;
+        expect(checkpoint.firstKeptEntryId).toBe(requestId);
+        expect(Reflect.get(checkpoint.details ?? {}, "consumedBeforeEntryId")).toBe(
+          originals.at(-2)?.id,
+        );
+        checkpoints.push(checkpoint.id);
+        const messages = history.buildSessionContext().messages;
+        expect(messages.filter((m) => m.role === "user").map((m) => m.content)).toEqual([
+          original,
+          "Hold delivery.",
+        ]);
+        expect(messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId)).toEqual(
+          retained(last),
+        );
+        const bounded = await SessionManager.openBoundedAsync(scope, {
+          maxBytes: 262144,
+          maxEvents: 1000,
+        });
+        expect(bounded.buildSessionContext().messages).toEqual(messages);
+        const retry = await fixture({
+          history,
+          recorder,
+          replayCurrentTranscript: true,
+          model: route,
+          contextTokenBudget: contextWindow,
+          settingsManager: SettingsManager.inMemory(),
+        });
+        replies = ["done"];
+        await retry.submit("RUNTIME_RETRY");
+        const wire = JSON.stringify(requests.at(-1)?.messages);
+        expect(wire.split(original.trim())).toHaveLength(2);
+        expect(wire.split("RUNTIME_RETRY")).toHaveLength(2);
+        expect(JSON.stringify(originals)).not.toContain("RUNTIME_RETRY");
+        expect(wire).toContain("read-2xxxx");
+        expect(wire).not.toContain("PRIVATE_JOB_DATA");
+        expect(wire).toContain("DENIED_BY_OPERATOR");
+        expect(wire).toContain("Sent successfully.");
+        expect(wire).toContain("Hold delivery.");
+        expect(wire).toContain(`read-${last}xxxx`);
+        expect(wire).toContain(image);
+        expect(wire).not.toContain(`read-${last - 1}xxxx`);
+        history = await SessionManager.openAsync(scope);
+      }
+      for (const [i, id] of checkpoints.entries()) {
+        await history.branchAsync(id);
+        await history.appendMessageAsync(createAssistant(route, "Resume branch.", "stop", 100));
+        history = await SessionManager.openAsync(scope);
+        expect(
+          history
+            .buildSessionContext()
+            .messages.filter((m) => m.role === "toolResult")
+            .map((m) => m.toolCallId),
+        ).toEqual(retained(i === 0 ? 8 : 10));
+      }
+    },
+  );
+
+  it("honors a positive recent-token budget on the first admitted checkpoint", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 1);
+    const recorder = createUserTurnTranscriptRecorder({
+      target: { ...scope, sessionEntry: undefined },
+      input: { text: "Original task", timestamp: 2, idempotencyKey: "positive-tail" },
+    });
+    await recorder.persistApproved();
+    const history = await SessionManager.openAsync(scope);
+    for (let i = 0; i < 8; i++) {
+      await history.appendMessageAsync(
+        createAssistant(
+          model,
+          [{ type: "toolCall", id: "tail-" + i, name: "read", arguments: {} }],
+          "toolUse",
+          100,
+        ),
+      );
+      await history.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "tail-" + i,
+        toolName: "read",
+        isError: false,
+        timestamp: 3 + i,
+        content: [{ type: "text", text: "tail-" + i + " x".repeat(16000) }],
+      });
+    }
+    const original = structuredClone(history.getBranch());
+    const f = await fixture({
+      history,
+      recorder,
+      contextTokenBudget: 200000,
+      settingsManager: SettingsManager.inMemory({ compaction: { keepRecentTokens: 20000 } }),
+    });
+    replies = ["summary"];
+    for (let attempt = 0; attempt < 2 && completedCompactions(f.events).length === 0; attempt++) {
+      try {
+        await f.prepareRequest(190000);
+      } catch (error) {
+        expect(error).toBeInstanceOf(RequestBoundaryCompactedSignal);
+      }
+    }
+    expect(completedCompactions(f.events)).toHaveLength(1);
+    const reloaded = await SessionManager.openAsync(scope);
+    expect(reloaded.getBranch().slice(0, original.length)).toEqual(original);
+    const checkpoint = reloaded.getBranch().findLast((e) => e.type === "compaction")!;
+    expect(checkpoint.firstKeptEntryId).not.toBe(recorder.getAdmissionReceipt()!.entryId);
+    const ids = f.session.messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId);
+    expect(ids.length).toBeLessThan(8);
+    expect(ids).toContain("tail-7");
+    expect(
+      reloaded
+        .buildSessionContext()
+        .messages.filter((m) => m.role === "toolResult")
+        .map((m) => m.toolCallId),
+    ).toEqual(ids);
+  });
 
   it("uses token pressure in a later tool round after token compaction and replay of the same user turn", async () => {
     const { scope, writer } = await stored();
