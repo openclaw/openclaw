@@ -123,6 +123,8 @@ function sendApprovalNotificationGroups(params: {
 async function deliverBoundApprovalWebPush<TPayload>(params: {
   record: ExecApprovalRecord<TPayload>;
   getRuntimeConfig: () => OpenClawConfig;
+  readSharedGatewaySessionGeneration?: () => string | undefined;
+  log?: { warn?: (message: string) => void };
 }): Promise<ApprovalRequestWebPushDelivery | null> {
   if (params.record.resolvedAtMs !== undefined || params.record.expiresAtMs <= Date.now()) {
     return null;
@@ -200,11 +202,17 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
       }),
     });
     const now = Date.now();
-    if (
-      currentEligibleTargets.length === 0 ||
-      params.record.resolvedAtMs !== undefined ||
-      params.record.expiresAtMs <= now
-    ) {
+    if (params.record.resolvedAtMs !== undefined || params.record.expiresAtMs <= now) {
+      return undefined;
+    }
+    const suppressedCount = preparedIds.size - currentEligibleTargets.length;
+    if (suppressedCount > 0) {
+      params.log?.warn?.(
+        `approval Web Push request skipped approvalId=${params.record.id} ` +
+          `count=${suppressedCount}. Check permissions, pairing, and notification settings.`,
+      );
+    }
+    if (currentEligibleTargets.length === 0) {
       return undefined;
     }
     const ttlSeconds = Math.ceil((params.record.expiresAtMs - now) / 1_000);
@@ -252,6 +260,7 @@ async function deliverBoundApprovalWebPush<TPayload>(params: {
 
 export function createApprovalWebPushDelivery(params: {
   getRuntimeConfig: () => OpenClawConfig;
+  readSharedGatewaySessionGeneration?: () => string | undefined;
   log?: { warn?: (message: string) => void };
 }) {
   const deliveriesByApprovalId = new Map<string, Promise<ApprovalRequestWebPushDelivery | null>>();
@@ -354,6 +363,13 @@ export function createApprovalWebPushDelivery(params: {
               group.subscriptions.push(target.subscription);
               terminalGroups.set(key, group);
             }
+            if (suppressedSubscriptionIds.length > 0) {
+              params.log?.warn?.(
+                `approval Web Push terminal replacement suppressed approvalId=${approval.id} ` +
+                  `count=${suppressedSubscriptionIds.length}. ` +
+                  "Could not confirm approval access or subscription binding. Check both.",
+              );
+            }
             return {
               start: () =>
                 sendApprovalNotificationGroups({
@@ -394,6 +410,8 @@ export function createApprovalWebPushDelivery(params: {
       const requestPush = deliverBoundApprovalWebPush({
         record,
         getRuntimeConfig: params.getRuntimeConfig,
+        readSharedGatewaySessionGeneration: params.readSharedGatewaySessionGeneration,
+        log: params.log,
       });
       deliveriesByApprovalId.set(record.id, requestPush);
       return requestPush.then(

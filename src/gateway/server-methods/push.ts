@@ -457,7 +457,11 @@ export const pushHandlers = {
       const body = normalizeOptionalString(params.body) ?? "Web push test notification";
 
       await respondUnavailableOnThrow(respond, async () => {
-        const results = await sendWebPushTest(context.getRuntimeConfig, { title, body });
+        const results = await sendWebPushTest(
+          context.getRuntimeConfig,
+          { title, body },
+          context.sharedGatewaySessionGenerationState?.reader,
+        );
         if (results.length === 0) {
           respondError(
             respond,

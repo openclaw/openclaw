@@ -73,6 +73,7 @@ export function createWebPushNotificationDestination(
   getRuntimeConfig: () => OpenClawConfig,
   viewers?: Pick<SessionViewerPresenceDeclarations, "isViewedOnDevice">,
   getSessionRowProjection?: () => Pick<SessionRowProjection, "readCapabilityEntry"> | undefined,
+  readSharedGatewaySessionGeneration?: () => string | undefined,
 ): NotificationDestination {
   const limitPreparation = pLimit(EVENT_PUSH_PREPARATION_CONCURRENCY);
   const knownPreferences = new WeakMap<
@@ -128,6 +129,7 @@ export function createWebPushNotificationDestination(
           return withCurrentWebPushAuthority<typeof NEEDS_SUMMARY | WebPushSendResult[][]>(
             {
               getRuntimeConfig,
+              readSharedGatewaySessionGeneration,
               sessionKeys,
               agentId,
               preparePublication: recipient?.prepare,
