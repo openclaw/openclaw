@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
@@ -108,6 +108,8 @@ it("checks changed identities and invalidates evidence, including changes during
     harness.resolveSessionEvidence.mockResolvedValue("current");
     await harness.retirement.reconcile();
     await harness.retirement.reconcile();
+    sessionChanges.emit({ all: true, scope: "worker-environments" });
+    await harness.retirement.reconcile();
     expect(harness.createSessionEvidenceResolver).toHaveBeenCalledExactlyOnceWith(
       [placement, second],
       undefined,
@@ -149,6 +151,26 @@ it("fences the environment before retiring its failed placement", async () => {
     `environment:${sessionId}`,
     expect.any(Function),
   );
+});
+
+it("keeps the worker of a placement whose turn starts after its evidence was read", async () => {
+  const sessionId = "session-active";
+  const harness = createHarness([activePlacement(sessionId)]);
+  const claimed = activePlacement(sessionId, {
+    turnClaim: { claimId: "claim", runId: "run", generation: 2, owner: "worker", ownerEpoch: 3 },
+  });
+  harness.resolveSessionEvidence.mockImplementationOnce(async () => {
+    harness.placements.set(sessionId, claimed);
+    return "absent";
+  });
+
+  await harness.retirement.reconcile();
+
+  expect(harness.forceDestroyEnvironment).not.toHaveBeenCalled();
+  expect(harness.placements.get(sessionId)).toEqual(claimed);
+  harness.placements.set(sessionId, activePlacement(sessionId));
+  await harness.retirement.reconcile();
+  expect(harness.retired).toEqual([{ sessionId, expectedState: "failed", expectedGeneration: 3 }]);
 });
 
 it("bounds discovery replies, preserves local identities, and retires only ownerless placements", () =>
@@ -255,20 +277,18 @@ it.each(["unknown", "read", "write", "teardown"] as const)(
 it("retains queued changes across evidence reads", async () => {
   const placement = localPlacement("session-changing");
   const harness = createHarness([placement]);
-  const started = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   harness.createSessionEvidenceResolver.mockImplementationOnce(async () => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     return async () => "current";
   });
 
   const reconciling = harness.retirement.reconcile();
   try {
-    await started.promise;
+    await gate.entered;
     harness.retirement.markPending(placement.sessionId);
   } finally {
-    release.resolve();
+    gate.release();
     await reconciling;
   }
   await harness.retirement.reconcile();

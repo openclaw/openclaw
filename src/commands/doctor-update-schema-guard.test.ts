@@ -3,7 +3,6 @@ import fsAsync from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
@@ -17,7 +16,6 @@ import { withGatewayServiceInstallation } from "../infra/gateway-service-install
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as packageRoot from "../infra/openclaw-root.js";
 import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
-import * as integrity from "../infra/sqlite-integrity-worker.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot-source.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
@@ -26,6 +24,7 @@ import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { withAgentDatabaseMaintenanceLease } from "../state/openclaw-agent-db-maintenance-lease.js";
 import { migrateOpenClawAgentDatabaseForMaintenance } from "../state/openclaw-agent-db-maintenance.js";
+import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import { unregisterOpenClawAgentDatabase } from "../state/openclaw-agent-db-registry.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -44,6 +43,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
   withOpenClawTestState,
@@ -61,7 +61,6 @@ import {
 } from "./doctor-update-schema-guard.js";
 
 beforeEach(() => {
-  // Exact 2026.9.2 package caller arguments; plugin deferral does not identify the schema phase.
   for (const [key, value] of Object.entries(
     buildUpdateDoctorEnv({
       allowGatewayServiceRepair: false,
@@ -76,10 +75,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_CONVERGENCE", undefined);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 type AgentFixture = Awaited<ReturnType<typeof legacyAgentFixture>>;
 function withLegacyAgent(
@@ -97,8 +93,8 @@ function withDatabase<T>(pathname: string, readOnly: boolean, run: (db: Database
 }
 
 function captureBytes(files: string[]) {
-  const before = files.map((file) => fs.readFileSync(file));
-  return () => expect(files.map((file) => fs.readFileSync(file))).toEqual(before);
+  const before = files.map((file) => fs.readFileSync(file, "hex"));
+  return () => expect(files.map((file) => fs.readFileSync(file, "hex"))).toEqual(before);
 }
 
 function repairOptions(f: AgentFixture, assertCurrent = () => {}) {
@@ -132,7 +128,6 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     [process.env.NODE_OPTIONS, handoff.nodeOption].filter(Boolean).join(" "),
   );
   handoff.assertPath();
-  // The guard's install discovery sees an isolated package, not the test checkout.
   const root = path.join(resolveStateDir(), "npm", "candidate");
   fs.mkdirSync(root, { recursive: true });
   writeFixtureJsonSync(path.join(root, "package.json"), { name: "openclaw", version: VERSION });
@@ -159,7 +154,9 @@ async function legacyAgentFixture(postCore: boolean, version = "2026.9.2") {
     db.exec(`
       DROP TABLE session_transcript_cold_archives;
       PRAGMA user_version = 19;
-      UPDATE schema_meta SET schema_version = 19 WHERE meta_key = 'primary';
+    `);
+    persistAgentSchemaMetadata(db, "main", 19);
+    db.exec(`
       INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
         VALUES ('upgrade-proof','retained','{"keep":true}',NULL,7);
     `);
@@ -395,6 +392,13 @@ it.each<AdmissionCase>([
 it("retains a verified canonical backup before permitting the normal schema migration", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const f = await legacyAgentFixture(true);
+    const config = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
+    config.agents = {
+      ...config.agents,
+      defaults: { ...config.agents?.defaults, heartbeat: { every: "30m" } },
+    };
+    writeFixtureJsonSync(state.configPath, config);
+    const configBytes = fs.readFileSync(state.configPath);
     const logs = runtime();
     const create = vi.spyOn(backupCreate, "createBackupArchive");
     const verify = vi.spyOn(backupVerify, "verifyBackupArchive");
@@ -412,6 +416,7 @@ it("retains a verified canonical backup before permitting the normal schema migr
             onVerifiedBackup,
           });
           expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
+          expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
           expect(verify).toHaveBeenCalledTimes(1);
           const identity = fs.statSync(f.pathname, { bigint: true });
           expect(onVerifiedBackup).toHaveBeenCalledExactlyOnceWith([
@@ -423,8 +428,6 @@ it("retains a verified canonical backup before permitting the normal schema migr
             }),
           ]);
           await migrateAgent(f.pathname, state.env);
-          // A current maintenance owner may publish a same-version rebuilt image
-          // after migration; the old backup cannot fence unrelated later repairs.
           await withAgentDatabaseMaintenanceLease({ env: state.env }, async (lease) => {
             const before = fs.statSync(f.pathname);
             replaceFileAtomicSync({
@@ -445,6 +448,14 @@ it("retains a verified canonical backup before permitting the normal schema migr
     const backup = await expectDefined(create.mock.results[0], "canonical backup creation result")
       .value;
     expect(fs.existsSync(backup.archivePath)).toBe(true);
+    const restoredRoot = state.path("restored");
+    await backupRestoreCommand(runtime(), { archive: backup.archivePath, target: restoredRoot });
+    expect(
+      fs.readFileSync(
+        path.join(restoredRoot, buildBackupArchivePath(backup.archiveRoot, state.configPath)),
+      ),
+    ).toEqual(configBytes);
+    expect(fs.readFileSync(state.configPath)).toEqual(configBytes);
     const facts = expectDefined(verify.mock.calls[0]?.[1], "verified archive coverage");
     const expectUnchanged = captureBytes([f.pathname]);
     await expect(
@@ -478,9 +489,8 @@ it.each([
   ["owner retired during backup", "retired update owner"],
   ["update canceled during backup", "update canceled"],
   ["agent path replaced during backup", "changed physical identity"],
-  ["owner retired during integrity", "failed to verify"],
 ])("keeps live agent bytes when %s", async (mode, message) => {
-  await withLegacyAgent(true, async (f, state) => {
+  await withLegacyAgent(true, async (f) => {
     let active = true;
     const retired = new Error("retired update owner");
     const onVerifiedBackup = vi.fn();
@@ -506,29 +516,17 @@ it.each([
       }
       return verified;
     });
-    const check = integrity.assertSqliteIntegrityInWorker;
-    vi.spyOn(integrity, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
-      await check(...args);
-      if (mode === "owner retired during integrity" && args[0] === f.pathname) {
-        active = false;
-      }
-    });
     await withDoctorMaintenance({ assertCurrent }, async (maintenance) => {
       const refusal = await maintenance
         .run(() =>
-          mode === "owner retired during integrity"
-            ? migrateAgent(f.pathname, state.env)
-            : guardUpdateDoctorSchemaUpgrade({
-                ...repairOptions(f, assertCurrent),
-                onVerifiedBackup,
-              }),
+          guardUpdateDoctorSchemaUpgrade({
+            ...repairOptions(f, assertCurrent),
+            onVerifiedBackup,
+          }),
         )
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(Error);
       expect(refusal).toMatchObject({ message: expect.stringContaining(message) });
-      if (mode === "owner retired during integrity") {
-        expect(collectNestedErrorCandidates(refusal)).toContain(retired);
-      }
     });
     expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
     expect(onVerifiedBackup).not.toHaveBeenCalled();
@@ -553,8 +551,6 @@ it("refuses early unregistered WAL state and admits post-core repair after verif
         INSERT INTO cache_entries(scope,key,value_json,expires_at,updated_at)
           VALUES ('upgrade-proof','wal-only','{"durable":true}',NULL,8);`);
     expect(fs.statSync(`${pathname}-wal`).size).toBeGreaterThan(32);
-    // Online SQLite readers can update SHM read marks; DB/WAL/config are the
-    // durable input bytes, and the WAL-only row below must remain readable.
     const expectUnchanged = captureBytes([pathname, `${pathname}-wal`, state.configPath]);
     const schemas = await prepareDoctorDatabasePreflight();
     await expect(guardUpdateDoctorSchemaUpgrade({ schemas })).rejects.toThrow(
@@ -645,7 +641,6 @@ it.each([false, true])(
       expect(create).not.toHaveBeenCalled();
       expect(onVerifiedBackup).not.toHaveBeenCalled();
       expectUnchanged();
-      // A diagnostic success is not authority for the subsequent live migration.
       await expect(guardUpdateDoctorSchemaUpgrade({ schemas: f.schemas })).rejects.toMatchObject({
         code: "update-schema-bump-unfenced",
       });

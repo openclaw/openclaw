@@ -47,14 +47,6 @@ vi.mock("../../config/config.js", () => ({
   readConfigFileSnapshot: () => readConfigFileSnapshotMock(),
 }));
 
-vi.mock("../../config/issue-format.js", () => ({
-  formatConfigIssueLines: (
-    issues: Array<{ path: string; message: string }>,
-    _prefix: string,
-    _opts?: unknown,
-  ) => issues.map((i) => `${i.path}: ${i.message}`),
-}));
-
 vi.mock("../../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime.js")>()),
   defaultRuntime: lifecycleTestRuntime,
@@ -107,10 +99,9 @@ it("restarts the recorded service and warns without repairing from invalid confi
 
   await expect(
     runServiceRestart({
-      ...createServiceRunArgs(),
+      ...createServiceRunArgs(() => ({ config: loadConfig(), command: null })),
       repairLoadedService,
       postRestartCheck,
-      checkTokenDrift: true,
     }),
   ).resolves.toBe(true);
 

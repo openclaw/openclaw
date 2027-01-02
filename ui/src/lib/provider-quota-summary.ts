@@ -9,6 +9,7 @@ type QuotaLimitSummary = {
   label: string;
   usedPercent: number;
   resetAt?: number;
+  durationMs?: number;
 };
 
 type QuotaBudgetSummary = {
@@ -19,11 +20,11 @@ type QuotaBudgetSummary = {
 };
 
 export type ProviderQuotaGroup = {
-  /** Auth provider ids sharing this usage payload (e.g. anthropic + claude-cli). */
   providers: string[];
   displayName: string;
   plan?: string;
   accountEmail?: string;
+  updatedAt?: number;
   windows: QuotaLimitSummary[];
   budgets: QuotaBudgetSummary[];
 };

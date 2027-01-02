@@ -1,12 +1,11 @@
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.js";
-import { prepareSessionEntryReplacementDatabase } from "../../../config/sessions/session-accessor.sqlite-replacement-worker.js";
 import {
   resolveSqliteReadScope,
   toDatabaseOptions,
 } from "../../../config/sessions/session-accessor.sqlite-scope.js";
-import { prepareCronRootSessionGeneration } from "../../../config/sessions/session-delivery-generation.js";
 import { assertSessionEntryCohortScope } from "../../../config/sessions/session-entry-cohort-scope.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
+import { acquireCronRootTranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { OwnedSessionTranscriptWriteContext } from "../../../config/sessions/transcript-write-context-store.js";
 import {
   getOwnedSessionTranscriptInitialWriter,
@@ -14,8 +13,7 @@ import {
   withOwnedSessionTranscriptWrites,
 } from "../../../config/sessions/transcript-write-context.js";
 import { captureAgentRunTerminalPersistence } from "../../../infra/agent-run-terminal-writes.js";
-import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
-/** Prepares the admitted writer context and teardown tracker for one attempt. */
+import { chatRef } from "../../../sessions/chat-ref.js";
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { IncognitoSessionMissingError } from "../../../state/incognito-session-error.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
@@ -26,6 +24,7 @@ import { captureSessionManagerIncognitoBinding } from "../../sessions/session-ma
 import { resolveCompactionTimeoutMs } from "../compaction-safety-timeout.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
+import { createStorageWait } from "./storage-wait-notice.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type WithOwnedTranscriptWrite = <T>(operation: () => Promise<T> | T) => Promise<T>;
@@ -43,8 +42,12 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     sessionKey,
     sessionManager,
     sessionPersistence,
+    toolUsageRecorder,
     sessionTarget: originalSessionTarget,
     preparedSessionTarget: preparedTarget,
+    onAgentEvent,
+    messageChannel,
+    messageProvider,
   },
   externalAbortController,
 }: {
@@ -62,6 +65,10 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     | "sessionPersistence"
     | "sessionTarget"
     | "preparedSessionTarget"
+    | "toolUsageRecorder"
+    | "onAgentEvent"
+    | "messageChannel"
+    | "messageProvider"
   > & { admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"] };
   externalAbortController: {
     arm: () => void;
@@ -103,12 +110,10 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     expectedLifecycleRevision: originalSessionTarget?.expectedLifecycleRevision,
     expectedWriterRunId: originalSessionTarget?.expectedWriterRunId,
   };
-  // The stable cron root can rotate while its exact run remains stored. Retain
-  // its admitted generation only for this attempt, before compaction adoption.
-  const generation = await prepareCronRootSessionGeneration(
+  const generation = await acquireCronRootTranscriptLease(
+    chatRef({ ...sessionTarget, sessionKey: sessionKey ?? sessionTarget.sessionKey }),
     {
-      ...sessionTarget,
-      sessionKey: sessionKey ?? sessionTarget.sessionKey,
+      sessionId: sessionTarget.sessionId,
       lifecycleRevision: fencedSessionTarget.expectedLifecycleRevision,
     },
     runAbortController ? (reason) => runAbortController.abort(reason) : undefined,
@@ -117,9 +122,13 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
     runId,
     sessionId,
     onDrained: async () => {
+      const binding = ownedTranscriptWriteContext.sessionActor;
       try {
-        await ownedTranscriptWriteContext.sessionActor?.actor.release();
+        await binding?.actor.release();
       } finally {
+        if (binding) {
+          binding.storageWait = undefined;
+        }
         generation?.release();
       }
     },
@@ -163,7 +172,6 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
             throw new Error("Interrupted transcript write requires a restart abort");
           }
           const fence = initialWriter?.committedFence ?? fencedSessionTarget;
-          // Settlement may append to an existing writer, never create an uncommitted session.
           if (!fence.expectedWriterRunId || (initialWriter && !initialWriter.committedFence)) {
             throw new SessionTranscriptWriterClaimReboundError();
           }
@@ -194,14 +202,11 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
       ownedTranscriptWriteContext.assertCommitAllowed?.();
     };
     assertCurrent();
-    // Detached helpers keep their caller-owned transcript and never open durable storage.
     if (sessionPersistence !== "detached") {
       const reader = ownedTranscriptWriteContext.sessionReader;
       if (reader) {
         assertSessionEntryCohortScope(reader, fencedSessionTarget);
       }
-      // Execution cancellation does not revoke the actor needed to record its outcome.
-      // Ordinary writes still pass assertCommitAllowed; terminal writes retain source and writer fences.
       const assertActorCurrent = terminalWriter ? assertTerminalCurrent : assertCurrent;
       const lifetime = { assertCurrent: assertActorCurrent, assertReadable: assertActorCurrent };
       const incognito = captureSessionManagerIncognitoBinding(fencedSessionTarget, sessionManager);
@@ -225,20 +230,9 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
         const { createSessionActorFactory } =
           await import("../../../config/sessions/session-actor-durable.js");
         assertCurrent();
-        let identity = readDatabasePathIdentitySync(database.path);
-        if (identity.key.startsWith("path:")) {
-          await prepareSessionEntryReplacementDatabase(database, assertCurrent);
-          assertCurrent();
-          identity = readDatabasePathIdentitySync(database.path);
-        }
         const actor = await createSessionActorFactory(database).acquire(
           {
-            database: {
-              kind: "file",
-              physicalIdentity: identity.key.slice("file:".length),
-              birthtime: identity.birthtime,
-              nativeLocation: identity.canonicalPath,
-            },
+            database: { kind: "file" },
             sessionKey: sessionTarget.sessionKey,
           },
           lifetime,
@@ -251,6 +245,16 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
           database,
         };
       }
+    }
+    await toolUsageRecorder?.bindTranscript(ownedTranscriptWriteContext.sessionActor?.database);
+    if (ownedTranscriptWriteContext.sessionActor) {
+      ownedTranscriptWriteContext.sessionActor.toolUsageRecorder = toolUsageRecorder;
+      ownedTranscriptWriteContext.sessionActor.storageWait = createStorageWait(
+        { runId, sessionKey, replyOperation, onAgentEvent, messageChannel, messageProvider },
+        [abortSignal, runAbortController?.signal],
+      );
+      // oxlint-disable-next-line eslint/no-param-reassign -- Bun closures keep async function parameters alive.
+      onAgentEvent = undefined;
     }
     externalAbortController.arm();
     await externalAbortController.throwIfFiredAfterPrepCleanup();

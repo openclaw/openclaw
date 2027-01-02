@@ -2,11 +2,14 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-// Device token operations preserve live handshake authority through worker commit.
+import { deviceTokenActivityDue } from "./device-pairing-access.js";
 import type {
+  PairedDeviceTokenIdentity,
   RevokeDeviceTokenResult,
   RotateDeviceTokenResult,
 } from "./device-pairing-core.types.js";
+import { hasRecordedTokenUse } from "./device-pairing-publication.js";
+import type { DevicePairingCommitReceipt } from "./device-pairing-read.types.js";
 import { readCurrentPairedDevice } from "./device-pairing-store-readonly.js";
 import {
   reusablePairedDeviceToken,
@@ -16,7 +19,7 @@ import {
   DevicePairingAuthorityRefusedError,
   executeDevicePairingMutation,
 } from "./device-pairing-worker.js";
-import type { DeviceAuthToken } from "./device-pairing.types.js";
+import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
 export {
   summarizeDeviceTokens,
@@ -34,14 +37,19 @@ export async function verifyDeviceToken(params: {
   scopes: string[];
   requiredSharedGatewaySessionGeneration?: string;
   baseDir?: string;
-}): Promise<{ ok: boolean; reason?: string; issuer?: DeviceAuthToken["issuer"] }> {
+}): Promise<{
+  ok: boolean;
+  reason?: string;
+  issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
+}> {
   const { baseDir, ...input } = params;
   return readCurrentPairedDevice(
     input.deviceId,
     (device) => {
       const result = verifyPairedDeviceToken(device, input);
-      if (result.ok) {
-        recordDeviceTokenUse(input, baseDir);
+      if (result.ok && device) {
+        recordDeviceTokenUse(input, device, baseDir);
       }
       return result;
     },
@@ -53,25 +61,32 @@ export async function ensureDeviceToken(params: {
   deviceId: string;
   role: string;
   scopes: string[];
+  authenticatedToken?: string;
   issuer?: DeviceAuthToken["issuer"];
+  person?: DeviceAuthToken["person"];
+  approval?: DeviceAuthToken["approval"];
   isIssuanceCurrent?: () => boolean;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<DeviceAuthToken | null> {
-  const { isIssuanceCurrent, ...input } = params;
+  const { isIssuanceCurrent, authenticatedToken, onTokensRetired, ...input } = params;
   return readCurrentPairedDevice(input.deviceId, (device) => {
-    if (isIssuanceCurrent?.() === false) {
+    if (isIssuanceCurrent?.() === false || !device) {
       return null;
     }
-    const reusable = reusablePairedDeviceToken(device, input);
-    if (reusable) {
+    const reusable = reusablePairedDeviceToken(device, { ...input, authenticatedToken });
+    if (reusable || authenticatedToken !== undefined) {
       return reusable;
     }
     return executeDevicePairingMutation(
       { type: "devicePairing.ensureToken", input: { ...input, nowMs: Date.now() } },
       {
         onAuthorityRefused: () => null,
+        onTokensRetired,
         assertCurrent: () => {
           if (isIssuanceCurrent?.() === false) {
-            throw new DevicePairingAuthorityRefusedError("Device token issuance authority changed");
+            throw new DevicePairingAuthorityRefusedError(
+              "Device token issuance ended. Reconnect to retry.",
+            );
           }
         },
       },
@@ -96,13 +111,15 @@ export async function rotateDeviceToken(params: {
 export async function revokeDeviceToken(params: {
   deviceId: string;
   role: string;
+  expectedIdentity?: PairedDeviceTokenIdentity;
   callerScopes?: readonly string[];
   baseDir?: string;
+  onTokensRetired?: (tokens: NonNullable<DevicePairingCommitReceipt["retiredTokens"]>) => void;
 }): Promise<RevokeDeviceTokenResult> {
-  const { baseDir, ...input } = params;
+  const { baseDir, onTokensRetired, ...input } = params;
   return await executeDevicePairingMutation(
     { type: "devicePairing.revokeToken", input: { ...input, nowMs: Date.now() } },
-    { baseDir },
+    { baseDir, onTokensRetired },
   );
 }
 
@@ -110,7 +127,11 @@ const uses = resolveGlobalSingleton(Symbol.for("openclaw.deviceTokenUses"), () =
   const pending = new Map<
     string,
     {
-      input?: Parameters<typeof verifyPairedDeviceToken>[1] & { deviceId: string; nowMs: number };
+      input?: Parameters<typeof verifyPairedDeviceToken>[1] & {
+        deviceId: string;
+        nowMs: number;
+        carriedUseAtMs?: number;
+      };
       done: Promise<void>;
     }
   >();
@@ -129,13 +150,20 @@ const log = createSubsystemLogger("gateway/device-token");
 
 function recordDeviceTokenUse(
   input: Parameters<typeof verifyPairedDeviceToken>[1] & { deviceId: string },
+  device: PairedDevice,
   baseDir?: string,
 ): void {
+  const nowMs = Date.now();
+  const token = device.tokens![input.role.trim()]!;
+  const firstUse = token.rotatedAtMs !== undefined && !hasRecordedTokenUse(token);
+  if (!firstUse && (device.lastSeenAtMs ?? 0) <= nowMs && !deviceTokenActivityDue(token, nowMs)) {
+    return;
+  }
   const context = captureOpenClawStateWorkerContext(
     baseDir ? { env: { ...process.env, OPENCLAW_STATE_DIR: baseDir } } : {},
   );
   const key = `${context.admission.identity.key}:${input.deviceId.trim()}:${input.role.trim()}`;
-  const latest = { ...input, nowMs: Date.now() };
+  const latest = { ...input, nowMs, carriedUseAtMs: firstUse ? token.lastUsedAtMs : undefined };
   const pending = uses.get(key);
   if (pending) {
     pending.input = latest;
@@ -147,15 +175,21 @@ function recordDeviceTokenUse(
   };
   uses.set(key, entry);
   entry.done = (async () => {
-    while (entry.input) {
-      const next = entry.input;
-      entry.input = undefined;
-      await executeDevicePairingMutation(
-        { type: "devicePairing.verifyToken", input: next },
-        { context },
-      );
+    try {
+      while (entry.input) {
+        const next = entry.input;
+        entry.input = undefined;
+        try {
+          await executeDevicePairingMutation(
+            { type: "devicePairing.verifyToken", input: next },
+            { context },
+          );
+        } catch (error) {
+          log.warn(`Device token last-use recording failed: ${String(error)}`);
+        }
+      }
+    } finally {
+      uses.delete(key);
     }
-  })()
-    .catch((error: unknown) => log.warn(`Device token last-use recording failed: ${String(error)}`))
-    .finally(() => uses.delete(key));
+  })();
 }

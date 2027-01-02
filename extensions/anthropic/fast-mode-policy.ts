@@ -5,8 +5,63 @@ import {
   supportsClaudeFastMode,
 } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ProviderFastModePolicyContext } from "openclaw/plugin-sdk/provider-model-types";
+import { CLAUDE_CLI_BACKEND_ID } from "./cli-constants.js";
 
 export type AnthropicServiceTier = "auto" | "standard_only";
+
+type LearnedFastModeUnsupported = {
+  live(): boolean;
+  ready(): Promise<boolean>;
+  saveUnsaved(): void;
+  has(modelId: string): boolean;
+  record(modelId: string): void;
+};
+
+let learnedUnsupported: LearnedFastModeUnsupported | undefined;
+const startedUnsupported: LearnedFastModeUnsupported[] = [];
+
+export function setLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  if (startedUnsupported.length === 0) {
+    learnedUnsupported = models;
+  }
+}
+
+export function startLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.push(models);
+  learnedUnsupported = models;
+}
+
+export function stopLearnedFastModeUnsupported(models: LearnedFastModeUnsupported): void {
+  startedUnsupported.splice(0, Infinity, ...startedUnsupported.filter((entry) => entry !== models));
+  if (learnedUnsupported === models) {
+    learnedUnsupported = startedUnsupported.at(-1) ?? models;
+  }
+}
+
+export const hasStartedFastModeAnswers = () => startedUnsupported.length > 0;
+
+export async function whenFastModeAnswersLoaded(
+  alreadyRead?: LearnedFastModeUnsupported,
+): Promise<void> {
+  const installed = learnedUnsupported;
+  if (
+    installed &&
+    installed !== alreadyRead &&
+    (hasStartedFastModeAnswers() || installed.live()) &&
+    !(await installed.ready())
+  ) {
+    await whenFastModeAnswersLoaded(installed);
+  }
+}
+
+export function retryFastModeSaves(serving: LearnedFastModeUnsupported): void {
+  const owner = !hasStartedFastModeAnswers() && serving.live() ? serving : learnedUnsupported;
+  owner?.saveUnsaved();
+}
+
+export function recordFastModeUnsupported(modelId: string): void {
+  learnedUnsupported?.record(modelId);
+}
 
 export function supportsAnthropicPriorityTier(model: {
   id: string;
@@ -24,10 +79,12 @@ export function normalizeAnthropicServiceTier(value: unknown): AnthropicServiceT
   return normalized === "auto" || normalized === "standard_only" ? normalized : undefined;
 }
 
-/** The request wrapper and model controls share this plan; it does not claim vendor entitlement. */
 export function resolveAnthropicFastModePlan(
   context: ProviderFastModePolicyContext,
 ): "native" | "service-tier" | false | undefined {
+  if (context.runtimeId === CLAUDE_CLI_BACKEND_ID) {
+    return context.modelParams?.claudeCodeFastMode === true ? "native" : false;
+  }
   if (
     context.provider.trim().toLowerCase() !== "anthropic" ||
     (context.runtimeId !== undefined &&
@@ -43,7 +100,7 @@ export function resolveAnthropicFastModePlan(
     return false;
   }
   const model = { id: context.modelId, params: context.modelParams };
-  const native = supportsClaudeFastMode(model);
+  const native = supportsClaudeFastMode(model) && !learnedUnsupported?.has(context.modelId);
   if (!native && !supportsAnthropicPriorityTier(model)) {
     return false;
   }

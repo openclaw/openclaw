@@ -1,8 +1,7 @@
-// Shared Node fallback for host Docker and in-container E2E command timeouts.
 import { realpathSync } from "node:fs";
 import { isDirectRunUrl } from "./direct-run.mjs";
 
-export function parseTimeoutMs(value) {
+function parseTimeoutMs(value) {
   const match = /^([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)?$/u.exec(String(value ?? "").trim());
   if (!match) {
     throw new Error(`unsupported timeout value: ${value}`);
@@ -31,8 +30,10 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
     process.exit(1);
   }
 
+  const detached =
+    process.platform !== "win32" && !(docker && process.env.DOCKER_E2E_CONTAINER_CIDFILE);
   const child = spawn(command, args, {
-    detached: process.platform !== "win32",
+    detached,
     stdio: "inherit",
   });
   let timedOut = false;
@@ -53,7 +54,7 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
     if (!child.pid) {
       return;
     }
-    const killTarget = process.platform === "win32" ? child.pid : -child.pid;
+    const killTarget = detached ? -child.pid : child.pid;
     try {
       process.kill(killTarget, signal);
     } catch {
@@ -85,7 +86,6 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
   process.once("SIGINT", forwardSignal);
   process.once("SIGTERM", forwardSignal);
   process.once("SIGHUP", forwardSignal);
-  // In-container commands settle their inherited streams; host Docker wrappers settle on exit.
   child.on(docker ? "exit" : "close", (code, signal) => {
     clearTimeout(timer);
     if (parentSignalTimer) {
@@ -120,7 +120,6 @@ function isDirectInvocation(directPath) {
     return false;
   }
   try {
-    // Node resolves the entry module through path aliases while argv retains the caller's spelling.
     return isDirectRunUrl(realpathSync(directPath), import.meta.url);
   } catch {
     return false;

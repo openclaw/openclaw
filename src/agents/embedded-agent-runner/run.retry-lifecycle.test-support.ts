@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { reportAgentHarnessUnconsumedUserInput } from "../harness/user-input-continuation.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import { makeCompactionSuccess, makeOverflowError } from "./run.overflow-compaction.fixture.js";
 import {
@@ -50,10 +51,202 @@ describe("direct embedded retry lifecycle", () => {
     await session?.cleanup();
   });
 
+  it.each([false, true])(
+    "continues accepted late user input unless stopped (%s)",
+    async (stopped) => {
+      const controller = new AbortController();
+      const answer = makeRetryAssistant(false, "");
+      const input = JSON.stringify({ status: "answered", answers: { color: ["Blue"] } });
+      const mediaUrl = "https://example.test/generated.png";
+      mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+        assistantTexts.map((text) => ({ text })),
+      );
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async () => {
+        reportAgentHarnessUnconsumedUserInput([input]);
+        if (stopped) {
+          controller.abort();
+        }
+        return session.makeAttemptResult({
+          assistantTexts: ["Which color should I use?"],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+          toolMediaUrls: [mediaUrl],
+        });
+      });
+      mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
+        expect(attempt.prompt).toContain(input);
+        expect(attempt.suppressNextUserMessagePersistence).toBe(true);
+        expect(attempt.runId).toBe(session.runParams.runId);
+        return session.makeAttemptResult({
+          assistantTexts: ["I will use Blue."],
+          lastAssistant: answer,
+          currentAttemptAssistant: answer,
+        });
+      });
+      const result = run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        abortSignal: controller.signal,
+      });
+      if (stopped) {
+        await expect(result).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        const completed = await result;
+        expect(completed.payloads?.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
+          mediaUrl,
+        ]);
+        expect(completed.payloads?.map((payload) => payload.text).join("\n")).toBe(
+          "I will use Blue.",
+        );
+      }
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(stopped ? 1 : 2);
+    },
+  );
+
+  it("preserves the active turn through a deferred item conflict after a rate limit", async () => {
+    const limited = makeRetryAssistant(true, "429 rate limit exceeded. Please try again in 221ms.");
+    const conflict = {
+      ...makeRetryAssistant(true, "item_conflict"),
+      itemConflictRecovery: "deferred" as const,
+    };
+    for (const assistant of [limited, conflict, makeRetryAssistant(false, "")]) {
+      mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+        session.makeAttemptResult({
+          lastAssistant: assistant,
+          currentAttemptAssistant: assistant,
+        }),
+      );
+    }
+    await run({
+      ...session.runParams,
+      provider: "mock",
+      model: "model",
+      onContextEngineTurnCandidate: vi.fn(),
+    });
+    expect(
+      mockedRunEmbeddedAttempt.mock.calls.map(([attempt]) =>
+        "preserveActiveTurn" in attempt ? attempt.preserveActiveTurn : undefined,
+      ),
+    ).toEqual([undefined, true, true]);
+  });
+
+  it.each(["default", "finish", "repeat"] as const)(
+    "dispatches only an opted-in repetition continuation after a settled write: %s",
+    async (mode) => {
+      useOpenAIPlatformAuthFixture();
+      const provider = "openai";
+      const model = "gpt-5.6-sol";
+      const prompt = "Write once and summarize.";
+      const marker = "[Repetitive output stopped]";
+      const written = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "write-once", name: "write", arguments: {} }],
+      });
+      const stopped = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "error",
+        errorCode: "openclaw_repetitive_output",
+        errorMessage:
+          "Repetitive output stopped. Shorten or rephrase your request before retrying.",
+        content: [{ type: "text", text: marker }],
+      });
+      const answer = makeAssistantMessageFixture({
+        provider,
+        model,
+        stopReason: "stop",
+        content: [{ type: "text", text: "Written." }],
+      });
+      const messages = [
+        { role: "user" as const, content: prompt, timestamp: 1 },
+        written,
+        makeTextToolResult("write-once", "write", "receipt=37", false, 3),
+        stopped,
+      ];
+      let attempts = 0;
+      mockedRunEmbeddedAttempt.mockImplementation(async (attempt) => {
+        attempts++;
+        expect(attempts).toBeLessThanOrEqual(2);
+        expect(attempt.provider).toBe(provider);
+        expect(attempt.modelId).toBe(model);
+        if (attempts === 1) {
+          expect(attempt.prompt).toBe(prompt);
+        } else {
+          expect(attempt.skipPreparedUserTurnMessage).toBe(true);
+          expect(attempt.prompt).toContain(
+            "Continue the current task from the existing transcript",
+          );
+          if (mode === "finish") {
+            return session.makeAttemptResult({
+              assistantTexts: ["Written."],
+              lastAssistant: answer,
+              currentAttemptAssistant: answer,
+              messagesSnapshot: [...messages, answer],
+            });
+          }
+        }
+        return session.makeAttemptResult({
+          assistantTexts: [marker],
+          messagesSnapshot: messages,
+          lastAssistant: stopped,
+          currentAttemptAssistant: stopped,
+          toolMetas: [{ toolName: "write", toolCallId: "write-once", replaySafe: false }],
+          itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+        });
+      });
+      const retryReasons: unknown[] = [];
+      const config = session.runParams.config;
+      const result = await run({
+        ...session.runParams,
+        provider,
+        model,
+        prompt,
+        agentHarnessRuntimeOverride: "openclaw",
+        onAgentEvent: async ({ stream, data }) => {
+          if (stream === "run_status" && data.phase === "retrying") {
+            retryReasons.push(data.reason);
+            if (mode === "finish") {
+              throw new Error("Retry status delivery failed");
+            }
+          }
+        },
+        config: {
+          ...config,
+          agents: {
+            ...config.agents,
+            defaults: {
+              ...config.agents?.defaults,
+              models:
+                mode === "default"
+                  ? {}
+                  : {
+                      [`${provider}/${model}`]: { params: { repetitionRecovery: "continue-once" } },
+                    },
+            },
+          },
+        },
+      });
+      expect(retryReasons).toEqual(mode === "default" ? [] : ["openclaw_repetitive_output"]);
+      expect(attempts).toBe(mode === "default" ? 1 : 2);
+      if (mode === "finish") {
+        expect(result.meta.error).toBeUndefined();
+      } else {
+        expect(result.meta.error?.code).toBe("openclaw_repetitive_output");
+      }
+    },
+  );
+
   it.each(
     [0, 1].flatMap((maxRetries) =>
       [false, true].flatMap((deferred) =>
-        [false, true].map((finalizerStart) => ({ maxRetries, deferred, finalizerStart })),
+        (maxRetries === 0 ? [false, true] : [false]).map((finalizerStart) => ({
+          maxRetries,
+          deferred,
+          finalizerStart,
+        })),
       ),
     ),
   )(
@@ -129,7 +322,6 @@ describe("direct embedded retry lifecycle", () => {
               source: "prompt",
               error: new Error("server_is_overloaded"),
             },
-            // An explicit host count takes precedence over a legacy SDK result.
             providerRetryMaxRetries: 9,
             assistantTexts: [],
             messagesSnapshot: messages,
@@ -288,12 +480,13 @@ describe("direct embedded retry lifecycle", () => {
   );
 
   it.each([
-    { progress: true, budget: 8, expectedAttempts: 3 },
-    { progress: false, budget: 8, expectedAttempts: 2 },
-    { progress: true, budget: 1, expectedAttempts: 3 },
+    { progress: true, budget: 8, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 8, expectedAttempts: 3, expectedRetries: [1, 2] },
+    { progress: true, budget: 1, expectedAttempts: 3, expectedRetries: [1, 1] },
+    { progress: false, budget: 1, expectedAttempts: 2, expectedRetries: [1] },
   ])(
-    "recovers a later outage after model progress=$progress with retry budget=$budget",
-    async ({ progress, budget, expectedAttempts }) => {
+    "handles a later outage after model progress=$progress with retry budget=$budget",
+    async ({ progress, budget, expectedAttempts, expectedRetries }) => {
       const { buildEmbeddedRunPayloads } =
         await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
       mockedBuildEmbeddedRunPayloads.mockImplementation(buildEmbeddedRunPayloads);
@@ -305,7 +498,6 @@ describe("direct embedded retry lifecycle", () => {
         mockedRunEmbeddedAttempt.mockImplementation(async () => {
           attempts += 1;
           if (attempts === 2) {
-            // A resumed task can complete model/tool work for minutes before another outage.
             nowMs += 130_000;
           }
           const failed = attempts < 3;
@@ -333,12 +525,16 @@ describe("direct embedded retry lifecycle", () => {
         const retries = onAgentEvent.mock.calls
           .map(([event]) => event)
           .filter((event) => event.stream === "run_status" && event.data.phase === "retrying");
-        expect(retries.map((event) => event.data.retryAttempt)).toEqual(
-          expectedAttempts === 3 ? [1, 1] : [1],
-        );
+        expect(retries.map((event) => event.data.retryAttempt)).toEqual(expectedRetries);
         if (expectedAttempts === 3) {
           expect(result.payloads).toEqual(
             expect.arrayContaining([expect.objectContaining({ text: "Recovered reply" })]),
+          );
+        } else {
+          expect(result.meta.stopReason).toBe("error");
+          expect(result.payloads).toEqual([expect.objectContaining({ isError: true })]);
+          expect(result.payloads).not.toContainEqual(
+            expect.objectContaining({ text: "Recovered reply" }),
           );
         }
         for (const [attempt] of mockedRunEmbeddedAttempt.mock.calls.slice(1)) {
@@ -350,6 +546,55 @@ describe("direct embedded retry lifecycle", () => {
       }
     },
   );
+
+  it.each([
+    ["a retry window", 32, { providerRetryMaxRetries: 40, providerRetryMaxWindowMs: 30 * 60_000 }],
+    ["default settings", 40, {}],
+  ])("keeps silent requests out of the run limit with %s", async (_name, silences, limits) => {
+    mockedClassifyAssistantFailoverReason.mockReturnValue("timeout");
+    mockedClassifyFailoverReason.mockReturnValue("timeout");
+    mockedBuildEmbeddedRunPayloads.mockImplementation(({ assistantTexts }) =>
+      assistantTexts.map((text) => ({ text })),
+    );
+    const { sleepWithAbort } = await import("../../infra/backoff.js");
+    const mockedSleep = vi.mocked(sleepWithAbort);
+    const sleep = mockedSleep.getMockImplementation()!;
+    const startedAt = Date.now();
+    let elapsedMs = 0;
+    const wallClock = vi.spyOn(Date, "now").mockImplementation(() => startedAt + elapsedMs);
+    const monotonic = vi.spyOn(performance, "now").mockImplementation(() => elapsedMs);
+    mockedSleep.mockImplementation(async (ms) => {
+      elapsedMs += ms;
+    });
+    let attempts = 0;
+    mockedRunEmbeddedAttempt.mockImplementation(async () => {
+      attempts += 1;
+      const failed = attempts <= silences;
+      const assistant = makeRetryAssistant(failed, "Request timed out.");
+      return session.makeAttemptResult({
+        ...limits,
+        assistantTexts: failed ? [] : ["Recovered reply"],
+        lastAssistant: assistant,
+        currentAttemptAssistant: assistant,
+      });
+    });
+
+    try {
+      const result = await run({
+        ...session.runParams,
+        provider: "mock",
+        model: "model",
+        timeoutMs: 24 * 60 * 60_000,
+      });
+
+      expect(attempts).toBe(silences + 1);
+      expect(result.payloads).toEqual([expect.objectContaining({ text: "Recovered reply" })]);
+    } finally {
+      wallClock.mockRestore();
+      monotonic.mockRestore();
+      mockedSleep.mockImplementation(sleep);
+    }
+  });
 
   it.each([true, false])(
     "bounds consecutive rate limits, not productive turns (progress=%s)",
@@ -365,7 +610,6 @@ describe("direct embedded retry lifecycle", () => {
         const failed = attempts < 40;
         const assistant = makeRetryAssistant(failed, providerError);
         return session.makeAttemptResult({
-          // Three failures per outage also exercise the outer run-loop guard.
           hasSuccessfulModelResponse: progress && attempts > 1 && attempts % 3 === 1,
           assistantTexts: failed ? [] : ["Recovered reply"],
           lastAssistant: assistant,
@@ -413,8 +657,6 @@ describe("direct embedded retry lifecycle", () => {
   it.each(["assistant", "prompt"] as const)(
     "explains exhausted rate-limit retries through the replay-safe %s failure path",
     async (source) => {
-      // The shared harness normally disables coercion; exercise the real terminal
-      // owner here so its structured exhaustion context reaches the thrown error.
       const failover = await import("../failover-error.js");
       const actualFailover =
         await vi.importActual<typeof import("../failover-error.js")>("../failover-error.js");
@@ -487,7 +729,6 @@ describe("direct embedded retry lifecycle", () => {
         let attempts = 0;
         mockedRunEmbeddedAttempt.mockImplementation(async (params) => {
           attempts += 1;
-          // Each model attempt keeps its own budget; caller cancellation spans them.
           expect(params.timeoutMs).toBe(30_000);
           params.onAttemptDeadlineChanged?.({
             kind: "bounded",
@@ -604,7 +845,6 @@ describe("direct embedded retry lifecycle", () => {
         const failed = ++attempts === 1 || outcome === "exhausted";
         const assistant = makeRetryAssistant(failed, "provider failure");
         await params.onAgentEvent?.({ stream: "lifecycle", data: { phase: "start" } });
-        // Harnesses defer their attempt terminal when the logical-run owner requests it.
         await params.onAgentEvent?.({
           stream: "lifecycle",
           data: {

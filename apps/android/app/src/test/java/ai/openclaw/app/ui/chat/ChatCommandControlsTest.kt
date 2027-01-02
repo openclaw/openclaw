@@ -6,6 +6,16 @@ import org.junit.Test
 
 class ChatCommandControlsTest {
   @Test
+  fun sideChatCommandsRequireAnExactAliasAndKeepMultilineQuestions() {
+    assertEquals("", sideChatQuestion("/side"))
+    assertEquals("", sideChatQuestion(" /BTW:  "))
+    assertEquals("one\ntwo", sideChatQuestion("/side: one\ntwo"))
+    assertEquals("what changed?", sideChatQuestion("/btw what changed?"))
+    assertEquals(null, sideChatQuestion("/sidebar"))
+    assertEquals(null, sideChatQuestion("mention /btw"))
+  }
+
+  @Test
   fun matchingSlashCommandsFiltersByNameAndAliasPrefixes() {
     val commands =
       listOf(
@@ -50,6 +60,31 @@ class ChatCommandControlsTest {
     assertEquals(emptyList<ChatCommandEntry>(), matchingSlashCommands(input = "/runtime", commands = commands))
     assertEquals(emptyList<ChatCommandEntry>(), matchingSlashCommands(input = "/session", commands = commands))
     assertEquals(emptyList<ChatCommandEntry>(), matchingSlashCommands(input = "hello", commands = commands))
+  }
+
+  @Test
+  fun slashCommandSuggestionsStopAtArgumentWhitespace() {
+    val command =
+      ChatCommandEntry(
+        name = "loop",
+        description = "Repeat a prompt",
+        textAliases = listOf("/loop"),
+        acceptsArgs = true,
+      )
+    val commands = listOf(command)
+    for (input in listOf("/loop ", "/loop 5m check the build", "/loop\tstatus", "/loop\nstatus")) {
+      assertEquals(
+        "Argument draft must close name suggestions: $input",
+        false,
+        shouldShowSlashCommandMenu(input),
+      )
+      assertEquals(emptyList<ChatCommandEntry>(), matchingSlashCommands(input, commands))
+    }
+    for (input in listOf("/", "/lo", "  /LO")) {
+      assertEquals(true, shouldShowSlashCommandMenu(input))
+      assertEquals(commands, matchingSlashCommands(input, commands))
+    }
+    assertEquals(false, shouldShowSlashCommandMenu("check the build"))
   }
 
   @Test
@@ -155,5 +190,18 @@ class ChatCommandControlsTest {
         ),
       ),
     )
+  }
+
+  @Test
+  fun choosingASkillKeepsTheRestOfTheDraft() {
+    val review = ChatCommandEntry(name = "review", description = "Check changes", acceptsArgs = true, isSkill = true)
+    val commands = listOf(ChatCommandEntry(name = "reset", description = "Check nothing"), review)
+
+    assertEquals(listOf(review), matchingSkills("changes", commands))
+    assertEquals(listOf(review), matchingSkills("", commands))
+    assertEquals(emptyList<ChatCommandEntry>(), matchingSkills("nothing", commands))
+
+    assertEquals("/review look at the login\nand the tests", draftWithSkill("  look at the login\nand the tests", review))
+    assertEquals("/review ", draftWithSkill("/re", review))
   }
 }

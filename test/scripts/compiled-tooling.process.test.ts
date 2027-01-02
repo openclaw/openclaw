@@ -18,7 +18,12 @@ it("loads installed tooling when the prepared CLI validates native Vitest option
       "--",
       "--invalid-native-vitest-option",
     ],
-    testRunnerFixtureEnv({ TMPDIR: directory, TMP: directory, TEMP: directory }),
+    testRunnerFixtureEnv({
+      ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
+      TMPDIR: directory,
+      TMP: directory,
+      TEMP: directory,
+    }),
     5_000,
     { signal, requireProcessTreeExit: process.platform !== "win32" },
   );

@@ -10,10 +10,8 @@ function resolveDurationParts(ms: number, unitCount: number, showYears = false):
     { value: Math.trunc((ms / durationUnitMs.hour) % 24), unit: "hour" },
     { value: Math.trunc((ms / durationUnitMs.minute) % 60), unit: "minute" },
     { value: Math.trunc((ms / durationUnitMs.second) % 60), unit: "second" },
-    // Large floats can retain a remainder after second-rounding; only subsecond input uses ms.
     { value: ms < 1_000 ? Math.trunc(ms) : 0, unit: "millisecond" },
   ];
-  // Count nonzero units so an empty middle bucket does not hide the next one.
   const selected = parts.filter(({ value }) => value !== 0 && value !== 0n).slice(0, unitCount);
   return selected.length ? selected : [{ value: 0, unit: "millisecond" }];
 }

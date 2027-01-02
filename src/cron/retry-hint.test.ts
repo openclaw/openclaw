@@ -1,5 +1,5 @@
-// Retry hint tests cover user-facing guidance for failed cron retry timing.
 import { describe, expect, it } from "vitest";
+import { formatSessionWorkStartChange } from "../config/sessions/work-start-error.js";
 import { resolveCronExecutionRetryHint } from "./retry-hint.js";
 import {
   preExecutionTimeoutErrorMessage,
@@ -7,14 +7,17 @@ import {
 } from "./service/execution-errors.js";
 
 describe("resolveCronExecutionRetryHint", () => {
-  it("does not let transient error text override a permanent provider classification", () => {
-    expect(
-      resolveCronExecutionRetryHint({
-        error: "HTTP 429: all available credits have been exhausted",
-        classifiedReason: "billing",
-      }),
-    ).toEqual({ retryable: false });
-  });
+  it.each(["billing", "route_unavailable"] as const)(
+    "does not retry classified %s failures",
+    (classifiedReason) => {
+      expect(
+        resolveCronExecutionRetryHint({
+          error: "HTTP 429: all available credits have been exhausted",
+          classifiedReason,
+        }),
+      ).toEqual({ retryable: false });
+    },
+  );
 
   it("classifies cron pre-execution watchdog failures as timeout retries", () => {
     for (const message of [setupTimeoutErrorMessage(), preExecutionTimeoutErrorMessage()]) {
@@ -46,11 +49,23 @@ describe("resolveCronExecutionRetryHint", () => {
     }
   });
 
+  it("classifies versioned HTTP status lines as server errors (#197710)", () => {
+    for (const error of ["HTTP/1.1 503", "HTTP/2 502", "HTTP/3 504"]) {
+      expect(resolveCronExecutionRetryHint({ error })).toEqual({
+        retryable: true,
+        category: "server_error",
+      });
+    }
+    expect(resolveCronExecutionRetryHint({ error: "HTTP/2 5030" })).toEqual({ retryable: false });
+  });
+
   it("classifies session lifecycle claim conflicts as transient regardless of retryOn (#106875)", () => {
     for (const message of [
       'CronSessionLifecycleClaimError: Session "agent:main:cron:job-1" changed while starting work. Retry.',
       'Error: Session "agent:main:cron:job-1" changed while starting work. Retry.',
       'Error: Session "agent:main:cron:job-1" was deleted while starting work. Retry.',
+      `CronSessionLifecycleClaimError: ${formatSessionWorkStartChange("agent:main:cron:job-1", "cron claim lost")}`,
+      `Error: ${formatSessionWorkStartChange("agent:main:cron:job-1", "session replaced")}`,
     ]) {
       expect(resolveCronExecutionRetryHint({ error: message, retryOn: ["network"] })).toEqual({
         retryable: true,

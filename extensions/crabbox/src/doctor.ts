@@ -9,10 +9,14 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCrabboxBinary } from "./crabbox-binary.js";
 import * as managedBinary from "./crabbox-managed-binary.js";
-import { CRABBOX_WORKER_PROVIDER_ID, parseCrabboxSetupSecrets } from "./crabbox-worker-profile.js";
+import {
+  CRABBOX_WORKER_PROVIDER_ID,
+  isReservedCrabboxSetupSecretName,
+  parseCrabboxSetupSecrets,
+} from "./crabbox-worker-profile.js";
 import {
   crabboxWarmImageRecoveryHint,
-  CRABBOX_WARM_IMAGE_WAIT_HINT,
+  crabboxWarmImageWaitHint,
   WARM_IMAGE_MAX_ENTRIES,
   crabboxWarmImageHoldingLeaseIds,
   type WarmProfileRecord,
@@ -25,6 +29,7 @@ import {
 export const CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID = "crabbox/cloud-worker-profiles";
 const CRABBOX_SETUP_SECRETS_CHECK_ID = "crabbox/setup-secrets";
 const CRABBOX_WARM_IMAGES_CHECK_ID = "crabbox/warm-images";
+const CRABBOX_PAID_SPARE_CHECK_ID = "crabbox/paid-spare";
 
 export type CrabboxDoctorRegistrationHost = {
   readonly openclawRoot: string;
@@ -183,6 +188,7 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
       }
       const path = `cloudWorkers.profiles.${profileId}.settings.setupEnv`;
       let reason: string | undefined;
+      let fixHint = repairHint;
       const legacy = settings.setupEnv;
       if (
         !Array.isArray(legacy) ||
@@ -194,6 +200,12 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
         new Set(legacy).size !== legacy.length
       ) {
         reason = "legacy setupEnv is not a bounded list of distinct environment names";
+      } else if (legacy.some(isReservedCrabboxSetupSecretName)) {
+        reason = `legacy setupEnv contains reserved environment names: ${legacy
+          .filter(isReservedCrabboxSetupSecretName)
+          .join(", ")}`;
+        fixHint =
+          "Manually map reserved names under non-reserved setupSecrets keys and update the setup command and repository setup files to use those keys. Existing protected store IDs and destination bindings can stay unchanged. Remove setupEnv after completing that manual migration; Doctor does not rewrite setup commands.";
       } else {
         const facts = legacy.length ? await host.inspectSetupSecrets(legacy, ctx.env) : [];
         const problems = facts.filter(({ status }) => status !== "ready");
@@ -233,7 +245,7 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
         target: profileId,
         ocPath: path,
         message: `Crabbox profile ${profileId} uses retired plaintext setupEnv${reason ? ` and needs repair (${reason})` : "; protected store entries are ready to migrate"}.`,
-        fixHint: repairHint,
+        fixHint,
       });
     }
     return { config, changes, findings };
@@ -266,7 +278,7 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
             );
             return settings?.setupEnv !== undefined;
           })
-          .map(({ message }) => `${message} ${repairHint}`),
+          .map(({ message, fixHint }) => `${message} ${fixHint}`),
       };
     },
   };
@@ -275,12 +287,45 @@ function createCrabboxSetupSecretsCheck(host: CrabboxDoctorRegistrationHost): He
 export function registerCrabboxWorkerProviderDoctorChecks(
   host: CrabboxDoctorRegistrationHost,
 ): void {
-  // Lookup and registration must use the same host registry across artifact loaders.
   if (!host.getHealthCheck(CRABBOX_SETUP_SECRETS_CHECK_ID)) {
     host.registerHealthCheck(createCrabboxSetupSecretsCheck(host));
   }
   if (!host.getHealthCheck(CRABBOX_CLOUD_WORKER_PROFILE_CHECK_ID)) {
     host.registerHealthCheck(createCrabboxCloudWorkerProfileCheck(host.openclawRoot));
+  }
+  if (!host.getHealthCheck(CRABBOX_PAID_SPARE_CHECK_ID)) {
+    host.registerHealthCheck({
+      id: CRABBOX_PAID_SPARE_CHECK_ID,
+      kind: "plugin",
+      description: "Report Crabbox profiles that keep a paid spare machine by default.",
+      source: "crabbox",
+      async detect(ctx) {
+        if (ctx.cfg.cloudWorkers?.preparedPool?.maxTotal === 0) {
+          return [];
+        }
+        return Object.entries(ctx.cfg.cloudWorkers?.profiles ?? {})
+          .filter(([, profile]) => {
+            const settings = readRecord(profile.settings);
+            return (
+              profile.provider.trim().toLowerCase() === CRABBOX_WORKER_PROVIDER_ID &&
+              profile.readyWorkers === undefined &&
+              profile.workspaceDurability?.mode !== "retained-disk" &&
+              settings?.target === "linux" &&
+              settings.warmImage === true
+            );
+          })
+          .map(([profileId]) => {
+            const path = `cloudWorkers.profiles.${profileId}.readyWorkers`;
+            return {
+              checkId: CRABBOX_PAID_SPARE_CHECK_ID,
+              severity: ctx.mode === "lint" ? "info" : "warning",
+              path,
+              message: `Cloud worker profile "${profileId}" can keep one paid spare machine per project, because readyWorkers isn't set.`,
+              fixHint: `Set ${path} to 0 to keep none, or to 1 to keep the spare and hide this note.`,
+            };
+          });
+      },
+    });
   }
   if (!host.getHealthCheck(CRABBOX_WARM_IMAGES_CHECK_ID)) {
     host.registerHealthCheck({
@@ -333,7 +378,7 @@ export function registerCrabboxWorkerProviderDoctorChecks(
                   : `Warm-image capture ${image.capture.selector}${display} is in progress.`,
               fixHint: uncertain
                 ? crabboxWarmImageRecoveryHint(image.capture.selector, image.capture.checkpointIds)
-                : CRABBOX_WARM_IMAGE_WAIT_HINT,
+                : crabboxWarmImageWaitHint(image.capture, image.allocations),
             });
           }
           if (image.retirement) {

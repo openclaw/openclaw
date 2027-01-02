@@ -1,5 +1,6 @@
+import path from "node:path";
 import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
-// Shared exec approval analysis types and Windows-only shell enforcement helpers.
+import { isShellApplet } from "./exec-command-resolution.js";
 import { rebuildWindowsShellCommandFromSource, windowsEscapeArg } from "./windows-shell-command.js";
 
 export { analyzeArgvCommand } from "./exec-argv-analysis.js";
@@ -43,7 +44,10 @@ function renderWindowsQuotedArgv(argv: readonly string[]):
   return { ok: true, rendered: parts.join(" ") };
 }
 
-export function resolvePlannedSegmentArgv(segment: ExecCommandSegment): string[] | null {
+export function resolvePlannedSegmentArgv(
+  segment: ExecCommandSegment,
+  options?: { safeBin?: boolean },
+): string[] | null {
   if (segment.resolution?.policyBlocked === true) {
     return null;
   }
@@ -55,13 +59,42 @@ export function resolvePlannedSegmentArgv(segment: ExecCommandSegment): string[]
     return null;
   }
   const argv = [...baseArgv];
+  const dispatch = segment.resolution?.dispatch;
   const execution = segment.resolution?.execution;
+  const realPath = execution?.resolvedRealPath?.trim();
+  const lookupPath = execution?.resolvedPath?.trim();
   const resolvedExecutable =
-    execution?.resolvedRealPath?.trim() ?? execution?.resolvedPath?.trim() ?? "";
+    lookupPath &&
+    (dispatch ||
+      segment.resolution?.transport ||
+      ((options?.safeBin || (execution && isShellApplet(execution))) &&
+        realPath &&
+        path.basename(realPath) !== path.basename(lookupPath)))
+      ? lookupPath
+      : (realPath ?? lookupPath ?? "");
   if (resolvedExecutable) {
     argv[0] = resolvedExecutable;
   }
-  return argv;
+  if (!dispatch) {
+    return argv;
+  }
+  const prefix: string[] = [];
+  for (const [index, launcher] of dispatch.entries()) {
+    const invoked = launcher.resolvedPath;
+    const target = launcher.resolvedRealPath;
+    const child = dispatch[index + 1]?.argv ?? baseArgv;
+    const offset = launcher.argv.length - child.length;
+    if (
+      !invoked ||
+      !target ||
+      offset < 1 ||
+      !child.every((arg, i) => launcher.argv[offset + i] === arg)
+    ) {
+      return null;
+    }
+    prefix.push(invoked, ...launcher.argv.slice(1, offset));
+  }
+  return [...prefix, ...argv];
 }
 
 export function buildEnforcedShellCommand(params: {

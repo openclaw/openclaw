@@ -5,6 +5,7 @@ import { prepareWorktreeRunEndClose } from "../agents/worktrees/run-end-lifecycl
 import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registry-loaded.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { markGatewaySuspendExiting } from "../infra/gateway-suspend-coordinator.js";
 import { commitPresence, upsertPresence } from "../infra/system-presence.js";
 import { stopGatewayDiagnosticHeartbeat } from "../logging/diagnostic.js";
@@ -37,6 +38,7 @@ import { createLazyGatewayCronState } from "./server-cron-lazy.js";
 import { createGatewayCronReconciliation } from "./server-cron-reconciled.js";
 import { createGatewayDiagnosticsConfigurator } from "./server-diagnostics.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
+import { createGatewayCloseEntrypoints } from "./server-lifecycle-close.js";
 import { createGatewayServerLiveState } from "./server-live-state.js";
 import { createGatewayPluginRuntimeGeneration } from "./server-plugin-runtime-generation.js";
 import type { GatewayCloseOptions, GatewayServerOptions } from "./server-public.js";
@@ -45,10 +47,12 @@ import type { prepareGatewayKernelState } from "./server-runtime-state-prepare.j
 import { resolveGatewayShutdownNotice, runGatewayCloseSteps } from "./server-shutdown.js";
 import type { GatewayShutdownRuntime } from "./server-shutdown.runtime.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
+import { createGatewayReadyAnnouncer } from "./server-startup-readiness.js";
 import { refreshGatewayHealthSnapshot } from "./server/health-state.js";
 import { createSessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 import { prepareTalkConnectionClose } from "./talk/session-registry.js";
 import { withAgentTerminalOpenAdmission } from "./terminal/open-admission.js";
+import { disposeGatewayDelegationCredentials } from "./trusted-proxy-delegation.js";
 
 type GatewayRuntimePreparation = Awaited<ReturnType<typeof prepareGatewayKernelState>>;
 type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
@@ -111,6 +115,7 @@ export async function prepareGatewayLifecycle(params: {
   const { nodeWorkerSupervisorTransport, closeHostStats, ...nodeRuntime } =
     createGatewayNodeSessionRuntime({
       broadcast,
+      captureNodeSessionRead: runtime.captureNodeSessionRead,
       sessionEventSubscribers,
       sessionMessageSubscribers,
       listRegisteredNodePluginToolCommands: () => pluginRuntime.registry.nodeHostCommands,
@@ -133,97 +138,108 @@ export async function prepareGatewayLifecycle(params: {
       },
     });
   const { nodeRegistry, nodeUnsubscribeAll } = nodeRuntime;
-  const stopNodeConnectionNotifications = startNodeConnectionNotifications(
-    nodeRegistry,
-    runtime.scheduler,
-  );
-  const nodeDesktopService = (await import("./desktop/node-source.js")).createNodeDesktopService({
-    getConfig: getRuntimeConfig,
-    nodeRegistry,
-    desktopRegistry: desktopSessionRegistry,
-    streamBroker: nodeDesktopStreamBroker,
-  });
+  const stopNodeConnectionNotifications = gatewaySubsystems.nodes
+    ? startNodeConnectionNotifications(nodeRegistry, runtime.scheduler)
+    : undefined;
+  const nodeDesktopService = nodeDesktopStreamBroker
+    ? (await import("./desktop/node-source.js")).createNodeDesktopService({
+        getConfig: getRuntimeConfig,
+        nodeRegistry,
+        desktopRegistry: desktopSessionRegistry,
+        streamBroker: nodeDesktopStreamBroker,
+      })
+    : undefined;
   nodeDesktopServiceRef.current = nodeDesktopService;
-  workerPlacementRuntime?.bindNodeWorkerAvailability((nodeId, options) =>
-    waitForNodeWorkerSupervisor(nodeRegistry, nodeId, options),
-  );
-  bindDeviceNodeControl?.(nodeWorkerSupervisorTransport);
-  bindWorkerNodeDesktopControl?.(nodeWorkerSupervisorTransport);
-  const { createWatchNodeHttpRuntime } = await import("./watch-node-http.js");
-  const watchNodeHttpRuntime = createWatchNodeHttpRuntime({
-    nodeRegistry,
-    getConfig: getRuntimeConfig,
-    broadcast,
-    rateLimiter: authRateLimiter,
-    nodeReapprovalCoordinator,
-    onDeviceTokensReplaced: (deviceId, roles) => {
-      const context = runtime.resolvePluginGatewayContext();
-      if (!context) {
-        throw new Error("Gateway request context is unavailable during device setup");
-      }
-      retireDeviceTokenClients(context, deviceId, roles, "device-token-rotated");
-    },
-    onNodeConnected: (session) => {
-      upsertPresence(
-        session.nodeId,
-        {
-          connectionId: session.connId,
-          host: session.displayName ?? session.clientId ?? session.nodeId,
-          clientId: session.clientId,
-          ip: session.remoteIp,
-          version: session.version,
-          platform: session.platform,
-          deviceFamily: session.deviceFamily,
-          modelIdentifier: session.modelIdentifier,
-          mode: session.clientMode,
-          deviceId: session.nodeId,
-          roles: ["node"],
-          scopes: [],
-          instanceId: session.nodeId,
-          reason: "connect",
+  if (gatewaySubsystems.nodes) {
+    workerPlacementRuntime?.bindNodeWorkerAvailability((nodeId, options) =>
+      waitForNodeWorkerSupervisor(nodeRegistry, nodeId, options),
+    );
+    bindDeviceNodeControl?.(nodeWorkerSupervisorTransport);
+    bindWorkerNodeDesktopControl?.(nodeWorkerSupervisorTransport);
+  }
+  const watchNodeHttpRuntime = gatewaySubsystems.nodes
+    ? (await import("./watch-node-http.js")).createWatchNodeHttpRuntime({
+        nodeRegistry,
+        getConfig: getRuntimeConfig,
+        broadcast,
+        rateLimiter: authRateLimiter,
+        nodeReapprovalCoordinator,
+        onDeviceTokensReplaced: (deviceId, roles) => {
+          const context = runtime.resolvePluginGatewayContext();
+          if (!context) {
+            throw new Error("Gateway request context is unavailable during device setup");
+          }
+          retireDeviceTokenClients(context, deviceId, roles, "device-token-rotated");
         },
-        { pending: false },
-      );
-      runtime.publishPresence();
-      recordRemoteNodeInfo({
-        nodeId: session.nodeId,
-        connId: session.connId,
-        displayName: session.displayName,
-        platform: session.platform,
-        deviceFamily: session.deviceFamily,
-        commands: session.commands,
-        remoteIp: session.remoteIp,
-        pairingGeneration: session.pairingGeneration,
-      });
-    },
-    onNodeDisconnected: (nodeId) => {
-      upsertPresence(nodeId, { reason: "disconnect" });
-      runtime.publishPresence();
-      removeRemoteNodeInfo(nodeId);
-      nodeUnsubscribeAll(nodeId);
-      clearNodeWakeState(nodeId);
-    },
-    onError: (message, error) => log.warn(`${message}: ${String(error)}`),
-  });
+        onNodeConnected: (session) => {
+          upsertPresence(
+            session.nodeId,
+            {
+              connectionId: session.connId,
+              host: session.displayName ?? session.clientId ?? session.nodeId,
+              clientId: session.clientId,
+              ip: session.remoteIp,
+              version: session.version,
+              platform: session.platform,
+              deviceFamily: session.deviceFamily,
+              modelIdentifier: session.modelIdentifier,
+              mode: session.clientMode,
+              deviceId: session.nodeId,
+              roles: ["node"],
+              scopes: [],
+              instanceId: session.nodeId,
+              reason: "connect",
+            },
+            { pending: false },
+          );
+          runtime.publishPresence();
+          recordRemoteNodeInfo({
+            nodeId: session.nodeId,
+            connId: session.connId,
+            displayName: session.displayName,
+            platform: session.platform,
+            deviceFamily: session.deviceFamily,
+            commands: session.commands,
+            remoteIp: session.remoteIp,
+            pairingGeneration: session.pairingGeneration,
+          });
+        },
+        onNodeDisconnected: (nodeId) => {
+          upsertPresence(nodeId, { reason: "disconnect" });
+          runtime.publishPresence();
+          removeRemoteNodeInfo(nodeId);
+          nodeUnsubscribeAll(nodeId);
+          clearNodeWakeState(nodeId);
+        },
+        onError: (message, error) => log.warn(`${message}: ${String(error)}`),
+      })
+    : {
+        handleRequest: undefined,
+        invalidateSessionsForDevice: () => {},
+        disconnectSessionsForDevice: () => {},
+        close: async () => {},
+      };
   watchNodeRequestHandler.current = watchNodeHttpRuntime.handleRequest;
-  const { TerminalSessionManager, DEFAULT_TERMINAL_DETACH_SECONDS } =
+  const { createGatewayTerminalSessions, DEFAULT_TERMINAL_DETACH_SECONDS } =
     await import("./terminal/session-manager.js");
   const { TERMINAL_EVENT_DATA } = await import("./terminal/session-types.js");
-  const terminalSessions = new TerminalSessionManager({
-    disableGatewayLocalTerminals: isTruthyEnvValue(
-      process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
-    ),
-    withOpenAdmission: withAgentTerminalOpenAdmission,
-    emit: (connId: string, event: string, payload: unknown) =>
-      broadcastToConnIds(event, payload, new Set([connId]), {
-        // PTY flow control is primary; dropping is the last-resort socket cap guard.
-        dropIfSlow: event === TERMINAL_EVENT_DATA,
-      }),
-    getBufferedAmount,
-    detachGraceMs:
-      (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
-        DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
-  });
+  const terminalSessions = createGatewayTerminalSessions(
+    {
+      disableGatewayLocalTerminals: isTruthyEnvValue(
+        process.env.OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS,
+      ),
+      withOpenAdmission: withAgentTerminalOpenAdmission,
+      emit: (connId: string, event: string, payload: unknown) =>
+        broadcastToConnIds(event, payload, new Set([connId]), {
+          dropIfSlow: event === TERMINAL_EVENT_DATA,
+        }),
+      getBufferedAmount,
+      detachGraceMs:
+        (cfgAtStart.gateway?.terminal?.detachedSessionTimeoutSeconds ??
+          DEFAULT_TERMINAL_DETACH_SECONDS) * 1000,
+    },
+    runtime.terminalLaunchPolicy.isEnabled,
+  );
   applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(cfgAtStart), { gatewayStart: true });
 
   runtimeStateRef.current = createGatewayServerLiveState({
@@ -247,24 +263,18 @@ export async function prepareGatewayLifecycle(params: {
       runtimeState.pluginServices = services;
     },
   });
-  // Kernel methods are the only writers for readiness and advertised-method state.
   const startupMethodsReady = createDeferredCore();
   if (unavailableGatewayMethods.size === 0) {
     startupMethodsReady.resolve();
   }
-  let readyAnnounced = false;
-  const announceReady = () => {
-    if (
-      !readyAnnounced &&
-      !unavailableGatewayMethods.has("chat.send") &&
-      startupState.sidecarsReady &&
-      runtime.getReadiness().ready
-    ) {
-      readyAnnounced = true;
-      runtime.startupTrace.mark("ready");
-      log.info("gateway ready");
-    }
-  };
+  const announceReady = createGatewayReadyAnnouncer({
+    getReadiness: runtime.getReadiness,
+    isClosing: () => lifecycle.closePreludeStarted,
+    isChatSendAvailable: () => !unavailableGatewayMethods.has("chat.send"),
+    areSidecarsReady: () => startupState.sidecarsReady,
+    startupTrace: runtime.startupTrace,
+    log,
+  });
   const kernel = {
     startupMethodsReady: startupMethodsReady.promise,
     pluginRuntimeGeneration,
@@ -280,7 +290,7 @@ export async function prepareGatewayLifecycle(params: {
         unavailableGatewayMethods.delete(method);
       }
       startupMethodsReady.resolve();
-      announceReady();
+      return announceReady();
     },
     publishMethodSurface: (methods: readonly string[]) => {
       runtimeState.gatewayMethods.splice(0, runtimeState.gatewayMethods.length, ...methods);
@@ -326,7 +336,6 @@ export async function prepareGatewayLifecycle(params: {
       publishHooksTokenEnvKey(next.hooksConfig);
       runtimeState.hookClientIpConfig = next.hookClientIpConfig;
     },
-    // Stable callbacks keep reload transactions out of retained plugin contexts.
     getCronService: () => runtimeState.cronState.cron,
     swapCronState: (next: typeof runtimeState.cronState) => {
       const previous = runtimeState.cronState;
@@ -396,7 +405,6 @@ export async function prepareGatewayLifecycle(params: {
     (modelAccountStopPromise ??= runtime
       .resolvePluginGatewayContext()
       ?.modelAccountConnectService?.stop());
-  // Connect, RPC, and maintenance refreshes share a Gateway owner, not a socket lifetime.
   const healthWork = new AsyncWorkScope();
   let closeCleanupStarted = false;
   const markClosePreludeStarted = (options?: GatewayCloseOptions) => {
@@ -409,15 +417,13 @@ export async function prepareGatewayLifecycle(params: {
     const notice = resolveGatewayShutdownNotice(options);
     markGatewaySuspendExiting();
     authRateLimiter.dispose();
+    disposeGatewayDelegationCredentials();
     browserAuthRateLimiter.dispose();
     talkClose.beginClose();
     void runtimeState.maintenance?.stopPeriodicTasks();
-    void mentionInbox.dispose();
     healthWork.beginClose();
     broadcast("shutdown", notice);
     connectionDependentSidecarStopOwner.beginClose();
-    // Keep late general sidecars owned until received work drains. Fence background
-    // producers now, before their plugin/channel and shared-state dependencies can close.
     void runtimeState.stopDeliveryRecovery();
     void stopMediaCleanupForClose();
     void runtimeState.stopGatewayUpdateCheck().catch(() => {});
@@ -438,12 +444,9 @@ export async function prepareGatewayLifecycle(params: {
       step("model-accounts", stopModelAccountsForClose),
       step("mention-inbox", () => mentionInbox.dispose()),
       step("sandbox-registry", () => sandboxRegistry.drain()),
-      step("talk-persistence", () => talkClose.drain()),
     ]);
   const beginClosePrelude = async (options?: GatewayCloseOptions) => {
     await step("prelude-fence", () => markClosePreludeStarted(options));
-    // Owners are fenced synchronously above. Join them before any runtime they
-    // can publish into is torn down.
     await Promise.all([
       drainClosePersistence(),
       step("pending-request-entries", () => requestEntryLifetime.waitForPendingEntries()),
@@ -458,24 +461,27 @@ export async function prepareGatewayLifecycle(params: {
       step("health-work", () => healthWork.drain()),
     ]);
   };
-  // Set synchronously by prepareClose, before the close plan reaches the prelude.
   let exitAfterClose = false;
   const runClosePrelude = async () => {
     await beginClosePrelude();
-    stopNodeConnectionNotifications();
-    await watchNodeHttpRuntime.close();
-    await shutdownRuntime.runGatewayClosePrelude({
-      stopDiagnostics: stopGatewayDiagnosticHeartbeat,
-      skillsChangeUnsub: () => runtimeState.skillsChangeUnsub({ exitAfterClose }),
-      disposeNodeReapproval: () => nodeReapprovalCoordinator.dispose(),
-      stopChannelHealthMonitor: async () => {
-        const monitor = runtimeState?.channelHealthMonitor;
-        monitor?.shutdown();
-        await monitor?.waitForIdle();
-      },
-      stopReadinessEventLoopHealth: readinessEventLoopHealth.stop,
-      closeMcpServer: shutdownRuntime.closeMcpLoopbackServer,
-    });
+    try {
+      await step("talk-persistence", () => talkClose.drain());
+    } finally {
+      stopNodeConnectionNotifications?.();
+      await watchNodeHttpRuntime.close();
+      await shutdownRuntime.runGatewayClosePrelude({
+        stopDiagnostics: stopGatewayDiagnosticHeartbeat,
+        skillsChangeUnsub: () => runtimeState.skillsChangeUnsub({ exitAfterClose }),
+        disposeNodeReapproval: () => nodeReapprovalCoordinator?.dispose(),
+        stopChannelHealthMonitor: async () => {
+          const monitor = runtimeState?.channelHealthMonitor;
+          monitor?.shutdown();
+          await monitor?.waitForIdle();
+        },
+        stopReadinessEventLoopHealth: readinessEventLoopHealth.stop,
+        closeMcpServer: shutdownRuntime.closeMcpLoopbackServer,
+      });
+    }
   };
   const { getRuntimeSnapshot, startChannels, startChannel, stopChannel, markChannelLoggedOut } =
     channelManager;
@@ -514,42 +520,42 @@ export async function prepareGatewayLifecycle(params: {
   };
   const prepareClose = async (optsValue?: GatewayCloseOptions) => {
     exitAfterClose = optsValue?.exitAfterClose === true;
-    // Fence admission now; database cleanup must wait for restart marker persistence.
     fenceSessionSuspensionWritesForGatewayShutdown();
     lifecycle.closePreludeStarted = true;
-    // Close intake before cancellation; accepted persistence keeps its own drain.
+    runtime.startupTrace.close();
     worktreeRunEnd.beginClose();
     sandboxRegistry.beginClose();
+    void mentionInbox.dispose();
     void stopModelAccountsForClose();
     void closeAuthProfileUsage(params.sdkResourceHost);
     requestEntryLifetime.beginClose();
-    runtime.scheduler.beginClose();
+    runtime.scheduler.fence();
+    runtime.resolvePluginGatewayContext()?.scopeUpgradeCoordinator?.beginClose();
     cronReconciliation.invalidate();
     const preparation = await shutdownRuntime.prepareGatewayClose(
       {
         resolveGatewayContext: runtime.resolvePluginGatewayContext,
         preparePluginRegistryClose: () => pluginRuntime.prepareClose(),
-        persistRunningSessionsForRestart: async (signal) => {
+        persistRunningSessionsForRestart: async (signal, collectNotice) => {
           const cfg = runtimeState.configReloader.getCommittedRuntimeConfig?.();
-          // Input admission stays closed until this instance's config owner is prepared.
           if (!cfg) {
             return;
           }
-          const { persistRunningSessionsForRestart } = await import("./session-restart-resume.js");
-          await persistRunningSessionsForRestart({
+          await shutdownRuntime.sessionRestartResume.persistRunningSessionsForRestart({
             cfg,
             signal,
+            ...(optsValue?.restartExpectedMs != null ? { collectNotice } : {}),
           });
         },
         terminateRunningSubagentsForShutdown: async () => {
-          // Persistence has settled or timed out; release marker retention before run claims.
           void Promise.resolve(markClosePreludeStarted(optsValue)).catch(() => {});
-          const { terminateLiveSubagentsForShutdown } =
-            await import("../agents/subagents/registry/subagent-registry.js");
-          await terminateLiveSubagentsForShutdown(runtime.resolvePluginGatewayContext);
+          await shutdownRuntime.subagentRegistry.terminateLiveSubagentsForShutdown(
+            runtime.resolvePluginGatewayContext,
+          );
         },
         cancelReceivedWork: (reason) => {
-          // Entry is fenced; retained principals still need their binding to settle.
+          requestEntryLifetime.retire(reason);
+          runtime.scheduler.beginClose();
           runtime.connectionWork.beginClose(reason);
         },
         disposeAllCodeModeRuns: shutdownRuntime.disposeAllCodeModeRuns,
@@ -559,10 +565,7 @@ export async function prepareGatewayLifecycle(params: {
       optsValue,
     );
     await beginClosePrelude(optsValue);
-    // Startup may still publish cleanup owners while received work settles.
-    // Resolve their handles only when the caller reaches final teardown.
     return async () => {
-      // The close plan has joined received execution and its finalizers.
       kernel.setDispatchReady(false);
       gatewayInstanceRuntimeRef.current?.close();
       const channelIds = listLoadedChannelPluginsForRegistry(pluginRuntime.registry).map(
@@ -657,11 +660,9 @@ export async function prepareGatewayLifecycle(params: {
       reason: "gateway startup failed",
       exitAfterClose: params.exitAfterStartupFailure?.(error) === true,
     };
-    runtime.startupTrace.close();
     await runGatewayCloseSteps({
       owner: closeStepOwner,
       exitAfterClose: closeOptions.exitAfterClose,
-      // Prepare before the plan runs so earlier teardown steps see closed admission.
       close: await prepareClose(closeOptions),
       onError: (message) => log.error(message),
     });
@@ -707,11 +708,6 @@ export async function prepareGatewayLifecycle(params: {
     unregisterConnectionDependentSidecar: connectionDependentSidecarStopOwner.remove,
     registerPostReadySidecars: postReadySidecarStopOwner.publish,
     registerGatewayLifetimeSidecars: gatewayLifetimeSidecarStopOwner.publish,
-    prepareClose: async (options?: GatewayCloseOptions) => {
-      const close = await params.sdkResourceHost.run(() => prepareClose(options));
-      return () => params.sdkResourceHost.run(close);
-    },
-    closeOnStartupFailure: (error?: unknown) =>
-      params.sdkResourceHost.run(() => closeOnStartupFailure(error)),
+    ...createGatewayCloseEntrypoints(params.sdkResourceHost, prepareClose, closeOnStartupFailure),
   };
 }

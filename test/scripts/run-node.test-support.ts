@@ -21,7 +21,6 @@ import {
 import { writeUpdateCompatibilityChunks } from "../../scripts/lib/update-compat-chunks.mts";
 import { withTestDir } from "../../src/test-helpers/temp-dir.js";
 import { runNodeMain } from "./run-node-boundary.test-support.js";
-// These launcher fixtures have no service. Publication custody is covered at its owner.
 vi.mock("../../src/cli/update-cli/update-command-service-publication.js", () => ({
   withGatewayRuntimeArtifactPublication: async (
     _params: unknown,
@@ -34,7 +33,10 @@ import {
 } from "./update-compat-chunks.test-support.js";
 export const it = baseIt.extend<{ tmp: string }>({
   tmp: async ({ task: _task }, use) => {
-    await withTestDir({ prefix: "openclaw-run-node-" }, use);
+    await withTestDir({ prefix: "openclaw-run-node-" }, async (tmp) => {
+      await fs.mkdir(path.join(tmp, ".git"));
+      await use(tmp);
+    });
   },
 });
 
@@ -157,7 +159,6 @@ export function createFakeProcess() {
   }) as unknown as NodeJS.Process;
 }
 
-// Launcher plumbing tests do not need the real runtime artifact copier.
 export async function skipRuntimePostBuild(): Promise<void> {}
 
 export async function syncBundledPluginMetadata(params?: {
@@ -177,6 +178,7 @@ export async function writeRuntimePostBuildScaffold(tmp: string): Promise<void> 
     [DIST_PLUGIN_SDK_CORE]: "export const core = true;\n",
     [DIST_CHANNEL_CATALOG]: '{"entries":[]}\n',
     [DIST_BUILD_INFO]: '{"buildId":"test-build"}\n',
+    "dist/assets/sandbox-node/skills.json": '{"version":1,"nodeVersion":"24.24.0","skills":{}}\n',
     [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT]: "export function resolveNodeRunner() {}\n",
     [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_ALT]: "export function resolveNodeRunner() {}\n",
     [DIST_LEGACY_UPDATE_NODE_RUNNER_COMPAT_0229A108]: "export function resolveNodeRunner() {}\n",
@@ -392,7 +394,6 @@ export async function runNodeCommand(tmp: string, options: RunNodeTestOptions) {
     cwd: tmp,
     args: ["status"],
     ...overrides,
-    // Each fixture selects its CLI runtime independently of the Vitest worker.
     env: {
       ...process.env,
       OPENCLAW_RUNNER_LOG: "0",

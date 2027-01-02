@@ -14,13 +14,11 @@ import { CodexCatalogResponseTooLargeError } from "./rpc-error.js";
 
 const INLINE_CATALOG_MAX_BYTES = 64 * 1024;
 const CATALOG_MAX_BYTES = 8 * 1024 * 1024;
-// Bounded headroom for irreducible previews; larger singletons retain the overflow cooldown.
 const CATALOG_SINGLETON_MAX_BYTES = 64 * 1024 * 1024;
 const loadProcessRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/process-runtime"),
 );
 
-/** Late responses retain their decode route after cancellation removes the waiter. */
 export function codexCatalogRequestId(
   method: string,
   params: unknown,
@@ -31,14 +29,11 @@ export function codexCatalogRequestId(
     return sequence;
   }
   const thread = method === "thread/read" && isJsonObject(params) && params.includeTurns !== true;
-  // Preserve positive numeric diagnostic IDs. The upper safe-integer half is
-  // reserved for catalog reads; ordinary IDs keep their existing sequence.
   return method === "thread/list" || thread
     ? Number.MAX_SAFE_INTEGER - 2 * sequence - (thread ? 1 : 0)
     : sequence;
 }
 
-/** Each physical client owns one catalog projection worker. */
 export class CodexCatalogWorker {
   private pool: WorkerTaskPool<CodexCatalogDecodeInput, CodexCatalogDecodeResult> | undefined;
   private closed = false;
@@ -66,9 +61,7 @@ export class CodexCatalogWorker {
       let parsed: unknown;
       try {
         parsed = JSON.parse(line.toString("utf8"));
-      } catch {
-        // Keep malformed-payload diagnostics off the main thread.
-      }
+      } catch {}
       if (parsed !== undefined) {
         const attempt = attempts.get(route.id);
         const projection = attempt?.catalogProjection;
@@ -91,7 +84,6 @@ export class CodexCatalogWorker {
         maxPendingBytes: CATALOG_SINGLETON_MAX_BYTES,
         restartOnError: false,
         onRetirementFailure: (error) => {
-          // Refuse queued pages promptly when native retirement retains the only slot.
           void this.pool
             ?.close(toErrorObject(error, "Catalog worker retirement failed"))
             .catch(() => undefined);
@@ -100,8 +92,6 @@ export class CodexCatalogWorker {
     }
     const attempt = route === "unresolved" ? undefined : attempts.get(route.id);
     const remainingRows = attempt ? attempt.catalogProjection?.remainingRows : 0;
-    // Transfer an exclusively owned backing store; never detach a pooled Buffer or
-    // the unread suffix of a transport chunk shared with notifications.
     const bytes =
       line.byteLength === line.buffer.byteLength && line.buffer instanceof ArrayBuffer
         ? new Uint8Array(line.buffer)
@@ -117,7 +107,6 @@ export class CodexCatalogWorker {
       return undefined;
     }
     if (oversizedSingleton && !decoded.message) {
-      // Restore the local error type after worker serialization so the existing cooldown applies.
       return {
         failures: decoded.failures,
         projectionError: { id: route.id, error: new CodexCatalogResponseTooLargeError() },
@@ -128,7 +117,6 @@ export class CodexCatalogWorker {
 
   async close(error: Error): Promise<void> {
     this.closed = true;
-    // Close can join an in-flight idle stop; retry its failed custody before returning.
     await this.pool?.close(error).catch(() => this.pool?.close(error));
   }
 }

@@ -8,6 +8,7 @@ import {
   Show,
 } from "solid-js";
 import type { AgentsAvatarGenerateResult } from "../../../packages/gateway-protocol/src/index.js";
+import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { LobsterSvg } from "../components/lobster-pet-artwork.tsx";
 import { canonicalLobsterLook } from "../components/lobster-pet-identity.ts";
@@ -17,6 +18,7 @@ import { AgentIdentityAvatar } from "../components/solid/identity-avatar.tsx";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
+import { handleNavigationClick } from "../lib/navigation-click.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { fileToAvatarDataUrl, type AvatarDataUrlResult } from "../pages/agents/avatar-image.ts";
 import {
@@ -26,18 +28,24 @@ import {
   type AvatarPickerFooterState,
   type GeneratedAvatar,
 } from "../pages/agents/avatar-picker.tsx";
-import "../styles/agent-create-dialog.css";
 import { ModalDialog } from "./modal-dialog.tsx";
+import "../styles/agent-create-dialog.css";
+import { DialogHeader } from "./solid/dialog-header.tsx";
+import { InlineAlert } from "./solid/inline-alert.tsx";
 
 registerAgentCreationEnglish();
 
+export type AgentCreateDraft = { name?: string; avatar?: string | null; error?: string };
+
 export function AgentCreateDialog(props: {
   context: ApplicationContext;
+  draft?: AgentCreateDraft;
+  onBrowseTemplates?: () => void;
   onCancel: () => void;
   onCreate: (identity: { name: string; avatar: string | null }) => void;
 }) {
-  const [name, setName] = createSignal("");
-  const [avatar, setAvatar] = createSignal<string | null>(null);
+  const [name, setName] = createSignal(() => props.draft?.name ?? "");
+  const [avatar, setAvatar] = createSignal<string | null>(() => props.draft?.avatar ?? null);
   const [uploadBusy, setUploadBusy] = createOptimistic(false);
   const [uploadAttempt, setUploadAttempt] = createSignal<{ result: Promise<void> }>();
   const uploadOutcome = createMemo(() => uploadAttempt()?.result.then(() => null), {
@@ -98,6 +106,7 @@ export function AgentCreateDialog(props: {
     setAvatar(requireAvatarImage(result));
   });
 
+  let nameInput: HTMLInputElement | null = null;
   let submitted = false;
   function submit() {
     if (needsGeneration()) {
@@ -118,27 +127,33 @@ export function AgentCreateDialog(props: {
     <ModalDialog
       class="agent-create-modal"
       label={dialogTitle()}
+      initialFocus={() => nameInput}
       onModal-cancel={() => props.onCancel()}
     >
       <form
-        class="agent-create-dialog"
+        class="oc-dialog agent-create-dialog"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
         }}
       >
-        <div class="agent-create-dialog__header">
-          <h2>{dialogTitle()}</h2>
-          <button
-            type="button"
-            class="agent-create-dialog__close"
-            aria-label={t("common.close")}
-            onClick={() => props.onCancel()}
-          >
-            <Icon name="x" />
-          </button>
-        </div>
-        <div class="agent-create-dialog__body">
+        <DialogHeader
+          title={dialogTitle()}
+          actions={
+            props.onBrowseTemplates && (
+              <a
+                class="oc-icon-button oc-icon-button--28 oc-dialog__icon-button agent-create-dialog__templates"
+                href={pathForRoute("templates", props.context.basePath)}
+                onClick={(event) => handleNavigationClick(event, () => props.onBrowseTemplates?.())}
+              >
+                <Icon name="blobster" />
+                {t("agentChip.browseAgentTemplates")}
+              </a>
+            )
+          }
+          onClose={() => props.onCancel()}
+        />
+        <div class="oc-dialog__body agent-create-dialog__body">
           <div class="agent-create-dialog__preview">
             <Show
               when={avatar()}
@@ -157,6 +172,7 @@ export function AgentCreateDialog(props: {
           <label class="agent-create-dialog__name">
             <span class="sr-only">{t("agents.identity.name")}</span>
             <input
+              ref={(element) => (nameInput = element)}
               name="name"
               type="text"
               autocomplete="off"
@@ -167,6 +183,13 @@ export function AgentCreateDialog(props: {
               autofocus
             />
           </label>
+          <Show when={props.draft?.error}>
+            {(error) => (
+              <InlineAlert tone="danger" role="alert">
+                {error()}
+              </InlineAlert>
+            )}
+          </Show>
           <AvatarPicker
             agentId={draftAgentId}
             avatar={avatar()}
@@ -177,7 +200,6 @@ export function AgentCreateDialog(props: {
             }}
             onUpload={(file) => {
               const result = uploadAvatar(file);
-              // The dialog can close before its error slot observes the result.
               void result.catch(() => undefined);
               setUploadAttempt({ result });
             }}
@@ -192,16 +214,16 @@ export function AgentCreateDialog(props: {
           <Show when={!uploadBusy()}>
             <Errored
               fallback={(error) => (
-                <p class="agent-create-dialog__error" role="alert">
+                <InlineAlert tone="danger" role="alert">
                   {formatUiError(error())}
-                </p>
+                </InlineAlert>
               )}
             >
               {uploadOutcome()}
             </Errored>
           </Show>
         </div>
-        <openclaw-modal-actions class="agent-create-dialog__actions">
+        <openclaw-modal-actions class="oc-dialog__footer agent-create-dialog__actions">
           <button
             type="button"
             class="btn"

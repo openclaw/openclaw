@@ -1,4 +1,3 @@
-// Register shared mocks before importing the production CLI graph.
 import "./update-repair.test-support.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -25,6 +24,7 @@ import {
   withPublicationFence,
 } from "../../infra/package-update-publication.test-support.js";
 import { createPackageSwapFixture } from "../../infra/package-update-swap.test-support.js";
+import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import {
@@ -41,6 +41,7 @@ import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js"
 import { killPidIfAlive, waitForPidToExit } from "../../test-utils/process-tree.js";
 import { withCliProcessScope } from "../runtime-cleanup-scope.js";
 import { registerUpdateCli } from "../update-cli.js";
+import { updateExecutorNativeEntrypoints as native } from "./update-command-executor-native-runtime.test-support.js";
 import { withUpdateCommandExecutor } from "./update-command-executor.js";
 import { preparePackagePublication } from "./update-package-publication.test-support.js";
 
@@ -51,7 +52,6 @@ vi.mock("../../infra/update-check.js", async (original) => ({
   resolveUpdateInstallKind: async () => "package",
 }));
 
-// Bound candidate process groups and SIGKILL are POSIX custody facts.
 const unix = process.platform === "win32" ? it.skip : it;
 let state: OpenClawTestState;
 let f: ReturnType<typeof createCrashFixture>;
@@ -69,12 +69,10 @@ afterEach(async () => {
   await state.cleanup();
 });
 
-/** A real original executor binds a candidate, cancels, and dies by SIGKILL. */
 function createCrashFixture(root: string) {
   const install = path.join(root, "install");
   fs.mkdirSync(install, { mode: 0o700 });
   writeJsonFile(path.join(install, "package.json"), { name: "openclaw", version: "1.0.0" });
-  // Repair is invoked through the occupied-slot spelling admission canonicalizes.
   const slot = path.join(root, "linked-install");
   fs.symlinkSync(install, slot, "dir");
   mocks.root.mockResolvedValue(slot);
@@ -86,7 +84,6 @@ function createCrashFixture(root: string) {
   const binding = createManagedHandoffTestBinding(privateTmp);
   const guardEnv = writePrivateUpdateHandoffChildGuard(databasePath, privateTmp);
   const childEnv = guardEnv({ ...process.env, TMPDIR: privateTmp });
-  // Host census is the only synthetic observation; process and SQLite custody stay real.
   const censusRuns: string[] = [];
   const censusMatches: number[] = [];
   vi.spyOn(census, "inspectOtherOpenClawProcesses").mockImplementation(((references?: {
@@ -106,8 +103,9 @@ function createCrashFixture(root: string) {
       ),
     ).rows;
   const pidFile = path.join(root, "candidate.pid");
-  const script = path.join(root, "cancelled-original.mts");
-  const url = (relative: string) => JSON.stringify(new URL(relative, import.meta.url).href);
+  const script = path.join(root, "cancelled-original.mjs");
+  const url = (key: keyof typeof native) =>
+    JSON.stringify(resolveRuntimeWorkerUrl(native[key]).href);
   const fixture = {
     root,
     install,
@@ -117,7 +115,6 @@ function createCrashFixture(root: string) {
     censusRuns,
     censusMatches,
     rows,
-    /** The orphan's clock starts in the past so explicit repair's grace has elapsed. */
     crash() {
       fs.writeFileSync(
         script,
@@ -126,11 +123,12 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 createRequire(import.meta.url)(${JSON.stringify(path.join(privateTmp, "private-handoff-guard.cjs"))});
+const executor = await import(${url("executor")});
+const { createUpdateRun } = await import(${url("runLedger")});
+const { readUpdateRunDriver } = await import(${url("runDriver")});
+// Capture real lifecycle clocks before aging the update records.
 const now = Date.now;
 Date.now = () => now() - 50 * 60_000;
-const executor = await import(${url("./update-command-executor.ts")});
-const { createUpdateRun } = await import(${url("../../infra/update-run-ledger.ts")});
-const { readUpdateRunDriver } = await import(${url("../../infra/update-run-driver.ts")});
 const run = createUpdateRun({ trigger: "cli", origin: { driver: readUpdateRunDriver(), admission: { owner: "installed" } } });
 await executor.withUpdateCommandExecutor(run.runId, async (owner) => {
   const fence = await owner.enter(${JSON.stringify(slot)});
@@ -145,29 +143,23 @@ await executor.withUpdateCommandExecutor(run.runId, async (owner) => {
 });
 `,
       );
-      const result = spawnSync(
-        resolveTestNodeExecPath(),
-        ["--import", "tsx", binding.nodeOption, script],
-        {
-          cwd: fileURLToPath(new URL("../../../", import.meta.url)),
-          env: childEnv,
-          encoding: "utf8",
-          timeout: 20_000,
-          killSignal: "SIGKILL",
-        },
-      );
+      const result = spawnSync(resolveTestNodeExecPath(), [binding.nodeOption, script], {
+        env: childEnv,
+        encoding: "utf8",
+        timeout: 20_000,
+        killSignal: "SIGKILL",
+      });
       expect([result.error, result.signal], result.stderr).toEqual([undefined, "SIGKILL"]);
       assertManagedHandoffTestConsumer(
         binding,
         result.pid,
-        fileURLToPath(new URL("../../", import.meta.url)),
+        fileURLToPath(new URL("../../", resolveRuntimeWorkerUrl(native.executor))),
       );
       fixture.candidate = Number(fs.readFileSync(pidFile, "utf8"));
       const family = rows();
       const original = family[0];
       assert(original?.install_root === install, "Missing cancelled original");
       expect(JSON.parse(original.payload_json)).toMatchObject({ version: 4 });
-      // The original, its occupied-slot mirror, and the candidate lineage under both roots.
       const lineage = String.raw`/\.openclaw-update-child-[a-f0-9-]{36}-lineage-[a-f0-9]{64}$`;
       expect(family.map((row) => row.install_root)).toEqual([
         install,
@@ -208,7 +200,6 @@ function lastJson() {
   return vi.mocked(defaultRuntime.writeJson).mock.calls.at(-1)?.[0];
 }
 
-/** Repair finished its own maintenance and reported the cancelled custody it could not settle. */
 async function expectRetainedCustody(
   original: ReturnType<typeof f.crash>["original"],
   reason: string | RegExp,
@@ -230,7 +221,6 @@ async function expectRetainedCustody(
   });
 }
 
-/** Repair released the whole custody family, recorded its settled keys, and admits the next run. */
 async function expectSettledCustody(runId: string, family?: ReturnType<typeof f.rows>) {
   expect(defaultRuntime.exit).not.toHaveBeenCalledWith(1);
   expect(lastJson()).toMatchObject({ status: "ok" });
@@ -248,7 +238,6 @@ async function expectSettledCustody(runId: string, family?: ReturnType<typeof f.
   await expect(admit(runId)).resolves.toBe("admitted");
 }
 
-/** An earlier Gateway's handoff store beside the private temp root; admission reads it. */
 async function useEarlierGatewayStore(name: string) {
   const databasePath = path.join(f.root, name, "managed-update-handoffs.sqlite");
   fs.mkdirSync(path.dirname(databasePath), { mode: 0o700 });
@@ -268,12 +257,13 @@ unix(
   { timeout: 60_000 },
   async () => {
     const { family, original, runId } = f.crash();
-    await expect(admit("blocked-update")).rejects.toThrow(
-      `Another update executor owns this installation. It retains cancelled update custody (owner ${original.owner}, lease version 4, last activity ${new Date(original.updated_at).toISOString()})`,
-    );
+    await expect(admit("blocked-update")).rejects.toMatchObject({
+      message: expect.stringContaining(
+        `Another update executor owns this installation. It retains cancelled update custody (owner ${original.owner}, lease version 4, last activity ${new Date(original.updated_at).toISOString()})`,
+      ),
+      code: "update-executor-owned",
+    });
 
-    // A live candidate and then a referencing process each keep the exact family;
-    // repair still finishes its own maintenance and reports the blocker.
     await expectRetainedCustody(original, `live or unverified: PID ${f.candidate}`);
     expect(f.rows()).toEqual(family);
     await f.stopCandidate();
@@ -302,7 +292,6 @@ unix(
     f.crash();
     await f.stopCandidate();
 
-    // Package settlement used to request fresh admission, which the custody refused.
     await repair();
     expect(defaultRuntime.error).toHaveBeenCalledWith(
       expect.stringContaining("closed as publication-not-started"),
@@ -328,7 +317,6 @@ unix.each(["failed", "deferred"] as const)(
           reason: "coordinator-contention",
         }),
       );
-      // The open claim still guards the cancelled custody; the report says so.
       await expectRetainedCustody(
         original,
         "Doctor maintenance remains pending",
@@ -353,8 +341,6 @@ unix.each(["failed", "deferred"] as const)(
       "Another update executor owns this installation",
     );
 
-    // An immediate rerun still finishes maintenance and reports the retained custody.
-    // This process owns the interrupted claim, so it stays live and is refused.
     await expectRetainedCustody(original, `live or unverified: PID ${process.pid}`);
     expect(f.rows()).toHaveLength(1);
   },
@@ -365,7 +351,6 @@ unix(
   { timeout: 60_000 },
   async () => {
     const { family } = f.crash();
-    // The current per-user store is empty; the Gateway's TMPDIR store holds the family.
     const current = path.join(f.root, "current-tmp");
     fs.mkdirSync(current, { mode: 0o700 });
     vi.mocked(temporaryRoot.resolvePreferredOpenClawTmpDir).mockReturnValue(current);
@@ -377,7 +362,6 @@ unix(
       "resolveLegacyGatewayManagedUpdateLeaseDatabasePath",
     ).mockReturnValue(f.databasePath);
 
-    // Normal admission reads the shared store, yet the earlier store still fences it.
     await expect(admit("blocked-by-earlier-gateway")).rejects.toThrow(
       `Another update executor owns this installation in an earlier Gateway's handoff store (${f.databasePath})`,
     );
@@ -388,7 +372,6 @@ unix(
 );
 
 unix("a live owner in an earlier macOS Gateway's store keeps admission fenced", async () => {
-  // This live process stands in for an earlier Gateway still running its update.
   const { databasePath, store } = await useEarlierGatewayStore("gateway-tmp");
   const held = store.acquire(fs.realpathSync(f.install), "earlier-gateway", { kind: "update" });
   assert(held.kind === "acquired", "Expected the earlier Gateway lease");
@@ -398,7 +381,6 @@ unix("a live owner in an earlier macOS Gateway's store keeps admission fenced", 
   );
   expect(store.release(held.lease)).toBe(true);
   await expect(admit("after-earlier-owner-release")).resolves.toBe("admitted");
-  // Admission releases its fence; the earlier store keeps no row for this installation.
   expect(store.read(fs.realpathSync(f.install))).toMatchObject({ kind: "absent" });
 });
 
@@ -406,7 +388,6 @@ unix(
   "an earlier Gateway's original-updater custody fences admission after its owners die",
   async () => {
     const { databasePath } = await useEarlierGatewayStore("gateway-tmp");
-    // Original custody waits for its explicit settlement; process death never reclaims it.
     const exitedProcess = () => ({
       pid: Number(
         spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], {

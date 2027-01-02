@@ -19,8 +19,6 @@ type PendingConversationTurn = {
   settle: (reply: ConversationTurnReply | undefined) => void;
 };
 
-// Gateway RPC execution and inbound dispatch can live in different bundled chunks.
-// Keep one process-wide registry so either chunk observes the same pending turn.
 const pendingTurns = resolveGlobalSingleton(
   Symbol.for("openclaw.pendingConversationTurns"),
   () => new Map<string, PendingConversationTurn>(),
@@ -51,7 +49,6 @@ function removePendingOutboundMembership(pending: PendingConversationTurn): void
   }
 }
 
-/** Registers one process-local waiter; transcript correlation remains durable after completion. */
 export function registerPendingConversationTurn(params: {
   agentId: string;
   id?: string;
@@ -149,7 +146,6 @@ export function registerPendingConversationTurn(params: {
   };
 }
 
-/** Cancels one Gateway-owned turn so a late reply follows ordinary inbound dispatch. */
 export function cancelPendingConversationTurn(params: { agentId: string; id: string }): boolean {
   const agentId = normalizeOptionalString(params.agentId);
   const id = normalizeOptionalString(params.id);
@@ -161,7 +157,6 @@ export function cancelPendingConversationTurn(params: { agentId: string; id: str
   return true;
 }
 
-/** Claims a correlated inbound reply so the waiting turn can consume it without a second agent run. */
 export async function claimPendingConversationTurnReply(params: {
   agentId: string;
   conversationRef: string;
@@ -191,9 +186,6 @@ export async function claimPendingConversationTurnReply(params: {
       candidate.agentId !== agentId ||
       candidate.outboundMessageId !== replyToId ||
       (candidate.conversationRef !== params.conversationRef &&
-        // Some transports promote an unthreaded message into a thread whose
-        // id is that message id. Require the attested parent conversation too;
-        // shared-main sessions can contain unrelated peers.
         (candidate.threadId ||
           threadId !== replyToId ||
           parentConversationRef !== candidate.conversationRef)) ||
@@ -210,14 +202,10 @@ export async function claimPendingConversationTurnReply(params: {
     return undefined;
   }
   pending.claimed = true;
-  // Only an exact transport match can wait for outbound transcript durability.
-  // Cancellation/deadline also releases this gate, so inbound dispatch stays bounded.
   await pending.correlationReady;
   if (pendingTurns.get(pending.key) !== pending) {
     return undefined;
   }
-  // Admission may wait while the timer stays armed. Released handles cannot
-  // regain authority when another reply claims the same pending turn.
   let active = true;
   const isCurrent = () => active && pendingTurns.get(pending.key) === pending && pending.claimed;
   const reply: ConversationTurnReply = {
@@ -258,7 +246,6 @@ export async function claimPendingConversationTurnReply(params: {
         return;
       }
       active = false;
-      // Persistence failure permits retry, but an old release cannot clear its claim.
       pending.claimed = false;
     },
   };

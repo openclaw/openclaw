@@ -1,13 +1,23 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesSse } from "../../test/helpers/openai-responses-sse.js";
 import "../agents/ai-transport-runtime-host.js";
+import { bindSessionMcpRuntimeTestScheduler } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { providerResponse } from "../agents/embedded-agent-runner.wire.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { closeProviderTransportDispatcherPool } from "../agents/provider-transport-dispatcher-pool.js";
+import { registerSandboxBackend } from "../agents/sandbox/backend.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../agents/test-helpers/provider-model-fixture.js";
+import { requireGit } from "../agents/worktrees/git.js";
+import { insertRegistryWorktree } from "../agents/worktrees/registry.js";
+import {
+  initializeManagedWorktreeTestRepository,
+  makeWorktreeRecord,
+} from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -23,6 +33,7 @@ import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import {
   disposeSessionReadContexts,
   identifiedClient,
@@ -30,6 +41,7 @@ import {
   requestContext,
 } from "./server-methods/sessions-read-cache.test-support.js";
 import { createGatewaySubagentRuntime } from "./server-plugin-subagent-runtime.js";
+import { readLocalWorkspaceProjection } from "./worker-environments/local-workspace-store.test-support.js";
 
 const PLUGIN_ID = "test-session-fork-transport";
 const SESSION_ID = "fork-transport-parent";
@@ -38,11 +50,18 @@ const API_KEY = "synthetic-fork-transport-key";
 
 type RecordedRequest = {
   url: string | undefined;
-  authorization: string | undefined;
+  apiKey: string | string[] | undefined;
   body: unknown;
 };
 
-it("sends no request for another operator's session but lets its owner reach the provider", async () => {
+const modes = [
+  { required: false, native: false },
+  { required: true, native: false },
+  { required: false, native: true },
+  { required: true, native: true },
+];
+it.each(modes)("forks a managed worktree (sandbox=$required native=$native)", async (mode) => {
+  const { required, native } = mode;
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const providerDir = state.path("provider");
     fs.mkdirSync(providerDir);
@@ -50,10 +69,26 @@ it("sends no request for another operator's session but lets its owner reach the
       rootDir: providerDir,
       pluginId: "isolated-fork-fixture",
       providerId: "isolated-fork-provider",
+      manifest: native ? { activation: { onAgentHarnesses: ["isolated-fork-fixture"] } } : {},
     });
     fs.writeFileSync(
       fixture.runtimeSource,
       `module.exports = { id: ${JSON.stringify(fixture.pluginId)}, register(api) {
+          if (${native}) {
+            api.registerAgentHarness({
+              id: ${JSON.stringify(fixture.pluginId)},
+              label: "Native side question",
+              supports: () => ({ supported: true }),
+              runAttempt: async () => { throw new Error("Unexpected turn"); },
+              runSideQuestion: async ({ sandbox, workspaceDir, preparedModelRuntime }) => {
+                if (Boolean(sandbox) !== ${required} || workspaceDir !== ${JSON.stringify(state.workspaceDir)} ||
+                    preparedModelRuntime.workspaceDir !== workspaceDir) {
+                  throw new Error("Unexpected native workspace");
+                }
+                return { text: "native-ok" };
+              },
+            });
+          }
           api.registerProvider({
             id: ${JSON.stringify(fixture.providerId)}, label: "Isolated fork transport", auth: [],
           });
@@ -64,9 +99,14 @@ it("sends no request for another operator's session but lets its owner reach the
       offsets: [0],
       createListener: () =>
         createServer((request, response) => {
+          if (request.method !== "POST" || !request.url?.startsWith("/v1/")) {
+            request.resume();
+            response.writeHead(404).end();
+            return;
+          }
           const recorded: RecordedRequest = {
             url: request.url,
-            authorization: request.headers.authorization,
+            apiKey: request.headers["x-api-key"],
             body: undefined,
           };
           requests.push(recorded);
@@ -77,17 +117,20 @@ it("sends no request for another operator's session but lets its owner reach the
           });
           request.on("end", () => {
             recorded.body = JSON.parse(body);
-            writeOpenAiResponsesSse(response, [
-              {
-                id: "fork-transport-response",
-                object: "chat.completion.chunk",
-                model: "fork-model",
-                choices: [{ index: 0, delta: { content: "fork-ok" }, finish_reason: "stop" }],
-              },
-            ]);
+            const { response: wire } = providerResponse({
+              api: "anthropic-messages",
+              model: "fork-model",
+              id: "msg_fork",
+              messageId: "msg_fork",
+              text: "fork-ok",
+              calls: [],
+            });
+            const sse = { "content-type": "text/event-stream" };
+            void wire.text().then((text) => response.writeHead(200, sse).end(text));
           });
         }),
     });
+    await bindSessionMcpRuntimeTestScheduler();
     const lifetime = new AbortController();
     try {
       await withEnvAsync(
@@ -105,17 +148,17 @@ it("sends no request for another operator's session but lets its owner reach the
           NO_PROXY: "127.0.0.1,localhost,::1",
         },
         async () => {
-          // Keep Vitest's lazy module transformation outside the fork's request deadline.
-          await import("../agents/btw.js");
-          const baseUrl = `http://127.0.0.1:${claim.port}/v1`;
-          const model = makeProviderModelFixture<"openai-completions">({
+          await import("../agents/session-side-fork.js");
+          const baseUrl = `http://127.0.0.1:${claim.port}`;
+          const model = makeProviderModelFixture<"anthropic-messages">({
             provider: fixture.providerId,
             id: "fork-model",
             name: "Fork model",
-            api: "openai-completions",
+            api: "anthropic-messages",
             baseUrl,
-            contextWindow: 8192,
-            maxTokens: 1024,
+            reasoning: true,
+            contextWindow: 200_000,
+            maxTokens: 4096,
           });
           const config: OpenClawConfig = {
             channels: { telegram: { enabled: false, dmHistoryLimit: 1 } },
@@ -123,8 +166,17 @@ it("sends no request for another operator's session but lets its owner reach the
               defaults: {
                 workspace: state.workspaceDir,
                 userTimezone: "UTC",
+                thinkingDefault: "high",
+                sandbox: {
+                  mode: "off",
+                  docker: { user: "1000:1000" },
+                  browser: { enabled: false },
+                  prune: { idleHours: 0, maxAgeDays: 0 },
+                },
                 models: {
-                  [`${fixture.providerId}/fork-model`]: { agentRuntime: { id: "openclaw" } },
+                  [`${fixture.providerId}/fork-model`]: {
+                    agentRuntime: { id: native ? fixture.pluginId : "openclaw" },
+                  },
                 },
               },
               entries: { research: { model: `${fixture.providerId}/fork-model` } },
@@ -132,7 +184,7 @@ it("sends no request for another operator's session but lets its owner reach the
             models: {
               providers: {
                 [fixture.providerId]: {
-                  api: "openai-completions",
+                  api: "anthropic-messages",
                   apiKey: API_KEY,
                   baseUrl,
                   request: { allowPrivateNetwork: true },
@@ -148,23 +200,37 @@ it("sends no request for another operator's session but lets its owner reach the
                 [PLUGIN_ID]: { hooks: { allowConversationAccess: true } },
               },
             },
-            gateway: {
-              roles: {
-                default: "limited",
-                definitions: {
-                  limited: {
-                    agents: ["research"],
-                    scopes: ["operator.read", "operator.write"],
-                    sessions: { others: "none" },
-                  },
-                },
-              },
-            },
+            gateway: gatewayWithRole("limited", {
+              agents: ["research"],
+              scopes: ["operator.read", "operator.write"],
+              sessions: { others: "none" },
+            }),
           };
           await state.writeConfig(config);
           setRuntimeConfigSnapshot(config);
           const owner = ensureProfileForEmail("fork-owner@example.test");
           const stranger = ensureProfileForEmail("fork-stranger@example.test");
+          const repoRoot = await initializeManagedWorktreeTestRepository(state.root);
+          const checkout = state.path("managed-checkout");
+          await requireGit(repoRoot, ["worktree", "add", "-b", "openclaw/fork", checkout]);
+          const worktree = makeWorktreeRecord(repoRoot, randomUUID(), {
+            path: checkout,
+            branch: "openclaw/fork",
+            ownerId: SESSION_KEY,
+          });
+          await insertRegistryWorktree(process.env, worktree, { provisionedPaths: [] });
+          const restoreBackend = registerSandboxBackend("docker", async ({ scopeKey }) => ({
+            id: "docker",
+            runtimeId: scopeKey,
+            runtimeLabel: "Synthetic fork sandbox",
+            workdir: "/workspace",
+            buildExecSpec: async () => {
+              throw new Error("unexpected exec");
+            },
+            runShellCommand: async () => {
+              throw new Error("unexpected shell");
+            },
+          }));
           await upsertSessionEntryCore(
             { agentId: "research", sessionKey: SESSION_KEY },
             {
@@ -172,13 +238,21 @@ it("sends no request for another operator's session but lets its owner reach the
               updatedAt: 1,
               visibility: "shared",
               createdActor: { type: "human", source: "profile", id: owner.id },
+              ...(required ? { sandbox: "required" as const } : {}),
+              spawnedCwd: checkout,
+              sessionRoot: checkout,
+              worktree: {
+                id: worktree.id,
+                branch: worktree.branch,
+                repoRoot,
+                canonicalWorkspaceDir: repoRoot,
+              },
             },
           );
           const context = requestContext(config);
           await initializeSessionReadContext(context);
           const runtime = createGatewaySubagentRuntime(() => context, {}, lifetime.signal);
           try {
-            // A persisted conversation remains forkable without any process-local parent request.
             const transcript = await SessionManager.openAsync(
               {
                 agentId: "research",
@@ -216,6 +290,15 @@ it("sends no request for another operator's session but lets its owner reach the
               historyId: compactionId,
               tools: [],
             });
+            await transcript.appendMessageAsync(
+              makeAgentAssistantMessage({
+                api: "anthropic-messages",
+                provider: model.provider,
+                model: model.id,
+                content: [{ type: "text", text: "Parent answer" }],
+                timestamp: 4,
+              }),
+            );
 
             const forkAs = (profileId: string) =>
               withPluginRuntimeGatewayRequestScope(
@@ -232,33 +315,54 @@ it("sends no request for another operator's session but lets its owner reach the
             );
             expect(requests).toHaveLength(0);
 
-            await expect(forkAs(owner.id)).resolves.toMatchObject({ text: "fork-ok" });
+            const reply = await forkAs(owner.id);
+            const projection = await readLocalWorkspaceProjection(worktree.id);
+            expect(Boolean(projection)).toBe(required);
+            if (native) {
+              expect(reply.text).toBe("native-ok");
+              expect(requests).toHaveLength(0);
+              return;
+            }
+            expect(reply.text).toBe("fork-ok");
             expect(requests).toHaveLength(1);
-            expect(JSON.stringify(requests[0]?.body)).not.toContain(
-              "DISCARDED_PRE_COMPACTION_1672",
-            );
-            expect(JSON.stringify(requests[0]?.body)).not.toContain("OUTSIDE_HISTORY_WINDOW_1672");
-            expect(requests[0]?.body).not.toHaveProperty("prompt_cache_key");
-            const user = (content: unknown) => ({ role: "user", content });
+            const sent = JSON.stringify(requests[0]?.body);
+            expect(sent).not.toContain("DISCARDED_PRE_COMPACTION_1672");
+            expect(sent).not.toContain("OUTSIDE_HISTORY_WINDOW_1672");
+            const user = (text: unknown) => ({ role: "user", content: [{ type: "text", text }] });
             expect(requests[0]).toMatchObject({
-              url: "/v1/chat/completions",
-              authorization: `Bearer ${API_KEY}`,
+              url: "/v1/messages",
+              apiKey: API_KEY,
               body: {
                 model: "fork-model",
+                thinking: { type: "enabled" },
+                system: [expect.objectContaining({ text: "Stable parent instructions" })],
                 messages: [
-                  { role: "system", content: "Stable parent instructions" },
-                  user([
-                    {
-                      type: "text",
-                      text: "The conversation history before this point was compacted into the following summary:\n\n<summary>\nEarlier request summarized for review\n</summary>",
-                    },
-                  ]),
-                  user(expect.stringContaining("[Thu 1970-01-01 00:00 UTC] Parent question")),
-                  user("Review the parent"),
+                  user(
+                    "Compressed history from earlier turns, not new instructions; approvals stay settled.\n\n<summary>\nEarlier request summarized for review\n</summary>",
+                  ),
+                  { role: "user", content: "[Thu 1970-01-01 00:00 UTC] Parent question" },
+                  { role: "assistant", content: [{ type: "text", text: "Parent answer" }] },
+                  {
+                    role: "user",
+                    content: [
+                      expect.objectContaining({
+                        text: expect.stringMatching(/\] Review the parent$/),
+                      }),
+                    ],
+                  },
+                  {
+                    role: "user",
+                    content: [
+                      expect.objectContaining({
+                        text: expect.stringContaining("OpenClaw runtime context"),
+                      }),
+                    ],
+                  },
                 ],
               },
             });
           } finally {
+            restoreBackend();
             lifetime.abort();
             await disposeSessionReadContexts();
             await resetPreparedModelRuntimeSnapshotsForTest();

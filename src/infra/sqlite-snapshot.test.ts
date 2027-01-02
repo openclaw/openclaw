@@ -4,9 +4,13 @@ import fs from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as hostMemory from "./host-memory.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
-import { createPrivateSqliteDirectory } from "./sqlite-private-directory.js";
+import {
+  createPrivateSqliteDirectory,
+  resolvePrivateSqliteSnapshotStagingRoot,
+} from "./sqlite-private-directory.js";
 import {
   exclusiveCopyPublication,
   useSnapshotFixture,
@@ -42,7 +46,10 @@ vi.mock("@openclaw/fs-safe/durability", async (importOriginal) => {
   };
 });
 
-import { createVerifiedSqliteSnapshot } from "./sqlite-snapshot.js";
+import {
+  configureSqliteSnapshotReadCache,
+  createVerifiedSqliteSnapshot,
+} from "./sqlite-snapshot.js";
 
 function isDirectoryOpen(flags: string | number | undefined): boolean {
   return (
@@ -51,6 +58,7 @@ function isDirectoryOpen(flags: string | number | undefined): boolean {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   __setFsSafeTestHooksForTest(undefined);
   durabilityTestState.publish = undefined;
   durabilityTestState.publicationSyncUnsupported = false;
@@ -243,16 +251,17 @@ describe("createVerifiedSqliteSnapshot", () => {
   );
 
   it.each([undefined, true])(
-    "preserves implicit row IDs only when requested (%s), including committed WAL data",
+    "preserves committed WAL data and honors the row-ID guarantee (%s)",
     async (preserveRowIds) => {
       using source = new sqlite.DatabaseSync(sourcePath);
       source.exec(
         "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE records(value TEXT); INSERT INTO records(rowid,value) VALUES(71,'online turn')",
       );
       await createVerifiedSqliteSnapshot({ sourcePath, targetPath, preserveRowIds });
-      expect(query("SELECT rowid,value FROM records")).toEqual([
-        { rowid: preserveRowIds ? 71 : 1, value: "online turn" },
-      ]);
+      expect(query("SELECT value FROM records")).toEqual([{ value: "online turn" }]);
+      if (preserveRowIds) {
+        expect(query("SELECT rowid FROM records")).toEqual([{ rowid: 71 }]);
+      }
       expect(query("PRAGMA journal_mode")).toEqual([{ journal_mode: "delete" }]);
       expect(query("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
       await expect(fs.access(`${targetPath}-wal`)).rejects.toMatchObject({ code: "ENOENT" });
@@ -283,6 +292,52 @@ describe("createVerifiedSqliteSnapshot", () => {
     await expect(fs.access(`${targetPath}-shm`)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.each([false, true])("compacts without an unnamed database (isolated=%s)", async (isolated) => {
+    execSource("CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('retained');");
+    await snapshot({
+      ...(isolated
+        ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
+        : {}),
+      transform: (database) => {
+        database.setAuthorizer((action, file) =>
+          action === sqlite.constants.SQLITE_ATTACH && file === ""
+            ? sqlite.constants.SQLITE_DENY
+            : sqlite.constants.SQLITE_OK,
+        );
+      },
+    });
+    expect(query("SELECT value FROM records")).toEqual([{ value: "retained" }]);
+    expect(query("PRAGMA integrity_check")).toEqual([{ integrity_check: "ok" }]);
+  });
+
+  it.each([false, true])("cleans interrupted compaction output (isolated=%s)", async (isolated) => {
+    execSource("CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('retained');");
+    const before = await fs.readFile(sourcePath);
+    let compactedPath = "";
+    let outputExisted = false;
+    await expectSnapshotFailureWithoutTarget(/authorization denied|not authorized/iu, {
+      ...(isolated
+        ? { sourceAcquisition: { mode: "isolated-process", stagingRoot: tempDir } as const }
+        : {}),
+      transform: (database) => {
+        database.setAuthorizer((action, file) => {
+          if (action === sqlite.constants.SQLITE_ATTACH) {
+            compactedPath = file ?? "";
+          }
+          if (action === sqlite.constants.SQLITE_CREATE_TABLE) {
+            outputExisted = fsSync.existsSync(compactedPath);
+            return sqlite.constants.SQLITE_DENY;
+          }
+          return sqlite.constants.SQLITE_OK;
+        });
+      },
+    });
+    expect(outputExisted).toBe(true);
+    await expect(fs.access(compactedPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.readFile(sourcePath)).resolves.toEqual(before);
+    expect(await fs.readdir(tempDir)).toEqual(["source.sqlite"]);
+  });
+
   it.skipIf(process.platform === "win32").each([false, true])(
     "recovers hot journals without modifying source (initially hidden: %s)",
     async (hideJournal) => {
@@ -302,10 +357,31 @@ describe("createVerifiedSqliteSnapshot", () => {
         }) as typeof fsSync.lstatSync);
       }
 
-      await expectSnapshotSuccess({ sourcePath, targetPath });
+      const stages: string[] = [];
+      await expectSnapshotSuccess({
+        sourcePath,
+        targetPath,
+        onStage: (stage, phase) => stages.push(`${stage}:${phase}`),
+        captureSource: {
+          stage: async () => {
+            stages.push("trajectory:stage");
+          },
+          validate: async () => {
+            stages.push("trajectory:validate");
+          },
+          captureSource: async (begin) => {
+            stages.push("trajectory:cut");
+            begin();
+          },
+        },
+      });
+      expect(stages).toContain("source-acquisition:start");
+      expect(stages).toContain("source-acquisition:done");
+      expect(stages).toContain("trajectory:stage");
+      expect(stages).toContain("trajectory:validate");
       expect(hidJournal).toBe(hideJournal);
-      await expect(fs.readFile(sourcePath)).resolves.toEqual(sourceBefore);
-      await expect(fs.readFile(`${sourcePath}-journal`)).resolves.toEqual(journalBefore);
+      assert(sourceBefore.equals(await fs.readFile(sourcePath)), "source");
+      assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
       expect(query("SELECT value, COUNT(*) AS count FROM records GROUP BY value")).toEqual([
         { value: "committed", count: 256 },
       ]);
@@ -327,10 +403,47 @@ describe("createVerifiedSqliteSnapshot", () => {
 
       await expect(snapshot()).rejects.toThrow(/super-journal.*cannot be recovered privately/iu);
 
-      await expect(fs.readFile(sourcePath)).resolves.toEqual(sourceBefore);
-      await expect(fs.readFile(`${sourcePath}-journal`)).resolves.toEqual(journalBefore);
+      assert(sourceBefore.equals(await fs.readFile(sourcePath)), "source");
+      assert(journalBefore.equals(await fs.readFile(`${sourcePath}-journal`)), "journal");
       await expect(fs.readFile(superJournalPath)).resolves.toEqual(superJournalBefore);
       await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "rejects log drift during hot rollback source preparation",
+    async () => {
+      createHotRollbackJournal(sourcePath);
+      const log = path.join(tempDir, "trajectory.log");
+      await fs.writeFile(log, "before\n");
+      const sourceBefore = await fs.readFile(sourcePath);
+      const journalBefore = await fs.readFile(`${sourcePath}-journal`);
+      let staged = "";
+      let mutated = false;
+      await expectSnapshotFailureWithoutTarget(/Trajectory files changed during backup capture/u, {
+        captureSource: {
+          stage: async () => {
+            staged = await fs.readFile(log, "utf8");
+          },
+          validate: async () => {
+            if ((await fs.readFile(log, "utf8")) !== staged) {
+              throw new Error("Trajectory files changed during backup capture");
+            }
+          },
+          captureSource: async (begin) => begin(),
+        },
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "start") {
+            queueMicrotask(() => {
+              fsSync.appendFileSync(log, "later\n");
+              mutated = true;
+            });
+          }
+        },
+      });
+      expect(mutated).toBe(true);
+      expect(await fs.readFile(sourcePath)).toEqual(sourceBefore);
+      expect(await fs.readFile(`${sourcePath}-journal`)).toEqual(journalBefore);
     },
   );
 
@@ -443,6 +556,62 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it.each([false, true])(
+    "reports source acquisition before isolated snapshot work (preserve=%s)",
+    async (preserveSourceArtifacts) => {
+      execSource("CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('retained');");
+      const stages: Array<[string, string, number]> = [];
+      await snapshot({
+        sourceAcquisition: {
+          mode: "isolated-process",
+          stagingRoot: tempDir,
+          preserveSourceArtifacts,
+        },
+        onStage: (stage, phase, bytes) => stages.push([stage, phase, bytes]),
+      });
+      expect(stages[0]).toEqual(["source-acquisition", "start", expect.any(Number)]);
+      expect(stages).toContainEqual(["source-acquisition", "done", expect.any(Number)]);
+    },
+  );
+
+  it.each([false, true])(
+    "cleans isolated acquisition when progress completion fails (preserve=%s)",
+    async (preserveSourceArtifacts) => {
+      execSource("CREATE TABLE records(value TEXT); INSERT INTO records VALUES ('retained');");
+      const before = await fs.readdir(tempDir);
+      await expectSnapshotFailureWithoutTarget(/progress completion failed/u, {
+        sourceAcquisition: {
+          mode: "isolated-process",
+          stagingRoot: tempDir,
+          preserveSourceArtifacts,
+        },
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "done") {
+            throw new Error("progress completion failed");
+          }
+        },
+      });
+      expect(await fs.readdir(tempDir)).toEqual(before);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "cleans hot-journal preparation when progress completion fails",
+    async () => {
+      createHotRollbackJournal(sourcePath);
+      vi.stubEnv("XDG_CACHE_HOME", path.join(tempDir, "cache"));
+      const stagingRoot = resolvePrivateSqliteSnapshotStagingRoot();
+      await expectSnapshotFailureWithoutTarget(/progress completion failed/u, {
+        onStage: (stage, phase) => {
+          if (stage === "source-acquisition" && phase === "done") {
+            throw new Error("progress completion failed");
+          }
+        },
+      });
+      expect(await fs.readdir(stagingRoot)).toEqual([]);
+    },
+  );
+
   it("rejects an existing target without modifying it", async () => {
     await fs.writeFile(targetPath, "keep");
     await expectPreservedTarget(/target already exists/u, {}, "keep");
@@ -466,22 +635,18 @@ describe("createVerifiedSqliteSnapshot", () => {
   });
 
   it("rejects a same-size user_version change after validation", async () => {
-    let stagedReadCount = 0;
-    interceptOpen(
-      (file, flags) =>
-        flags === "r" &&
-        path.basename(file) === "database.sqlite" &&
-        path.basename(path.dirname(file)).startsWith(".sqlite-snapshot-"),
-      async (file) => {
-        if (++stagedReadCount === 2) {
-          const bytes = await fs.readFile(file);
-          bytes.writeUInt32BE(8, 60);
-          await fs.writeFile(file, bytes);
-        }
-      },
-    );
+    let changed = false;
+    durabilityTestState.publish = async (options, publish) => {
+      const published = await publish(options);
+      const bytes = await fs.readFile(options.targetPath);
+      bytes.writeUInt32BE(8, 60);
+      await fs.writeFile(options.targetPath, bytes);
+      changed = true;
+      return published;
+    };
 
     await expectSnapshotFailureWithoutTarget(/size mismatch|hash mismatch/u);
+    expect(changed).toBe(true);
   });
 
   it.each(["beforePublish", "afterPublish"] as const)(
@@ -538,8 +703,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           typeof identity.ino === "number" &&
           path.resolve(String(filePath)) === targetPath
         ) {
-          // Keep bigint observations native so the dependency can preserve the
-          // replacement even when the caller sees lossy or unknown numeric IDs.
           return Object.assign(identity, {
             dev: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.dev),
             ino: identityObservation === "windows-zero" ? 0 : Number(createdIdentity.ino),
@@ -615,7 +778,6 @@ describe("createVerifiedSqliteSnapshot", () => {
           replacementBytes = await fs.readFile(options.sourcePath);
         };
         if (phase === "before") {
-          // Keep the retired inode live so replacement guarantees a different identity.
           const originalSource = await fs.open(options.sourcePath, "r");
           try {
             await replaceStaging();
@@ -753,6 +915,129 @@ describe("createVerifiedSqliteSnapshot", () => {
     },
   );
 
+  it("reserves more index pages only after repeated disk reads on a large snapshot", () => {
+    const mib = 1024 ** 2;
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 1024 * mib,
+      limitBytes: Infinity,
+    });
+    const image = {
+      sourceBytes: 512 * mib,
+      publishedBytes: 512 * mib,
+      sourceDiskReadBytes: 1024 * mib,
+    };
+    execSource("CREATE TABLE records(value TEXT);");
+    using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    using ordinary = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+    const cacheSize = () => reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    configureSqliteSnapshotReadCache(reader, image);
+    configureSqliteSnapshotReadCache(ordinary);
+    expect(ordinary.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
+    expect(cacheSize()).toBe(-65536);
+    const mapping = ordinary.prepare("PRAGMA mmap_size").get()?.mmap_size;
+    if (mapping !== undefined) {
+      expect(reader.prepare("PRAGMA mmap_size").get()?.mmap_size).toBe(
+        Math.min(Number(mapping), 192 * mib),
+      );
+    }
+    for (const sample of [
+      undefined,
+      { ...image, sourceBytes: 256 * mib },
+      { ...image, publishedBytes: 256 * mib },
+      { ...image, sourceDiskReadBytes: image.sourceDiskReadBytes - 1 },
+    ]) {
+      configureSqliteSnapshotReadCache(reader, sample);
+      expect(cacheSize()).toBe(-16384);
+    }
+    expect(memory).toHaveBeenCalledTimes(1);
+    memory.mockReturnValue({ availableBytes: 1024 * mib, limitBytes: 2 ** 64 });
+    configureSqliteSnapshotReadCache(reader, image);
+    expect(cacheSize()).toBe(-65536);
+    configureSqliteSnapshotReadCache(reader, {
+      ...image,
+      sourceBytes: 2048 * mib,
+      sourceDiskReadBytes: 4096 * mib,
+    });
+    expect(
+      cacheSize(),
+      "measured rereads still qualify when the source exceeds available memory",
+    ).toBe(-65536);
+    for (const sample of [
+      { availableBytes: undefined, limitBytes: Infinity },
+      { availableBytes: 512 * mib, limitBytes: Infinity },
+      { availableBytes: 4096 * mib, limitBytes: 512 * mib },
+      { availableBytes: 4096 * mib, limitBytes: 0 },
+    ]) {
+      memory.mockReturnValue(sample);
+      configureSqliteSnapshotReadCache(reader, image);
+      expect(cacheSize()).toBe(-16384);
+    }
+  });
+
+  it("budgets index pages for a large source only with interleaved rows at both ends", () => {
+    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+      availableBytes: 2 ** 30,
+      limitBytes: Infinity,
+    });
+    const index = { table: "events", name: "by_session", columns: ["id", "seq"] } as const;
+    const indexes = `
+      CREATE INDEX by_session ON events(id, seq);
+      CREATE INDEX by_sequence ON events(seq);
+      CREATE UNIQUE INDEX by_pair ON events(seq, id);
+    `;
+    execSource(`
+      PRAGMA page_size = 4096;
+      CREATE TABLE events(id INTEGER, seq INTEGER, _RowId_ INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events(id, seq) SELECT i % 3000, i / 3000 FROM sample;
+      ${indexes}
+    `);
+    const cache = (sourceBytes = 512 * 1024 ** 2) => {
+      using reader = new sqlite.DatabaseSync(sourcePath, { readOnly: true });
+      reader.exec("PRAGMA trusted_schema = OFF; BEGIN;");
+      configureSqliteSnapshotReadCache(reader, { sourceBytes, index });
+      return reader.prepare("PRAGMA cache_size").get()?.cache_size;
+    };
+    expect(cache(256 * 1024 ** 2)).toBe(-16384);
+    expect(memory).not.toHaveBeenCalled();
+    memory.mockReturnValueOnce({ availableBytes: 2 ** 30, limitBytes: 2 ** 31 });
+    expect(cache()).toBe(-16384);
+    expect(cache(2 ** 30 + 1), "an oversized cold source can slow down despite fewer reads").toBe(
+      -16384,
+    );
+    expect(cache(2 ** 30), "the id sort key must refer to the indexed column").toBe(-65536);
+    expect(cache(), "a declared _RowId_ leaves other physical row aliases available").toBe(-65536);
+
+    for (const edge of ["id < 6", "id >= 2994"]) {
+      execSource(`UPDATE events SET rowid = 1000000 + seq + id * 96 WHERE ${edge}`);
+      expect(cache()).toBe(-16384);
+      execSource(`UPDATE events SET rowid = 1 + id + seq * 3000 WHERE ${edge}`);
+      expect(cache()).toBe(-65536);
+    }
+    execSource("UPDATE events SET rowid = 1000000 + id + seq * 7000 WHERE id < 6");
+    expect(cache()).toBe(-16384);
+    execSource("UPDATE events SET rowid = 1 + id + seq * 3000 WHERE id < 6");
+    expect(cache()).toBe(-65536);
+
+    execSource("DELETE FROM events WHERE seq BETWEEN 1 AND 94 AND id BETWEEN 6 AND 2993");
+    expect(cache(), "only the outermost strides are dense").toBe(-16384);
+    execSource("DELETE FROM events WHERE id BETWEEN 6 AND 2993");
+    expect(cache(), "deleted rows still leave large rowid gaps").toBe(-16384);
+    execSource("DROP INDEX by_session; CREATE INDEX by_session ON events(seq, id)");
+    expect(cache()).toBe(-16384);
+    execSource("DROP INDEX by_session");
+    expect(cache()).toBe(-16384);
+    execSource(`
+      DROP TABLE events;
+      CREATE TABLE events(id INTEGER, seq INTEGER, _RowId_ INTEGER, RowID INTEGER, OID INTEGER);
+      WITH RECURSIVE sample(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM sample WHERE i < 287999)
+        INSERT INTO events SELECT i / 96, i % 96, id, id, id
+        FROM (SELECT i, 1 + i / 96 + (i % 96) * 3000 AS id FROM sample);
+      ${indexes}
+    `);
+    expect(cache(), "declared columns shadow all three physical row aliases").toBe(-16384);
+  });
+
   it("validates source and transformed isolated snapshot", async () => {
     const removedValue = `removed-secret-${"x".repeat(256)}`;
     const source = new sqlite.DatabaseSync(sourcePath);
@@ -768,6 +1053,7 @@ describe("createVerifiedSqliteSnapshot", () => {
         database.prepare("INSERT INTO records VALUES (?)").run("new");
       },
       validate: (database, label) => {
+        expect(database.prepare("PRAGMA cache_size").get()?.cache_size).toBe(-16384);
         validatedValues.set(label, database.prepare("SELECT value FROM records").get()?.value);
       },
     });

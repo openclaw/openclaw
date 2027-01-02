@@ -1,12 +1,16 @@
 import type { JSX } from "@solidjs/web";
-import { Show, createMemo } from "solid-js";
+import { Show, createMemo, lazy } from "solid-js";
+import { ignoreOptionalImportFailure } from "../../../app/stale-chunk-reload.ts";
+import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import { ChatImageActions } from "./chat-image-actions.tsx";
 import { imageTitle } from "./chat-image-presentation.ts";
 import {
+  fitChatImagePreview,
   MIN_CHAT_IMAGE_PREVIEW_WIDTH,
   resolveChatImagePreviewSize,
+  type ChatImagePreviewSize,
 } from "./chat-image-preview-size.ts";
+import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   AssistantAttachmentStatusCard,
   type AssistantAttachmentStatusCardProps,
@@ -15,17 +19,56 @@ import { openMessageImage, readImageOriginalBlob } from "./chat-message-image-op
 import { isLocalAssistantAttachmentSource } from "./chat-message-local-media.ts";
 import type { ImageBlock, ImageRenderOptions } from "./chat-message-media.ts";
 
+const ChatImageActions = lazy(
+  () =>
+    import("./chat-image-actions.tsx").catch((error: unknown) => {
+      ignoreOptionalImportFailure(error);
+      throw error;
+    }),
+  { export: "ChatImageActions" },
+);
+
 export type ImagePresentation = {
   image: ImageBlock;
   key?: symbol;
   managed: boolean;
   originalUnavailable?: boolean;
+  previewUnavailable?: boolean;
   previewUrl?: string;
+  previewBlob?: Blob;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
+  awaitingSize?: boolean;
   state?: "loading" | "unavailable";
   actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry" | "onOpen">;
   reason?: string;
 };
+
+export function updateImagePreview(
+  element: HTMLImageElement,
+  url: string,
+  title: string,
+  dimensions: Pick<ImageBlock, "width" | "height">,
+  retaining: boolean,
+) {
+  const attribute = (name: string, value: string | number | undefined) => {
+    if (value === undefined) {
+      element.removeAttribute(name);
+    } else if (element.getAttribute(name) !== String(value)) {
+      element.setAttribute(name, String(value));
+    }
+  };
+  attribute("alt", title);
+  attribute("loading", isInlineImageSource(url) || retaining ? "eager" : "lazy");
+  attribute(
+    "srcset",
+    url.includes("&variant=thumbnail&width=")
+      ? `${url.replace(/&width=\d+/u, "&width=480")} 1x, ${url.replace(/&width=\d+/u, "&width=960")} 2x`
+      : undefined,
+  );
+  attribute("width", dimensions.width);
+  attribute("height", dimensions.height);
+  attribute("src", url);
+}
 
 export function ImageFrame(props: {
   model: ImagePresentation;
@@ -35,21 +78,22 @@ export function ImageFrame(props: {
     renderPreviewElement: (image: ImageBlock, url: string, title: string) => HTMLImageElement;
   };
   options: ImageRenderOptions;
+  previewBounds?: ChatImagePreviewSize;
 }): JSX.Element {
   const image = () => props.model.image;
   const title = () => imageTitle(image());
   const compact = () => props.model.state === "unavailable";
   const pending = () => props.model.state === "loading";
   const loadOriginal = () => readImageOriginalBlob(image(), props.options);
-  // Native previews use the viewer’s file controls. Show their inline menu only
-  // when a failed preview cannot open that viewer, never over retained pixels.
   const hasFileActions = () =>
     !props.model.originalUnavailable &&
     (props.model.managed || (compact() && isLocalAssistantAttachmentSource(image().url ?? "")));
-  // Decode and upload receipts replace the temporary fallback without remounting the image.
-  const dimensions = createMemo(
-    () => props.model.previewSize ?? resolveChatImagePreviewSize(image()),
-  );
+  const dimensions = createMemo(() => {
+    const size = props.model.previewSize ?? resolveChatImagePreviewSize(image());
+    return !compact() && props.previewBounds
+      ? fitChatImagePreview(size, props.previewBounds)
+      : size;
+  });
   const smallPreview = () => !compact() && (dimensions().width < 80 || dimensions().height < 32);
   return (
     <span
@@ -64,10 +108,16 @@ export function ImageFrame(props: {
           "chat-image-frame--compact-actions": compact() && hasFileActions(),
         },
       ]}
-      style={{
-        "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
-        "--chat-image-ratio": compact() ? "auto" : `${dimensions().width} / ${dimensions().height}`,
-      }}
+      style={
+        props.model.awaitingSize
+          ? undefined
+          : {
+              "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
+              "--chat-image-ratio": compact()
+                ? "auto"
+                : `${dimensions().width} / ${dimensions().height}`,
+            }
+      }
       aria-busy={pending() ? "true" : "false"}
       role={pending() ? "status" : undefined}
       aria-label={pending() ? t("common.loading") : undefined}
@@ -77,8 +127,13 @@ export function ImageFrame(props: {
         fallback={
           <AssistantAttachmentStatusCard
             label={image().fileName ?? image().alt ?? t("chat.imageLightbox.untitled")}
-            badge={t("chat.attachments.unavailable")}
-            reason={props.model.reason}
+            retryTarget={image().fileName?.trim() || image().alt?.trim()}
+            badge={props.model.previewUnavailable ? "" : t("chat.attachments.unavailable")}
+            reason={
+              props.model.previewUnavailable
+                ? t("chat.attachments.previewUnavailable")
+                : props.model.reason
+            }
             {...props.model.actions}
           />
         }
@@ -100,7 +155,14 @@ export function ImageFrame(props: {
                 return;
               }
               if (props.model.previewUrl) {
-                openMessageImage(image(), props.model.previewUrl, props.options);
+                openMessageImage(
+                  image(),
+                  props.model.previewUrl,
+                  props.options,
+                  undefined,
+                  undefined,
+                  props.model.previewBlob,
+                );
               } else {
                 props.presentation.admit();
               }
@@ -116,12 +178,14 @@ export function ImageFrame(props: {
         </span>
       </Show>
       <Show when={!pending() && hasFileActions()}>
-        <ChatImageActions
-          disabled={props.options.mediaReadAllowed === false}
-          title={title()}
-          readOriginalBlob={loadOriginal}
-          overlay={!compact() && !smallPreview()}
-        />
+        <ChatLazyBoundary hideError>
+          <ChatImageActions
+            disabled={props.options.mediaReadAllowed === false}
+            title={title()}
+            readOriginalBlob={loadOriginal}
+            overlay={!compact() && !smallPreview()}
+          />
+        </ChatLazyBoundary>
       </Show>
     </span>
   );

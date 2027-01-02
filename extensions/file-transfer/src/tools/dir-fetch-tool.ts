@@ -22,12 +22,8 @@ import { renderDirectoryText } from "./directory-text.js";
 import { decodeFetchPayload } from "./fetch-payload.js";
 import { invokeNodeToolPayload, readRequiredNodePath } from "./node-tool-invoke.js";
 
-// Cap how many local file paths we surface in details.media.mediaUrls.
-// Larger trees still land on disk but we don't spam the channel adapter
-// with hundreds of attachments.
 const MEDIA_URL_CAP = 25;
 
-// Hard timeout for gateway-side archive extraction.
 const TAR_UNPACK_TIMEOUT_MS = 60_000;
 
 type UnpackedFileEntry = {
@@ -70,7 +66,6 @@ export function createDirFetchTool(): AnyAgentTool {
         buffer: tarBuffer,
       } = decodeFetchPayload("dir.fetch", payload);
 
-      // Keep the tarball and extracted paths under the same managed tool namespace.
       const savedTar = await saveMediaBuffer(
         tarBuffer,
         "application/gzip",
@@ -144,7 +139,6 @@ export function createDirFetchTool(): AnyAgentTool {
 
       const header = JSON.stringify({ rootDir, fileCount: files.length }).slice(0, -1);
       const text = renderDirectoryText({
-        // Sort only the text projection; manifest and attachment order are unchanged.
         entries: files.toSorted((a, b) =>
           a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0,
         ),
@@ -152,11 +146,10 @@ export function createDirFetchTool(): AnyAgentTool {
         render: (visible) => {
           const manifest = `${header},"displayedCount":${visible.length},"files":[${visible.join(",")}]}`;
           const omitted = files.length - visible.length;
-          // A stable footer lets each complete record consume more bytes, including the last one.
-          const note = `${omitted} saved files omitted from this text (byte limit or reserved path markers). All remain under rootDir; inspect them with available local file or directory capabilities.`;
-          return { manifest, text: `Fetched ${files.length} files.\n${manifest}\n${note}` };
+          const note = `${omitted} saved files omitted from this text (byte limit). All remain under rootDir; inspect them with available local file or directory capabilities.`;
+          return `Fetched ${files.length} files.\n${manifest}\n${note}`;
         },
-        fallback: `Fetched ${files.length} files. Saved paths omitted: rootDir cannot be represented safely within the 8192-byte text limit. No usable local path is shown.`,
+        fallback: `Fetched ${files.length} files. Saved paths omitted: rootDir does not fit within the 8192-byte text limit. No usable local path is shown.`,
       });
       return textResult(text, {
         path: canonicalPath,

@@ -3,7 +3,13 @@ import path from "node:path";
 import { withTempWorkspace } from "@openclaw/fs-safe/temp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { DEFAULT_POSIX_TMP_ROOT, resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
+import * as nodeFilesystemPolicy from "./node-filesystem-policy.js";
+import {
+  DEFAULT_POSIX_TMP_ROOT,
+  resolvePreferredOpenClawTmpDir,
+  resolveExistingPreferredOpenClawTmpDir,
+  UnsafeTempDirectoryError,
+} from "./tmp-openclaw-dir.js";
 
 type TmpDirOptions = NonNullable<Parameters<typeof resolvePreferredOpenClawTmpDir>[0]>;
 
@@ -101,7 +107,86 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     });
   });
 
-  it.each(["private-state", "unsafe-state", "coordination"] as const)(
+  it("refuses a group-writable state fallback without creating its temp directory", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-state-"));
+    const stateDir = path.join(root, "state");
+    const previousUmask = process.umask(0o002);
+    try {
+      fs.mkdirSync(stateDir, { mode: 0o775 });
+    } finally {
+      process.umask(previousUmask);
+    }
+    expect(fs.statSync(stateDir).mode & 0o777).toBe(0o775);
+    const resolve = () =>
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: path.join(stateDir, "logs"),
+        tmpdir: () => stateDir,
+        stateDir,
+        warn: vi.fn(),
+      });
+
+    expect(resolve).toThrow(/writable by group or others/);
+    expect(fs.existsSync(path.join(stateDir, "tmp"))).toBe(false);
+  });
+
+  it("names every unsafe parent directory in one refusal", () => {
+    const root = fs.realpathSync(tempDirs.make("openclaw-temp-ancestors-"));
+    const outer = path.join(root, "outer");
+    const safe = path.join(outer, "safe");
+    const inner = path.join(safe, "inner");
+    const stateDir = path.join(inner, "state");
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(outer, 0o777);
+    fs.chmodSync(inner, 0o775);
+    const resolve = () =>
+      resolvePreferredOpenClawTmpDir({
+        preferredDir: path.join(stateDir, "logs"),
+        tmpdir: () => path.join(stateDir, "tmp"),
+        stateDir,
+        warn: vi.fn(),
+      });
+    const refusal = (directory: string) =>
+      `Directory "${directory}" is writable by group or others and has no sticky bit. Have its owner run chmod go-w '${directory}' for a private directory or chmod +t '${directory}' for a shared temp directory.`;
+
+    expect(resolve).toThrow(
+      expect.objectContaining({ message: `${refusal(inner)} ${refusal(outer)}` }),
+    );
+
+    fs.chmodSync(inner, 0o755);
+    fs.chmodSync(outer, 0o1777);
+    expect(resolve()).toBe(path.join(stateDir, "logs"));
+  });
+
+  it.each(["fallback", "preferred"] as const)(
+    "lists shared unsafe parents once when the %s candidate has an extra one",
+    (route) => {
+      const root = fs.realpathSync(tempDirs.make("openclaw-temp-shared-"));
+      const shared = path.join(root, "shared");
+      const stateDir = path.join(shared, "state");
+      const extra = path.join(stateDir, route === "fallback" ? "tmp" : "cache");
+      fs.mkdirSync(extra, { recursive: true, mode: 0o700 });
+      fs.chmodSync(shared, 0o777);
+      fs.chmodSync(extra, 0o775);
+      let message = "";
+      try {
+        resolvePreferredOpenClawTmpDir({
+          preferredDir: path.join(route === "preferred" ? extra : stateDir, "logs"),
+          tmpdir: () => stateDir,
+          stateDir,
+          warn: vi.fn(),
+        });
+      } catch (error) {
+        expect(error).toBeInstanceOf(UnsafeTempDirectoryError);
+        message = String(error);
+      }
+      const listed = [...message.matchAll(/Directory "([^"]+)" is writable/g)].map(
+        ([, directory]) => directory,
+      );
+      expect(listed).toEqual(route === "fallback" ? [shared, extra] : [extra, shared]);
+    },
+  );
+
+  it.each(["private-state", "captured-state", "unsafe-state", "coordination", "worker"] as const)(
     "handles a real writable temp ancestor with %s policy",
     async (fallback) => {
       const root = fs.realpathSync(tempDirs.make("openclaw-temp-ancestor-"));
@@ -109,13 +194,20 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       fs.mkdirSync(unsafe);
       fs.chmodSync(unsafe, 0o775);
       const state = path.join(fallback === "unsafe-state" ? unsafe : root, "state");
-      vi.stubEnv("OPENCLAW_STATE_DIR", state);
+      vi.stubEnv(
+        "OPENCLAW_STATE_DIR",
+        fallback === "captured-state" ? path.join(unsafe, "other-state") : state,
+      );
+      if (fallback === "worker") {
+        vi.spyOn(nodeFilesystemPolicy, "getNodeTrustedWritableAncestors").mockReturnValue([unsafe]);
+      }
       const warn = vi.fn();
       const resolve = () =>
         resolvePreferredOpenClawTmpDir({
           preferredDir: path.join(unsafe, "openclaw"),
           tmpdir: () => unsafe,
-          purpose: fallback === "coordination" ? "coordination" : "workspace",
+          ...(fallback === "captured-state" ? { stateDir: state } : {}),
+          purpose: fallback === "worker" || fallback === "coordination" ? fallback : "workspace",
           warn,
         });
       if (fallback === "coordination") {
@@ -168,6 +260,23 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
     };
   }
 
+  it.each(["absent", "broad", "private"] as const)("inspects a %s root without writes", (kind) => {
+    const directory = fs.realpathSync(tempDirs.make("openclaw-temp-inspect-"));
+    const preferredDir = path.join(directory, "preferred");
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(directory, "state"));
+    if (kind !== "absent") {
+      fs.mkdirSync(preferredDir, { mode: kind === "private" ? 0o700 : 0o777 });
+      fs.chmodSync(preferredDir, kind === "private" ? 0o700 : 0o777);
+    }
+    expect(resolveExistingPreferredOpenClawTmpDir({ preferredDir, tmpdir: () => directory })).toBe(
+      kind === "private" ? preferredDir : undefined,
+    );
+    expect(fs.readdirSync(directory)).toEqual(kind === "absent" ? [] : ["preferred"]);
+    if (kind !== "absent") {
+      expect(fs.statSync(preferredDir).mode & 0o777).toBe(kind === "private" ? 0o700 : 0o777);
+    }
+  });
+
   function expectPrivateDirectory(candidate: string, uid: number, identity?: fs.BigIntStats) {
     const stat = fs.lstatSync(candidate, { bigint: true });
     expect(stat.isDirectory()).toBe(true);
@@ -212,7 +321,6 @@ describe.skipIf(process.platform === "win32")("POSIX temp directory admission an
       vi.spyOn(fs, "mkdirSync").mockImplementation((candidate, options) => {
         const created = mkdirSync(candidate, options);
         if (candidate === f.candidate) {
-          // A concurrent actor broadens the new directory before final admission.
           broaden();
         }
         return created;

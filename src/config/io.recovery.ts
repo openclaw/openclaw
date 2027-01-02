@@ -1,6 +1,6 @@
 import path from "node:path";
 import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
-import { readExistingStateRootMode } from "../infra/private-dir-mode.js";
+import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
 import { persistBoundedClobberedConfigSnapshot } from "./io.clobber-snapshot.js";
 import type { ConfigIoContext } from "./io.context.js";
 import {
@@ -19,7 +19,7 @@ import type { ConfigFileSnapshot } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { captureConfigWriteLockGuard, withConfigWriteLock } from "./write-lock.js";
 
-function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
+export function findJsonRootSuffix(raw: string): { raw: string; parsed: unknown } | null {
   if (/^\s*(?:\{|\[)/.test(raw)) {
     return null;
   }
@@ -140,15 +140,14 @@ async function recoverConfigJsonRootSuffixUnderLock(
     );
     return false;
   }
-  // Recovery must publish by rename; a copy fallback can truncate the live config.
   await replaceFileAtomic({
     filePath: publicationPath,
     content: suffixRecovery.raw,
+    allowDrvfsRenameRecovery: true,
     dirMode:
-      readExistingStateRootMode(
+      stateRootDirectoryMode(
         path.dirname(publicationPath),
         resolveConfigWriteDirectory(context.configPath, publicationPath, context.deps).path,
-        context.deps.fs,
       ) ?? 0o700,
     mode: 0o600,
     tempPrefix: path.basename(context.configPath),

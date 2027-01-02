@@ -7,7 +7,6 @@ assert(channel);
 // SAFETY: The private test worker receives only its fixture connection and shared counter.
 const { original, dropped } = workerData as { original: string; dropped: Int32Array };
 
-// The main test thread may synchronously admit PostgreSQL while this proxy forwards traffic.
 const destination = new URL(original);
 const upstreamAddress = { host: destination.hostname, port: Number(destination.port || 5432) };
 const sockets = new Set<net.Socket>();

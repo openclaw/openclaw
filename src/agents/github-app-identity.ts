@@ -5,6 +5,7 @@ import type { GitHubIdentityFacts } from "../../packages/gateway-protocol/src/in
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
+import { getRepositoryIntegration } from "../plugins/repository-integration-runtime.js";
 import type { GitHubAppSelection, GitHubCredentialReader } from "./github-credential-reader.js";
 import { resolveGitHubHost, resolveGitHubApiBaseUrl } from "./github-host-runtime.js";
 import { GitHubIdentityError, type GitHubIdentityPreparation } from "./github-read-identity.js";
@@ -46,21 +47,12 @@ type PreparedAppCredential = {
   account: GitHubToolAccount;
   expiresAtMs: number;
   verifiedUntil: number;
-  facts: {
-    appId: number;
-    installationId: number;
-    accountId: number;
-    repositories: { id: number; fullName: string }[];
-    permissions: Record<string, "read" | "write">;
-    suspended: false;
-  };
 };
 type AppMetadata = Pick<PreparedAppCredential, "account" | "expiresAtMs" | "verifiedUntil">;
 const installationMetadata = new WeakMap<
   GitHubAppSelection,
   { snapshot: GitHubAppSelection; host: string; apiBaseUrl: string; value: AppMetadata }
 >();
-/** Display consumers reuse verified issuer facts without retaining or minting an execution token. */
 function readGitHubAppInstallationMetadata(
   selection: GitHubAppSelection,
   host: string,
@@ -112,14 +104,16 @@ export async function prepareAppGitHubIdentity(
   host: string,
   apiBaseUrl: string,
 ) {
-  // Existing publication and background readers do not own App token cleanup.
   if (!params.allowAppInstallation) {
     throw new GitHubIdentityError("unavailable");
   }
   const identitySnapshot = structuredClone(selection);
+  const integration = getRepositoryIntegration(params.config);
   const assertCurrent = () => {
     params.assertCurrent?.();
+    params.readNativeCredential?.assertCurrent?.();
     if (
+      getRepositoryIntegration(params.config) !== integration ||
       resolveGitHubHost() !== host ||
       resolveGitHubApiBaseUrl() !== apiBaseUrl ||
       !isDeepStrictEqual(selection, identitySnapshot)
@@ -137,11 +131,9 @@ export async function prepareAppGitHubIdentity(
     if (!repository) {
       throw new GitHubIdentityError("unavailable");
     }
-    // Retain the complete selection above for currency checks. Only the grant
-    // and broker receipt are narrowed to the repository this request reads.
     requestedSelection = { ...selection, app: { ...selection.app, repositories: [repository] } };
   }
-  if (process.env.FACTORY_AUTH_MODE === "github") {
+  if (integration || process.env.FACTORY_AUTH_MODE === "github") {
     if (!params.readNativeCredential) {
       throw new GitHubIdentityError("unavailable");
     }
@@ -153,9 +145,7 @@ export async function prepareAppGitHubIdentity(
     assertCurrent();
   }
   const assertIdentityCurrent = assertCurrent;
-  /** A caller-admitted subset; the original selection still owns display metadata and currency. */
   const admittedRepositories = requestedSelection.app.repositories;
-  /** Each execution retains its own bounded installation token and revocation owner. */
   const prepareInstallation = async (): Promise<
     PreparedAppCredential & { readToken: () => Promise<string>; revoke: () => Promise<void> }
   > => {
@@ -301,16 +291,6 @@ export async function prepareAppGitHubIdentity(
           expiresAtMs,
           verifiedUntil: Math.min(verificationStartedAt + 300_000, expiresAtMs),
           account: { accountId: bot.id, login: bot.login, avatarUrl: bot.avatar_url },
-          facts: {
-            appId: app.id,
-            installationId: installation.id,
-            accountId: installation.account.id,
-            repositories: installationSnapshot.app.repositories.filter((repo) =>
-              repositories.some((requested) => requested.id === repo.id),
-            ),
-            permissions: requestedPermissions,
-            suspended: false,
-          },
         };
         installationMetadata.set(selection, {
           snapshot: installationSnapshot,
@@ -324,7 +304,6 @@ export async function prepareAppGitHubIdentity(
         });
         return { value };
       } catch (error) {
-        // A failed grant never escapes. Cleanup is bounded and cannot re-authorize work.
         if (issuedToken) {
           await fetch(`${apiBaseUrl}/installation/token`, {
             method: "DELETE",
@@ -352,7 +331,6 @@ export async function prepareAppGitHubIdentity(
         headers: { authorization: `Bearer ${issued.value.token}` },
       }).then(async (response) => {
         await response.body?.cancel().catch(() => {});
-        // An expired or already-revoked installation token has no remaining custody.
         if (!response.ok && response.status !== 401 && issued.value.expiresAtMs > Date.now()) {
           throw new Error("GitHub App token revocation failed");
         }
@@ -422,13 +400,10 @@ export function configuredAppGitHubOptionsIdentity(
   selection: GitHubAppSelection,
   source: "system-configured" | "agent-override",
 ) {
-  const metadata = readGitHubAppInstallationMetadata(
-    selection,
-    resolveGitHubHost(),
-    resolveGitHubApiBaseUrl(),
-  );
+  const host = resolveGitHubHost();
+  const metadata = readGitHubAppInstallationMetadata(selection, host, resolveGitHubApiBaseUrl());
   if (!metadata) {
     throw new GitHubIdentityError("unavailable");
   }
-  return { source, account: metadata.account, stale: undefined };
+  return { source, host, account: metadata.account, stale: undefined };
 }

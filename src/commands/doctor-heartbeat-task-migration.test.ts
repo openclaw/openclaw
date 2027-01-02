@@ -40,6 +40,12 @@ import {
   migrateStoredHeartbeatTaskJobs,
 } from "./doctor-heartbeat-task-migration.js";
 
+const cliProfile = vi.hoisted((): { selected?: string } => ({}));
+vi.mock("../cli/profile.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/profile.js")>()),
+  getSelectedCliProfile: () => cliProfile.selected,
+}));
+
 let savedEnv: ReturnType<typeof captureEnv>;
 
 function createTestCronService(storePath: string, cfg: OpenClawConfig, nowMs: number): CronService {
@@ -62,6 +68,7 @@ function createTestCronService(storePath: string, cfg: OpenClawConfig, nowMs: nu
 }
 
 beforeEach(() => {
+  cliProfile.selected = undefined;
   savedEnv = captureEnv(["HOME", "OPENCLAW_STATE_DIR"]);
 });
 
@@ -115,7 +122,7 @@ tasks:
     expectedRevision: 0,
     options: { env },
   });
-  const session = resolveLegacyHeartbeatSession(
+  const session = await resolveLegacyHeartbeatSession(
     cfg,
     agentId,
     cfg.agents?.defaults?.heartbeat,
@@ -130,7 +137,7 @@ tasks:
       heartbeatTaskState: { inbox: nowMs - 30 * 60_000 },
     },
   );
-  return { cfg, env, monitor, nowMs, session, storePath };
+  return { cfg, env, monitor, nowMs, storePath };
 }
 
 async function createExistingInboxJob(fixture: Awaited<ReturnType<typeof createFixture>>) {
@@ -179,9 +186,10 @@ async function readTasks(fixture: Fixture) {
   );
 }
 
-function taskState(fixture: Fixture, agentId = "main") {
-  return resolveLegacyHeartbeatSession(fixture.cfg, agentId, undefined, undefined, fixture.env)
-    .entry?.heartbeatTaskState;
+async function taskState(fixture: Fixture, agentId = "main") {
+  return (
+    await resolveLegacyHeartbeatSession(fixture.cfg, agentId, undefined, undefined, fixture.env)
+  ).entry?.heartbeatTaskState;
 }
 
 describe("heartbeat scratch task cron migration", () => {
@@ -197,7 +205,6 @@ describe("heartbeat scratch task cron migration", () => {
       const store = await loadCronJobsStore(fixture.storePath);
       const inbox = store.jobs.find((job) => job.name === "inbox")!;
       const calendar = store.jobs.find((job) => job.name === "calendar")!;
-      // Reproduce the bytes written before task prompts used the silence migration.
       inbox.payload = { ...inbox.payload, kind: "agentTurn", message: "Inbox: HEARTBEAT_OK." };
       calendar.payload = {
         ...calendar.payload,
@@ -338,8 +345,8 @@ describe("heartbeat scratch task cron migration", () => {
       everyMs: 60 * 60_000,
       anchorMs: fixture.nowMs + 30 * 60_000,
     });
-    expect(taskState(fixture, "research")).toBeUndefined();
-    expect(taskState(fixture)).toEqual({ inbox: fixture.nowMs - 10 * 60_000 });
+    expect(await taskState(fixture, "research")).toBeUndefined();
+    expect(await taskState(fixture)).toEqual({ inbox: fixture.nowMs - 10 * 60_000 });
   });
 
   it.each([
@@ -362,7 +369,6 @@ describe("heartbeat scratch task cron migration", () => {
         },
       };
       const storePath = resolveCronJobsStorePathFromConfig(cfg);
-      // An implicit cadence alone must not provision a new automation.
       expect((await ensureHeartbeatMonitorJobs(cfg, storePath)).size).toBe(0);
       const legacy: CronJob = {
         id: "task-only",
@@ -457,12 +463,44 @@ describe("heartbeat scratch task cron migration", () => {
 
   it("previews, preserves cadence, clears the block, and reruns idempotently", async () => {
     const fixture = await createFixture(2_000_000_000_000);
-
-    await expect(collectHeartbeatTaskMigrationFindings(fixture.cfg, fixture.env)).resolves.toEqual([
+    const baseEnv = {
+      ...fixture.env,
+      OPENCLAW_PROFILE: undefined,
+      OPENCLAW_CONTAINER_HINT: undefined,
+    };
+    const repairHintCases = [
+      [undefined, undefined, "openclaw doctor --fix"],
+      [undefined, "default", "openclaw doctor --fix"],
+      [undefined, "work", "openclaw doctor --fix"],
+      ["work", "work", "openclaw --profile work doctor --fix"],
+      ["default", "default", "openclaw --profile default doctor --fix"],
+      ["default", undefined, "openclaw --profile default doctor --fix"],
+    ] as const;
+    for (const [selected, inherited, expectedCommand] of repairHintCases) {
+      cliProfile.selected = selected;
+      await expect(
+        collectHeartbeatTaskMigrationFindings(fixture.cfg, {
+          ...baseEnv,
+          OPENCLAW_PROFILE: inherited,
+        }),
+      ).resolves.toEqual([
+        expect.objectContaining({
+          checkId: "core/doctor/heartbeat-task-cron-migration",
+          requirement: "heartbeat-tasks-in-scratch",
+          target: "main",
+          fixHint: expect.stringContaining(expectedCommand),
+        }),
+      ]);
+    }
+    cliProfile.selected = undefined;
+    await expect(
+      collectHeartbeatTaskMigrationFindings(fixture.cfg, {
+        ...baseEnv,
+        OPENCLAW_CONTAINER_HINT: "demo",
+      }),
+    ).resolves.toEqual([
       expect.objectContaining({
-        checkId: "core/doctor/heartbeat-task-cron-migration",
-        requirement: "heartbeat-tasks-in-scratch",
-        target: "main",
+        fixHint: expect.stringContaining("openclaw --container demo doctor --fix"),
       }),
     ]);
     const preview = await migrate(fixture, { shouldRepair: false });
@@ -505,7 +543,7 @@ describe("heartbeat scratch task cron migration", () => {
     expect(scratch?.content).toContain("# Operations");
     expect(scratch?.content).toContain("# Keep alerts concise");
     expect(scratch?.content).not.toContain("tasks:");
-    expect(taskState(fixture)).toBeUndefined();
+    expect(await taskState(fixture)).toBeUndefined();
 
     const rerun = await migrate(fixture, { nowMs: fixture.nowMs + 10_000 });
     expect(rerun).toEqual({ changes: [], warnings: [] });
@@ -570,7 +608,7 @@ tasks:
     expect(readScratch(fixture).scratch?.content).toBe(concurrentScratch);
     const jobs = await readTasks(fixture);
     expect(jobs).toEqual([existingSnapshot]);
-    expect(taskState(fixture)).toEqual({ inbox: fixture.nowMs - 30 * 60_000 });
+    expect(await taskState(fixture)).toEqual({ inbox: fixture.nowMs - 30 * 60_000 });
   });
 
   it("serializes two plans pinned to one scratch revision and converges the loser on rerun", async () => {
@@ -607,7 +645,7 @@ tasks:
     const committedJobs = await readTasks(fixture);
     expect(committedJobs).toHaveLength(2);
     expect(readScratch(fixture).scratch?.content).not.toContain("tasks:");
-    expect(taskState(fixture)).toEqual({ inbox: fixture.nowMs - 30 * 60_000 });
+    expect(await taskState(fixture)).toEqual({ inbox: fixture.nowMs - 30 * 60_000 });
 
     cleanup.mockRestore();
     await expect(migrate(fixture, { nowMs: fixture.nowMs + 10_000 })).resolves.toEqual({

@@ -82,8 +82,6 @@ export async function collectWorkspaceSkillSymlinkEscapeFindings(params: {
       workspaceDirs.add(workspaceDir);
     }
   } catch {
-    // Raw audit input can precede roster migration or be malformed. Keep the
-    // entry-authored workspaces scannable even when default resolution is unavailable.
     for (const workspaceDir of listExplicitAgentWorkspaceDirs(params.cfg)) {
       workspaceDirs.add(workspaceDir);
     }

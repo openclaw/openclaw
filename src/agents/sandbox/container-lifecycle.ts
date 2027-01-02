@@ -1,6 +1,5 @@
-/** Serialized container admission, access custody, and physical retirement. */
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -9,11 +8,10 @@ import { execContainer, type SandboxContainerEngine } from "./container-engine.j
 import { containerHasTerminated } from "./container-inspect.js";
 
 const log = createSubsystemLogger("docker");
-const sandboxContainerLifecycleQueue = new KeyedAsyncQueue();
-const pendingLifecycles = new Map<string, number>();
+const lifecycleTails = new Map<string, Promise<void>>();
 
 export function isSandboxContainerLifecycleBusy(name: string): boolean {
-  return pendingLifecycles.has(name);
+  return lifecycleTails.has(name);
 }
 
 export type ContainerSourceLease = {
@@ -38,8 +36,6 @@ type PrivateContainer = ContainerProvenance & {
   terminated: boolean;
 };
 
-// Private history is established only at allocation. Registry rows and scope names
-// cannot prove exclusive access, including after a Gateway restart.
 const privateContainers = new Map<
   string,
   PrivateContainer | (ContainerProvenance & { kind: "stopped" })
@@ -113,8 +109,6 @@ async function stopRevokedPrivateContainer(
     return false;
   }
   releasePrivateContainer(key);
-  // Preserve physical proof and original grant history without retaining ended
-  // authority. A fresh record fences callbacks from the previous admission.
   privateContainers.set(key, {
     kind: "stopped",
     id: container.id,
@@ -146,17 +140,15 @@ function retainPrivateContainerSource(params: {
     container.sources.delete(owner.source);
     retained.unsubscribe();
     owner.release();
-    // Losing one device/source cannot stop another valid source using the same
-    // invitation. Grant revocation reaches every retained original source.
     if (container.sources.size > 0) {
       return;
     }
     container.revoked = true;
-    void sandboxContainerLifecycleQueue
-      .enqueue(params.name, () => stopRevokedPrivateContainer(params.engine, key, container))
-      .catch((error: unknown) =>
-        log.error(`Private sandbox revocation cleanup failed: ${String(error)}`),
-      );
+    void withSandboxContainerLifecycle(params.name, undefined, () =>
+      stopRevokedPrivateContainer(params.engine, key, container),
+    ).catch((error: unknown) =>
+      log.error(`Private sandbox revocation cleanup failed: ${String(error)}`),
+    );
   };
   owner.adopted = true;
   container.sources.set(owner.source, {
@@ -193,7 +185,6 @@ export function bindSandboxContainerSource(params: {
   retainPrivateContainerSource({ ...params, container });
 }
 
-/** Bound to one admitted lifetime; removal or a replacement never proves its termination. */
 export function captureSandboxContainerTermination(
   engine: SandboxContainerEngine,
   name: string,
@@ -211,23 +202,19 @@ export async function withSandboxContainerLifecycle<T>(
   operation: (source: ContainerSourceLease | undefined) => Promise<T>,
 ): Promise<T> {
   const source = retainContainerSource(authority);
-  pendingLifecycles.set(name, (pendingLifecycles.get(name) ?? 0) + 1);
   try {
-    return await sandboxContainerLifecycleQueue.enqueue(name, () => operation(source));
+    return await enqueueKeyedTask({
+      tails: lifecycleTails,
+      key: name,
+      task: () => operation(source),
+    });
   } finally {
-    const pending = pendingLifecycles.get(name)! - 1;
-    if (pending) {
-      pendingLifecycles.set(name, pending);
-    } else {
-      pendingLifecycles.delete(name);
-    }
     if (source && !source.adopted) {
       source.release();
     }
   }
 }
 
-/** Called under the lifecycle lock after the incoming admission is revalidated. */
 export async function admitSandboxContainerSource(params: {
   engine: SandboxContainerEngine;
   name: string;
@@ -263,8 +250,6 @@ export async function admitSandboxContainerSource(params: {
     return true;
   }
   if (container.revoked) {
-    // A request queued before revocation must settle the old lifetime before
-    // reusing its name. Awaiting a later queued callback here would deadlock.
     if (!(await stopRevokedPrivateContainer(params.engine, key, container))) {
       return false;
     }
@@ -275,8 +260,6 @@ export async function admitSandboxContainerSource(params: {
     }
     return true;
   } else if (!sameGrant) {
-    // Mixed grants, staff, and unknown history permanently disqualify this
-    // generation, even after their foreground work ends.
     releasePrivateContainer(key);
   } else {
     retainPrivateContainerSource({ ...params, container, owner: source });
@@ -295,13 +278,14 @@ export function releaseSandboxContainerSource(
   }
 }
 
-/** Removal shares allocation's queue and releases retained source custody only after success. */
+const REMOVE_TIMEOUT_MS = 2 * 60_000;
+
 export async function removeSandboxContainerRuntime(
   engine: SandboxContainerEngine,
   name: string,
-  generation?: { id: string | null; assertCurrent: () => void },
+  generation?: { id: string | null; assertCurrent: () => void; signal?: AbortSignal },
 ): Promise<void> {
-  await sandboxContainerLifecycleQueue.enqueue(name, async () => {
+  await withSandboxContainerLifecycle(name, undefined, async () => {
     generation?.assertCurrent();
     const key = containerAuthorityKey(engine, name);
     const retained = privateContainers.get(key);
@@ -322,7 +306,15 @@ export async function removeSandboxContainerRuntime(
       }
       return;
     }
-    const result = await execContainer(engine, ["rm", "-f", target], { allowFailure: true });
+    const timeout = generation?.signal ? undefined : AbortSignal.timeout(REMOVE_TIMEOUT_MS);
+    const result = await execContainer(engine, ["rm", "-f", target], {
+      allowFailure: true,
+      signal: generation?.signal ?? timeout,
+    }).catch((error: unknown) => {
+      throw timeout?.aborted
+        ? new Error(`${engine.displayName} did not answer in time while removing ${name}`)
+        : error;
+    });
     if (result.code !== 0) {
       const detail = result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`;
       if (!/No such (container|object)|does not exist/iu.test(detail)) {

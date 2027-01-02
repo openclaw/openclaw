@@ -1,8 +1,12 @@
 import type { SessionPublicShareSetResult } from "../../../../packages/gateway-protocol/src/index.js";
+import type {
+  SessionMemberMutationResult,
+  SessionMemberPermissionLevel,
+} from "../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type { GatewaySessionRow, SessionVisibility } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { t } from "../../i18n/index.ts";
-import { registerChatSessionOptionalEnglish } from "../../i18n/locales/en-chat-session-optional.ts";
+import { registerChatSessionSharingEnglish } from "../../i18n/locales/en-chat-session-sharing.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
@@ -13,7 +17,7 @@ import type {
   ChatSessionSharingState,
 } from "./components/chat-session-sharing-shared.tsx";
 
-registerEnglishCatalog(registerChatSessionOptionalEnglish);
+registerEnglishCatalog(registerChatSessionSharingEnglish);
 
 export async function setSessionPublicShare(
   scope: ChatPaneConnectionScope,
@@ -46,8 +50,6 @@ export async function setSessionPublicShare(
       return { status: "cancelled" };
     }
   }
-  // Confirmation can outlive a route, connection, or exact session instance.
-  // Never publish a replacement session under the previous consent.
   if (!callbacks.isCurrent() || !callbacks.access()) {
     return { status: "unavailable" };
   }
@@ -67,10 +69,14 @@ export async function setSessionPublicShare(
   callbacks.setState({
     loading: false,
     ...(previous?.result
-      ? { result: { ...previous.result, publicShare: result.publicShare } }
+      ? {
+          sessionId: previous.sessionId,
+          result: { ...previous.result, publicShare: result.publicShare },
+        }
       : {}),
   });
   showToast({
+    severity: "success",
     message: t(
       enabled ? "chat.sessionSharing.publicEnabled" : "chat.sessionSharing.publicDisabled",
     ),
@@ -88,6 +94,8 @@ export async function mutateSessionSharing(
     agentId?: string;
     visibility?: SessionVisibility;
     identityId?: string;
+    access?: SessionMemberPermissionLevel;
+    tool?: string;
   },
   callbacks: {
     agentId: string | undefined;
@@ -100,7 +108,6 @@ export async function mutateSessionSharing(
     outcome(): ChatSessionSharingOutcome;
   },
 ): Promise<ChatSessionSharingOutcome> {
-  // The interaction's code download can outlive its original write authority.
   if (
     !callbacks.isCurrent() ||
     !readSessionMethodAccess(scope.context.gateway.snapshot, {
@@ -111,9 +118,15 @@ export async function mutateSessionSharing(
     return { status: "unavailable" };
   }
   const agentId = callbacks.agentId;
-  await scope.client.request(method, params);
+  const result = await scope.client.request<Partial<SessionMemberMutationResult>>(method, params);
   if (!callbacks.isCurrent()) {
     return { status: "stale" };
+  }
+  if (result.workStop === "unconfirmed") {
+    showToast({
+      severity: "warning",
+      message: t("chat.sessionSharing.workStopUnconfirmed"),
+    });
   }
   const visibilityChanged = callbacks.visibilityChanged;
   if (!visibilityChanged) {

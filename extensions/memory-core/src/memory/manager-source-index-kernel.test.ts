@@ -529,7 +529,6 @@ describe("memory source index session delta", () => {
     };
   }
 
-  // Mirrors the publication producer: retained rows precede written rows.
   function writeDelta(
     value: Replacement,
     retainedLines: number[],
@@ -615,4 +614,22 @@ describe("memory source index session delta", () => {
       select("chunk_recall_metadata", "DISTINCT importance, triggers, project_key").all(),
     ).toEqual([{ importance: 9, triggers: "changed", project_key: "changed-project" }]);
   });
+});
+
+it("keeps a clean vector index when an excluded session has no source or chunks", () => {
+  markMemoryVectorIndexClean(conn);
+  const before = readDebt();
+  const removed = runSqliteImmediateTransactionSync(conn, () =>
+    new MemorySourceIndexKernel(conn, {
+      fts: store.fts,
+      vector: { enabled: true, available: false },
+      hasVectorTable: true,
+    }).deleteIfCurrent({
+      path: "sessions/main/excluded",
+      source: "sessions",
+      expectedHash: undefined,
+    }),
+  );
+  expect(readDebt()).toEqual(before);
+  expect(removed).toBe(false);
 });

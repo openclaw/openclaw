@@ -1,6 +1,5 @@
 import type { EditBodyInput } from "./body-edit-contract.js";
 import { splitsPair } from "./text-window.js";
-/** Exact range replacement; no fuzzy matches, implicit rebases or Unicode loss. */
 export function editBody(
   body: string,
   input: Pick<EditBodyInput, "start" | "end" | "replacement">,

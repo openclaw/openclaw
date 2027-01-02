@@ -1,4 +1,3 @@
-/** Doctor-only reader for the retired YAML-like heartbeat `tasks:` syntax. */
 import { parseDurationMs } from "../cli/parse-duration.js";
 
 export type LegacyHeartbeatTask = {
@@ -108,10 +107,6 @@ function unquoteTaskValue(value: string): string {
   return value.trim().replace(/^["']|["']$/g, "");
 }
 
-/**
- * Parses and marks removable task syntax in one pass. The same boundary decision
- * therefore owns both cron creation and the bytes Doctor may remove.
- */
 export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTaskDocument {
   const lines = tokenizeHeartbeatLines(content);
   const removedLineIndexes = new Set<number>();
@@ -136,11 +131,8 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
 
   for (const [index, line] of lines.entries()) {
     const trimmed = line.visible.trim();
-    // A bare marker is checklist text. Stray fields after it still need repair.
     hasTaskSyntax ||= hasTasksBlock && /^(?:- name:|interval:|prompt:)/.test(trimmed);
 
-    // Every visible marker starts a new block, including a marker immediately
-    // following another block with no intervening prose.
     if (trimmed === "tasks:") {
       finishCurrentTask();
       orphanEntryOpen = false;
@@ -154,8 +146,6 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
     }
 
     if (!trimmed) {
-      // Whitespace belongs to the task block. HTML comments are invisible to
-      // the parser but remain user-authored scratch and must survive migration.
       if (!line.raw.trim()) {
         removedLineIndexes.add(index);
       }
@@ -188,8 +178,6 @@ export function analyzeLegacyHeartbeatTasks(content: string): LegacyHeartbeatTas
       continue;
     }
 
-    // Any other visible non-empty line is surrounding scratch, even when it
-    // is indented. It ends the block and is preserved byte-for-byte.
     finishCurrentTask();
     orphanEntryOpen = false;
     inTasksBlock = false;

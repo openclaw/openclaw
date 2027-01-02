@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTestGatewayHttpServer } from "./http-server.test-support.js";
+import { createGatewayRequestContext } from "./server-request-context.js";
+import { makeContextParams } from "./server-request-context.test-support.js";
 
 const TEST_GATEWAY_TOKEN = "test-gateway-token-1234567890";
 let cfg: Record<string, unknown> = {};
@@ -14,11 +17,6 @@ vi.mock("./auth.js", () => ({
   authorizeHttpGatewayConnect: async () => ({ ok: true as const }),
 }));
 
-// mock-isolation: Supply loop policy without initializing the real agent tool runtime.
-vi.mock("../agents/agent-tools.js", () => ({
-  resolveToolLoopDetectionConfig: () => ({ warnAt: 3 }),
-}));
-
 // mock-isolation: Bypass unrelated agent hooks while retaining the HTTP denylist boundary.
 vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   runBeforeToolCallHook: async ({ params }: { params: unknown }) => ({
@@ -27,9 +25,9 @@ vi.mock("../agents/agent-tools.before-tool-call.js", () => ({
   }),
 }));
 
-// mock-isolation: Exercise the HTTP denylist with inert automation and Gateway tools.
+// mock-isolation: Exercise the HTTP denylist with inert automation, session, and Gateway tools.
 vi.mock("../agents/openclaw-tools.js", () => {
-  const tools = ["automations", "gateway"].map((name) => ({
+  const tools = ["automations", "gateway", "sessions_create", "sessions_spawn"].map((name) => ({
     name,
     parameters: { type: "object", properties: { action: { type: "string" } } },
     execute: async () => ({ ok: true, via: name }),
@@ -39,10 +37,12 @@ vi.mock("../agents/openclaw-tools.js", () => {
 
 const { handleToolsInvokeHttpRequest } = await import("./tools-invoke-http.js");
 
+const context = createGatewayRequestContext(makeContextParams());
 let url: string;
 const server = createTestGatewayHttpServer((req, res) =>
   handleToolsInvokeHttpRequest(req, res, {
     auth: { mode: "token", token: TEST_GATEWAY_TOKEN, allowTailscale: false },
+    resolveGatewayContext: () => context,
   }),
 );
 beforeAll(async () => {
@@ -69,6 +69,15 @@ it.each([
     checks: [
       ["gateway", 404],
       ["cron", 404],
+      ["sessions_create", 404],
+    ],
+  },
+  {
+    name: "explicit session creation allow leaves spawning blocked",
+    config: { gateway: { tools: { allow: ["sessions_create"] } } },
+    checks: [
+      ["sessions_create", 200],
+      ["sessions_spawn", 404],
     ],
   },
   {
@@ -86,8 +95,10 @@ it.each([
   },
 ] as const)("HTTP tool denylist: $name", async ({ config, checks }) => {
   cfg = config;
-  for (const [tool, status] of checks) {
-    const scopes = tool === "cron" ? "operator.admin" : "operator.write";
-    expect((await invoke(tool, scopes)).status).toBe(status);
-  }
+  await withOpenClawTestState({ label: "tools-invoke-cron-denylist" }, async () => {
+    for (const [tool, status] of checks) {
+      const scopes = tool === "cron" ? "operator.admin" : "operator.write";
+      expect((await invoke(tool, scopes)).status).toBe(status);
+    }
+  });
 });

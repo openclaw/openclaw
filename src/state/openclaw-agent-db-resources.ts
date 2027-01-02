@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
+import { threadId } from "node:worker_threads";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
@@ -6,11 +8,14 @@ import {
   registerAgentDatabaseReaderCloser,
 } from "../infra/agent-database-readers.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import { getGatewayShutdownCleanupSignal } from "../process/gateway-work-admission.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { reserveAgentCreationClaimAdmission } from "./agent-creation-claim.js";
 import { AgentDatabaseExecutionAdmissionClosedError } from "./agent-database-admission-error.js";
 import { captureAgentDeletionResourceOwner } from "./agent-deletion-cleanup.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
+import type { AgentDatabaseExecutionFileIdentity } from "./openclaw-agent-execution-identity.types.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 
 export type OpenClawAgentDatabaseAsyncResource = {
@@ -18,7 +23,7 @@ export type OpenClawAgentDatabaseAsyncResource = {
   path: string;
   revoke: () => void;
   close: () => Promise<void>;
-  /** A native executor retains its database lease until dependent readers and publications settle. */
+  retireBeforeIdleWriter?: true;
   retireAfterResources?: true;
 };
 export type OpenClawAgentDatabaseReadCandidateResource = Omit<
@@ -42,6 +47,7 @@ const resources = resolveGlobalSingleton<{
   active: Set<AgentDatabaseResource>;
   closing: Map<AgentDatabaseResource, Promise<void> | undefined>;
   selections: Map<AgentDatabaseCloseSelection, Promise<unknown> | undefined>;
+  shutdowns?: WeakMap<AbortSignal, Map<string, PendingCheckpoint>>;
   onRelease?: (resource: AgentDatabaseResource) => void;
 }>(Symbol.for("openclaw.agentDatabaseAsyncResources"), () => ({
   active: new Set<AgentDatabaseResource>(),
@@ -49,25 +55,25 @@ const resources = resolveGlobalSingleton<{
   selections: new Map<AgentDatabaseCloseSelection, Promise<unknown> | undefined>(),
 }));
 
-/** Query existing close custody without admitting or revoking another resource. */
 export function hasOpenClawAgentDatabaseAsyncResources(
   selection?: AgentDatabaseCloseSelection,
+  options?: { beforeIdleWriter: true },
 ): boolean {
   return selection
-    ? [...resources.active, ...resources.closing.keys()].some((resource) =>
-        matchesAgentDatabaseClose(selection, resource),
+    ? [...resources.active, ...resources.closing.keys()].some(
+        (resource) =>
+          (!options?.beforeIdleWriter || resource.retireBeforeIdleWriter) &&
+          matchesAgentDatabaseClose(selection, resource),
       )
     : resources.active.size > 0 || resources.closing.size > 0;
 }
 
-/** The writable lifecycle owns idle handles; retirement only notifies that owner. */
 export function registerAgentDatabaseResourceReleaseHandler(
   onRelease: (resource: AgentDatabaseResource) => void,
 ): void {
   resources.onRelease = onRelease;
 }
 
-/** Observe a full close without admitting a reader into its retiring lifetime. */
 export function isAgentDatabaseClosing(
   target: Pick<OpenClawAgentDatabaseAsyncResource, "agentId" | "path">,
 ): boolean {
@@ -75,6 +81,44 @@ export function isAgentDatabaseClosing(
   return [...resources.selections.keys()].some((selection) =>
     matchesAgentDatabaseClose(selection, owned),
   );
+}
+
+export function listClosingAgentDatabaseTargets(): {
+  hasGlobalFence: boolean;
+  agentIds: ReadonlySet<string>;
+  paths: ReadonlySet<string>;
+  pathOnlyPaths: ReadonlySet<string>;
+  rootPaths: ReadonlySet<string>;
+} {
+  let hasGlobalFence = false;
+  const agentIds = new Set<string>();
+  const paths = new Set<string>();
+  const pathOnlyPaths = new Set<string>();
+  const rootPaths = new Set<string>();
+  for (const selection of resources.selections.keys()) {
+    if (
+      selection.agentId === undefined &&
+      selection.path === undefined &&
+      selection.rootPath === undefined
+    ) {
+      hasGlobalFence = true;
+      continue;
+    }
+    if (selection.agentId !== undefined) {
+      agentIds.add(normalizeAgentId(selection.agentId));
+    }
+    if (selection.path !== undefined) {
+      const resolvedPath = path.resolve(selection.path);
+      paths.add(resolvedPath);
+      if (selection.agentId === undefined) {
+        pathOnlyPaths.add(resolvedPath);
+      }
+    }
+    if (selection.rootPath !== undefined) {
+      rootPaths.add(path.resolve(selection.rootPath));
+    }
+  }
+  return { hasGlobalFence, agentIds, paths, pathOnlyPaths, rootPaths };
 }
 
 export { matchesAgentDatabaseReadCandidatePath };
@@ -121,7 +165,6 @@ export function matchesAgentDatabaseClose(
   );
 }
 
-/** Register before admitting a Worker; revocation is synchronous, native drainage is joined. */
 export function registerOpenClawAgentDatabaseAsyncResource(
   resource: OpenClawAgentDatabaseAsyncResource,
   creationOptions?: OpenClawAgentDatabaseOptions,
@@ -132,7 +175,6 @@ export function registerOpenClawAgentDatabaseAsyncResource(
   );
 }
 
-/** Native readers close synchronously, so successful retirement leaves no asynchronous barrier. */
 export function registerOpenClawAgentDatabaseSyncResource(
   resource: Omit<OpenClawAgentDatabaseAsyncResource, "close"> & { close: () => void },
 ): () => void {
@@ -145,7 +187,6 @@ export function registerOpenClawAgentDatabaseSyncResource(
   });
 }
 
-/** Retain discovery until the known owner is registered, then release this candidate. */
 export function registerOpenClawAgentDatabaseReadCandidateResource(
   resource: OpenClawAgentDatabaseReadCandidateResource,
 ): () => void {
@@ -182,7 +223,6 @@ function registerAgentDatabaseResource(
   return unregister;
 }
 
-/** Fresh native opens and resource registrations share the same close custody. */
 export function assertAgentDatabaseResourceAdmission(
   owned: Parameters<typeof matchesAgentDatabaseClose>[1],
 ): void {
@@ -242,7 +282,6 @@ function closeAgentDatabaseResource(
           resources.onRelease?.(resource);
         },
         () => {
-          // Keep exact custody even if the actor unregisters while its close fails.
           resources.closing.set(resource, undefined);
         },
       )
@@ -251,7 +290,6 @@ function closeAgentDatabaseResource(
   if (onCloseError) {
     void operation.catch((error: unknown) => onCloseError(resource.path, error)).catch(() => {});
   }
-  // Retain closing custody before revocation can synchronously attempt admission.
   resource.revoke();
   return operation;
 }
@@ -260,6 +298,7 @@ export function revokeAgentDatabaseResources(
   selection: AgentDatabaseCloseSelection,
   onCloseError?: (pathname: string, error: unknown) => void,
 ): Promise<void>[] {
+  discardAgentShutdownCheckpoint(selection);
   const closing = new Set([...resources.active, ...resources.closing.keys()]);
   const pending: Promise<void>[] = [];
   for (const resource of closing) {
@@ -271,12 +310,96 @@ export function revokeAgentDatabaseResources(
   return pending;
 }
 
+type PendingCheckpoint = {
+  agentId: string;
+  path: string;
+  aliases: readonly string[];
+  finish?: () => Promise<void>;
+};
+
+export function discardAgentShutdownCheckpoint(selection: AgentDatabaseCloseSelection) {
+  const pending = resources.shutdowns?.get(getGatewayShutdownCleanupSignal());
+  if (!pending) {
+    return;
+  }
+  for (const entry of pending.values()) {
+    if (
+      entry.aliases.some((alias) =>
+        matchesAgentDatabaseClose(selection, { agentId: entry.agentId, path: alias }),
+      )
+    ) {
+      pending.delete(entry.path);
+    }
+  }
+}
+
+export function trackAgentShutdownCheckpoint(
+  agentId: string,
+  pathname: string,
+  aliases: readonly string[],
+  finish: (identity: AgentDatabaseExecutionFileIdentity) => Promise<void>,
+) {
+  const shutdown = getGatewayShutdownCleanupSignal();
+  if (!shutdown.aborted) {
+    return undefined;
+  }
+  resources.shutdowns ??= new WeakMap();
+  const pending = resources.shutdowns.get(shutdown) ?? new Map<string, PendingCheckpoint>();
+  resources.shutdowns.set(shutdown, pending);
+  const entry: PendingCheckpoint = { agentId, path: pathname, aliases };
+  pending.set(pathname, entry);
+  return (identity?: AgentDatabaseExecutionFileIdentity) => {
+    if (identity) {
+      entry.finish = finish.bind(undefined, identity);
+    } else if (pending.get(pathname) === entry) {
+      pending.delete(pathname);
+    }
+  };
+}
+
+export async function finishAgentShutdownCheckpoints(
+  selection: AgentDatabaseCloseSelection,
+): Promise<void> {
+  const pending = resources.shutdowns?.get(getGatewayShutdownCleanupSignal());
+  if (!pending) {
+    return;
+  }
+  const results = await Promise.allSettled(
+    [...pending.values()]
+      .filter((entry) => matchesAgentDatabaseClose(selection, entry))
+      .map(async (entry) => {
+        pending.delete(entry.path);
+        await entry.finish?.();
+      }),
+  );
+  const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  if (errors.length) {
+    throw new AggregateError(errors, "Agent database final checkpoint failed");
+  }
+}
+
+export function closeDrainedAgentCheckpointWorker(
+  agentId: string,
+  pathname: string,
+  close: () => Promise<void>,
+): Promise<void> {
+  return closeAgentDatabaseResource({
+    agentId,
+    path: pathname,
+    ownership: "known",
+    retireAfterResources: true,
+    revoke() {},
+    close,
+  });
+}
+
 export async function drainAgentDatabaseResources<T>(
   selection: AgentDatabaseCloseSelection,
   closeNative: () => Promise<T>,
   cleanupOwner?: object,
 ): Promise<T> {
   return withAgentDatabaseCloseFence(selection, async () => {
+    const startedAt = performance.now();
     const selected = [...new Set([...resources.active, ...resources.closing.keys()])].filter(
       (resource) =>
         matchesAgentDatabaseClose(selection, resource) &&
@@ -284,7 +407,6 @@ export async function drainAgentDatabaseResources<T>(
     );
     const nativeOwners = selected.filter((resource) => resource.retireAfterResources);
     for (const resource of nativeOwners) {
-      // Retain exact failed-close custody before revocation can cause another admission.
       if (!resources.closing.has(resource)) {
         resources.closing.set(resource, undefined);
       }
@@ -295,6 +417,7 @@ export async function drainAgentDatabaseResources<T>(
         .filter((resource) => !resource.retireAfterResources)
         .map((resource) => closeAgentDatabaseResource(resource)),
     );
+    const resourcesDoneAt = performance.now();
     const errors = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
@@ -304,17 +427,31 @@ export async function drainAgentDatabaseResources<T>(
     const nativeResults = await Promise.allSettled(
       nativeOwners.map((resource) => closeAgentDatabaseResource(resource)),
     );
+    const workersDoneAt = performance.now();
     const nativeErrors = nativeResults.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
     if (nativeErrors.length > 0) {
       throw new AggregateError(nativeErrors, "Agent database native retirement failed");
     }
-    return closeNative();
+    const result = await closeNative();
+    const totalMs = performance.now() - startedAt;
+    if (totalMs >= 500 && selection.path) {
+      const db = createHash("sha256").update(selection.path).digest("hex").slice(0, 16);
+      const phases = {
+        totalMs: Math.round(totalMs),
+        resourceJoinMs: Math.round(resourcesDoneAt - startedAt),
+        workerJoinMs: Math.round(workersDoneAt - resourcesDoneAt),
+        nativeOwnerMs: Math.round(totalMs - (workersDoneAt - startedAt)),
+      };
+      createSubsystemLogger("state/agent-db").info(
+        `agent database close settled: agent=${selection.agentId ?? selected.find((resource) => resource.ownership === "known")?.agentId ?? "unknown"}; db=${db}; thread=${threadId}; close=${JSON.stringify(phases)}`,
+      );
+    }
+    return result;
   });
 }
 
-/** Keep the complete selection fenced while its physical databases retire independently. */
 export async function withAgentDatabaseCloseFence<T>(
   selection: AgentDatabaseCloseSelection,
   close: (resourcePaths: readonly string[]) => Promise<T>,
@@ -326,7 +463,6 @@ export async function withAgentDatabaseCloseFence<T>(
       .filter((resource) => matchesAgentDatabaseClose(ownedSelection, resource))
       .map((resource) => resource.path);
     const operation = close(resourcePaths);
-    // Teardown joins the real native close, without a separate completion mirror.
     resources.selections.set(ownedSelection, operation);
     return await operation;
   } finally {

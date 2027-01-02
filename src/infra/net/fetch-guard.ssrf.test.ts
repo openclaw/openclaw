@@ -39,7 +39,15 @@ vi.mock("../../logger.js", async (original) => ({
   ...(await original<typeof import("../../logger.js")>()),
   logWarn: logWarnMock,
 }));
-vi.mock("node:dns/promises", { spy: true });
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: vi.fn(actual.lookup),
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 vi.mock("node:net", async (original) => ({
   ...(await original<typeof import("node:net")>()),
   getDefaultAutoSelectFamily: () => true,
@@ -224,6 +232,17 @@ describe("guarded fetch policy", () => {
     (_name, options, error) => rejectBeforeFetch(options, error),
   );
 
+  it("follows same-origin redirects until a same-origin request leaves its origin", async () => {
+    const fetchImpl = fetchSequence(
+      redirectResponse("/catalog"),
+      redirectResponse("https://other.example/models"),
+    );
+    await expect(guardedRequest(fetchImpl, { init: { mode: "same-origin" } })).rejects.toThrow(
+      "Cross-origin redirect refused",
+    );
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it("does not carry exact-origin trust across a redirect to another private port", async () => {
     const fetchImpl = vi.fn().mockResolvedValueOnce(redirectResponse("http://127.0.0.1:11435/"));
     await expect(
@@ -311,6 +330,32 @@ describe("guarded fetch policy", () => {
 });
 
 describe("redirect boundaries", () => {
+  it.each([301, 302, 303, 307, 308])(
+    "returns a manual %s response without visiting its target",
+    async (status) => {
+      const response = new Response("redirect", {
+        status,
+        headers: { location: "http://127.0.0.1/private" },
+      });
+      const fetchImpl = fetchSequence(response);
+      const result = await guardedRequest(fetchImpl, {
+        returnRedirectResponse: true,
+        maxRedirects: 0,
+      });
+      try {
+        expect(result.finalUrl).toBe(publicUrl);
+        expect(result.response.status).toBe(status);
+        expect(result.response.headers.get("location")).toBe("http://127.0.0.1/private");
+        expect((await readResponseWithLimit(result.response, 32)).toString("utf8")).toBe(
+          "redirect",
+        );
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      } finally {
+        await result.release();
+      }
+    },
+  );
+
   it.each([
     [303, "PUT", false, false, "GET", undefined],
     [308, "POST", true, false, "POST", undefined],
@@ -342,34 +387,43 @@ describe("redirect boundaries", () => {
     },
   );
 
-  it("strips sensitive headers and symbols across origins without mutating caller headers", async () => {
-    const headers = {
-      Authorization: "Bearer secret",
-      Cookie: "session=abc",
-      Cookie2: "legacy=1",
-      "Proxy-Authorization": "Basic secret",
-      "X-Api-Key": "secret",
-      "Private-Token": "secret",
-      "X-Trace": "1",
-      Accept: "application/json",
-      "Content-Type": "application/json",
-      "User-Agent": "OpenClaw-Test/1.0",
-    };
-    Object.defineProperty(headers, Symbol("sensitiveHeaders"), {
-      value: new Set(["authorization"]),
-      enumerable: false,
-    });
-    const fetchImpl = redirectFetch("https://cdn.example/asset");
-    const result = await guardedRequest(fetchImpl, { init: { headers } });
-    expect(Object.getOwnPropertySymbols(recordedCall(fetchImpl.mock.calls)[1].headers)).toEqual([]);
-    expect(Object.getOwnPropertySymbols(headers)).toHaveLength(1);
-    expect(Object.fromEntries(new Headers(secondInit(fetchImpl).headers))).toEqual({
-      accept: "application/json",
-      "content-type": "application/json",
-      "user-agent": "OpenClaw-Test/1.0",
-    });
-    await result.release();
-  });
+  it.each([false, true])(
+    "strips sensitive headers across origins without mutating caller headers (symbols=%s)",
+    async (withSymbols) => {
+      const headers = {
+        Authorization: "Bearer secret",
+        Cookie: "session=abc",
+        Cookie2: "legacy=1",
+        "Proxy-Authorization": "Basic secret",
+        "X-Api-Key": "secret",
+        "Private-Token": "secret",
+        "X-Trace": "1",
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "OpenClaw-Test/1.0",
+      };
+      const originalHeaders = { ...headers };
+      if (withSymbols) {
+        Object.defineProperty(headers, Symbol("sensitiveHeaders"), {
+          value: new Set(["authorization"]),
+          enumerable: false,
+        });
+      }
+      const fetchImpl = redirectFetch("https://cdn.example/asset");
+      const result = await guardedRequest(fetchImpl, { init: { headers } });
+      expect(Object.getOwnPropertySymbols(recordedCall(fetchImpl.mock.calls)[1].headers)).toEqual(
+        [],
+      );
+      expect(headers).toEqual(originalHeaders);
+      expect(Object.getOwnPropertySymbols(headers)).toHaveLength(withSymbols ? 1 : 0);
+      expect(Object.fromEntries(new Headers(secondInit(fetchImpl).headers))).toEqual({
+        accept: "application/json",
+        "content-type": "application/json",
+        "user-agent": "OpenClaw-Test/1.0",
+      });
+      await result.release();
+    },
+  );
 
   it("never restores authorization on an HTTPS-to-HTTP downgrade", async () => {
     const fetchImpl = redirectFetch("http://cdn.example/asset");
@@ -509,7 +563,6 @@ describe("redirect boundaries", () => {
     );
     const signal = await started.promise;
 
-    // Keep the deadline/cleanup ordering independent of event-loop starvation.
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledOnce();
@@ -544,6 +597,29 @@ describe("proxy routing and trust", () => {
       expect(proxyAgentCtor).toHaveBeenCalledTimes(proxy ? 1 : 0);
       expect(fetchImpl).toHaveBeenCalledOnce();
       expectDispatch(proxy ? proxyAgentCtor : agentCtor, "https://public.example", "/resource");
+      await result.release();
+    },
+  );
+
+  it.each(["trusted_env_proxy", "configured"] as const)(
+    "uses the scoped upstream proxy on each %s hop without opening the relay",
+    async (mode) => {
+      clearProxyEnv();
+      vi.stubEnv("HTTPS_PROXY", "http://127.0.0.1:7799");
+      installRuntime();
+      const lookupFn = createPublicLookup();
+      const fetchImpl = redirectFetch("https://cdn.example/asset");
+      const result = await guardedRequest(fetchImpl, {
+        lookupFn,
+        ...(mode === "configured" ? { dispatcherPolicy: { mode: "env-proxy" } } : { mode }),
+        proxyEnv: { HTTPS_PROXY: "http://upstream.example.test:8080" },
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(proxyAgentCtor).toHaveBeenCalledTimes(2);
+      for (const [options] of proxyAgentCtor.mock.calls) {
+        expect(options).toMatchObject({ uri: "http://upstream.example.test:8080" });
+      }
+      expect(lookupFn).toHaveBeenCalledTimes(mode === "configured" ? 2 : 0);
       await result.release();
     },
   );

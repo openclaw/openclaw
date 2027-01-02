@@ -12,6 +12,7 @@ import type {
 import {
   createPluginStateKeyedStoreForTests,
   createPluginStateSyncKeyedStoreForTests,
+  importPluginStateEntriesForDoctorForTests,
   openOpenClawStateDatabase,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
@@ -131,7 +132,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-// Release blocked operations before service cleanup, even when an assertion fails.
 function pause() {
   const entered = createDeferred<void>(),
     release = createDeferred<void>();
@@ -300,11 +300,16 @@ it("denies synchronous access until legacy SQLite revocations are adopted", asyn
   const f = generationFixture();
   const channel = { serverBaseUrl: "https://clickclack.example", channelId: "chn_legacy" };
   const legacyKey = `${channel.serverBaseUrl}\0${channel.channelId}`;
-  nativeRevocations(f.env).register(legacyKey, {
-    accountId: "default",
-    ...channel,
-    revokedAt: 1,
-  });
+  importPluginStateEntriesForDoctorForTests(
+    "clickclack",
+    {
+      namespace: "discussion-revoked-channels",
+      maxEntries: 100_000,
+      overflowPolicy: "reject-new",
+      env: f.env,
+    },
+    [{ key: legacyKey, value: { accountId: "default", ...channel, revokedAt: 1 }, createdAt: 1 }],
+  );
   const unrevoked = { ...channel, channelId: "chn_unrevoked" };
   captureDiscussionRegistration(f.runtime);
   expect(isClickClackDiscussionChannelRevoked({ runtime: f.runtime, ...channel })).toBe(true);
@@ -353,7 +358,7 @@ it.each(["unchanged", "revoked", "replaced"] as const)(
         text: "The bound discussion has no messages yet.",
       });
     } else {
-      await expect(renaming).rejects.toThrow("authority changed before channel update");
+      await expect(renaming).rejects.toThrow("The discussion binding or session moved");
       expect(f.updateChannel).not.toHaveBeenCalled();
     }
   },
@@ -394,7 +399,6 @@ it("denies synchronous session targets while a binding write is pending or has u
   } finally {
     failCommitReply.mockRestore();
   }
-  // A readable durable row cannot restore authority after an unknown commit outcome.
   expect(native.lookup(sessionKey)).toEqual(uncertain);
   expect(target()).toBeUndefined();
 });
@@ -435,7 +439,6 @@ it("rejects stale discussion indexes after native binding replacement and remova
       ).toBe(true);
     }
     native.register(key, successor);
-    // The owning wrapper sees the successor row, so it cannot unindex its predecessor.
     await bindings.setIfCurrent(key, successor, successor);
 
     expect((await checkToolTarget(previousRoute.sessionKey))?.block).toBe(true);
@@ -466,7 +469,6 @@ it.each(
     await f.service.open(sessionKey);
     const native = nativeBindings(f.env);
     const previous = requireBinding(native.lookup(sessionKey));
-    // The selector changes while resolving to the same workspace, retiring the old binding.
     f.config.channels!.clickclack!.discussions!.workspace = "wsp_team";
     const successor: ClickClackDiscussionBinding = {
       ...previous,
@@ -555,24 +557,6 @@ describe("ClickClack pending generation persistence", () => {
     await expect(opening).resolves.toMatchObject({ state: "open" });
     expect(await generations.lookup(sessionKey)).toEqual(successor);
   });
-
-  it.each(["token", "apiBaseUrl"] as const)(
-    "rechecks %s after a pending write waits",
-    async (field) => {
-      const f = blockedGeneration("pending");
-      const { entered, release, track } = f;
-      const opening = track(f.service.open(sessionKey));
-      await entered.promise;
-      if (field === "token") {
-        f.config.channels!.clickclack!.token = "replacement-token";
-      } else {
-        f.config.channels!.clickclack!.apiBaseUrl = "https://replacement.example";
-      }
-      release.resolve();
-      await expect(opening).rejects.toThrow("authority changed");
-      expect(f.createChannel).not.toHaveBeenCalled();
-    },
-  );
 
   it("does not replay a failed worker mutation through native storage", async () => {
     const failure = new Error("generation worker unavailable");

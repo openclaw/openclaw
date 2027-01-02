@@ -1,4 +1,3 @@
-/** Serializes run-owned transcript callbacks and bounds teardown settlement. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "../../../infra/errors.js";
 import { runWithAsyncStore } from "../../../shared/async-store.js";
@@ -20,7 +19,6 @@ const lifecycleOwners = new AsyncLocalStorage<LifecycleOwner>();
 
 export type EmbeddedAttemptTranscriptLifecycle = {
   withTranscriptWrite<T>(run: () => Promise<T> | T): Promise<T>;
-  /** Retire callbacks after the actual drain, including when owner release fails. */
   beginCleanup(onDrained?: () => void): Promise<void>;
   dispose(): Promise<void>;
 };
@@ -28,7 +26,6 @@ export type EmbeddedAttemptTranscriptLifecycle = {
 export function createEmbeddedAttemptTranscriptLifecycle(params: {
   runId?: string;
   sessionId?: string;
-  /** Release retained owners after accepted descendants settle, even after a teardown timeout. */
   onDrained?: () => void | Promise<void>;
 }): EmbeddedAttemptTranscriptLifecycle {
   let disposed = false;
@@ -37,7 +34,6 @@ export function createEmbeddedAttemptTranscriptLifecycle(params: {
   let disposePromise: Promise<void> | undefined;
   let pendingWrites = 0;
   const attempt = Symbol("transcript-attempt");
-  // Writes may enter another attempt's lifecycle before re-entering this one.
   const currentOwner = (): LifecycleOwner | undefined => {
     for (let owner = lifecycleOwners.getStore(); owner; owner = owner.parent) {
       if (owner.attempt === attempt) {
@@ -96,9 +92,7 @@ export function createEmbeddedAttemptTranscriptLifecycle(params: {
     ) {
       try {
         primaryError.cause = drainError;
-      } catch {
-        // Frozen callback errors remain primary; drain failure is secondary.
-      }
+      } catch {}
     }
     const failure = primaryError ?? drainError;
     if (failure !== undefined) {
@@ -146,8 +140,6 @@ export function createEmbeddedAttemptTranscriptLifecycle(params: {
     if (currentOwner()?.active) {
       throw new Error("cannot start attempt cleanup inside a transcript write callback");
     }
-    // Accepted descendants retain their owner until the drain settles, even when
-    // the bounded teardown budget expires. Cleanup never disables the shared carrier.
     cleanupDrain ??= settleWithinTeardownBudget(
       serializeLifecycle(async () => {
         currentOwner()!.active = false;

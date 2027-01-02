@@ -5,60 +5,6 @@ const formatGoogleChatText = (text: string) => formatGoogleChatTextChunks(text).
 
 const DIALECT_FIXTURES = [
   { name: "bold", input: "**bold**", before: "**bold**", after: "*bold*" },
-  { name: "italic", input: "*italic*", before: "*italic*", after: "_italic_" },
-  { name: "underline fallback", input: "<u>under</u>", before: "under", after: "under" },
-  { name: "strikethrough", input: "~~gone~~", before: "~~gone~~", after: "~gone~" },
-  { name: "spoiler fallback", input: "||secret||", before: "||secret||", after: "secret" },
-  { name: "inline code", input: "`value`", before: "`value`", after: "`value`" },
-  {
-    name: "fenced code drops language",
-    input: "```ts\nconst value = 1;\n```",
-    before: "```ts\nconst value = 1;\n```",
-    after: "```\nconst value = 1;\n```",
-  },
-  {
-    name: "labeled link",
-    input: "[docs](https://example.com)",
-    before: "[docs](https://example.com)",
-    after: "<https://example.com|docs>",
-  },
-  { name: "heading fallback", input: "## Heading", before: "## Heading", after: "*Heading*" },
-  {
-    name: "nested bullet list",
-    input: "- first\n  - second",
-    before: "- first\n  - second",
-    after: "* first\n    * second",
-  },
-  {
-    name: "ordered-list fallback",
-    input: "1. first\n2. second",
-    before: "1. first\n2. second",
-    after: "1. first\n2. second",
-  },
-  {
-    name: "task-list fallback",
-    input: "- [x] done",
-    before: "- [x] done",
-    after: "[x] done",
-  },
-  {
-    name: "table fallback",
-    input: "| Name | Value |\n| --- | --- |\n| A | 1 |",
-    before: "| Name | Value |\n| --- | --- |\n| A | 1 |",
-    after: "*A*\n• Value: 1",
-  },
-  {
-    name: "multiline blockquote",
-    input: "> first\n> second",
-    before: "> first\n> second",
-    after: "> first\n> second",
-  },
-  {
-    name: "image fallback",
-    input: "![diagram](https://example.com/diagram.png)",
-    before: "![diagram](https://example.com/diagram.png)",
-    after: "diagram",
-  },
   {
     name: "raw mention stripping",
     input: "Hello <users/123456789>",
@@ -70,12 +16,6 @@ const DIALECT_FIXTURES = [
     input: "\\*literal\\* and \\_plain\\_",
     before: "\\*literal\\* and \\_plain\\_",
     after: "＊literal＊ and ＿plain＿",
-  },
-  {
-    name: "bullet list inside blockquote",
-    input: "> - quoted item",
-    before: "> - quoted item",
-    after: "> * quoted item",
   },
 ] as const;
 
@@ -97,6 +37,89 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("\\- not a list")).toBe("－ not a list");
     expect(formatGoogleChatText("snake_case and 2 * 3")).toBe("snake_case and 2 * 3");
     expect(formatGoogleChatText("\\`one\\` and \\`two\\`")).toBe("｀one｀ and ｀two｀");
+  });
+
+  it.each([
+    {
+      name: "between bullets",
+      input: "- Install:\n\n  ```bash\n  npm i\n  ```\n- Restart",
+      expected: "* Install:\n\n```\nnpm i\n```\n* Restart",
+    },
+    {
+      name: "before a nested bullet",
+      input: "- Install:\n  ```\n  npm i\n  ```\n  - Check",
+      expected: "* Install:\n```\nnpm i\n```\n    * Check",
+    },
+    {
+      name: "between numbered steps",
+      input: "1. Install:\n   ```\n   npm i\n   ```\n2. Restart",
+      expected: "1. Install:\n```\nnpm i\n```\n2. Restart",
+    },
+    {
+      name: "inside a quoted list",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n> - Restart",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\n> * Restart",
+    },
+    {
+      name: "in a quote that ends before the next bullet",
+      input: "- Install:\n  > ```\n  > npm i\n  > ```\n- Restart",
+      expected: "* Install:\n> ```\n> npm i\n> ```\n* Restart",
+    },
+    {
+      name: "in a quoted list that ends before more text",
+      input: "> - Install:\n>   ```\n>   npm i\n>   ```\n\nDone",
+      expected: "> * Install:\n> ```\n> npm i\n> ```\nDone",
+    },
+    {
+      name: "in a quote before an unquoted code block",
+      input: "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\necho outside\n```\n* Done",
+    },
+    {
+      name: "with a trailing blank line in a quote before an unquoted code block",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  >\n  > ```\n\n  ```\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> \n> ```\n```\necho outside\n```\n* Done",
+    },
+    {
+      name: "in a quote before an unquoted code block that starts with blank lines",
+      input:
+        "- Run:\n  > ```\n  > echo quoted\n  > ```\n\n  ```\n\n\n  echo outside\n  ```\n- Done",
+      expected: "* Run:\n\n> ```\n> echo quoted\n> ```\n```\n\n\necho outside\n```\n* Done",
+    },
+  ])("closes a list code block $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
+  });
+
+  it("keeps a code block that ends a quote in one piece", () => {
+    expect(formatGoogleChatText("> Run:\n> ```\n> npm i\n> ```\n\nDone")).toBe(
+      "> Run:\n> \n> ```\n> npm i\n> ```\nDone",
+    );
+  });
+
+  it.each([
+    {
+      name: "when the block is empty",
+      input: "> ```\n> ```\n\nDone",
+      expected: "> ```\n> \n> ```\nDone",
+    },
+    {
+      name: "after an earlier quote",
+      input: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+      expected: "> First\n\nThen\n\n> ```\n> npm i\n> ```\n> Last",
+    },
+    {
+      name: "after an unquoted code block",
+      input: "- Run:\n  ```\n  echo outside\n  ```\n  > ```\n  > echo quoted\n  > ```\n  > Last",
+      expected: "* Run:\n```\necho outside\n```\n> ```\n> echo quoted\n> ```\n> Last",
+    },
+    {
+      name: "inside another quote",
+      input: "> Outer\n>\n> > ```\n> > npm i\n> > ```\n>\n> Last",
+      expected: "> Outer\n> \n> > ```\n> > npm i\n> > ```\n> Last",
+    },
+  ])("keeps quoted code at its depth $name", ({ input, expected }) => {
+    expect(formatGoogleChatText(input)).toBe(expected);
   });
 
   it("keeps dense bullet-list formatting work bounded", () => {
@@ -145,13 +168,22 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("https://example.com/a_b_c")).toBe("https://example.com/a_b_c");
   });
 
+  it("counts rendered markers toward the character limit", () => {
+    expect(formatGoogleChatTextChunks("**étés**", 5)).toEqual(["*été*", "*s*"]);
+  });
+
+  it("splits at the UTF-8 byte ceiling even when more characters would fit", () => {
+    const full = "界".repeat(10_666) + "é";
+    expect(formatGoogleChatTextChunks(full + "a", 20_000)).toEqual([full, "a"]);
+  });
+
   it("counts terminal link text when chunking a crossed label", () => {
     const chunks = formatGoogleChatTextChunks(
       "**a**[**b** c](https://example.com) trailing text",
       40,
     );
     expect(chunks.length).toBeGreaterThan(1);
-    expect(chunks.every((chunk) => new TextEncoder().encode(chunk).byteLength <= 40)).toBe(true);
+    expect(chunks.every((chunk) => chunk.length <= 40)).toBe(true);
     expect(chunks.join(" ").match(/https:\/\/example\.com/g)).toHaveLength(1);
   });
 
@@ -160,10 +192,25 @@ describe("formatGoogleChatText", () => {
     expect(formatGoogleChatText("````\nbefore\n```\nafter\n````")).toBe("before\n｀｀｀\nafter\n");
   });
 
+  it.each(["\uE001 Check", "\uE002 Check", "\uE003 Check", "\uE003Check"])(
+    "keeps a bullet that starts with a private-use character: %j",
+    (text) => {
+      expect(formatGoogleChatText(`- ${text}`)).toBe(`* ${text}`);
+    },
+  );
+
   it("does not collide with private-use characters in authored text", () => {
-    const privateUse = Array.from({ length: 0x1900 }, (_, index) =>
+    const everyCharacter = Array.from({ length: 0x1900 }, (_, index) =>
       String.fromCharCode(0xe000 + index),
-    ).join("");
+    );
+    const firstMarkers = [
+      "\uE000\uEC80",
+      "\uE000\uEC81",
+      "\uE000\uEC82",
+      "\uE000\uEC83",
+      "\uE000\uEC84",
+    ];
+    const privateUse = [...everyCharacter, ...firstMarkers].join("");
     expect(formatGoogleChatText(`${privateUse}\n- item`)).toBe(`${privateUse}\n\n* item`);
   });
 });

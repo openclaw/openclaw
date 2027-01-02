@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { GATEWAY_SERVER_CAPS } from "../../../packages/gateway-protocol/src/server-capabilities.js";
 import { captureControlUiE2eFailureDiagnostics } from "../test-helpers/control-ui-e2e.ts";
 import {
   confirmIme,
@@ -46,7 +47,6 @@ suite.define(() => {
 
     await composer.fill("a separate composer draft");
 
-    // Double-click is the shortcut; the pencil on the row is the visible path.
     await page.locator(".chat-queue__item").nth(1).dblclick();
 
     const rowEditor = page.locator(".chat-queue__item").nth(1).locator(".chat-queue__edit-input");
@@ -54,7 +54,6 @@ suite.define(() => {
     await rowEditor.press("ControlOrMeta+A");
     expect(await rowEditor.inputValue()).toBe(QUEUED[1]);
     expect(await composer.inputValue()).toBe("a separate composer draft");
-    // The row stays where it is, marked as the one being edited.
     expect(await queueText()).toEqual([...QUEUED]);
     expect(await page.locator(".chat-queue__item--editing").count()).toBe(1);
 
@@ -119,18 +118,79 @@ suite.define(() => {
       .toEqual([...QUEUED, "a separate composer send"]);
   });
 
-  it("keeps edit, remove, and reorder outcomes exact through reconnect", async () => {
+  async function editWaitingMessage() {
     const page = await newChatPage(suite);
     const gateway = await installMockGateway(page, {
-      methodResponses: {
-        "chat.history": {
-          messages: [],
-          sessionId: "session:agent:main:main",
-          sessionInfo: { hasActiveRun: false, status: "done" },
-          thinkingLevel: null,
-        },
-      },
+      featureCapabilities: [GATEWAY_SERVER_CAPS.CHAT_SEND_REPLACES_QUEUED],
     });
+    await page.goto(`${suite.server.baseUrl}settings/appearance`);
+    await page.locator("[data-settings-follow-up-mode]").selectOption("queue");
+    await page.goto(`${suite.server.baseUrl}chat?session=main`);
+    const composer = page.locator(".agent-chat__composer-combobox textarea");
+    await composer.fill("keep the first run active");
+    await composer.press("Enter");
+    await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ timeout: 10_000 });
+    for (const [index, text] of ["the original", "a later message"].entries()) {
+      await composer.fill(text);
+      await composer.press("Enter");
+      await waitForRequests(gateway, "chat.send", index + 2);
+    }
+    await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
+
+    await page.locator(".chat-queue__item", { hasText: "the original" }).dblclick();
+    const editor = page.locator(".chat-queue__edit-input");
+    await editor.fill("the edited text");
+    await gateway.deferNext("chat.send");
+    await editor.press("Enter");
+    const sends = await waitForRequests(gateway, "chat.send", 4);
+    const texts = () => page.locator(".chat-queue__item .chat-queue__text").allTextContents();
+    await expect.poll(texts).toEqual(["the edited text", "a later message"]);
+    return { page, gateway, texts, edit: requireRecord(sends[3]?.params) };
+  }
+
+  it("shows an edit in its place and sends it once more after a dropped connection", async () => {
+    const { page, gateway, edit } = await editWaitingMessage();
+    await gateway.setOnline(false);
+    await gateway.closeLatest();
+    await page.reload();
+    await gateway.setOnline(true);
+
+    const again = requireRecord((await gateway.waitForRequest("chat.send")).params);
+    expect(again).toMatchObject({
+      message: "the edited text",
+      idempotencyKey: edit.idempotencyKey,
+      replacesQueued: requireString(edit.replacesQueued, "message the edit replaces"),
+    });
+    await expectRequestCountStable(gateway, "chat.send", 1);
+  });
+
+  it("keeps an edit in its place once the Gateway accepted it", async () => {
+    const { page, gateway, texts } = await editWaitingMessage();
+    await gateway.resolveDeferred("chat.send");
+    await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
+    expect(await texts()).toEqual(["the edited text", "a later message"]);
+    await expectRequestCountStable(gateway, "chat.send", 4);
+  });
+
+  it("offers an edit as a new message when the original already started", async () => {
+    const { page, gateway, edit } = await editWaitingMessage();
+    await gateway.rejectDeferred("chat.send", {
+      message: "The original message already started, so this edit wasn’t sent.",
+      details: { reason: "queued-message-gone" },
+    });
+    const failed = page.locator(".chat-send-status[data-send-state='failed']");
+    await failed.getByText("Not sent", { exact: true }).waitFor({ timeout: 15_000 });
+    await page.getByText("The original message already started").first().waitFor();
+    await failed.getByRole("button", { name: /^Retry/ }).click();
+    const sends = await waitForRequests(gateway, "chat.send", 5);
+    expect(sends[4]?.params).toMatchObject({ message: "the edited text" });
+    expect(sends[4]?.params).not.toHaveProperty("replacesQueued");
+    expect(sends[4]?.params).not.toHaveProperty("idempotencyKey", edit.idempotencyKey);
+  });
+
+  it("keeps edit, remove, and reorder outcomes exact through reconnect", async () => {
+    const page = await newChatPage(suite);
+    const gateway = await installMockGateway(page);
 
     try {
       await page.goto(`${suite.server.baseUrl}settings/appearance`);
@@ -142,9 +202,8 @@ suite.define(() => {
       await page.getByRole("button", { name: "Send message" }).click();
       const active = requireRecord((await gateway.waitForRequest("chat.send")).params);
       const activeRunId = requireString(active.idempotencyKey, "active run idempotency key");
-      await page.getByRole("button", { name: "Stop generating" }).waitFor({ timeout: 10_000 });
+      await page.getByRole("button", { name: "Stop", exact: true }).waitFor({ timeout: 10_000 });
 
-      // The active seed turn is delivered; only the four later turns are queued.
       const acceptedSession = {
         key: "agent:main:main",
         sessionId: "session:agent:main:main",
@@ -167,18 +226,17 @@ suite.define(() => {
       await gateway.emitGatewayEvent("sessions.changed", acceptedSession);
       await expect.poll(async () => (await readOutboxQueue(page)).length).toBe(0);
 
+      await gateway.setOnline(false);
+      await gateway.closeLatest();
+      await page.locator(".agent-chat__input--offline").waitFor({ timeout: 10_000 });
       for (const message of ["send first", "edit before send", "remove me", "send last"]) {
         await composer.fill(message);
-        await page.getByRole("button", { name: "Queue message" }).click();
+        await composer.press("Enter");
         await page.locator(".chat-queue__item", { hasText: message }).waitFor({ timeout: 10_000 });
       }
       const editRow = page.locator(".chat-queue__item", { hasText: "edit before send" });
       await editRow.dblclick();
-      await gateway.setOnline(false);
-      await gateway.closeLatest();
-      await page.locator(".agent-chat__input--offline").waitFor({ timeout: 10_000 });
 
-      // `hasText` stops matching once the row text becomes a textarea value.
       const inlineEditor = page.locator(".chat-queue__edit-input");
       await inlineEditor.waitFor({ timeout: 10_000 });
       await inlineEditor.press("ControlOrMeta+A");
@@ -227,7 +285,8 @@ suite.define(() => {
 
       await page
         .getByRole("alert")
-        .getByText("Could not store this message for reconnect.", { exact: false })
+        .filter({ hasText: "Couldn’t confirm that your browser removed this message." })
+        .getByText("If Remove is still available, try it again.", { exact: true })
         .waitFor({ timeout: 10_000 });
       await row.waitFor();
       expect(await gateway.getRequests("chat.send")).toHaveLength(1);
@@ -254,8 +313,6 @@ suite.define(() => {
       });
       await row.locator(".chat-queue__remove").click();
       await row.waitFor({ state: "detached", timeout: 10_000 });
-      // Queue reflow can move the next row away from the first click's coordinates.
-      // Aim the native second click at its remove control without another first click.
       await page
         .locator(".chat-queue__item", { hasText: "edited before send" })
         .locator(".chat-queue__remove")
@@ -287,8 +344,6 @@ suite.define(() => {
       await keyboardRow.locator(".chat-queue__remove").focus();
       await page.keyboard.press("Enter");
       await keyboardRow.waitFor({ state: "detached", timeout: 10_000 });
-      // Remove at the first DOM commit, before yielded delivery can resume.
-      // Programmatic activation must keep cancellation exact even at this boundary.
       const removal = await page.evaluateHandle(() => {
         let removed = false;
         const observer = new MutationObserver(() => {

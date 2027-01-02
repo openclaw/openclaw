@@ -1,4 +1,3 @@
-/** Verifies global hook runner sequencing, mutation, and error behavior. */
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -102,7 +101,6 @@ describe("hook-runner-global", () => {
   ])(
     "waits out a plugin replacement before dispatching $hookName to the published registration",
     async ({ hookName, run }) => {
-      // Earlier cases reset modules; use the instance class from the runner's module graph.
       const { PluginInstance } = await import("./plugin-instance.js");
       const previous = new PluginInstance("swap-policy");
       const current = new PluginInstance("swap-policy");
@@ -166,7 +164,6 @@ describe("hook-runner-global", () => {
     setActivePluginRegistry(currentRegistry);
     mod.initializeGlobalHookRunner(currentRegistry);
     release();
-    // The retired generation stops accepting entirely once its reload settles.
     await previous.dispose();
 
     await expect(dispatch).resolves.toBeUndefined();

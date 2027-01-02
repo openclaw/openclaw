@@ -6,21 +6,76 @@ import { selectedChatSessionRow } from "../chat-state-route.ts";
 import { openSlot } from "../sidebar-layout.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { assistantMediaPolicyKey } from "./chat-message-media.ts";
-import { getSessionWorkspace } from "./chat-session-workspace-state.ts";
 import {
-  openSessionWorkspaceFile,
-  openSessionWorkspaceFileView,
-  revealSessionWorkspaceFile,
-} from "./chat-session-workspace.ts";
-import type { WorkspaceFileLinkTarget } from "./chat-sidebar-content-types.ts";
+  clearWorkspaceTimer,
+  getSessionWorkspace,
+  isCurrentSessionWorkspace,
+  loadSessionWorkspace,
+  selectSessionWorkspacePreview,
+  sessionWorkspaceForHost,
+} from "./chat-session-workspace-state.ts";
+import type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
+import { openSessionWorkspaceFile } from "./chat-session-workspace.ts";
+import type { FileReaderView, WorkspaceFileLinkTarget } from "./chat-sidebar-content-types.ts";
 
-// The output formatter belongs to the selected detail, not ordinary chat boot.
 const ChatToolOutput = lazy(() => import("./chat-tool-output-view.tsx"), {
   export: "ChatToolOutput",
 });
 const ChatDetailPanel = lazy(() => import("./chat-detail-panel.tsx"), {
   export: "ChatDetailPanel",
 });
+
+async function openSessionWorkspaceFileView(
+  state: SessionWorkspaceHost,
+  path: string,
+  view: FileReaderView,
+) {
+  const workspace = getSessionWorkspace(state);
+  const client = state.client;
+  const epoch = state.connectionEpoch;
+  const order = (workspace.navigationOrder = (workspace.navigationOrder ?? 0) + 1);
+  const preview = await openSessionWorkspaceFile(state, { path }, undefined, "exact");
+  if (
+    !preview ||
+    !state.connected ||
+    state.client !== client ||
+    state.connectionEpoch !== epoch ||
+    !isCurrentSessionWorkspace(state, workspace) ||
+    workspace.navigationOrder !== order ||
+    workspace.activePreviewId !== preview.id ||
+    !workspace.previews.includes(preview) ||
+    preview.content.kind !== "file"
+  ) {
+    return;
+  }
+  const file = preview.content;
+  const navigation = { view: { file, view } };
+  preview.navigation = navigation;
+  preview.navigationOrder = order;
+  file.navigation = navigation;
+  workspace.previews = [...workspace.previews];
+  sessionWorkspaceForHost(state).publish();
+}
+
+function revealSessionWorkspaceFile(state: SessionWorkspaceHost, filePath: string) {
+  const path = filePath.replace(/^\.\//, "");
+  const workspace = getSessionWorkspace(state);
+  selectSessionWorkspacePreview(state, null, { restoreNavigation: false });
+  clearWorkspaceTimer(workspace);
+  const separator = path.lastIndexOf("/");
+  workspace.browserPath = separator > 0 ? path.slice(0, separator) : "";
+  workspace.browserSearch = "";
+  workspace.filter = "all";
+  workspace.tree!.treeVisible = true;
+  workspace.tree!.searchOpen = false;
+  if (workspace.mobileNavigation) {
+    workspace.mobileNavigation.expandedGroups.workspace = true;
+  }
+  workspace.activeId = null;
+  workspace.pendingReveal = path;
+  loadSessionWorkspace(state, workspace, true);
+  sessionWorkspaceForHost(state).publish();
+}
 
 export function ChatDetailSlot(props: ChatDetailSlotProps) {
   const attachmentRuntime = createMemo(() => ({
@@ -53,7 +108,6 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
                 if (value.owner !== getSessionWorkspace(props.host)) {
                   return;
                 }
-                // The workspace owner resolves aliases and retains the actual file/editor identity.
                 void openSessionWorkspaceFileView(props.host, path, view);
                 if (props.host.connected && props.host.client) {
                   props.onWorkspaceIntent?.();
@@ -80,8 +134,11 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
       {props.content.kind === "loading" ? (
         <PanelLoadingSkeleton variant="review" label={t("common.loading")} />
       ) : props.content.kind === "unavailable" ? (
-        <div class="callout danger review-unavailable" role="alert">
-          <strong>{t("chat.detailPanel.unavailable")}</strong>
+        <div
+          class={["callout review-unavailable", { danger: !props.content.permission }]}
+          role={props.content.permission ? "status" : "alert"}
+        >
+          {!props.content.permission && <strong>{t("chat.detailPanel.unavailable")}</strong>}
           <span>{props.content.message}</span>
         </div>
       ) : props.content.kind === "tool-output" ? (
@@ -100,6 +157,7 @@ export function ChatDetailSlot(props: ChatDetailSlotProps) {
           fallback={<PanelLoadingSkeleton variant="review" label={t("common.loading")} />}
         >
           <ChatDetailPanel
+            registerPanelHost={props.registerPanelHost}
             class="chat-sidebar"
             content={content()}
             attachmentChat={props.chat}

@@ -1,4 +1,4 @@
-import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import type { CommandEntry, UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { expect, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
@@ -9,12 +9,12 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { NewSessionAttachmentDraft } from "../new-session/attachment-draft.ts";
+import type { NewSessionComposerOptions } from "../new-session/composer-options.ts";
 import {
   createNewSessionComposerTextarea,
   type NewSessionComposerTextarea,
 } from "../new-session/composer-textarea.ts";
 import { composerContext, mountNewSessionComposer } from "../new-session/composer.test-support.ts";
-import type { NewSessionComposerOptions } from "../new-session/composer.tsx";
 import { NewSessionModelControl } from "../new-session/model-control.ts";
 import {
   createComposerContainer,
@@ -50,6 +50,9 @@ export function composerFixture(
   initial = "",
   initialMentions: readonly HumanMention[] = [],
   submitDisabledReason?: string,
+  inviteAccessAvailable = false,
+  inviteNew = false,
+  sendShortcut: "enter" | "modifier-enter" = "enter",
 ) {
   vi.useFakeTimers();
   onTestFinished(installChatComposerPickerDismissal(document));
@@ -59,8 +62,11 @@ export function composerFixture(
   let native: ReturnType<typeof mountNewSessionComposer> | undefined;
   let nativeOptions: NewSessionComposerOptions;
   const request = createGatewayRequestMock().mockResolvedValue(people);
+  let catalog: { commands: CommandEntry[] } | Promise<{ commands: CommandEntry[] }> = {
+    commands: [],
+  };
   const client = createTestGatewayClient((method, params, options) =>
-    method === "commands.list" ? { commands: [] } : request(method, params, options),
+    method === "commands.list" ? catalog : request(method, params, options),
   );
   const composerTextarea = createNewSessionComposerTextarea();
   composerTextareas.push(composerTextarea);
@@ -68,14 +74,21 @@ export function composerFixture(
     client,
     phase: "connected",
     hello: gatewayHelloForMethods(
-      ["sessions.create", "users.mentionable"],
+      [
+        "sessions.create",
+        "users.mentionable",
+        ...(inviteAccessAvailable ? ["session.members.setAccess"] : []),
+      ],
       ["operator.sessions.write"],
     ),
     selfUser: { id: "sender-one", identity: { type: "profile", id: "sender-one" } },
   });
   const attachmentDraft = new NewSessionAttachmentDraft(renderCurrent, () => {});
   const modelControl = new NewSessionModelControl(renderCurrent);
-  onTestFinished(() => {
+  const dispose = () => {
+    if (retired) {
+      return;
+    }
     retired = true;
     attachmentDraft.reset();
     if (native) {
@@ -84,12 +97,15 @@ export function composerFixture(
       disposeComposer(container);
     }
     container.remove();
-  });
+  };
+  onTestFinished(dispose);
   let draft = initial;
   let mentions = initialMentions;
   let ownerKey = "sender-one";
   let unsupported = false;
+  let members: readonly { identityId: string }[] | undefined;
   const send = vi.fn();
+  const onSlashIntent = vi.fn<() => Promise<void> | undefined>();
   const abort = vi.fn();
   const slashCommand = vi.fn();
   const onInput = (next: string, selected?: readonly HumanMention[]) => {
@@ -114,6 +130,7 @@ export function composerFixture(
     if (kind === "chat") {
       renderComposerInto(container, {
         ...props,
+        sendShortcut,
         submitDisabledReason,
         draft,
         mentions,
@@ -121,9 +138,17 @@ export function composerFixture(
         getMentions: () => mentions,
         mentionDirectory: unsupported
           ? undefined
-          : { client, ownerKey, params: { sessionKey: "agent:main:chat" } },
+          : {
+              client,
+              ownerKey,
+              inviteAccessAvailable,
+              inviteNew,
+              members,
+              params: { sessionKey: "agent:main:chat" },
+            },
         mentionsUnsupported: unsupported,
         onDraftChange: onInput,
+        onSlashIntent,
         onSlashCommand: slashCommand,
         canAbort: true,
         onAbort: abort,
@@ -141,7 +166,7 @@ export function composerFixture(
         mentions,
         getMentions: () => mentions,
         canSubmit: true,
-        requiresModifier: false,
+        requiresModifier: sendShortcut === "modifier-enter",
         onChange: renderCurrent,
         submitting: false,
         onInput: (next, selected) => {
@@ -158,8 +183,8 @@ export function composerFixture(
     }
   }
   renderCurrent();
-  const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
   const edit = (next: string, options: EditOptions = {}) => {
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     const start = options.start ?? textarea.value.length;
     const caret = options.caret ?? next.length;
     const eventInit = {
@@ -175,6 +200,7 @@ export function composerFixture(
     renderCurrent();
   };
   const pressKey = (key: string, extra: KeyboardEventInit = {}) => {
+    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
     const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key, ...extra });
     textarea.dispatchEvent(event);
     renderCurrent();
@@ -182,6 +208,16 @@ export function composerFixture(
   };
   return {
     container,
+    dispose,
+    disconnect: () => {
+      props.connected = false;
+      props.offline = true;
+      renderCurrent();
+    },
+    setCommands: (commands: CommandEntry[], ready?: Promise<void>) => {
+      catalog = ready ? ready.then(() => ({ commands })) : { commands };
+      vi.spyOn(client, "hello", "get").mockReturnValue(gatewayHelloForMethods(["commands.list"]));
+    },
     request,
     defer: () => {
       const response = createDeferred<UsersMentionableResult>();
@@ -202,6 +238,7 @@ export function composerFixture(
       await vi.dynamicImportSettled();
     },
     key: pressKey,
+    onSlashIntent,
     send,
     abort,
     slashCommand,
@@ -210,8 +247,17 @@ export function composerFixture(
       expect({ draft, mentions }).toEqual({ draft: expectedDraft, mentions: expectedMentions }),
     mentionAccess: () => mentionAccess,
     refresh: renderCurrent,
+    restoreDraft: (next: string, selected: readonly HumanMention[] = []) => {
+      draft = next;
+      mentions = selected;
+      renderCurrent();
+    },
     replaceOwner: () => {
       ownerKey = "sender-two";
+      renderCurrent();
+    },
+    setMembers: (next: typeof members) => {
+      members = next;
       renderCurrent();
     },
     setUnsupported: () => {

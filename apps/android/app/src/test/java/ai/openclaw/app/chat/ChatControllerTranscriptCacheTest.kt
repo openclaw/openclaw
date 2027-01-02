@@ -170,6 +170,7 @@ class ChatControllerTranscriptCacheTest {
         )
         assertTrue(controller.messagesFromCache.value)
         assertEquals(listOf(mainSessionKey), controller.sessions.value.map { it.key })
+        assertEquals(null, controller.homeSessionKey())
         assertFalse(controller.healthOk.value)
 
         val accepted =
@@ -497,7 +498,7 @@ class ChatControllerTranscriptCacheTest {
       val cache = FakeTranscriptCache()
       cache.transcripts[TranscriptKey("gateway-a", "main", "main")] =
         listOf(
-          cachedMessage("cached hello", role = "user", timestampMs = 10).copy(senderLabel = "Alex (Slack)"),
+          cachedMessage("cached hello", role = "user", timestampMs = 10).copy(sender = ChatMessageSender(name = "Alex (Slack)")),
           cachedMessage("stale line", role = "assistant", timestampMs = 11),
         )
       val historyGate = CompletableDeferred<Unit>()
@@ -532,7 +533,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "stale line"),
         controller.messages.value.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.sender?.name })
       val cachedFirstMessageId =
         controller.messages.value
           .first()
@@ -546,7 +547,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "fresh reply"),
         controller.messages.value.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), controller.messages.value.map { it.sender?.name })
       // Existing reconciliation keeps stable ids for rows the live history confirms.
       val liveFirstMessageId =
         controller.messages.value
@@ -562,7 +563,7 @@ class ChatControllerTranscriptCacheTest {
         listOf("cached hello", "fresh reply"),
         savedTranscript.messages.map { it.content.single().text },
       )
-      assertEquals(listOf("Alex (Slack)", null), savedTranscript.messages.map { it.senderLabel })
+      assertEquals(listOf("Alex (Slack)", null), savedTranscript.messages.map { it.sender?.name })
     }
 
   @Test
@@ -1085,6 +1086,7 @@ class ChatControllerTranscriptCacheTest {
                 "worktree": {"id": "worktree-1"},
                 "spawnDepth": 1,
                 "forkedFromParent": true,
+                "sidebarRoot": true,
                 "pinned": true,
                 "archived": false,
                 "unread": true,
@@ -1106,6 +1108,7 @@ class ChatControllerTranscriptCacheTest {
       assertEquals("worktree-1", session.worktreeId)
       assertEquals(1, session.spawnDepth)
       assertEquals(true, session.forkedFromParent)
+      assertEquals(true, session.sidebarRoot)
       assertEquals(true, session.pinned)
       assertEquals(false, session.archived)
       assertEquals(true, session.unread)
@@ -1119,7 +1122,7 @@ class ChatControllerTranscriptCacheTest {
     runTest {
       val controller =
         createScriptedChatController {
-          respond("sessions.list", """{"sessions":[{"key":"main","label":"Daily","category":"Work","color":"green","worktree":{"id":"worktree-1"},"spawnDepth":1,"forkedFromParent":true,"pinned":true,"unread":true}]}""")
+          respond("sessions.list", """{"sessions":[{"key":"main","label":"Daily","category":"Work","color":"green","worktree":{"id":"worktree-1"},"spawnDepth":1,"forkedFromParent":true,"sidebarRoot":true,"pinned":true,"unread":true}]}""")
         }
       controller.refreshSessions()
       advanceUntilIdle()
@@ -1138,6 +1141,7 @@ class ChatControllerTranscriptCacheTest {
       assertEquals("worktree-1", session.worktreeId)
       assertEquals(1, session.spawnDepth)
       assertEquals(true, session.forkedFromParent)
+      assertEquals(true, session.sidebarRoot)
       assertEquals(30L, session.lastActivityAt)
 
       controller.handleGatewayEvent(

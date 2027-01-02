@@ -73,7 +73,6 @@ export function resolveBotThreadMentionPolicy(params: {
   };
 }
 
-/** Translates positive implicit-mention policy into the evaluator's kind allowlist. */
 export function allowedImplicitMentionKindsFromConfig(
   config: ChannelImplicitMentionsConfig,
 ): InboundImplicitMentionKind[] {

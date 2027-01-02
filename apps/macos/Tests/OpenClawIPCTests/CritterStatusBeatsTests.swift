@@ -100,6 +100,21 @@ struct CritterStatusBeatsTests {
             isSleeping: false))
     }
 
+    @Test func `local stored token failure raises attention while other local degradation stays quiet`() {
+        #expect(CritterStatusLabel.needsAttention(
+            connectionMode: .local,
+            controlState: .degraded(ControlChannel.storedGatewayTokenMessage),
+            gatewayStatus: .running(details: nil),
+            isPaused: false,
+            isSleeping: true))
+        #expect(!CritterStatusLabel.needsAttention(
+            connectionMode: .local,
+            controlState: .degraded("Cannot reach gateway"),
+            gatewayStatus: .running(details: nil),
+            isPaused: false,
+            isSleeping: true))
+    }
+
     @Test func `attention follows the configured owner`() {
         #expect(CritterStatusLabel.needsAttention(
             connectionMode: .local,

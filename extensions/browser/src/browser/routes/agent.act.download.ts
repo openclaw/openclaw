@@ -44,8 +44,9 @@ export function registerBrowserAgentActDownloadRoutes(
         }
       }
 
-      return async ({ profileCtx, cdpUrl, tab, signal, assertCurrent }) => {
-        if (getBrowserProfileCapabilities(profileCtx.profile).usesChromeMcp) {
+      return async ({ profileCtx, cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
+        const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
+        if (capabilities.usesChromeMcp) {
           return jsonError(
             res,
             501,
@@ -74,6 +75,10 @@ export function registerBrowserAgentActDownloadRoutes(
         }
         const target = {
           cdpUrl,
+          cdpPolicy,
+          ...(profileCtx.profile.driver === "openclaw" && {
+            browserFilesystemLocal: capabilities.browserFilesystemLocal,
+          }),
           targetId: tab.targetId,
           timeoutMs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),

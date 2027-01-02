@@ -3,7 +3,6 @@ import path from "node:path";
 import { DatabaseSync, StatementSync, constants as SQL } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { probeSqliteIteratorBehavior } from "../infra/sqlite-native-observer.js";
 import { runSqliteSchemaReadSnapshotSync } from "../infra/sqlite-pinned-read-snapshot.js";
 import {
   admitSqliteSchema,
@@ -91,6 +90,20 @@ describe.each(["agent", "global"] as const)("%s schema metadata", (role) => {
   );
 });
 
+it("reads the agent reader floor from an image opened with readBigInts", () => {
+  using database = new DatabaseSync(":memory:", { readBigInts: true });
+  database.exec(`
+    CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, role TEXT, schema_version INTEGER, agent_id TEXT, min_reader INTEGER);
+    INSERT INTO schema_meta VALUES ('primary', 'agent', 47, 'main', 45);
+  `);
+  trackSqliteSchema(database, { DatabaseSync, StatementSync });
+  admitSqliteSchema(database);
+  expect(readOperation(database, () => readAgentMeta(database))).toMatchObject({
+    schemaVersion: 47,
+    minReader: 45,
+  });
+});
+
 it("keeps absent agent ownership separate from malformed metadata", () => {
   using database = new DatabaseSync(":memory:");
   expect(readAgentMeta(database)).toBeNull();
@@ -99,6 +112,21 @@ it("keeps absent agent ownership separate from malformed metadata", () => {
   );
   expect(readAgentMeta(database)).toBeNull();
 });
+
+it.each(["invalid", -1, 0, 1.5, 2, Number.MAX_VALUE])(
+  "rejects an invalid explicit agent reader floor (%s)",
+  (minReader) => {
+    using database = createMetadata("agent");
+    database.exec("ALTER TABLE schema_meta ADD COLUMN min_reader");
+    database.prepare("UPDATE schema_meta SET min_reader = ?").run(minReader);
+    expect(() => readAgentMeta(database)).toThrow(
+      expect.objectContaining({
+        name: "SqliteSchemaMismatchError",
+        message: expect.stringContaining("min_reader"),
+      }),
+    );
+  },
+);
 
 it.each(["transaction", "pinned snapshot"] as const)(
   "keeps raw ownership reads within a %s and observes foreign ownership after release",
@@ -135,7 +163,6 @@ it("keeps admitted ownership current through local writes, rollback, and authori
   trackSqliteSchema(database, {
     DatabaseSync,
     StatementSync,
-    iteratorBehavior: probeSqliteIteratorBehavior(database.prepare("SELECT 1")).iteratorBehavior,
   });
   admitSqliteSchema(database);
   const read = () => readOperation(database, () => readAgentMeta(database));

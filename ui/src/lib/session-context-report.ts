@@ -1,29 +1,39 @@
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import type { SessionSystemPromptReport } from "../../../src/config/sessions/session-system-prompt-report.js";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
+import { promptCacheHitRate } from "../../../src/shared/prompt-cache-hit-rate.js";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { createGatewayConnectionLifecycle } from "./gateway-connection-lifecycle.ts";
-import {
-  formatMissingOperatorReadScopeMessage,
-  isRetryableGatewayReadError,
-} from "./gateway-errors.ts";
+import { isRetryableGatewayReadError } from "./gateway-errors.ts";
 import { canCallGatewayMethod } from "./gateway-methods.ts";
 import { createGatewayRetryOwner } from "./gateway-retry.ts";
+import { formatMissingOperatorReadScopeMessage } from "./permission-error.ts";
 import { listen } from "./reactive/listener.ts";
-import { areUiSessionKeysEquivalent, scopedSessionArtifactKey } from "./sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "./sessions/session-key.ts";
 import { requestSessionUsage } from "./sessions/usage.ts";
 
 type SessionContextReportTarget = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  activeModel?: string;
+  activeProvider?: string;
   model?: string;
   provider?: string;
-  used: number;
+  used?: number;
+};
+export type SessionCostTotal = {
+  usd: number;
+  partial: boolean;
+  unpriced: boolean;
+  cacheHitRate: number | null;
+  input: number;
+  output: number;
 };
 type SessionContextReportSnapshot = {
   report: SessionSystemPromptReport | null;
+  cost: SessionCostTotal | null;
   loading: boolean;
   failed: boolean;
   offline: boolean;
@@ -35,18 +45,34 @@ type Entry = {
   target: SessionContextReportTarget;
   snapshot: SessionContextReportSnapshot;
   resolved: boolean;
+  accepted?: number | null;
   retry: ReturnType<typeof createGatewayRetryOwner>;
   request?: { controller: AbortController; promise: Promise<SessionContextReportOutcome> };
 };
+const RETAINED_LIMIT = 32;
 const stores = new WeakMap<ApplicationGateway, ReturnType<typeof createSessionContextReports>>();
 const keyFor = (target: SessionContextReportTarget) =>
   JSON.stringify([
-    scopedSessionArtifactKey(target.sessionKey, target.agentId),
+    target.sessionKey.trim(),
     target.agentId,
     target.sessionId,
     target.model,
     target.provider,
+    target.activeModel,
+    target.activeProvider,
   ]);
+
+function isAlternateReportRoute(target: SessionContextReportTarget): boolean {
+  const { activeModel, activeProvider, model, provider } = target;
+  return Boolean(
+    activeModel &&
+    ((provider === "fireworks" &&
+      activeProvider === provider &&
+      !activeModel.includes("/") &&
+      model === `accounts/fireworks/routers/${activeModel}`) ||
+      (provider === "anthropic" && activeProvider === "claude-cli" && model === activeModel)),
+  );
+}
 
 function createSessionContextReports(gateway: ApplicationGateway) {
   const changes = createChangeListeners();
@@ -54,7 +80,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const watchers = new Map<object, { key: string; presented: boolean }>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let scope = gatewayPresentationScope(gateway).key;
-  // Usage reads are registered but intentionally omitted from the advertised method catalog.
   const canRead = () =>
     canCallGatewayMethod(gateway.snapshot, "sessions.usage", "operator.read", {
       requireAdvertisement: false,
@@ -65,6 +90,7 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   const visible = () => document.visibilityState !== "hidden";
   const empty = (): SessionContextReportSnapshot => ({
     report: null,
+    cost: null,
     loading: canRead(),
     failed: false,
     offline: gateway.snapshot.phase !== "connected",
@@ -72,8 +98,21 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       ? { blockedReason: formatMissingOperatorReadScopeMessage("the context breakdown") }
       : {}),
   });
-  const demanded = (key: string) =>
-    [...watchers.values()].some((watcher) => watcher.key === key && watcher.presented);
+  const retryLater = (key: string, entry: Entry, delayMs?: number) => {
+    entry.retry.schedule(() => {
+      if (entries.get(key) === entry && demanded(key) && visible()) {
+        void load(key, entry);
+      }
+    }, delayMs);
+    if (!visible()) {
+      entry.retry.pause();
+    }
+  };
+  const watched = (key: string, presented?: boolean) =>
+    [...watchers.values()].some(
+      (watcher) => watcher.key === key && (watcher.presented || !presented),
+    );
+  const demanded = (key: string) => watched(key, true);
   const cancel = (entry: Entry) => {
     entry.request?.controller.abort();
     delete entry.request;
@@ -99,13 +138,11 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       canRead() &&
       gatewayPresentationScope(gateway).key === requestScope;
     const target = entry.target;
-    const sessionKey = scopedSessionArtifactKey(target.sessionKey, target.agentId);
-    const today = new Date().toISOString().slice(0, 10);
+    const sessionKey = target.sessionKey.trim();
     const promise = requestSessionUsage(
       receipt.client,
       {
-        startDate: today,
-        endDate: today,
+        range: "all",
         timeZone: "utc",
         scope: "instance",
         agentId: target.agentId,
@@ -113,28 +150,59 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       { key: sessionKey, includeContextWeight: true, signal: controller.signal },
     )
       .then((response): SessionContextReportOutcome => {
-        if (!current() || entry.target.used !== target.used) {
+        if (!current()) {
           return "retired";
         }
-        entry.retry.reset();
         const row = response.sessions.find((item) =>
           areUiSessionKeysEquivalent(item.key, sessionKey),
+        );
+        const inconclusive = !row && Boolean(response.partial);
+        const sameInstance =
+          inconclusive || !target.sessionId || row?.sessionId === target.sessionId;
+        const usage = sameInstance ? row?.usage : undefined;
+        const settling = Boolean(
+          response.partial ||
+          row?.computing ||
+          (response.cacheStatus?.status ?? "fresh") !== "fresh",
         );
         const report = row?.contextWeight;
         const matches =
           report &&
-          (!target.sessionId ||
-            (row?.sessionId === target.sessionId &&
-              (!report.sessionId || report.sessionId === target.sessionId))) &&
-          (!report.model || !target.model || report.model === target.model) &&
-          (!report.provider || !target.provider || report.provider === target.provider);
+          sameInstance &&
+          (!target.sessionId || !report.sessionId || report.sessionId === target.sessionId) &&
+          (target.activeModel && target.activeProvider
+            ? (report.model === target.activeModel && report.provider === target.activeProvider) ||
+              (isAlternateReportRoute(target) &&
+                report.model === target.model &&
+                report.provider === target.provider)
+            : (!report.model || !target.model || report.model === target.model) &&
+              (!report.provider || !target.provider || report.provider === target.provider));
+        const unhydrated = inconclusive || (row && sameInstance && row.contextWeight === undefined);
         entry.snapshot = {
-          report: matches ? report : null,
+          report: matches ? report : unhydrated ? entry.snapshot.report : null,
+          cost: usage
+            ? {
+                usd: usage.totalCost,
+                partial: usage.missingCostEntries > 0,
+                unpriced: usage.totalCost === 0 && usage.missingCostEntries > 0,
+                cacheHitRate: promptCacheHitRate(usage),
+                input: usage.input,
+                output: usage.output,
+              }
+            : sameInstance && settling
+              ? entry.snapshot.cost
+              : null,
           loading: false,
           failed: false,
           offline: false,
         };
-        entry.resolved = true;
+        entry.resolved = entry.target === target;
+        entry.accepted = usage && !settling ? (target.used ?? null) : undefined;
+        if (sameInstance && (settling || unhydrated) && entry.resolved) {
+          retryLater(key, entry);
+        } else {
+          entry.retry.reset();
+        }
         return "ready";
       })
       .catch((error: unknown): SessionContextReportOutcome => {
@@ -142,25 +210,21 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return "retired";
         }
         const transient = isRetryableGatewayReadError(error, "sessions.usage");
+        delete entry.accepted;
         entry.snapshot = {
           report: transient ? entry.snapshot.report : null,
+          cost: transient ? entry.snapshot.cost : null,
           loading: false,
           failed: true,
           offline: false,
         };
         entry.resolved = true;
         if (transient) {
-          entry.retry.schedule(
-            () => {
-              if (entries.get(key) === entry && demanded(key) && visible()) {
-                void load(key, entry);
-              }
-            },
+          retryLater(
+            key,
+            entry,
             error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined,
           );
-          if (!visible()) {
-            entry.retry.pause();
-          }
         } else {
           entry.retry.reset();
         }
@@ -171,10 +235,9 @@ function createSessionContextReports(gateway: ApplicationGateway) {
           return;
         }
         delete entry.request;
-        if (!entry.resolved && entry.target.used !== target.used && demanded(key)) {
+        changes.publish();
+        if (!entry.resolved && entry.target !== target && demanded(key)) {
           void load(key, entry);
-        } else {
-          changes.publish();
         }
       });
     entry.request = { controller, promise };
@@ -191,13 +254,18 @@ function createSessionContextReports(gateway: ApplicationGateway) {
     if (!changed && nextScope === scope && nextReadable === readable) {
       return;
     }
+    const kept = nextScope === scope;
     readable = nextReadable;
     scope = nextScope;
     for (const entry of entries.values()) {
       cancel(entry);
       entry.retry.reset();
       entry.resolved = false;
-      entry.snapshot = empty();
+      const next = empty();
+      entry.snapshot =
+        kept && !next.blockedReason && entry.target.sessionId
+          ? { ...next, report: entry.snapshot.report, cost: entry.snapshot.cost }
+          : next;
     }
     changes.publish();
     for (const [key, entry] of entries) {
@@ -209,14 +277,17 @@ function createSessionContextReports(gateway: ApplicationGateway) {
 
   function releaseUnused() {
     for (const [key, entry] of entries) {
-      const retained = [...watchers.values()].some((watcher) => watcher.key === key);
+      const retained = watched(key);
       if (!retained || !demanded(key)) {
         cancel(entry);
         entry.retry.pause();
       }
       if (!retained) {
         entry.retry.cancel();
-        entries.delete(key);
+        entry.resolved = false;
+        if (entries.size > RETAINED_LIMIT || !entry.target.sessionId) {
+          entries.delete(key);
+        }
       }
     }
     if (watchers.size === 0) {
@@ -242,7 +313,13 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   return {
     subscribe: changes.subscribe,
     get(target: SessionContextReportTarget): SessionContextReportSnapshot {
-      return entries.get(keyFor(target))?.snapshot ?? empty();
+      const key = keyFor(target);
+      const entry = entries.get(key);
+      const snapshot =
+        entry && gatewayPresentationScope(gateway).key === scope ? entry.snapshot : empty();
+      return snapshot.cost && !(entry?.resolved && entry.accepted === (target.used ?? null))
+        ? { ...snapshot, cost: { ...snapshot.cost, partial: true, cacheHitRate: null } }
+        : snapshot;
     },
     watch(owner: object, target: SessionContextReportTarget, presented = true) {
       if (!unsubscribe) {
@@ -254,22 +331,26 @@ function createSessionContextReports(gateway: ApplicationGateway) {
       watchers.set(owner, { key, presented });
       let entry = entries.get(key);
       if (!entry) {
-        entry = {
-          target: { ...target },
-          snapshot: empty(),
-          resolved: false,
-          retry: createGatewayRetryOwner(),
-        };
-        entries.set(key, entry);
+        entries.set(
+          key,
+          (entry = {
+            target: { ...target },
+            snapshot: empty(),
+            resolved: false,
+            retry: createGatewayRetryOwner(),
+          }),
+        );
       }
-      const usageChanged = presented && entry.target.used !== target.used;
-      if (usageChanged) {
+      if (entry.target.used !== target.used) {
         entry.target = { ...target };
         entry.resolved = false;
+        if (!entry.snapshot.failed) {
+          entry.retry.cancel();
+        }
       }
       releaseUnused();
       if (presented && visible()) {
-        if (!entry.retry.resume() && (usageChanged || !entry.resolved)) {
+        if (!entry.retry.resume() && !entry.resolved) {
           void load(key, entry);
         }
       }
@@ -293,7 +374,6 @@ function createSessionContextReports(gateway: ApplicationGateway) {
   };
 }
 
-/** A retained pane and its composer popover share one scoped read and accepted result. */
 export function sessionContextReportsForGateway(gateway: ApplicationGateway) {
   let store = stores.get(gateway);
   if (!store) {

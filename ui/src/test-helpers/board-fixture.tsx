@@ -108,7 +108,6 @@ export function applyBoardFixtureOps(
   snapshot: BoardSnapshot,
   ops: readonly BoardOp[],
 ): BoardSnapshot {
-  // The batch owns this clone; moves and renumbering need no intermediate copies.
   const next = structuredClone(snapshot);
   const ordered = (tabId: string) =>
     next.widgets

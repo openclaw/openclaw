@@ -1,4 +1,6 @@
-import { DatabaseSync, type StatementSync } from "node:sqlite";
+import fs from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import {
   isSessionNodePayloadSelect,
@@ -6,18 +8,32 @@ import {
 } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   appendTranscriptMessage,
+  appendTranscriptMessageSync,
   readLatestSessionTranscriptMessageEvent,
   replaceSessionEntry,
   waitForSessionTranscriptProjection,
 } from "../config/sessions/session-accessor.js";
+import * as projectionRead from "../config/sessions/session-accessor.sqlite-projection-read.js";
 import { readActiveTranscriptEntryAnchor } from "../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
-import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import {
+  appendTranscriptEventSync,
+  replaceTranscriptEvents,
+  replaceTranscriptEventsSync,
+} from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { captureDurableSessionActor } from "../config/sessions/session-actor-durable.js";
 import { readSessionActorProjectionReceipt } from "../config/sessions/session-actor-replica.js";
 import {
   markCanonicalSessionValidationPending,
   setCanonicalSqliteSessionMainKey,
 } from "../config/sessions/session-canonical-key.js";
+import { readSessionColdChunks } from "../config/sessions/session-cold-storage-chunks.js";
+import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
+import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
+import {
+  restoreSessionColdTranscript,
+  runSessionColdStorageMaintenance,
+} from "../config/sessions/session-cold-storage.js";
+import { maintenanceConfig } from "../config/sessions/session-cold-storage.test-support.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { withSessionTranscriptProjectionReceipt } from "../config/sessions/session-transcript-projection-facts-scope.js";
 import { runWithSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
@@ -29,12 +45,26 @@ import {
   withScopedOpenClawAgentDatabaseReadOnly,
 } from "../state/openclaw-agent-db-readonly-scope.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "../state/openclaw-agent-db-validation-cache.js";
-import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import {
+  openOpenClawAgentDatabase,
+  runOpenClawAgentWriteTransaction,
+} from "../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { expectMessageIds, messageEvent } from "./session-history-events.test-support.js";
+import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
+import {
+  applyArtifactSummaryWorkerSync,
+  isCacheableArtifactSummaryListQuery,
+  prepareArtifactSummaryWorkerSeed,
+} from "./session-artifact-read.js";
+import {
+  expectMessageIds,
+  historyParams,
+  messageEvent,
+} from "./session-history-events.test-support.js";
 import type { PreparedSessionHistoryReadTarget } from "./session-history-read.types.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
+import { readChatHistoryAnchorPage, readChatHistoryMessageId } from "./session-history-tail.js";
 import { readSessionHistoryRequest } from "./session-history-worker-reader.js";
 
 type HistoryTarget = PreparedSessionHistoryReadTarget & { transcript: { sessionKey: string } };
@@ -90,6 +120,228 @@ async function withHistory(
   });
 }
 
+it("pages retained cold branches and resets without changing cursor identity or restoring payloads", async () => {
+  await withHistory(async ({ target, database, reader }) => {
+    const transcript = target.transcript;
+    await replaceTranscriptEvents(transcript, [
+      { type: "session", version: 3, id: transcript.sessionId },
+      messageEvent("old-user", { role: "user", content: "Old question" }),
+      messageEvent("old-answer", { role: "assistant", content: "Old answer" }, "old-user"),
+      messageEvent("off-path", { role: "assistant", content: "Other branch" }, "old-user"),
+      messageEvent("kept-user", { role: "user", content: "Keep this" }, "old-answer"),
+      messageEvent("kept-answer", { role: "assistant", content: "雪🦞".repeat(2048) }, "kept-user"),
+      {
+        type: "reset",
+        id: "reset",
+        parentId: "kept-answer",
+        firstKeptEntryId: "kept-user",
+        timestamp: "2026-10-11T00:00:00.000Z",
+      },
+      messageEvent("new-user", { role: "user", content: "New question" }, "reset"),
+      messageEvent("new-answer", { role: "assistant", content: "New answer" }, "new-user"),
+      messageEvent(
+        "worker-input",
+        {
+          role: "user",
+          content: "Internal progress",
+          idempotencyKey: "worker-run:user",
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "sessions_send",
+            sourceRole: "subagent",
+          },
+        },
+        "new-answer",
+      ),
+      messageEvent(
+        "worker-answer",
+        {
+          role: "assistant",
+          content: "Internal acknowledgement",
+          __openclaw: { runId: "worker-run" },
+        },
+        "worker-input",
+      ),
+      messageEvent(
+        "human-steer",
+        {
+          role: "user",
+          content: "Explain the result",
+          __openclaw: { steerTargetRunId: "worker-run" },
+        },
+        "worker-answer",
+      ),
+      messageEvent(
+        "human-answer",
+        {
+          role: "assistant",
+          content: "Visible result",
+          __openclaw: { runId: "worker-run" },
+        },
+        "human-steer",
+      ),
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    const options = { offset: 0, maxMessages: 20, maxBytes: 65_536, captureReadWindow: true };
+    const page = reader.readHistoryEventPage(options);
+    expect(page.events.map(({ event }) => event)).toEqual(
+      [
+        "kept-user",
+        "kept-answer",
+        "reset",
+        "new-user",
+        "new-answer",
+        "worker-input",
+        "worker-answer",
+        "human-steer",
+        "human-answer",
+      ].map((id) => expect.objectContaining({ id })),
+    );
+    const around = {
+      messageId: "old-answer",
+      direction: "older" as const,
+      maxMessages: 2,
+      maxBytes: 65_536,
+    };
+    const historical = await reader.readSessionMessagesAroundIdWithStatsAsync(transcript, around);
+    expectMessageIds(historical.messages, ["old-user", "old-answer"]);
+    const delta = reader.readTranscriptDisplayDelta({ maxEvents: 20, maxBytes: 65_536 });
+    if (delta.kind !== "page") {
+      throw new Error("Expected initial display delta");
+    }
+    await replaceSessionEntry(transcript, { sessionId: "successor", updatedAt: 1 });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE session_windows SET previous_session_id = NULL, updated_at = 1, transcript_updated_at = 1 WHERE session_id = ?",
+      ).run(transcript.sessionId);
+    }, target.database);
+    expect(
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(database.path) }),
+    ).toMatchObject({ archivedTranscripts: 1 });
+    const archive = readSessionColdTranscript(database.db, transcript.sessionId);
+    expect(archive).toBeDefined();
+    const visibility = createReadonlySessionHistoryReader(target).subagentCoordination;
+    expect(visibility.isSubagentRunMessage("worker-run", 7)).toBe(true);
+    expect(visibility.isSubagentRunMessage("worker-run", 9)).toBe(false);
+    expect(reader.readHistoryEventPage(options)).toEqual(page);
+    expect(reader.readTranscriptDisplayDelta({ maxEvents: 20, maxBytes: 65_536 })).toEqual(delta);
+    expect(await reader.readSessionMessagesAroundIdWithStatsAsync(transcript, around)).toEqual(
+      historical,
+    );
+    expect(reader.readTranscriptDisplayDelta({ cursor: delta.cursor })).toMatchObject({
+      kind: "page",
+      events: [],
+    });
+    expect(await reader.readSessionMessageByIdAsync(transcript, "off-path")).toMatchObject({
+      found: false,
+    });
+    const messageIds = [
+      "human-answer",
+      "old-answer",
+      "off-path",
+      "kept-user",
+      "reset",
+      "worker-answer",
+      "missing",
+    ];
+    const lookupOptions = { historyVisibility: { requireVisible: true } };
+    const expected = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, lookupOptions)),
+    );
+    const batch = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: lookupOptions,
+    });
+    expect(batch).toEqual(expected);
+    expect(batch).toMatchObject([
+      { found: true, seq: 9 },
+      { found: true, seq: 2 },
+      { found: false },
+      { found: true, seq: 1 },
+      { found: true, seq: 3 },
+      { found: false, historyHidden: true },
+      { found: false },
+    ]);
+    expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
+    const chunk = readSessionColdChunks(database.db, archive!)[0] ?? archive!;
+    const archivePath = resolveSessionColdArchivePath(database.path, chunk.archive_name);
+    const original = await fs.readFile(archivePath);
+    try {
+      await fs.writeFile(archivePath, Buffer.from("corrupt synthetic chunk"));
+      expect(() => reader.readHistoryEventPage(options)).toThrow("failed verification");
+      expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
+    } finally {
+      await fs.writeFile(archivePath, original);
+    }
+    await restoreSessionColdTranscript(transcript);
+    expect(reader.readHistoryEventPage(options)).toEqual(page);
+    expect(reader.readTranscriptDisplayDelta({ cursor: delta.cursor })).toMatchObject({
+      kind: "page",
+      events: [],
+    });
+  });
+});
+
+it("continues byte-limited cold anchors in both directions across current and closed reset intervals", async () => {
+  await withHistory(async ({ target, database, reader }) => {
+    const transcript = target.transcript;
+    let parentId: string | null = null;
+    const events: unknown[] = [{ type: "session", version: 3, id: transcript.sessionId }];
+    for (const interval of ["old", "current"]) {
+      if (interval === "current") {
+        events.push({ type: "reset", id: "reset", parentId });
+        parentId = "reset";
+      }
+      for (let index = 0; index < 3; index++) {
+        const id = `${interval}-${index}`;
+        events.push(messageEvent(id, { role: "user", content: "x".repeat(700) }, parentId));
+        parentId = id;
+      }
+    }
+    await replaceTranscriptEvents(transcript, events);
+    await waitForSessionTranscriptProjection(transcript);
+    await replaceSessionEntry(transcript, { sessionId: "successor", updatedAt: 1 });
+    runOpenClawAgentWriteTransaction(({ db }) => {
+      db.prepare(
+        "UPDATE session_windows SET previous_session_id = NULL, updated_at = 1, transcript_updated_at = 1 WHERE session_id = ?",
+      ).run(transcript.sessionId);
+    }, target.database);
+    expect(
+      await runSessionColdStorageMaintenance({ config: maintenanceConfig(database.path) }),
+    ).toMatchObject({ archivedTranscripts: 1 });
+    const archive = readSessionColdTranscript(database.db, transcript.sessionId);
+    expect(archive).toBeDefined();
+    for (const interval of ["old", "current"]) {
+      for (const direction of ["older", "newer"] as const) {
+        const options = {
+          messageId: `${interval}-1`,
+          direction,
+          maxMessages: 2,
+          maxBytes: 1024,
+          captureReadWindow: true,
+        };
+        const anchor = await reader.readSessionMessagesAroundIdWithStatsAsync(transcript, options);
+        expectMessageIds(anchor.messages, [options.messageId]);
+        expect(anchor.readWindow).toBeDefined();
+        const neighbor = await reader.readSessionMessagesAroundIdWithStatsAsync(transcript, {
+          ...options,
+          excludeAnchor: true,
+          expectedReadWindow: anchor.readWindow,
+        });
+        expect(neighbor.windowReset).not.toBe(true);
+        expectMessageIds(neighbor.messages, [`${interval}-${direction === "older" ? 0 : 2}`]);
+        const continued = await readChatHistoryAnchorPage(reader, transcript, options);
+        expect(continued.windowReset).not.toBe(true);
+        expectMessageIds(
+          continued.messages,
+          (direction === "older" ? [0, 1] : [1, 2]).map((index) => `${interval}-${index}`),
+        );
+        expect(readSessionColdTranscript(database.db, transcript.sessionId)).toEqual(archive);
+      }
+    }
+  });
+});
+
 it.each(["entry", "actor"] as const)(
   "reuses %s accounting facts and reloads them after a transcript write",
   async (source) => {
@@ -108,7 +360,7 @@ it.each(["entry", "actor"] as const)(
         },
       };
       const authority = { assertCurrent() {}, assertReadable() {}, authorize() {} };
-      const actor = captureDurableSessionActor({
+      const actor = await captureDurableSessionActor({
         database: target.database,
         target: actorTarget,
         lifetime: authority,
@@ -178,18 +430,30 @@ it.each([
         content: [{ type: "file", title, ...source, mimeType: "text/plain" }],
       });
       const read = async (assistantOnly = false, includeDownloadData = false) => {
+        const query = {
+          kind: "list" as const,
+          sessionKey: transcript.sessionKey,
+          includeDownloadData,
+          includeAttachments: true,
+          ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
+        };
+        const cacheScope = {
+          databasePath: target.database.path,
+          agentId: transcript.agentId,
+          sessionId: transcript.sessionId,
+        };
+        const prepared = isCacheableArtifactSummaryListQuery(query)
+          ? prepareArtifactSummaryWorkerSeed(cacheScope, query)
+          : undefined;
         const result = await owner.run(target.database, () =>
           readSessionHistoryRequest(
             {
               kind: "artifacts",
               params: {
                 target: transcript,
-                query: {
-                  kind: "list",
-                  sessionKey: transcript.sessionKey,
-                  includeDownloadData,
-                  ...(assistantOnly ? { messageRole: "assistant" as const } : {}),
-                },
+                query: prepared?.workerQuery ?? query,
+                ...(prepared?.seed ? { summarySeed: prepared.seed } : {}),
+                ...(prepared?.derivedFromFiles ? { assistantFallback: true } : {}),
               },
             },
             target,
@@ -198,46 +462,69 @@ it.each([
         if (result.kind !== "artifacts" || result.result.kind !== "list") {
           throw new Error("expected artifact list");
         }
-        return result.result.artifacts;
+        return prepared && result.summarySync
+          ? applyArtifactSummaryWorkerSync(
+              cacheScope,
+              query,
+              result.result,
+              result.summarySync,
+              prepared,
+            )
+          : result.result;
       };
+      const readArtifacts = async (assistantOnly = false) => (await read(assistantOnly)).artifacts;
       const replace = async (title: string) => {
         await replaceTranscriptEvents(transcript, [
           { type: "session", version: 3, id: transcript.sessionId },
           messageEvent("artifact", message(title)),
+          messageEvent(
+            "catalog-upload",
+            {
+              role: "user",
+              content: [],
+              __openclaw: {
+                media: [
+                  {
+                    url: "media://inbound/catalog-upload.png",
+                    contentType: "image/png",
+                    kind: "image",
+                    fileName: "catalog-upload.png",
+                    sizeBytes: 2048,
+                  },
+                ],
+              },
+            },
+            "artifact",
+          ),
         ]);
         await waitForSessionTranscriptProjection(transcript);
       };
-      const prototype: StatementSync = Object.getPrototypeOf(database.db.prepare("SELECT 1"));
-      const payloadReads: string[] = [];
-      // oxlint-disable-next-line typescript/unbound-method -- Forward with the native statement receiver.
-      const iterate = prototype.iterate;
-      const observer = vi.spyOn(prototype, "iterate").mockImplementation(function (
-        this: StatementSync,
-        ...args
-      ) {
-        if (
-          this.sourceSQL.includes("event_json") &&
-          this.sourceSQL.includes("session_transcript_active_events")
-        ) {
-          payloadReads.push(this.sourceSQL);
-        }
-        return iterate.apply(this, args);
-      });
+      const observed = observeSqliteReadSql(Object.getPrototypeOf(database.db.prepare("SELECT 1")));
+      const payloadReads = () =>
+        observed.queries.filter(
+          (sql) => sql.includes("event_json") && sql.includes("session_transcript_active_events"),
+        );
       try {
         await replace("first.txt");
-        // Cold canonical admission uses a publication scope, which cannot populate derived caches.
         await owner.run(target.database, () =>
           createReadonlySessionHistoryReader(target).readSessionMessageCountAsync(transcript),
         );
         const first = await read();
-        expect(first).toMatchObject([{ title: "first.txt", sizeBytes: 5, download: { mode } }]);
-        expect(first[0]).not.toHaveProperty("data");
-        expect(first[0]).not.toHaveProperty("url");
-        expect(payloadReads.length).toBeGreaterThan(0);
-        payloadReads.length = 0;
+        expect(first.artifacts).toMatchObject([
+          { title: "first.txt", sizeBytes: 5, download: { mode } },
+        ]);
+        expect(first.artifacts[0]).not.toHaveProperty("data");
+        expect(first.artifacts[0]).not.toHaveProperty("url");
+        expect(payloadReads().length).toBeGreaterThan(0);
+        observed.queries.length = 0;
         expect(await read()).toEqual(first);
-        expect(payloadReads).toEqual([]);
-        expect((await read(false, true))[0]).toMatchObject(source);
+        expect(payloadReads()).toEqual([]);
+        const withDownload = await read(false, true);
+        expect(withDownload.artifacts[0]).toMatchObject(source);
+        expect(first.attachments?.messages).toMatchObject([
+          { __openclaw: { id: "catalog-upload", seq: expect.any(Number) } },
+        ]);
+        expect(withDownload.attachments).toEqual(first.attachments);
 
         await appendTranscriptMessage(transcript, {
           eventId: "upload",
@@ -245,18 +532,18 @@ it.each([
           message: message("uploaded.txt", "user"),
         });
         await waitForSessionTranscriptProjection(transcript);
-        expect((await read()).map((a) => a.title)).toEqual(["first.txt", "uploaded.txt"]);
-        expect((await read(true)).map((a) => a.title)).toEqual(["first.txt"]);
+        expect((await readArtifacts()).map((a) => a.title)).toEqual(["first.txt", "uploaded.txt"]);
+        expect((await readArtifacts(true)).map((a) => a.title)).toEqual(["first.txt"]);
         await replace("replacement.txt");
-        expect((await read()).map((a) => a.title)).toEqual(["replacement.txt"]);
+        expect((await readArtifacts()).map((a) => a.title)).toEqual(["replacement.txt"]);
         await replace("same-length-rewrite.txt");
-        expect((await read()).map((a) => a.title)).toEqual(["same-length-rewrite.txt"]);
+        expect((await readArtifacts()).map((a) => a.title)).toEqual(["same-length-rewrite.txt"]);
         await replaceTranscriptEvents(transcript, [
           { type: "session", version: 3, id: transcript.sessionId },
         ]);
-        expect(await read()).toEqual([]);
+        expect(await readArtifacts()).toEqual([]);
       } finally {
-        observer.mockRestore();
+        observed.restore();
         owner.close();
       }
     });
@@ -280,11 +567,9 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
       const selectedConnections: DatabaseSync[] = [];
       try {
         if (admission === "cold") {
-          // The host fixture writer can already have published canonical admission.
           markCanonicalSessionValidationPending(database);
         } else {
           expectMessageIds((await read()).messages, ["requested-message"]);
-          // The race must reach SQLite while canonical admission stays warm.
           const missingEntryReader = createReadonlySessionHistoryReader({
             ...target,
             entryValidationKey: "agent:main:missing-row",
@@ -298,7 +583,7 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
         if (admission === "policy") {
           setCanonicalSqliteSessionMainKey(database, "custom");
         } else if (admission === "receipt") {
-          invalidateOpenClawAgentDatabaseValidation(database.path);
+          invalidateOpenClawAgentDatabaseValidation(database.path, "a maintenance write");
         }
         clearNodeSqliteKyselyCacheForDatabase(connection);
         // oxlint-disable-next-line typescript/unbound-method -- Forward with the actual native reader.
@@ -319,8 +604,6 @@ it.each(["cold", "warm", "policy", "receipt"] as const)(
           ) {
             selectedConnections.push(this);
             selectedInTransaction = this.isTransaction;
-            // Commit after admission but before the exact row read. The same snapshot
-            // must protect both row validation and the history payload returned to callers.
             runSqliteImmediateTransactionSync(external, () => {
               external
                 .prepare("UPDATE session_nodes SET entry_json = ? WHERE session_key = ?")
@@ -551,7 +834,6 @@ it("keeps display history separate from the current-turn context cutoff", async 
         await readRecent();
         const admission = { ...anchor, logicalTurnId: "read-fence", role: "user" as const };
         const page = await runWithSessionTranscriptReadFence(admission, () => {
-          // Context excludes the admitted turn; display history retains it and validates its identity.
           expect(
             readLatestSessionTranscriptMessageEvent({
               ...target.transcript,
@@ -572,5 +854,202 @@ it("keeps display history separate from the current-turn context cutoff", async 
     } finally {
       retained.close();
     }
+  });
+});
+
+const replyTargetIds = Array.from({ length: 40 }, (_, index) => `target-${index}`);
+
+function replyTargetEvents(
+  sessionId: string,
+  originals: Record<string, unknown> = {},
+  ids = replyTargetIds,
+) {
+  return [
+    { type: "session", version: 3, id: sessionId },
+    ...ids.map((id, index) =>
+      messageEvent(
+        id,
+        originals[id] ?? { role: "user", content: `Original ${id}`, timestamp: 1000 },
+        ids[index - 1] ?? null,
+      ),
+    ),
+  ];
+}
+
+function beforeHistorySnapshots(
+  write: (previous: unknown) => void,
+  readSnapshot = projectionRead.readCurrentProjectionSnapshot,
+) {
+  let previous: unknown;
+  return vi
+    .spyOn(projectionRead, "readCurrentProjectionSnapshot")
+    .mockImplementation((database, resolved, read, prepared, options) => {
+      write(previous);
+      const result = readSnapshot(database, resolved, read, prepared, options);
+      previous = result.kind === "value" ? result.value : undefined;
+      return result;
+    });
+}
+
+it("keeps a reply-heavy history page when a message arrives between original reads", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    const originals = replyTargetIds.slice(0, 12);
+    let parentId = replyTargetIds.at(-1)!;
+    const replies = originals.map((replyToId) => {
+      const event = messageEvent(
+        `reply-${replyToId}`,
+        { role: "user", content: "Reply", timestamp: 1000, __openclaw: { replyToId } },
+        parentId,
+      );
+      parentId = event.id;
+      return event;
+    });
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      ...replies,
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let arrived = false;
+    using _ = beforeHistorySnapshots((previous) => {
+      const readEighth = [previous]
+        .flat()
+        .some((value) => readChatHistoryMessageId(asOptionalRecord(value)?.message) === "target-7");
+      if (!readEighth || arrived) {
+        return;
+      }
+      arrived = true;
+      const append = appendTranscriptMessageSync(transcript, {
+        eventId: "arrived",
+        parentId,
+        message: { role: "assistant", content: "Arrived during the read" },
+      });
+      expect(append.ok).toBe(true);
+    });
+    const page = await readChatHistoryPageKernel(
+      {
+        ...historyParams(transcript, {
+          sessionId: transcript.sessionId,
+          updatedAt: 1,
+          sessionStartedAt: 500,
+        }),
+        max: replies.length,
+      },
+      { readers: reader, readOnly: true },
+    );
+    expect(arrived).toBe(true);
+    expect(page.messages).toMatchObject(
+      originals.map((id) => ({
+        __openclaw: {
+          id: `reply-${id}`,
+          replyToMessage: { ok: true, message: { content: `Original ${id}` } },
+        },
+      })),
+    );
+  });
+});
+
+it.each([
+  {
+    change: "edited",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": { role: "user", content: "Edited original", timestamp: 1000 },
+      }),
+    expected: { found: true, message: { content: "Edited original" } },
+  },
+  {
+    change: "deleted",
+    write: (sessionId: string) =>
+      replyTargetEvents(
+        sessionId,
+        {},
+        replyTargetIds.filter((id) => id !== "target-9"),
+      ),
+    expected: { found: false, oversized: false },
+  },
+  {
+    change: "hidden",
+    write: (sessionId: string) =>
+      replyTargetEvents(sessionId, {
+        "target-9": {
+          role: "user",
+          content: "Internal completion",
+          timestamp: 100,
+          provenance: { kind: "inter_session", sourceTool: "subagent_announce" },
+        },
+      }),
+    expected: { found: false, oversized: false, historyHidden: true },
+  },
+])("returns current originals when one is $change between reads", async ({ write, expected }) => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, replyTargetEvents(transcript.sessionId));
+    await waitForSessionTranscriptProjection(transcript);
+    const messageIds = replyTargetIds.slice(0, 12);
+    const options = { historyVisibility: { sessionStartedAt: 500 } };
+    let snapshots = 0;
+    const observed = beforeHistorySnapshots(() => {
+      if (++snapshots === 2) {
+        expect(replaceTranscriptEventsSync(transcript, write(transcript.sessionId))).toBe(true);
+      }
+    });
+    const results = await reader
+      .readSessionMessagesByIdsAsync(transcript, { messageIds, options })
+      .finally(() => observed.mockRestore());
+    expect(results).toMatchObject(
+      messageIds.map((id) =>
+        id === "target-9" ? expected : { found: true, message: { content: `Original ${id}` } },
+      ),
+    );
+    const current = await Promise.all(
+      messageIds.map((id) => reader.readSessionMessageByIdAsync(transcript, id, options)),
+    );
+    expect(results.slice(8)).toEqual(current.slice(8));
+  });
+});
+
+it("finishes reply originals in one pass while the conversation changes before every read", async () => {
+  await withHistory(async ({ target, reader }) => {
+    const { transcript } = target;
+    await replaceTranscriptEvents(transcript, [
+      ...replyTargetEvents(transcript.sessionId),
+      {
+        type: "compaction",
+        id: "summary-0",
+        parentId: replyTargetIds.at(-1)!,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      },
+    ]);
+    await waitForSessionTranscriptProjection(transcript);
+    let snapshots = 0;
+    using _ = beforeHistorySnapshots(() => {
+      const append = appendTranscriptEventSync(transcript, {
+        type: "compaction",
+        id: `summary-${snapshots + 1}`,
+        parentId: `summary-${snapshots}`,
+        summary: "Summary",
+        tokensBefore: 10,
+        firstKeptEntryId: "target-0",
+      });
+      expect(append).toMatchObject({ ok: true, value: true });
+      snapshots++;
+    });
+    const messageIds = [...replyTargetIds.slice(0, 39), "summary-4"];
+    const results = await reader.readSessionMessagesByIdsAsync(transcript, {
+      messageIds,
+      options: { historyVisibility: { sessionStartedAt: 500 } },
+    });
+    expect(results).toMatchObject([
+      ...messageIds.slice(0, 39).map((id, index) => ({
+        found: true,
+        seq: index + 1,
+        message: { content: `Original ${id}` },
+      })),
+      { found: true, seq: 45, message: { __openclaw: { id: "summary-4" } } },
+    ]);
+    expect(snapshots).toBe(5);
   });
 });

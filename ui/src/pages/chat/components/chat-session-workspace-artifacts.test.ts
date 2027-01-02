@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import * as toast from "../../../lib/toast.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   clearSessionWorkspacePreviews,
   selectSessionWorkspacePreview,
@@ -10,8 +11,7 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { createSidebarContentRecorder } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
-  openSessionWorkspaceManagedArtifact,
+  sessionWorkspaceFileLinkProps,
   type SessionWorkspaceHost,
 } from "./chat-session-workspace.ts";
 import type { SidebarContent, SidebarSelection } from "./chat-sidebar-content-types.ts";
@@ -114,7 +114,6 @@ describe("session workspace artifacts", () => {
   }
 
   async function createBinaryArtifact() {
-    // jsdom's Blob lacks arrayBuffer; binary download tests need the native byte contract.
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/zip", "UEsAAQ==", {
       title: "archive.zip",
@@ -148,15 +147,21 @@ describe("session workspace artifacts", () => {
     const fixture = createArtifactHost("application/json", "", { id: managedId });
     fixture.state.connected = false;
     const show = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    openSessionWorkspaceManagedArtifact(fixture.state, managedHref);
+    sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(
+      managedHref,
+    );
     expect(show).toHaveBeenCalledWith({
-      message: "You're offline. Reconnect, then open this attachment link again.",
+      message:
+        "OpenClaw isn’t connected to the Gateway. Open the attachment again once you’re connected.",
       severity: "error",
     });
     expect(fixture.request).not.toHaveBeenCalled();
   });
 
-  it("reuses the original artifact tab when a later link selects the same saved file", async () => {
+  it.each([
+    ["this chat", managedHref],
+    ["the chat this one was forked from", managedHref.replace("current", "original")],
+  ])("reuses the artifact tab when a later link from %s selects the same file", async (_, href) => {
     vi.stubGlobal("Blob", NodeBlob);
     const fixture = createArtifactHost("application/json", btoa('{"original":true}'), {
       id: managedId,
@@ -164,7 +169,7 @@ describe("session workspace artifacts", () => {
     createSessionWorkspaceProps(fixture.state).onOpenArtifact(managedId);
     await fixture.loadedContent();
     const original = fixture.state.sessionWorkspaceState!.previews[0]!;
-    openSessionWorkspaceManagedArtifact(fixture.state, managedHref);
+    sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(href);
     const linked = fixture.state.sessionWorkspaceState!.previews.at(-1)!;
     await linked.readResult;
     expect(fixture.state.sessionWorkspaceState!.previews).toEqual([original]);
@@ -182,11 +187,13 @@ describe("session workspace artifacts", () => {
       }
       const href =
         condition === "foreign"
-          ? managedHref.replace("current", "other")
+          ? managedHref.replace("12345678-", "87654321-")
           : condition === "malformed"
             ? managedHref.replace("/full", "/invalid")
             : managedHref;
-      expect(openSessionWorkspaceManagedArtifact(fixture.state, href)).toBe(true);
+      expect(
+        sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(href),
+      ).toBe(true);
       const preview = fixture.state.sessionWorkspaceState!.previews[0]!;
       await preview.readResult;
       expect(preview.content).toMatchObject({
@@ -194,13 +201,15 @@ describe("session workspace artifacts", () => {
         message:
           condition === "denied"
             ? "Access denied"
-            : "This attachment is unavailable in this chat. Ask the sender to share it again.",
+            : "This attachment isn’t available in this session. If you can reply, ask for a new copy here.",
       });
       expect(
         fixture.request.mock.calls.filter(([method]) => method === "artifacts.download"),
       ).toEqual([]);
       expect(
-        openSessionWorkspaceManagedArtifact(fixture.state, `https://other.test${managedHref}`),
+        sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(
+          `https://other.test${managedHref}`,
+        ),
       ).toBe(false);
     },
   );
@@ -219,7 +228,9 @@ describe("session workspace artifacts", () => {
         await metadata.promise;
         return { artifacts: [fixture.artifact] };
       });
-      openSessionWorkspaceManagedArtifact(fixture.state, managedHref);
+      sessionWorkspaceFileLinkProps(fixture.state, null, undefined).onOpenManagedArtifact(
+        managedHref,
+      );
       const preview = fixture.state.sessionWorkspaceState!.previews[0]!;
       await started.promise;
       if (retirement === "close") {
@@ -312,7 +323,6 @@ describe("session workspace artifacts", () => {
         selectSessionWorkspacePreview(fixture.state, null);
       }
       const aborted = signal.aborted;
-      // A transport can finish despite cancellation; closed tabs must not return.
       transfer.resolve(
         contentKind === "file"
           ? new Response("file,bytes\n", { headers: { "Content-Type": mimeType } })

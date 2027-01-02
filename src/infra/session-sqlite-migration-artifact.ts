@@ -1,4 +1,3 @@
-/** Exact original identity and no-copy publication for migration recovery artifacts. */
 import fs from "node:fs";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -37,7 +36,14 @@ export const MigrationArtifactSchema = z.object({
 });
 export type MigrationArtifact = z.infer<typeof MigrationArtifactSchema>;
 export type MigrationArtifactIdentity = MigrationArtifact["identity"];
-/** One maintenance operation owns these facts; never persist or share them across runs. */
+
+export function sameSourceContent(
+  left: MigrationArtifactIdentity,
+  right: MigrationArtifactIdentity,
+) {
+  return left.sha256 === right.sha256 && left.size === right.size;
+}
+
 export type MigrationArtifactVerification = Map<
   string,
   { stat: fs.BigIntStats; content: ReturnType<typeof hashFileDescriptorSync> }
@@ -56,7 +62,6 @@ export function statMigrationPath(
     return options ? fs.lstatSync(filePath, options) : fs.lstatSync(filePath);
   } catch (error) {
     const code = isRecord(error) ? error.code : undefined;
-    // Older receipts can name an impossible destination; the original never moved there.
     if (code === "ENOENT" || code === "ENAMETOOLONG") {
       if (code === "ENAMETOOLONG") {
         createSubsystemLogger("doctor").warn(
@@ -102,7 +107,6 @@ function formatMigrationArtifactRefusal(filePath: string, stat: fs.BigIntStats):
   );
 }
 
-/** Descriptor reads are bounded; identity and content are checked before and after hashing. */
 export function readMigrationArtifactIdentity(
   filePath: string,
   expectedLinks = 1n,
@@ -139,8 +143,6 @@ export function readMigrationArtifactIdentity(
         ? `${before.dev}:${before.ino}`
         : undefined;
     const previous = key === undefined ? undefined : verification?.get(key);
-    // Both names of a claimed original share one content generation. Link/unlink
-    // changes ctime and nlink, so each transition still requires a fresh full hash.
     const content =
       previous &&
       previous.stat.nlink === before.nlink &&
@@ -190,7 +192,6 @@ export function sameMigrationArtifact(
   );
 }
 
-/** Exclusive same-filesystem link publication, then unlink; never copies raw history. */
 export async function moveMigrationArtifact(
   sourcePath: string,
   targetPath: string,
@@ -219,8 +220,6 @@ export async function moveMigrationArtifact(
     requireDirectorySync(published.directorySync, "Recovery artifact publication");
     createdPublication = true;
   } else {
-    // A preserved link may have outlived a failed directory sync. Make its name durable
-    // before an interrupted move can remove the original name.
     requireDirectorySync(
       await syncDirectory(path.dirname(targetPath)),
       "Recovery artifact publication",
@@ -268,14 +267,12 @@ export async function moveMigrationArtifact(
   }
 }
 
-/** Only the recorded exact two-name inode can finish or undo an interrupted publication. */
 function assertMigrationArtifactPublication(
   sourcePath: string,
   targetPath: string,
   expected: MigrationArtifactIdentity,
   verification?: MigrationArtifactVerification,
 ): void {
-  // A crash can leave both names. Only this exact two-link original can complete the move.
   const target = fs.lstatSync(targetPath, { bigint: true });
   const source = fs.lstatSync(sourcePath, { bigint: true });
   if (

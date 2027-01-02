@@ -73,7 +73,6 @@ it("does not require dependencies of a dependency's unused nested subproject", (
       "platform/helper.dat": "companion",
       "node_modules/dep/package.json": '{"name":"dep","main":"index.cjs"}',
       "node_modules/dep/index.cjs": "exports.value = 'dep';",
-      // Published packages ship private benchmark projects whose dependencies are never installed.
       "node_modules/dep/benchmark/package.json":
         '{"private":true,"dependencies":{"openclaw-absent-benchmark-fixture":"1.0.0"}}',
       "node_modules/dep/benchmark/bench.mjs": "import 'openclaw-absent-benchmark-fixture';",
@@ -101,7 +100,6 @@ it("keeps computed source siblings beside the admitted native realpath", async (
     try {
       const api = instance.load("index.cjs") as { native: string; read(name: string): string };
       const sibling = path.join(path.dirname(api.native), "helper.cjs");
-      // Native execution can request any sibling before JavaScript imports that companion.
       expect(fs.existsSync(sibling)).toBe(true);
       fs.writeFileSync(path.join(root, "helper.cjs"), 'exports.value = "edited after admission";');
       expect(api.read("./helper.cjs")).toBe("late");
@@ -244,7 +242,6 @@ it.each(["hoisted", "nested", "linked"] as const)(
     const retained = borrowed.load("entry.cjs") as Addon;
     expect(retained.read()).toEqual(before);
     await first.dispose();
-    // Reading peer data again must not depend on a retired generation's directory or JS cache.
     expect(retained.read()).toEqual(before);
     fs.writeFileSync(path.join(root, platform, "vec0.so"), "after");
     if (linked) {

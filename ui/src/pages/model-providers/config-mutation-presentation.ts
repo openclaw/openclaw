@@ -42,7 +42,16 @@ export function createModelProviderMutationPresentation(deps: {
       field: ModelDefaultsSaveField;
       retired: Promise<void>;
     } | null>(null);
-    return { owner, defaultsSaving, setDefaultsSaving, saving, setSaving };
+    const [defaultsSaved, setDefaultsSaved] = createSignal(false);
+    return {
+      owner,
+      defaultsSaving,
+      setDefaultsSaving,
+      defaultsSaved,
+      setDefaultsSaved,
+      saving,
+      setSaving,
+    };
   });
   const isCurrent = (view: ReturnType<typeof presentation>, retired: Promise<void>) =>
     deps.isCurrent(view.owner) && retired === lifetime.promise;
@@ -56,18 +65,17 @@ export function createModelProviderMutationPresentation(deps: {
     kind: "apiKey" | ModelDefaultsSaveField,
     pending: Promise<unknown>,
     retired: Promise<void>,
+    presented: Promise<void>,
   ) {
     if (isCurrent(view, retired)) {
       if (kind === "apiKey") {
-        // Credential verification determines the accepted auth facts.
         affects(authStatus);
       } else {
         affects(configObject);
       }
     }
-    yield Promise.race([pending, retired]);
+    yield Promise.race([pending, retired, presented]);
     if (isCurrent(view, retired)) {
-      // The existing mutation already reconciles the owner's snapshot.
       yield refresh(kind === "apiKey" ? authStatus : configObject);
     }
   });
@@ -86,7 +94,6 @@ export function createModelProviderMutationPresentation(deps: {
     }
     yield Promise.race([completion, retired]);
     if (isCurrent(view, retired)) {
-      // The logout owner already refreshed the accepted authentication facts.
       yield refresh(authStatus);
     }
   });
@@ -95,7 +102,6 @@ export function createModelProviderMutationPresentation(deps: {
     async logoutStarted(receipt: { cardId: string; completion: Promise<void> }) {
       const view = presentation();
       const retired = lifetime.promise;
-      // Let confirmation teardown and owner publication settle before joining.
       await new Promise<void>((resolve) => {
         onSettled(resolve);
       });
@@ -117,25 +123,29 @@ export function createModelProviderMutationPresentation(deps: {
     },
     async run<T>(
       kind: "apiKey" | ModelDefaultsSaveField,
-      operation: (onAdmitted: () => void) => Promise<T>,
+      operation: (onAdmitted: () => void, onPresented: () => void) => Promise<T>,
       reportError: (error: unknown) => void,
     ): Promise<T | undefined> {
       const view = presentation();
       const retired = lifetime.promise;
       const defaultsSave = kind === "apiKey" ? null : { field: kind, retired };
+      const presented = Promise.withResolvers<void>();
       try {
         const pending = operation(() => {
           if (defaultsSave && isCurrent(view, retired)) {
-            // Publish the initiating field with admission, before the owner's busy frame.
             view.setDefaultsSaving(defaultsSave);
+            view.setDefaultsSaved(false);
           }
-        });
-        // Let owner publication and any just-opened modal settle before joining.
+        }, presented.resolve);
         await new Promise<void>((resolve) => {
           onSettled(resolve);
         });
-        await present(view, kind, pending, retired);
-        return await pending;
+        await present(view, kind, pending, retired, presented.promise);
+        const result = await pending;
+        if (defaultsSave && isCurrent(view, retired) && view.defaultsSaving() === defaultsSave) {
+          view.setDefaultsSaved(result === true);
+        }
+        return result;
       } catch (error) {
         if (isCurrent(view, retired)) {
           reportError(error);
@@ -149,5 +159,6 @@ export function createModelProviderMutationPresentation(deps: {
     },
     defaultsSaving: () => currentDefaultsSave() !== null,
     defaultsSavingField: () => currentDefaultsSave()?.field ?? null,
+    defaultsSaved: () => presentation().defaultsSaved(),
   };
 }

@@ -20,6 +20,7 @@ import {
 
 const runCronIsolatedAgentTurn = await loadRunCronIsolatedAgentTurn();
 const reason = "local provider preflight failed";
+const skippedReason = `${reason}; use Run Now`;
 const fallback = "openrouter/nvidia/nemotron-3-super-120b-a12b:free";
 const primary = { provider: "ollama", model: "qwen3:32b" };
 function runPreflight(strict: boolean) {
@@ -55,7 +56,11 @@ beforeEach(() => {
   resolveCronSessionMock.mockReturnValue(
     makeCronSession({ sessionEntry: makeCronSessionEntry({ sessionId: "cron-session" }) }),
   );
-  preflightCronModelProviderMock.mockResolvedValueOnce({ status: "unavailable", reason });
+  preflightCronModelProviderMock.mockResolvedValueOnce({
+    status: "unavailable",
+    reason,
+    skippedReason,
+  });
 });
 
 it("continues with a reachable fallback and drops the unavailable model's auth profile", async () => {
@@ -75,15 +80,14 @@ it("continues with a reachable fallback and drops the unavailable model's auth p
     "configuredProfileId",
   );
   const warning = String(logWarnMock.mock.calls[0]?.[0] ?? "");
-  expect(warning).toContain(reason);
-  expect(warning).toContain(`continuing with fallback ${fallback}`);
+  expect(warning).toContain(`${reason}; continuing with fallback ${fallback}`);
   expect(warning).not.toContain("Skipping this cron run");
 });
 
 it("keeps explicit empty payload fallbacks strict when the primary is unavailable", async () => {
   const result = await runPreflight(true);
   expect(result).toMatchObject({ status: "skipped", ...primary, sessionId: "cron-session" });
-  expect(result.error).toContain(reason);
+  expect(result.error).toBe(skippedReason);
   expect(preflightCronModelProviderMock).toHaveBeenCalledOnce();
   expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
 });

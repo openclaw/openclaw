@@ -3,8 +3,6 @@ import type { TranslationMap } from "./lib/types.ts";
 
 export function useLazyEnglishTest() {
   let restoreI18n: (() => Promise<void>) | undefined;
-  // Each consumer starts with cold English and module state; never clear copy
-  // beneath a cached consumer that will not run its registrar again.
   beforeEach(() => vi.resetModules());
   afterEach(async () => {
     await restoreI18n?.();

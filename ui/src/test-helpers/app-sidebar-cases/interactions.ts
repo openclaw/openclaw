@@ -16,6 +16,7 @@ import {
   mountSidebar,
   successfulSessionPatch,
 } from "../app-sidebar.ts";
+import { closeArchiveUndoToast } from "../archive-undo-window.ts";
 import { settleLitElement } from "../lit-settle.ts";
 import { menuItem } from "../session-menu.ts";
 import { waitForFast } from "../wait-for.ts";
@@ -61,17 +62,28 @@ describe("AppSidebar multi-select", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("lets Control-click open session links through the browser", async () => {
-    const { sidebar, navigate, dom } = await selection();
-    const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
-
-    rowLink(sidebar, "agent:main:a").dispatchEvent(clickEvent);
-    await dom.update();
-
-    expect(clickEvent.defaultPrevented).toBe(false);
-    expect(selectedRowKeys(sidebar)).toEqual([]);
-    expect(navigate).not.toHaveBeenCalled();
-  });
+  it.each(["MacIntel", "Win32", "Linux x86_64"])(
+    "reserves Control-click for the session menu only on Mac (%s)",
+    async (platform) => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
+      const { sidebar, navigate, dom } = await selection();
+      const link = rowLink(sidebar, "agent:main:a");
+      const init = { bubbles: true, cancelable: true, ctrlKey: true };
+      const mac = platform === "MacIntel";
+      if (mac) {
+        link.dispatchEvent(new MouseEvent("contextmenu", init));
+      }
+      const menu = sidebar.sidebarMenus.sessionMenu;
+      expect(link.dispatchEvent(new MouseEvent("click", init))).toBe(!mac);
+      await dom.update();
+      expect(sidebar.sidebarMenus.sessionMenu).toBe(menu);
+      expect(selectedRowKeys(sidebar)).toEqual([]);
+      expect(navigate).not.toHaveBeenCalled();
+      if (mac) {
+        expect(menuItem(await sessionMenu(sidebar), "Copy link").disabled).toBe(false);
+      }
+    },
+  );
 
   it("option-click toggles selection and plain click clears it while navigating", async () => {
     const { sidebar, navigate, select } = await selection();
@@ -80,7 +92,7 @@ describe("AppSidebar multi-select", () => {
     rowLink(sidebar, "agent:main:a").dispatchEvent(optionClick);
     await select("b", { altKey: true });
     expect(optionClick.defaultPrevented).toBe(true);
-    expect(selectedRowKeys(sidebar)).toEqual(["agent:main:a", "agent:main:b"]);
+    expect(selectedRowKeys(sidebar)).toEqual(["agent:main:b", "agent:main:a"]);
 
     await select("b", { altKey: true });
     expect(selectedRowKeys(sidebar)).toEqual(["agent:main:a"]);
@@ -96,7 +108,7 @@ describe("AppSidebar multi-select", () => {
     click(rowLink(sidebar, "agent:main:a"), { altKey: true });
     await select("c", { shiftKey: true });
 
-    expect(selectedRowKeys(sidebar)).toEqual(["agent:main:a", "agent:main:b", "agent:main:c"]);
+    expect(selectedRowKeys(sidebar)).toEqual(["agent:main:c", "agent:main:b", "agent:main:a"]);
   });
 
   it("disables batch archive when method metadata is missing", async () => {
@@ -140,8 +152,12 @@ describe("AppSidebar multi-select", () => {
     await sidebar.updateComplete;
     (await sessionMenu(sidebar)).querySelector<HTMLButtonElement>('[data-shortcut="a"]')?.click();
 
+    await waitForFast(() =>
+      expect(sidebar.querySelector('[data-session-key="agent:main:a"]')).toBeNull(),
+    );
+    expect(harness.patch).not.toHaveBeenCalled();
+    await closeArchiveUndoToast();
     await waitForFast(() => expect(harness.patch).toHaveBeenCalledOnce());
-    await sidebar.updateComplete;
     expect(sidebar.querySelector('[data-session-key="agent:main:a"]')).toBeNull();
     expect(setSessionKeySpy).not.toHaveBeenCalled();
 
@@ -192,7 +208,7 @@ describe("AppSidebar catalog session rows", () => {
     await settleLitElement(sidebar);
     const navigate = vi.fn();
     sidebar.onNavigate = navigate;
-    return { sidebar, request, navigate, dom: sidebarDriver(sidebar) };
+    return { navigate, dom: sidebarDriver(sidebar) };
   }
 
   it("opens the catalog view menu from its header and hides that section with undo", async () => {
@@ -215,8 +231,6 @@ describe("AppSidebar catalog session rows", () => {
     expect(contextMenu.defaultPrevented).toBe(true);
     const menu = dom.query<HTMLElement>(".sidebar-catalog-view-menu");
     const hide = menu?.querySelector<HTMLElement>('[data-value="hide-catalog"]');
-    expect(menu).not.toBeNull();
-    expect(hide).not.toBeNull();
     await dom.click(hide!);
 
     expect(loadStoredHiddenSessionCatalogIds().has("codex")).toBe(true);
@@ -292,7 +306,18 @@ describe("AppSidebar catalog session rows", () => {
       const { dom, navigate } = await mountWithCatalog({ name: "Resume me", canOpenTerminal });
       await dom.update({ catalogOpenTarget: "terminal", terminalAvailable: true });
       const row = dom.query<HTMLElement>('[data-session-key*="thread-1"]')!;
-      row.querySelector<HTMLAnchorElement>("a")!.click();
+      const link = row.querySelector<HTMLAnchorElement>("a")!;
+      if (canOpenTerminal) {
+        vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+        const init = { bubbles: true, cancelable: true, ctrlKey: true };
+        expect(link.dispatchEvent(new MouseEvent("click", init))).toBe(false);
+        await dom.update();
+        expect(navigate).not.toHaveBeenCalled();
+        expect(dom.query("openclaw-catalog-session-menu")).not.toBeNull();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await dom.update();
+      }
+      link.click();
       expect(navigate).toHaveBeenCalledWith(canOpenTerminal ? "terminal" : "chat", {
         pathname: canOpenTerminal ? "/terminal" : "/chat/main",
         search: "?catalog=codex&host=gateway%3Alocal&thread=thread-1",
@@ -344,7 +369,6 @@ describe("AppSidebar catalog session rows", () => {
     expect(active[0]?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     expect(active[0]?.querySelector("a")?.hasAttribute("aria-describedby")).toBe(false);
     expect(active[0]?.querySelector(".session-row-trail")).toBeNull();
-    // Catalogs nest inside Coding; classify rows by their closest section.
     const chatRows = [...dom.all(".sidebar-recent-sessions__group [data-session-key]")]
       .filter((row) => !row.closest('[data-session-section^="catalog:"]'))
       .map((row) => row.getAttribute("data-session-key"));

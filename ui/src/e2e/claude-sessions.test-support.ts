@@ -2,7 +2,6 @@ import type { Locator } from "playwright";
 import { expect } from "vitest";
 
 export async function expectTranscriptLayoutCommitted(thread: Locator) {
-  // Wait for ResizeObserver's inline size/padding writes, not CSS that can fill the slot early.
   await expect
     .poll(() =>
       thread.evaluate((element) => {

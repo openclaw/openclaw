@@ -92,7 +92,7 @@ it("round-trips scoped encrypted streams with logical metadata and no GETs for l
   expect(stored.includes(data)).toBe(false);
   const body = await scoped.getObject("data.bin");
   assert(body, "Expected an object stream");
-  expect(await buffer(body)).toEqual(data);
+  expect((await buffer(body)).equals(data), "decrypted object bytes").toBe(true);
   expect((await list(location.list())).map((object) => object.key)).not.toContain(markerKey);
   await scoped.delete("data.bin");
   await expect(scoped.getObject("data.bin")).resolves.toBeUndefined();
@@ -124,7 +124,10 @@ it("rejects out-of-prefix listings before filtering invalid keys", async () => {
 
 it.each(["uninitialized", "missing"])("refuses a %s root", async (root) => {
   const parent = tempDirs.make("openclaw-storage-location-");
-  const params = filesystemParams(root === "missing" ? path.join(parent, root) : parent);
+  const params = {
+    ...filesystemParams(root === "missing" ? path.join(parent, root) : parent),
+    env: { OPENCLAW_PROFILE: "work" },
+  };
   const open = root === "missing" ? initStorageLocation : openStorageLocation;
   await expect(open(params)).rejects.toMatchObject({
     ...unavailable,
@@ -132,7 +135,7 @@ it.each(["uninitialized", "missing"])("refuses a %s root", async (root) => {
     message:
       root === "missing"
         ? "Storage directory is unavailable. Reconnect the disk and check the configured path; storage init requires an existing directory."
-        : `Storage location "archive" (${parent}) has no initialization marker. If this is a new location, run \`openclaw storage init archive\`; otherwise reconnect the disk or check the bucket and prefix.`,
+        : `Storage location "archive" (${parent}) has no initialization marker. If this is a new location, run \`openclaw --profile work storage init archive\`; otherwise reconnect the disk or check the bucket and prefix.`,
   });
   await expect(probeStorageLocation(params)).resolves.toMatchObject(unavailable);
   await expect(fs.readdir(parent)).resolves.toEqual([]);

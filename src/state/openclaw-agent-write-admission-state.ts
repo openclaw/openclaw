@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SqliteWorkerReservationObservation } from "../infra/worker-request-diagnostics.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
@@ -6,21 +7,44 @@ import {
   type StoreWriterTiming,
 } from "../shared/store-writer-queue.js";
 
-// Native and SDK module graphs share the same queue and worker reservation.
-// A second queue would admit a foreground writer while reclamation owns SQLite.
+export type AgentDatabaseWriteTiming = StoreWriterTiming & {
+  operation?: "direct" | "worker" | "ordered-read";
+  operationLabel?: string;
+  /** Time spent yielding before admission. Included in queueWaitMs when the writer starts. */
+  backgroundDeferralMs?: number;
+  caller?: string;
+  worker?: SqliteWorkerReservationObservation;
+  holderAtEnqueue?: { operation: string; threadId?: number; heldMs: number };
+};
+
+export const postgresWriterIndices = [0, 1, 2] as const;
+
+type PostgresWriterPool = {
+  available: number[];
+  waiting: Array<{ required?: number; stop: boolean; grant: (index: number) => void }>;
+};
+
 export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
   Symbol.for("openclaw.agentDatabaseWriteAdmission"),
-  () => ({
-    queues: new Map<
+  (): PostgresWriterPool & {
+    queues: Map<
       string,
       StoreWriterQueue & {
-        holder?: StoreWriterTiming & {
-          operation?: "direct" | "worker" | "ordered-read";
-          caller?: string;
-          worker?: SqliteWorkerReservationObservation;
-        };
+        postgresWriters?: PostgresWriterPool;
+        holders?: {
+          timing: AgentDatabaseWriteTiming;
+          keys?: readonly string[];
+          sharedKeys?: readonly string[];
+        }[];
       }
-    >(),
+    >;
+    acquisition?: Promise<void>;
+    writer: AsyncLocalStorage<{ index: number; active: boolean }>;
+  } => ({
+    queues: new Map(),
+    writer: new AsyncLocalStorage(),
+    available: [...postgresWriterIndices],
+    waiting: [],
   }),
 );
 

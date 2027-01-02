@@ -13,6 +13,7 @@ import {
   requireRecord,
   expectUsageFields,
   turnWithStatus,
+  saveAnswersForSteer,
 } from "./event-projector.test-harness.js";
 
 registerCodexEventProjectorTestLifecycle();
@@ -26,8 +27,12 @@ function candidate(itemId: string, status: string, progressText: string, hidden 
   });
 }
 
-function assistantEvent(itemId: string, text: string, delta = text) {
-  return { stream: "assistant", data: { itemId, text, delta, occurrenceId: expect.any(String) } };
+function assistantEvent(itemId: string, text: string, delta = text, assistantAppendBase = "") {
+  return {
+    stream: "assistant",
+    assistantAppendBase,
+    data: { itemId, text, delta, occurrenceId: expect.any(String) },
+  };
 }
 
 function terminalReply(text: string) {
@@ -48,6 +53,82 @@ async function streamFinalAnswer(
 }
 
 describe("CodexAppServerEventProjector assistant projection", () => {
+  it("publishes only the completed Scribe report, not an earlier draft status", async () => {
+    const stale = "Scribe status: done — 5 files read, 4 items saved";
+    const report = "Scribe status: done — Nothing new to import";
+    const { projector, onAgentEvent } = await fixture.observe({
+      toolBindings: {
+        knowledge_memory_import_report: (text: string) => (text === stale ? report : undefined),
+      },
+    });
+    const commentary = fixture.message("draft", stale, "commentary");
+    await fixture.start(projector, commentary);
+    await fixture.delta(projector, stale, "draft");
+    await fixture.complete(projector, commentary);
+    await streamFinalAnswer(projector, "final", stale);
+    await fixture.finish(projector, [finalItem("final", stale)]);
+
+    const result = fixture.result(projector);
+    expect(JSON.stringify(onAgentEvent.mock.calls)).not.toContain(stale);
+    expect(JSON.stringify(result.messagesSnapshot)).not.toContain(stale);
+    expect(result.lastAssistant?.content).toEqual(fixture.text(report));
+    expect(result.preparedTerminalReply).toEqual(terminalReply(report));
+  });
+
+  it("bounds candidate snapshots while preserving streamed text and selection transitions", async () => {
+    const { projector, onAgentEvent } = await fixture.observe();
+    const chunk = "Synthetic answer.   ";
+    const answer = chunk.repeat(2_000);
+    await fixture.start(projector, finalItem("draft", ""));
+    await fixture.delta(projector, "  ", "draft");
+    for (let index = 0; index < 2_000; index++) {
+      await fixture.delta(projector, chunk, "draft");
+    }
+    await fixture.complete(projector, finalItem("draft", `  ${answer}`));
+    const tool = createNativeCommandItem({ id: "late-tool", command: "echo done" });
+    await fixture.start(projector, tool);
+    await fixture.complete(projector, tool);
+    await streamFinalAnswer(projector, "final", "Selected answer.");
+    await fixture.finish(projector, [finalItem("final", "Selected answer.")]);
+
+    const candidates = fixture.events(onAgentEvent, "item", "answer_candidate");
+    expect(candidates.map((event) => event.data)).toEqual([
+      candidate("draft", "candidate", chunk.trim()),
+      candidate("draft", "candidate", answer.trim()),
+      candidate("draft", "superseded", answer.trim()),
+      candidate("final", "candidate", "Selected answer."),
+      candidate("final", "selected", "Selected answer."),
+    ]);
+    expect(
+      fixture
+        .events(onAgentEvent, "assistant")
+        .filter((event) => event.data.itemId === "draft")
+        .map((event) => event.data.delta)
+        .join(""),
+    ).toBe(`  ${answer}`);
+    expect(fixture.result(projector).preparedTerminalReply).toEqual(
+      terminalReply("Selected answer."),
+    );
+  });
+
+  it("reopens a superseded candidate even when its next delta is whitespace", async () => {
+    const { projector, onAgentEvent } = await fixture.observe();
+    for (const id of ["first", "second"]) {
+      await fixture.start(projector, finalItem(id, ""));
+      await fixture.delta(projector, id, id);
+    }
+    await fixture.delta(projector, " ", "first");
+    expect(
+      fixture.events(onAgentEvent, "item", "answer_candidate").map((event) => event.data),
+    ).toEqual([
+      candidate("first", "candidate", "first"),
+      candidate("first", "superseded", "first"),
+      candidate("second", "candidate", "second"),
+      candidate("second", "superseded", "second"),
+      candidate("first", "candidate", "first"),
+    ]);
+  });
+
   it.each(["failed"])("retains streamed partial evidence after a %s turn", async (status) => {
     const projector = await createProjector();
     await fixture.start(projector, finalItem("partial", ""));
@@ -134,6 +215,25 @@ describe("CodexAppServerEventProjector assistant projection", () => {
       text: "CODEX-STEER-48AB12A2581A45AB",
       delta: "AB",
     });
+  });
+
+  it.each([
+    [["X", "\n\n", "```text", "\n", "a b", "\n", "```", " ", "done", "\n"]],
+    [["\n", "Hello"]],
+    [[" ", "\n", "Hello", " ", "world"]],
+  ])("streams whitespace-only deltas as append-only assistant text: %j", async (deltas) => {
+    const { projector, onAgentEvent } = await fixture.observe();
+    const answer = deltas.join("");
+    await fixture.start(projector, finalItem("answer", ""));
+    for (const value of deltas) {
+      await fixture.delta(projector, value, "answer");
+    }
+    await fixture.complete(projector, finalItem("answer", answer));
+
+    const assistantEvents = fixture.events(onAgentEvent, "assistant");
+    expect(assistantEvents.map((event) => event.data.delta).join("")).toBe(answer);
+    expect(assistantEvents.some((event) => event.data.replace)).toBe(false);
+    expect(assistantEvents.at(-1)?.data.text).toBe(answer);
   });
 
   it.each(
@@ -247,7 +347,7 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     ]);
     expect(fixture.events(onAgentEvent, "assistant")).toEqual([
       assistantEvent("msg-1", "hel"),
-      assistantEvent("msg-1", "hello", "lo"),
+      assistantEvent("msg-1", "hello", "lo", "hel"),
     ]);
     expect(result.assistantTexts).toEqual(["hello"]);
     expect(result.messagesSnapshot.map((message) => message.role)).toEqual(["user", "assistant"]);
@@ -335,7 +435,15 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     const result = fixture.result(projector);
     expect(result.assistantTexts).toEqual(answer === "NO_REPLY" ? [] : [answer]);
-    expect(JSON.stringify(result.messagesSnapshot)).not.toContain("First candidate");
+    expect(
+      result.messagesSnapshot.flatMap((message) =>
+        message.role === "assistant" ? message.content : [],
+      ),
+    ).toEqual([
+      ...fixture.text("First candidate"),
+      expect.objectContaining({ type: "toolCall", id: "late-tool" }),
+      ...fixture.text(answer),
+    ]);
     if (answer === "NO_REPLY") {
       expect(result.preparedTerminalReply?.terminalReply).toEqual({ disposition: "silent" });
     } else {
@@ -365,8 +473,12 @@ describe("CodexAppServerEventProjector assistant projection", () => {
       expect(result.assistantTexts).toEqual([partial.text, final.text]);
       expect(result.preparedTerminalReply).toEqual(terminalReply(answer));
       expect(result.lastAssistant?.content).toEqual(fixture.text(answer));
-      expect(result.messagesSnapshot).toContainEqual(
-        expect.objectContaining({ role: "assistant", content: fixture.text(answer) }),
+      expect(
+        result.messagesSnapshot.flatMap((message) =>
+          message.role === "assistant" ? [message.content] : [],
+        ),
+      ).toEqual(
+        (handoff ? [partial.text, final.text] : [answer]).map((text) => fixture.text(text)),
       );
       expect(fixture.events(onAgentEvent, "assistant")).toEqual([
         assistantEvent(partial.id, partial.text),
@@ -442,19 +554,19 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     await fixture.complete(projector, finalItem("silent-before-steer", "NO_REPLY"));
 
-    expect(projector.buildSteeringTranscriptPrefix()).toEqual([]);
+    expect(saveAnswersForSteer(projector)).toEqual([]);
   });
 
   it("retains literal control-looking text at a steering boundary", async () => {
     const text = "NO_REPLY\nNO_REPLY";
     const projector = await createProjector();
     await streamFinalAnswer(projector, "before-steer", text);
-    expect(projector.buildSteeringTranscriptPrefix()).toEqual([
+    expect(saveAnswersForSteer(projector)).toEqual([
       expect.objectContaining({ content: fixture.text(text) }),
     ]);
   });
 
-  it("drops a pre-sleep final after a later sleep handoff", async () => {
+  it("keeps a pre-sleep final in the chat but not in the reply", async () => {
     const projector = await createProjector();
     const sleepItem = { type: "sleep", id: "sleep-1", durationMs: 250 };
 
@@ -466,7 +578,11 @@ describe("CodexAppServerEventProjector assistant projection", () => {
 
     const result = fixture.result(projector);
     expect(result.assistantTexts).toEqual(["After sleep"]);
-    expect(JSON.stringify(result.messagesSnapshot)).not.toContain("First candidate");
+    expect(
+      result.messagesSnapshot.flatMap((message) =>
+        message.role === "assistant" ? [message.content] : [],
+      ),
+    ).toEqual([fixture.text("First candidate"), fixture.text("After sleep")]);
   });
 
   it("keeps a final answer that arrives while an earlier native tool is still active", async () => {

@@ -52,9 +52,20 @@ describe("executeAgentTurn: CLI credential selection", () => {
       expected: managedProfile,
     },
     {
-      name: "rejects an incompatible explicit account before CLI execution",
+      name: "selects CLI credentials after the configured primary account fails over",
       selected: primaryProfile,
       source: "user",
+      primary: "openai",
+      provider: "claude-cli",
+      backend: "claude-cli",
+      profiles: [primaryProfile, managedProfile],
+      expected: managedProfile,
+    },
+    {
+      name: "rejects an incompatible session-pinned account before CLI execution",
+      selected: primaryProfile,
+      source: "user",
+      pinned: true,
       primary: "openai",
       provider: "claude-cli",
       backend: "claude-cli",
@@ -163,7 +174,17 @@ describe("executeAgentTurn: CLI credential selection", () => {
     );
     state.runCliAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
     const executeAgentTurn = await getExecuteAgentTurnForTest();
-    const result = executeAgentTurn(createMinimalRunAgentTurnParams({ followupRun }));
+    const entry: SessionEntry = {
+      sessionId: followupRun.run.sessionId,
+      updatedAt: 1,
+      ...("pinned" in testCase
+        ? { authProfileOverride: testCase.selected, authProfileOverrideSource: "user" }
+        : {}),
+    };
+    const result = executeAgentTurn({
+      ...createMinimalRunAgentTurnParams({ followupRun }),
+      getActiveSessionEntry: () => entry,
+    });
     if ("error" in testCase) {
       expect(await result).toMatchObject({ kind: "final", payload: { isError: true } });
       expect(state.runCliAgentMock).not.toHaveBeenCalled();
@@ -177,12 +198,16 @@ describe("executeAgentTurn: CLI credential selection", () => {
     });
   });
 
-  it.each([
-    { runtime: "claude-cli", provider: "anthropic" },
-    { runtime: "google-gemini-cli", provider: "google" },
-  ])(
-    "keeps $runtime native after resume binding and fails closed with API credentials available",
-    async ({ runtime, provider }) => {
+  it.each(
+    [
+      { runtime: "claude-cli", provider: "anthropic" },
+      { runtime: "google-gemini-cli", provider: "google" },
+    ].flatMap(({ runtime, provider }) =>
+      [false, true].map((completion) => ({ runtime, provider, completion })),
+    ),
+  )(
+    "keeps $runtime native after resume binding and fails closed with API credentials available (completion=$completion)",
+    async ({ runtime, provider, completion }) => {
       await useProductionEmbeddedRunExecutionParamsForTest();
       const { resolveModelFallbackOptions } =
         await vi.importActual<typeof agentRunnerUtils>("./agent-runner-utils.js");
@@ -208,6 +233,14 @@ describe("executeAgentTurn: CLI credential selection", () => {
         fallbackOptions.mockRestore();
       });
       const followupRun = createFollowupRun();
+      if (completion) {
+        followupRun.run.inputProvenance = { kind: "internal_system", sourceTool: "exec" };
+        followupRun.run.internalEventExecution = {
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+          execCompletion: true,
+        };
+      }
       onTestFinished(() => {
         closeOpenClawAgentDatabaseByPath(
           path.join(followupRun.run.agentDir, "openclaw-agent.sqlite"),
@@ -303,7 +336,7 @@ describe("executeAgentTurn: CLI credential selection", () => {
           preparedModelCatalog: { entries: catalog, routeVariants: catalog, authoritative: true },
         });
         followupRun.run.provider = selected.provider;
-        followupRun.run.model = selected.model;
+        followupRun.run.model = selected.model ?? model;
         followupRun.run.requestedRouteResolution = selected.requestedRouteResolution;
         return executeAgentTurn({
           ...createMinimalRunAgentTurnParams({ followupRun }),
@@ -339,7 +372,6 @@ describe("executeAgentTurn: CLI credential selection", () => {
           state.runCliAgentMock.mock.calls.some(([input]) => input.authProfileId === profileId),
         ).toBe(false);
       }
-      // A user pin must not acquire the configured API fallback or appended primary.
       expect(candidatePlans).toEqual([
         [{ provider: runtime, model }],
         [{ provider: runtime, model }],
@@ -357,6 +389,30 @@ describe("executeAgentTurn: CLI credential selection", () => {
       });
       expect(state.runCliAgentMock).toHaveBeenCalledTimes(3);
       expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
+      if (completion) {
+        applyModelOverrideToSessionEntry({ entry, selection: { provider: runtime, model } });
+        for (const origin of ["mcp", "scheduled"]) {
+          followupRun.run.inputProvenance = {
+            kind: "internal_system",
+            sourceTool: "exec",
+            mcpTask: origin === "mcp" ? true : undefined,
+          };
+          followupRun.run.internalEventExecution = {
+            onStarted: vi.fn(),
+            onTerminal: vi.fn(),
+            execCompletion: true,
+            scheduledOrigin: origin === "scheduled" ? true : undefined,
+          };
+          expect(await runTurn()).toMatchObject({
+            kind: "success",
+            runResult: { payloads: [{ text: "native reply" }] },
+          });
+          expect(
+            state.runEmbeddedAgentEntryMock.mock.lastCall?.[0].modelResolve?.modelSelectionLocked,
+            origin,
+          ).not.toBe(true);
+        }
+      }
     },
   );
 });

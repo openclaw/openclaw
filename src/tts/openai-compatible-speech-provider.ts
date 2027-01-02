@@ -8,7 +8,8 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import type { SpeechProviderPlugin } from "../plugins/types.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { createSpeechDirectiveParser } from "./directive-parser.js";
-import type { SpeechProviderConfig } from "./provider-types.js";
+import { resolveSpeechModelApiKey } from "./speech-model-api-key.js";
+import type { SpeechProviderConfig } from "./tts-runtime-types.js";
 
 type OpenAiCompatibleSpeechProviderBaseConfig = {
   apiKey?: string;
@@ -19,17 +20,14 @@ type OpenAiCompatibleSpeechProviderBaseConfig = {
   responseFormat?: string;
 };
 
-/** Normalized config shape for OpenAI-compatible speech HTTP providers. */
 export type OpenAiCompatibleSpeechProviderConfig<
   ExtraConfig extends Record<string, unknown> = Record<string, never>,
 > = OpenAiCompatibleSpeechProviderBaseConfig & ExtraConfig;
 
-/** Base URL normalization policy for providers that share OpenAI-style endpoints. */
 export type OpenAiCompatibleSpeechProviderBaseUrlPolicy =
   | { kind: "trim-trailing-slash" }
   | { kind: "canonical"; aliases?: readonly string[]; allowCustom?: boolean };
 
-/** Extra config field to forward into the JSON body under an optional request key. */
 export type OpenAiCompatibleSpeechProviderExtraJsonBodyField<
   ExtraConfig extends Record<string, unknown>,
 > = {
@@ -37,7 +35,6 @@ export type OpenAiCompatibleSpeechProviderExtraJsonBodyField<
   requestKey?: string;
 };
 
-/** Factory options for a speech provider backed by /audio/speech-compatible HTTP APIs. */
 export type OpenAiCompatibleSpeechProviderOptions<
   ExtraConfig extends Record<string, unknown> = Record<string, never>,
 > = {
@@ -56,6 +53,7 @@ export type OpenAiCompatibleSpeechProviderOptions<
   voiceCompatibleResponseFormats: readonly string[];
   baseUrlPolicy?: OpenAiCompatibleSpeechProviderBaseUrlPolicy;
   normalizeModel?: (value: string | undefined, fallback: string) => string;
+  normalizeSpeed?: (speed: number, model: string) => number;
   configKey?: string;
   extraHeaders?: Record<string, string>;
   readExtraConfig?: (raw: Record<string, unknown> | undefined) => ExtraConfig;
@@ -108,7 +106,6 @@ function buildExtraJsonBodyFields<ExtraConfig extends Record<string, unknown>>(
   return body;
 }
 
-/** Build a complete SpeechProviderPlugin for OpenAI-compatible speech endpoints. */
 export function createOpenAiCompatibleSpeechProvider<
   ExtraConfig extends Record<string, unknown> = Record<string, never>,
 >(options: OpenAiCompatibleSpeechProviderOptions<ExtraConfig>): SpeechProviderPlugin {
@@ -143,7 +140,6 @@ export function createOpenAiCompatibleSpeechProvider<
       return normalized;
     }
     const canonical = trimTrailingBaseUrl(options.defaultBaseUrl, options.defaultBaseUrl);
-    // Hosted aliases share the canonical endpoint and its SSRF policy.
     const aliases = [canonical, ...(policy.aliases ?? [])];
     return !policy.allowCustom ||
       aliases.some((entry) => trimTrailingBaseUrl(entry, canonical) === normalized)
@@ -169,7 +165,6 @@ export function createOpenAiCompatibleSpeechProvider<
 
   function readProviderConfig(
     config: SpeechProviderConfig | undefined,
-    // Raw config supplies base defaults; direct synthesis retains normalized plugin defaults.
     normalized: OpenAiCompatibleSpeechProviderBaseConfig = normalizeConfig({}),
   ): OpenAiCompatibleSpeechProviderConfig<ExtraConfig> {
     return {
@@ -199,6 +194,9 @@ export function createOpenAiCompatibleSpeechProvider<
       trimToUndefined(process.env[options.envKey])
     );
   }
+
+  const isConfigured: SpeechProviderPlugin["isConfigured"] = ({ cfg, providerConfig }) =>
+    Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) }));
 
   return {
     id: options.id,
@@ -247,22 +245,35 @@ export function createOpenAiCompatibleSpeechProvider<
       ...(asFiniteNumber(params.speed) == null ? {} : { speed: asFiniteNumber(params.speed) }),
     }),
     listVoices: async () => options.voices.map((voice) => ({ id: voice, name: voice })),
-    isConfigured: ({ cfg, providerConfig }) =>
-      Boolean(resolveApiKey({ cfg, providerConfig: readProviderConfig(providerConfig) })),
+    isConfigured,
+    isConfiguredAsync: async (ctx) => isConfigured(ctx),
     synthesize: async (req) => {
       const config = readProviderConfig(req.providerConfig);
       const overrides = req.providerOverrides;
-      const model = trimToUndefined(overrides?.model ?? overrides?.modelId);
+      const model = normalizeModel(
+        trimToUndefined(overrides?.model ?? overrides?.modelId) ?? config.model,
+        options.defaultModel,
+      );
       const voice = trimToUndefined(overrides?.voice ?? overrides?.voiceId);
       const speed = asFiniteNumber(overrides?.speed) ?? config.speed;
-      const apiKey = resolveApiKey({ cfg: req.cfg, providerConfig: config });
+      const modelBaseUrl = normalizeBaseUrl(
+        readModelProviderConfig(req.cfg, providerConfigKey)?.baseUrl,
+      );
+      const baseUrl = config.baseUrl ?? modelBaseUrl;
+      const apiKey =
+        config.apiKey ??
+        (await resolveSpeechModelApiKey({
+          cfg: req.cfg,
+          provider: providerConfigKey,
+          agentDir: req.agentDir,
+          baseUrl,
+          modelBaseUrl,
+        })) ??
+        trimToUndefined(process.env[options.envKey]);
       if (!apiKey) {
         throw new Error(options.missingApiKeyError ?? `${options.label} API key missing`);
       }
 
-      const baseUrl = normalizeBaseUrl(
-        config.baseUrl ?? readModelProviderConfig(req.cfg, providerConfigKey)?.baseUrl,
-      );
       const responseFormat = config.responseFormat ?? options.defaultResponseFormat;
       const {
         assertOkOrThrowHttpError,
@@ -284,20 +295,19 @@ export function createOpenAiCompatibleSpeechProvider<
         transport: "http",
       });
 
-      // Keep request construction here so provider implementations only supply
-      // static metadata and extra body fields, not duplicated HTTP behavior.
       const { response, release } = await postJsonRequest({
         url: `${baseUrl}/audio/speech`,
         headers,
         body: {
-          model: normalizeModel(model ?? config.model, options.defaultModel),
+          model,
           input: req.text,
           voice: voice ?? config.voice,
           response_format: responseFormat,
-          ...(speed == null ? {} : { speed }),
+          ...(speed == null ? {} : { speed: options.normalizeSpeed?.(speed, model) ?? speed }),
           ...buildExtraJsonBodyFields(config, options.extraJsonBodyFields),
         },
         timeoutMs: req.timeoutMs,
+        signal: req.signal,
         fetchFn: fetch,
         allowPrivateNetwork,
         dispatcherPolicy,
@@ -307,6 +317,7 @@ export function createOpenAiCompatibleSpeechProvider<
         await assertOkOrThrowHttpError(
           response,
           options.apiErrorLabel ?? `${options.label} TTS API error`,
+          { requestHeaders: headers },
         );
         return {
           audioBuffer: await readProviderBinaryResponse(

@@ -1,4 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
+import {
+  canShareSqliteDatabaseAdmissions,
+  retainSqliteDatabaseAdmissionForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { onSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
@@ -27,7 +31,10 @@ import type {
   PreparedSessionSourceAssertion,
   AsyncSessionSourceCheck,
 } from "./session-source-authority.js";
-import { composeSessionSourceAssertion } from "./session-source-authority.js";
+import {
+  bindExactSessionEntryCheck,
+  composeSessionSourceAssertion,
+} from "./session-source-authority.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolveSessionStorePathForScope } from "./session-store-path.js";
 import {
@@ -54,23 +61,16 @@ type SessionEntryCurrentCheckParams = {
   storePath?: string;
   config?: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
-  /** Live channel/run facts only; persisted routing belongs in the alternatives below. */
   isActive?: () => boolean;
   matchGeneration?: boolean;
-  /** Exact policy fields retained alongside the returned entry. */
   fields?: readonly (keyof SessionEntryCurrentFacts & keyof SessionEntry)[];
-  /** Refuse preparation when a previously selected entry no longer matches. */
   expected?: Partial<SessionEntry>;
   alternatives?: readonly {
     conversations: readonly ConversationCondition[];
     isActive?: () => boolean;
   }[];
   errorMessage?: string;
-} & (
-  | { sessionKey: string; sessionId?: string }
-  /** When supplied, the ID selects the row even if a session key is also present. */
-  | { sessionKey?: string; sessionId: string }
-);
+} & ({ sessionKey: string; sessionId?: string } | { sessionKey?: string; sessionId: string });
 
 async function prepareSessionEntryCurrentCheck(
   inputParams: SessionEntryCurrentCheckParams & { sessionKey: string },
@@ -145,6 +145,7 @@ async function prepareSessionEntryCurrentCheck(
     }),
   }));
   const entryOnly = alternatives.every((alternative) => alternative.conversations.length === 0);
+  let admission: ReturnType<typeof retainSqliteDatabaseAdmissionForPath>;
   let entryPredicate: ReturnType<typeof retainPreparedSessionEntryPredicate> | undefined;
   let predicateRevision = 0;
   const bindings = new Map<string, Awaited<ReturnType<typeof captureConversationBindingFacts>>>();
@@ -185,6 +186,12 @@ async function prepareSessionEntryCurrentCheck(
         env: scope.env,
       };
       const identity = incognito ? undefined : readDatabasePathIdentitySync(target.storePath);
+      if (entryOnly && identity?.key.startsWith("file:") && canShareSqliteDatabaseAdmissions()) {
+        admission = retainSqliteDatabaseAdmissionForPath(identity.canonicalPath);
+        if (!admission) {
+          refuse();
+        }
+      }
       const readSource = identity?.key.startsWith("file:")
         ? {
             agentId: owner.scope?.databaseAgentId ?? params.agentId,
@@ -212,6 +219,7 @@ async function prepareSessionEntryCurrentCheck(
       let active = true;
       const release = () => {
         active = false;
+        admission?.release();
         entryPredicate?.release();
         for (const binding of bindings.values()) {
           binding.release();
@@ -224,6 +232,9 @@ async function prepareSessionEntryCurrentCheck(
         if (incognito) {
           incognito.assertCurrent();
           return true;
+        }
+        if (admission) {
+          return admission.isCurrent();
         }
         try {
           if (
@@ -283,7 +294,6 @@ async function prepareSessionEntryCurrentCheck(
           refuse();
         }
       };
-      // Pending publishers and memory actors have no persistent source row.
       const nativeSource =
         incognito ||
         !identity?.key.startsWith("file:") ||
@@ -354,6 +364,12 @@ async function prepareSessionEntryCurrentCheck(
               },
             }
           : undefined;
+      if (entryCurrent && !nativeSource && !params.isActive && !params.alternatives) {
+        bindExactSessionEntryCheck(preparedSource, {
+          path: entryCurrent.source.path,
+          sessionKey: target.sessionKey,
+        });
+      }
       const isCurrentAsync: AsyncSessionSourceCheck = Object.assign(async () => check(), {
         sessionSource: preparedSource,
       });
@@ -376,7 +392,6 @@ async function prepareSessionEntryCurrentCheck(
       if (fields.length === 0 || !identity.key.startsWith("file:")) {
         return;
       }
-      // Join the existing publication owner before the initial read can yield.
       entryPredicate?.release();
       entryPredicate = retainPreparedSessionEntryPredicate({
         databaseIdentity: identity.key,
@@ -390,6 +405,7 @@ async function prepareSessionEntryCurrentCheck(
       predicateRevision = entryPredicate.captureRevision();
     },
   ).catch((error: unknown) => {
+    admission?.release();
     entryPredicate?.release();
     for (const binding of bindings.values()) {
       binding.release();
@@ -398,7 +414,6 @@ async function prepareSessionEntryCurrentCheck(
   });
 }
 
-/** ID selection retains published durable facts or a native memory owner, including absence. */
 async function prepareSessionIdCurrentCheck(
   params: SessionEntryCurrentCheckParams & {
     sessionId: string;
@@ -436,7 +451,6 @@ async function prepareSessionIdCurrentCheck(
           false,
           (_database, identity) => {
             selectedIdentity = identity;
-            // Join identity publication before the ID read can yield, including absence.
             unsubscribe?.();
             unsubscribe = onSessionIdentityMutation((change) => {
               if (
@@ -548,7 +562,6 @@ async function prepareSessionIdCurrentCheck(
   }
 }
 
-/** Current rows are read in the existing worker; mutations carry the prepared source. */
 export async function captureSessionEntryCurrentCheckAsyncInternal(
   params: SessionEntryCurrentCheckParams,
 ) {

@@ -2,6 +2,7 @@ import type { JSX as SolidJSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { bindOverlayAnchor } from "../../../components/overlay-anchor.ts";
+import { HeaderSearch } from "../../../components/solid/header-search.tsx";
 import { Icon, type IconName } from "../../../components/solid/icon.tsx";
 import {
   createMenuControls,
@@ -132,7 +133,6 @@ let nextMenuId = 0;
 export function SessionDiffMenu(props: SessionDiffMenuProps) {
   const id = `session-diff-menu-${++nextMenuId}`;
   const controls = createMenuControls();
-  // Search belongs to one opened menu, not the next menu's target.
   const [jumpQuery, setJumpQuery] = createSignal(() => {
     void props.menu;
     return "";
@@ -141,17 +141,14 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
     kind: "content",
     id: "jump-search",
     content: (
-      <input
-        ref={controls.ref()}
-        class="session-diff-menu__search"
-        type="search"
-        data-search=""
-        data-initial-focus=""
-        data-form-control=""
-        aria-label={t("chat.sessionDiff.searchFiles")}
-        placeholder={t("chat.sessionDiff.searchFiles")}
-        value={jumpQuery()}
-        onInput={(event) => setJumpQuery(event.currentTarget.value)}
+      <HeaderSearch
+        label={t("chat.sessionDiff.searchFiles")}
+        inputClass="session-diff-menu__search"
+        query={jumpQuery()}
+        autofocus="menu"
+        controlRef={() => controls.ref()}
+        inputProps={{ "data-search": "", "data-form-control": "" }}
+        onQueryChange={setJumpQuery}
       />
     ),
   };
@@ -234,9 +231,9 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
     canEdit: boolean,
   ): MenuEntry[] {
     if (menu.kind === "jump") {
-      const query = jumpQuery().trim().toLocaleLowerCase();
+      const query = jumpQuery().trim().toLowerCase().normalize("NFC");
       const matches = menu.paths.flatMap((path, index) => {
-        if (!path.toLocaleLowerCase().includes(query)) {
+        if (!path.toLowerCase().normalize("NFC").includes(query)) {
           return [];
         }
         const slash = path.lastIndexOf("/");
@@ -566,7 +563,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
           const onCopyButtonRef = (button: HTMLButtonElement) => {
             copyPathButton = button;
           };
-          // Keep file content nodes mounted when late eligibility inserts Edit.
           const fileEntries = menu.kind === "file" ? rawItems(menu, onCopyButtonRef, true) : null;
           const entries = createMemo((): MenuEntry[] => {
             const rawEntries = fileEntries
@@ -669,7 +665,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
                 ref={(value) => {
                   handle = value;
                   releaseAnchor?.();
-                  // Follow the real button through translated sheets; CSS owns placement and flipping.
                   releaseAnchor = bindOverlayAnchor(value.overlay.surface, menu.trigger, placement);
                   value.overlay.setReturnTarget(menu.trigger);
                   value.open();
@@ -683,8 +678,6 @@ export function SessionDiffMenu(props: SessionDiffMenuProps) {
                   select(item.id, menu);
                 }}
                 onBeforeHide={(event) => {
-                  // Clipboard fallback briefly leaves focus on body before restoring the button.
-                  // Keep its native outcome/status mounted through that focus-only dismissal.
                   if (
                     document.activeElement === document.body &&
                     copyPathButton?.dataset.copyState === "copying"

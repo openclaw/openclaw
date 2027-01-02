@@ -129,8 +129,6 @@ export function parseSseDataLines(text: string): string[] {
     .map((line) => line.slice("data: ".length));
 }
 
-// SDK error handling aborts its fetch before [DONE]. Observe wire framing on
-// its own request so SDK cancellation cannot destroy the capture.
 export async function readRawChatCompletionStream(
   response: Response,
   expectedError?: { message: string; type: string },

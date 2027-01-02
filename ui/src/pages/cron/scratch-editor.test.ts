@@ -1,7 +1,7 @@
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { type GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
 import type { CronScratchGetResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
@@ -89,9 +89,20 @@ function savedRequest() {
 }
 
 describe("ordinary automation scratch editor", () => {
-  it.each(["Save scratch", "Reload scratch"])(
-    "preserves the draft through a pending %s failure and retry",
-    async (action) => {
+  it.each([
+    {
+      action: "Save scratch",
+      guidance:
+        "OpenClaw couldn’t confirm the save. Copy any edits you want to keep, then use Reload scratch to check what’s saved.",
+    },
+    {
+      action: "Reload scratch",
+      guidance:
+        "Couldn’t reload scratch. Copy any edits you want to keep before trying Reload scratch again.",
+    },
+  ])(
+    "preserves the draft through a pending $action, explains the failure, and clears it on retry",
+    async ({ action, guidance }) => {
       const pending = createDeferred<CronScratchGetResult>();
       const retry = createDeferred<CronScratchGetResult>();
       onTestFinished(() => {
@@ -107,13 +118,16 @@ describe("ordinary automation scratch editor", () => {
       await waitForSolid(() => expect(button.disabled).toBe(true));
       expect(textarea.value).toBe("Draft notes");
       expect(textarea.readOnly).toBe(true);
-      pending.reject(new Error("Synthetic request unavailable"));
+      pending.reject(
+        new GatewayRequestError({ code: "UNAVAILABLE", message: "Synthetic request unavailable" }),
+      );
       await waitForSolid(() => {
         expect(button.disabled).toBe(false);
-        expect(editor.querySelector('[role="status"]')?.textContent).toBe(
-          "Synthetic request unavailable",
-        );
+        expect(editor.querySelector('[role="status"]')?.textContent).toBe(guidance);
       });
+      const details = editor.querySelector<HTMLDetailsElement>("details details");
+      expect(details?.open).toBe(false);
+      expect(details?.textContent).toContain("Synthetic request unavailable");
       expect(editor.querySelector("textarea")).toBe(textarea);
       expect(textarea.value).toBe("Draft notes");
       await click(editor, action);
@@ -139,6 +153,28 @@ describe("ordinary automation scratch editor", () => {
       }
     },
   );
+
+  it("keeps the access message for a denied scratch request", async () => {
+    const request = vi.fn<GatewayBrowserClient["request"]>().mockRejectedValueOnce(
+      new GatewayRequestError({
+        code: "FORBIDDEN",
+        message: "permission denied",
+        details: {
+          code: "MISSING_SCOPE",
+          missingScope: "operator.admin",
+          requiredScopes: ["operator.admin"],
+        },
+      }),
+    );
+    const { editor } = await mount(request);
+    await click(editor, "Load scratch");
+    await waitForSolid(() => {
+      expect(editor.querySelector('[role="status"]')?.textContent).toBe(
+        "Couldn’t complete this request. Ask an admin to grant admin access.",
+      );
+    });
+    expect(editor.querySelector("details details")).toBeNull();
+  });
 
   it("releases a held save when selecting another job", async () => {
     const pending = Promise.withResolvers<CronScratchGetResult>();
@@ -217,7 +253,9 @@ describe("ordinary automation scratch editor", () => {
       expectedRevision: 4,
     });
     expect(textarea.value).toBe("My draft");
-    expect(editor.textContent).toContain("Scratch changed during editing");
+    expect(editor.textContent).toContain(
+      "Scratch changed, but your edits are still here. Copy any edits you want to keep before choosing Reload scratch.",
+    );
     expect(getButtonByText(editor, "Save scratch").disabled).toBe(true);
     expect(getButtonByText(editor, "Remove scratch").disabled).toBe(true);
 
@@ -237,7 +275,7 @@ describe("ordinary automation scratch editor", () => {
       content: null,
       expectedRevision: 6,
     });
-    expect(editor.textContent).toContain("No scratch saved.");
+    expect(editor.textContent).toContain("No scratch saved yet.");
   });
 
   it.each([
@@ -280,6 +318,99 @@ describe("ordinary automation scratch editor", () => {
     if (change === "access") {
       expect(editor.querySelector("button")).toBeNull();
     }
+  });
+
+  it.each([
+    { stored: "Saved notes", revision: 1, message: "Scratch saved.", owner: "nobody" },
+    { stored: "My draft", revision: 2, message: "Scratch saved.", owner: "this person" },
+    { stored: "Other notes", revision: 2, message: "Scratch changed", owner: "someone else" },
+    { stored: null, revision: 2, message: "Scratch changed", owner: "an unreadable edit" },
+  ])(
+    "settles a save whose answer was lost after $owner changed the notes",
+    async ({ stored, revision, message }) => {
+      const lost = createDeferred<unknown>();
+      let current = snapshot("Saved notes", 1);
+      let sends = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "cron.scratch.get") {
+          if (stored === null && sends > 0) {
+            throw new Error("Synthetic read unavailable");
+          }
+          return current;
+        }
+        sends++;
+        if (sends === 1) {
+          return lost.promise;
+        }
+        const next = params as { content: string; expectedRevision: number };
+        if (next.expectedRevision !== current.currentRevision) {
+          return {
+            ok: false,
+            reason: "revision-conflict",
+            currentRevision: current.currentRevision,
+          };
+        }
+        current = snapshot(next.content, current.currentRevision + 1);
+        return { ok: true, ...current };
+      });
+      const { editor, gateway, save } = await loadDraft(request, "My draft");
+      save.click();
+      await waitForSolid(() => expect(sends).toBe(1));
+      current = snapshot(stored, revision);
+      gateway.emitSnapshot({ phase: "reconnecting" });
+      lost.reject(new Error("socket closed"));
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      await settle();
+      expect(editor.querySelector("textarea")?.value).toBe("My draft");
+      gateway.emitSnapshot({ phase: "connected" });
+      await waitForSolid(() => expect(editor.textContent).toContain(message));
+      expect(editor.querySelector("textarea")?.value).toBe("My draft");
+      expect(sends).toBe(2);
+      expect(current.scratch?.content ?? null).toBe(
+        message === "Scratch saved." ? "My draft" : stored,
+      );
+    },
+  );
+
+  it("clears loaded notes and an unanswered save when access is withdrawn", async () => {
+    const lost = createDeferred<unknown>();
+    const request = savedRequest().mockImplementationOnce(() => lost.promise);
+    const { editor, gateway, save } = await loadDraft(request, "Private draft");
+    save.click();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    gateway.emitSnapshot({ phase: "reconnecting", accessLost: true });
+    lost.reject(new Error("socket closed"));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    await settle();
+    expect(editor.querySelector("textarea")).toBeNull();
+    gateway.emitSnapshot({ phase: "connected", accessLost: false });
+    await settle();
+    expect(editor.querySelector("textarea")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("drops an unanswered save when another person signs in", async () => {
+    const lost = createDeferred<unknown>();
+    const request = savedRequest().mockImplementationOnce(() => lost.promise);
+    const { editor, gateway, save } = await loadDraft(request, "Private draft");
+    gateway.emitSnapshot({ selfUser: { id: "first" } });
+    await settle();
+    expect(editor.querySelector("textarea")?.value).toBe("Private draft");
+    save.click();
+    await waitForSolid(() => expect(request).toHaveBeenCalledTimes(2));
+    gateway.emitSnapshot({ phase: "reconnecting" });
+    lost.reject(new Error("socket closed"));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    gateway.emitSnapshot({ phase: "connected", selfUser: { id: "second" } });
+    await settle();
+    expect(editor.querySelector("textarea")).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each([

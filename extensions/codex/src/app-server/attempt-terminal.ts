@@ -2,7 +2,6 @@ import type { AgentHarnessAttemptResult } from "openclaw/plugin-sdk/agent-harnes
 import type { TranscriptEntryAnchor } from "openclaw/plugin-sdk/session-transcript-runtime";
 
 export type EmbeddedRunAttemptResult = Extract<AgentHarnessAttemptResult, { terminal: unknown }> & {
-  /** Host-private terminal identity returned to the harness selection boundary. */
   contextEngineTerminalAnchor?: TranscriptEntryAnchor;
 };
 export type AttemptFailureSource = Extract<

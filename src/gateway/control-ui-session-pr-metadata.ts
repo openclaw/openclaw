@@ -8,6 +8,7 @@ import { registerOpenClawStateDatabaseLifecycleListener } from "../state/opencla
 import type {
   ControlUiSessionPullRequest,
   ControlUiSessionPullRequests,
+  ControlUiSessionTaskPullRequest,
 } from "./control-ui-contract.js";
 import {
   createGitHubReadGroup,
@@ -36,14 +37,59 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-/** One GitHub metadata read per credential/repository/number, across task and branch views. */
+function metadataKey(
+  target: Pick<ControlUiSessionPullRequest, "owner" | "repo" | "number">,
+  read: Pick<Read, "host" | "apiBaseUrl" | "cacheScope">,
+  bindingIdentity?: string,
+) {
+  return JSON.stringify([
+    read.host,
+    read.apiBaseUrl,
+    read.cacheScope,
+    target.owner.toLowerCase(),
+    target.repo.toLowerCase(),
+    target.number,
+    bindingIdentity,
+  ]);
+}
+
+export function withCachedPullRequestStates(
+  tasks: readonly ControlUiSessionTaskPullRequest[],
+  read: { target: { githubHost?: string }; assertCurrent: () => void },
+): ControlUiSessionTaskPullRequest[] {
+  const reads = new Map<string, Read | null>();
+  const readFor = (host: string) => {
+    if (!reads.has(host)) {
+      try {
+        const supported = host === "github.com" || host === read.target.githubHost;
+        reads.set(
+          host,
+          supported ? prepareSessionPullRequestGitHubRead(host, read.assertCurrent) : null,
+        );
+      } catch {
+        reads.set(host, null);
+      }
+    }
+    return reads.get(host);
+  };
+  return tasks.map((known) => {
+    const scope = readFor(new URL(known.url).hostname);
+    const entry = scope ? metadata.get(metadataKey(known, scope)) : undefined;
+    const cached = entry?.access.signal.aborted ? undefined : entry?.lastGood;
+    if (!cached) {
+      return known;
+    }
+    const { owner, repo, number, branch, title, url, state } = cached;
+    return { ...known, pullRequest: { owner, repo, number, branch, title, url, state } };
+  });
+}
+
 export async function readSessionPullRequestMetadata(
   target: Pick<ControlUiSessionPullRequest, "owner" | "repo" | "number">,
   read: Read,
   load: (read: Read) => Promise<ControlUiSessionPullRequest>,
   options: {
     refresh?: boolean;
-    /** A bound workspace must not reuse metadata admitted for another association. */
     bindingIdentity?: string;
     signal?: AbortSignal;
     expected?: string;
@@ -52,15 +98,7 @@ export async function readSessionPullRequestMetadata(
   } = {},
 ): Promise<ControlUiSessionPullRequest> {
   read.assertCurrent();
-  const key = JSON.stringify([
-    read.host,
-    read.apiBaseUrl,
-    read.cacheScope,
-    target.owner.toLowerCase(),
-    target.repo.toLowerCase(),
-    target.number,
-    options.bindingIdentity,
-  ]);
+  const key = metadataKey(target, read, options.bindingIdentity);
   let entry = metadata.get(key);
   const now = Date.now();
   const matches = !options.expected || entry?.signature === options.expected;
@@ -72,7 +110,6 @@ export async function readSessionPullRequestMetadata(
     (entry.failed || matches) &&
     (entry.failed || !options.refresh || entry.startedAt + 10_000 > now);
   if (!entry || !reusable) {
-    // Pending metadata belongs to its prepared observation; older completions retain their own entry.
     entry = {
       access: createGitHubReadGroup(),
       expiresAt: 0,
@@ -137,7 +174,6 @@ function pullRequestMetadataSignature(
   return JSON.stringify([pull.state, pull.title, pull.headSha]);
 }
 
-/** Display enrichment retains matching prior details when quota ends after a proven list read. */
 export async function readSessionPullRequestDisplay(
   pullRequests: readonly ControlUiSessionPullRequest[],
   read: Read,
@@ -229,6 +265,7 @@ export function parsePullListItem(value: unknown) {
     ...(headRepository ? { headRepository } : {}),
     baseRef: readNonBlankString(base.ref),
     mergeCommitSha: readNonBlankString(value.merge_commit_sha),
+    createdAt: readNonBlankString(value.created_at),
   };
 }
 
@@ -237,9 +274,6 @@ type PullRequestChipInput = Pick<
   "number" | "author" | "owner" | "repo" | "title" | "url" | "state" | "headSha"
 >;
 
-// Sub-fetch degradation: quota errors abort the whole refresh (so the caller
-// serves stale chips with the rate-limit flag); anything else just drops the
-// optional field the sub-fetch would have filled.
 function rethrowRateLimit(error: unknown): undefined {
   if (error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429) {
     throw error;
@@ -247,10 +281,6 @@ function rethrowRateLimit(error: unknown): undefined {
   return undefined;
 }
 
-/**
- * The facts a chip carries without spending quota on per-PR detail calls. The
- * rate-limited path renders exactly this, so both callers share one shape.
- */
 export function stateOnlyPullRequestChip(
   item: PullRequestChipInput,
   branch: string,
@@ -277,8 +307,6 @@ export async function finishPullRequest(
   preparedDetails?: unknown,
 ): Promise<ControlUiSessionPullRequest> {
   const chip = stateOnlyPullRequestChip(item, branch);
-  // Merged/closed chips render state only; diff counts and CI rollup are
-  // live-work signals, so spend GitHub quota on open PRs alone.
   if (item.state !== "open" && item.state !== "draft") {
     return chip;
   }
@@ -305,7 +333,6 @@ export async function finishPullRequest(
   };
 }
 
-/** Read the accepted original identity, without treating its observed commit as a head lock. */
 export async function loadBoundSessionPullRequest(
   binding: SessionGitHubPullRequestBinding,
   read: Read,
@@ -356,7 +383,6 @@ export async function loadBoundSessionPullRequest(
       try {
         return await finishPullRequest(item, binding.head.branch, transport, details);
       } catch (error) {
-        // The identity is verified; quota exhaustion only withholds counts and checks.
         if (error instanceof gitHubPublicApi.ControlUiGitHubError && error.statusCode === 429) {
           options.onRetainedFailure(error);
           return stateOnlyPullRequestChip(item, binding.head.branch);

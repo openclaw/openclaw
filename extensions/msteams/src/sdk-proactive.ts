@@ -26,7 +26,6 @@ type MSTeamsSdkReferenceSource = {
   activityId?: string;
   user?: MSTeamsAccountRef;
   agent?: MSTeamsAccountRef | null;
-  /** Legacy imported rows may only carry `bot`; see StoredConversationReference.bot. */
   bot?: MSTeamsAccountRef | null;
   conversation: { id: string; conversationType?: string; tenantId?: string };
   channelId?: string;
@@ -121,6 +120,38 @@ function getApiClientForReference(
     : app.api.fromServiceUrl({ serviceUrl: ref.serviceUrl });
 }
 
+export async function getMSTeamsTeamDetailsWithReference(
+  app: MSTeamsApp,
+  source: MSTeamsSdkReferenceSource,
+  teamId: string,
+  options?: MSTeamsProactiveOptions & MSTeamsSendHandoff,
+): Promise<{ aadGroupId?: string }> {
+  return withMSTeamsConnectorHandoff(
+    { assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff },
+    async (handoff) => {
+      const api = getApiClientForReference(app, buildSdkConversationReference(source, options));
+      assertMSTeamsSendHandoff(handoff);
+      return api.teams.getById(teamId);
+    },
+  );
+}
+
+export async function createMSTeamsPersonalConversation(
+  app: MSTeamsApp,
+  params: { serviceUrl: string; userId: string; tenantId: string },
+  options: Pick<MSTeamsSendHandoff, "assertDirectAdapterHandoff">,
+): Promise<{ id: string }> {
+  return withMSTeamsConnectorHandoff(options, async (handoff) => {
+    assertMSTeamsSendHandoff(handoff);
+    return app.api.fromServiceUrl({ serviceUrl: params.serviceUrl }).conversations.create({
+      isGroup: false,
+      members: [{ id: params.userId }],
+      tenantId: params.tenantId,
+      channelData: { tenant: { id: params.tenantId } },
+    });
+  });
+}
+
 export async function sendMSTeamsActivityWithReference(
   app: MSTeamsApp,
   source: MSTeamsSdkReferenceSource,
@@ -178,7 +209,6 @@ export async function sendMSTeamsActivityWithReference(
       ? await activities.createTargeted(activityWithRef)
       : await activities.create(activityWithRef);
     const conversationId = ref.conversation.id.split(";")[0] ?? ref.conversation.id;
-    // The effective Connector destination proves whether this send created a channel root.
     if (
       res.id &&
       activityWithRef.type === "message" &&

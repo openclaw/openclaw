@@ -9,6 +9,7 @@ import Testing
 struct ChatComposerPasteSupportTests {
     @Test func `extracts image data from PNG clipboard payload`() throws {
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("test-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
         let item = NSPasteboardItem()
         let pngData = try self.samplePNGData()
 

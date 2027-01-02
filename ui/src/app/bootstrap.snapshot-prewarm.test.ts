@@ -1,9 +1,11 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { storeDeviceAuthToken } from "../lib/nodes/index.ts";
-import * as prewarm from "../pages/chat/session-snapshot-prewarm.ts";
+import * as prewarm from "../pages/chat/chat-snapshot-prewarm.ts";
+import { readSidebarBootSnapshot } from "../pages/chat/session-snapshot-prewarm.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import { makeBootRecord as bootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
 import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
@@ -98,9 +100,28 @@ it.each([
     }
     expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
   } finally {
-    await prewarm.readSidebarBootSnapshot(runtime.context.gateway);
+    await readSidebarBootSnapshot(runtime.context.gateway);
   }
 });
+
+it.each([true, false])("prewarms the selected Gateway without a page record (%s)", (reload) => {
+  const root = document.documentElement;
+  root.toggleAttribute("data-openclaw-boot-reload", reload);
+  onTestFinished(() => root.removeAttribute("data-openclaw-boot-reload"));
+  window.history.replaceState({}, "", "/chat/main/~key/notes");
+  const settings = configure({ gatewayUrl: "wss://selected.example.test" });
+  const scope = gatewayCredentialScope(settings.gatewayUrl);
+  const record = bootRecord(scope, { recoveryScope: "account-a" });
+  localStorage.setItem(BOOT_RECORD_PREFIX + scope, JSON.stringify(record));
+  const read = spyPrewarm();
+  const startup = prepareApplicationStartup();
+  expect(startup.bootRecord?.scope).toBe(scope);
+  expect(root.hasAttribute("data-openclaw-warm-frame")).toBe(false);
+  startup.prewarmChatSnapshot();
+  const key = 'scope:["wss://selected.example.test","account-a"]\u0000agent:main:notes';
+  expect(read).toHaveBeenCalledExactlyOnceWith(key);
+});
+
 it.each([
   { authMethod: "token", token: "changed-token", warm: false, retained: true },
   { authMethod: "token", token: "", warm: false, retained: true },
@@ -140,7 +161,6 @@ it.each([
     expect(runtime.warmBoot).toBe(warm);
     expect(startRead).toHaveBeenCalledTimes(warm ? 1 : 0);
     expect(runtime.context.agents.state.agentsList).toBeNull();
-    // Non-admission preserves a valid peer record; malformed records still retire.
     expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBe(retained ? savedRecord : null);
   },
 );

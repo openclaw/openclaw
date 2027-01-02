@@ -2,9 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "../../agent-tool-availability.js";
+import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
+import type { SandboxToolPolicy } from "../../sandbox/types.js";
 import { AuthStorage } from "../../sessions/auth-storage.js";
 import { ModelRegistry } from "../../sessions/model-registry.js";
 import {
@@ -12,6 +18,7 @@ import {
   createStubTool as tool,
 } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import { attachToolAllowlistIntersection } from "../../tool-policy-shared.js";
 import type { AnyAgentTool } from "../../tools/common.js";
 import { createAttemptNestedToolActivityState } from "./attempt-nested-tool-activity.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
@@ -30,15 +37,19 @@ async function plan(
     config?: OpenClawConfig;
     configAllow?: string[];
     agentAllow?: string[];
+    groupPolicy?: SandboxToolPolicy;
     toolsEnabled?: boolean;
     disableTools?: boolean;
     effectiveToolsAllow?: string[];
     sandboxed?: boolean;
     clientTools?: typeof clientTools;
+    mobileUiOtherwiseCallable?: boolean;
+    toolExecutionAllow?: string[];
     toolSearch?: NonNullable<OpenClawConfig["tools"]>["toolSearch"];
   } = {},
 ) {
-  const visibleTools = options.visibleTools ?? [tool("dispatch_action")];
+  const visibleTools =
+    options.visibleTools ?? (options.codeMode ? undefined : [tool("dispatch_action")]);
   const uncompactedTools = options.uncompactedTools ?? [];
   const config: OpenClawConfig = {
     ...options.config,
@@ -62,6 +73,7 @@ async function plan(
     modelToolsEnabled: options.toolsEnabled ?? true,
   });
   const runClientTools = options.clientTools ?? clientTools;
+  const profile = resolveConversationCapabilityProfile({ config, agentId: "main" });
   try {
     const authStorage = AuthStorage.inMemory();
     const attempt = {
@@ -85,6 +97,7 @@ async function plan(
       }),
       thinkLevel: "off",
       toolsAllow: options.allow === null ? undefined : (options.allow ?? ["missing_tool"]),
+      toolExecutionAllow: options.toolExecutionAllow,
       disableTools: options.disableTools,
       authProfileStore: { version: 1, profiles: {} },
       authStorage,
@@ -92,8 +105,12 @@ async function plan(
     } satisfies EmbeddedRunAttemptParams;
     const seed = surface.compactTools(uncompactedTools);
     const preparedToolBase = {
+      settleSessionEventSteerEligibility() {},
+      bindRunAbortDeadline() {},
       toolHookContext: {
+        getRunAbortDeadlineAtMs: () => undefined,
         awaitSessionDiffBaseline: undefined,
+        settleSandboxWorkspace: undefined,
         watchdogAttempt: undefined,
         agentId: "main",
         config,
@@ -104,7 +121,6 @@ async function plan(
         approvalReviewerDeviceId: undefined,
         channelId: undefined,
         trace: { traceId: "1234567890abcdef1234567890abcdef" },
-        loopDetection: undefined,
         onToolOutcome: undefined,
         allocateToolOutcomeOrdinal: undefined,
       },
@@ -113,9 +129,11 @@ async function plan(
         throw new Error("The catalog fixture does not prepare permission changes");
       },
       webSearchUnconfigured: false,
+      hasNativeWebSearch: false,
       codeModeControlsEnabledForRun: surface.codeModeControlsEnabled,
       codeModeSkills: [],
       computerContextEpoch: { value: 0 },
+      spillOwner: { agentId: "main", sessionId: attempt.sessionId },
       skillInstructionDeliveryCache: new Map<string, Promise<boolean>>(),
       cronCreatorToolAllowlist: [],
       cronCreatorToolAllowlistCaptureRef: {},
@@ -123,34 +141,43 @@ async function plan(
       forceDirectMessageTool: false,
       requireExplicitMessageTarget: false,
       inheritedToolAllowlist: [],
+      childToolPolicyCapture: {},
       additionalInheritedToolNamesRef: [],
       localModelLeanEnabled: false,
       localModelLeanPreserveToolNames: [],
       replaySafetyOptions: { declaredReplaySafe: () => undefined },
-      runtimeCapabilityProfile: resolveConversationCapabilityProfile({ config, agentId: "main" }),
+      runtimeCapabilityProfile: {
+        ...profile,
+        policy: { ...profile.policy, groupPolicy: options.groupPolicy },
+      },
       releaseTools: async () => surface.cleanup(),
       toolSearchCatalogRef: surface.toolSearchCatalogRef,
       toolSurfaceRuntime: {
         ...surface,
-        // Fix only upstream compaction facts. The catalog computes every asserted allowlist.
-        compactTools: () => ({
-          ...seed,
-          tools: visibleTools,
-          projectedTools: visibleTools,
-          diagnostics: [],
-          catalog: {
-            ...seed.catalog,
-            tools: visibleTools,
-            catalogRegistered: true,
-            catalogToolCount: options.catalogToolCount ?? 0,
-          },
-        }),
+        compactTools: () =>
+          visibleTools
+            ? {
+                ...seed,
+                tools: visibleTools,
+                projectedTools: visibleTools,
+                diagnostics: [],
+                catalog: {
+                  ...seed.catalog,
+                  tools: visibleTools,
+                  catalogRegistered: true,
+                  catalogToolCount: options.catalogToolCount ?? 0,
+                },
+              }
+            : seed,
       },
       toolSearchConfig: surface.plan.toolSearchConfig,
+      toolSearchProfileDefaults: surface.plan.toolSearchProfileDefaults,
       toolSearchControlsEnabledForRun: surface.toolSearchControlsEnabled,
       toolSearchRuntimeConfig: surface.plan.toolSearchRuntimeConfig,
       nestedToolActivityState: createAttemptNestedToolActivityState(),
       toolsEnabled: options.toolsEnabled ?? true,
+      messageToolAvailable: true,
+      fixedListing: false,
       toolsRaw: uncompactedTools,
     } satisfies Parameters<typeof prepareEmbeddedAttemptToolCatalog>[0]["preparedToolBase"];
     const result = await prepareEmbeddedAttemptToolCatalog({
@@ -164,7 +191,14 @@ async function plan(
         }),
       }),
       preparedToolBase,
-      bundleTools: { clientTools: runClientTools, uncompactedEffectiveTools: uncompactedTools },
+      bundleTools: {
+        clientTools: runClientTools,
+        uncompactedEffectiveTools: uncompactedTools,
+        absentMobileUiRoute:
+          options.mobileUiOtherwiseCallable === undefined
+            ? undefined
+            : { otherwiseCallable: options.mobileUiOtherwiseCallable },
+      },
       abortSignal: abort.signal,
       executeCodeModeTool: async () => ({ content: [], details: undefined }),
     });
@@ -180,6 +214,76 @@ async function plan(
 }
 
 describe("embedded attempt tool catalog", () => {
+  it.each(["direct", "catalog", "directory"] as const)(
+    "keeps a refused %s tool listed without advertising a callable capability",
+    async (mode) => {
+      const source = tool("sessions_spawn");
+      const refused = markAgentToolExecutionUnavailable(
+        copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+      );
+      const result = await plan({
+        visibleTools: mode === "direct" ? [refused] : [tool("dispatch_action")],
+        uncompactedTools: [refused],
+        catalogToolCount: mode === "direct" ? 0 : 1,
+        directory: mode === "directory",
+        allow: ["sessions_spawn"],
+        clientTools: [],
+      });
+      expect(result.replayAllowedToolNames.has("sessions_spawn")).toBe(true);
+      if (mode === "direct") {
+        expect(result.visibleAllowedToolNames.has("sessions_spawn")).toBe(true);
+      }
+      expect(result.capabilityToolNames.has("sessions_spawn")).toBe(false);
+    },
+  );
+
+  it.each([true, false])(
+    "counts a deferred tool as callable only through a callable dispatch_action (%s)",
+    async (dispatchCallable) => {
+      const dispatch = tool("dispatch_action");
+      const result = await plan({
+        visibleTools: [
+          dispatchCallable
+            ? dispatch
+            : markAgentToolExecutionUnavailable(
+                copyAgentToolMetadata(dispatch, gateAgentToolExecution(dispatch, "Refused")),
+              ),
+        ],
+        uncompactedTools: [tool("skills_read")],
+        catalogToolCount: 1,
+        allow: null,
+        clientTools: [],
+      });
+      expect(result.capabilityToolNames.has("skills_read")).toBe(dispatchCallable);
+      expect(result.catalogCallable).toBe(dispatchCallable);
+    },
+  );
+
+  it.each([
+    { allow: ["exec"] },
+    { allow: ["bash"] },
+    { allow: ["read", "write", "exec", "process"] },
+  ])("rejects an empty Code Mode catalog with explicit tools $allow", async ({ allow }) => {
+    const result = await plan({ codeMode: true, allow, clientTools: [] });
+    expect(result.emptyExplicitToolAllowlistError?.message).toContain("No callable tools remain");
+    expect(result.emptyExplicitToolAllowlistError?.message).toContain("Fix the allowlist");
+    expect(result.hasCallableTools).toBe(false);
+  });
+
+  it("admits a shell tool through Code Mode or direct execution", async () => {
+    for (const codeMode of [true, false]) {
+      const result = await plan({
+        codeMode,
+        uncompactedTools: [tool("exec")],
+        ...(codeMode ? {} : { visibleTools: [tool("exec")] }),
+        allow: ["exec"],
+        clientTools: [],
+      });
+      expect(result.emptyExplicitToolAllowlistError).toBeNull();
+      expect(result.hasCallableTools).toBe(true);
+    }
+  });
+
   it("keeps unselected clients direct without promoting MCP or client capabilities", async () => {
     const remote = tool("sessions_spawn");
     setPluginToolMeta(remote, {
@@ -255,7 +359,7 @@ describe("embedded attempt tool catalog", () => {
     },
   );
 
-  it("carries native catalog capabilities without widening direct execution authority", async () => {
+  it("lets the stream recognize catalog names without widening visible tools", async () => {
     const foreignTool = tool("sessions_yield");
     setPluginToolMeta(foreignTool, { pluginId: "bundle-mcp", optional: false });
     const catalog = [tool("sessions_spawn"), foreignTool];
@@ -267,7 +371,12 @@ describe("embedded attempt tool catalog", () => {
       allow: [],
     });
     expect([...result.visibleAllowedToolNames]).toEqual(["exec", "wait"]);
-    expect(result.liveAllowedToolNames).toBe(result.visibleAllowedToolNames);
+    expect([...result.liveAllowedToolNames].toSorted()).toEqual([
+      "exec",
+      "sessions_spawn",
+      "sessions_yield",
+      "wait",
+    ]);
     expect([...result.replayAllowedToolNames]).toEqual([
       "sessions_spawn",
       "sessions_yield",
@@ -322,8 +431,28 @@ async function diagnostic(options: Parameters<typeof plan>[0] = {}) {
 
 describe("explicit tool allowlist diagnostics", () => {
   it.each([
-    ["skill_workshop", true, false, "sandboxed run without library-authoring authority"],
-    ["skill_*", true, false, "sandboxed run without library-authoring authority"],
+    { otherwiseCallable: true, executionAllow: ["mobile_ui"], textTurn: true },
+    { otherwiseCallable: true, executionAllow: ["nodes"], textTurn: false },
+    { otherwiseCallable: false, executionAllow: ["mobile_ui"], textTurn: false },
+  ])(
+    "only permits a text turn for a missing Android route that policy would allow ($otherwiseCallable, $executionAllow)",
+    async ({ otherwiseCallable, executionAllow, textTurn }) => {
+      const error = await diagnostic({
+        allow: ["mobile_ui"],
+        mobileUiOtherwiseCallable: otherwiseCallable,
+        toolExecutionAllow: executionAllow,
+        clientTools: [],
+      });
+      if (textTurn) {
+        expect(error).toBeNull();
+      } else {
+        expect(error?.message).toContain("no registered tools matched");
+      }
+    },
+  );
+
+  it.each([
+    ["skill_workshop", true, false, "no registered tools matched"],
     ["query_db", true, false, "no registered tools matched"],
     ["skill_workshop", false, false, "selected model does not support tools"],
     ["skill_workshop", true, true, "tools are disabled for this run"],
@@ -369,6 +498,55 @@ describe("explicit tool allowlist diagnostics", () => {
     {},
   ])("allows intentionally tool-less or unrestricted runs: %j", async (options) => {
     expect(await diagnostic(options)).toBeNull();
+  });
+
+  const linked = (...limits: string[][]): SandboxToolPolicy => ({
+    allow: attachToolAllowlistIntersection(limits.flat(), limits),
+  });
+
+  it.each<{ name: string; groupPolicy: SandboxToolPolicy; message?: string }>([
+    { name: "linked lists without a common tool", groupPolicy: linked(["read"], ["write"]) },
+    { name: "a linked list that is empty", groupPolicy: linked(["read"], []) },
+    { name: "an unknown entry in one linked list", groupPolicy: linked(["raed"], ["read"]) },
+    {
+      name: "an unknown entry",
+      groupPolicy: { allow: ["raed"] },
+      message: "group tools.allow: raed",
+    },
+    {
+      name: "a tool that the other policy denies",
+      groupPolicy: { ...linked(["exec"]), deny: ["exec"] },
+    },
+  ])("judges $name", async ({ groupPolicy, message }) => {
+    const error = await diagnostic({ groupPolicy, clientTools: [] });
+    if (message) {
+      expect(error?.message).toContain(message);
+    } else {
+      expect(error).toBeNull();
+    }
+  });
+
+  it.each([
+    { name: "one list", groupPolicy: { allow: ["read"] } },
+    { name: "linked lists", groupPolicy: linked(["*"], ["read"]) },
+  ])("names the model without tool support beside $name", async ({ groupPolicy }) => {
+    const error = await diagnostic({ groupPolicy, toolsEnabled: false, clientTools: [] });
+    expect(error?.message).toContain("the selected model does not support tools");
+  });
+
+  it("answers without tools when another list beside linked lists has an unknown entry", async () => {
+    const groupPolicy = linked(["*"], ["read"]);
+    expect(await diagnostic({ groupPolicy, configAllow: ["raed"], clientTools: [] })).toBeNull();
+  });
+
+  it("still enforces command-time allowlists beside linked lists", async () => {
+    const groupPolicy = linked(["*"], ["read"]);
+    const options = { groupPolicy, configAllow: ["raed"], clientTools: [] };
+    const error = await diagnostic({ ...options, allow: ["query_db"] });
+    expect(error?.message).toContain("(runtime toolsAllow: query_db)");
+    expect(
+      await diagnostic({ ...options, allow: ["mobile_ui"], mobileUiOtherwiseCallable: true }),
+    ).toBeNull();
   });
 
   it("still enforces command-time allowlists for explicitly tool-less runs", async () => {

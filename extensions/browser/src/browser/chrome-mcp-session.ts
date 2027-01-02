@@ -1,14 +1,14 @@
-// Owns Chrome MCP attachment, admission, and retained cleanup per profile configuration.
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createChromeMcpSession, waitForChromeMcpReady } from "./chrome-mcp-connect.js";
 import type {
   ChromeMcpCallOptions,
+  ChromeMcpProfileOptions,
   ChromeMcpSession,
   ChromeMcpSessionLease,
   NormalizedChromeMcpProfileOptions,
 } from "./chrome-mcp-contracts.js";
 import { redactChromeMcpProfileLabelForDiagnostic } from "./chrome-mcp-diagnostics.js";
-import { buildChromeMcpSessionCacheKey } from "./chrome-mcp-options.js";
+import { buildChromeMcpSessionCacheKey, normalizeChromeMcpOptions } from "./chrome-mcp-options.js";
 import { cleanupTarget, closeChromeMcpSessionHandle } from "./chrome-mcp-process.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
 
@@ -59,6 +59,13 @@ class ChromeMcpSessionOwner {
     return target?.root.pid ?? retained?.transport.pid ?? null;
   }
 
+  get status(): { running: boolean; tabCount: number | null } {
+    if (this.pending || this.session?.transport.pid == null) {
+      return { running: false, tabCount: null };
+    }
+    return { running: true, tabCount: this.session.routing?.targetIdByPageId.size ?? null };
+  }
+
   close(session: ChromeMcpSession): Promise<void> {
     if (this.session?.transport === session.transport) {
       this.session = undefined;
@@ -72,7 +79,6 @@ class ChromeMcpSessionOwner {
     if (existing) {
       return existing;
     }
-    // Revoke sends and publish the exact handle before process discovery yields.
     session.transport.send = async () => {
       throw new Error("Chrome MCP session is closing");
     };
@@ -164,7 +170,6 @@ class ChromeMcpSessionOwner {
     };
     let abortRelease: Promise<void> | undefined;
     const abort = () => {
-      // Last-waiter cancellation publishes its cleanup barrier during the abort event.
       abortRelease ??= release(true);
       void abortRelease.catch(() => {});
     };
@@ -292,6 +297,11 @@ async function stopOwners(profileName: string, keep?: ChromeMcpSessionOwner): Pr
     throw toErrorObject(failed.reason, "Chrome MCP session cleanup failed.");
   }
   return results.some((result) => result.status === "fulfilled" && result.value);
+}
+
+export function getChromeMcpStatus(profileName: string, profile?: ChromeMcpProfileOptions) {
+  const key = buildChromeMcpSessionCacheKey(profileName, normalizeChromeMcpOptions(profile));
+  return owners.get(key)?.status ?? { running: false, tabCount: null };
 }
 
 export function getChromeMcpPid(profileName: string): number | null {

@@ -1,4 +1,3 @@
-// CommonJS fixture server for ClawHub package/install E2E scenarios.
 const { execFileSync } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -55,10 +54,9 @@ async function assertPrepublishRequests(
     `GET ${packagePath}`,
     `GET ${versionPath}/artifact`,
     ...(securityMode === "required" ? [`GET ${versionPath}/security`] : []),
-    `GET ${versionPath}/artifact/download`,
+    `GET ${versionPath}/artifact/download?installSource=openclaw-cli`,
+    `GET ${packagePath}/detail`,
   ];
-  // Multi-command upgrade recovery can stage an artifact in several convergence
-  // phases. Every request must still belong to a complete authorized audit sequence.
   const count = attempts === "complete" ? requests.length / expected.length : Number(attempts);
   if (!Number.isInteger(count) || count < minimumCount || count > 16) {
     throw new Error(`expected ${minimumCount}-16 complete ClawHub artifact audit sequences`);
@@ -86,10 +84,14 @@ function json(response, value, status = 200) {
 }
 
 function listen(server) {
-  server.listen(0, "127.0.0.1", () => {
-    fs.writeFileSync(portFile, String(server.address().port));
-    process.send?.({ port: server.address().port });
-  });
+  server.listen(
+    profile === "prepublish-artifacts" ? Number(process.argv[5] ?? 0) : 0,
+    "127.0.0.1",
+    () => {
+      fs.writeFileSync(portFile, String(server.address().port));
+      process.send?.({ port: server.address().port });
+    },
+  );
 }
 
 /** @param {unknown} error */
@@ -98,12 +100,12 @@ function fail(error) {
   process.exit(1);
 }
 
-function startPrepublishArtifactServer() {
-  const manifest = JSON.parse(fs.readFileSync(artifactManifestFile, "utf8"));
+function readPrepublishArtifacts(manifestFile) {
+  const manifest = JSON.parse(fs.readFileSync(manifestFile, "utf8"));
   if (!Array.isArray(manifest.packages) || manifest.packages.length === 0) {
     throw new Error("prepublish artifact manifest must contain packages");
   }
-  const artifacts = new Map(
+  return new Map(
     manifest.packages.flatMap((entry) => {
       if (
         typeof entry.name !== "string" ||
@@ -113,7 +115,7 @@ function startPrepublishArtifactServer() {
       ) {
         throw new Error("invalid prepublish artifact manifest entry");
       }
-      const tarballPath = path.join(path.dirname(artifactManifestFile), entry.tarball);
+      const tarballPath = path.join(path.dirname(manifestFile), entry.tarball);
       const archive = fs.readFileSync(tarballPath);
       const sha256 = crypto.createHash("sha256").update(archive).digest("hex");
       const packedPackage = JSON.parse(
@@ -128,8 +130,6 @@ function startPrepublishArtifactServer() {
       ) {
         throw new Error(`prepublish artifact metadata mismatch for ${entry.name}`);
       }
-      // The shared npm set also carries root and core packages; only declared
-      // plugin entrypoints belong in the ClawHub install fixture.
       if (!Array.isArray(packedPackage.openclaw?.extensions)) {
         return [];
       }
@@ -155,6 +155,18 @@ function startPrepublishArtifactServer() {
       ];
     }),
   );
+}
+
+function startPrepublishArtifactServer() {
+  const artifacts = readPrepublishArtifacts(artifactManifestFile);
+  const publishedManifest = process.argv[6];
+  if (publishedManifest) {
+    for (const [name, published] of readPrepublishArtifacts(publishedManifest)) {
+      if (artifacts.get(name)?.version === published.version) {
+        artifacts.set(name, published);
+      }
+    }
+  }
   const requestLog = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url, "http://127.0.0.1");
@@ -200,7 +212,7 @@ function startPrepublishArtifactServer() {
           channel: "official",
           isOfficial: true,
           latestVersion: entry.version,
-          tags: { latest: entry.version, beta: entry.version },
+          tags: { latest: entry.version, beta: entry.version, alpha: entry.version },
         },
       });
     } else if (!match[3]) {
@@ -281,7 +293,8 @@ function fixtureFiles(fixture) {
 }
 
 async function buildNpmPackArtifact(fixture) {
-  const tar = requireFromApp("tar");
+  const fixtureRoot = process.env.OPENCLAW_E2E_CLAWHUB_FIXTURE_ROOT ?? __dirname;
+  const tar = createRequire(path.join(fixtureRoot, "package.json"))("tar/raw");
   const packRoot = await fs.promises.mkdtemp(path.join(os.tmpdir(), "openclaw-clawhub-fixture-"));
   try {
     const packageDir = path.join(packRoot, "package");

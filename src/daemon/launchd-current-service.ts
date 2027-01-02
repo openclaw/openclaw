@@ -1,4 +1,3 @@
-/** Detects native launchd membership, including children reparented after ancestor exit. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { getSelfAndAncestorPidsSync } from "../infra/restart-stale-pids.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
@@ -8,17 +7,10 @@ import {
   resolveServiceProcessMembershipBlock,
 } from "./service-process-membership.js";
 
-/** Environment hints for launchd identity; inherited markers do not prove ancestry. */
 export function isCurrentProcessLaunchdServiceLabel(
   label: string,
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  // Detached update/restart handoffs keep OPENCLAW_LAUNCHD_LABEL as the service
-  // identity to manage while running outside the job, so the configured label
-  // alone never proves membership: a restart that trusted it would schedule a
-  // detached handoff instead of restarting and health-proving the service.
-  // Managed wrappers inject the service marker; trust it when launchd's own
-  // label variables are absent or renamed by the host environment.
   return (
     [env.LAUNCH_JOB_LABEL, env.LAUNCH_JOB_NAME, env.XPC_SERVICE_NAME].some(
       (value) => normalizeOptionalString(value) === label,
@@ -29,13 +21,16 @@ export function isCurrentProcessLaunchdServiceLabel(
   );
 }
 
-/** A completed parent walk alone cannot exclude reparented members of a launchd job. */
 export async function isCurrentProcessInsideLaunchdService(label: string): Promise<boolean> {
+  return (await readEnclosingLaunchdServicePid(label)) !== undefined;
+}
+
+export async function readEnclosingLaunchdServicePid(label: string): Promise<number | undefined> {
   const probe = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`);
   if (probe.state === "running" && probe.runtime.pid !== undefined) {
     const ancestors = getSelfAndAncestorPidsSync();
     if (ancestors.has(probe.runtime.pid)) {
-      return true;
+      return probe.runtime.pid;
     }
     const block = resolveServiceProcessMembershipBlock(
       inspectServiceProcessMembershipSync(probe.runtime.pid, "darwin"),
@@ -43,15 +38,15 @@ export async function isCurrentProcessInsideLaunchdService(label: string): Promi
       "darwin",
     );
     if (block === "inside-gateway-service") {
-      return true;
+      return probe.runtime.pid;
     }
     if (block) {
       throw new ServiceInspectionError(block);
     }
-    return false;
+    return undefined;
   }
   if (probe.state === "unknown" || probe.state === "running") {
     throw new ServiceInspectionError("service-membership-unverified");
   }
-  return false;
+  return undefined;
 }

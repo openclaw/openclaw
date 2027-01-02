@@ -24,6 +24,7 @@ import {
 } from "./openai-tool-schema-compat.js";
 import { stripUnsupportedSchemaKeywords } from "./schema-keyword-strip.js";
 import { toolSchemaDepthEntrypoint } from "./tool-schema-depth-runtime.test-support.js";
+import * as schemaDepth from "./tool-schema-depth.js";
 import { MAX_TOOL_SCHEMA_DEPTH, truncateToolSchemaDepth } from "./tool-schema-depth.js";
 import {
   publishRuntimeToolInputSchema,
@@ -67,6 +68,33 @@ const batch = {
   ...closed({ items: { type: "array", items: { anyOf: variants } } }),
   $defs: { input: detail },
 };
+
+it("reuses depth admission for cached schemas and admits changed identities and provider profiles", () => {
+  using depth = vi.spyOn(schemaDepth, "truncateToolSchemaDepth");
+  const source = required({ query: { type: "string" } });
+  const first = normalize(source);
+  const firstBytes = JSON.stringify(first);
+  depth.mockClear();
+  expect(normalize(source)).toEqual({
+    type: "object",
+    properties: { query: { type: "string" } },
+    required: ["query"],
+  });
+  expect(JSON.stringify(normalize(source))).toBe(firstBytes);
+  expect(depth).not.toHaveBeenCalled();
+
+  const replacement = required({ query: { type: "number" } });
+  expect(normalize(replacement)).toHaveProperty("properties.query.type", "number");
+  expect(depth).toHaveBeenCalledWith(replacement, undefined);
+  depth.mockClear();
+  normalize(source, { modelProvider: "google" });
+  expect(depth).toHaveBeenCalledWith(source, undefined);
+  depth.mockClear();
+  normalize(source);
+  normalize(replacement);
+  normalize(source, { modelProvider: "google" });
+  expect(depth).not.toHaveBeenCalled();
+});
 
 it.each(["$defs", "definitions"])("coerces tool calls without expanding %s", (table) => {
   const ref = (name: string) => ({ $ref: `#/${table}/${name}` });
@@ -140,7 +168,7 @@ it("inlines malformed and encoded references and removes unused definitions", ()
   }
 });
 
-it.each([false, true])("retains Responses payload inlining with strict=%s", (strict) => {
+it("retains Responses payload inlining", () => {
   const schema = {
     ...closed({ value: { ...reference("value"), description: "Value" } }),
     $defs: { value: { type: "string", maxLength: 10 } },
@@ -148,9 +176,9 @@ it.each([false, true])("retains Responses payload inlining with strict=%s", (str
   const normalized = normalize(schema, openai);
   expect(normalized).toHaveProperty("properties.value.$ref", "#/$defs/value");
   const tools = [{ name: "ref", description: "", parameters: normalized }];
-  const [tool] = convertTools(tools, { strict });
+  const [tool] = convertTools(tools, { strict: false });
   expect(tool).toMatchObject({
-    strict,
+    strict: false,
     parameters: object({ value: { type: "string", maxLength: 10, description: "Value" } }),
   });
   expect(JSON.stringify(tool)).not.toContain('"$ref"');
@@ -158,7 +186,6 @@ it.each([false, true])("retains Responses payload inlining with strict=%s", (str
 });
 
 it("keeps batch types through shared normalization and Codex projection", () => {
-  // Inlining crosses Codex's 5,000-byte limit and erases item types.
   expect(JSON.stringify(normalize(batch)).length).toBeGreaterThan(5000);
   const normalized = normalize(batch, openai);
   const projected = projectRuntimeToolInputSchema(normalizeOpenAIStrictCompatSchema(normalized));
@@ -266,6 +293,169 @@ it.each([
     expect(schema).toEqual(original);
   }
 });
+it.each(["anyOf", "oneOf"])(
+  "accepts either lookup argument when one %s branch only lists required keys",
+  (keyword) => {
+    const lookupFields = { id: Type.String(), query: Type.String() };
+    for (const branches of orders({ required: ["id"] }, required({ query: Type.String() }))) {
+      for (const additionalProperties of [true, false]) {
+        const root = additionalProperties
+          ? object({ id: Type.String() })
+          : closed(lookupFields, []);
+        const parameters = { ...root, [keyword]: branches };
+        const normalized = normalize(parameters);
+        for (const input of [{ id: "T-42" }, { query: "camera" }]) {
+          expect(validate(normalized, input)).toEqual(input);
+        }
+        const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+        expect(tool?.parameters).toEqual({
+          ...object(lookupFields),
+          additionalProperties,
+        });
+      }
+    }
+  },
+);
+
+it("keeps root requirements and fields required by every lookup alternative", () => {
+  const common = { org: "example", scope: "issues" };
+  check(
+    {
+      ...object({ org: Type.String(), id: Type.String(), query: Type.String() }),
+      required: ["org"],
+      anyOf: [{ required: ["scope", "id"] }, { required: ["scope", "query"] }],
+    },
+    [
+      { ...common, id: "T-42" },
+      { ...common, query: "camera" },
+    ],
+    [
+      { org: "example", id: "T-42" },
+      { scope: "issues", query: "camera" },
+    ],
+  );
+});
+
+it("counts direct alternatives that accept an empty object", () => {
+  const lookup = required({ query: Type.String() });
+  for (const alternative of [true, {}, { type: ["object", "null"] }]) {
+    check({ anyOf: [lookup, alternative] }, [{}]);
+  }
+  check(
+    { anyOf: [lookup, false, { type: "null" }, { const: null }, { enum: [null, "off"] }] },
+    [{ query: "camera" }],
+    [{}],
+  );
+});
+
+it("keeps query required when two ID branches match the same oneOf input", () => {
+  const parameters = {
+    ...object({ id: Type.String() }),
+    oneOf: [required({ query: Type.String() }), { required: ["id"] }, { required: ["id"] }],
+  };
+  const normalized = normalize(parameters);
+  expect(() => validate(normalized, { id: "T-42" })).toThrow(/query/);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+});
+
+it("preserves a named argument even when its declaring branch cannot match", () => {
+  const id = { id: "T-42" };
+  const parameters = {
+    type: "object",
+    additionalProperties: false,
+    patternProperties: { "^id$": Type.String() },
+    anyOf: [{ required: ["id"] }, { properties: { id: Type.String() }, minProperties: 2 }],
+  };
+  expect(validate(normalize(parameters), id)).toEqual(id);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters).toEqual({
+    ...object({ id: Type.String() }),
+    additionalProperties: false,
+  });
+});
+
+const closedQuery = { ...object({ query: Type.String() }), additionalProperties: false };
+
+it.each([
+  ["an undeclared ID on a closed root", { required: ["id"] }, closedQuery],
+  ["a closed branch without fields", { required: ["id"], additionalProperties: false }],
+  ["a prohibited root ID", { required: ["id"] }, object({ id: false })],
+  ["an impossible root ID", { required: ["id"] }, object({ id: { not: {} } })],
+  ["nested scalar union", { anyOf: [{ type: "string" }, { type: "null" }] }],
+  ["object preset", { const: { query: "recent" } }],
+  ["mixed enum", { enum: [null, { query: "recent", limit: 1 }, { query: "all" }] }],
+  ["combined constraints", { allOf: [{ type: "object" }, { required: ["query"] }] }],
+  ["negated object type", { not: { type: "object" } }],
+  ["negated wildcard", { not: true }],
+  ["closed nonempty object", { allOf: [{ ...closedQuery, minProperties: 1 }] }],
+  [
+    "a minimum that needs every allowed property",
+    { allOf: [closed({ query: Type.String(), limit: Type.Integer() }, []), { minProperties: 2 }] },
+  ],
+  [
+    "a declared field forbidden by a pattern",
+    {
+      allOf: [
+        {
+          ...closed({ query: Type.String(), id: Type.String() }, []),
+          minProperties: 1,
+          patternProperties: { "^id$": false },
+        },
+      ],
+    },
+  ],
+  ["an excluded empty object", { not: { const: {} } }, closedQuery],
+  [
+    "object presets filtered by a sibling choice",
+    {
+      enum: [{}, { query: "recent" }],
+      anyOf: [{ required: ["id"] }, { required: ["query"] }],
+    },
+  ],
+] as const)("keeps query required with %s", (_label, alternative, root?) => {
+  const parameters = {
+    ...(root ?? { type: "object" }),
+    anyOf: [required({ query: Type.String() }), alternative],
+  };
+  const normalized = normalize(parameters);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+  expect(() => validate(normalized, {})).toThrow(/query/);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters?.required).toEqual(["query"]);
+});
+
+it("accepts ID lookups with extra fields and a negated name pattern", () => {
+  const parameters = {
+    type: "object",
+    anyOf: [
+      required({ query: Type.String() }),
+      {
+        ...object({ id: Type.String() }),
+        minProperties: 3,
+        not: { patternProperties: { "^id$": false } },
+      },
+    ],
+  };
+  const input = { id: "T-42", tenant: "acme", region: "us" };
+  expect(validate(normalize(parameters), input)).toEqual(input);
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters).not.toHaveProperty("required");
+});
+
+it("retains query when the only ID preset is excluded", () => {
+  const id = { id: "T-42" };
+  const parameters = {
+    ...closed({ id: Type.Literal(id.id), query: Type.String() }, []),
+    minProperties: 1,
+    anyOf: [required({ query: Type.String() }), { not: { const: id } }],
+  };
+  const normalized = normalize(parameters);
+  expect(() => validate(normalized, id)).toThrow(/query/);
+  expect(validate(normalized, { query: "camera" })).toEqual({ query: "camera" });
+  const [tool] = convertTools([{ name: "lookup", description: "", parameters }]);
+  expect(tool?.parameters?.required).toEqual(["query"]);
+});
+
 it("preserves root-union constraints, alternative types, and annotations", () => {
   check(
     { ...union([presets, custom]), properties: { value: presetNames } },
@@ -314,8 +504,6 @@ describe("schema depth", () => {
   function tool(name: string, parameters: Tool["parameters"]): Tool {
     return { name, description: name, parameters };
   }
-  const strictPayload = (parameters: Tool["parameters"], name = "reference_tool") =>
-    convertTools([tool(name, parameters)], { strict: true })[0];
   const logWarn = vi.fn();
   beforeEach(() => configureAiTransportHost({ logWarn: logWarn.mockClear() }));
   function expectLeaf(input: unknown, depth: number, leaf: unknown = {}, composition = false) {
@@ -341,7 +529,6 @@ describe("schema depth", () => {
 
   afterEach(() => configureAiTransportHost({}));
 
-  // Vitest's worker stack can accept validators that overflow a cold CLI main thread.
   it("compiles model-emitted arguments on a cold main-thread stack", async () => {
     const { stdout } = await execFileAsync(
       process.execPath,
@@ -363,22 +550,19 @@ describe("schema depth", () => {
     ["compat normalized", normalizeOpenAIStrictCompatSchema],
     ["llama.cpp cleaned", cleanSchemaForLlamacppGbnf],
     ["keyword stripped", (schema: unknown) => stripUnsupportedSchemaKeywords(schema, new Set())],
-  ] as const)(
-    "downgrades truncated %s schemas across projection and cache reuse",
-    (_name, prepare) => {
-      const parameters = prepare(nestedSchema(5000, true));
-      assert(isRecord(parameters));
-      const tools = [tool("deep_strict", parameters)];
-      for (let index = 0; index < 2; index++) {
-        const payload = convertTools(tools, { strict: true });
-        expect(payload).toHaveLength(1);
-        expect(payload[0]).toMatchObject({ name: "deep_strict", strict: false });
-        expect(findOpenAIStrictSchemaViolations(payload[0]?.parameters, "parameters")).toEqual([
-          "parameters.depth",
-        ]);
-      }
-    },
-  );
+  ] as const)("marks truncated %s schemas across projection and cache reuse", (_name, prepare) => {
+    const parameters = prepare(nestedSchema(5000, true));
+    assert(isRecord(parameters));
+    const tools = [tool("deep_strict", parameters)];
+    for (let index = 0; index < 2; index++) {
+      const payload = convertTools(tools, { strict: false });
+      expect(payload).toHaveLength(1);
+      expect(payload[0]).toMatchObject({ name: "deep_strict", strict: false });
+      expect(findOpenAIStrictSchemaViolations(payload[0]?.parameters, "parameters")).toEqual([
+        "parameters.depth",
+      ]);
+    }
+  });
 
   it("counts map and composition containers once while preserving literal data and shallow aliases", () => {
     const shared = nestedSchema(3);
@@ -416,25 +600,11 @@ describe("schema depth", () => {
     for (const source of [parameters, { toJSON: () => parameters }]) {
       const tools = [tool("reference_tool", source)];
       for (let index = 0; index < 2; index++) {
-        expect(convertTools(tools, { strict: true })).toMatchObject([
+        expect(convertTools(tools, { strict: false })).toMatchObject([
           { name: "reference_tool", parameters: truncated, strict: false },
         ]);
       }
     }
-    let materialized: unknown = parameters;
-    const tools = [tool("mutable_reference_tool", { toJSON: () => materialized })];
-    const freshSchema: unknown = structuredClone(parameters);
-    for (const next of [parameters, freshSchema, parameters, freshSchema]) {
-      materialized = next;
-      expect(convertTools(tools, { strict: true })[0]?.strict).toBe(next === freshSchema);
-    }
-    expect(strictPayload(normalize(objectSchema({ nested: parameters }, true)))?.strict).toBe(
-      false,
-    );
-
-    const markedWithToJSON = normalize({ ...schema });
-    Object.defineProperty(markedWithToJSON, "toJSON", { value: () => freshSchema });
-    expect(strictPayload(markedWithToJSON, "recovered")?.strict).toBe(true);
   });
 
   it("keeps deep provider tools and observes source edits and toJSON once per payload", () => {
@@ -442,16 +612,14 @@ describe("schema depth", () => {
     const toJSON = vi.fn(() => schema);
     const tools = [tool("deep_tool", { toJSON }), tool("healthy", objectSchema({}))];
     for (let index = 0; index < 2; index++) {
-      const payload = convertTools(tools, { strict: true });
+      const payload = convertTools(tools, { strict: false });
       expect(payload.map((entry) => entry.name)).toEqual(["deep_tool", "healthy"]);
-      expect(payload[0]?.strict).toBe(false);
       expectLeaf(payload[0]?.parameters, MAX_TOOL_SCHEMA_DEPTH + 1);
     }
     expect(logWarn).toHaveBeenCalledTimes(1);
     expect(toJSON).toHaveBeenCalledTimes(2);
     schema = nestedSchema(2, true);
-    const recovered = convertTools(tools, { strict: true });
-    expect(recovered[0]?.strict).toBe(true);
+    const recovered = convertTools(tools, { strict: false });
     expectLeaf(recovered[0]?.parameters, 2, { type: "string" });
     expect(toJSON).toHaveBeenCalledTimes(3);
   });

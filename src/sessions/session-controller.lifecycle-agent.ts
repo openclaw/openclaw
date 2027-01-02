@@ -1,6 +1,7 @@
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { resolveAgentCreationClaimAgentId } from "../state/agent-creation-claim.js";
+import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import {
   agentWorkAdmissionIdentity,
   matchesAgentWorkAdmission,
@@ -12,6 +13,7 @@ import {
   allEffects,
   collectSessionControllerTargets,
 } from "./session-controller.lifecycle-projections.js";
+import { interruptSessionEffect } from "./session-controller.lifecycle-work.js";
 import { ownerContext } from "./session-controller.owner-context.js";
 import { sessionControllers } from "./session-controller.storage.js";
 
@@ -22,12 +24,32 @@ function agentEffects(target: AgentWorkAdmissionTarget): Set<Effect> {
   );
 }
 
-/** Agent deletion closes the same effect admission used by session mutations. */
 export function assertAgentControllerAdmissionOpen(effect: Effect): void {
   for (const closure of sessionWorkAdmissionClosures) {
     if (closure.agent && matchesAgentWorkAdmission(closure.agent, effect.agent)) {
       throw closure.reason;
     }
+  }
+}
+
+export async function assertAgentControllerDeletionAdmissionOpen(
+  agent: NonNullable<Effect["agent"]>,
+  env: NodeJS.ProcessEnv | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  const journal = await readAgentDeletionJournalStatusInWorker(
+    agent.agentId,
+    { path: agent.statePath, env },
+    signal,
+  );
+  if (
+    journal !== "absent" &&
+    (journal !== "complete" ||
+      resolveAgentCreationClaimAgentId(agent.agentId, agent.statePath) !== agent.agentId)
+  ) {
+    throw new Error(
+      "Agent " + agent.agentId + " deletion is in progress; new work is unavailable.",
+    );
   }
 }
 
@@ -65,8 +87,6 @@ export function collectActiveAgentSessionWorkAdmissions(
 ): Map<string, Set<string>> {
   const agent = agentWorkAdmissionIdentity(target);
   const owners = new Set<object>(agentEffects(target));
-  // Terminal slots may clear before their raw producer settles. Deletion must
-  // still drain those exact retained operations, not only visible active runs.
   for (const entry of sessionControllers.values()) {
     for (const operation of entry.lifecycle?.operations ?? []) {
       const agentId = operation.agentId ?? entry.target?.agentId;
@@ -79,7 +99,7 @@ export function collectActiveAgentSessionWorkAdmissions(
 }
 
 export function startAgentWorkAdmissionInterruption(
-  params: AgentWorkAdmissionTarget & { reason?: Error; assertCurrent?: () => void },
+  params: AgentWorkAdmissionTarget & { reason: Error; assertCurrent?: () => void },
 ): { released: Promise<void> } {
   const effects = agentEffects(params);
   const current = ownerContext.getStore();
@@ -95,15 +115,7 @@ export function startAgentWorkAdmissionInterruption(
     }
     settlements.push(effect.ref.released);
     try {
-      if (effect.interrupted) {
-        continue;
-      }
-      effect.interrupted = params.reason ?? createAgentRunDirectAbortError();
-      try {
-        effect.interrupt?.(effect.interrupted);
-      } finally {
-        effect.cancel.abort(effect.interrupted);
-      }
+      interruptSessionEffect(effect, params.reason);
     } catch (error) {
       failures.push(error);
     }

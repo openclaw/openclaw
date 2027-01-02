@@ -11,7 +11,6 @@ type ApnsRegistrationDatabase = Pick<
   "apns_registrations" | "apns_registration_tombstones"
 >;
 
-/** Advances a registration/tombstone version without reusing an observed owner version. */
 export function nextApnsRegistrationVersion(
   nodeId: string,
   previousVersions: readonly number[],
@@ -30,7 +29,6 @@ export function nextApnsRegistrationVersion(
   return Math.max(nowMs, latest + 1);
 }
 
-/** Read both owner versions from the caller's transaction before advancing either one. */
 export function readApnsRegistrationVersions(db: OpenClawStateDatabase["db"], nodeId: string) {
   const stateDb = getNodeSqliteKysely<ApnsRegistrationDatabase>(db);
   const currentRow = executeSqliteQueryTakeFirstSync(
@@ -49,7 +47,6 @@ export function readApnsRegistrationVersions(db: OpenClawStateDatabase["db"], no
   );
 }
 
-/** Tombstones and deletes one APNs owner inside the caller's shared-state transaction. */
 export function clearApnsRegistrationFromDatabase(
   db: OpenClawStateDatabase["db"],
   nodeId: string,
@@ -60,7 +57,6 @@ export function clearApnsRegistrationFromDatabase(
     return false;
   }
   const stateDb = getNodeSqliteKysely<ApnsRegistrationDatabase>(db);
-  // The caller's transaction rolls this deletion back if version validation fails.
   const deleted = executeSqliteQueryTakeFirstSync(
     db,
     stateDb
@@ -79,7 +75,6 @@ export function clearApnsRegistrationFromDatabase(
     (version): version is number => version !== undefined,
   );
   const deletedAtMs = nextApnsRegistrationVersion(normalizedNodeId, previousVersions, nowMs);
-  // Tombstone even an empty row so a retired source cannot restore ownership.
   executeSqliteQuerySync(
     db,
     stateDb

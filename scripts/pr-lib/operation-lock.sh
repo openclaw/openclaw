@@ -229,7 +229,13 @@ pr_operation_lock_owner_is_current() {
   local root="$1"
   local lock_ref="$2"
   local expected_oid="$3"
-  local current_oid ref_status=0
+  local current_oid ref_status=0 observation
+  # One observation proves a healthy direct owner. Git can omit damaged or
+  # dangling refs here; every other result retains the exact classifier below.
+  if observation=$(pr_git -C "$root" for-each-ref --format='%(refname) %(objectname) %(symref)' -- "$lock_ref" 2>/dev/null) &&
+    [ "$observation" = "$lock_ref $expected_oid " ]; then
+    return 0
+  fi
   if pr_git -C "$root" symbolic-ref -q "$lock_ref" >/dev/null 2>&1; then
     return 2
   fi
@@ -420,39 +426,27 @@ try_acquire_pr_operation_lock() {
       IFS=$'\t' read -r supervisor_state current_supervisor_birth <<<"$supervisor_identity"
     fi
 
-    # A group is active only while the exact supervisor incarnation still owns
-    # it. A reused PGID or orphaned descendant must surface explicit recovery.
+    # The exact supervisor owns the ref through drain and release. On Darwin
+    # killpg(0) can return EPERM while its exited child is waiting to be reaped.
+    if [[ "$supervisor_state" != Z* ]] &&
+      [ -n "$current_supervisor_birth" ] &&
+      [ "$current_supervisor_birth" = "$supervisor_birth" ]
+    then
+      return 1
+    fi
+
+    # Without that supervisor even a dead group cannot rule out detached tools.
     group_status=$(pr_operation_lock_process_group_status "$owner_pgid") || return 2
+    local owner_status=0
+    pr_operation_lock_owner_is_current "$root" "$lock_ref" "$observed_oid" || owner_status=$?
+    [ "$owner_status" -eq 1 ] && continue
+    [ "$owner_status" -eq 0 ] || return 2
+    PR_OPERATION_LOCK_BLOCKED_OID="$observed_oid"
     case "$group_status" in
-      live | dead)
-        if [[ "$supervisor_state" != Z* ]] &&
-          [ -n "$current_supervisor_birth" ] &&
-          [ "$current_supervisor_birth" = "$supervisor_birth" ]
-        then
-          # A dead group can precede its controller's final drain and exact
-          # release. Waiting also covers the ordinary live-operation case.
-          return 1
-        fi
-        local owner_status=0
-        pr_operation_lock_owner_is_current "$root" "$lock_ref" "$observed_oid" || owner_status=$?
-        [ "$owner_status" -eq 1 ] && continue
-        [ "$owner_status" -eq 0 ] || return 2
-        # A missing controller cannot disprove a nested detached tool, even
-        # when its old group is dead. Only exact-OID recovery may clear it.
-        PR_OPERATION_LOCK_BLOCKED_OID="$observed_oid"
-        PR_OPERATION_LOCK_BLOCKED_REASON="orphaned"
-        return 2
-        ;;
-      *)
-        local owner_status=0
-        pr_operation_lock_owner_is_current "$root" "$lock_ref" "$observed_oid" || owner_status=$?
-        [ "$owner_status" -eq 1 ] && continue
-        [ "$owner_status" -eq 0 ] || return 2
-        PR_OPERATION_LOCK_BLOCKED_OID="$observed_oid"
-        PR_OPERATION_LOCK_BLOCKED_REASON="indeterminate"
-        return 2
-        ;;
+      live | dead) PR_OPERATION_LOCK_BLOCKED_REASON="orphaned" ;;
+      *) PR_OPERATION_LOCK_BLOCKED_REASON="indeterminate" ;;
     esac
+    return 2
   done
 }
 

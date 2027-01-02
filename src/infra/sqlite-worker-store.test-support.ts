@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { existsSync, linkSync, renameSync, writeFileSync } from "node:fs";
+import { getPriority } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
 import { parentPort, threadId } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -14,6 +15,8 @@ import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import { bindSqliteWorkerDatabase } from "./sqlite-worker-binding.js";
 import {
   SQLITE_WORKER_PREPARE_COMMAND,
+  SQLITE_WORKER_CLOSE_RECEIPT,
+  type SqliteWorkerCloseReceipt,
   type SqliteWorkerPreparedBackend,
 } from "./sqlite-worker-contract.js";
 import { requestSqliteWorkerOperationAdmission } from "./sqlite-worker-operation-admission.js";
@@ -46,6 +49,7 @@ if (parentPort) {
 }
 
 export type FixtureOpenInput =
+  | { type: "retirement" }
   | { type: "disk-full" }
   | { type: "link"; existingPath: string }
   | { type: "observe"; markerPath: string }
@@ -71,6 +75,7 @@ export type FixtureOperations = {
   append: Operation<Value, Receipt>;
   "database.domain.execute": Operation<{ command: DomainCommand }, Receipt>;
   read: Operation<undefined, string[]>;
+  priority: Operation<undefined, number>;
   takeReplyOwnership: Operation<undefined, ReplyOwnership[]>;
   commitThenExit: Operation<Value, never>;
   commitWithoutReceipt: Operation<Value & { mode: "native" | "schema-maintenance" }, never>;
@@ -125,6 +130,7 @@ function createFixtureBackend(
     executeSqliteQuerySync(db, query.insertInto("entries").values({ value }));
   const actor = randomUUID();
   let writes = 0;
+  let retirementReceipt: SqliteWorkerCloseReceipt | undefined;
   let prepared = false;
   const preparationOwners: (SqliteReaderOwner | undefined)[] = [];
   let delayedClose: { markerPath: string; reject: boolean } | undefined;
@@ -148,8 +154,15 @@ function createFixtureBackend(
     return receipt;
   }
   function closeNative(): undefined {
+    retirementReceipt = undefined;
     clearNodeSqliteKyselyCacheForDatabase(db);
     db.close();
+    if (input?.type === "retirement") {
+      retirementReceipt = {
+        identity: { key: "fixture", canonicalPath: databasePath },
+        incarnation: actor,
+      };
+    }
   }
   if (input?.type === "disk-full") {
     db.exec("PRAGMA journal_mode=WAL; PRAGMA max_page_count=2");
@@ -164,6 +177,9 @@ function createFixtureBackend(
     });
   }
   return {
+    ...(input?.type === "retirement"
+      ? { [SQLITE_WORKER_CLOSE_RECEIPT]: () => retirementReceipt }
+      : {}),
     [SQLITE_WORKER_PREPARE_COMMAND](commandType) {
       if (input?.type !== "prepare" || commandType !== "append" || prepared) {
         return undefined;
@@ -180,6 +196,9 @@ function createFixtureBackend(
       });
     },
     execute(command) {
+      if (command.type === "priority") {
+        return getPriority(0);
+      }
       if (command.type === "takeReplyOwnership") {
         return replyOwnership.splice(0);
       }
@@ -200,7 +219,6 @@ function createFixtureBackend(
         ).rows.map((row) => row.value);
       }
       if (command.type === "commitWithoutReceipt") {
-        // Exit inside the native call: the durable COMMIT precedes its receipt observer.
         const exec = db.exec.bind(db);
         db.exec = (sql) => {
           exec(sql);
@@ -231,7 +249,6 @@ function createFixtureBackend(
       }
       const receipt = append(command.input.value);
       if (command.type === "commitThenExit") {
-        // Leave an outstanding native lock as well as a committed write when the worker exits.
         db.exec("BEGIN IMMEDIATE");
         process.exit(17);
       }

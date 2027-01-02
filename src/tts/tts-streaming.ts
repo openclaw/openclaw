@@ -2,16 +2,20 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Result } from "@openclaw/normalization-core/result";
 import { formatErrorMessage } from "../infra/errors.js";
 import { finishCapabilityOperation } from "../plugins/capability-provider-acquisition.js";
-import type { SpeechSynthesisStreamResult } from "./provider-types.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
-import type { TtsStreamResult, TtsSynthesisStreamResult } from "./tts-runtime-types.js";
+import { resolveTtsSynthesisTarget } from "./tts-delivery.js";
+import type {
+  SpeechSynthesisStreamResult,
+  TtsStreamResult,
+  TtsSynthesisStreamResult,
+} from "./tts-runtime-types.js";
 import {
   executeTtsProviderAttempts,
   acquireTtsRequest,
   throwTtsProjectionError,
 } from "./tts-synthesis-support.js";
-import { resolveTtsSynthesisTarget, type synthesizeSpeech } from "./tts-synthesis.js";
+import type { synthesizeSpeech } from "./tts-synthesis.js";
 
 type SpeechSynthesisParams = Parameters<typeof synthesizeSpeech>[0];
 
@@ -50,7 +54,6 @@ export async function streamSpeech(
     const close = (reason?: unknown) =>
       (completion ??= Promise.resolve().then(async () => {
         const active = reader;
-        // Request release can abort a retained tee; start it before waiting for cancellation.
         const cancellation = invoke(() =>
           active ? active.cancel(reason) : source?.cancel(reason),
         );
@@ -119,7 +122,6 @@ export async function streamSpeech(
     let completion: Promise<PromiseSettledResult<void>> | undefined;
     const finish = (reason?: unknown) =>
       (completion ??= Promise.resolve().then(async () => {
-        // Start transport cancellation before joining a read it may need to unblock.
         const [closing, pulling] = await Promise.allSettled([
           transport.close(reason),
           waitForPulls(),
@@ -185,12 +187,10 @@ export async function streamSpeech(
               }
             },
           },
-          // Do not prefetch a returned but unopened stream.
           { highWaterMark: 0 },
         )
       : undefined;
     if (!transport.requiresRelease) {
-      // Observe termination after handoff; never put this finalizer in the pull it joins.
       void transport.closed?.then(async (ending) => {
         if (terminal) {
           return;

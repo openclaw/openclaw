@@ -1,5 +1,3 @@
-// Numeric CLI option parsers shared by dependency-free script planning helpers.
-
 /**
  * Parse a safe positive integer option.
  * @param {string | number} raw

@@ -24,8 +24,8 @@ export function createWorkerWorkspaceQuiescence(params: {
   sharedHost: boolean;
   nativeWatchdog?: () => Promise<boolean>;
   runWorkspaceCommand: (command: WorkerWorkspaceCommand) => Promise<SpawnResult>;
-}): (remoteWorkspaceDir: string) => Promise<WorkerWorkspaceQuiescence> {
-  return async (remoteWorkspaceDir) => {
+}): (remoteWorkspaceDir: string, authorize?: () => void) => Promise<WorkerWorkspaceQuiescence> {
+  return async (remoteWorkspaceDir, authorize) => {
     const posixAbsolute = path.posix.isAbsolute(remoteWorkspaceDir);
     const windowsAbsolute = path.win32.isAbsolute(remoteWorkspaceDir);
     const windowsOnlyAbsolute = !posixAbsolute && windowsAbsolute;
@@ -36,13 +36,14 @@ export function createWorkerWorkspaceQuiescence(params: {
       throw new Error("Windows worker workspace quiescence requires a shared host");
     }
     const hostMode = params.sharedHost ? "shared-host" : "dedicated";
-    // Pin one dialect for the lease; a reconnect must not reinterpret its nonce/custody.
     const nativeWatchdog = (await params.nativeWatchdog?.()) ?? false;
     params.ownerSignal.throwIfAborted();
+    authorize?.();
     const nativeNonce = randomBytes(16).toString("hex");
     const run = async (operation: NodeWorkerWorkspaceQuiescenceInput) => {
       const result = await params.runWorkspaceCommand({
         transportRetry: "never",
+        assertCurrent: operation.action === "release" ? undefined : authorize,
         argv: nativeWatchdog
           ? [NODE_WORKSPACE_QUIESCENCE_COMMAND, remoteWorkspaceDir]
           : windowsOnlyAbsolute && operation.action === "acquire"
@@ -70,8 +71,6 @@ export function createWorkerWorkspaceQuiescence(params: {
     } catch (error) {
       if (nativeWatchdog && !params.ownerSignal.aborted) {
         try {
-          // No lease handle was delivered. Join host recovery (or retire a lost
-          // acknowledgement) and unpin the dialect only through a real release.
           await run({ action: "release", nonce: nativeNonce });
         } catch (recoveryError) {
           throw new AggregateError(
@@ -137,8 +136,6 @@ export function createWorkerWorkspaceQuiescence(params: {
           renewalAbort.abort();
           await renewalLoop;
           await renewalQueue;
-          // Teardown can retain an attached row after fencing the tunnel. Recheck after
-          // draining renewals: a closed owner releases only local state, never remote work.
           if (!params.ownerSignal.aborted) {
             await run({ action: "release", nonce });
           }

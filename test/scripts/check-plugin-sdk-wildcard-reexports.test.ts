@@ -1,4 +1,3 @@
-// Check Plugin Sdk Wildcard Reexports tests cover check plugin sdk wildcard reexports script behavior.
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";

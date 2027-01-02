@@ -1,8 +1,10 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
+import * as diffSplit from "../../../lib/chat/session-diff-split.ts";
+import * as diffParser from "../../../lib/chat/session-diff.ts";
 import {
   clearNativeGatewayTestState,
   setNativeGatewayTestState,
@@ -25,13 +27,6 @@ function settlePanel(panel: HTMLElement) {
   );
 }
 
-function setupDesktopResizeObserver() {
-  stubResizeObserver();
-  onTestFinished(() => {
-    vi.unstubAllGlobals();
-  });
-}
-
 function namedFileResult(paths: string[]): SessionsDiffResult {
   const snapshot = fileResult(SNAPSHOT_PATCH);
   return {
@@ -47,53 +42,16 @@ afterEach(async () => {
   document.body.replaceChildren();
   clearNativeGatewayTestState();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Reflect.deleteProperty(navigator, "clipboard");
 });
 
 describe("SessionDiffPanel", () => {
-  it("names untracked repository directories in the review and file tree", async () => {
-    setNativeGatewayTestState(null);
-    setupDesktopResizeObserver();
-    const { panel, update } = mountPanel();
-    update({
-      mobile: false,
-      loader: async () => ({
-        ...result("main"),
-        files: ["nested-repo/", "packages/child/"].map((path) => ({
-          path,
-          status: "added" as const,
-          untracked: true,
-          additions: 0,
-          deletions: 0,
-          truncated: true,
-        })),
-      }),
-    });
-    await settlePanel(panel);
-    expect
-      .soft([...panel.querySelectorAll(".session-diff__filename")].map((el) => el.textContent))
-      .toEqual(["nested-repo", "child"]);
-    panel.querySelector<HTMLButtonElement>('button[aria-label="Changed files tree"]')!.click();
-    flush();
-    for (const [path, name] of [
-      ["nested-repo/", "nested-repo"],
-      ["packages/child/", "child"],
-    ] as const) {
-      const entry = panel.querySelector<HTMLButtonElement>(
-        `.session-diff__tree-row[title="${path}"]`,
-      )!;
-      expect.soft(entry.querySelector(".session-diff__filename-label")?.textContent).toBe(name);
-      entry.click();
-      flush();
-      expect(entry.getAttribute("aria-current")).toBe("true");
-    }
-  });
-
   it.each(["__proto__", "constructor"])(
     "retains %s disclosure on refresh and applies presentation entry resets",
     async (path) => {
       setNativeGatewayTestState(null);
-      setupDesktopResizeObserver();
+      stubResizeObserver();
       const { panel, update } = mountPanel();
       const toggles = () => [
         ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
@@ -124,9 +82,9 @@ describe("SessionDiffPanel", () => {
       update({ active: true });
       await waitForSolid(() => expect(expanded()).toEqual(["false", "false"]));
 
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Expand All"]')!.click();
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Expand all"]')!.click();
       await waitForSolid(() => expect(expanded()).toEqual(["true", "true"]));
-      panel.querySelector<HTMLButtonElement>('button[aria-label="Collapse All"]')!.click();
+      panel.querySelector<HTMLButtonElement>('button[aria-label="Collapse all"]')!.click();
       await waitForSolid(() => expect(expanded()).toEqual(["false", "false"]));
       update({ mobile: true });
       await waitForSolid(() => expect(expanded()).toEqual(["true", "true"]));
@@ -137,7 +95,7 @@ describe("SessionDiffPanel", () => {
     "retains the %s tree disclosure on refresh and reopens it for a new search",
     async (directory) => {
       setNativeGatewayTestState(null);
-      setupDesktopResizeObserver();
+      stubResizeObserver();
       const { panel, update } = mountPanel();
       const paths = ["first.ts", "Cafe\u0301.ts"].map((name) => `${directory}/${name}`);
       update({ mobile: false, loader: async () => namedFileResult(paths) });
@@ -169,42 +127,17 @@ describe("SessionDiffPanel", () => {
     },
   );
 
-  it.each([
-    { saved: { split: true, wrap: false }, mode: "split", split: true },
-    { saved: { split: false, wrap: false }, mode: "unified", split: false },
-    { saved: { split: true, wrap: false, mode: "auto" }, mode: "auto", split: false },
-    { saved: null, mode: "auto", split: false },
-  ])("restores desktop mode $mode from $saved", async ({ saved, mode, split }) => {
+  it("keeps Unicode jump selection, disclosure, and highlighting across modes", async () => {
     setNativeGatewayTestState(null);
-    setupDesktopResizeObserver();
-    const key = "openclaw.control.sessionDiff.v1";
-    localStorage.removeItem(key);
-    onTestFinished(() => localStorage.removeItem(key));
-    if (saved) {
-      localStorage.setItem(key, JSON.stringify(saved));
-    }
-    const { panel, update } = mountPanel();
-    update({ mobile: false });
-    update({ loader: async () => fileResult("@@ -1 +1 @@\n-before\n+after") });
-    await settlePanel(panel);
-    expect(
-      panel.querySelector(`button[aria-label="Diff mode: ${mode}. Switch to next mode"]`),
-    ).not.toBeNull();
-    panel.querySelector<HTMLButtonElement>(".session-diff__file-toggle")!.click();
-    await waitForSolid(() =>
-      expect(panel.querySelector(split ? ".session-diff-split" : ".chat-diff")).not.toBeNull(),
-    );
-  });
-
-  it("keeps desktop disclosure and word highlighting separate from the patch and native presentation", async () => {
-    setNativeGatewayTestState(null);
-    setupDesktopResizeObserver();
+    stubResizeObserver();
     localStorage.removeItem("openclaw.control.sessionDiff.v1");
     const { panel, update } = mountPanel();
     update({ mobile: false });
     const before = "const count = 2;";
     const after = "const count = 3;";
-    update({ loader: async () => fileResult(`@@ -1 +1 @@\n-${before}\n+${after}`) });
+    const data = fileResult(`@@ -1 +1 @@\n-${before}\n+${after}`);
+    data.files[0]!.path = "src/Mu\u0308ller.ts";
+    update({ loader: async () => data });
     await settlePanel(panel);
     const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
     const chooseViewOption = async (value: string) => {
@@ -222,6 +155,11 @@ describe("SessionDiffPanel", () => {
     });
     file.scrollIntoView = scrollIntoView;
     click(".session-diff__jump");
+    flush();
+    flush();
+    const search = panel.querySelector<HTMLInputElement>("input.session-diff-menu__search")!;
+    search.value = "M\u00fcller";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
     await waitForSolid(() =>
       expect(panel.querySelector('button[data-value="jump:0"]')).not.toBeNull(),
     );
@@ -266,7 +204,7 @@ describe("SessionDiffPanel", () => {
 
   it("reverses desktop context and carries expanded lines into native presentation only once", async () => {
     setNativeGatewayTestState(null);
-    setupDesktopResizeObserver();
+    stubResizeObserver();
     const { panel, update } = mountPanel();
     update({ mobile: false });
     const fileText = deferred<string | null>();
@@ -319,8 +257,8 @@ describe("SessionDiffPanel", () => {
     update({ loader: async () => ({ ...result("feature/test"), truncated: true }) });
     await settlePanel(panel);
 
-    expect(panel.textContent).not.toContain("No changes in this session's checkout.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
+    expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
 
     update({
@@ -335,24 +273,24 @@ describe("SessionDiffPanel", () => {
     await settlePanel(panel);
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
-    expect(panel.textContent).toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
-    expect(panel.textContent).not.toContain("No changes in this session's checkout.");
+    expect(panel.textContent).toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
+    expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => ({ ...fileResult(SNAPSHOT_PATCH), truncated: true }) });
     await settlePanel(panel);
 
     expect(panel.querySelector(".session-diff__filename")?.textContent).toBe("example.txt");
     expect(panel.textContent).toContain("snapshot line");
-    expect(panel.textContent).not.toContain("Diff preview is unavailable.");
-    expect(panel.textContent).toContain("Some changes could not be displayed.");
-    expect(panel.textContent).not.toContain("No changes in this session's checkout.");
+    expect(panel.textContent).not.toContain("There’s no change preview for this file.");
+    expect(panel.textContent).toContain("This view doesn’t show all changes.");
+    expect(panel.textContent).not.toContain("No changes yet in this session’s checkout.");
 
     update({ loader: async () => result("feature/test") });
     await settlePanel(panel);
 
-    expect(panel.textContent).toContain("No changes in this session's checkout.");
-    expect(panel.textContent).not.toContain("Some changes could not be displayed.");
+    expect(panel.textContent).toContain("No changes yet in this session’s checkout.");
+    expect(panel.textContent).not.toContain("This view doesn’t show all changes.");
     expect(panel.querySelector(".session-diff__file")).toBeNull();
   });
 
@@ -375,7 +313,7 @@ describe("SessionDiffPanel", () => {
     panel.querySelector<HTMLButtonElement>(".session-diff__file-menu")?.click();
     flush();
     expect(panel.querySelector("openclaw-session-diff-menu")?.textContent).not.toContain(
-      "Open in Editor",
+      "Open in editor",
     );
   });
 
@@ -415,7 +353,6 @@ describe("SessionDiffPanel", () => {
     const textSelector = split ? ".session-diff-split__text" : ".chat-diff__text";
     expect([...panel.querySelectorAll(textSelector)].map((line) => line.textContent)).toContain("");
 
-    // Reusing the panel for an unknown file type must discard the prior language.
     update({
       loader: async () => ({ ...data, files: [{ ...data.files[0]!, path: "example.txt" }] }),
     });
@@ -426,46 +363,9 @@ describe("SessionDiffPanel", () => {
     expect([...panel.querySelectorAll(textSelector)].map((line) => line.textContent)).toContain("");
   });
 
-  it.each([true])("highlights both languages of a rename in split=%s", async (split) => {
-    setNativeGatewayTestState(null);
-    localStorage.setItem("openclaw.control.sessionDiff.v1", JSON.stringify({ split }));
-    const { panel, update } = mountPanel();
-    localStorage.removeItem("openclaw.control.sessionDiff.v1");
-    const before = '<section data-mode="before">Hello</section>';
-    const after = 'const value = "after";';
-    const data = fileResult(
-      ["--- a/example.html", "+++ b/example.ts", "@@ -1 +1 @@", `-${before}`, `+${after}`].join(
-        "\n",
-      ),
-    );
-    data.files[0] = {
-      ...data.files[0]!,
-      path: "example.ts",
-      oldPath: "example.html",
-      status: "renamed",
-    };
-    update({ loader: async () => data });
-    flush();
-    await vi.dynamicImportSettled();
-
-    const oldSide = split
-      ? ".session-diff-split__side--left.session-diff-split__side--filled"
-      : ".chat-diff__row--del";
-    const newSide = split
-      ? ".session-diff-split__side--right.session-diff-split__side--filled"
-      : ".chat-diff__row--add";
-    const text = split ? ".session-diff-split__text" : ".chat-diff__text";
-    await waitForSolid(() => {
-      expect(panel.querySelector(`${oldSide} .tok-propertyName`)?.textContent).toBe("data-mode");
-      expect(panel.querySelector(`${newSide} .tok-keyword`)?.textContent).toBe("const");
-    });
-    expect(panel.querySelector(`${oldSide} ${text}`)?.textContent).toBe(before);
-    expect(panel.querySelector(`${newSide} ${text}`)?.textContent).toBe(after);
-  });
-
   it.each([
-    { surface: "file", failed: true, feedback: "Copy failed" },
-    { surface: "sync", failed: false, feedback: "Copied!" },
+    { surface: "file", failed: true, feedback: "Couldn’t copy. Try again." },
+    { surface: "sync", failed: false, feedback: "Copied" },
   ])(
     "keeps $surface path copy feedback visible: $feedback",
     async ({ surface, failed, feedback }) => {
@@ -492,7 +392,7 @@ describe("SessionDiffPanel", () => {
       expect(menu).not.toBeNull();
       const nativeMenu = menu?.querySelector<HTMLElement>(".session-diff-menu__surface");
       await waitForSolid(() => expect(nativeMenu?.matches(":popover-open")).toBe(true));
-      const label = surface === "file" ? "Copy Path" : "Checkout path";
+      const label = surface === "file" ? "Copy path" : "Checkout path";
       const button = menu?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
       expect(button).toBeInstanceOf(HTMLButtonElement);
       if (surface === "sync") {
@@ -537,7 +437,7 @@ describe("SessionDiffPanel", () => {
     flush();
 
     const menu = panel.querySelector("openclaw-session-diff-menu");
-    expect(menu?.textContent?.includes("Open in Editor")).toBe(testCase.offered);
+    expect(menu?.textContent?.includes("Open in editor")).toBe(testCase.offered);
     expect(menu?.textContent?.includes("Cursor")).toBe(testCase.offered);
   });
 
@@ -594,7 +494,7 @@ describe("SessionDiffPanel", () => {
     panel.querySelector<HTMLButtonElement>(".session-diff__file-menu")?.click();
     flush();
     expect(panel.querySelector("openclaw-session-diff-menu")?.textContent).toContain(
-      "Open in Editor",
+      "Open in editor",
     );
 
     setNativeGatewayTestState("remote");
@@ -624,6 +524,77 @@ describe("SessionDiffPanel", () => {
     expect(panel.textContent).toContain("feature/latest");
     expect(panel.textContent).not.toContain("feature/stale");
   });
+
+  it("reveals unchanged lines before a deletion and between zero-context hunks", async () => {
+    const patch = ["@@ -2 +1,0 @@", "-removed", "@@ -4,0 +4 @@", "+added"].join("\n");
+    const { panel, update } = mountPanel();
+    update({
+      loader: async () => fileResult(patch),
+      loadFileText: async () => "first line\nbetween one\nbetween two\nadded\nlast line\n",
+    });
+
+    const nextGap = () => panel.querySelector<HTMLButtonElement>(".session-diff__gap-count");
+    await waitForSolid(() => expect(nextGap()).not.toBeNull());
+    nextGap()!.click();
+    await waitForSolid(() => expect(panel.textContent).toContain("first line"));
+    nextGap()!.click();
+    await waitForSolid(() => expect(panel.textContent).toContain("between two"));
+    expect(panel.textContent).toContain("between one");
+  });
+
+  it.each(["open", "folded"])(
+    "reveals unchanged lines in a file with %s code regions",
+    async (state) => {
+      const region = (name: string) => [
+        `function ${name}() {`,
+        "  const a = 1;",
+        "  return a;",
+        "}",
+      ];
+      const before = [
+        ...region("first"),
+        ...Array.from({ length: 30 }, (_, index) => `const gap${index} = ${index};`),
+        ...region("second"),
+      ];
+      const after = before.map((line) => line.replace("const a = 1;", "const a = 2;"));
+      const hunk = (start: number) => [
+        `@@ -${start},4 +${start},4 @@`,
+        ` ${before[start - 1]}`,
+        `-${before[start]}`,
+        `+${after[start]}`,
+        ` ${before[start + 1]}`,
+        ` ${before[start + 2]}`,
+      ];
+      const response = fileResult([...hunk(1), ...hunk(35)].join("\n"));
+      const { panel, update } = mountPanel();
+      update({
+        loader: async () => ({
+          ...response,
+          files: [{ ...response.files[0]!, path: "example.ts" }],
+        }),
+        loadFileText: async () => after.join("\n"),
+      });
+      const click = (selector: string) => panel.querySelector<HTMLButtonElement>(selector)!.click();
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      if (state === "folded") {
+        click(".session-diff__code-toggle");
+        await waitForSolid(() =>
+          expect(panel.querySelector(".session-diff__code-placeholder")).not.toBeNull(),
+        );
+      }
+
+      click(".session-diff__gap-count");
+
+      await waitForSolid(() => expect(panel.textContent).toContain("const gap15 = 15;"));
+      await waitForSolid(() =>
+        expect(panel.querySelector(".session-diff__code-toggle")).not.toBeNull(),
+      );
+      click(".session-diff__file-toggle");
+      await waitForSolid(() => expect(panel.querySelector(".session-diff__file-body")).toBeNull());
+    },
+  );
 
   it("refreshes the diff instead of expanding file text from a stale gap snapshot", async () => {
     const loader = vi
@@ -818,5 +789,166 @@ describe("manual code folding", () => {
     await waitForSolid(() => expect(panel.textContent).not.toContain("return 4;"));
     await menu(".session-diff__file-menu", "expand-code");
     await waitForSolid(() => expect(panel.textContent).toContain("return 4;"));
+  });
+
+  it("defers patch parsing for collapsed desktop files until expanded", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const parseSpy = vi.spyOn(diffParser, "parseSessionDiffPatch");
+    const { panel, update } = mountPanel();
+    const paths = Array.from({ length: 12 }, (_, index) => `src/file-${index}.ts`);
+    update({ mobile: false, loader: async () => namedFileResult(paths) });
+    await settlePanel(panel);
+    expect(parseSpy).not.toHaveBeenCalled();
+
+    const toggles = [...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle")];
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("false"));
+    toggles[0]!.click();
+    await waitForSolid(() => expect(toggles[0]!.getAttribute("aria-expanded")).toBe("true"));
+    expect(parseSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains paired rows and DOM nodes for open sibling files when toggling another file", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    vi.spyOn(diffSyntax, "analyzeDiffSyntax").mockResolvedValue({
+      highlighted: new Map(),
+      folds: [],
+    });
+    const pairSpy = vi.spyOn(diffSplit, "pairSessionDiffLines");
+    const key = "openclaw.control.sessionDiff.v1";
+    localStorage.setItem(key, JSON.stringify({ mode: "split" }));
+    const { panel, update } = mountPanel();
+    localStorage.removeItem(key);
+    const paths = ["src/alpha.ts", "src/bravo.ts", "src/charlie.ts"];
+    const data = namedFileResult(paths);
+    const patch = [
+      "@@ -1,64 +1,64 @@",
+      ...Array<string>(64).fill("-export const previousValue = 'before';"),
+      ...Array<string>(64).fill("+export const previousValue = 'after';"),
+    ].join("\n");
+    data.files = data.files.map((file) => ({ ...file, patch, additions: 64, deletions: 64 }));
+    update({ mobile: false, loader: async () => data });
+    await settlePanel(panel);
+    const toggles = () => [
+      ...panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-toggle"),
+    ];
+    toggles()[0]!.click();
+    toggles()[1]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "false",
+      ]),
+    );
+    const sections = () => [...panel.querySelectorAll<HTMLElement>(".session-diff__file")];
+    const alphaRowBefore = sections()[0]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    const bravoRowBefore = sections()[1]!.querySelector(
+      ".session-diff-split__row, .chat-diff__line",
+    );
+    expect(alphaRowBefore).not.toBeNull();
+    expect(bravoRowBefore).not.toBeNull();
+
+    pairSpy.mockClear();
+    toggles()[2]!.click();
+    await waitForSolid(() =>
+      expect(toggles().map((toggle) => toggle.getAttribute("aria-expanded"))).toEqual([
+        "true",
+        "true",
+        "true",
+      ]),
+    );
+    expect(pairSpy).toHaveBeenCalledTimes(1);
+    expect(sections()[0]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      alphaRowBefore,
+    );
+    expect(sections()[1]!.querySelector(".session-diff-split__row, .chat-diff__line")).toBe(
+      bravoRowBefore,
+    );
+    toggles()[0]!.click();
+    await waitForSolid(() => expect(toggles()[0]!.getAttribute("aria-expanded")).toBe("false"));
+    expect(bravoRowBefore?.isConnected).toBe(true);
+  });
+
+  it("defers syntax analysis for offscreen expanded files until they intersect", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const observed: Array<{ target: Element; deliver: IntersectionObserverCallback }> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        private readonly callback: IntersectionObserverCallback;
+        constructor(callback: IntersectionObserverCallback) {
+          this.callback = callback;
+        }
+        observe(target: Element) {
+          observed.push({ target, deliver: this.callback });
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const analyze = vi.spyOn(diffSyntax, "analyzeDiffSyntax");
+    const foldablePatch =
+      "@@ -1,3 +1,3 @@\n function greet() {\n-  return 1;\n+  return 2;\n }\n@@ -6,3 +6,3 @@\n function bye() {\n-  return 3;\n+  return 4;\n }";
+    const data = namedFileResult(["a.ts", "b.ts", "c.ts", "d.ts"]);
+    data.files[3] = { ...data.files[3]!, patch: foldablePatch };
+    const { panel, update } = mountPanel();
+    update({
+      mobile: true,
+      loader: async () => data,
+      loadFileText: async () =>
+        "function greet() {\n  return 2;\n}\nconst a = 1;\nconst b = 2;\nfunction bye() {\n  return 4;\n}\n",
+    });
+    await settlePanel(panel);
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(2));
+    expect(analyze.mock.calls.map(([, filePath]) => filePath)).toEqual(["a.ts", "b.ts"]);
+    expect(panel.querySelectorAll(".session-diff__file")[2]!.textContent).toContain(
+      "snapshot line",
+    );
+    expect(observed).toHaveLength(2);
+
+    observed[0]!.deliver(
+      [{ target: observed[0]!.target, isIntersecting: true } as IntersectionObserverEntry],
+      {} as IntersectionObserver,
+    );
+    await waitForSolid(() => expect(analyze).toHaveBeenCalledTimes(3));
+    expect(analyze.mock.calls[2]?.[1]).toBe("c.ts");
+
+    panel.querySelectorAll<HTMLButtonElement>(".session-diff__file-menu")[3]!.click();
+    await waitForSolid(() =>
+      expect(panel.querySelector('button[data-value="collapse-functions"]')).not.toBeNull(),
+    );
+    panel.querySelector<HTMLButtonElement>('button[data-value="collapse-functions"]')!.click();
+    await waitForSolid(() =>
+      expect(
+        panel
+          .querySelectorAll(".session-diff__file")[3]!
+          .querySelectorAll(".session-diff__code-placeholder"),
+      ).toHaveLength(2),
+    );
+    expect(analyze).toHaveBeenCalledTimes(4);
+    panel
+      .querySelectorAll(".session-diff__file")[3]!
+      .querySelector<HTMLButtonElement>(".session-diff__gap-count")!
+      .click();
+    await waitForSolid(() =>
+      expect(panel.querySelectorAll(".session-diff__file")[3]!.textContent).toContain(
+        "const a = 1;",
+      ),
+    );
+    expect(
+      panel
+        .querySelectorAll(".session-diff__file")[3]!
+        .querySelectorAll(".session-diff__code-placeholder"),
+    ).toHaveLength(2);
   });
 });

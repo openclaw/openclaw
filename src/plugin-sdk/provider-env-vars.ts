@@ -26,8 +26,6 @@ function hasPreparedLookupParams(params: ProviderEnvVarLookupParams): params is 
   );
 }
 
-// v2026.9.4 accepted snapshots before these prepared facts existed. Keep this
-// adaptation at the SDK boundary until an approved SDK-breaking release.
 function prepareLookupParams(params?: ProviderEnvVarLookupParams): CoreLookupParams | undefined {
   if (!params || hasPreparedLookupParams(params)) {
     return params;

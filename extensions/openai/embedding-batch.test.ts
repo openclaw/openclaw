@@ -179,6 +179,81 @@ afterEach(() => {
 });
 
 describe("OpenAI embedding batch output", () => {
+  it.each([
+    ["non-array", '"poison"', "invalid"],
+    ["array-like object", '{"length":1}', "invalid"],
+    ["boolean", "false", "empty"],
+    ["string coordinate", '["poison"]', "invalid"],
+    ["null coordinate", "[null]", "invalid"],
+    ["positive overflow coordinate", "[1e309]", "invalid"],
+    ["negative overflow coordinate", "[-1e309]", "invalid"],
+    ["empty vector", "[]", "empty"],
+  ])("rejects a %s in batch output", async (_name, embedding, condition) => {
+    const fetchImpl = batchFetch({
+      output: new Response(
+        `{"custom_id":"0","response":{"status_code":200,"body":{"data":[{"embedding":${embedding}}]}}}`,
+      ),
+    });
+
+    await expect(
+      runOpenAiEmbeddingBatches(singleRequestBatchParams(fetchImpl, 1, 1_000)),
+    ).rejects.toThrow(`openai batch batch-0 failed: 0: ${condition} embedding`);
+  });
+
+  it.each([
+    {
+      name: "line error before response error",
+      line: {
+        error: { message: "provider failed" },
+        response: { status_code: 500, body: { error: { message: "secondary error" } } },
+      },
+      detail: "provider failed",
+    },
+    {
+      name: "nested response error",
+      line: { response: { status_code: 500, body: { error: { message: "internal" } } } },
+      detail: "internal",
+    },
+    {
+      name: "response message fallback",
+      line: { response: { status_code: 500, message: "provider response failed", body: "" } },
+      detail: "provider response failed",
+    },
+    {
+      name: "missing embedding",
+      line: { response: { status_code: 200, body: { data: [] } } },
+      detail: "empty embedding",
+    },
+  ])("reports $name through the batch runner", async ({ line, detail }) => {
+    const fetchImpl = batchFetch({
+      output: Response.json({ custom_id: "0", ...line }),
+    });
+
+    await expect(
+      runOpenAiEmbeddingBatches(singleRequestBatchParams(fetchImpl, 1, 1_000)),
+    ).rejects.toThrow(`openai batch batch-0 failed: 0: ${detail}`);
+  });
+
+  it.each(["unsubmitted", "duplicate"])(
+    "ignores a %s ID without losing missing-response accounting",
+    async (kind) => {
+      const output = [
+        outputLine("0", [1]),
+        { custom_id: kind === "duplicate" ? "0" : "unknown", error: { message: "ignored" } },
+      ];
+      const fetchImpl = batchFetch({
+        output: new Response(output.map((line) => JSON.stringify(line)).join("\n")),
+      });
+
+      await expect(
+        runOpenAiEmbeddingBatches({
+          ...singleRequestBatchParams(fetchImpl, 1, 1_000),
+          requests: batchRequests(2),
+        }),
+      ).rejects.toThrow("openai batch batch-0 missing 1 embedding responses");
+    },
+  );
+
   it.each(["/files", "/batches", "/files/output-0/content"])(
     "refreshes and retries only the rejected %s request",
     async (expiredPath) => {
@@ -311,8 +386,6 @@ describe("OpenAI embedding batch output", () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    // The polling owner logs immediately before arming its sleep. Dispatcher
-    // cleanup also owns 100ms timers, so delay values alone cannot identify polls.
     const pollTimeoutIndexes: number[] = [];
     const pollTimeoutCalls = () =>
       pollTimeoutIndexes.map((index) => setTimeoutSpy.mock.calls[index]);
@@ -358,7 +431,6 @@ describe("OpenAI embedding batch output", () => {
     const settled = Promise.allSettled([result, rejection]);
     try {
       for (const [index, { waitMs, gate }] of polling.entries()) {
-        // Submission and response cleanup may span I/O turns before polling can arm a timer.
         await withinTest(
           awaitGateBeforeSettlement(gate.promise, result, "OpenAI batch settled before polling"),
           signal,
@@ -507,7 +579,7 @@ describe("OpenAI embedding batch output", () => {
 
   it("bounds batch status success body via readProviderJsonResponse", async () => {
     const chunkSize = 1024 * 1024;
-    const chunkCount = 20; // 20 MiB, well over 16 MiB cap
+    const chunkCount = 20;
     const oversizedStatus = trackedResponse(
       chunkCount,
       () => new Uint8Array(chunkSize),
@@ -624,6 +696,143 @@ describe("OpenAI embedding batch output", () => {
       await closeServer(server);
     }
     expect(outputChunksSent).toBeLessThan(outputChunkCount);
+  });
+
+  it.for([
+    { phase: "submit", stalledPath: "/v1/files" },
+    { phase: "submit", stalledPath: "/v1/batches" },
+    { phase: "output download", stalledPath: "/v1/files/output-0/content" },
+    { phase: "error file download", stalledPath: "/v1/files/error-0/content" },
+  ])(
+    "applies the batch timeout when $stalledPath stalls",
+    async ({ phase, stalledPath }, { signal }) => {
+      const server = createServer((req, res) => {
+        req.resume();
+        if (req.url === stalledPath) {
+          if (stalledPath === "/v1/files/output-0/content") {
+            res.writeHead(200, { "Content-Type": "application/jsonl" });
+            res.write('{"custom_id":');
+          }
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            req.url === "/v1/files"
+              ? { id: "file-0" }
+              : {
+                  id: "batch-0",
+                  status: "completed",
+                  output_file_id: "output-0",
+                  ...(stalledPath.includes("error-0") ? { error_file_id: "error-0" } : {}),
+                },
+          ),
+        );
+      });
+      const port = await listenLoopbackServer(server);
+      const realFetch = globalThis.fetch.bind(globalThis);
+      const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { pathname } = new URL(fetchInputUrl(input));
+        return await realFetch(`http://127.0.0.1:${port}${pathname}`, init);
+      });
+
+      try {
+        await expect(
+          withinTest(
+            runOpenAiEmbeddingBatches(singleRequestBatchParams(fetchImpl, 1, 500)),
+            signal,
+          ),
+        ).rejects.toThrow(`openai batch ${phase} timed out after 500ms`);
+      } finally {
+        server.closeAllConnections();
+        await closeServer(server);
+      }
+    },
+  );
+
+  it("cancels an active status request without submitting the next batch", async ({ signal }) => {
+    const controller = new AbortController();
+    const stopped = new Error("index cancelled");
+    const ready = createDeferred();
+    const paths: string[] = [];
+    const statusRequest: { signal?: AbortSignal | null } = {};
+    const server = createServer((req, res) => {
+      req.resume();
+      paths.push(req.url ?? "");
+      if (req.url === "/v1/batches/batch-0") {
+        ready.resolve();
+        return;
+      }
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify(
+          req.url === "/v1/files" ? { id: "file-0" } : { id: "batch-0", status: "in_progress" },
+        ),
+      );
+    });
+    const port = await listenLoopbackServer(server);
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(fetchInputUrl(input));
+      if (pathname === "/v1/batches/batch-0") {
+        statusRequest.signal = init?.signal;
+      }
+      return realFetch(`http://127.0.0.1:${port}${pathname}`, init);
+    });
+    const requests = batchRequests(2);
+    const result = runOpenAiEmbeddingBatches({
+      ...singleRequestBatchParams(fetchImpl, 1, 1_000),
+      requests,
+      maxJsonlBytes: jsonlBytes(JSON.stringify(requests[0])),
+      signal: controller.signal,
+    });
+    const rejection = expect(result).rejects.toBe(stopped);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(ready.promise, result, "Batch settled before cancellation"),
+        signal,
+      );
+      controller.abort(stopped);
+      await withinTest(rejection, signal);
+      expect(statusRequest.signal?.aborted).toBe(true);
+      expect(statusRequest.signal?.reason).toBe(stopped);
+      expect(paths).toEqual(["/v1/files", "/v1/batches", "/v1/batches/batch-0"]);
+    } finally {
+      controller.abort(stopped);
+      server.closeAllConnections();
+      await Promise.allSettled([result, rejection]);
+      await closeServer(server);
+    }
+  });
+
+  it("cancels the poll wait without advancing the clock", async ({ signal }) => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const stopped = new Error("index cancelled");
+    const ready = createDeferred();
+    const fetchImpl = batchFetch({ status: () => Response.json({ status: "in_progress" }) });
+    const result = runOpenAiEmbeddingBatches({
+      ...singleRequestBatchParams(fetchImpl, 60_000, 1_000),
+      signal: controller.signal,
+      debug: (message) => {
+        if (message.includes("; waiting ")) {
+          ready.resolve();
+        }
+      },
+    });
+    const rejection = expect(result).rejects.toBe(stopped);
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(ready.promise, result, "Batch settled before polling"),
+        signal,
+      );
+      controller.abort(stopped);
+      await withinTest(rejection, signal);
+    } finally {
+      controller.abort(stopped);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await Promise.allSettled([result, rejection]);
+    }
   });
 
   it("retries normalized transient batch-status errors", async () => {

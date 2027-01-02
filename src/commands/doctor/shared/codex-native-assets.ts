@@ -1,4 +1,3 @@
-// Doctor scan for personal Codex CLI assets that native Codex-mode agents do not auto-load.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,11 +6,10 @@ import { normalizeOptionalLowercaseString as normalizeString } from "@openclaw/n
 import { collectConfiguredAgentHarnessRuntimes } from "../../../agents/harness-runtimes.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { canAccess, safeStat } from "../../../infra/path-existence.js";
+import { resolveEffectiveEnableState } from "../../../plugins/config-state.js";
 
 type CodexNativeAssetHit = {
-  /** Native Codex asset category discovered under Codex or personal agent homes. */
   kind: "skill" | "plugin" | "config" | "hooks";
-  /** Absolute path to the asset or asset container. */
   path: string;
 };
 
@@ -53,7 +51,6 @@ async function discoverDirectoryAssets(
       return;
     }
     if (kind === "skill" && depth === 1 && path.basename(dir) === ".system") {
-      // Built-in Codex system skills are not user assets that migration should promote.
       return;
     }
     const marker =
@@ -76,17 +73,20 @@ async function discoverDirectoryAssets(
 
 function isCodexPluginConfigured(cfg: OpenClawConfig): boolean {
   const plugins = cfg.plugins;
-  if (plugins?.enabled === false) {
-    return false;
-  }
-  const allow = plugins?.allow;
-  if (Array.isArray(allow)) {
-    return allow.some((entry) => normalizeString(entry) === "codex");
-  }
-  return hasRecord(plugins?.entries?.codex) && plugins.entries.codex.enabled !== false;
+  const named =
+    hasRecord(plugins?.entries?.codex) ||
+    (plugins?.allow ?? []).some((entry) => normalizeString(entry) === "codex");
+  return (
+    named &&
+    resolveEffectiveEnableState({
+      id: "codex",
+      origin: "bundled",
+      rootConfig: cfg,
+      enabledByDefault: true,
+    }).enabled
+  );
 }
 
-/** Discover personal Codex skills, plugins, config, and hooks relevant to Codex-mode agents. */
 async function scanCodexNativeAssets(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;

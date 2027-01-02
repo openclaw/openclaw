@@ -6,7 +6,6 @@ import {
   normalizeOptionalLowercaseString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
-import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { readAutomationDisplayState } from "../infra/agent-run-registry.automation.js";
 import { consumeRootOptionToken } from "../infra/cli-root-options.js";
 import type {
@@ -19,17 +18,13 @@ import { hasReplyPayloadContent } from "../interactive/payload.js";
 import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import type { ApplyPatchSummary } from "./apply-patch.js";
-import type { ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { ToolHandlerContext } from "./embedded-agent-subscribe.handlers.types.js";
 import {
   extractToolResultMediaArtifact,
   filterToolResultMediaUrls,
 } from "./embedded-agent-tool-media.js";
 import { extractToolResultText, truncateLiveExecOutput } from "./embedded-agent-tool-results.js";
-import {
-  hasTerminalControlCharacter,
-  type ProcessTerminalDiagnostic,
-} from "./tool-error-summary.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { createToolTerminalObserver } from "./tool-terminal-outcome.js";
 import { getCoreTtsToolResultMediaUrls } from "./tools/tts-tool-result-provenance.js";
@@ -63,80 +58,6 @@ export function resolveFallbackToolTerminalObserver(ctx: ToolHandlerContext) {
 
 export function isMiddlewareToolResultError(result: unknown): boolean {
   return readRecordField(asOptionalObjectRecord(result)?.details)?.middlewareError === true;
-}
-
-const PROCESS_TERMINATION_REASONS = new Set([
-  "manual-cancel",
-  "overall-timeout",
-  "no-output-timeout",
-  "spawn-error",
-  "signal",
-  "exit",
-]);
-
-function readSafeProcessSessionId(value: unknown): string | undefined {
-  const sessionId = readStringValue(value)?.trim();
-  if (!sessionId || sessionId.length > 160 || hasTerminalControlCharacter(sessionId)) {
-    return undefined;
-  }
-  return sessionId;
-}
-
-export function buildProcessTerminalDiagnostic(
-  toolName: string,
-  args: Record<string, unknown>,
-  sanitizedResult: unknown,
-): ProcessTerminalDiagnostic | undefined {
-  if (toolName !== "process") {
-    return undefined;
-  }
-  const action = normalizeOptionalLowercaseString(args.action);
-  if (action !== "poll" && action !== "log") {
-    return undefined;
-  }
-  const details = readToolResultDetails(sanitizedResult);
-  const sessionId = readSafeProcessSessionId(details?.sessionId);
-  if (!sessionId) {
-    return undefined;
-  }
-
-  const exitReason = normalizeOptionalLowercaseString(details?.exitReason);
-  const hasCanonicalExitReason = PROCESS_TERMINATION_REASONS.has(exitReason ?? "");
-  if (action === "log" && !hasCanonicalExitReason) {
-    return undefined;
-  }
-  const timeoutKind =
-    exitReason === "overall-timeout" || exitReason === "no-output-timeout" ? exitReason : undefined;
-  let reason: ProcessTerminalDiagnostic["reason"] | undefined;
-  if (details?.timedOut === true || timeoutKind) {
-    reason = { kind: "timeout", ...(timeoutKind ? { timeoutKind } : {}) };
-  } else if (
-    (typeof details?.exitSignal === "string" &&
-      details.exitSignal.trim().length > 0 &&
-      details.exitSignal.trim().length <= 32) ||
-    (typeof details?.exitSignal === "number" && Number.isFinite(details.exitSignal))
-  ) {
-    const signal =
-      typeof details.exitSignal === "string" ? details.exitSignal.trim() : details.exitSignal;
-    if (!hasTerminalControlCharacter(String(signal))) {
-      reason = { kind: "signal", signal };
-    }
-  } else if (
-    typeof details?.exitCode === "number" &&
-    Number.isSafeInteger(details.exitCode) &&
-    details.exitCode !== 0
-  ) {
-    reason = { kind: "exit", exitCode: details.exitCode };
-  }
-  if (!reason) {
-    return undefined;
-  }
-
-  return {
-    kind: "process",
-    sessionId,
-    reason,
-  };
 }
 
 export function loadHookRunnerGlobal(): Promise<HookRunnerGlobalModule> {
@@ -270,7 +191,6 @@ function isOpenClawCronAddShellCommand(args: unknown): boolean {
     return false;
   }
 
-  // Compound shell programs need a real shell AST; only count direct CLI invocations.
   let commandIndex = 0;
   if (normalizeOptionalLowercaseString(tokens[commandIndex]) === "env") {
     commandIndex += 1;
@@ -307,19 +227,6 @@ export function didShellCronAddSucceed(args: unknown, result: unknown): boolean 
   }
   const details = readExecToolDetails(result);
   return details?.status === "completed" && details.exitCode === 0;
-}
-
-export function readApplyPatchSummary(result: unknown): ApplyPatchSummary | null {
-  const details = readToolResultDetails(result);
-  const summary = readRecordField(details?.summary);
-  if (!summary) {
-    return null;
-  }
-  return {
-    added: filterStringEntries(summary.added),
-    modified: filterStringEntries(summary.modified),
-    deleted: filterStringEntries(summary.deleted),
-  };
 }
 
 export function buildPatchSummaryText(summary: ApplyPatchSummary): string {
@@ -374,6 +281,17 @@ function queuePendingToolMedia(
     if (!normalized) {
       continue;
     }
+    const boundary = ctx.state.answerSegments.at(-1);
+    if (boundary) {
+      (boundary.followingInputMediaUrls ??= new Set()).add(normalized);
+    }
+    if (mediaReply.audioAsVoice) {
+      (ctx.state.pendingToolVoiceUrls ??= new Set()).add(normalized);
+    } else if (ctx.state.pendingToolVoiceUrls?.delete(normalized)) {
+      // The previous input keeps its snapshot. The new generation of a
+      // reused URL follows the new result's delivery setting.
+      ctx.state.pendingToolAudioAsVoice = ctx.state.pendingToolVoiceUrls.size > 0;
+    }
     if (mediaReply.trustedLocalMedia) {
       ctx.state.pendingToolMediaTrustByUrl.set(normalized, true);
     } else if (!ctx.state.pendingToolMediaTrustByUrl.has(normalized)) {
@@ -382,7 +300,6 @@ function queuePendingToolMedia(
     if (autoDeliveryMediaUrls.has(normalized)) {
       ctx.state.toolAutoDeliveryMediaUrls.add(normalized);
     } else {
-      // One shared URL with mixed provenance must never inherit auto-delivery.
       ctx.state.toolAutoDeliveryMediaUrls.delete(normalized);
     }
     const attachment = attachmentsByUrl.get(normalized);
@@ -481,7 +398,6 @@ export async function emitToolResultOutput(params: {
     if (!ctx.params.onToolResult) {
       return;
     }
-    // Setup notices are progress; only pending approvals suppress the final answer.
     if (approvalPending) {
       ctx.state.deterministicApprovalPromptPending = true;
     }
@@ -511,7 +427,6 @@ export async function emitToolResultOutput(params: {
         },
       );
       ctx.state.lastToolError = terminal.lastToolError;
-      // A later delivery failure does not undo an already delivered pending prompt.
     } finally {
       if (approvalPending) {
         ctx.state.deterministicApprovalPromptPending = false;

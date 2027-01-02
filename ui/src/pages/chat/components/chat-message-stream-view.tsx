@@ -2,17 +2,16 @@ import { createMemo, For, lazy, Show } from "solid-js";
 import type { ThemeBranding } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatReplyTarget, ChatItem } from "../../../lib/chat/chat-types.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../components/tooltip.ts";
 import { ChatAvatar, type ChatAvatarProps } from "../chat-avatar-view.tsx";
 import type { ChatSubagentWait } from "../chat-subagent-wait.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import type { MessageRenderOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
-import {
-  prepareChatStreamRender,
-  resolveMessageActionDetails,
-} from "./chat-message-markdown-view.tsx";
+import { resolveMessageActionDetails } from "./chat-message-markdown-view.tsx";
 import { ChatTimestamp } from "./chat-message-timestamp-view.tsx";
+import { prepareChatStreamRender } from "./chat-position-projection.ts";
 import { resolveGroupReplyLine } from "./chat-reply-attribution.ts";
 import { ReplyLineView, ReplyLineConnector } from "./chat-reply-attribution.tsx";
 import type { ReplyConnectorElements } from "./chat-reply-connector.tsx";
@@ -24,14 +23,12 @@ const ChatQuestionSummary = lazy(() => import("./chat-question-summary.tsx"), {
   export: "ChatQuestionSummary",
 });
 
-/** A contiguous run of in-flight streaming items rendered under one assistant group. */
 export type StreamGroupPart = Extract<
   ChatItem,
   { kind: "stream" } | { kind: "reading-indicator" } | { kind: "question" }
 >;
 
 export type StreamGroupOptions = MessageRenderOptions & {
-  /** Only the mounted streaming bubble observes text-only publications. */
   resolveLiveStream?: (
     part: Extract<ChatItem, { kind: "stream" }>,
   ) => Extract<ChatItem, { kind: "stream" }>;
@@ -43,6 +40,7 @@ export type StreamGroupOptions = MessageRenderOptions & {
   onReply?: (target: ChatReplyTarget) => void;
   onOpenSidebar?: (content: SidebarContent) => void;
   assistant?: ChatAvatarProps["assistant"];
+  channelAvatar?: ChatAvatarProps["channelAvatar"];
   showAssistantAvatar?: boolean;
   startupLabel?: string;
   retryAt?: number;
@@ -152,40 +150,40 @@ export function StreamPartView(props: {
   );
 }
 
+export function prepareStreamMessage(
+  stream: Extract<StreamGroupPart, { kind: "stream" }>,
+  options: StreamGroupOptions,
+) {
+  const part = options.resolveLiveStream?.(stream) ?? stream;
+  const source = prepareChatStreamRender(part);
+  const actions = resolveMessageActionDetails(source, {
+    messageId: part.key,
+    onReply: options.onReply,
+    senderLabel: options.assistant?.name ?? t("sessionsView.assistant"),
+  });
+  return { part, source, actions };
+}
+
 function StreamingMessage(props: {
   part: () => Extract<StreamGroupPart, { kind: "stream" }> | undefined;
   options: StreamGroupOptions;
 }) {
-  const part = () => {
-    const current = props.part()!;
-    return props.options.resolveLiveStream?.(current) ?? current;
-  };
-  const prepared = createMemo(() => prepareChatStreamRender(part()));
-  const actions = createMemo(() =>
-    resolveMessageActionDetails(prepared(), {
-      messageId: part().key,
-      onReply: props.options.onReply,
-      senderLabel: props.options.assistant?.name ?? "Assistant",
-    }),
-  );
+  const prepared = createMemo(() => prepareStreamMessage(props.part()!, props.options));
   return (
     <GroupedMessage
-      preparation={prepared()}
-      messageKey={part().key}
+      preparation={prepared().source}
+      messageKey={prepared().part.key}
       options={{
         ...props.options,
-        isStreaming: part().isStreaming,
-        showReasoning: Boolean(part().thinking),
-        messageActions: actions(),
+        isStreaming: prepared().part.isStreaming,
+        showReasoning: Boolean(prepared().part.thinking),
+        messageActions: prepared().actions,
       }}
       onOpenSidebar={props.options.onOpenSidebar}
     />
   );
 }
 
-// One assistant group per contiguous run of streaming items: a reply that
-// arrives as several stream segments renders under a single avatar/footer
-// instead of flashing a separate avatar+bubble per segment (#63956).
 export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGroupOptions }) {
   const replyElements: ReplyConnectorElements = {};
   const starts = () =>
@@ -204,6 +202,7 @@ export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGr
         messages: [],
         replyToSender: source()?.replyToSender,
         replyToMessage: source()?.replyToMessage,
+        replyPreviousMessageId: source()?.replyPreviousMessageId,
       },
       props.options.resolveReplyPreview,
     );
@@ -241,7 +240,9 @@ export function StreamGroup(props: { parts: StreamGroupPart[]; options: StreamGr
         <div class="chat-group-footer" aria-hidden={active() ? "true" : undefined}>
           <Show when={!active()}>
             <div class="chat-group-footer__meta">
-              <span class="chat-sender-name">{props.options.assistant?.name ?? "Assistant"}</span>
+              <span class="chat-sender-name">
+                {props.options.assistant?.name ?? t("sessionsView.assistant")}
+              </span>
               <ChatTimestamp timestamp={startedAt()!} />
             </div>
           </Show>

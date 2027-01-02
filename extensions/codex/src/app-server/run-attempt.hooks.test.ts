@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   abortAgentHarnessRun,
   resolveActiveEmbeddedRunSessionId,
@@ -17,10 +18,16 @@ import {
   withAdmittedSessionTurnForTest,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import {
+  TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
+  TURN_FINALIZE_DRAIN_ABORT_GRACE_MS,
+} from "./attempt-timeouts.js";
 import type { CodexAppServerClient } from "./client.js";
 import { itemNotification, turnCompleted } from "./protocol.test-helpers.js";
+import * as replyMedia from "./run-attempt-reply-media.js";
 import {
   assistantMessage,
   createCodexRuntimePlanFixture,
@@ -32,7 +39,15 @@ import {
   queueActiveRunMessageForTest,
   runCodexAppServerAttempt,
   setupRunAttemptTestHooks,
+  tempDir,
 } from "./run-attempt-test-harness.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
+import {
+  attachSqliteSessionTarget,
+  readTranscriptMessagesByIdentity,
+} from "./sqlite-session.test-helpers.js";
+import { createCodexTestOAuthProfile } from "./test-support.js";
+import { codexTranscriptMirrorRuntime } from "./transcript-mirror.js";
 
 type ReplyBackend = Parameters<
   Parameters<Parameters<typeof withAdmittedSessionTurnForTest>[1]>[0]["attachBackend"]
@@ -51,7 +66,6 @@ async function startSteeringAttempt(
   const params = { ...createTestParams(), terminalReplyExpectation, timeoutMs: 60_000 };
   const harness = createStartedThreadHarness(async (method, _request, requestOptions) => {
     if (method === "turn/steer") {
-      // Assert live transport authority at the physical write.
       (requestOptions as Parameters<CodexAppServerClient["request"]>[2])?.assertCurrent?.();
       return { turnId: "turn-1" };
     }
@@ -125,8 +139,6 @@ function readTurnStartText(harness: ReturnType<typeof createStartedThreadHarness
   return text;
 }
 
-// Runs the attempt inside its real controller turn, as a Gateway run would, and
-// observes how Codex uses that operation. The turn completes after the attempt.
 async function runWithObservedReplyTurn(params: ReturnType<typeof createParams>) {
   const started = createDeferred<{
     run: ReturnType<typeof runCodexAppServerAttempt>;
@@ -162,10 +174,14 @@ async function runWithObservedReplyTurn(params: ReturnType<typeof createParams>)
 function holdAgentEnd() {
   const deferred = createDeferred<void>();
   const agentEnd = vi.fn(() => deferred.promise);
+  const llmOutput = vi.fn();
   initializeGlobalHookRunner(
-    createMockPluginRegistry([{ hookName: "agent_end", handler: agentEnd }]),
+    createMockPluginRegistry([
+      { hookName: "agent_end", handler: agentEnd },
+      { hookName: "llm_output", handler: llmOutput },
+    ]),
   );
-  return { agentEnd, releaseAgentEnd: deferred.resolve };
+  return { agentEnd, llmOutput, releaseAgentEnd: deferred.resolve };
 }
 
 function diagnosticParams(captureContent = false) {
@@ -250,14 +266,13 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
           expect(
             queueActiveRunMessageForTest(params.sessionId, "REJECTED_EXPECTATION", {
               ...options,
-              terminalReplyExpectation:
-                matchingExpectation === "optional" ? "required" : "optional",
+              ...(matchingExpectation === "optional"
+                ? { isInboundUserMessage: false, terminalReplyExpectation: "required" as const }
+                : { terminalReplyExpectation: "optional" as const }),
             }),
           ).toBe(false);
           expect(steeringRequests(harness)).toEqual([]);
         }
-        // Human input strengthens the reply obligation; exact control input does not.
-        const eligible = control || terminalReplyExpectation !== "optional";
         expect(
           queueActiveRunMessageForTest(params.sessionId, text, {
             ...options,
@@ -266,14 +281,8 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
             onQueueAccepted: accepted,
             onQueueSettled: consumed,
           }),
-        ).toBe(eligible);
-        if (eligible) {
-          await expectConsumed(harness, accepted, consumed, text, control);
-        } else {
-          expect(steeringRequests(harness)).toEqual([]);
-          expect(accepted).not.toHaveBeenCalled();
-          expect(consumed).not.toHaveBeenCalled();
-        }
+        ).toBe(true);
+        await expectConsumed(harness, accepted, consumed, text, control);
       } finally {
         result = await finishSteeringAttempt(
           harness,
@@ -402,7 +411,6 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
   }, 240_000);
 
   it("classifies codex model-call timeout diagnostics", async () => {
-    // Diagnostic delivery drains through setImmediate after the deadline settles.
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const { find } = captureDiagnostics(true);
     createStartedThreadHarness();
@@ -421,6 +429,60 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       errorCategory: "timeout",
       agentId: "main",
     });
+  });
+
+  it.each([
+    ["subscription", "subscription", "openai-chatgpt-responses"],
+    ["API-key", "api-key", "openai-responses"],
+    ["unknown auth", undefined, "openai-responses"],
+  ] as const)("attributes model-call diagnostics for %s auth", async (_label, mode, api) => {
+    const { find } = captureDiagnostics();
+    const harness = createStartedThreadHarness();
+    const params = diagnosticParams();
+    params.model = { ...params.model, api: "openai-responses" };
+    params.agentDir = tempDir;
+    if (mode) {
+      const profileId = "openai:attribution";
+      params.authProfileStore = {
+        version: 1,
+        profiles: {
+          [profileId]: {
+            ...createCodexTestOAuthProfile("account-attribution"),
+            expires: Date.now() + 60 * 60_000,
+          },
+        },
+      };
+      const runtimePlan = createCodexRuntimePlanFixture();
+      params.runtimePlan = {
+        ...runtimePlan,
+        auth: {
+          ...runtimePlan.auth,
+          providerForAuth: "openai",
+          authProfileProviderForAuth: "openai",
+          selectedAuthMode: mode,
+          ...(mode === "subscription" ? { forwardedAuthProfileId: profileId } : {}),
+          modelRoute: {
+            provider: "openai",
+            modelId: "gpt-5.4-codex",
+            api: mode === "api-key" ? "openai-responses" : "openai-chatgpt-responses",
+            baseUrl:
+              mode === "api-key"
+                ? "https://api.openai.com/v1"
+                : "https://chatgpt.com/backend-api/codex",
+            authRequirement: mode,
+            requestTransportOverrides: "none",
+          },
+        },
+      };
+      params.resolvedApiKey = "prepared-platform-key";
+    }
+    const run = runCodexAppServerAttempt(params, { nativeHookRelay: { enabled: false } });
+    await run.waitForTurnAccepted();
+    await harness.notify(agentMessage("msg-attr", "done", { status: "completed" }));
+    await complete(harness);
+    await run;
+    await vi.waitFor(() => expect(find("model.call.started")).toBeDefined(), fastWait);
+    expect(find("model.call.started")?.api).toBe(api);
   });
 
   it("freezes native terminal success locally before agent_end", async () => {
@@ -464,18 +526,190 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
     expect(resolveActiveEmbeddedRunSessionId("agent:main:session-1")).toBeUndefined();
   });
 
+  it.each([
+    "withdraw",
+    "stop",
+    "during grace",
+    "after grace",
+    "warning before commit",
+    "warning after commit",
+  ] as const)("settles a provisional answer exactly once: %s", async (action) => {
+    const input = createTestParams();
+    const storePath = path.join(tempDir, "sessions.sqlite");
+    await attachSqliteSessionTarget(input, storePath, input.sessionId);
+    const warned = action !== "withdraw" && action !== "stop";
+    if (action !== "stop") {
+      input.timeoutMs = 60 * 60_000;
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+    }
+    let wanted = true;
+    const mediaEntered = createDeferred<void>();
+    const releaseMedia = createDeferred<void>();
+    const settleMedia = replyMedia.settleReplyMedia;
+    const media = vi
+      .spyOn(replyMedia, "settleReplyMedia")
+      .mockImplementationOnce(async (...args) => {
+        await settleMedia(...args);
+        mediaEntered.resolve();
+        await releaseMedia.promise;
+      });
+    onTestFinished(() => {
+      media.mockRestore();
+    });
+    const checkRefresh = vi.fn(() => wanted);
+    const {
+      agentEnd,
+      releaseAgentEnd,
+      harness,
+      params,
+      run,
+      turnSettled,
+      onAgentEvent,
+      onAttemptAbort,
+    } = await heldAttempt({ ...input, pluginRuntimeRefreshPending: checkRefresh });
+    await run.waitForTurnAccepted();
+    await harness.notify(agentMessage("answer", "Completed work.", { phase: "final_answer" }));
+    const receivedAt = Date.now();
+    await harness.notify(
+      turnCompleted({
+        id: "turn-1",
+        status: "completed",
+        items: [
+          { id: "answer", type: "agentMessage", phase: "final_answer", text: "Completed work." },
+        ],
+      }),
+    );
+    const stopped = action === "stop";
+    try {
+      await mediaEntered.promise;
+      expect(checkRefresh.mock.results.some(({ value }) => value === true)).toBe(true);
+      expect(agentEnd).not.toHaveBeenCalled();
+      if (stopped) {
+        expect(abortAgentHarnessRun(params.sessionId)).toBe(true);
+      } else {
+        wanted = false;
+        if (warned) {
+          const offset = action === "after grace" ? TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1 : 1;
+          const advanceDeadline = () =>
+            vi.advanceTimersByTimeAsync(
+              receivedAt + TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS + offset - Date.now(),
+            );
+          if (action === "warning before commit" || action === "warning after commit") {
+            const mirror = codexTranscriptMirrorRuntime.mirrorBestEffort;
+            const probe = vi
+              .spyOn(codexTranscriptMirrorRuntime, "mirrorBestEffort")
+              .mockImplementationOnce(async (write) => {
+                expect(write.part).toBe("terminal");
+                const committed =
+                  action === "warning after commit" ? await mirror(write) : undefined;
+                await advanceDeadline();
+                return committed ?? mirror(write);
+              });
+            onTestFinished(() => {
+              probe.mockRestore();
+            });
+          } else {
+            await advanceDeadline();
+          }
+        }
+      }
+      releaseMedia.resolve();
+      await vi.waitFor(() => expect(agentEnd).toHaveBeenCalledOnce(), fastWait);
+      const ctx = mockCall(agentEnd, "agent_end")[1] as { completedTurn?: { entryId: string } };
+      if (stopped || action === "after grace") {
+        expect(ctx).not.toHaveProperty("completedTurn");
+      } else {
+        const events = await readSessionTranscriptEvents({
+          agentId: "main",
+          sessionKey: `agent:main:${params.sessionId}`,
+          sessionId: params.sessionId,
+          storePath,
+        });
+        expect
+          .soft(ctx.completedTurn)
+          .toEqual({ sessionId: params.sessionId, entryId: expect.any(String) });
+        expect.soft(events).toContainEqual(
+          expect.objectContaining({
+            id: ctx.completedTurn?.entryId,
+            message: expect.objectContaining({
+              role: "assistant",
+              content: [{ type: "text", text: "Completed work." }],
+            }),
+          }),
+        );
+      }
+      if (action === "withdraw") {
+        await vi.advanceTimersByTimeAsync(
+          TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS + TURN_FINALIZE_DRAIN_ABORT_GRACE_MS + 1,
+        );
+      }
+    } finally {
+      releaseMedia.resolve();
+      releaseAgentEnd();
+    }
+    const result = await run;
+    await turnSettled;
+    if (action === "withdraw") {
+      expect.soft(result.terminal).toEqual({ kind: "ok" });
+    }
+    expect(readAttemptTerminal(result).aborted).toBe(stopped);
+    expect(onAttemptAbort).toHaveBeenCalledTimes(stopped ? 1 : 0);
+    expect(result.pluginRuntimeRefreshMessages).toBeUndefined();
+    const published = !stopped && action !== "after grace";
+    if (warned) {
+      expect(result.terminal).toMatchObject({
+        kind: "ok",
+        settlementWarning: { timeoutMs: TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS },
+      });
+    }
+    expect(Boolean(result.assistantTranscriptOwned)).toBe(published);
+    const answers = (await readTranscriptMessagesByIdentity(params)).filter(
+      (m) => m.role === "assistant",
+    );
+    expect(answers.map((m) => m.content)).toEqual(
+      published ? [[{ type: "text", text: "Completed work." }]] : [],
+    );
+    const replacements = onAgentEvent.mock.calls.flatMap(([e]) =>
+      e.stream === "assistant" && e.data.replace === true ? [e.data.itemId] : [],
+    );
+    expect(replacements).toEqual(published ? [expect.any(String)] : []);
+    if (published && warned && action !== "warning after commit") {
+      expect(answers[0]).toHaveProperty(
+        "__openclaw.settlementWarning.timeoutMs",
+        TURN_TERMINAL_SETTLEMENT_TIMEOUT_MS,
+      );
+    }
+    if (action === "warning after commit") {
+      expect(codexTranscriptMirrorRuntime.mirrorBestEffort).toHaveBeenCalledOnce();
+      expect(answers[0]).not.toHaveProperty("__openclaw.settlementWarning");
+    }
+    if (published) {
+      expect(result.assistantTranscriptIdempotencyKey).toBe(replacements[0]);
+      expect(answers[0]).toHaveProperty("idempotencyKey", replacements[0]);
+      expect(result.contextEngineTerminalAnchor).toMatchObject({
+        entryId: expect.any(String),
+        idempotencyKey: replacements[0],
+      });
+    }
+    expect(harness.requests.filter((r) => r.method === "turn/start")).toHaveLength(1);
+  });
+
   it("keeps an already-persisted user request in agent_end observations", async () => {
     const persistedUser = { role: "user" as const, content: "real user request", timestamp: 1 };
     const { agentEnd, releaseAgentEnd, harness, run, turnSettled } = await heldAttempt({
       prompt: "real user request",
       suppressNextUserMessagePersistence: true,
       userTurnTranscriptRecorder: {
-        message: persistedUser,
-        getAdmissionReceipt: () => undefined,
+        ...createSteeringRecorder(
+          persistedUser,
+          async () => undefined,
+          () => true,
+        ),
         getPersistedMessage: () => persistedUser,
-      } as unknown as NonNullable<
-        ReturnType<typeof createTestParams>["userTurnTranscriptRecorder"]
-      >,
+      },
     });
     await run.waitForTurnAccepted();
     await harness.notify(agentMessage("msg-final", "Done.", { status: "completed" }));
@@ -502,18 +736,20 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       timestamp: 1,
       idempotencyKey: "turn-1:user",
     };
-    const { agentEnd, releaseAgentEnd, harness, params, run, turnSettled } = await heldAttempt({
-      prompt: "Remember alpha",
-      suppressNextUserMessagePersistence: true,
-      pluginRuntimeRefreshPending: () => pendingRefresh,
-      userTurnTranscriptRecorder: {
-        message: persistedUser,
-        getAdmissionReceipt: () => undefined,
-        getPersistedMessage: () => persistedUser,
-      } as unknown as NonNullable<
-        ReturnType<typeof createTestParams>["userTurnTranscriptRecorder"]
-      >,
-    });
+    const { agentEnd, llmOutput, releaseAgentEnd, harness, params, run, turnSettled } =
+      await heldAttempt({
+        prompt: "Remember alpha",
+        suppressNextUserMessagePersistence: true,
+        pluginRuntimeRefreshPending: () => pendingRefresh,
+        userTurnTranscriptRecorder: {
+          ...createSteeringRecorder(
+            persistedUser,
+            async () => undefined,
+            () => true,
+          ),
+          getPersistedMessage: () => persistedUser,
+        },
+      });
     await run.waitForTurnAccepted();
     expect(
       queueActiveRunMessageForTest(params.sessionId!, "Also beta", {
@@ -550,7 +786,10 @@ describe("runCodexAppServerAttempt hooks and model diagnostics", () => {
       expect.objectContaining(persistedUser),
       expect.objectContaining({ role: "user", content: "Also beta" }),
     ]);
-    expect(event.messages.filter((message) => message.role === "assistant")).toHaveLength(1);
+    expect(
+      event.messages.filter((message) => message.role === "assistant").map((m) => m.content),
+    ).toEqual([[{ type: "text", text: "Done." }]]);
+    expect(mockCall(llmOutput, "llm_output")[0]).toMatchObject({ assistantTexts: ["Done."] });
 
     releaseAgentEnd();
     await run;

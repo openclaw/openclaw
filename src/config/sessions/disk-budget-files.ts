@@ -2,14 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import pMap from "p-map";
+import { isDoctorMigrationBackupPath } from "../../commands/doctor-migration-backup-names.js";
 import { resolveRealpathOrAbsolute as canonicalizePathForComparison } from "../../infra/boundary-path.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { isMigrationArchiveArtifactName } from "./artifacts.js";
 import { resolveSessionArtifactDirectory } from "./paths.js";
-import { listDurableSqliteTargetPathsForSessionStorePath } from "./session-sqlite-target.js";
+import { listSqliteTargetCandidatePathsForSessionStorePath } from "./session-sqlite-target-paths.js";
 
 export type SessionPhysicalDiskUsage = {
   databaseWalBytes: number;
+  trajectoryDatabases?: { path: string; agentId: string }[];
   totalBytes: number;
 };
 
@@ -23,7 +25,6 @@ export type SessionsDirFileStat = {
 
 const SESSIONS_DIR_STAT_CONCURRENCY = 8;
 
-// A removed empty file is success; bytes alone cannot signal removal.
 export type FileRemovalResult = Result<number, "not-removed">;
 
 export async function removeFileIfExists(filePath: string): Promise<FileRemovalResult> {
@@ -32,7 +33,6 @@ export async function removeFileIfExists(filePath: string): Promise<FileRemovalR
     return err("not-removed");
   }
   getOpenClawDatabaseMaintenanceScope()?.assertAdmission();
-  // Forced removal would count paths another cleanup already removed after stat.
   return fs.promises.rm(filePath).then(
     () => ok(stat.size),
     () => err("not-removed"),
@@ -59,7 +59,6 @@ export async function readSessionsDirFiles(sessionsDir: string): Promise<Session
   const dirEntries = await fs.promises
     .readdir(sessionsDir, { withFileTypes: true })
     .catch(() => []);
-  // Skip rollback archives before concurrent stats so retained bytes cannot evict live sessions.
   const results = await pMap(
     dirEntries.filter((dirent) => dirent.isFile() && !isMigrationArchiveArtifactName(dirent.name)),
     (dirent) => readSessionFileStat(path.join(sessionsDir, dirent.name)),
@@ -73,6 +72,11 @@ async function readSqliteDatabaseFiles(
 ): Promise<SessionsDirFileStat[]> {
   const files: SessionsDirFileStat[] = [];
   for (const databasePath of databasePaths) {
+    for (const log of await readSessionsDirFiles(
+      canonicalizePathForComparison(databasePath) + ".trajectories",
+    )) {
+      files.push(log);
+    }
     for (const filePath of [databasePath, `${databasePath}-wal`]) {
       const file = await readSessionFileStat(filePath);
       if (file) {
@@ -83,15 +87,39 @@ async function readSqliteDatabaseFiles(
   return files;
 }
 
-/** Measures current physical session artifacts plus the agent SQLite main file and WAL. */
+export async function readSessionDiskBudgetFiles(storePath: string) {
+  const sessionsDir = resolveSessionArtifactDirectory(storePath);
+  const entries = await readSessionsDirFiles(sessionsDir);
+  const candidates = listSqliteTargetCandidatePathsForSessionStorePath(storePath);
+  const trajectoryDatabases =
+    candidates.length > 1
+      ? (await import("./session-sqlite-target.js")).listOwnedSqliteTargets(candidates)
+      : undefined;
+  const databasePaths = trajectoryDatabases
+    ? [...new Set([candidates[0]!, ...trajectoryDatabases.map((target) => target.path)])]
+    : candidates;
+  const backupSources = [
+    ...new Set(databasePaths.flatMap((file) => [file, canonicalizePathForComparison(file)])),
+  ];
+  const files = entries.filter(
+    (file) =>
+      !backupSources.some(
+        (source) =>
+          isDoctorMigrationBackupPath(source, file.path) ||
+          (file.canonicalPath !== file.path &&
+            isDoctorMigrationBackupPath(source, file.canonicalPath)),
+      ),
+  );
+  return { sessionsDir, files, databasePaths, trajectoryDatabases };
+}
+
 export async function readSessionPhysicalDiskUsage(
   storePath: string,
 ): Promise<SessionPhysicalDiskUsage> {
-  const sessionsDir = resolveSessionArtifactDirectory(storePath);
-  const sessionsDirFiles = await readSessionsDirFiles(sessionsDir);
+  const { sessionsDir, files, databasePaths, trajectoryDatabases } =
+    await readSessionDiskBudgetFiles(storePath);
   const coldArchiveFiles = await readSessionsDirFiles(path.join(sessionsDir, "cold"));
   const promptBlobFiles = await readSessionPromptBlobFiles(sessionsDir);
-  const databasePaths = listDurableSqliteTargetPathsForSessionStorePath(storePath);
   const databaseFiles = await readSqliteDatabaseFiles(databasePaths);
   const databaseMetadataPaths = new Set(
     databasePaths.flatMap((databasePath) =>
@@ -102,12 +130,7 @@ export async function readSessionPhysicalDiskUsage(
     databaseFiles.filter((file) => file.path.endsWith("-wal")).map((file) => file.canonicalPath),
   );
   const uniqueFiles = new Map<string, SessionsDirFileStat>();
-  for (const file of [
-    ...sessionsDirFiles,
-    ...coldArchiveFiles,
-    ...promptBlobFiles,
-    ...databaseFiles,
-  ]) {
+  for (const file of [...files, ...coldArchiveFiles, ...promptBlobFiles, ...databaseFiles]) {
     if (!databaseMetadataPaths.has(file.canonicalPath)) {
       uniqueFiles.set(file.canonicalPath, file);
     }
@@ -120,6 +143,7 @@ export async function readSessionPhysicalDiskUsage(
   return {
     databaseWalBytes,
     totalBytes,
+    ...(trajectoryDatabases && { trajectoryDatabases }),
   };
 }
 

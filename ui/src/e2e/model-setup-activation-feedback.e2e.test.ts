@@ -1,13 +1,13 @@
-// Real browser flow with a mocked Gateway; no Ollama server or model is used.
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Locator } from "playwright";
 import { expect, it } from "vitest";
 import { getControlUiContextHandle } from "../test-helpers/control-ui-e2e-context.ts";
-import {
-  defaultControlUiFeatureMethods,
-  installMockGateway,
-} from "../test-helpers/control-ui-e2e.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
+import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import { closeReturnedProviderCatalog } from "./model-providers.test-support.ts";
 import {
   activationFailure,
   button,
@@ -42,6 +42,70 @@ async function viewportIntersection(target: Locator): Promise<number> {
 }
 
 suite.define(() => {
+  it.each(["manual", "detected"])(
+    "returns a confirmed %s activation refusal to discovery",
+    async (entry) => {
+      await suite.withPage(
+        setupContext({ viewport: { width: 390, height: 844 } }),
+        async ({ page }) => {
+          const message = "OpenClaw setup is already in progress; try again when it finishes.";
+          const gateway = await installSetupGateway(page, {
+            featureMethods: [rpc.detect, rpc.activate, rpc.next, rpc.cancel],
+            methodResponses: {
+              [rpc.detect]: makeDetection(
+                entry === "manual"
+                  ? { manualProviders: [{ id: "openai", label: "OpenAI" }] }
+                  : {
+                      candidates: [
+                        candidate("provider-auto:local", "Local model", "local/example"),
+                      ],
+                    },
+              ),
+              [rpc.activate]: {
+                __mockError: {
+                  code: "UNAVAILABLE",
+                  message,
+                  retryable: true,
+                  details: { code: "SETUP_ADMISSION_BUSY" },
+                },
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "settings/model-setup?firstRun=1");
+          await openModelSetup(page);
+          const discovery = page.getByRole("dialog");
+          const key = discovery.locator('input[type="password"]');
+          let activate: Locator;
+          if (entry === "manual") {
+            await page.locator('[data-models-catalog-provider="manual:openai"] button').click();
+            await discovery.locator(".model-setup-provider-select__trigger").click();
+            await discovery.locator('[data-manual-provider="openai"]').click();
+            await key.fill("synthetic-refused-draft");
+            activate = button(discovery, "Connect & verify");
+          } else {
+            activate = discovery.locator('button[data-candidate-kind="provider-auto:local"]');
+          }
+          await activate.click();
+          expect((await gateway.waitForRequest(rpc.activate)).params).toMatchObject(
+            entry === "manual"
+              ? { kind: "api-key", authChoice: "openai", apiKey: "synthetic-refused-draft" }
+              : { kind: "provider-auto:local", modelRef: "local/example" },
+          );
+          const toast = page.getByRole("dialog").locator("openclaw-toast-host").getByRole("alert");
+          await toast.filter({ hasText: message }).waitFor();
+          expect(await page.locator(".model-setup__dialogs openclaw-modal-dialog").count()).toBe(0);
+          expect(await page.getByRole("alert").filter({ hasText: message }).count()).toBe(1);
+          if (entry === "manual") {
+            expect(await key.inputValue()).toBe("synthetic-refused-draft");
+          }
+          expect(await activate.isEnabled()).toBe(true);
+          await expectFocused(entry === "manual" ? key : activate);
+          await expectRequestCounts(gateway, { [rpc.activate]: 1, [rpc.next]: 0, [rpc.cancel]: 0 });
+        },
+      );
+    },
+  );
+
   it("bootstraps chat after leaving Models discovery despite unavailable auth status", async () => {
     await suite.withPage(
       setupContext({ viewport: { width: 1280, height: 800 } }),
@@ -66,7 +130,7 @@ suite.define(() => {
         });
         await openModelSetup(page, suite.server.baseUrl);
         await gateway.waitForRequest(rpc.detect);
-        await page.locator(".model-setup__loading").waitFor();
+        await page.getByRole("dialog").getByRole("status").waitFor();
         const initialContext = await getControlUiContextHandle(page);
         await page.waitForFunction(
           (context) => context.gateway.snapshot.client?.recoveryScopeReady,
@@ -79,24 +143,20 @@ suite.define(() => {
         await initialContext.dispose();
         expect(await gateway.getRequests("chat.startup")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
-        await button(page.locator(".model-setup-discovery"), "Close").click();
+        await button(page.locator("[data-models-catalog]"), "Close provider setup").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await gateway.waitForRequest("sessions.messages.subscribe");
         await gateway.waitForRequest("models.authStatus");
         await page.getByText(ready, { exact: true }).waitFor();
 
-        // Revisit before the old reply: the abandoned loader must not own the new request.
         await page.goBack();
-        await page.locator("[data-models-login-discover]").click();
-        await page.getByRole("heading", { name: "On this Gateway", exact: true }).waitFor();
+        await openModelSetup(page);
+        await page.locator('.oc-dialog__header h2:text-is("Add a provider")').waitFor();
         await gateway.waitForRequest(rpc.detect, { after: 1 });
         await gateway.resolveDeferred(rpc.detect);
-        await page
-          .locator(".model-setup__intro")
-          .getByRole("button", { name: "Check again" })
-          .waitFor();
+        await page.locator(".model-provider-catalog__refresh").waitFor();
         expect(await gateway.getRequests(rpc.detect)).toHaveLength(2);
-        await button(page.locator(".model-setup-discovery"), "Close").click();
+        await button(page.locator("[data-models-catalog]"), "Close provider setup").click();
         await page.getByRole("button", { name: "Back to app" }).click();
         await page.getByText(ready, { exact: true }).waitFor();
         const composer = page.locator(".agent-chat__composer-combobox textarea");
@@ -139,15 +199,14 @@ suite.define(() => {
     "shows %s activation feedback in a modal and restores focus after closing",
     async (entry, width) => {
       await suite.withPage(setupContext({ viewport: { width, height: 720 } }), async ({ page }) => {
-        const installGateway = entry === "manual" ? installMockGateway : installSetupGateway;
-        const gateway = await installGateway(page, {
+        const gateway = await installSetupGateway(page, {
           featureMethods: [rpc.detect, rpc.activate, rpc.next],
           methodResponses: {
             [rpc.next]: activationFailure("HTTP 401", "auth"),
             [rpc.detect]: makeDetection({
               candidates:
                 entry === "candidate"
-                  ? Array.from({ length: 5 }, (_, i) =>
+                  ? Array.from({ length: 25 }, (_, i) =>
                       candidate("provider-auto:local", `Local ${i + 1}`, `local/model-${i + 1}`),
                     )
                   : [],
@@ -163,31 +222,32 @@ suite.define(() => {
         });
         if (entry === "manual") {
           await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
+          await page.locator("[data-models-add-provider]").click();
         } else {
           await openModelSetup(page, suite.server.baseUrl);
         }
-        const setup = page.locator(".model-setup");
+        const setup = page.getByRole("dialog");
         const input = setup.locator('input[type="password"]');
-        const scrollContainer = page.locator(
-          entry === "manual" ? ".content" : ".model-setup-discovery > .model-setup-wizard__body",
-        );
-        await setup.locator(".model-setup-provider-select__trigger").click();
-        await setup.locator('[data-manual-provider="openai"]').click();
-        await input.fill("invalid-test-key");
-        const activate =
-          entry === "manual"
-            ? setup.getByRole("button", { name: "Connect & verify" })
-            : setup.locator("[data-candidate-kind]").last().getByRole("button");
-        await activate.scrollIntoViewIfNeeded();
-        expect(await viewportIntersection(setup.locator(".model-setup__intro"))).toBe(0);
-        expect(await scrollContainer.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+        const scrollContainer = page.locator("[data-models-catalog] > .model-setup-wizard__body");
+        let activate: Locator;
+        if (entry === "manual") {
+          await page.locator('[data-models-catalog-provider="manual:openai"] button').click();
+          await input.fill("invalid-test-key");
+          activate = setup.locator(".model-setup__manual .btn.primary");
+        } else {
+          activate = setup.locator(
+            '[data-models-catalog-provider="candidate:provider-auto:local:local/model-25"] button',
+          );
+          await activate.scrollIntoViewIfNeeded();
+          expect(await scrollContainer.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+        }
         await gateway.deferNext(rpc.activate);
         await activate.click();
         const request = await gateway.waitForRequest(rpc.activate);
         expect(request.params).toMatchObject(
           entry === "manual"
             ? { kind: "api-key", authChoice: "openai", apiKey: "invalid-test-key" }
-            : { kind: "provider-auto:local", modelRef: "local/model-5" },
+            : { kind: "provider-auto:local", modelRef: "local/model-25" },
         );
         const dialog = page.locator("openclaw-modal-dialog");
         const progress = dialog.getByRole("status");
@@ -201,20 +261,42 @@ suite.define(() => {
         expect(await failure.count()).toBe(1);
         expect(await failure.textContent()).toContain("HTTP 401");
         expect.soft(await viewportIntersection(failure)).toBeGreaterThan(0.99);
-        expect(await page.locator("openclaw-model-setup-page").textContent()).not.toContain(
-          "invalid-test-key",
+        expect(await dialog.textContent()).not.toContain("invalid-test-key");
+        const terminalFrame = await takeControlUiScreenshotFrame(page, setup, [failure], {
+          animations: "disabled",
+        });
+        await writeFile(
+          path.join(suite.artifactDir, `recovery-feedback-${entry}.png`),
+          terminalFrame.png,
         );
-
-        await button(dialog, "Close").click();
-        await expectCount(dialog, entry === "manual" ? 0 : 1);
+        const dismiss = dialog
+          .locator("openclaw-modal-actions")
+          .getByRole("button", { name: "Close", exact: true });
+        await expectFocused(dismiss);
+        await page.keyboard.press("Enter");
+        await expectCount(page.locator("[data-models-catalog]"), 1);
         await expectCount(dialog.getByRole("alert"), 0);
-        await expectCount(page.locator(".model-setup-discovery"), entry === "manual" ? 0 : 1);
-        await expectFocused(activate);
-        await scrollContainer.evaluate((element) =>
-          element.scrollTo({ top: element.scrollHeight, behavior: "instant" }),
+        if (entry === "manual") {
+          expect(await input.inputValue()).toBe("invalid-test-key");
+          await expectFocused(input);
+          await input.fill("another-invalid-test-key");
+        } else {
+          await expectFocused(activate);
+          await page.locator("[data-models-catalog-search]").fill("Local 25");
+        }
+        const returned = await takeControlUiScreenshotFrame(
+          page,
+          setup,
+          [entry === "manual" ? input : activate],
+          { animations: "disabled" },
         );
-        await input.fill("another-invalid-test-key");
-        expect(await input.evaluate((element) => document.activeElement === element)).toBe(true);
+        await writeFile(path.join(suite.artifactDir, `recovery-return-${entry}.png`), returned.png);
+        await dialog.getByRole("button", { name: "Close provider setup", exact: true }).click();
+        if (entry === "manual") {
+          await closeReturnedProviderCatalog(page);
+        }
+        await expectCount(page.getByRole("dialog"), 0);
+        await expectFocused(page.locator("[data-models-add-provider]"));
         expect(await gateway.getRequests(rpc.activate)).toHaveLength(1);
       });
     },
@@ -227,7 +309,7 @@ suite.define(() => {
         setupContext({ viewport: { width: 1080, height: 480 } }),
         async ({ page }) => {
           const timeoutMessage = "The model did not finish the setup test in time.";
-          const gateway = await installMockGateway(page, {
+          const gateway = await installSetupGateway(page, {
             featureMethods: [rpc.detect, rpc.prepare, rpc.activate, rpc.next],
             methodResponses: {
               [rpc.detect]: makeDetection({
@@ -250,8 +332,9 @@ suite.define(() => {
             },
           });
           await page.goto(`${suite.server.baseUrl}settings/model-setup?firstRun=1`);
-          const setup = page.locator(".model-setup");
-          const choose = setup.getByRole("button", { name: "Choose connection" });
+          await page.locator("[data-models-add-provider]").click();
+          const setup = page.getByRole("dialog");
+          const choose = setup.locator('button[data-prepare-choice="ollama"]');
           await choose.click();
           expect((await gateway.waitForRequest(rpc.prepare)).params).toMatchObject({
             authChoice: "ollama",
@@ -269,8 +352,6 @@ suite.define(() => {
             sessionId: expect.any(String),
           });
           await expectCount(page.locator("openclaw-modal-dialog"), 1);
-          expect(await setup.locator("[data-candidate-kind]").count()).toBe(0);
-          expect(await choose.isDisabled()).toBe(true);
           const dialog = page.locator("openclaw-modal-dialog");
           const progress = dialog.getByRole("status");
           await progress.waitFor();
@@ -289,10 +370,6 @@ suite.define(() => {
               code: "UNAVAILABLE",
               message: timeoutMessage,
             });
-            // A transport rejection leaves first-run intent unresolved; it must
-            // not enable repeating a mutation whose result is still uncertain.
-            await setup.getByText(/The previous activation is unresolved/u).waitFor();
-            expect(await choose.isDisabled()).toBe(true);
           }
           await expectCount(dialog.getByRole("status"), 0);
           const failure = dialog.getByRole("alert").filter({ hasText: timeoutMessage });
@@ -301,11 +378,15 @@ suite.define(() => {
           expect(await failure.isVisible()).toBe(true);
           expect((await failure.textContent())?.trim()).toBe(timeoutMessage);
           await button(dialog, "Close").click();
-          await expectCount(dialog, 0);
+          await openModelSetup(page);
+          await expectCount(page.locator("[data-models-catalog]"), 1);
+          if (outcome === "request rejection") {
+            await setup.getByText(/The previous activation is unresolved/u).waitFor();
+          }
           expect(await choose.isEnabled()).toBe(outcome === "provider timeout");
           expect(await setup.locator("[data-candidate-kind]").count()).toBe(0);
           expect(await page.locator(".model-setup-success").count()).toBe(0);
-          expect(new URL(page.url()).pathname).toBe("/settings/model-setup");
+          expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
           await expectRequestCounts(gateway, { [rpc.activate]: 1, "config.set": 0 });
           const next = await gateway.getRequests(rpc.next);
           expect(next).toHaveLength(outcome === "provider timeout" ? 4 : 3);

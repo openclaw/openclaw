@@ -3,28 +3,18 @@ import {
   skipWhitespaceGraphemes,
   trimEndWhitespaceGraphemes,
 } from "@openclaw/normalization-core/grapheme";
-import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { normalizeChunkLimit } from "../../packages/markdown-core/src/chunk-text.js";
 
+const WHITESPACE_RE = /\s/;
 const CJK_PUNCTUATION_BREAK_AFTER_RE = /[、。，．！？；：）］｝〉》」』】〕〗〙]/u;
 
-export function normalizeChunkLimit(limit: number): number {
-  // String slicing truncates fractional indexes, so positive limits need an integer progress step.
-  return Number.isFinite(limit) && limit > 0 ? resolveIntegerOption(limit, 1, { min: 1 }) : limit;
-}
-
-function findWhitespaceBreak(window: string): number {
-  for (let index = window.length - 1; index >= 0; index--) {
-    if (/\s/.test(window.charAt(index))) {
-      return index;
-    }
+function findLastBreak(window: string, pattern: RegExp, side: "before" | "after"): number {
+  if (!pattern.test(window)) {
+    return -1;
   }
-  return -1;
-}
-
-function findCjkPunctuationBreak(window: string): number {
-  for (let end = window.length; end > 1; end--) {
-    if (CJK_PUNCTUATION_BREAK_AFTER_RE.test(window.charAt(end - 1))) {
-      return end;
+  for (let index = window.length - 1; index > 0; index--) {
+    if (pattern.test(window.charAt(index))) {
+      return side === "before" ? index : index + 1;
     }
   }
   return -1;
@@ -45,9 +35,9 @@ export function splitLongTextLine(
     let breakIndex = normalizedLimit;
     if (!options.preserveWhitespace) {
       const window = remaining.slice(0, normalizedLimit);
-      breakIndex = findWhitespaceBreak(window);
-      if (breakIndex <= 0) {
-        breakIndex = findCjkPunctuationBreak(window);
+      breakIndex = findLastBreak(window, WHITESPACE_RE, "before");
+      if (breakIndex < 0) {
+        breakIndex = findLastBreak(window, CJK_PUNCTUATION_BREAK_AFTER_RE, "after");
       }
     }
     breakIndex = findGraphemeChunkEnd(remaining, 0, normalizedLimit, breakIndex);
@@ -60,12 +50,6 @@ export function splitLongTextLine(
   return chunks;
 }
 
-/**
- * Splits text into bounded chunks using caller-owned soft-break selection.
- *
- * The resolver sees each limit-sized window and returns an in-window break index;
- * invalid indexes fall back to the hard limit so chunking always makes progress.
- */
 export function chunkTextByBreakResolver(
   text: string,
   limit: number,
@@ -92,7 +76,6 @@ export function chunkTextByBreakResolver(
     if (chunk.length > 0) {
       chunks.push(chunk);
     }
-    // Consume only complete disposable separators before the next window.
     remaining = remaining.slice(skipWhitespaceGraphemes(remaining, safeBreakIdx));
   }
   const finalChunk = trimEndWhitespaceGraphemes(remaining);

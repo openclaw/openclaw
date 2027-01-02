@@ -190,7 +190,6 @@ struct MacNodeRuntimeTests {
         var performCallCount = 0
         var releaseCallCount = 0
         var releasedExecutionScopes: [UUID] = []
-        var receivedExecutionScopes: [UUID] = []
         var locationStatus: CLAuthorizationStatus
         var receivedLifecycleGenerations: [UInt64] = []
         var receivedReleaseGenerations: [UInt64] = []
@@ -250,16 +249,23 @@ struct MacNodeRuntimeTests {
 
         func recordScreen(
             screenIndex _: Int?,
-            durationMs _: Int?,
-            fps _: Double?,
-            includeAudio _: Bool?) async throws -> (path: String, hasAudio: Bool)
+            durationMs: Int?,
+            fps: Double?,
+            includeAudio _: Bool?) async throws -> (path: String, durationMs: Int, fps: Double, hasAudio: Bool)
         {
             let url = FileManager().temporaryDirectory
                 .appendingPathComponent("openclaw-test-screen-record-\(UUID().uuidString).mp4")
             try Data(repeating: 0x41, count: self.recordingBytes).write(to: url)
             self.recordingPaths.append(url.path)
-            return (path: url.path, hasAudio: false)
+            return (
+                path: url.path,
+                durationMs: CaptureRateLimits.clampDurationMs(durationMs),
+                fps: CaptureRateLimits.clampFps(fps, maxFps: 60),
+                hasAudio: false)
         }
+
+        var locationFix = CLLocation(latitude: 0, longitude: 0)
+        var onLocationRequest: (() -> Void)?
 
         func locationAuthorizationStatus() -> CLAuthorizationStatus {
             self.locationStatus
@@ -277,7 +283,8 @@ struct MacNodeRuntimeTests {
             _ = desiredAccuracy
             _ = maxAgeMs
             _ = timeoutMs
-            return CLLocation(latitude: 0, longitude: 0)
+            self.onLocationRequest?()
+            return self.locationFix
         }
 
         func performComputerAct(
@@ -286,7 +293,6 @@ struct MacNodeRuntimeTests {
             desktopPermit: MacDesktopAvailabilityCoordinator.Permit) async throws -> OpenClawComputerActResult
         {
             try self.desktopAvailability.validate(desktopPermit)
-            self.receivedExecutionScopes.append(desktopPermit.inputScopeId)
             self.performCallCount += 1
             self.receivedParams = params
             self.receivedLifecycleGenerations.append(lifecycleGeneration)
@@ -338,17 +344,22 @@ struct MacNodeRuntimeTests {
         #expect(response.payloadJSON == payload)
     }
 
-    @Test func `shutdown removes this process's window captures`() async throws {
-        let executorDirectory = WindowObservationArtifacts.processDirectory
-            .appendingPathComponent("shutdown-\(UUID().uuidString)", isDirectory: true)
+    @Test func `shutdown removes only its owned window captures`() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("openclaw-window-observation-test-\(UUID().uuidString)", isDirectory: true)
+        defer { WindowObservationArtifacts.removeAll(in: directory) }
+        let executorDirectory = directory.appendingPathComponent("executor", isDirectory: true)
         try WindowObservationArtifacts.createPrivateDirectory(executorDirectory)
         let capture = executorDirectory.appendingPathComponent("peekaboo-observation.png")
         try Data([0x89, 0x50]).write(to: capture)
 
+        let runtime = MacNodeRuntime(windowObservationDirectory: directory)
         await MacNodeRuntime().shutdown()
+        try #require(FileManager.default.fileExists(atPath: capture.path))
+        await runtime.shutdown()
 
         #expect(!FileManager.default.fileExists(atPath: capture.path))
-        #expect(!FileManager.default.fileExists(atPath: WindowObservationArtifacts.processDirectory.path))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
     }
 
     @Test func `handle invoke enforces local Codex catalog consent`() async {
@@ -419,15 +430,15 @@ struct MacNodeRuntimeTests {
         (
             "Error: unknown Claude session catalog parameter: extra",
             "INVALID_REQUEST: unknown Claude session parameter: extra"),
-        ("Error: transcript cursor is invalid", "INVALID_REQUEST: transcript cursor is invalid"),
+        ("Error: chat history cursor is invalid", "INVALID_REQUEST: chat history cursor is invalid"),
         (
             "Error: EACCES: permission denied, open /private/example",
             "UNAVAILABLE: Claude session catalog is unavailable"),
         (
-            "Error: Claude transcript changed while it was being read",
+            "Error: Claude chat history changed while it was being read",
             "UNAVAILABLE: Claude session catalog is unavailable"),
         (
-            "Error: Claude transcript page exceeded the safe scan limit",
+            "Error: Claude chat history page exceeded the safe scan limit",
             "UNAVAILABLE: Claude session item exceeded the size limit"),
     ])
     func `Claude worker failures keep native errors`(message: String, expected: String) async {
@@ -581,6 +592,90 @@ struct MacNodeRuntimeTests {
         }
     }
 
+    @Test(arguments: [
+        (atRequest: true, atAnswer: true, accuracy: 5.0, sharedAccuracy: 5.0),
+        (atRequest: false, atAnswer: false, accuracy: 5.0, sharedAccuracy: 2000.0),
+        (atRequest: true, atAnswer: false, accuracy: 5.0, sharedAccuracy: 2000.0),
+        (atRequest: false, atAnswer: true, accuracy: 5.0, sharedAccuracy: 2000.0),
+        (atRequest: false, atAnswer: false, accuracy: 2500.0, sharedAccuracy: 4100.0),
+        (atRequest: false, atAnswer: false, accuracy: -1.0, sharedAccuracy: -1.0),
+    ])
+    func `location get shares an exact fix only while precise location is on`(
+        atRequest: Bool,
+        atAnswer: Bool,
+        accuracy: Double,
+        sharedAccuracy: Double) async throws
+    {
+        try await TestIsolation.withUserDefaultsValues([
+            locationModeKey: OpenClawLocationMode.whileUsing.rawValue,
+            locationPreciseKey: atRequest,
+        ]) {
+            let fix = CLLocation(
+                coordinate: CLLocationCoordinate2D(latitude: 48.2085, longitude: 16.3721),
+                altitude: 182, horizontalAccuracy: accuracy, verticalAccuracy: 3,
+                course: 90, speed: 1, timestamp: Date())
+            let services = await MainActor.run {
+                let services = MainActorServicesProbe()
+                services.locationFix = fix
+                services.onLocationRequest = { AppDefaults.standard.set(atAnswer, forKey: locationPreciseKey) }
+                return services
+            }
+            let runtime = await MacNodeRuntime(
+                desktopAvailability: services.desktopAvailability,
+                makeMainActorServices: { services })
+
+            let response = await self.invoke(
+                runtime, "req-location", OpenClawLocationCommand.get.rawValue, #"{"desiredAccuracy":"precise"}"#)
+            let payload = try JSONDecoder().decode(
+                OpenClawLocationPayload.self,
+                from: Data(#require(response.payloadJSON).utf8))
+
+            let exact = atRequest && atAnswer
+            let distance = CLLocation(latitude: payload.lat, longitude: payload.lon).distance(from: fix)
+            #expect(payload.isPrecise == exact)
+            #expect(payload.accuracyMeters == sharedAccuracy)
+            #expect((payload.lat == 48.2085) == exact)
+            #expect((payload.lon == 16.3721) == exact)
+            #expect(exact || (500...1600).contains(distance))
+            #expect(payload.altitudeMeters == (exact ? 182 : nil))
+            #expect(payload.speedMps == (exact ? 1 : nil))
+            #expect(payload.headingDeg == (exact ? 90 : nil))
+        }
+    }
+
+    @Test(arguments: [
+        (OpenClawCameraCommand.snap.rawValue, #"{"delayMs":"500"}"#),
+        (OpenClawCameraCommand.clip.rawValue, #"{"includeAudio":"no"}"#),
+        (OpenClawLocationCommand.get.rawValue, #"{"timeoutMs":"5000"}"#),
+        (OpenClawScreenCommand.record.rawValue, #"{"format":"mov","fps":"x"}"#),
+    ])
+    func `malformed device params are rejected before permissions or capture`(
+        command: String,
+        paramsJSON: String) async
+    {
+        await TestIsolation.withUserDefaultsValues([
+            cameraEnabledKey: true,
+            locationModeKey: OpenClawLocationMode.always.rawValue,
+        ]) {
+            let services = await MainActor.run {
+                let services = MainActorServicesProbe()
+                services.permissionStates = [.camera: .denied, .microphone: .denied]
+                return services
+            }
+            let runtime = await MacNodeRuntime(
+                desktopAvailability: services.desktopAvailability,
+                makeMainActorServices: { services })
+
+            let response = await self.invoke(runtime, "req-malformed-params", command, paramsJSON)
+
+            #expect(response.ok == false)
+            #expect(response.error?.code == .invalidRequest)
+            #expect(response.error?.message == "INVALID_REQUEST: invalid \(command) params")
+            let recordingPaths = await MainActor.run { services.recordingPaths }
+            #expect(recordingPaths.isEmpty)
+        }
+    }
+
     @Test func `handle invoke screen record uses injected services`() async throws {
         let services = await MainActor.run { MainActorServicesProbe() }
         let runtime = await MacNodeRuntime(
@@ -600,6 +695,33 @@ struct MacNodeRuntimeTests {
         let payload = try JSONDecoder().decode(Payload.self, from: Data(payloadJSON.utf8))
         #expect(payload.format == "mp4")
         #expect(!payload.base64.isEmpty)
+    }
+
+    @Test(arguments: [
+        (OpenClawScreenRecordParams(durationMs: 120_000, fps: 120), 60000, 60.0),
+        (OpenClawScreenRecordParams(), 10000, 10.0),
+    ])
+    func `handle invoke screen record reports the duration and fps the recorder used`(
+        params: OpenClawScreenRecordParams,
+        durationMs: Int,
+        fps: Double) async throws
+    {
+        let services = await MainActor.run { MainActorServicesProbe() }
+        let runtime = await MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services })
+
+        let response = try await invoke(
+            runtime, "req-screen-record-clamped", OpenClawScreenCommand.record.rawValue, params: params)
+        let payloadJSON = try #require(response.payloadJSON)
+
+        struct Payload: Decodable {
+            var durationMs: Int?
+            var fps: Double?
+        }
+        let payload = try JSONDecoder().decode(Payload.self, from: Data(payloadJSON.utf8))
+        #expect(payload.durationMs == durationMs)
+        #expect(payload.fps == fps)
     }
 
     @Test(arguments: [19_660_800, 19_660_801])

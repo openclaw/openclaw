@@ -5,12 +5,9 @@ import { createDeferredCore } from "../shared/deferred.js";
 
 type NativeStopDisposition = "accepted" | "refused" | "uncertain";
 
-// The shell waits for a separate authorization line. EOF cancels before exec;
-// preparing its script cannot issue a native stop. exec preserves the owned PID.
 const STOP_EXECUTOR_SCRIPT =
   'printf "%s\\n" "$$"; IFS= read -r action && [ "$action" = stop ] && exec "$@"';
 
-/** A non-exiting executor, optionally placed outside the service's kill cgroup. */
 export async function prepareHostedStopExecutor(params: {
   command: string[];
   scopeArgs?: string[];
@@ -21,14 +18,9 @@ export async function prepareHostedStopExecutor(params: {
 }) {
   params.assertCurrent();
   params.signal.throwIfAborted();
-  // systemd versions differ on argv dollar expansion. Send the quoted command
-  // and handshake over stdin so neither old nor new managers can rewrite them.
   const script = `set -- ${params.command.map(quoteCliArg).join(" ")}; ${STOP_EXECUTOR_SCRIPT}\n`;
   const command = params.scopeArgs ? "systemd-run" : "/bin/sh";
   const args = params.scopeArgs ? [...params.scopeArgs, "/bin/sh"] : [];
-  // A native group stop must reach the Gateway before it kills this client.
-  // Detached creates a separate process group; the private pipe and close join
-  // still keep the executor owned, with no unref or unattended continuation.
   const child = spawn(command, args, {
     env: params.env,
     detached: true,
@@ -51,8 +43,6 @@ export async function prepareHostedStopExecutor(params: {
     clearTimeout(timeout);
     params.signal.removeEventListener("abort", cancel);
     child.stdin.end();
-    // Kill only this owned executor, then join close (including its stdio).
-    // A cancelled command is uncertain even if it happened to exit successfully.
     if (child.exitCode === null && child.signalCode === null) {
       child.kill("SIGKILL");
     }

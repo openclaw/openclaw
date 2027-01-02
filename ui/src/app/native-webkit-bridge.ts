@@ -5,7 +5,7 @@ export type WebKitHostMessages = {
   openclawWindowDrag: { type: "window-drag" };
   openclawGateways:
     | {
-        type: "select" | "open-window" | "set-primary" | "reconnect" | "reconnect-cancel";
+        type: "select" | "open-window" | "set-primary" | "reconnect";
         id: string;
       }
     | { type: "open-settings" };
@@ -27,6 +27,14 @@ type WebKitHostWindow = Window & {
   webkit?: {
     messageHandlers?: {
       [Name in keyof WebKitHostMessages]?: WebKitMessageHandler<WebKitHostMessages[Name]>;
+    } & {
+      openclawIdSignIn?: {
+        postMessage(message: { authorizationUrl: string }): Promise<{
+          state: string;
+          code: string | null;
+          error: string | null;
+        }>;
+      };
     };
   };
 };

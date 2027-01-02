@@ -1,15 +1,22 @@
-import { onSettled } from "solid-js";
+import { createMemo, onSettled } from "solid-js";
+import { loadDragPreview, previewDrag } from "../../../app/drag-preview.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createPointerDrag } from "../../../lib/reactive/pointer-drag.ts";
 import { transcriptColumnWidth, type ComposerWidthOptions } from "./chat-composer-width-ref.tsx";
 
-/**
- * Gesture and geometry owner for writable composers, loaded outside chat boot.
- * Callers render it in the composer shell directly after the input it measures.
- */
 export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   const options = () => props.options();
+  const geometry = createMemo(
+    () => ({
+      width: options().chatMessageMaxWidth ?? undefined,
+      transcript: options().getTranscriptElement?.(),
+    }),
+    {
+      equals: (previous, next) =>
+        previous.width === next.width && previous.transcript === next.transcript,
+    },
+  );
   const drag = createPointerDrag();
   let edge: HTMLDivElement | undefined;
   const shell = () => edge?.parentElement;
@@ -20,7 +27,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   let lastWidth: string | null | undefined = null;
   let minimumWidth = 480;
   let refreshMinimum = true;
-  // Solid can wrap the shell in a boxless display:contents host.
   const region = () => {
     let parent = shell()!.parentElement!;
     while (parent.parentElement && getComputedStyle(parent).display === "contents") {
@@ -28,7 +34,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     return parent;
   };
-  const availableWidth = (current: ComposerWidthOptions) => {
+  const availableWidth = (transcript: HTMLElement | null | undefined) => {
     const parent = region();
     const style = getComputedStyle(parent);
     const shellStyle = getComputedStyle(shell()!);
@@ -40,31 +46,29 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
       Number.parseFloat(style.paddingLeft) -
       Number.parseFloat(style.paddingRight) -
       2 * inset;
-    const transcript = current.getTranscriptElement?.();
     if (transcript?.isConnected) {
       available = Math.min(available, transcriptColumnWidth(transcript));
     }
     return Math.max(0, available);
   };
   const clampWidth = (value: number) => {
-    const available = availableWidth(options());
+    const available = availableWidth(options().getTranscriptElement?.());
     return Math.round(Math.max(Math.min(minimumWidth, available), Math.min(available, value)));
   };
   const writable = () => !retired && edge?.isConnected && Boolean(options().onComposerWidthChange);
   const commit = (value: string | undefined) => {
     if (writable()) {
-      // The existing settings owner commits synchronously; its render is our acknowledgement.
       lastWidth = value;
       options().onComposerWidthChange?.(value);
     }
   };
-  const measure = (current: ComposerWidthOptions) => {
+  const measure = (transcript: HTMLElement | null | undefined) => {
     const host = shell();
     const field = input();
     if (retired || !edge?.isConnected || !host || !field) {
       return;
     }
-    const available = availableWidth(current);
+    const available = availableWidth(transcript);
     const inputBox = field.getBoundingClientRect();
     const shellBox = host.getBoundingClientRect();
     edge.style.top = `${inputBox.top - shellBox.top + 18}px`;
@@ -79,33 +83,28 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     edge.setAttribute("aria-valuemax", String(Math.round(available)));
   };
   const schedule = createLayoutMeasurement(
-    () => {
-      // Read each reactive prop here; callers may return a stable props object.
-      const { chatMessageMaxWidth, onComposerWidthChange, getTranscriptElement } = options();
-      return { chatMessageMaxWidth, onComposerWidthChange, getTranscriptElement };
-    },
+    geometry,
     (next) => {
       if (!next) {
         return;
       }
-      const width = next.chatMessageMaxWidth ?? undefined;
+      const width = next.width;
       if (width !== lastWidth) {
         baseline = width;
         refreshMinimum = true;
       }
       lastWidth = width;
-      measure(next);
+      measure(next.transcript);
     },
     {
       targets: (next) =>
-        [shell(), input(), shell() && region(), next?.getTranscriptElement?.()].filter(
-          (node): node is Element => Boolean(node),
+        [shell(), input(), shell() && region(), next?.transcript].filter((node): node is Element =>
+          Boolean(node),
         ),
       changeTiming: "sync",
     },
   );
   onSettled(() => {
-    // Native callers can attach after settlement; sample their committed connection too.
     schedule();
     return () => {
       retired = true;
@@ -118,20 +117,16 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     event.preventDefault();
     event.stopPropagation();
+    void loadDragPreview();
     const host = shell()!;
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
     const start = host.getBoundingClientRect().width;
     const origin = event.clientX;
-    const prior = root.style.getPropertyValue("--chat-thread-max-width");
     let width = start;
     let moved = false;
     const finish = (save: boolean) => {
       dragging = false;
-      if (prior) {
-        root.style.setProperty("--chat-thread-max-width", prior);
-      } else {
-        root.style.removeProperty("--chat-thread-max-width");
-      }
+      previewDrag({ thread: undefined });
       if (save && moved && Math.abs(width - start) >= 3) {
         commit(`${width}px`);
       }
@@ -144,14 +139,12 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         }
         moved = true;
         width = clampWidth(start - 2 * delta);
-        root.style.setProperty("--chat-thread-max-width", `${width}px`);
+        previewDrag({ thread: { root, width } });
       },
       end: () => finish(true),
       cancel: () => finish(false),
     });
   };
-  // Inline styles keep this lazy owner's only presentation out of the shared stylesheet.
-  // The target sits outside the scroll-clipped input; geometry sets its vertical extent.
   return (
     <div
       ref={(element) => {

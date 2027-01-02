@@ -17,9 +17,11 @@ import type {
   ConfigWriteOptions,
   ReadConfigFileSnapshotWithPluginMetadataResult,
 } from "./io.types.js";
+import { createConfigValidationFailedError } from "./io.write-errors.js";
 import { prepareConfigWriteValues } from "./io.write-prepare.js";
 import { resolveLegacyAgentRosterOwner } from "./legacy.roster.js";
 import { findLegacyConfigRuleIssues } from "./legacy.shared.js";
+import { findSkillWorkshopPolicyWriteRefusal } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.js";
 import { materializeLegacyAgentOwnershipForActiveChannelsResultAsync } from "./validation.js";
 
@@ -48,8 +50,6 @@ function cloneConfigPathParents(
   }
 }
 
-// Validation and commits share ownership preparation. The committing writer owns
-// cron safety rechecks, runtime refresh, and persistence; Doctor owns cron repair.
 export async function prepareConfigWriteTopology(
   params: ReadConfigFileSnapshotWithPluginMetadataResult & {
     nextConfig: OpenClawConfig;
@@ -77,11 +77,23 @@ export async function prepareConfigWriteTopology(
     explicitSetPaths: options.explicitSetPaths,
     explicitSetValueSource: options.explicitSetValueSource,
   });
+  const workshopPolicyRefusal = findSkillWorkshopPolicyWriteRefusal({
+    previousConfig: snapshot.authoredConfig ?? snapshot.sourceConfig,
+    nextConfig: values.authoredConfig,
+    writesPlugins:
+      [...(options.explicitSetPaths ?? []), ...unsetPaths].some((path) => path[0] === "plugins") ||
+      !isDeepStrictEqual(
+        (snapshot.authoredConfig ?? snapshot.sourceConfig).plugins,
+        values.authoredConfig.plugins,
+      ),
+  });
+  if (workshopPolicyRefusal) {
+    throw createConfigValidationFailedError([{ path: "plugins", message: workshopPolicyRefusal }]);
+  }
   const sourceRosterIssues = findLegacyConfigRuleIssues(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
     LEGACY_AGENT_ROSTER_RULES,
   );
-  // Adapt newly submitted aliases; persisted markers must keep their provenance until Doctor repairs them.
   const retiredMarkers =
     sourceRosterIssues.length === 0
       ? retireLegacyAgentDefaultMarkers(values.resolvedConfig)
@@ -162,8 +174,8 @@ export async function prepareConfigWriteTopology(
   nextConfig = ownershipMaterialization.config;
   const insertedPaths = [
     ...ownershipMaterialization.insertedPaths.concat(workspaceCollapse.insertedPaths),
-    ...authInheritanceOwnership.insertedPaths, // Persisting explicit ownership must replace the authored legacy roster too.
-    ...sessionStoreOwnership.ownershipPaths, // Parent writes must not restore a removed fixed-store owner.
+    ...authInheritanceOwnership.insertedPaths,
+    ...sessionStoreOwnership.ownershipPaths,
     ...(stampOwnership ? [["agents", "ownership"]] : []),
   ];
 
@@ -216,7 +228,6 @@ export async function prepareConfigWriteTopology(
     nextConfig,
     clearedSessionStoreOwner: sessionStoreOwnership.ownershipPaths.length > 0,
     resolutionEnv: values.resolutionEnv,
-    // Apply topology changes to the paired authored view without materializing untouched refs.
     authoredConfig:
       nextConfig === values.resolvedConfig
         ? values.authoredConfig

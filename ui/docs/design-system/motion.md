@@ -18,7 +18,7 @@ Non-token durations in use (document when adding new ones):
 
 | Context                | Value                          | File              |
 | ---------------------- | ------------------------------ | ----------------- |
-| Shimmer animation      | `1500ms`                       | `base.css`        |
+| Shimmer tokens         | see below                      | `base.css`        |
 | Composer border/shadow | `var(--duration-fast)` = 100ms | `chat/layout.css` |
 
 ---
@@ -54,22 +54,45 @@ Every animation or transition **must** be suppressed when the user has requested
 }
 ```
 
-Light-DOM components get the `.skeleton` primitive and reduced-motion gate from `base.css`. Skeleton sweeps use `animation: none` under reduced motion, with the highlight parked offscreen; even a collapsed animation would briefly run during startup. A component rendered inside shadow roots, such as the panel loading skeleton hosted by the terminal, desktop, and browser panels, carries a declaration-identical copy of the primitive plus its own reduced-motion guard. `ui/src/components/panel-loading-skeleton.test.ts` guards the primitive against drift.
+Opt-in decorative motion that should vanish entirely belongs inside `@media (prefers-reduced-motion: no-preference)`.
 
-Opt-in decorative motion that should vanish entirely, such as text shimmers, belongs inside `@media (prefers-reduced-motion: no-preference)`. Reduced-motion users keep plain static text.
+---
+
+## Active Work
+
+Let CSS run work indicators at their own speed. Register each continuous work animation in `ui/src/lib/run-animation-sync.ts`. Its shared observer pauses offscreen marks, and the page pauses them when hidden or unfocused. In the macOS Dashboard, window activation and occlusion determine focus instead of the web view's first responder. Keep queued and completed states static.
+
+---
+
+## Shimmer
+
+`base.css` owns both shimmers. Use the shared timing except for the existing four-second listening sweep in dictation.
+
+| Family      | Use                                                | Keyframe       | Tokens                                                                                                                       |
+| ----------- | -------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Placeholder | `.skeleton`, for content that has not loaded       | `shimmer`      | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+| Label       | `.text-shimmer`, on real text while work is active | `text-shimmer` | `--text-shimmer-duration` 2.4s, ease-in-out, 30% sweep from muted to text and back                                           |
+
+Surfaces may set `--skeleton-base` to fit their background. Everything else is shared.
+
+| Mode                     | `.skeleton`                              | `.text-shimmer`           |
+| ------------------------ | ---------------------------------------- | ------------------------- |
+| `prefers-reduced-motion` | Static block, highlight parked offscreen | The element's static text |
+| `forced-colors`          | Static block, highlight parked offscreen | The element's static text |
+
+Both animate `transform` only, so the browser can move them without repainting the text. Apply `.text-shimmer` conditionally from the state that means work is active, and render `<ShimmerLight>` (`components/solid/shimmer-light.tsx`) with the same text inside it. The class alone shows static muted text.
 
 ---
 
 ## Animation Inventory
 
-| Name                   | File                       | Duration                              | Purpose                                                                                                          |
-| ---------------------- | -------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `shimmer`              | `base.css`                 | 1500ms, infinite                      | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts`                 |
-| `text-shimmer`         | `base.css`                 | 2.2s tool row; 2s dictation, infinite | Background-position sweep on a text-clipped gradient: running tool-row verb/command and dictation listening text |
-| `compaction-shimmer`   | `chat/composer-status.css` | 3.2s, infinite                        | Text-clipped gradient sweep with hold frames                                                                     |
-| Composer border/shadow | `chat/layout.css`          | 100ms (`--duration-fast`)             | Focus ring on input area                                                                                         |
-| Workboard card glass   | `workboard.css`            | —                                     | Static (no animation)                                                                                            |
-| Dreams diary reveal    | `dreams.css`               | 1.4s, cubic-bezier                    | Entry reveal keyframe with blur-to-clear effect                                                                  |
+| Name                   | File              | Duration                            | Purpose                                                                                          |
+| ---------------------- | ----------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `shimmer`              | `base.css`        | `--skeleton-duration`, infinite     | `.skeleton::after` transform; compositor-only, locked by `ui/src/styles/shimmer.browser.test.ts` |
+| `text-shimmer`         | `base.css`        | `--text-shimmer-duration`, infinite | `.shimmer-light` transform: a lit copy of the text shown through a moving mask                   |
+| Composer border/shadow | `chat/layout.css` | 100ms (`--duration-fast`)           | Focus ring on input area                                                                         |
+| Workboard card glass   | `workboard.css`   | —                                   | Static (no animation)                                                                            |
+| Dreams diary reveal    | `dreams.css`      | 1.4s, cubic-bezier                  | Entry reveal keyframe with blur-to-clear effect                                                  |
 
 ---
 

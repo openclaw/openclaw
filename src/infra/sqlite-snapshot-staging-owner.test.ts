@@ -68,7 +68,6 @@ function observeNativeReplies(native: RetainedNativeWorker): RetainedNativeWorke
   const on = native.on.bind(native);
   const listen: RetainedNativeWorker["on"] = (...[event, listener]: NativeSubscription) => {
     if (event !== "message") {
-      // EventEmitter.once also forwards its exit subscription through this method.
       return Reflect.apply(on, native, [event, listener]);
     }
     return on("message", (message) => {
@@ -99,7 +98,6 @@ function observeNativeReplies(native: RetainedNativeWorker): RetainedNativeWorke
   return native;
 }
 
-// Delay one genuine completion; errors, exit, startup and memory traffic keep their owners.
 vi.mock("./worker-native-lifecycle.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./worker-native-lifecycle.js")>();
   return {
@@ -149,7 +147,6 @@ function retainTaskRelease<Output>(
   };
 }
 
-// Keep real admission, worker replies and native tokens; hold only the caller's release.
 vi.mock("./worker-task-pool.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./worker-task-pool.js")>();
   return {
@@ -546,7 +543,6 @@ it("services a queued snapshot while the earlier caller's Promise reactions are 
     expect(sources.map((filename) => fs.readFileSync(filename))).toEqual(original);
   } finally {
     releaseGate(replyGate);
-    // Yield only after the blocked-host assertions; both accepted owners must then settle.
     const outcomes = await Promise.allSettled(requests.map((request) => request.result));
     const closed = await Promise.allSettled(requests.map((request) => request.startClose().result));
     for (const closure of closed) {
@@ -701,7 +697,6 @@ it("keeps an unbound snapshot reader alive across retained generation close and 
       }
     }
     if (!(await firstSettled)) {
-      // A failed generation stays retained even after its snapshot tokens later join.
       expect(released.has("first")).toBe(false);
     }
   }

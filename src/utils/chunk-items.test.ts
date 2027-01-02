@@ -1,4 +1,3 @@
-// Chunk items tests cover fixed-size array splitting edge cases.
 import { describe, expect, it } from "vitest";
 import { chunkItems } from "./chunk-items.js";
 

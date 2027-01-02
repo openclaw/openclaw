@@ -6,6 +6,7 @@ import { rewindChatHistory } from "./chat-history-actions.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
   loadChatComposerState,
@@ -13,6 +14,7 @@ import {
   persistChatComposerState,
 } from "./composer-draft-storage.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
 import { handleChatDraftChange } from "./input-history.ts";
 
 beforeEach(() => vi.stubGlobal("sessionStorage", createStorageMock()));
@@ -46,7 +48,54 @@ function createRewindHost(
   return state;
 }
 
+function createHeldHistory() {
+  const history = createDeferred<ChatHistoryResult>();
+  const started = createDeferred();
+  const state = createRewindHost(Promise.resolve({ editorText: "edit me" }), undefined, () => {
+    started.resolve();
+    return history.promise;
+  });
+  return { state, history, started };
+}
+
+function rewind(state: ReturnType<typeof createRewindHost>, entryId: string) {
+  return rewindChatHistory(state, entryId, new ChatAttachmentReadLifecycle(() => {}));
+}
+
 describe("rewind composer ownership", () => {
+  it("keeps the committed prefix visible while rewind history reloads, without retaining its removed tail", async () => {
+    const { state, history, started } = createHeldHistory();
+    const prefix = untimedMessage("assistant", "Earlier reply", { id: "before", seq: 1 });
+    const selected = { role: "user", content: "edit me", __openclaw: { id: "selected", seq: 2 } };
+    const removed = untimedMessage("assistant", "Old answer", { id: "removed", seq: 3 });
+    state.chatMessages = [prefix, selected, removed];
+    reduceChatSessionProjection(state, {
+      type: "sendPending",
+      runId: "pending-send",
+      message: untimedMessage("user", "Pending old send", { idempotencyKey: "pending-send" }),
+    });
+    const pending = rewind(state, "selected");
+    await started.promise;
+    expect(state.chatMessages).toEqual([prefix]);
+    expect(state.chatMessages[0]).toBe(prefix);
+    history.resolve({ messages: [prefix] });
+    await pending;
+    expect(state.chatMessages).toEqual([prefix]);
+    expect(state.chatMessage).toBe("edit me");
+  });
+
+  it("refills the composer before the rewind history reload resolves", async () => {
+    const { state, history, started } = createHeldHistory();
+    state.chatMessages = [
+      { role: "user", content: "edit me", __openclaw: { id: "selected", seq: 1 } },
+    ];
+    const pending = rewind(state, "selected");
+    await started.promise;
+    expect(state.chatMessage).toBe("edit me");
+    history.resolve({ messages: [] });
+    await expect(pending).resolves.toMatchObject({ editorText: "edit me" });
+  });
+
   it.each(["accepted", "newer draft"] as const)(
     "retires pending attachment reads only for an accepted replacement: %s",
     async (outcome) => {
@@ -118,7 +167,6 @@ describe("rewind composer ownership", () => {
         chatQueue: [],
         selectedChatSessionIncognito: false,
       };
-      // A stored revision may exceed the local clock before any edit is allocated here.
       persistChatComposerState(source, source.sessionKey, {
         draft: "",
         draftRevision: Date.now() + 60_000,
@@ -221,11 +269,7 @@ describe("rewind composer ownership", () => {
       });
       state.chatMessage = "@Alex keep this draft";
       state.chatMentions = [{ profileId: "alex", start: 0, end: 5 }];
-      const pending = rewindChatHistory(
-        state,
-        "original-user",
-        new ChatAttachmentReadLifecycle(() => {}),
-      );
+      const pending = rewind(state, "original-user");
       response.resolve({ editorText: "original prompt" });
       await requestedHistory.promise;
       if (edit === "attachments") {
@@ -256,6 +300,82 @@ describe("rewind composer ownership", () => {
     },
   );
 
+  it("rewinds once when the same message is confirmed twice before it returns", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "selected");
+    const second = rewind(state, "selected");
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all([first, second]);
+    expect(state.sessions.rewind).toHaveBeenCalledOnce();
+    expect(state.chatMessage).toBe("edit me");
+  });
+
+  it.each([
+    { picks: ["later", "earlier", "later"], sent: ["later", "earlier", "later"] },
+    { picks: ["earlier", "later", "earlier"], sent: ["earlier", "later", "earlier"] },
+    { picks: ["earlier", "later", "later"], sent: ["earlier", "later"] },
+  ])("only coalesces consecutive pending selections in $picks", async ({ picks, sent }) => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const changes = picks.map((entry) => rewind(state, entry));
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all(changes);
+    expect(vi.mocked(state.sessions.rewind).mock.calls.map(([, entry]) => entry)).toEqual(sent);
+  });
+
+  it("sends A again after B has already been refused", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => next(0));
+    const state = createRewindHost(pending.promise);
+    vi.mocked(state.sessions.rewind)
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new Error("Changed history"));
+    const first = rewind(state, "a");
+    await rewind(state, "b");
+    const last = rewind(state, "a");
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all([first, last]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(3);
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("sends A again when another pane has taken the composer", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const peer = createRewindHost(pending.promise);
+    const changes = [rewind(state, "a"), rewind(peer, "a"), rewind(state, "a")];
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all(changes);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+    expect(peer.chatMessage).toBe("");
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("honors a new confirmation after typing between two choices of A", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "a");
+    state.handleChatDraftChange("new draft");
+    markChatComposerEdit(state);
+    const last = rewind(state, "a");
+    pending.resolve({ editorText: "chosen" });
+    await Promise.all([first, last]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+    expect(state.chatMessage).toBe("chosen");
+  });
+
+  it("lets another chat rewind the same entry ID while the first is pending", async () => {
+    const pending = createDeferred<{ editorText: string }>();
+    const state = createRewindHost(pending.promise);
+    const first = rewind(state, "selected");
+    state.sessionKey = "agent:main:session-b";
+    const second = rewind(state, "selected");
+    pending.resolve({ editorText: "edit me" });
+    await Promise.all([first, second]);
+    expect(state.sessions.rewind).toHaveBeenCalledTimes(2);
+  });
+
   it("lets only the latest rewind replace the composer", async () => {
     const older = createDeferred<{ editorText: string }>();
     const newer = createDeferred<{ editorText: string }>();
@@ -264,16 +384,8 @@ describe("rewind composer ownership", () => {
       rewind: vi.fn().mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise),
     });
     state.chatMessage = "current draft";
-    const first = rewindChatHistory(
-      state,
-      "earlier-user",
-      new ChatAttachmentReadLifecycle(() => {}),
-    );
-    const second = rewindChatHistory(
-      state,
-      "later-user",
-      new ChatAttachmentReadLifecycle(() => {}),
-    );
+    const first = rewind(state, "earlier-user");
+    const second = rewind(state, "later-user");
     older.resolve({ editorText: "superseded rewind" });
     await first;
     expect(state.chatMessage).toBe("current draft");

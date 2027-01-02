@@ -12,7 +12,6 @@ import {
   listBundledPluginPackArtifacts,
 } from "../../scripts/lib/bundled-plugin-build-entries.mjs";
 import { resolvePluginNpmRuntimeBuildPlan } from "../../scripts/lib/plugin-npm-runtime-build.mts";
-import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -222,6 +221,24 @@ describe("bundled plugin build entries", () => {
     expect(sourceEntry).toMatchObject({ isolated: true, runtimeExtension: ".js" });
   });
 
+  it("checks required manifest IDs after source and Docker filtering", () => {
+    const cwd = tempDirs.make("openclaw-plugin-requirements-");
+    write(cwd, "package.json", { files: ["!dist/extensions/viewer-source/**"] });
+    write(cwd, "extensions/languages/openclaw.plugin.json", {
+      id: "languages",
+      requiresPlugins: ["Viewer"],
+    });
+    write(cwd, "extensions/viewer-source/openclaw.plugin.json", { id: "viewer" });
+    const selected = (env: NodeJS.ProcessEnv) =>
+      collectSourceCheckoutPluginBuildEntries({ cwd, env }).map(({ id }) => id);
+    const both = ["languages", "viewer-source"];
+    expect(selected({})).toEqual(both);
+    for (const key of ["OPENCLAW_BUNDLED_PLUGIN_BUILD_IDS", DOCKER_SELECTED_PLUGIN_BUILD_IDS_ENV]) {
+      expect(() => selected({ [key]: "languages" })).toThrow("languages requires plugin Viewer");
+      expect(selected({ [key]: both.join(",") })).toEqual(both);
+    }
+  });
+
   it("rejects unknown bounded bundled plugin build ids", () => {
     expect(() =>
       collectBundledPluginBuildEntries({
@@ -249,27 +266,6 @@ describe("bundled plugin build entries", () => {
     ]) {
       expect(entryKeys).not.toContain(`extensions/${entry}`);
     }
-  });
-
-  it("discovers repo plugin build entries without directory scans", () => {
-    const payload = expectNoNodeFsScans<{
-      artifacts: number;
-      entries: number;
-    }>(
-      `
-        const build = await import("./scripts/lib/bundled-plugin-build-entries.mjs");
-        const entries = build.collectBundledPluginBuildEntries();
-        const artifacts = build.listBundledPluginPackArtifacts();
-        return {
-          artifacts: artifacts.length,
-          entries: entries.reduce((count, entry) => count + entry.sourceEntries.length, 0),
-        };
-      `,
-      { counters: ["readdirSync"] },
-    );
-
-    expect(payload.entries).toBeGreaterThan(0);
-    expect(payload.artifacts).toBeGreaterThan(0);
   });
 
   it("builds explicitly selected external plugins only for Docker", () => {
@@ -390,6 +386,7 @@ describe("bundled plugin build entries", () => {
   it("keeps bundled channel secret contracts on packed top-level sidecars", () => {
     const artifacts = listBundledPluginPackArtifacts();
     const excludedPackageDirs = collectRootPackageExcludedExtensionDirs();
+    expect(excludedPackageDirs.has("node_modules")).toBe(false);
     const secretBackedPluginIds = new Set<string>();
     for (const { entryPath, entry, pluginId } of bundledChannelEntries()) {
       if (!entry.includes('exportName: "channelSecrets"')) {

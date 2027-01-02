@@ -2,14 +2,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { visibleWidth } from "../../packages/terminal-core/src/ansi.js";
-import { ExpectedCliError } from "../cli/failure-output.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { getMockCallOutput } from "../cli/test-runtime-capture.js";
 import {
   replaceSessionEntrySync,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import {
+  createGatewayCloseTransportError,
+  createGatewayTimeoutTransportError,
+  createGatewayUnreachableTransportError,
+} from "../gateway/transport-error.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
+import { restoreTimersAndEnvs } from "../test-utils/mock-cleanup.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { appendSqliteTrajectoryRuntimeEvents } from "../trajectory/runtime-store.test-support.js";
 import type { TrajectoryEvent } from "../trajectory/types.js";
@@ -73,7 +80,7 @@ describe("sessionsTailCommand", () => {
 
   let tmpDir: string;
   let storePath: string;
-  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0] = {}) =>
+  const explicitTail = (options: Parameters<typeof sessionsTailCommand>[0]) =>
     tail({ agent: "main", store: storePath, sessionKey, ...options });
   const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
 
@@ -90,10 +97,7 @@ describe("sessionsTailCommand", () => {
     storePath = path.join(tmpDir, "sessions.sqlite");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersAndEnvs);
 
   async function writeSessionEntry(
     key = sessionKey,
@@ -176,6 +180,24 @@ describe("sessionsTailCommand", () => {
         "openai/gpt-5.2 done",
       ],
       ["session.started"],
+    );
+  });
+
+  it("omits internal snapshot fragments from progress output", async () => {
+    await render(
+      [
+        makeEvent({ type: "session.started" }),
+        toolResult("last-tool"),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        makeEvent({ type: "model.snapshot.fragment", data: { messagesSnapshot: ["internal"] } }),
+        modelCompleted({ stopReason: "stop" }),
+      ],
+      { tail: "2" },
+    );
+    expectOutput(
+      ["last-tool ok", "model.completed"],
+      ["session.started", "model.snapshot.fragment", "internal"],
     );
   });
 
@@ -272,12 +294,34 @@ describe("sessionsTailCommand", () => {
   it.each<[string, string[], string?]>([
     ["reachable", ["older", "concurrent"]],
     ["unreachable", ["latest"], "Gateway unreachable: showing the most recently active session"],
+    [
+      "sent timeout",
+      ["latest"],
+      "Gateway request was sent but no response arrived within 30000ms: showing the most recently active session",
+    ],
+    [
+      "connect timeout",
+      ["latest"],
+      "gateway timeout after 30000ms: showing the most recently active session",
+    ],
+    [
+      "sent close",
+      ["latest"],
+      "gateway closed (1006 abnormal closure (no close frame)): connection lost: showing the most recently active session",
+    ],
+    [
+      "legacy timeout",
+      ["latest"],
+      "gateway timeout after 30000ms: showing the most recently active session",
+    ],
     ["explicit store", ["latest"], "explicit store: ordered by activity"],
     ["explicit key", ["older"]],
     ["different session id", ["latest"]],
     ["rejected", []],
+    ["interrupted", []],
   ])("selects trajectory sessions with a %s Gateway source", async (mode, expected, notice) => {
     storePath = path.join(tmpDir, "state", "agents", "main", "agent", "openclaw-agent.sqlite");
+    const work = new AsyncWorkScope();
     const entries = ["older", "concurrent", "latest", "queued"].map((label, index) => ({
       label,
       key: index === 0 ? sessionKey : `agent:main:${label}`,
@@ -305,12 +349,44 @@ describe("sessionsTailCommand", () => {
           status: entry.label === "queued" ? "queued" : "running",
         })),
     });
+    const connectionDetails = {
+      url: "ws://127.0.0.1:18789",
+      urlSource: "local loopback",
+      message: "Gateway target: ws://127.0.0.1:18789",
+    };
     if (mode === "unreachable") {
       mocks.callGatewayFromCliWithTransport.mockRejectedValue(
-        new Error("gateway closed (1006): connection refused"),
+        createGatewayUnreachableTransportError({
+          cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }),
+          connectionDetails,
+          requestDispatched: false,
+        }),
+      );
+    } else if (mode === "sent timeout" || mode === "connect timeout") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        createGatewayTimeoutTransportError({
+          timeoutMs: 30_000,
+          connectionDetails,
+          requestDispatched: mode === "sent timeout",
+        }),
+      );
+    } else if (mode === "sent close") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        createGatewayCloseTransportError({
+          code: 1006,
+          reason: "connection lost",
+          connectionDetails,
+          requestDispatched: true,
+        }),
+      );
+    } else if (mode === "legacy timeout") {
+      mocks.callGatewayFromCliWithTransport.mockRejectedValue(
+        new Error("gateway timeout after 30000ms"),
       );
     } else if (mode === "rejected") {
       mocks.callGatewayFromCliWithTransport.mockRejectedValue(new Error("missing scope"));
+    } else if (mode === "interrupted") {
+      mocks.callGatewayFromCliWithTransport.mockImplementation(async () => work.beginClose());
     }
 
     const auditProjection = ["reachable", "explicit store", "explicit key"].includes(mode);
@@ -337,11 +413,13 @@ describe("sessionsTailCommand", () => {
     const parse = vi.spyOn(JSON, "parse");
     onTestFinished(() => parse.mockRestore());
 
-    const selection = tail({
-      agent: "main",
-      store: mode === "explicit store" ? storePath : undefined,
-      sessionKey: mode === "explicit key" ? sessionKey : undefined,
-    });
+    const selection = work.run(() =>
+      tail({
+        agent: "main",
+        store: mode === "explicit store" ? storePath : undefined,
+        sessionKey: mode === "explicit key" ? sessionKey : undefined,
+      }),
+    );
     if (mode === "rejected") {
       await expect(selection).rejects.toThrow("missing scope");
     } else {
@@ -360,15 +438,8 @@ describe("sessionsTailCommand", () => {
     for (const entry of entries) {
       expect(output.includes(`${entry.label} ok`)).toBe(expected.includes(entry.label));
     }
-    expect(
-      vi
-        .mocked(runtime.log)
-        .mock.calls.filter(
-          ([line]) =>
-            String(line).startsWith("Gateway unreachable:") ||
-            String(line).startsWith("explicit store:"),
-        ),
-    ).toEqual(notice ? [[notice]] : []);
+    const notices = output.match(/^(?:[Gg]ateway|explicit store).*$/gm) ?? [];
+    expect(notices).toEqual(notice ? [notice] : []);
     if (mode === "explicit store" || mode === "explicit key") {
       expect(mocks.callGatewayFromCliWithTransport).not.toHaveBeenCalled();
     }
@@ -390,8 +461,10 @@ describe("sessionsTailCommand", () => {
   it.each([
     { signal: "SIGINT" as const, exitCode: 130 },
     { signal: "SIGTERM" as const, exitCode: 143 },
+    { signal: "abort" as const, exitCode: undefined },
   ])("continues following until $signal and exits with $exitCode", async ({ signal, exitCode }) => {
     vi.useFakeTimers();
+    const work = new AsyncWorkScope();
     const initialListeners = listeners();
     await writeSessionEntry();
     await appendEvents([
@@ -402,24 +475,20 @@ describe("sessionsTailCommand", () => {
     vi.mocked(runtime.log).mockImplementation((message) => {
       if (!appended && String(message).includes("session.started")) {
         appended = true;
-        appendSqliteTrajectoryRuntimeEvents(
-          { agentId: "main", sessionId: "session-one", storePath },
-          [appendedEvent],
-        );
+        void appendEvents([appendedEvent]);
       }
     });
 
-    const run = explicitTail({ tail: "1", follow: true });
+    const run = work.run(() => explicitTail({ tail: "1", follow: true }));
     try {
       await vi.advanceTimersByTimeAsync(1_000);
     } finally {
-      process.emit(signal, signal);
+      void (signal === "abort" ? work.beginClose() : process.emit(signal, signal));
       await run;
     }
 
     expectOutput(["tool.result", "sqlite ok"]);
-    expect(runtime.exit).toHaveBeenCalledOnce();
-    expect(runtime.exit).toHaveBeenCalledWith(exitCode);
+    expect(vi.mocked(runtime.exit).mock.calls).toEqual(exitCode ? [[exitCode]] : []);
     expect(listeners()).toEqual(initialListeners);
   });
 

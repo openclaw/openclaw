@@ -12,7 +12,7 @@ Google Cloud credentials, the refresh token, OAuth verification, and reading Mee
 
 ## OAuth and preflight
 
-OAuth is optional for creating a Meet link, because `googlemeet create` can fall back to browser automation. Configure OAuth for official API create, space resolution, or Meet Media API preflight. Chrome/Chrome-node joins never depend on OAuth; they use a signed-in Chrome profile, the host's native virtual-audio backend, and (for `chrome-node`) a connected node either way.
+OAuth is optional for creating a Meet link, because `googlemeet create` can fall back to browser automation. Configure OAuth for official API create, space resolution, or Meet Media API preflight. Browser joins and browser-based creation do not need OAuth; they use the signed-in Chrome profile.
 
 ### Create Google credentials
 
@@ -47,7 +47,14 @@ http://localhost:8085/oauth2callback
 </Step>
 </Steps>
 
-`meetings.space.created` is required by `spaces.create`. `meetings.space.readonly` resolves Meet URLs/codes to spaces. `meetings.space.settings` lets OpenClaw pass `SpaceConfig` settings such as `accessType` during API room creation. `meetings.conference.media.readonly` is for Meet Media API preflight and media work; Google may require Developer Preview enrollment for actual Media API use. `calendar.events.readonly` is only needed for `--today`/`--event` calendar lookup. `drive.meet.readonly` is only needed for `--include-doc-bodies` export. If you only need browser-based Chrome joins, skip OAuth entirely.
+| Scope                                | Needed for                                                                               |
+| ------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `meetings.space.created`             | Creating a space                                                                         |
+| `meetings.space.readonly`            | Resolving Meet URLs and codes to spaces                                                  |
+| `meetings.space.settings`            | Setting `accessType` and other settings when you create a room                           |
+| `meetings.conference.media.readonly` | Meet Media API preflight. Google may require Developer Preview enrollment for actual use |
+| `calendar.events.readonly`           | `--today` and `--event` lookup                                                           |
+| `drive.meet.readonly`                | `--include-doc-bodies` export                                                            |
 
 ### Mint the refresh token
 
@@ -101,7 +108,7 @@ Store the `oauth` object under the plugin config:
 }
 ```
 
-Prefer environment variables when you do not want the refresh token in config; config is resolved first, then environment as fallback. If you authenticated before meeting creation, calendar lookup, or document-body export support existed, rerun `openclaw googlemeet auth login --json` so the refresh token covers the current scope set.
+Prefer environment variables when you do not want the refresh token in config; config wins over the environment. If you add a scope later, rerun `openclaw googlemeet auth login --json` so the refresh token covers it.
 
 ### Verify OAuth with doctor
 
@@ -109,7 +116,7 @@ Prefer environment variables when you do not want the refresh token in config; c
 openclaw googlemeet doctor --oauth --json
 ```
 
-This checks OAuth config exists and the refresh token can mint an access token, without loading the Chrome runtime or requiring a connected node. The report includes only status fields (`ok`, `configured`, `tokenSource`, `expiresAt`, check messages) and never prints the access token, refresh token, or client secret.
+This checks that OAuth is configured and the refresh token works. The report never prints tokens or the client secret.
 
 | Check                | Meaning                                                                          |
 | -------------------- | -------------------------------------------------------------------------------- |
@@ -118,13 +125,13 @@ This checks OAuth config exists and the refresh token can mint an access token, 
 | `meet-spaces-get`    | Optional `--meeting` check resolved an existing Meet space                       |
 | `meet-spaces-create` | Optional `--create-space` check created a new Meet space                         |
 
-Prove Meet API enablement and `spaces.create` scope with the side-effecting create check:
+To test creation. This creates a real Meet space:
 
 ```bash
 openclaw googlemeet doctor --oauth --create-space --json
 ```
 
-Prove read access to an existing space:
+To test read access to an existing space:
 
 ```bash
 openclaw googlemeet doctor --oauth --meeting https://meet.google.com/abc-defg-hij --json
@@ -132,8 +139,6 @@ openclaw googlemeet resolve-space --meeting https://meet.google.com/abc-defg-hij
 ```
 
 A `403` from these checks usually means the Meet REST API is disabled, the refresh token is missing the required scope, or the Google account cannot access that space. A refresh-token error means rerun `openclaw googlemeet auth login --json` and store the new `oauth` block.
-
-No OAuth is needed for the browser fallback; Google auth there comes from the signed-in Chrome profile on the selected node, not OpenClaw config.
 
 These environment variables are accepted as fallbacks:
 
@@ -187,7 +192,7 @@ Close the room for an API-created space:
 openclaw googlemeet end-active-conference https://meet.google.com/abc-defg-hij
 ```
 
-Calls `spaces.endActiveConference` and requires OAuth with the `meetings.space.created` scope for a space the authorized account can manage. Accepts a Meet URL, meeting code, or `spaces/{id}` and resolves it to the API space resource first. This is separate from `googlemeet leave`: `leave` stops OpenClaw's local/session participation; `end-active-conference` asks Google Meet to end the active conference for the space.
+This ends the meeting for everyone. `googlemeet leave` only ends OpenClaw's participation. `end-active-conference` requires OAuth with the `meetings.space.created` scope for a space the authorized account can manage, and accepts a Meet URL, meeting code, or `spaces/{id}`.
 
 Write a readable report:
 
@@ -206,36 +211,22 @@ For `artifacts` and `attendance`, `--output <path>` writes the selected format, 
 
 `artifacts` returns conference record metadata plus participant, recording, transcript, structured transcript-entry, and smart-note resource metadata when Google exposes it. `--no-transcript-entries` skips entry lookup for large meetings. `attendance` expands participants into participant-session rows with first/last seen times, total session duration, late/early-leave flags, and duplicate participant resources merged by signed-in user or display name; `--no-merge-duplicates` keeps raw resources separate, `--late-after-minutes`/`--early-before-minutes` tune the thresholds.
 
-`export` writes a folder with `summary.md`, `attendance.csv`, `transcript.md`, `artifacts.json`, `attendance.json`, and `manifest.json`. `manifest.json` records the chosen input, export options, conference records, output files, counts, token source, any Calendar event used, and partial-retrieval warnings. `--zip` also writes a portable archive next to the folder. `--include-doc-bodies` exports linked transcript/smart-note Google Docs text through Drive `files.export` (requires the Drive Meet readonly scope); without it, exports include Meet metadata and structured transcript entries only. A partial artifact failure (smart-note listing, transcript-entry, or document-body error) keeps the warning in the summary/manifest instead of failing the whole export. `--dry-run` fetches the same data and prints the manifest JSON without creating the folder or ZIP.
+`export` writes a folder with `summary.md`, `attendance.csv`, `transcript.md`, `artifacts.json`, `attendance.json`, and `manifest.json`. `--zip` also writes a portable archive next to the folder. `--include-doc-bodies` exports linked transcript/smart-note Google Docs text through Drive `files.export` (requires the Drive Meet readonly scope); without it, exports include Meet metadata and structured transcript entries only. A partial artifact failure (smart-note listing, transcript-entry, or document-body error) keeps the warning in the summary/manifest instead of failing the whole export. `--dry-run` fetches the same data and prints the manifest JSON without creating the folder or ZIP.
 
-For `export`, `--output <dir>` preserves the literal directory name, including leading or trailing spaces; quote such paths in the shell. A missing or all-whitespace value uses the generated default directory.
+If `--output <dir>` is missing, `export` uses a generated directory name.
 
 Agents use the same actions through the `google_meet` tool (`export`, `create` with `accessType`, `end_active_conference`, `test_listen`); see [Tool](/plugins/google-meet/tool-and-modes#tool).
 
+Tool exports follow the session's filesystem boundary. In a workspace-only session (`tools.fs.workspaceOnly`, or a [permission mode](/gateway/permission-modes) other than `full`), `outputDir` and the generated default directory resolve under the session root, and a path outside it (including a `zip` archive next to the root itself) is refused. The CLI and the `googlemeet.export` Gateway method act for the operator and accept any directory.
+
 ### Live smoke test
 
-`pnpm test:live` requires a source checkout of the OpenClaw repo; the `openclaw googlemeet` commands below run from any install.
-
-```bash
-OPENCLAW_LIVE_TEST=1 \
-OPENCLAW_GOOGLE_MEET_LIVE_MEETING=https://meet.google.com/abc-defg-hij \
-pnpm test:live -- extensions/google-meet/google-meet.live.test.ts
-```
+To check that OpenClaw can join and hear a meeting:
 
 ```bash
 openclaw googlemeet setup --transport chrome-node --mode transcribe
 openclaw googlemeet test-listen https://meet.google.com/abc-defg-hij --transport chrome-node --timeout-ms 30000
 ```
-
-| Variable                                                                                                                  | Purpose                                                                |
-| ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `OPENCLAW_LIVE_TEST=1`                                                                                                    | Enables guarded live tests                                             |
-| `OPENCLAW_GOOGLE_MEET_LIVE_MEETING`                                                                                       | Retained Meet URL, code, or `spaces/{id}`                              |
-| `OPENCLAW_GOOGLE_MEET_CLIENT_ID` / `GOOGLE_MEET_CLIENT_ID`                                                                | OAuth client id                                                        |
-| `OPENCLAW_GOOGLE_MEET_REFRESH_TOKEN` / `GOOGLE_MEET_REFRESH_TOKEN`                                                        | Refresh token                                                          |
-| `OPENCLAW_GOOGLE_MEET_CLIENT_SECRET`, `OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN`, `OPENCLAW_GOOGLE_MEET_ACCESS_TOKEN_EXPIRES_AT` | Optional; same fallback names without the `OPENCLAW_` prefix also work |
-
-The base artifact/attendance smoke needs `meetings.space.readonly` and `meetings.conference.media.readonly`. Calendar lookup needs `calendar.events.readonly`. Drive document-body export needs `drive.meet.readonly`.
 
 ### Create examples
 
@@ -263,7 +254,7 @@ Prints the new meeting URI, source, and join session. With OAuth it uses the Mee
 }
 ```
 
-If the browser fallback hits Google login or a Meet permission blocker first, `google_meet` returns structured details instead of a plain string:
+If Google login or a Meet permission blocks the browser, `google_meet` returns:
 
 ```json
 {
@@ -302,7 +293,5 @@ API create JSON:
   }
 }
 ```
-
-Creating joins by default, but Chrome/Chrome-node still needs a signed-in Google profile to join through the browser; if signed out, OpenClaw returns `manualAction` or a browser fallback error and asks the operator to finish Google login before retrying.
 
 Set `preview.enrollmentAcknowledged: true` only after confirming your Cloud project, OAuth principal, and meeting participants are enrolled in the Google Workspace Developer Preview Program for Meet media APIs.

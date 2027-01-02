@@ -4,7 +4,6 @@ import {
   type BrowserClientTarget,
 } from "./client-request.js";
 
-/** Close a canonical raw target id selected by OpenClaw's internal tab bookkeeping. */
 export async function browserCloseTabByRawTargetId(
   baseUrl: BrowserClientTarget,
   targetId: string,

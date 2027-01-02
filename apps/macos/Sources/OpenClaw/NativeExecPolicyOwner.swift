@@ -52,6 +52,7 @@ enum NativeExecPolicyOwner {
         let ask: ExecAsk
         let askFallback: ExecSecurity
         let autoAllowSkills: Bool
+        let allowAlways: Bool?
         let allowlistRules: [Rule]
 
         init(_ snapshot: ExecApprovalPolicySnapshot) {
@@ -59,6 +60,7 @@ enum NativeExecPolicyOwner {
             self.ask = snapshot.ask
             self.askFallback = snapshot.askFallback
             self.autoAllowSkills = snapshot.autoAllowSkills
+            self.allowAlways = snapshot.allowAlways ? nil : false
             self.allowlistRules = snapshot.allowlistRules.map {
                 Rule(
                     // Match keys are created only from String. Preserve their exact UTF-8 bytes.
@@ -152,28 +154,74 @@ enum NativeExecPolicyOwner {
         guard result.authorized else { throw Unavailable(detail: "Owner denied execution") }
     }
 
-    private static func run<Response: Decodable>(
-        _ request: Request,
-        stateDirectory: URL) async throws -> Response
+    static func launch(
+        stateDirectory: URL,
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        profile: AppProfile = .current,
+        searchPaths: [String]? = nil,
+        projectRoot: URL? = nil) async throws -> MacNodeHostWorkerLaunch
     {
-        // Resolve the bundled CLI, never the configured remote Gateway endpoint.
-        let command = await CommandResolver.localOpenclawCommand(
-            subcommand: "approvals", extraArgs: ["native", "--stdin", "--json"])
-        try Task.checkCancellation()
-        guard let executable = command.first else { throw Unavailable(detail: "Local CLI is missing") }
-        var environment = ProcessInfo.processInfo.environment
+        var environment = environment
+        let command: [String]
+        // This private protocol must match the app, including on remote-only Macs with no Gateway seed.
+        if bundle.bundleURL.pathExtension == "app" {
+            let runtime = try BundledRuntime.resolve(bundle: bundle)
+            command = profile.localCLICommand(
+                prefix: runtime.cliCommand,
+                arguments: ["approvals", "native", "--stdin", "--json"])
+            environment.merge(runtime.environment) { _, bundled in bundled }
+        } else {
+            command = await CommandResolver.localOpenclawCommand(
+                subcommand: "approvals",
+                extraArgs: ["native", "--stdin", "--json"],
+                searchPaths: searchPaths,
+                projectRoot: projectRoot,
+                profile: profile)
+        }
         environment["OPENCLAW_STATE_DIR"] = stateDirectory.path
         if environment["OPENCLAW_CONFIG_PATH"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             environment["OPENCLAW_CONFIG_PATH"] = stateDirectory.appendingPathComponent("openclaw.json").path
         }
         environment["OPENCLAW_NO_BANNER"] = "1"
-        let result = try await BoundedProcess.runCapturingError(
-            path: executable,
-            arguments: Array(command.dropFirst()),
-            environment: environment,
-            input: JSONEncoder().encode(request),
-            outputLimit: 1024 * 1024,
-            timeout: 60)
+        return MacNodeHostWorkerLaunch(command: command, environment: environment)
+    }
+
+    private static func run<Response: Decodable>(
+        _ request: Request,
+        stateDirectory: URL) async throws -> Response
+    {
+        let launch = try await self.launch(stateDirectory: stateDirectory)
+        let output = try await self.invoke(launch, operation: request.operation, input: JSONEncoder().encode(request))
+        do {
+            return try JSONDecoder().decode(Response.self, from: output)
+        } catch {
+            throw Unavailable(detail: "The local CLI returned an incompatible policy response")
+        }
+    }
+
+    static func invoke(
+        _ launch: MacNodeHostWorkerLaunch,
+        operation: String,
+        input: Data,
+        timeout: Int = 60) async throws -> Data
+    {
+        try Task.checkCancellation()
+        guard let executable = launch.command.first else { throw Unavailable(detail: "Local CLI is missing") }
+        let result: BoundedProcessResult
+        do {
+            result = try await BoundedProcess.runCapturingError(
+                path: executable,
+                arguments: Array(launch.command.dropFirst()),
+                environment: launch.environment,
+                input: input,
+                outputLimit: 1024 * 1024,
+                qualityOfService: .userInitiated,
+                timeout: TimeInterval(timeout))
+        } catch BoundedProcessError.timedOut {
+            try Task.checkCancellation()
+            throw Unavailable(detail: "The local approval helper timed out after \(timeout) seconds (\(operation))")
+        }
         try Task.checkCancellation()
         guard result.terminationStatus == 0 else {
             // The owner prints a bounded diagnostic, never the request's environment or command payload.
@@ -181,10 +229,6 @@ enum NativeExecPolicyOwner {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw Unavailable(detail: diagnostic?.isEmpty == false ? diagnostic! : "The local owner failed")
         }
-        do {
-            return try JSONDecoder().decode(Response.self, from: result.output)
-        } catch {
-            throw Unavailable(detail: "The local CLI returned an incompatible policy response")
-        }
+        return result.output
     }
 }

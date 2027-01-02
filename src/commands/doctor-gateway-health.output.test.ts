@@ -38,7 +38,7 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
 
   beforeAll(async () => {
     state = await createOpenClawTestState({
-      label: "doctor-close-output",
+      label: "doctor-close-output-two",
       env: {
         OPENCLAW_GATEWAY_URL: undefined,
         OPENCLAW_GATEWAY_PORT: undefined,
@@ -132,7 +132,6 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
     }));
     let releaseCaptureListeners = () => {};
     try {
-      // Use Node's real error sink; Vitest's console interception is outside this capture.
       restoreConsoleSnapshot(realConsole);
       Object.assign(loggingState, {
         consolePatched: false,
@@ -211,7 +210,6 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
         }),
       );
     }
-    // NUL is not an ANSI escape. Normalize controls as well to assess visible text.
     const displayed = sanitizeTerminalText(stripAnsi(output.stderr));
     expectText(displayed, ["remote", "visible", "***"], ["proofSecr9X"]);
   });
@@ -233,7 +231,8 @@ describe("Doctor Gateway close note output", { concurrent: false }, () => {
     async ({ registered, reason, forbidden }) => {
       registerSecretValueForRedaction(registered);
       const output = await captureCloseNote(`remote ${reason}`);
-      expectText(output, ["remote", "***"], forbidden);
+      const closeNote = output.split("Gateway connection", 1)[0] ?? "";
+      expectText(closeNote, ["remote", "***"], forbidden);
     },
   );
 

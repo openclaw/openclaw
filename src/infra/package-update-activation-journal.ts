@@ -31,6 +31,7 @@ import {
   type PackageActivationRecord,
 } from "./package-update-activation-schema.js";
 import {
+  createExistingSqliteRollbackReader,
   withExistingSqliteRollbackDatabase,
   type ExistingSqliteTransaction,
 } from "./sqlite-existing-database.js";
@@ -75,29 +76,27 @@ function descriptorJson(descriptor: PackageActivationDescriptor): string {
   return encoded;
 }
 
-/** An existing operation is never bootstrapped, migrated, or repaired on open. */
-export function openPackageActivationJournal(anchor: string) {
-  return openJournal(anchor, false);
+export function openPackageActivationJournal(anchor: string, options?: { readOnly?: boolean }) {
+  return openJournal(anchor, false, options?.readOnly);
 }
 
-/** Historical binding drift permits settlement only, never publication or restoration. */
 export function openPackageActivationSettlementJournal(anchor: string) {
   return openJournal(anchor, true);
 }
 
-function openJournal(anchor: string, settlementOnly: boolean) {
+function openJournal(anchor: string, settlementOnly: boolean, readOnly = false) {
+  const privateIdentity = (file: string, role: Parameters<typeof assertPrivate>[1]) =>
+    assertPrivate(file, role, !readOnly);
   assertPackageActivationLayout(anchor);
   const journalPath = resolvePackageActivationJournalPath(anchor);
   const parent = path.dirname(anchor);
   const parentIdentity = packageActivationIdentity(parent, "parent");
   const control = resolvePackageActivationControl(anchor);
-  const journalParentIdentity = assertPrivate(control, "control");
-  // Historical hard links may be inspected only to establish completed custody.
-  // Such a handle can archive evidence, but cannot write or recover the journal.
+  const journalParentIdentity = privateIdentity(control, "control");
   const completedOnly = settlementOnly && fs.lstatSync(journalPath).nlink > 1;
   const journalFileIdentity = (file: string) => {
     if (!completedOnly) {
-      return assertPrivate(file, "journal");
+      return privateIdentity(file, "journal");
     }
     const identity = packageActivationIdentity(file, false);
     if ((fs.lstatSync(file).mode & 0o077) !== 0) {
@@ -109,36 +108,34 @@ function openJournal(anchor: string, settlementOnly: boolean) {
   const assertFiles = () => {
     if (
       packageActivationIdentity(parent, "parent") !== parentIdentity ||
-      assertPrivate(control, "control") !== journalParentIdentity ||
+      privateIdentity(control, "control") !== journalParentIdentity ||
       journalFileIdentity(journalPath) !== journalIdentity ||
       fs.realpathSync(control) !== control
     ) {
       throw new Error("Package publication journal identity changed");
     }
   };
+  const readOptions = {
+    busyTimeoutMs: 0,
+    assertIdentity: assertFiles,
+    validate: (db: DatabaseSync) =>
+      executeSqliteQuerySync(db, queries(db).selectFrom("package_activation").selectAll().limit(0)),
+  };
   const withDatabase = <T>(
     write: boolean,
     operation: (db: DatabaseSync, transact: ExistingSqliteTransaction) => T,
   ): T => {
+    if (write && readOnly) {
+      throw new Error("Package recovery status cannot write its journal.");
+    }
     if (completedOnly && write) {
       throw new Error("Completed package evidence inspection cannot admit a journal writer.");
     }
     return withExistingSqliteRollbackDatabase(
       journalPath,
-      {
-        write,
-        busyTimeoutMs: 0,
-        assertIdentity: assertFiles,
-        validate: (db) => {
-          executeSqliteQuerySync(
-            db,
-            queries(db).selectFrom("package_activation").selectAll().limit(0),
-          );
-        },
-      },
+      { ...readOptions, write },
       (db, transact) => {
         if (write) {
-          // Persist rollback-journal deletion before the next filesystem effect.
           db.exec("PRAGMA synchronous = EXTRA"); // sqlite-allow-raw -- Durable package intent before rename.
         }
         return operation(db, transact);
@@ -151,8 +148,6 @@ function openJournal(anchor: string, settlementOnly: boolean) {
     descriptor.journalIdentity === journalIdentity;
   const isInstallationReplaced = (record: PackageActivationRecord) => {
     const descriptor = record.descriptor;
-    // Ignore device drift when excluding the original generations: a remount
-    // must not turn a still-installed candidate into obsolete evidence.
     const sameInode = (left: string, right: string) => left.split(":")[1] === right.split(":")[1];
     const installed = packageActivationIdentity(descriptor.authority.installKey, true);
     if (
@@ -226,10 +221,10 @@ function openJournal(anchor: string, settlementOnly: boolean) {
       packageActivationIdentity(path.dirname(anchor), "parent"),
     );
     bind(descriptor.journalParentIdentity, () =>
-      assertPrivate(resolvePackageActivationControl(anchor), "control"),
+      privateIdentity(resolvePackageActivationControl(anchor), "control"),
     );
     bind(descriptor.journalIdentity, () =>
-      assertPrivate(resolvePackageActivationJournalPath(anchor), "journal"),
+      privateIdentity(resolvePackageActivationJournalPath(anchor), "journal"),
     );
     return {
       bind,
@@ -308,11 +303,9 @@ function openJournal(anchor: string, settlementOnly: boolean) {
       publications,
     };
     if (completedOnly && !isPackageActivationComplete(anchor, record)) {
-      assertPrivate(journalPath, "journal");
+      privateIdentity(journalPath, "journal");
       throw new Error("Only completed package recovery evidence can be archived.");
     }
-    // Closed history conveys no authority over today's package, helper, or
-    // lease store. Only unfinished recovery needs its original identities.
     if (!matchesInstallation(descriptor) && !isPackageActivationComplete(anchor, record)) {
       if (!allowSettlementInspection) {
         throw new Error(installationMismatchMessage(descriptor));
@@ -455,8 +448,6 @@ function openJournal(anchor: string, settlementOnly: boolean) {
         }
       };
       assertClosed();
-      // Capture today's evidence solely for a fenced rename, never for deletion
-      // or restoration. Historical inode/helper fingerprints no longer own it.
       const source = fs.lstatSync(anchor, { throwIfNoEntry: false });
       const destination = fs.lstatSync(retained, { throwIfNoEntry: false });
       if (source && destination) {
@@ -499,18 +490,13 @@ function openJournal(anchor: string, settlementOnly: boolean) {
         requireDirectorySync(syncDirectorySync(directory), "Package settlement control archive");
       }
       assertSettled();
-      // The durable settled receipt disarms recovery before the entire active
-      // control path leaves admission. Preserve its inode and bytes for inspection;
-      // old readers never need to decode a newer historical settlement reason.
       try {
         fs.renameSync(control, archive);
       } catch (error) {
-        // A lost rename acknowledgement must still reach both directory syncs.
-        // Only the exact moved control object, with no active source, can qualify.
         if (
           fs.lstatSync(control, { throwIfNoEntry: false }) ||
           !fs.lstatSync(archive, { throwIfNoEntry: false }) ||
-          assertPrivate(archive, "control") !== journalParentIdentity
+          privateIdentity(archive, "control") !== journalParentIdentity
         ) {
           throw error;
         }
@@ -521,7 +507,7 @@ function openJournal(anchor: string, settlementOnly: boolean) {
           packageActivationIdentity(parent, "parent") !== parentIdentity ||
           fs.realpathSync(retained) !== retained ||
           packageActivationIdentity(retained, true) !== retainedIdentity ||
-          assertPrivate(archive, "control") !== journalParentIdentity ||
+          privateIdentity(archive, "control") !== journalParentIdentity ||
           journalFileIdentity(path.join(archive, PACKAGE_ACTIVATION_JOURNAL)) !== journalIdentity
         ) {
           throw new Error("Package settlement control archive identity changed.");
@@ -564,13 +550,23 @@ function openJournal(anchor: string, settlementOnly: boolean) {
         scratchRoot: control,
         assertIdentity: assertFiles,
         assertFileSafe(file) {
-          assertPrivate(file, "rollback-journal");
+          privateIdentity(file, "rollback-journal");
         },
         read: (db) => decode(readRow(db)),
       });
     },
-    assertCurrent(expected: PackageActivationRecord) {
+    assertCurrent(this: void, expected: PackageActivationRecord) {
       assertRecord(expected, read());
+    },
+    createAssertionReader() {
+      const reader = createExistingSqliteRollbackReader(journalPath, readOptions);
+      return {
+        assertCurrent: (expected: PackageActivationRecord) =>
+          reader((db) => assertRecord(expected, decode(readRow(db)))),
+        [Symbol.dispose]() {
+          reader[Symbol.dispose]();
+        },
+      };
     },
     transition(
       expected: PackageActivationRecord,
@@ -596,7 +592,6 @@ function preparationSource(
   return source;
 }
 
-/** Only the original admitted producer may create the one-operation database. */
 export function createPackageActivationJournal(
   anchor: string,
   descriptor: Omit<PackageActivationDescriptor, "journalIdentity">,
@@ -655,8 +650,6 @@ export function createPackageActivationJournal(
       intent_json: JSON.stringify({ kind: "prepare", completed: ["helper"], moving: null }),
       publications_json: "[]",
     };
-    // Retain the created inode until SQLite closes; a later pathname must not
-    // become the authority for the file this producer created.
     assertCreated();
     const db = openNodeSqliteDatabase(resolveExistingSqliteFileUri(journalPath));
     try {
@@ -696,8 +689,6 @@ export function createPackageActivationJournal(
   };
   assertReady();
   requireDirectorySync(syncDirectorySync(stagedControl), "Private package control");
-  // No public name exists until both closed objects are complete. A lost rename
-  // acknowledgement retains stage custody; only proven nonpublication releases it.
   onCustody?.(true);
   try {
     assertReady();
@@ -712,9 +703,7 @@ export function createPackageActivationJournal(
         assertReady();
         onCustody?.(false);
       }
-    } catch {
-      // Unknown evidence is never permission for stage cleanup.
-    }
+    } catch {}
     throw error;
   }
   const journal = openPackageActivationJournal(anchor);

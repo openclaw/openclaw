@@ -44,7 +44,7 @@ suite.define(() => {
             });
           });
           await installMockGateway(page, {
-            historyMessages: Array.from({ length: 60 }, (_, index) => ({
+            historyMessages: Array.from({ length: 160 }, (_, index) => ({
               role: index % 2 ? "assistant" : "user",
               content: index === 2 ? "Delayed image." : `Image fixture message ${index}.`,
               timestamp: index + 1,
@@ -70,7 +70,7 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}chat`);
           const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
-          await page.getByText("Image fixture message 59.", { exact: false }).waitFor();
+          await page.getByText("Image fixture message 159.", { exact: false }).waitFor();
           await thread.hover();
           await page.mouse.wheel(0, -100_000);
           const image = thread.getByRole("img", { name: "Intrinsic size proof" });
@@ -114,10 +114,8 @@ suite.define(() => {
           ).toBe(240);
           await waitForChatScrollIdle(page);
           const decoded = await geometry();
-          expect(decoded.imageHeight).toBeCloseTo(200, 1);
-          if (sized) {
-            expect(decoded).toEqual(before);
-          }
+          expect(decoded.imageHeight).toBeCloseTo(sized ? 200 : 400 / 1.5, 1);
+          expect(decoded).toEqual(before);
           const gap = () =>
             image.evaluate((element) => {
               const row = element.closest<HTMLElement>(".chat-virtual-row")!;
@@ -140,11 +138,13 @@ suite.define(() => {
           await thread.hover();
           await page.mouse.wheel(0, -100_000);
           await image.waitFor({ state: "visible" });
-          await expect.poll(async () => (await geometry()).height).toBe(decoded.height);
+          await expect
+            .poll(async () => (await geometry()).height)
+            .toBeCloseTo(decoded.height - decoded.imageHeight + 200, 0);
           await image.evaluate((element) => (element as HTMLImageElement).decode());
           const returned = await geometry();
           expect(returned.imageWidth).toBe(decoded.imageWidth);
-          expect(returned.imageHeight).toBe(decoded.imageHeight);
+          expect(returned.imageHeight).toBeCloseTo(200, 1);
           expect(Math.abs(await gap())).toBeLessThanOrEqual(1);
         },
       );
@@ -227,7 +227,7 @@ suite.define(() => {
               expect(Math.abs(highlightX + motion.width)).toBeLessThanOrEqual(1);
             } else {
               expect(motion.name).toBe("shimmer");
-              expect(motion.duration).toBe(2.4);
+              expect(motion.duration).toBe(2);
               expect(motion.iterations).toBe("infinite");
             }
             ready.resolve();
@@ -242,7 +242,13 @@ suite.define(() => {
             const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
             await thread.hover();
             await page.mouse.wheel(0, -100_000);
-            await expect.poll(() => frame.count()).toBe(0);
+            await expect
+              .poll(async () => {
+                const box = await frame.boundingBox();
+                const view = (await thread.boundingBox())!;
+                return box !== null && box.y < view.y + view.height;
+              })
+              .toBe(false);
             await page.locator(".chat-scroll-to-bottom").click();
             await image.waitFor({ state: "visible" });
             expect(await image.getAttribute("src")).toBe(loadedSource);

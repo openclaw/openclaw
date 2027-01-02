@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as harnessRegistry from "../agents/harness/registry.js";
 import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
@@ -34,8 +34,8 @@ const {
   mockBlockedChatReply,
   sendChatAndExpectStarted,
   settleGatewayFixture,
-  waitForConnectWork,
   waitForAgentRunDrained,
+  waitForConnectWork,
   withMainSessionStore,
 } = gatewaySuite;
 
@@ -103,43 +103,58 @@ async function history(socket: WebSocket) {
 
 const waitForRun = (socket: WebSocket, runId: string, timeoutMs = 1_000) =>
   rpcReq(socket, "agent.wait", { runId, timeoutMs });
-async function startAgent(runId: string, sessionKey = "main") {
+async function startAgent(runId: string) {
   expect(
-    await rpcReq(ws, "agent", { sessionKey, message: "hold this run open", idempotencyKey: runId }),
+    await rpcReq(ws, "agent", {
+      sessionKey: "agent:main:stale-wait-snapshot",
+      message: "hold this run open",
+      idempotencyKey: runId,
+    }),
   ).toMatchObject({ ok: true, payload: { status: "accepted" } });
 }
 
-test("fixture cleanup joins the exact retained chat.send root", async () => {
-  const admission = await import("../process/gateway-work-admission.js");
-  const lease = admission.tryBeginGatewayRootWorkAdmission("ws:chat.send");
-  if (!lease) {
-    throw new Error("Expected admitted request fixture");
-  }
-  const release = createDeferred();
-  let retained: Promise<unknown> | undefined;
-  let joined: Promise<void> | undefined;
-  let settled = false;
-  try {
-    await lease.run(async () => {
-      retained = admission.runWithRetainedGatewayRootWork(() => release.promise);
-    });
-    lease.release();
-    joined = waitForConnectWork();
-    void joined.then(() => {
-      settled = true;
-    });
-    await Promise.resolve();
-    expect(settled).toBe(false);
-    release.resolve();
-    await joined;
-    expect(getActiveGatewayRootWorkCount()).toBe(0);
-  } finally {
-    release.resolve();
-    lease.release();
-    await retained;
-    await joined;
-  }
-});
+test.each(["ws:chat.send", "ws:preauth"] as const)(
+  "fixture cleanup joins the exact %s work",
+  async (origin) => {
+    const admission = await import("../process/gateway-work-admission.js");
+    const lease =
+      origin === "ws:chat.send" ? admission.tryBeginGatewayRootWorkAdmission(origin) : undefined;
+    if (origin === "ws:chat.send" && !lease) {
+      throw new Error("Expected admitted request fixture");
+    }
+    const release = createDeferred();
+    let retained: Promise<unknown> | undefined;
+    let joined: Promise<void> | undefined;
+    let settled = false;
+    try {
+      if (lease) {
+        await lease.run(async () => {
+          retained = admission.runWithRetainedGatewayRootWork(() => release.promise);
+        });
+        lease.release();
+      } else {
+        retained = admission.runWithGatewayIndependentRootWorkAdmission(
+          () => release.promise,
+          origin,
+        );
+      }
+      joined = waitForConnectWork();
+      void joined.then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      release.resolve();
+      await joined;
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    } finally {
+      release.resolve();
+      lease?.release();
+      await retained;
+      await joined;
+    }
+  },
+);
 
 test.for([
   { field: "verboseLevel", message: "/verbose full", thinking: undefined, scoped: true },
@@ -150,6 +165,7 @@ test.for([
     await withMainSessionStore(async () => {
       const run = async (socket: WebSocket) => {
         const idempotencyKey = `idem-chat-${field}-no-persist`;
+        mockGetReplyFromConfigOnce(async () => ({ text: "Message received." }));
         const sent = await rpcReq(socket, "chat.send", {
           sessionKey: "main",
           message,
@@ -177,7 +193,6 @@ test("chat.send preserves sessions and denies operator.write reset triggers", as
   await useRealReply();
   const replyRun = await import("../auto-reply/reply/get-reply-run.js");
   const runSpy = vi.spyOn(replyRun, "runPreparedReply").mockResolvedValue(undefined);
-  // Keep real command/session dispatch; only intercept the model-run boundary.
   try {
     await withMainSessionStore(async () => {
       const sessionStorePath = testState.sessionStorePath;
@@ -227,7 +242,6 @@ test("chat.send preserves sessions and denies operator.write reset triggers", as
 
 test("chat.send /reset on an idle session finishes post-commit cleanup and records the turn", async () => {
   await useRealReply();
-  // Observe the harness reset that initSessionState runs after the reset commits.
   const harnessReset = vi.spyOn(harnessRegistry, "resetRegisteredAgentHarnessSessions");
   const persistenceFailures: string[] = [];
   const persistUserTurn = userTurnPersistence.persistUserTurnTranscript;
@@ -256,7 +270,7 @@ test("chat.send /reset on an idle session finishes post-commit cleanup and recor
       expect(
         stored?.messages?.filter((message) => message.role === "user"),
         `Reset input persistence failures: ${JSON.stringify(persistenceFailures)}`,
-      ).toMatchObject([{ content: "/reset" }]);
+      ).toMatchObject([{ content: [{ type: "text", text: "/reset" }] }]);
     });
   } finally {
     persistence.mockRestore();
@@ -272,19 +286,24 @@ test.for(["agent", "chat"] as const)(
       async () => {
         const blocked = createDeferred();
         let release = blocked.resolve;
-        if (active === "agent") {
-          vi.mocked(agentCommandMock).mockImplementationOnce(async () => {
-            await blocked.promise;
-            return undefined;
-          });
-        }
         try {
           if (active === "agent") {
             await sendChatAndExpectStarted(runId);
             await waitForAgentRunDrained(runId);
+            const started = createDeferred<string | undefined>();
+            agentCommandMock.mockImplementationOnce((command) => {
+              started.resolve(command.runId);
+              return blocked.promise;
+            });
             await startAgent(runId);
+            const startedRunId = await awaitGateBeforeSettlement(
+              started.promise,
+              gatewaySuite.requestExecution.waitForCompletion(runId),
+              "Agent finished before reaching the blocked command",
+            );
+            expect(startedRunId).toBe(runId);
           } else {
-            await startAgent(runId, "agent:main:stale-wait-snapshot");
+            await startAgent(runId);
             expect(await waitForRun(ws, runId)).toMatchObject({
               ok: true,
               payload: { status: "ok" },
@@ -339,7 +358,6 @@ test("retains the session fixture while admitted dispatch settles after callback
   const completion = Promise.allSettled([fixture]);
   try {
     await callbackFinished.promise;
-    // Let the fixture's finally run while the admitted dispatch is still held.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

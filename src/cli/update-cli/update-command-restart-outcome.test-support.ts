@@ -50,6 +50,7 @@ const verifiedStep = expect.objectContaining({ name: "gateway verification", exi
 export function registerRestartOutcomeTests(
   getFixture: () => {
     root: string;
+    serviceNodeRunner: string;
     run: NonNullable<UpdateCommandOptions["run"]>;
     servingOwner: Awaited<ReturnType<typeof createServiceActivationFixture>>["servingOwner"];
     mocks: Pick<
@@ -135,7 +136,6 @@ export function registerRestartOutcomeTests(
         await expect(activation).rejects.toThrow("Original update owner revoked");
         expect(mocks.restart).not.toHaveBeenCalled();
         expect(onVerified).not.toHaveBeenCalled();
-        // The completed install child keeps its timing; nothing after revocation is recorded.
         expect(result.steps.map(({ name }) => name)).toEqual(["managed-service-install"]);
       } else {
         await expect(activation).resolves.toBe("ok");
@@ -152,7 +152,7 @@ export function registerRestartOutcomeTests(
   it.each(["git-to-npm restart", "failed-update recovery", "revoked recovery"] as const)(
     "revalidates a collected stopped systemd unit during %s",
     async (scenario) => {
-      const { root, run, mocks } = getFixture();
+      const { root, run, mocks, serviceNodeRunner } = getFixture();
       const switchingInstall = scenario === "git-to-npm restart";
       if (switchingInstall) {
         await Promise.all(
@@ -189,7 +189,6 @@ export function registerRestartOutcomeTests(
         const packageRoot = path.join(root, "npm", "lib", "node_modules", "openclaw");
         const packageEntry = path.join(packageRoot, "dist", "index.js");
         await writePackageRoot(packageRoot, VERSION);
-        // Model the persisted output of candidate Doctor before service revalidation.
         const configPath = path.join(root, ".openclaw", "openclaw.json");
         const config = JSON.parse(await fs.readFile(configPath, "utf8"));
         config.update = { channel: "stable" };
@@ -200,7 +199,7 @@ export function registerRestartOutcomeTests(
           expect(command).toBe(beforeInstall);
           command = {
             ...beforeInstall,
-            programArguments: [process.execPath, packageEntry, "gateway", "--port", "19305"],
+            programArguments: [serviceNodeRunner, packageEntry, "gateway", "--port", "19305"],
           };
           mocks.running = true;
           return installed();

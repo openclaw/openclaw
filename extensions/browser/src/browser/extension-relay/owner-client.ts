@@ -1,3 +1,4 @@
+import { extractErrorCode } from "openclaw/plugin-sdk/security-runtime";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import type { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type { ConnectOverCDPTransport } from "playwright-core";
@@ -30,7 +31,6 @@ export type RelayOperationReference = {
   openTransport: () => Promise<ConnectOverCDPTransport>;
 };
 
-/** Client resources are leases on one socket and one proved listener lifetime. */
 export class RelayOwnerClient {
   private readonly pending = new Map<
     number,
@@ -43,14 +43,12 @@ export class RelayOwnerClient {
   private profileAdmission: () => void = () => {};
   private sequence = 0;
   private closed = false;
-  private retirementAcknowledged = false;
   private closing: Promise<void> | undefined;
 
   private constructor(private readonly ws: WebSocket) {
     ws.on("message", (raw) => {
       const parsed = parseStrictJsonObject(rawDataToString(raw));
       if (relayOwnerRetired.safeParse(parsed).success) {
-        this.retirementAcknowledged = true;
         this.invalidate("Relay owner retired");
         return;
       }
@@ -130,10 +128,8 @@ export class RelayOwnerClient {
         timer = setTimeout(() => {
           this.pending.delete(id);
           reject(new Error("Relay owner response timed out"));
-          // A timed-out mutation cannot be reused as if it never happened.
           this.ws.terminate();
-        }, 15_000);
-        timer.unref?.();
+        }, 15_000).unref();
         this.ws.send(JSON.stringify({ id, op, ...fields }));
       });
     } finally {
@@ -284,12 +280,32 @@ export class RelayOwnerClient {
   }
 
   close(): Promise<void> {
-    if (this.retirementAcknowledged) {
+    if (this.closed || this.ws.readyState !== 1) {
       return Promise.resolve();
     }
     return (this.closing ??= this.request("close").then(() => {
       this.closed = true;
       this.ws.close();
     }));
+  }
+}
+
+export async function readServingRelayStatus(port: number, profile: string, token: string) {
+  let client: RelayOwnerClient | undefined;
+  try {
+    client = await RelayOwnerClient.connect({
+      port,
+      profile,
+      token,
+      signal: AbortSignal.timeout(5000),
+    });
+    return await client.status();
+  } catch (error) {
+    if (extractErrorCode(error) === "ECONNREFUSED") {
+      return null;
+    }
+    throw error;
+  } finally {
+    await client?.close();
   }
 }

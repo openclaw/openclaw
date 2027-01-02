@@ -10,14 +10,12 @@ export function controlUiRunInspectorLocator(page: Page, selector: RunInspectorS
   );
 }
 
-/** Collect on an owned page so a later caller reload still targets its original surface. */
 export async function withControlUiRunInspector<T>(
   context: BrowserContext,
   options: {
     baseUrl: string;
     selector: RunInspectorSelector;
     receipt?: Parameters<typeof activityRunInspectorSelectorHref>[2];
-    /** Install a mock Gateway or use pairControlUiPage with the isolated Gateway's CLI. */
     preparePage?: (page: Page) => Promise<unknown>;
   },
   collect: (page: Page, inspector: Locator) => Promise<T>,
@@ -32,7 +30,6 @@ export async function withControlUiRunInspector<T>(
         baseUrl,
       ).href,
     );
-    // Bind the rendered result, not merely the requested URL or any prior RPC frame.
     const inspector = controlUiRunInspectorLocator(page, options.selector);
     await inspector.waitFor({ state: "visible" });
     if (options.receipt) {

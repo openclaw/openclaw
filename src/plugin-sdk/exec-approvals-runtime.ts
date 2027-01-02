@@ -1,4 +1,3 @@
-// Exec approval policy file helpers without the broad infra-runtime barrel.
 import {
   loadExecApprovals as loadExecApprovalsSync,
   readExecApprovalsSnapshot as readExecApprovalsSnapshotSync,
@@ -6,7 +5,7 @@ import {
 } from "../infra/exec-approvals.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 
-/** @deprecated Await loadExecApprovalsReadOnlyAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await loadExecApprovalsReadOnlyAsync; removal is pending until published plugins have migrated. */
 function loadExecApprovalsDeprecated() {
   warnPluginSdkDeprecation({
     family: "exec-approvals-sync-read",
@@ -16,7 +15,7 @@ function loadExecApprovalsDeprecated() {
   return loadExecApprovalsSync();
 }
 
-/** @deprecated Await readExecApprovalsSnapshotAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await readExecApprovalsSnapshotAsync; removal is pending until published plugins have migrated. */
 function readExecApprovalsSnapshotDeprecated() {
   warnPluginSdkDeprecation({
     family: "exec-approvals-sync-read",
@@ -26,7 +25,6 @@ function readExecApprovalsSnapshotDeprecated() {
   return readExecApprovalsSnapshotSync();
 }
 
-/** SDK snapshots remain caller-owned; internal and ReadOnly readers share frozen policy. */
 async function readExecApprovalsSnapshotForPlugin(
   context?: Parameters<typeof readExecApprovalsSnapshotAsyncInternal>[0],
 ) {
@@ -46,3 +44,4 @@ export {
   resolveExecModePolicy,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
+export { applyExecPolicyLayer } from "../infra/exec-policy.js";

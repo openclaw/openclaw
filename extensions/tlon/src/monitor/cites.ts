@@ -6,16 +6,11 @@ import {
 import type { UrbitSSEClient } from "../urbit/sse-client.js";
 import { extractMessageText } from "./utils.js";
 
-// Citations arrive inside remote channel/DM content, so `nest` and `postId` are
-// attacker-controlled components of an authenticated Urbit scry path. Keep each one a
-// single unreserved path segment: no separators, no percent-encoding that could decode
-// into one, and no dot segment that URL normalization would resolve away.
 const CITE_PATH_SEGMENT_RE = /^[A-Za-z0-9._~-]+$/;
 
-// Only used to normalize the composed path; no request is ever made against it.
 const CITE_PATH_NORMALIZATION_BASE = "https://tlon.invalid";
 const CITATION_SCOPE_SKIP_LOG =
-  "[tlon] Skipping cited post: citation is outside explicit channel scope";
+  "[tlon] Skipping cited post: citation is outside the configured citation scope";
 
 class CitationScopeChangedError extends Error {}
 
@@ -26,13 +21,6 @@ function isSafeCitePathSegment(segment: string): boolean {
   return CITE_PATH_SEGMENT_RE.test(segment);
 }
 
-/**
- * Build the channel-post scry path for a citation, or return null when the cited
- * identifiers cannot address exactly that resource. The normalization check is the
- * boundary guarantee: `scryUrbitPath` prefixes `/~/scry` and `urbitFetch` resolves the
- * result through `new URL`, so a path that changes under normalization would leave the
- * channel-post namespace while still carrying the Urbit auth cookie.
- */
 function buildCitedPostScryPath(nest: string, postId: string): string | null {
   const nestSegments = nest.split("/");
   if (nestSegments.length !== 3 || !nestSegments.every(isSafeCitePathSegment)) {
@@ -46,6 +34,18 @@ function buildCitedPostScryPath(nest: string, postId: string): string | null {
     return null;
   }
   return scryPath;
+}
+
+export function isCitedNestInScope(
+  nest: string,
+  scope: { effectiveAutoDiscoverChannels: boolean; explicitChannels: readonly string[] },
+  crossChannel: boolean,
+  sourceNest?: string,
+): boolean {
+  return (
+    (crossChannel || nest === sourceNest) &&
+    (scope.effectiveAutoDiscoverChannels || scope.explicitChannels.includes(nest))
+  );
 }
 
 export async function resolveTlonCitations(

@@ -8,7 +8,10 @@ import type { AgentEventPayload, ChatReasoning } from "./tool-stream-contract.ts
 
 export type ChatReasoningHost = { chatReasoning?: ChatReasoning | null };
 
-function reconcilePersistedReasoning(host: ChatReasoningHost, messages: readonly unknown[]): void {
+export function reconcilePersistedReasoning(
+  host: ChatReasoningHost,
+  messages: readonly unknown[],
+): void {
   const reasoning = host.chatReasoning;
   if (!reasoning) {
     return;
@@ -61,8 +64,6 @@ export function updateChatReasoning(
   if (typeof payload.data.text !== "string") {
     return false;
   }
-  // Keep an explicitly empty tail: clearing a worker draft must not promote
-  // an earlier tool occurrence into the final answer's reasoning.
   const text = normalizeNullableString(payload.data.text) ?? "";
   const item = current ? { ...current, text } : { itemId, text, startedAt: payload.ts };
   host.chatReasoning = {
@@ -77,7 +78,6 @@ export function activeChatReasoning(reasoning: ChatReasoning | null | undefined)
   return current?.text && !current.receipt ? current : null;
 }
 
-/** Transfer only the still-live occurrence through the final answer's reducer entry. */
 export function withChatReasoning(
   host: ChatReasoningHost,
   message: Record<string, unknown> | null,
@@ -98,7 +98,6 @@ export function withChatReasoning(
   return { ...message, content: [{ type: "thinking", thinking: reasoning.text }, ...content] };
 }
 
-/** Only accepted transcript publication hands the preview to its exact saved occurrence. */
 export function reconcileChatReasoning(
   host: ChatReasoningHost,
   projection: SessionProjectionState,
@@ -109,8 +108,6 @@ export function reconcileChatReasoning(
     return;
   }
   const outcome = projection.runs[current.runId]?.status;
-  // Successful finals first transfer thinking into their reducer-owned message.
-  // Silent and interrupted terminals retire previews without fabricating replies.
   if (outcome !== undefined && outcome !== "streaming") {
     host.chatReasoning = null;
   } else if (previousMessages !== projection.messages) {
@@ -118,7 +115,6 @@ export function reconcileChatReasoning(
   }
 }
 
-/** View preferences select one owner while a committed preview remains available to stream mode. */
 export function projectChatReasoning(props: {
   showThinking: boolean;
   selectedSession?: { reasoningLevel?: string | null; reasoningDefault?: string | null };

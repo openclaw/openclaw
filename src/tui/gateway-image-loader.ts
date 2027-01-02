@@ -66,7 +66,6 @@ export async function loadGatewayImage(params: {
       result.artifact.id !== artifactId ||
       result.artifact.type !== "image" ||
       downloadedRoute?.attachmentId !== managed.attachmentId ||
-      downloadedRoute.sessionKey !== managed.sessionKey ||
       result.artifact.sessionKey !== downloadedRoute.sessionKey
     ) {
       throw new Error("Image artifact is unavailable");
@@ -109,7 +108,6 @@ export async function loadGatewayImage(params: {
         },
       };
       if (fingerprint) {
-        // Share the transport's pin check, including delaying credentials until peer verification.
         applyGatewayWebSocketTlsPin(options, fingerprint);
       }
       const imageRequest = (target.protocol === "https:" ? https : http).request(target, {
@@ -133,7 +131,6 @@ export async function loadGatewayImage(params: {
         response.destroy();
         continue;
       }
-      // Native HTTP never follows redirects; credentials stay bound to the connected Gateway.
       try {
         if (response.statusCode !== 200) {
           throw new Error(`Image preview request failed (${response.statusCode ?? "unknown"})`);

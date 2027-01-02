@@ -1,9 +1,7 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.AppearanceThemeFamily
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.chat.ChatSessionEntry
-import ai.openclaw.app.ui.design.clawColorsForTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,99 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SidebarShellLogicTest {
-  @Test
-  fun sidebarPaletteUsesEveryActiveThemeAndAccentToken() {
-    AppearanceThemeFamily.entries.forEach { family ->
-      listOf(false, true).forEach { dark ->
-        val colors =
-          clawColorsForTheme(
-            dark = dark,
-            family = family,
-            accentArgb = 0xFF2563EBL,
-          )
-        val palette = sidebarPalette(colors)
-
-        assertEquals(colors.canvas, palette.background)
-        assertEquals(colors.surfaceRaised, palette.elevated)
-        assertEquals(colors.accentSoft, palette.selection)
-        assertEquals(colors.text, palette.text)
-        assertEquals(colors.textMuted, palette.muted)
-        assertEquals(colors.border, palette.hairline)
-      }
-    }
-  }
-
-  @Test
-  fun storedSidebarOrderAppendsMissingDestinationsInCanonicalOrder() {
-    val destinations = orderedSidebarDestinations(listOf("threads", "home", "threads", "unknown"))
-    assertEquals(
-      listOf(
-        SidebarDestination.Threads,
-        SidebarDestination.Home,
-        SidebarDestination.Skills,
-        SidebarDestination.Work,
-        SidebarDestination.Agents,
-      ),
-      destinations.take(5),
-    )
-    assertTrue(SidebarDestination.Dreaming in destinations.drop(5))
-    assertEquals(destinations.size, destinations.distinct().size)
-  }
-
-  @Test
-  fun reorderMovesOnePositionAndKeepsCanonicalDestinations() {
-    val initial = orderedSidebarDestinations(listOf("agents", "work", "home", "skills", "threads")).map(SidebarDestination::stableId)
-
-    assertEquals(
-      listOf("work", "agents") + initial.drop(2),
-      moveSidebarDestination(initial, destinationId = "work", direction = -1),
-    )
-    assertEquals(
-      listOf("agents", "home", "work") + initial.drop(3),
-      moveSidebarDestination(initial, destinationId = "work", direction = 1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "agents", direction = -1),
-    )
-    assertEquals(
-      initial,
-      moveSidebarDestination(initial, destinationId = "missing", direction = 1),
-    )
-  }
-
-  @Test
-  fun sessionDragMutatesOnlyTowardARealSidebarDestination() {
-    assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = -1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = 1))
-    assertEquals(false, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = 1, currentlyPinned = true))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Catalog, direction = -1, currentlyPinned = true))
-    assertEquals(false, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Pinned, direction = 1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Pinned, direction = -1))
-    assertEquals(true, sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = -1))
-    assertNull(sidebarSessionPinnedAfterDrag(SidebarSessionDragSource.Recent, direction = 1))
-  }
-
-  @Test
-  fun pinnedItemVisibilityKeepsCanonicalOrderAndAtLeastOnePage() {
-    assertEquals(
-      listOf("work", "home", "threads"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("threads", "home"),
-        destination = SidebarDestination.Work,
-        visible = true,
-      ),
-    )
-    assertEquals(
-      listOf("home"),
-      updateSidebarDestinationVisibility(
-        visibleIds = listOf("home"),
-        destination = SidebarDestination.Home,
-        visible = false,
-      ),
-    )
-  }
-
   @Test
   fun agentPickerExcludesSystemAgentsDeduplicatesAndKeepsTheSelection() {
     val state =
@@ -271,8 +176,8 @@ class SidebarShellLogicTest {
   @Test
   fun sessionActivityUsesCurrentFailureQueueRunAndUnreadPriority() {
     assertEquals(
-      SidebarSessionActivity.Failed,
-      sidebarSessionActivity(
+      SessionSignal.Failed,
+      sessionSignal(
         status = "running",
         lastRunError = "boom",
         hasActiveRun = true,
@@ -280,8 +185,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Queued,
-      sidebarSessionActivity(
+      SessionSignal.Queued,
+      sessionSignal(
         status = "queued",
         lastRunError = null,
         hasActiveRun = true,
@@ -289,8 +194,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Running,
-      sidebarSessionActivity(
+      SessionSignal.Working,
+      sessionSignal(
         status = null,
         lastRunError = null,
         hasActiveRun = true,
@@ -298,8 +203,8 @@ class SidebarShellLogicTest {
       ),
     )
     assertEquals(
-      SidebarSessionActivity.Unread,
-      sidebarSessionActivity(
+      SessionSignal.Unread,
+      sessionSignal(
         status = "idle",
         lastRunError = null,
         hasActiveRun = false,
@@ -307,7 +212,7 @@ class SidebarShellLogicTest {
       ),
     )
     assertNull(
-      sidebarSessionActivity(
+      sessionSignal(
         status = "idle",
         lastRunError = null,
         hasActiveRun = false,
@@ -320,8 +225,8 @@ class SidebarShellLogicTest {
   fun terminalCatalogStatusesRemainFailuresWithoutALiveSession() {
     listOf("failed", "timeout", "killed", "error").forEach { status ->
       assertEquals(
-        SidebarSessionActivity.Failed,
-        sidebarSessionActivity(status, lastRunError = null, hasActiveRun = false, unread = false),
+        SessionSignal.Failed,
+        sessionSignal(status, lastRunError = null, hasActiveRun = false, unread = false),
       )
     }
   }
@@ -346,15 +251,156 @@ class SidebarShellLogicTest {
       "Telegram",
       sessionListSubtitle(session.copy(hasActiveRun = false, status = "running"), fallback = sessionSourceLabel(session.key), activeRunLabel = "Working", nowMs = 1_000),
     )
-    assertNull(sidebarSessionActivity("running", lastRunError = null, hasActiveRun = false, unread = false))
-    assertNull(sidebarSessionActivity("done", lastRunError = null, hasActiveRun = true, unread = false))
-    assertEquals(SidebarSessionActivity.Running, sidebarSessionActivity("done", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Failed, sidebarSessionActivity("failed", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Running, sidebarSessionActivity("queued", null, false, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Queued, sidebarSessionActivity("queued", null, true, false, continuing = true))
-    assertEquals(SidebarSessionActivity.Queued, sidebarSessionActivity("queued", null, null, false))
-    assertNull(sidebarSessionActivity("queued", null, false, false))
-    assertEquals(SidebarSessionActivity.Unread, sidebarSessionActivity("queued", null, false, true))
+    assertNull(sessionSignal("running", lastRunError = null, hasActiveRun = false, unread = false))
+    assertNull(sessionSignal("done", lastRunError = null, hasActiveRun = true, unread = false))
+    assertEquals(SessionSignal.Working, sessionSignal("done", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Failed, sessionSignal("failed", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Working, sessionSignal("queued", null, false, false, continuing = true))
+    assertEquals(SessionSignal.Queued, sessionSignal("queued", null, true, false, continuing = true))
+    assertEquals(SessionSignal.Queued, sessionSignal("queued", null, null, false))
+    assertNull(sessionSignal("queued", null, false, false))
+    assertEquals(SessionSignal.Unread, sessionSignal("queued", null, false, true))
+  }
+
+  @Test
+  fun childSessionsNestUnderTheirListedParentInsteadOfTheirOwnRows() {
+    val parent = session("agent:main:dashboard:parent", 50)
+    val child = session("agent:main:subagent:child", 90).copy(parentSessionKey = parent.key)
+    val grandchild = session("agent:main:subagent:grandchild", 80).copy(spawnedBy = child.key)
+    val other = session("agent:main:dashboard:other", 40)
+
+    val presentation = sidebarSessionPresentation(listOf(parent, child, grandchild, other), emptyList())
+
+    assertEquals(listOf(parent.key, other.key), presentation.recent.map { it.key })
+    assertEquals(listOf(child.key), presentation.childrenByParent[parent.key].orEmpty().map { it.key })
+    assertEquals(listOf(grandchild.key), presentation.childrenByParent[child.key].orEmpty().map { it.key })
+    assertEquals(parent.key, presentation.rootKeyOf(grandchild.key))
+    assertEquals(
+      listOf(parent.key, child.key, grandchild.key, other.key),
+      presentation.withDescendants(presentation.recent).map { it.key },
+    )
+  }
+
+  @Test
+  fun explicitPlacementAndUnlistedParentsKeepChildSessionsAtTheTopLevel() {
+    val parent = session("agent:main:dashboard:parent", 10)
+    val pinnedChild = session("agent:main:subagent:pinned", 90, pinned = true).copy(parentSessionKey = parent.key)
+    val filedChild = session("agent:main:subagent:filed", 80, category = "Work").copy(parentSessionKey = parent.key)
+    val rootChild = session("agent:main:dashboard:root", 70).copy(parentSessionKey = parent.key, sidebarRoot = true)
+    val newChat =
+      session("agent:main:dashboard:new", 60).copy(parentSessionKey = parent.key, createdVia = "operator", spawnDepth = 0)
+    val orphan = session("agent:main:subagent:orphan", 50).copy(parentSessionKey = "agent:main:dashboard:unloaded")
+    val catalogChild = session("agent:main:subagent:catalog-child", 40).copy(parentSessionKey = "agent:main:catalog")
+    val catalogParent = session("agent:main:catalog", 30)
+
+    val presentation =
+      sidebarSessionPresentation(
+        listOf(parent, pinnedChild, filedChild, rootChild, newChat, orphan, catalogChild, catalogParent),
+        emptyList(),
+        excludedSessionKeys = setOf(catalogParent.key),
+      )
+
+    assertEquals(listOf(pinnedChild.key), presentation.pinned.map { it.key })
+    assertEquals(
+      listOf(filedChild.key),
+      presentation.groups
+        .single()
+        .entries
+        .map { it.key },
+    )
+    // A parent shown in its catalog section cannot adopt rows into Recent.
+    assertEquals(
+      listOf(rootChild.key, newChat.key, orphan.key, catalogChild.key, parent.key),
+      presentation.recent.map { it.key },
+    )
+    assertTrue(presentation.childrenByParent.isEmpty())
+  }
+
+  @Test
+  fun homeStaysOutOfTheListAndItsChildrenStayTopLevel() {
+    val home = session("agent:main:main", 10)
+    val conversation = session("agent:main:dashboard:work", 20).copy(parentSessionKey = home.key)
+    val legacyHome = session("main", 5)
+    val legacyChild = session("agent:main:subagent:legacy", 15).copy(spawnedBy = legacyHome.key)
+    val customHome = session("agent:main:custom-home", 1).copy(isMain = true)
+    val customChild = session("agent:main:subagent:custom", 25).copy(parentSessionKey = customHome.key)
+
+    val presentation = sidebarSessionPresentation(listOf(home, conversation, legacyHome, legacyChild, customHome, customChild), emptyList())
+
+    assertTrue(presentation.parentByKey.isEmpty())
+    assertEquals(
+      listOf(customChild.key, conversation.key, legacyChild.key),
+      presentation.recent.map { it.key },
+    )
+  }
+
+  @Test
+  fun aParentRanksByItsNewestChildActivity() {
+    val oldParent = session("agent:main:dashboard:old", 10)
+    val freshChild = session("agent:main:subagent:fresh", 100).copy(parentSessionKey = oldParent.key)
+    val newer = (1..3).map { session("agent:main:dashboard:newer-$it", 50 + it.toLong()) }
+
+    val presentation = sidebarSessionPresentation(listOf(oldParent, freshChild) + newer, emptyList())
+
+    assertEquals(oldParent.key, presentation.recent.first().key)
+    assertEquals(oldParent.key, sidebarSectionWindow(presentation.recent, visibleLimit = 1, activeSessionKey = "").rows.single().key)
+  }
+
+  @Test
+  fun aCollapsedSectionReportsWorkInItsSessionsHiddenChildren() {
+    val pinnedParent = session("agent:main:dashboard:pinned", 30, pinned = true)
+    val runningChild = session("agent:main:subagent:child", 20).copy(parentSessionKey = pinnedParent.key, status = "running")
+    val other = session("agent:main:dashboard:other", 10)
+    val presentation = sidebarSessionPresentation(listOf(pinnedParent, runningChild, other), emptyList())
+
+    assertEquals(SessionSignal.Working, presentation.hiddenSectionSignal(presentation.pinned))
+    assertNull(presentation.hiddenSectionSignal(presentation.recent))
+  }
+
+  @Test
+  fun aCollapsedParentReportsItsHiddenChildrensRequests() {
+    val parent = session("agent:main:dashboard:parent", 30)
+    val child = session("agent:main:subagent:child", 20).copy(parentSessionKey = parent.key)
+    val grandchild = session("agent:main:subagent:grandchild", 10).copy(parentSessionKey = child.key)
+    val presentation = sidebarSessionPresentation(listOf(parent, child, grandchild), emptyList())
+
+    assertEquals(listOf(parent.key, child.key, grandchild.key), presentation.attentionRows(parent, childrenExpanded = false).map { it.key })
+    assertEquals(listOf(parent.key), presentation.attentionRows(parent, childrenExpanded = true).map { it.key })
+  }
+
+  @Test
+  fun parentsStartCollapsedUnlessTheyHoldTheOpenSessionAndHonorTheUsersChoice() {
+    val parent = session("agent:main:dashboard:parent", 50)
+    val child = session("agent:main:subagent:child", 40).copy(parentSessionKey = parent.key)
+    val grandchild = session("agent:main:subagent:grandchild", 30).copy(parentSessionKey = child.key)
+    val presentation = sidebarSessionPresentation(listOf(parent, child, grandchild), emptyList())
+
+    assertFalse(presentation.childrenExpanded(parent.key, activeSessionKey = parent.key, emptyList(), emptyList()))
+    assertTrue(presentation.childrenExpanded(parent.key, activeSessionKey = grandchild.key, emptyList(), emptyList()))
+    assertFalse(presentation.childrenExpanded(parent.key, activeSessionKey = grandchild.key, emptyList(), listOf(parent.key)))
+    assertTrue(presentation.childrenExpanded(parent.key, activeSessionKey = "", listOf(parent.key), emptyList()))
+  }
+
+  @Test
+  fun collapsedParentsShowHiddenWorkAndUnreadChildrenButNotFailures() {
+    fun activityFor(vararg children: ChatSessionEntry): SessionSignal? {
+      val parent = session("parent", 100)
+      val rows = listOf(parent) + children.map { it.copy(parentSessionKey = parent.key) }
+      return sidebarSessionPresentation(rows, emptyList()).hiddenChildSignal(parent.key)
+    }
+    val idle = session("agent:main:subagent:idle", 10)
+
+    assertNull(activityFor(idle))
+    assertNull(activityFor(idle.copy(status = "failed", lastRunError = "boom")))
+    // A failed child shows its failure on its own row, so its unread flag does not fold up either.
+    assertNull(activityFor(idle.copy(status = "failed", unread = true)))
+    assertEquals(SessionSignal.Unread, activityFor(idle.copy(unread = true)))
+    val queued = session("agent:main:subagent:queued", 30).copy(status = "queued", hasActiveRun = true)
+    assertEquals(SessionSignal.Queued, activityFor(idle.copy(unread = true), queued))
+    assertEquals(
+      SessionSignal.Working,
+      activityFor(queued, session("agent:main:subagent:busy", 20).copy(status = "running")),
+    )
   }
 
   private fun agent(

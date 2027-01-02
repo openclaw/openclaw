@@ -1,14 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type {
-  GatewaySuspendPrepareResult,
-  GatewaySuspendResumeResult,
-} from "../../../packages/gateway-protocol/src/index.js";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { GatewaySuspendResumeResult } from "../../../packages/gateway-protocol/src/index.js";
 import { colorize, isRich, theme } from "../../../packages/terminal-core/src/theme.js";
 import type { OutputRuntimeEnv } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { formatCliCommand } from "../command-format.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import type { callGatewayFromCliWithTransport } from "../gateway-rpc.js";
 
 type SuspendRpcOpts = Parameters<typeof callGatewayFromCliWithTransport>[1];
@@ -20,7 +19,36 @@ type SuspendCliDeps = {
   runtime: OutputRuntimeEnv;
 };
 
+type ReadyPrepareReply = { status: "ready"; suspensionId: string; expiresAtMs: number };
+type DrainingPrepareReply = { status: "draining"; suspensionId: string; expiresAtMs: number };
+type BusyPrepareReply = {
+  status: "busy";
+  reason: string;
+  retryAfterMs: number;
+  activeCount: number;
+  blockers: Array<{ message: string }>;
+};
+
 const MIN_SUSPEND_POLL_DELAY_MS = 50;
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const isSuspensionId = (v: unknown): v is string => isText(v) && Array.from(v).length <= 128;
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v >= 0;
+const isExpiresAtMs = (v: unknown): v is number =>
+  isCount(v) && Number.isSafeInteger(v) && v <= 8.64e15;
+const isReadyPrepareReply = (v: unknown): v is ReadyPrepareReply =>
+  isRecord(v) &&
+  v.status === "ready" &&
+  isSuspensionId(v.suspensionId) &&
+  isExpiresAtMs(v.expiresAtMs);
+const isNonReadyPrepareReply = (v: unknown): v is DrainingPrepareReply | BusyPrepareReply =>
+  isRecord(v) &&
+  ((v.status === "draining" && isSuspensionId(v.suspensionId) && isExpiresAtMs(v.expiresAtMs)) ||
+    (v.status === "busy" &&
+      isText(v.reason) &&
+      isCount(v.retryAfterMs) &&
+      isCount(v.activeCount) &&
+      Array.isArray(v.blockers) &&
+      v.blockers.every((b) => isRecord(b) && typeof b.message === "string")));
 
 export async function runGatewaySuspend(
   options: {
@@ -50,52 +78,57 @@ export async function runGatewaySuspend(
       throw new Error("--wait is too large");
     }
   }
-  // The wait window is consumed by sleeps on the monotonic clock; the
-  // deadline must live there too, or a wall-clock step (NTP correction, VM
-  // resume) keeps issuing prepares past the operator-advertised --wait.
   const deadlineMs = waitMs === undefined ? undefined : monotonicNow() + waitMs;
   const maxAttempts = waitMs === undefined ? 1 : Math.ceil(waitMs / MIN_SUSPEND_POLL_DELAY_MS) + 1;
-  let latest: GatewaySuspendPrepareResult | undefined;
+  let latest: BusyPrepareReply | undefined;
   const signal = getAsyncWorkSignal();
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal?.aborted) {
       return;
     }
-    // A sleep can overshoot the deadline; never issue a prepare that could
-    // suspend the Gateway after the operator's advertised --wait window.
     if (attempt > 0 && deadlineMs !== undefined && monotonicNow() >= deadlineMs) {
       break;
     }
-    latest = (await deps.callGateway("gateway.suspend.prepare", options.rpcOpts, {
+    const reply = await deps.callGateway("gateway.suspend.prepare", options.rpcOpts, {
       requestId,
-    })) as GatewaySuspendPrepareResult;
-    if (latest.status === "ready") {
-      // A dispatched prepare may acquire a lease; retain its receipt even if
-      // interruption was accepted while the mutating request was in flight.
+    });
+    if (isReadyPrepareReply(reply)) {
       if (options.json) {
-        deps.runtime.writeJson({ ...latest, requestId });
+        deps.runtime.writeJson({ ...reply, requestId });
         return;
       }
       const rich = isRich();
       deps.runtime.log(colorize(rich, theme.success, "Gateway suspension prepared."));
-      deps.runtime.log(`${colorize(rich, theme.muted, "Suspension ID:")} ${latest.suspensionId}`);
+      deps.runtime.log(`${colorize(rich, theme.muted, "Suspension ID:")} ${reply.suspensionId}`);
       deps.runtime.log(
-        `${colorize(rich, theme.muted, "Expires:")} ${new Date(latest.expiresAtMs).toISOString()} (${latest.expiresAtMs} ms)`,
+        `${colorize(rich, theme.muted, "Expires:")} ${new Date(reply.expiresAtMs).toISOString()} (${reply.expiresAtMs} ms)`,
       );
       const port = options.rpcOpts.localPortOverride;
-      const command = `openclaw gateway resume ${latest.suspensionId}`;
-      deps.runtime.log(
-        `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
-      );
+      const command = `openclaw gateway resume ${reply.suspensionId}`;
+      if (options.rpcOpts.url?.trim()) {
+        deps.runtime.log(
+          `To resume this remote Gateway, run ${formatCliCommand(command)} with the same --url and authentication options used for suspend.`,
+        );
+      } else {
+        deps.runtime.log(
+          `Resume with: ${formatCliCommand(port === undefined ? command : `${command} --port ${port}`)}`,
+        );
+      }
       return;
     }
     if (signal?.aborted) {
       return;
     }
-    if (latest.status === "draining") {
+    if (!isNonReadyPrepareReply(reply)) {
+      throwExpectedCliError(
+        "The Gateway reply didn’t confirm whether it suspended. If you set --request-id, retry with the same ID. Otherwise, contact the Gateway admin.",
+      );
+    }
+    if (reply.status === "draining") {
       throw new Error("Gateway suspension unexpectedly entered drain mode");
     }
+    latest = reply;
 
     if (deadlineMs === undefined) {
       break;
@@ -116,7 +149,7 @@ export async function runGatewaySuspend(
     }
   }
 
-  if (!latest || latest.status !== "busy") {
+  if (!latest) {
     throw new Error("Gateway suspension polling ended without a result");
   }
   if (options.json) {
@@ -143,6 +176,11 @@ export async function runGatewayResume(
   const result = (await deps.callGateway("gateway.suspend.resume", options.rpcOpts, {
     suspensionId: options.suspensionId,
   })) as GatewaySuspendResumeResult;
+  if (typeof result?.resumed !== "boolean") {
+    throwExpectedCliError(
+      "The Gateway reply didn’t confirm whether it resumed. Try again, or contact the Gateway admin if the problem persists.",
+    );
+  }
   if (options.json) {
     deps.runtime.writeJson(result);
     return;

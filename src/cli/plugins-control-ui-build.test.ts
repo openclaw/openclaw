@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { chmodSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as backoff from "../infra/backoff.js";
 import {
   CONTROL_UI_PLUGIN_MAX_ASSETS,
   readPluginControlUiAssets,
@@ -75,7 +77,6 @@ describe("plugin build manifest publication", () => {
     "creates a manifest under isolated umask $mask",
     async ({ mask, expectedMode }) => {
       const rootDir = tempDirs.make("openclaw-build-manifest-");
-      // umask is process-wide; keep it out of the shared Vitest worker.
       const stdout = execNodeEvalSync(
         `import fs from "node:fs/promises";
 import { writePluginBuildManifest } from ${JSON.stringify(new URL("./plugins-control-ui-build.ts", import.meta.url).href)};
@@ -110,11 +111,22 @@ describe("native plugin browser builds", () => {
       const manifestPath = path.join(project.rootDir, "openclaw.plugin.json");
       const settingsViews =
         authoredUi === "channel-settings"
-          ? [{ section: "channels", panel: "detail", channelId: "custom" }]
+          ? [
+              {
+                section: "channels",
+                panel: "detail",
+                channelId: "custom",
+                settings: { "channels.custom.token": { label: "Token" } },
+              },
+            ]
           : authoredUi === "settings-only"
             ? [
-                { section: "memory", panel: "overview" },
-                { section: "memory", panel: "memories" },
+                {
+                  section: "memory",
+                  panel: "overview",
+                  settings: { "plugin.fixture.status.*": { label: "Status" } },
+                },
+                { section: "memory", panel: "memories", settings: {} },
               ]
             : undefined;
       const authored = {
@@ -126,6 +138,8 @@ describe("native plugin browser builds", () => {
           ? {
               controlUi: {
                 entry: "dist/control-ui/authored/index.js",
+                panelIcon: "assets/panel.svg",
+                navigationIcon: "assets/nav.svg",
                 ...(settingsViews
                   ? {
                       activation: "settings-only",
@@ -136,7 +150,7 @@ describe("native plugin browser builds", () => {
             }
           : {}),
       };
-      const original = JSON.stringify(authored, null, 2);
+      const original = `// Authored native manifest\n${JSON.stringify(authored, null, 2)}\n`;
       await fs.writeFile(manifestPath, original);
       execFileSync(
         process.execPath,
@@ -153,6 +167,8 @@ describe("native plugin browser builds", () => {
       const generated = await readJson(project.rootDir, "dist/openclaw.plugin.json");
       expect(generated.controlUi.activation).toBe(settingsViews ? "settings-only" : undefined);
       expect(generated.controlUi.settingsViews).toEqual(settingsViews);
+      expect(generated.controlUi.panelIcon).toBe(authoredUi ? "assets/panel.svg" : undefined);
+      expect(generated.controlUi.navigationIcon).toBe(authoredUi ? "assets/nav.svg" : undefined);
       expect(await buildPluginControlUi({ ...project, check: true })).toEqual(generated.controlUi);
       generated.id = "previous-name";
       generated.configSchema = { type: "object", properties: {} };
@@ -170,7 +186,12 @@ describe("native plugin browser builds", () => {
     },
   );
 
-  it("preserves esbuild's existing non-Solid JSX compilation", async () => {
+  it("requires author-installed compilers without replacing existing builds", async () => {
+    const missing = await fixture();
+    await fs.unlink(path.join(missing.rootDir, "node_modules/esbuild"));
+    const failure = buildPluginControlUi(missing);
+    await expect(failure).rejects.toHaveProperty("humanOutput");
+    await expect(failure).rejects.toHaveProperty("cause.code", "MODULE_NOT_FOUND");
     const project = await fixture();
     await writeFiles(project.rootDir, {
       "renderer.js":
@@ -182,6 +203,16 @@ describe("native plugin browser builds", () => {
     const declaration = await buildPluginControlUi(project);
     const built = await browserModule(project.rootDir, declaration.entry);
     expect(built.view).toEqual({ tag: "p", props: null, children: ["Existing JSX"] });
+    await writeFiles(project.rootDir, {
+      "view.tsx": "/** @jsxImportSource @solidjs/web */\nexport const view = <p>Ready</p>;",
+      [project.source]: 'export * from "./view.tsx";',
+    });
+    await expect(buildPluginControlUi(project)).rejects.toThrow(
+      "Install @solidjs/compiler in this plugin's devDependencies",
+    );
+    expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([
+      path.basename(path.dirname(declaration.entry)),
+    ]);
   });
 
   it("bundles a Solid TSX view with reactive updates and owned disposal", async () => {
@@ -216,7 +247,6 @@ export function mount(container: HTMLElement, context: { props: { label: string 
 export { flush };
 `,
     );
-    // A plain TS entry must also discover TSX modules imported by the plugin.
     await write(project.rootDir, project.source, 'export * from "./view.tsx";');
     const declaration = await buildPluginControlUi(project);
     const dom = new JSDOM("<body><main></main></body>");
@@ -248,21 +278,6 @@ export { flush };
     }
   });
 
-  it("requires the author-installed Solid compiler only for opted-in TSX", async () => {
-    const project = await fixture();
-    const first = await buildPluginControlUi(project);
-    await writeFiles(project.rootDir, {
-      "view.tsx": "/** @jsxImportSource @solidjs/web */\nexport const view = <p>Ready</p>;",
-      [project.source]: 'export * from "./view.tsx";',
-    });
-    await expect(buildPluginControlUi(project)).rejects.toThrow(
-      "Install @solidjs/compiler in this plugin's devDependencies",
-    );
-    expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([
-      path.basename(path.dirname(first.entry)),
-    ]);
-  });
-
   it("removes unused dependency loaders without treating text as imports", async () => {
     const project = await fixture();
     await writeFiles(project.rootDir, {
@@ -282,9 +297,7 @@ export { flush };
       [project.source]: 'export const loadPage = () => import("./page.js");',
     });
     await expect(buildPluginControlUi(project)).rejects.toThrow("will not be bundled");
-    await expect(fs.access(path.join(project.rootDir, "dist/control-ui"))).rejects.toThrow(
-      "ENOENT",
-    );
+    await expect(fs.readdir(project.rootDir)).resolves.not.toContain("dist");
   });
 
   it.each([
@@ -296,12 +309,11 @@ export { flush };
   ])("rejects a retained external $name", async ({ source }) => {
     const project = await fixture();
     await write(project.rootDir, project.source, source);
-    await expect(buildPluginControlUi(project)).rejects.toThrow(
-      "must bundle their browser dependencies",
-    );
-    await expect(fs.access(path.join(project.rootDir, "dist/control-ui"))).rejects.toThrow(
-      "ENOENT",
-    );
+    const reason = "must bundle their browser dependencies";
+    const failed = buildPluginControlUi(project);
+    await expect(failed).rejects.toThrow(reason);
+    await expect(failed).rejects.toHaveProperty("humanOutput", expect.stringContaining(reason));
+    await expect(fs.readdir(project.rootDir)).resolves.not.toContain("dist");
   });
 
   it("publishes complete immutable generations and detects stale source", async () => {
@@ -313,6 +325,23 @@ export { flush };
     expect(await buildPluginControlUi(project)).toEqual(first);
     expect(await buildPluginControlUi({ ...project, check: true })).toEqual(first);
     const generation = path.join(project.rootDir, path.dirname(first.entry));
+    const build = (check = false) => buildPluginControlUi({ ...project, check });
+    const expectModified = (entry: string) => {
+      const directory = path.posix.dirname(entry);
+      const message = `An immutable Control UI build was modified. Remove ${directory} and rebuild.`;
+      return assert.rejects(build(), { message, humanOutput: message });
+    };
+    for (const added of ["extra.js", "index.css/child.js", null]) {
+      if (added !== "extra.js") {
+        await fs.unlink(path.join(generation, "index.css"));
+      }
+      await writeFiles(generation, added ? { [added]: "" } : {});
+      await assert.rejects(build(true), { humanOutput: /missing or stale/ });
+      await expectModified(first.entry);
+      await fs.rm(generation, { recursive: true });
+      expect(await build()).toEqual(first);
+      expect(await build(true)).toEqual(first);
+    }
     const chunks = (await fs.readdir(generation)).filter((name) => name.startsWith("chunk-"));
     expect(chunks.length).toBeGreaterThan(0);
     const admitted = await readPluginControlUiAssets(project.rootDir, first);
@@ -331,7 +360,8 @@ export { flush };
       "updated dependency",
       "glob dependency",
     ]);
-    // A fresh process must still resolve the previous generation's relative chunks.
+    await fs.unlink(path.join(project.rootDir, changedChunk.entry));
+    await expectModified(changedChunk.entry);
     expect(
       JSON.parse(
         execNodeEvalSync(
@@ -369,11 +399,52 @@ export { flush };
     );
   });
 
+  it.each(["EPERM", "EBUSY", "EACCES"])(
+    "publishes a complete generation after a transient Windows %s rename denial",
+    async (code) => {
+      const project = { ...(await fixture()), platform: "win32" as const };
+      const denial = Object.assign(new Error("scanner holds staging"), { code });
+      vi.spyOn(fs, "rename").mockRejectedValueOnce(denial);
+      const sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue();
+
+      const published = await buildPluginControlUi(project);
+      expect(await buildPluginControlUi({ ...project, check: true })).toEqual(published);
+      expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([
+        path.basename(path.dirname(published.entry)),
+      ]);
+      expect(sleep.mock.calls).toEqual([[100]]);
+    },
+  );
+
+  it.each([
+    { platform: "win32", code: "EPERM", attempts: 6 },
+    { platform: "win32", code: "EBUSY", attempts: 6 },
+    { platform: "win32", code: "EACCES", attempts: 6 },
+    { platform: "win32", code: "ENOSPC", attempts: 1 },
+    { platform: "linux", code: "EPERM", attempts: 1 },
+    { platform: "linux", code: "EBUSY", attempts: 1 },
+    { platform: "darwin", code: "EACCES", attempts: 1 },
+  ] as const)(
+    "cleans staging and preserves $platform $code after $attempts attempts",
+    async ({ platform, code, attempts }) => {
+      const project = { ...(await fixture()), platform };
+      const denial = Object.assign(new Error("rename denied"), { code });
+      const rename = vi.spyOn(fs, "rename").mockRejectedValue(denial);
+      const sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue();
+
+      await expect(buildPluginControlUi(project)).rejects.toBe(denial);
+      expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([]);
+      expect(rename).toHaveBeenCalledTimes(attempts);
+      expect(sleep.mock.calls).toEqual(attempts === 6 ? [[100], [200], [400], [800], [1600]] : []);
+    },
+  );
+
   it("reuses a Windows build collision only when every asset matches", async () => {
-    const project = await fixture();
+    const project = { ...(await fixture()), platform: "win32" as const };
     const first = await buildPluginControlUi(project);
     const collision = Object.assign(new Error("directory already exists"), { code: "EPERM" });
     vi.spyOn(fs, "rename").mockRejectedValue(collision);
+    const sleep = vi.spyOn(backoff, "sleepWithAbort").mockResolvedValue();
 
     expect(await buildPluginControlUi(project)).toEqual(first);
     assert.ok(first.styles?.[0]);
@@ -386,7 +457,6 @@ export { flush };
       await fs.chmod(stylesheet, 0o600);
       await fs.chmod(script, 0o600);
     }
-    // CSS sorts before JavaScript; reject the later mismatch before normalizing either file.
     await fs.writeFile(script, "export const tampered = true;");
     await expect(buildPluginControlUi(project)).rejects.toThrow(
       "immutable Control UI build was modified",
@@ -405,15 +475,13 @@ export { flush };
     expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([
       path.basename(path.dirname(first.entry)),
     ]);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
-  // Windows chmod only toggles the read-only attribute, so exact POSIX mode bits
-  // are asserted where the Gateway can actually run as a different UID.
   it.skipIf(process.platform === "win32")(
     "normalizes fresh and validated browser generation permissions",
     async () => {
       const project = await fixture();
-      // A restrictive umask on the build host leaves the parent owner-only as well.
       const generations = path.join(project.rootDir, "dist/control-ui");
       await fs.mkdir(generations, { recursive: true, mode: 0o700 });
       const first = await buildPluginControlUi(project);
@@ -428,8 +496,12 @@ export { flush };
       const assets = (await fs.readdir(generation)).map((name) => path.join(generation, name));
       const originalAssets = await Promise.all(assets.map((file) => fs.readFile(file)));
       expect(await Promise.all(assets.map(modeOf))).toEqual(assets.map(() => "644"));
+      if (process.getuid?.() !== 0) {
+        await fs.chmod(stylesheet, 0o000);
+        const failed = buildPluginControlUi(project).finally(() => chmodSync(stylesheet, 0o644));
+        await assert.rejects(failed, { code: "EACCES" });
+      }
 
-      // A generation published by an earlier build stays reusable and is normalized in place.
       await fs.chmod(generations, 0o700);
       await fs.chmod(generation, 0o700);
       await Promise.all(assets.map((file) => fs.chmod(file, 0o600)));
@@ -504,7 +576,9 @@ export { flush };
       path.join(project.rootDir, project.source),
       `export { loadDependency } from "./runtime/${file}";\n`,
     );
-    await expect(buildPluginControlUi(project)).rejects.toThrow(diagnostic);
+    const failed = buildPluginControlUi(project);
+    await expect(failed).rejects.toThrow(diagnostic);
+    await expect(failed).rejects.toHaveProperty("humanOutput", expect.stringContaining(diagnostic));
     expect(await fs.readFile(manifestPath, "utf8")).toBe(manifest);
     expect(await fs.readdir(path.join(project.rootDir, "dist/control-ui"))).toEqual([
       path.basename(path.dirname(first.entry)),

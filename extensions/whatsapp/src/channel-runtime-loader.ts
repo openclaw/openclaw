@@ -10,8 +10,6 @@ export async function readWhatsAppAccountLinkState(
   return state === "unstable" ? "unknown" : state;
 }
 
-// Source-loaded entry points must share this promise. Preloading auth-store keeps
-// Jiti from exposing its partially evaluated exports through channel.runtime.
 export const loadWhatsAppChannelRuntime = createLazyRuntimeModule(async () => {
   await loadWhatsAppAuthStore();
   return await import("./channel.runtime.js");
