@@ -1,70 +1,28 @@
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { formatConfigPatchPath, isMergePatchObjectKeyAllowed } from "./patch-replace-paths.js";
-import type { ModelDefinitionConfig } from "./types.models.js";
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
+import {
+  getConfigModelIdNormalizationPolicies,
+  getProviderModelId,
+  recordConfigModelIdNormalizationPolicies,
+  selectConfiguredProviderModelRows,
+} from "./model-provider-rows.js";
+import { projectRuntimeChangesOntoSource } from "./runtime-value-projection.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
-export function projectRuntimeChangesOntoSource(
-  sourceConfig: unknown,
-  runtimeConfig: unknown,
-  nextConfig: unknown,
-  options: { pruneUnauthoredDeletions?: boolean } = {},
-): unknown {
-  const absent = Symbol("absent config value");
-  const unchanged = Symbol("unchanged config value");
-  const project = (
-    source: unknown,
-    runtime: unknown,
-    candidate: unknown,
-    path: string,
-    prune: boolean,
-  ): unknown => {
-    if (isDeepStrictEqual(runtime, candidate)) {
-      return unchanged;
-    }
-    if (!isRecord(candidate)) {
-      return candidate;
-    }
-    const sourceRecord = isRecord(source) ? source : {};
-    const runtimeRecord = isRecord(runtime) ? runtime : {};
-    const projected = { ...sourceRecord };
-    const pruneChildren =
-      prune && (source === undefined || isRecord(source)) && Object.keys(candidate).length > 0;
-    let changed = !isRecord(runtime);
-    for (const key of new Set([...Object.keys(runtimeRecord), ...Object.keys(candidate)])) {
-      const sourceValue = Object.hasOwn(sourceRecord, key) ? sourceRecord[key] : undefined;
-      const value = Object.hasOwn(candidate, key)
-        ? project(
-            sourceValue,
-            Object.hasOwn(runtimeRecord, key) ? runtimeRecord[key] : absent,
-            candidate[key],
-            formatConfigPatchPath(path, key),
-            pruneChildren,
-          )
-        : absent;
-      if (value === unchanged || (value === absent && pruneChildren && sourceValue === undefined)) {
-        continue;
-      }
-      changed = true;
-      if (!isMergePatchObjectKeyAllowed(key, path)) {
-        continue;
-      }
-      if (value === absent) {
-        delete projected[key];
-      } else {
-        projected[key] = value;
-      }
-    }
-    return changed ? projected : unchanged;
-  };
-  const projected = project(
-    sourceConfig,
-    runtimeConfig,
-    nextConfig,
-    "",
-    options.pruneUnauthoredDeletions === true,
-  );
-  return structuredClone(projected === unchanged ? sourceConfig : projected);
+export { projectRuntimeChangesOntoSource } from "./runtime-value-projection.js";
+
+function providerKeepsSavedSettings(
+  savedProvider: ModelProviderConfig,
+  writtenProvider: ModelProviderConfig,
+): boolean {
+  const settings = (provider: ModelProviderConfig) => ({
+    ...provider,
+    baseUrl: normalizeCatalogRouteBaseUrl(provider.baseUrl),
+    models: undefined,
+  });
+  return isDeepStrictEqual(settings(savedProvider), settings(writtenProvider));
 }
 
 export function projectSetupConfigChanges(
@@ -72,24 +30,61 @@ export function projectSetupConfigChanges(
   base: OpenClawConfig,
   candidate: OpenClawConfig,
 ): OpenClawConfig {
+  const normalizationPolicies =
+    getConfigModelIdNormalizationPolicies(base) ??
+    getConfigModelIdNormalizationPolicies(current) ??
+    getConfigModelIdNormalizationPolicies(candidate);
   // SAFETY: All three inputs are typed configs; projection only copies their values at the same paths.
   const next = projectRuntimeChangesOntoSource(current, base, candidate) as OpenClawConfig;
+  recordConfigModelIdNormalizationPolicies(next, normalizationPolicies);
   for (const [id, provider] of Object.entries(next.models?.providers ?? {})) {
-    const saved = current.models?.providers?.[id]?.models;
+    const savedProvider = current.models?.providers?.[id];
+    const saved = savedProvider?.models;
     const before = base.models?.providers?.[id]?.models;
     const after = candidate.models?.providers?.[id]?.models;
-    if (!saved || !before || !after || isDeepStrictEqual(before, after)) {
+    if (
+      !savedProvider ||
+      !Array.isArray(saved) ||
+      !Array.isArray(after) ||
+      !Array.isArray(provider.models) ||
+      isDeepStrictEqual(before, after)
+    ) {
       continue;
     }
-    const savedById = new Map(saved.map((row) => [row.id, row]));
-    const baseById = new Map(before.map((row) => [row.id, row]));
+    const normalizeModelId = (rawId: string) =>
+      normalizeConfiguredProviderCatalogModelId(id, rawId, normalizationPolicies) || rawId;
+    const { normalizedIds, selectedRows: savedById } = selectConfiguredProviderModelRows(
+      saved,
+      normalizeModelId,
+    );
+    const resolveSavedModelKey = (rawId: string) =>
+      savedById.has(rawId) ? rawId : (normalizedIds.get(rawId) ?? normalizeModelId(rawId));
+    const { selectedRows: baseById } = selectConfiguredProviderModelRows(
+      Array.isArray(before) ? before : [],
+      resolveSavedModelKey,
+    );
+    const activeIds = new Set<string>();
     provider.models = provider.models.map((row) => {
-      const source = savedById.get(row.id);
-      const baseline = baseById.get(row.id);
+      const rawId = getProviderModelId(row)?.trim();
+      const key = rawId ? resolveSavedModelKey(rawId) : row?.id;
+      if (key) {
+        activeIds.add(key);
+      }
+      const source = rawId ? savedById.get(key) : undefined;
+      const baseline = rawId ? baseById.get(key) : undefined;
       return source && baseline
         ? (projectRuntimeChangesOntoSource(source, baseline, row) as ModelDefinitionConfig) // SAFETY: Same model ID and field types in all three rows.
         : row;
     });
+    if (!providerKeepsSavedSettings(savedProvider, provider)) {
+      continue;
+    }
+    for (const [key, model] of savedById) {
+      if (!baseById.has(key) && !activeIds.has(key)) {
+        provider.models.push(structuredClone(model));
+        activeIds.add(key);
+      }
+    }
   }
   return next;
 }

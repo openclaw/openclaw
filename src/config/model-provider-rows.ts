@@ -1,4 +1,5 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import type { ManifestModelIdNormalizationProvider } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   modelTransportRoutesMatch,
@@ -6,7 +7,7 @@ import {
 } from "../agents/model-compat-catalog.js";
 import { mergeModelCost } from "./model-cost.js";
 import { copySelectedOmlxDefaults } from "./omlx-model-defaults.js";
-import { projectRuntimeChangesOntoSource } from "./source-value-projection.js";
+import { projectRuntimeChangesOntoSource } from "./runtime-value-projection.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 
 type ModelThinking = Pick<ModelDefinitionConfig, "thinkingLevelMap" | "compat">;
@@ -21,6 +22,32 @@ type ThinkingSeed = {
 const catalogSeeds = new WeakMap<object, ThinkingSeed>();
 const defaultedReasoningRows = new WeakSet<object>();
 const defaultedInputValues = new WeakMap<object, readonly string[]>();
+const configModelIdNormalizationPolicies = new WeakMap<
+  object,
+  ReadonlyMap<string, ManifestModelIdNormalizationProvider>
+>();
+
+export function recordConfigModelIdNormalizationPolicies(
+  target: unknown,
+  policies: ReadonlyMap<string, ManifestModelIdNormalizationProvider> | undefined,
+): void {
+  if (!target || typeof target !== "object" || policies === undefined) {
+    return;
+  }
+  configModelIdNormalizationPolicies.set(target, policies);
+}
+
+export function getConfigModelIdNormalizationPolicies(
+  target: unknown,
+): ReadonlyMap<string, ManifestModelIdNormalizationProvider> | undefined {
+  return target && typeof target === "object"
+    ? configModelIdNormalizationPolicies.get(target)
+    : undefined;
+}
+
+export function copyConfigModelIdNormalizationPolicies(source: unknown, target: unknown): void {
+  recordConfigModelIdNormalizationPolicies(target, getConfigModelIdNormalizationPolicies(source));
+}
 
 export function recordDefaultedReasoning(row: object): void {
   defaultedReasoningRows.add(row);
@@ -151,6 +178,7 @@ function modelProviders(value: unknown) {
 }
 
 export function copyConfiguredModelDefaults(source: unknown, clone: unknown) {
+  copyConfigModelIdNormalizationPolicies(source, clone);
   const providers = modelProviders(source);
   const copies = modelProviders(clone);
   if (!providers || !copies) {
@@ -212,14 +240,15 @@ export function mergeNormalizedProviderModel(
   return merged;
 }
 
-export function materializeConfiguredProviderModelRows<
-  T extends Pick<ModelProviderConfig, "models"> & ModelTransportRoute,
->(provider: T, normalizeModelId: (id: string) => string, providerId?: string): T {
-  if (!Array.isArray(provider.models) || provider.models.length === 0) {
-    return provider;
-  }
+export function selectConfiguredProviderModelRows(
+  models: readonly ModelDefinitionConfig[],
+  normalizeModelId: (id: string) => string,
+): {
+  normalizedIds: Map<string, string>;
+  selectedRows: Map<string, ModelDefinitionConfig>;
+} {
   const exactRows = new Map<string, ModelDefinitionConfig>();
-  for (const model of provider.models) {
+  for (const model of models) {
     const id = getProviderModelId(model)?.trim();
     if (id) {
       const existing = exactRows.get(id);
@@ -235,6 +264,19 @@ export function materializeConfiguredProviderModelRows<
       selectedRows.set(normalized, exactRows.get(normalized) ?? model);
     }
   }
+  return { normalizedIds, selectedRows };
+}
+
+export function materializeConfiguredProviderModelRows<
+  T extends Pick<ModelProviderConfig, "models"> & ModelTransportRoute,
+>(provider: T, normalizeModelId: (id: string) => string, providerId?: string): T {
+  if (!Array.isArray(provider.models) || provider.models.length === 0) {
+    return provider;
+  }
+  const { normalizedIds, selectedRows } = selectConfiguredProviderModelRows(
+    provider.models,
+    normalizeModelId,
+  );
   const seen = new Set<string>();
   const models = provider.models.flatMap((model) => {
     const rawId = getProviderModelId(model);

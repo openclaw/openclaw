@@ -8,6 +8,7 @@ import {
   applyModelDefaults,
   applySessionDefaults,
 } from "./defaults.js";
+import { copyConfigModelIdNormalizationPolicies } from "./model-provider-rows.js";
 import { normalizeExecSafeBinProfilesInConfig } from "./normalize-exec-safe-bin.js";
 import { captureConfigResolutionFactsThroughRewrite } from "./resolution-facts.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
@@ -40,10 +41,11 @@ export function materializeRuntimeConfig(
   next = applySessionDefaults(next);
   next = applyAgentDefaults(next);
   next = applyContextPruningDefaults(next, options);
-  next = applyModelDefaults(next, {
+  const modelNormalized = applyModelDefaults(next, {
     manifestRegistry: options.manifestRegistry,
     loadManifestRegistry: options.loadManifestRegistry,
   });
+  next = modelNormalized;
   next = normalizeTalkConfig(next);
   next = projectSkillWorkshopPluginPolicy(next).config;
   function normalizeAny(key: string | undefined, value: unknown): unknown {
@@ -73,5 +75,7 @@ export function materializeRuntimeConfig(
   normalizeAny(undefined, next);
   normalizeExecSafeBinProfilesInConfig(next);
   carryResolutionFacts(next);
-  return asRuntimeConfig(next.agents?.entries ? attachAgentListProjection(next) : next);
+  const runtimeConfig = next.agents?.entries ? attachAgentListProjection(next) : next;
+  copyConfigModelIdNormalizationPolicies(modelNormalized, runtimeConfig);
+  return asRuntimeConfig(runtimeConfig);
 }

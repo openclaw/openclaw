@@ -35,6 +35,7 @@ import {
 } from "./model-input.js";
 import {
   materializeConfiguredProviderModelRows,
+  recordConfigModelIdNormalizationPolicies,
   recordDefaultedInput,
   recordDefaultedReasoning,
   recordModelThinkingDefaults,
@@ -237,9 +238,12 @@ export function applyModelDefaults(
 ): OpenClawConfig {
   const providerConfig = cfg.models?.providers;
   const nextProviders = { ...providerConfig };
+  let modelIdNormalizationPolicies = options.manifestRegistry
+    ? collectManifestModelIdNormalizationPolicies(options.manifestRegistry.plugins)
+    : undefined;
   if (providerConfig) {
     const manifestRegistry = options.manifestRegistry ?? options.loadManifestRegistry?.();
-    const modelIdNormalizationPolicies = manifestRegistry
+    modelIdNormalizationPolicies = manifestRegistry
       ? collectManifestModelIdNormalizationPolicies(manifestRegistry.plugins)
       : undefined;
     const catalogProviders = new Set(Object.keys(providerConfig).map(normalizeProviderId));
@@ -478,11 +482,13 @@ export function applyModelDefaults(
     agents.defaults = nextAgent;
   }
 
-  return {
+  const nextConfig = {
     ...cfg,
     ...(providerConfig ? { models: { ...cfg.models, providers: nextProviders } } : {}),
     ...(agents ? { agents } : {}),
   };
+  recordConfigModelIdNormalizationPolicies(nextConfig, modelIdNormalizationPolicies);
+  return nextConfig;
 }
 
 export function applyAgentDefaults(cfg: OpenClawConfig): OpenClawConfig {

@@ -4,6 +4,7 @@ import { observeConfigSnapshot } from "./io.observe.js";
 import type { NormalizedConfigIoDeps } from "./io.read.types.js";
 import type { ReadConfigFileSnapshotInternalResult } from "./io.types.js";
 import { asResolvedSourceConfig, asRuntimeConfig } from "./materialize.js";
+import { copyConfigModelIdNormalizationPolicies } from "./model-provider-rows.js";
 import { setConfigResolutionFacts, type ConfigResolutionFacts } from "./resolution-facts.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
@@ -31,6 +32,8 @@ export function createConfigFileSnapshot(
   const sourceConfig = asResolvedSourceConfig(params.sourceConfig);
   setDeferredPluginMigrationConfigFacts(sourceConfig, params.deferredPluginMigrations);
   const runtimeConfig = asRuntimeConfig(params.runtimeConfig);
+  copyConfigModelIdNormalizationPolicies(runtimeConfig, sourceConfigBeforeMigrations);
+  copyConfigModelIdNormalizationPolicies(runtimeConfig, sourceConfig);
   if (params.resolutionFacts !== undefined) {
     setConfigResolutionFacts(sourceConfigBeforeMigrations, params.resolutionFacts);
     setConfigResolutionFacts(sourceConfig, params.resolutionFacts);
