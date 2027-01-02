@@ -1,6 +1,4 @@
 # Model profile debt by rule and path. Shrink with node scripts/check-model-profiles-lint.mts --prune.
-no-empty-profile-spec extensions/anthropic/model-profiles/opus-5-6.yml	1
-no-empty-profile-spec extensions/anthropic/model-profiles/opus-5.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock-mantle/model-profiles/claude-effort.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock/model-profiles/claude.yml	1
 no-scalar-leaf-wrapper extensions/amazon-bedrock/model-profiles/ergo.yml	1
@@ -80,7 +78,7 @@ no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-5-4.yml	1
 no-scalar-leaf-wrapper extensions/zai/model-profiles/glm-binary.yml	1
 profile-leaf-count-ratchet extensions/amazon-bedrock-mantle/model-profiles	1
 profile-leaf-count-ratchet extensions/amazon-bedrock/model-profiles	2
-profile-leaf-count-ratchet extensions/anthropic/model-profiles	11
+profile-leaf-count-ratchet extensions/anthropic/model-profiles	9
 profile-leaf-count-ratchet extensions/baseten/model-profiles	3
 profile-leaf-count-ratchet extensions/deepinfra/model-profiles	1
 profile-leaf-count-ratchet extensions/deepseek/model-profiles	4
