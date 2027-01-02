@@ -263,8 +263,7 @@ async function persistRunningSessions(
                 ? { kind: "unavailable", reason: "no-source" }
                 : session.operatorSource,
               sourcePolicy: recoverRetainedRequester ? undefined : session.sourcePolicy,
-              ...(session.answerInChat &&
-                !recoverRetainedRequester && { route: { channel: INTERNAL_MESSAGE_CHANNEL } }),
+              route: recoverRetainedRequester ? undefined : session.route,
             });
             replacements.push({ sessionKey, entry: { ...entry, resumeAfterRestart: marker } });
             const notice =

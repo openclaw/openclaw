@@ -203,13 +203,22 @@ it("preserves accepted user work while an automation backend is detached between
     }
   }));
 
-it.each([
-  { answerInChat: true, route: { channel: "webchat" } },
-  { answerInChat: false, route: undefined },
-  { answerInChat: undefined, route: undefined },
-])(
-  "retains the exact chat requester after a late restart terminal arrives ($answerInChat)",
-  ({ answerInChat, route }) =>
+it.each(
+  [true, false].flatMap((savedFirst) => [
+    { savedFirst, message: "command", answerInChat: true, route: { channel: "webchat" } },
+    { savedFirst, message: "command with delivery", answerInChat: false, route: undefined },
+    { savedFirst, message: "channel message", answerInChat: undefined, route: undefined },
+    {
+      savedFirst,
+      message: "command joined by a channel message",
+      answerInChat: true,
+      joined: true,
+      route: undefined,
+    },
+  ]),
+)(
+  "keeps the requester and answer destination of a $message (saved before the turn ended: $savedFirst)",
+  ({ savedFirst, answerInChat, joined, route }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       setRuntimeConfigSnapshot({});
       const requester = await recoveryFixture(
@@ -252,17 +261,35 @@ it.each([
       bindSessionControllerSource(input, source);
       attachSessionControllerInputOperation(source, operation);
       const claim = input.claim!;
+      if (joined) {
+        const channelSource = createQueueTestRun(
+          { prompt: "Also this.", operatorAuthority: requester.sourceAuthority },
+          scope,
+        );
+        bindSessionControllerSource(
+          reserveSessionControllerSource(scope.sessionKey, {
+            target,
+            policy: { mode: "followup" },
+          }),
+          channelSource,
+        );
+        attachSessionControllerInputOperation(channelSource, operation);
+      }
+      const operatorSource = joined
+        ? { kind: "unavailable", reason: "no-source" }
+        : { kind: "gateway", snapshot: requester.snapshot };
 
       try {
         markGatewayRestartDraining();
-        await persistRunningSessionsForRestart({ cfg: {} });
-        expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual({
-          kind: "gateway",
-          snapshot: requester.snapshot,
-        });
-        operation.complete();
-        releaseSessionControllerClaim(claim);
-        await claim.settlement.promise;
+        if (savedFirst) {
+          await persistRunningSessionsForRestart({ cfg: {} });
+          expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.operatorSource).toEqual(
+            operatorSource,
+          );
+          operation.complete();
+          releaseSessionControllerClaim(claim);
+          await claim.settlement.promise;
+        }
 
         await persistGatewaySessionLifecycleEvent({
           sessionKey: scope.sessionKey,
@@ -283,8 +310,8 @@ it.each([
         });
 
         expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart).toMatchObject({
-          sourceRunId: runId,
-          operatorSource: { kind: "gateway", snapshot: requester.snapshot },
+          ...(!joined && { sourceRunId: runId }),
+          operatorSource,
         });
         expect(loadExactSessionEntry(scope)?.entry.resumeAfterRestart?.route).toEqual(route);
       } finally {

@@ -74,10 +74,7 @@ export type SessionIdentity = {
   chatRecorder?: UserTurnTranscriptRecorder;
   independentRuns?: Map<string, IndependentExecution>;
   completionInput?: true;
-  operatorSource?: NonNullable<InternalSessionEntry["resumeAfterRestart"]>["operatorSource"];
-  sourcePolicy?: unknown;
-  answerInChat?: boolean;
-};
+} & Partial<NonNullable<ReturnType<typeof captureSessionRestartSource>>>;
 
 export function resolveRestartSelectionForWrite(
   session: SessionIdentity,
@@ -248,7 +245,7 @@ export async function selectLiveRestartResumeSessions(
     if (independentSource && input.needsResume !== false) {
       selected.operatorSource = operatorSource;
       selected.sourcePolicy = input.sourcePolicy;
-      selected.answerInChat = input.answerInChat;
+      selected.route = input.route;
       selected.interruptedOperation = input.interruptedOperation;
       selected.chatRecorder = input.chatRecorder;
       selected.completionInput = input.completionInput;
@@ -322,7 +319,6 @@ export async function selectLiveRestartResumeSessions(
         ? { completionInput: true as const }
         : {}),
       directChat: Boolean(directChat),
-      answerInChat: input && claim?.inputs.every((item) => item.sourceAdapter?.answerInChat),
       scheduledAutomation,
       needsResume,
     });
