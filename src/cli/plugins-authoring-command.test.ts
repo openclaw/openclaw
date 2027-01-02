@@ -23,6 +23,7 @@ import {
 import {
   buildToolPluginManifest,
   buildToolPluginPackageManifest,
+  validatePackageEntry,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
 import { runPluginsPackCommand } from "./plugins-feature-artifact.js";
@@ -294,6 +295,55 @@ describe("plugin authoring commands", () => {
     expect(writeJson).toHaveBeenCalledWith({ valid: true, pluginId: "valid-json", errors: [] });
     expect(log).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
+  });
+
+  it("accepts relative package.json openclaw.extensions entries without a leading ./", async () => {
+    const { root: tmpDir, entry: entryPath } = sourceProject("valid-relative-entry");
+    await runPluginsBuildCommand({ root: tmpDir, entry: entryPath });
+    const packagePath = path.join(tmpDir, "package.json");
+    const packageJson = readJson(tmpDir, "package.json");
+    packageJson.openclaw.extensions = packageJson.openclaw.extensions.map((entry: string) =>
+      entry.replace(/^\.\//, ""),
+    );
+    writeFixtureJsonSync(packagePath, packageJson);
+
+    const writeJson = silenceRuntime("writeJson");
+    const log = silenceRuntime("log");
+    const error = silenceRuntime("error");
+    await runPluginsValidateCommand({ root: tmpDir, json: true });
+
+    expect(writeJson).toHaveBeenCalledOnce();
+    expect(writeJson).toHaveBeenCalledWith({
+      valid: true,
+      pluginId: "valid-relative-entry",
+      errors: [],
+    });
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it("keeps POSIX literal backslashes distinct and rejects Windows cross-drive entries", () => {
+    expect(
+      validatePackageEntry(
+        { openclaw: { extensions: ["dist\\index.js"] } },
+        "./dist/index.js",
+        "linux",
+      ),
+    ).toEqual(["package.json openclaw.extensions must include ./dist/index.js"]);
+    expect(
+      validatePackageEntry(
+        { openclaw: { extensions: ["dist\\index.js"] } },
+        "./dist/index.js",
+        "win32",
+      ),
+    ).toEqual([]);
+    expect(
+      validatePackageEntry(
+        { openclaw: { extensions: ["D:\\other\\index.js"] } },
+        "./D:/other/index.js",
+        "win32",
+      ),
+    ).toEqual(["package.json openclaw.extensions must include ./D:/other/index.js"]);
   });
 
   it("reports and retires a preceding host browser declaration through explicit authoring", async () => {

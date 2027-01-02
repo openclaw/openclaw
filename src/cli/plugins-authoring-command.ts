@@ -76,10 +76,9 @@ function writeJsonFile(filePath: string, value: unknown): void {
 }
 
 function normalizeRelativePath(rootDir: string, targetPath: string): string {
-  const relative = path
-    .relative(rootDir, path.resolve(rootDir, targetPath))
-    .replaceAll(path.sep, "/");
-  if (relative === ".." || relative.startsWith("../")) {
+  const rawRelative = path.relative(rootDir, path.resolve(rootDir, targetPath));
+  const relative = rawRelative.replaceAll(path.sep, "/");
+  if (path.isAbsolute(rawRelative) || relative === ".." || relative.startsWith("../")) {
     throwExpectedCliError(`entry must stay inside plugin root: ${targetPath}`);
   }
   return relative.startsWith(".") ? relative : `./${relative}`;

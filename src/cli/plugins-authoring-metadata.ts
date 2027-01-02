@@ -164,7 +164,35 @@ export function validateToolPluginProject(params: {
   return [...errors, ...validatePackageEntry(params.packageManifest, params.entry)];
 }
 
-export function validatePackageEntry(packageManifest: JsonObject, entry: string): string[] {
+function normalizeRelativeExtensionEntry(
+  entry: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const resolved = pathApi.normalize(entry);
+  if (
+    pathApi.isAbsolute(resolved) ||
+    resolved === ".." ||
+    resolved.startsWith(`..${pathApi.sep}`)
+  ) {
+    return null;
+  }
+  const normalized = platform === "win32" ? resolved.replaceAll("\\", "/") : resolved;
+  if (
+    path.win32.isAbsolute(normalized) ||
+    path.posix.isAbsolute(normalized) ||
+    /^[a-zA-Z]:/.test(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
+export function validatePackageEntry(
+  packageManifest: JsonObject,
+  entry: string,
+  platform: NodeJS.Platform = process.platform,
+): string[] {
   const extensionResolution = resolvePackageExtensionEntries(packageManifest);
   if (extensionResolution.status !== "ok") {
     return [
@@ -173,7 +201,11 @@ export function validatePackageEntry(packageManifest: JsonObject, entry: string)
         : extensionResolution.error,
     ];
   }
-  return extensionResolution.entries.includes(entry)
+  const selected = normalizeRelativeExtensionEntry(entry, platform);
+  return selected !== null &&
+    extensionResolution.entries.some(
+      (candidate) => normalizeRelativeExtensionEntry(candidate, platform) === selected,
+    )
     ? []
     : [`package.json openclaw.extensions must include ${entry}`];
 }
