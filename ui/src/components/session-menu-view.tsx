@@ -265,7 +265,7 @@ export function useSessionMenuEntries(
               id: "chats-empty",
               label:
                 list?.error ??
-                t(searched && list?.readSucceeded ? "sessionsView.noChatsMatch" : "common.loading"),
+                t(searched && list?.result ? "sessionsView.noChatsMatch" : "common.loading"),
               class: "session-menu__item",
               labelClass: "session-menu__text",
               disabled: true,
