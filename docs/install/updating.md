@@ -94,8 +94,8 @@ the command prints the next step.
   Run `openclaw update` or `openclaw gateway restart` to apply it.
 - On Linux, a [named profile that starts its own launcher](/install/updating/legacy-linux-profiles)
   leaves the shared `openclaw` command unchanged.
-- An older npm package does not downgrade a newer Gateway. Use
-  `openclaw update --tag <version>`.
+- An older npm package does not downgrade a newer Gateway. Run `openclaw update`.
+  Use `openclaw update --tag <version>` only to switch the Gateway to that version.
 - If the CLI times out or loses its connection, the update can still be running. Run
   `openclaw update status`; do not start another update. With `--json`, a pending
   update reports `status: "running"` and `phase: "activating"`, so exit code 0 alone
