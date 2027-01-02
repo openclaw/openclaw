@@ -354,6 +354,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "send") {
+                  Object.assign(sourceReplyMirror, result.sourceChat);
+                }
                 if (result.kind === "send" && result.deliveredPayloads?.length) {
                   deliveredPayloads = result.deliveredPayloads;
                 }

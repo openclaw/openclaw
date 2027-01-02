@@ -33,6 +33,8 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccessAsync } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { normalizeAccountId } from "../../routing/account-id.js";
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
@@ -79,7 +81,11 @@ import {
   hasCorePresentationDelivery,
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
-import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import {
+  ensureOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+  type OutboundSessionRoute,
+} from "./outbound-session.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
@@ -372,6 +378,44 @@ export async function buildMessagePayload(params: {
 }
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
+
+async function resolveScheduledSourceChat(
+  { input, cfg, channel, accountId }: ResolvedActionContext,
+  route: OutboundSessionRoute | null,
+): Promise<Extract<MessageActionResult, { kind: "send" }>["sourceChat"]> {
+  const job = input.messageActionAuthorization;
+  const owner = job?.scheduled && !job.toolContext && job.requesterAccountId;
+  const sessionKey = input.sourceReplySessionKey;
+  if (!owner || !accountId || normalizeAccountId(owner) !== normalizeAccountId(accountId)) {
+    return undefined;
+  }
+  if (route?.recipientSessionExact !== true || route.sessionKey !== sessionKey) {
+    return undefined;
+  }
+  const { kind, id: peerId } = route.peer;
+  const threadId = route.threadId?.toString();
+  const ownName = kind === "direct" ? `:thread:${peerId}:${threadId}:` : `:${kind}:${peerId}:`;
+  if (!`${sessionKey}:`.toLowerCase().includes(ownName.toLowerCase())) {
+    return undefined;
+  }
+  const conversation = { channel, accountId, kind, peerId, target: route.to, threadId };
+  const agentId = resolveAgentIdFromSessionKey(sessionKey);
+  const [eligibility] = await import("../../gateway/conversation-route-ownership.js")
+    .then((routes) =>
+      routes.resolveConversationRouteEligibilitiesForAgent({
+        config: cfg,
+        agentId,
+        conversations: [conversation],
+      }),
+    )
+    .catch(() => []);
+  const toolContext = {
+    currentChannelProvider: channel,
+    currentChannelId: route.to,
+    currentThreadTs: kind !== "direct" && threadId === peerId ? undefined : threadId,
+  };
+  return eligibility === "eligible" ? { exactThread: true, toolContext } : undefined;
+}
 
 export async function executeMessageSend(
   ctx: ResolvedActionContext,
@@ -703,6 +747,7 @@ export async function executeMessageSend(
     toolResult: send.toolResult,
     sendResult: send.sendResult,
     ...(sessionRoute ? { sessionRoute } : {}),
+    sourceChat: await resolveScheduledSourceChat(ctx, outboundRoute),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);
@@ -725,6 +770,7 @@ export async function executeMessageSend(
         sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
         toolContext: input.messageActionAuthorization?.toolContext,
+        ...result.sourceChat,
         idempotencyKey: ctx.idempotencyKey,
         sourceReplyFinal: input.sourceReplyFinal,
         toolCallId: input.sourceReplyToolCallId,

@@ -39,6 +39,7 @@ type SourceReplyTranscriptMirrorParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
   currentAccountId?: string | null;
+  exactThread?: boolean;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
@@ -443,7 +444,7 @@ function resolveSourceReplyTranscriptMirror(
   ) {
     return undefined;
   }
-  if (isCurrentSourceConversation(params, params.sourceReplyFinal === true)) {
+  if (isCurrentSourceConversation(params, params.exactThread ?? params.sourceReplyFinal === true)) {
     return params;
   }
 

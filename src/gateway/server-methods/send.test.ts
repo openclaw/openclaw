@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   ErrorCodes,
   GatewayErrorDetailCodes,
@@ -33,6 +33,10 @@ import {
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { bindInProcessSessionDeliveryGeneration } from "../in-process-session-delivery.js";
+import {
+  mintMessageActionTurnCapability,
+  revokeMessageActionTurnCapability,
+} from "../message-action-turn-capability.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../server-constants.js";
 import { startGatewayMaintenanceTimers } from "../server-maintenance.js";
@@ -953,6 +957,46 @@ describe("gateway send conversation ownership", () => {
       deliveryRetryOwner: "caller",
       skipQueue: true,
     });
+  });
+
+  it.each([
+    { name: "saves a scheduled send to its own chat", peer: "AbC123=", bot: "default", saved: 1 },
+    { name: "saves no send to another chat", peer: "DeF456=", bot: "default", saved: 0 },
+    { name: "saves no send through another bot", peer: "AbC123=", bot: "second", saved: 0 },
+  ])("$name", async ({ peer, bot, saved }) => {
+    registerMessageActionPlugin({ id: "signal" });
+    mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
+      jsonResult({ ok: true, messageId: "signal-job" }),
+    );
+    mocks.resolveOutboundSessionRoute.mockResolvedValue({
+      sessionKey: `agent:main:signal:group:${peer}`,
+      baseSessionKey: `agent:main:signal:group:${peer}`,
+      recipientSessionExact: true,
+      peer: { kind: "group", id: peer },
+      chatType: "group",
+      from: `signal:group:${peer}`,
+      to: peer,
+    });
+    const sessionKey = "agent:main:signal:group:AbC123=";
+    const turnCapability = mintMessageActionTurnCapability({
+      agentId: "main",
+      runId: "message-action-test-run",
+      sessionKey,
+      sourceReplySessionKey: sessionKey,
+      requesterAccountId: bot,
+      scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+    });
+    onTestFinished(() => {
+      revokeMessageActionTurnCapability(turnCapability);
+    });
+    const { respond } = await runMessageActionRequest(
+      { channel: "signal", params: { to: peer, message: "job answer" }, sessionKey },
+      messageActionClientForTests(sessionKey, {
+        messageActionContext: { expiresAtMs: Date.now() + 60_000, turnCapability },
+      }),
+    );
+    expectSuccess(respond);
+    expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(saved);
   });
 
   it("uses a distinct transcript receipt key after progress with the same send key", async () => {

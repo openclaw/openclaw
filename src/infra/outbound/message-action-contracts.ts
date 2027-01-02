@@ -169,6 +169,7 @@ export type MessageActionResult =
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
       sessionRoute?: { sessionKey: string; threadId?: string };
+      sourceChat?: Pick<MessageActionAuthorization, "toolContext"> & { exactThread: true };
       dryRun: boolean;
     }
   | {
