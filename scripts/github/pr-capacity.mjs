@@ -398,13 +398,17 @@ export function admissionBody(result) {
 
 export function currentCapacityEvent(context, result) {
   const event = context.payload.pull_request;
-  if (
-    !event ||
-    !result.candidate ||
-    event.head?.sha !== result.candidate.pr.head?.sha ||
-    cheapProtection(event, "capacity")
-  ) {
+  if (!event?.head?.sha || !result.candidate || cheapProtection(event, "capacity")) {
     return false;
+  }
+  const { pr, timeline } = result.candidate;
+  if (event.head.sha !== pr.head?.sha) {
+    const commits = new Set(
+      timeline?.filter((entry) => entry.event === "committed").map((entry) => entry.sha),
+    );
+    if (!commits.has(event.head.sha) || !commits.has(pr.head?.sha)) {
+      return false;
+    }
   }
   return context.payload.action === "opened"
     ? result.episode === "initial"

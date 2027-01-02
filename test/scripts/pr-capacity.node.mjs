@@ -745,6 +745,56 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(h.closed(), []);
     assert.equal(h.rows.get(21).pr.state, "open");
   });
+  for (const phase of ["before start", "during inventory", "after notice"]) {
+    it(`checks the same opening on the current commit after a push ${phase}`, async () => {
+      const h = harness(21);
+      const row = h.rows.get(21);
+      const push = () => {
+        row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        row.pr.head.sha = "c".repeat(40);
+        row.pr.updated_at = now;
+        row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+      };
+      if (phase === "before start") {
+        push();
+      } else if (phase === "after notice") {
+        h.onComment = () => {
+          h.onComment = null;
+          push();
+        };
+      } else {
+        const timeline = h.github.rest.issues.listEventsForTimeline;
+        h.github.rest.issues.listEventsForTimeline = (params) => {
+          h.github.rest.issues.listEventsForTimeline = timeline;
+          push();
+          return timeline(params);
+        };
+      }
+      await h.run();
+      assert.deepEqual(h.closed(), [21]);
+      assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
+    });
+  }
+  for (const change of ["hold", "reopened", "slot freed"]) {
+    it(`withholds a stale closure after a push with ${change}`, async () => {
+      const h = harness(21);
+      h.onComment = (row) => {
+        h.onComment = null;
+        row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        row.pr.head.sha = "d".repeat(40);
+        row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        if (change === "hold") {
+          row.pr.labels.push({ name: HOLD });
+        } else if (change === "reopened") {
+          row.timeline.push({ event: "reopened", id: 900, created_at: now, actor: author });
+        } else {
+          h.rows.get(1).pr.state = "closed";
+        }
+      };
+      await h.run();
+      assert.deepEqual(h.closed(), []);
+    });
+  }
   it("ignores stale label-only and stale-head events", async () => {
     const h = harness(21);
     h.rows.get(21).pr.labels = [{ name: LIMIT }];

@@ -616,6 +616,8 @@ export async function isCapacityExempt(github, context, target) {
   );
 }
 
+class CapacityHeadChanged extends Error {}
+
 async function applyContributorCapacity(github, checksGithub, context, core) {
   const candidate = context.payload.pull_request;
   if (await isCapacityExempt(github, context, candidate)) {
@@ -927,6 +929,9 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
   }
   const final = beforeClose ? await observe() : await snapshotAfterComment(stored, ...observation);
   const key = beforeClose ? capacityKey : admissionKey;
+  if (beforeClose && before.pr.head?.sha !== final.pr.head?.sha) {
+    throw new CapacityHeadChanged("Capacity head changed after notice");
+  }
   if (
     protection(final) ||
     responseEpisode(final) !== responseEpisode(before) ||
@@ -1042,6 +1047,9 @@ export async function runBarnacleAutoResponse({
       throw Object.assign(new Error(reason), { code: "BARNACLE_PROTECTED" });
     }
     const key = capacityPhase ? capacityKey : admissionKey;
+    if (capacityPhase && expectedTarget && expectedTarget.head?.sha !== live.head?.sha) {
+      throw new CapacityHeadChanged("Capacity head changed during admission");
+    }
     if (expectedTarget && key(live) !== key(expectedTarget)) {
       throw new Error("Barnacle target changed during response admission");
     }
@@ -1106,13 +1114,21 @@ export async function runBarnacleAutoResponse({
       };
     }
     if (capacityPhase) {
-      await applyContributorCapacity(
-        guarded,
-        checksGithub,
-        Object.assign(Object.create(context), { barnacleAppId: expectedAppId }),
-        core,
-      );
-      expectedTarget = await admit();
+      const openingContext = Object.assign(Object.create(context), {
+        barnacleAppId: expectedAppId,
+      });
+      try {
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      } catch (error) {
+        if (!(error instanceof CapacityHeadChanged)) {
+          throw error;
+        }
+        expectedTarget = undefined;
+        expectedTarget = await admit();
+        await applyContributorCapacity(guarded, checksGithub, openingContext, core);
+        expectedTarget = await admit();
+      }
       capacityPhase = false;
     }
     const current = await admit();
