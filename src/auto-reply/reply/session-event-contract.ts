@@ -143,6 +143,7 @@ export type SessionEventOptions = {
   sourceTurnId?: string;
   internalPluginId?: string;
   sourceRunId?: string;
+  sharedRuns?: boolean;
   resumesRunId?: string;
   execResultStored?: boolean;
   execDelivery?: ExecExitDelivery;

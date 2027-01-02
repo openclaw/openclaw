@@ -965,6 +965,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -999,6 +1000,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -1061,6 +1063,7 @@ describe("ci workflow guards", () => {
     const requiredScripts = [
       "check:doctor-deprecation-registry",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:coercion-helpers",
     ];
     const current = runCheckShardFixture({
@@ -1073,6 +1076,7 @@ describe("ci workflow guards", () => {
       "tool-display:check",
       "check:host-env-policy:swift",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:temp-path-guardrails",
       "dup:check",
       "check:coercion-helpers",

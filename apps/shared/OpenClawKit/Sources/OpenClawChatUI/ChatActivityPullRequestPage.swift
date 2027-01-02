@@ -99,6 +99,7 @@ struct ChatActivityPullRequestPage: View {
                     .openClawFloatingAction()
                     .accessibilityIdentifier("chat-activity-pr-open")
                     ChatPRMoreMenu(viewModel: self.viewModel, id: self.pullRequestID, url: url, didHide: self.didHide)
+                        .equatable()
                 }
                 .padding(.horizontal, 16).padding(.top, 4).padding(.bottom, 8)
             }

@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { For, Show, createMemo, onCleanup, refresh, useContext } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, refresh, useContext } from "solid-js";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { isInlineImageSource } from "../../../lib/chat/message-extract.ts";
@@ -80,6 +80,7 @@ export function createMessageImagePresentation(props: MessageImageProps) {
   const previewWidth = chatImageRenditionWidth("inline");
   let pendingPreview: Promise<unknown> | undefined;
   let imageKey = Symbol("image-presentation");
+  const [measuredInline, setMeasuredInline] = createSignal<symbol>();
   let frameSize: ReturnType<typeof resolveChatImagePreviewSize> | undefined;
   let retainedImage:
     | RetainedInlineImage
@@ -197,6 +198,9 @@ export function createMessageImagePresentation(props: MessageImageProps) {
           })
           .catch(() => {});
       }
+    }
+    if (isInlineImageSource(image?.url)) {
+      setMeasuredInline(imageKey);
     }
     if (loadedElement) {
       refreshImage();
@@ -453,11 +457,23 @@ export function createMessageImagePresentation(props: MessageImageProps) {
         // Keep the reserved surface visible; only this preview waits for its pixels.
         element.style.visibility = "hidden";
         const reveal = () => {
-          if (element.getAttribute("src") === url) {
+          if (element === previewElement && element.getAttribute("src") === url) {
             element.style.visibility = "";
+            if (element.naturalWidth > 0 && isInlineImageSource(currentImage?.url)) {
+              setMeasuredInline(imageKey);
+            }
           }
         };
-        void element.decode().then(reveal, reveal);
+        queueMicrotask(() => {
+          if (element !== previewElement || element.getAttribute("src") !== url) {
+            return;
+          }
+          if (element.complete && element.naturalWidth > 0 && isInlineImageSource(image.url)) {
+            reveal();
+          } else {
+            void element.decode().then(reveal, reveal);
+          }
+        });
       }
     }
     return element;
@@ -570,17 +586,22 @@ export function createMessageImagePresentation(props: MessageImageProps) {
             ...view.actions,
           },
         };
+    const size = knownImageSize(image);
+    const inline = isInlineImageSource(image.url);
+    const decoded =
+      loadedElement ?? (inline && measuredInline() === imageKey ? previewElement : undefined);
     const previewSize = resolveChatImagePreviewSize(
-      knownImageSize(image),
-      view.previewUrl && loadedElement
-        ? { width: loadedElement.naturalWidth, height: loadedElement.naturalHeight }
+      size,
+      view.previewUrl && decoded
+        ? { width: decoded.naturalWidth, height: decoded.naturalHeight }
         : undefined,
     );
     return {
       image,
       managed,
       key: active ? imageKey : undefined,
-      previewSize: isInlineImageSource(image.url) ? previewSize : (frameSize ??= previewSize),
+      previewSize: inline ? previewSize : (frameSize ??= previewSize),
+      awaitingSize: inline && Boolean(view.previewUrl) && !decoded && !(size.width && size.height),
       ...view,
       ...placeholder,
     };

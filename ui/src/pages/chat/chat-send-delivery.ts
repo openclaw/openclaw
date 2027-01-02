@@ -94,6 +94,14 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
+    if (
+      queued?.admissionPending &&
+      onRetryRoute() &&
+      host.currentSessionId &&
+      queued.sessionId !== host.currentSessionId
+    ) {
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    }
     const refresh = options?.refreshTarget;
     if (refresh && !host.chatLoading && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
       const current = readQueuedMessageById(host, id);
