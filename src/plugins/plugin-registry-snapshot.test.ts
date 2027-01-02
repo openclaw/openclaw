@@ -19,6 +19,7 @@ import { markRetainedManagedNpmInstall } from "./managed-npm-retention.js";
 import { loadPluginManifestRegistryForInstalledIndex } from "./manifest-registry-installed.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { isContainedPluginPath } from "./plugin-registry-comparison.js";
 import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
 import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
@@ -875,3 +876,37 @@ it.each([false, true])("retains package source admissions (rebuilt: %s)", async 
   }
   expect(result.snapshot.plugins[0]?.sourceAdmissions).toEqual(record.sourceAdmissions);
 });
+
+it.skipIf(process.platform === "win32")(
+  "avoids redundant realpathSync walks for non-symlink children under a cached plugin root",
+  () => {
+    const root = makeTempDir();
+    const pluginRoot = path.join(root, "plugin");
+    const outsideDir = path.join(root, "outside");
+    fs.mkdirSync(pluginRoot, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const manifestPath = path.join(pluginRoot, "openclaw.plugin.json");
+    const entryPath = path.join(pluginRoot, "index.js");
+    const outsideFile = path.join(outsideDir, "secret.js");
+    const escapingLink = path.join(pluginRoot, "escape.js");
+    const danglingLink = path.join(pluginRoot, "dangling.js");
+    fs.writeFileSync(manifestPath, "{}");
+    fs.writeFileSync(entryPath, "");
+    fs.writeFileSync(outsideFile, "");
+    fs.symlinkSync(outsideFile, escapingLink);
+    fs.symlinkSync(path.join(pluginRoot, "does-not-exist.js"), danglingLink);
+
+    const cache = new Map<string, string>();
+    expect(isContainedPluginPath(pluginRoot, pluginRoot, cache)).toBe(true);
+    const realpathSpy = vi.spyOn(fs, "realpathSync");
+    try {
+      expect(isContainedPluginPath(pluginRoot, manifestPath, cache)).toBe(true);
+      expect(isContainedPluginPath(pluginRoot, entryPath, cache)).toBe(true);
+      expect(realpathSpy).not.toHaveBeenCalled();
+      expect(isContainedPluginPath(pluginRoot, escapingLink, cache)).toBe(false);
+      expect(isContainedPluginPath(pluginRoot, danglingLink, cache)).toBe(false);
+    } finally {
+      realpathSpy.mockRestore();
+    }
+  },
+);
