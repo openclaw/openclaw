@@ -127,8 +127,10 @@ export function whenTypefacesReady(faces: TypefacePair, ready: () => void): () =
     ready();
     return () => {};
   }
-  const heading = document.querySelector("h1")?.textContent?.trim() ?? "";
-  const sample = `OpenClaw${document.title ?? ""}${heading}`;
+  const extended =
+    (document.body?.textContent?.slice(0, 8192) ?? "").match(/[\u0100-\u02ff\u1d00-\u1eff]/)?.[0] ??
+    "";
+  const sample = extended ? `OpenClaw${extended}` : "OpenClaw";
   let cancelled = false;
   let pending = 0;
   const cleanups: Array<() => void> = [];
