@@ -161,17 +161,20 @@ function selectChatHistoryResponsePage(
       return group;
     }
     const original = normalized.slice(group.start, group.end);
+    const clipGroup =
+      group.cost > maxCost ||
+      ((boundedTail || includeAssistantPhase) &&
+        original.some((row) => byteCounter.messageBytes(row) > maxSingleMessageBytes));
     const messages = replaceOversizedChatHistoryMessages({
       byteCounter,
-      messages:
-        group.cost > maxCost
-          ? [
-              placeholder(
-                original.find((message) => readChatHistoryMessageId(message) === messageId) ??
-                  normalized[group.end - 1],
-              ),
-            ]
-          : original,
+      messages: clipGroup
+        ? [
+            placeholder(
+              original.find((message) => readChatHistoryMessageId(message) === messageId) ??
+                normalized[group.end - 1],
+            ),
+          ]
+        : original,
       maxSingleMessageBytes,
     }).messages;
     group.needsRegroup = messages !== original;
@@ -241,11 +244,17 @@ function selectChatHistoryResponsePage(
         bytes += group.cost;
       }
       while (bytes > maxCost && promptIndex > 0) {
-        const message = candidate[--promptIndex];
-        const prompt = reference(message);
-        if (prompt && messageCost(prompt) < messageCost(message)) {
-          candidate[promptIndex] = prompt;
-          bytes += messageCost(prompt) - messageCost(message);
+        const saved = resolveChatHistoryMessageGroup(
+          candidate,
+          promptIndex - 1,
+          messageCost,
+          messageSequences,
+        );
+        promptIndex = saved.start;
+        const prompt = reference(candidate[promptIndex]);
+        if (prompt && messageCost(prompt) < saved.cost) {
+          candidate.splice(promptIndex, saved.end - saved.start, prompt);
+          bytes += messageCost(prompt) - saved.cost;
         }
       }
       if (bytes > maxCost) {

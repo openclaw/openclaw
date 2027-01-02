@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 // @vitest-environment node
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandEntry } from "../../../../packages/gateway-protocol/src/index.js";
+import { COMMAND_ARG_FORMATTERS } from "../../../../src/auto-reply/commands-args.js";
 import { expectObjectFields } from "../../../../src/test-utils/mock-call-assertions.js";
 import {
   buildFallbackSlashCommands,
@@ -27,6 +28,14 @@ it("routes /fork and its optional title to the local session operation", () => {
     });
     expect(isModelIndependentChatCommand(text)).toBe(true);
   }
+});
+
+it("offers the same /exec host assignments offline as the native command", () => {
+  const options = ["auto", "sandbox", "gateway", "node"].map((host) =>
+    COMMAND_ARG_FORMATTERS.exec?.({ host }),
+  );
+  expect(options).toEqual(["host=auto", "host=sandbox", "host=gateway", "host=node"]);
+  expectCommand("exec", { argOptions: options });
 });
 
 describe("model-independent commands", () => {

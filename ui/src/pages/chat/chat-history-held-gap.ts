@@ -79,8 +79,10 @@ import {
 import {
   keepFull,
   readChatSessionSnapshot,
+  replaceSavedParts,
   resolveChatSnapshotKey,
   savedEntry,
+  savedEntryParts,
 } from "./session-message-cache.ts";
 import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import {
@@ -548,6 +550,7 @@ export async function recoverTailEntries(
     if (!entry || !current() || !ownsLeaf()) {
       continue;
     }
+    const displayed = savedEntryParts(state.chatMessages, entry.key);
     const query = { sessionId, messageId: entry.messageId, limit: 1, maxBytes: entryBudget };
     let page: ChatHistoryResult;
     let method = "chat.history";
@@ -644,10 +647,18 @@ export async function recoverTailEntries(
       page.windowReset ||
       historySessionId(page) !== sessionId ||
       !page.messages.every((part) => savedEntry(part)?.key === entry.key) ||
-      !replace(row, page.messages)
+      !ownsLeaf()
     ) {
       return;
     }
+    const present = savedEntryParts(state.chatMessages, entry.key);
+    if (present.length !== displayed.length || present.some((part, i) => part !== displayed[i])) {
+      return;
+    }
+    publishChatSessionProjectionMessages(
+      state,
+      replaceSavedParts(state.chatMessages, displayed, page.messages),
+    );
     page.messages.forEach((part) => prunePersistedAssistantStreamSegments(state, part));
     commit();
   }

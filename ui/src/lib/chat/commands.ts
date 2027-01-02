@@ -1,5 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CommandEntry } from "../../../../packages/gateway-protocol/src/index.js";
+import { formatExecAssignment } from "../../../../src/auto-reply/commands-args.js";
 import {
   buildDisplayChatCommands,
   canRunWithoutModel,
@@ -216,7 +217,7 @@ function getArgOptions(command: CommandLike): string[] | undefined {
   const options = first.choices
     .map((choice) => {
       const value = typeof choice === "string" ? choice : choice.value;
-      return command.key === "exec" ? `host=${value}` : value;
+      return command.key === "exec" ? formatExecAssignment(first.name, value) : value;
     })
     .filter(Boolean);
   return options.length ? options : undefined;

@@ -2,6 +2,7 @@ import { asNullableRecord as asRecord } from "@openclaw/normalization-core/recor
 import { isSessionProjectionToolContinuation } from "../../../../packages/gateway-client/src/session-projection-final-identity.js";
 import {
   extractAssistantTextForPhase,
+  isInterruptedAssistantReply,
   resolveAssistantMessagePhase,
 } from "../../../../src/shared/chat-message-content.js";
 import type { MessageGroup } from "../../lib/chat/chat-types.ts";
@@ -33,13 +34,7 @@ export function explicitlyAbortedRunId(message: unknown): string | undefined {
 }
 
 export function assistantMessageIsInterrupted(message: unknown): boolean {
-  const record = asRecord(message);
-  const stopReason = typeof record?.stopReason === "string" ? record.stopReason.toLowerCase() : "";
-  return (
-    readLiveTerminalDisposition(message) !== null ||
-    asRecord(record?.openclawAbort)?.aborted === true ||
-    ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(stopReason)
-  );
+  return readLiveTerminalDisposition(message) !== null || isInterruptedAssistantReply(message);
 }
 
 export function resolveAssistantReplyPhase(message: unknown) {

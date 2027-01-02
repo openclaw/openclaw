@@ -325,8 +325,19 @@ test("bounds only the opted-in browser subscription and pages back complete rows
   const parts = (await subscribe(request, legacy)).page.messages.slice(-2);
   const progressRow = { openclawStreamFallback: { itemId: "checking" } };
   expect(parts).toMatchObject([progressRow, { role: "assistant" }]);
-  await hydrate((await subscribe(request)).page);
+  const { page: grouped } = await subscribe(request);
+  await hydrate(grouped);
   await vi.waitFor(() => expect(ui.chatMessages.slice(-2)).toEqual(parts));
+  const mixed = makeChatHost({ sessionKey: key, requestHandlers: {} });
+  mixed.request.mockImplementation(read);
+  const mixedPage = { ...grouped, messages: [parts[0], grouped.messages.at(-1)] };
+  await hydrate(mixedPage, mixed);
+  await vi.waitFor(() => expect(chatHistoryRequests(mixed).historyRead).toBeUndefined());
+  expect(mixed.chatMessages).toEqual(parts);
+  mixed.connectionEpoch += 1;
+  await hydrate(mixedPage, mixed);
+  expect(mixed.chatMessages).toEqual(parts);
+  expect(mixed.request).toHaveBeenCalledOnce();
   for (const row of [user, segment]) {
     const message = { role: row.role, content: [650, 650, 650].map(block) };
     await save([{ ...row, ...message }]);

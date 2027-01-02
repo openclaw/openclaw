@@ -36,17 +36,20 @@ function formatActionArgs(
   return path && includesPath ? `${action} ${path}` : action;
 }
 
+export function formatExecAssignment(name: string, value: string): string {
+  return `${name}=${value}`;
+}
+
 function formatNamedArgs(
   values: CommandArgValues,
   names: readonly string[],
-  separator: string,
-  positional?: string,
+  format: (name: string, value: string) => string,
 ): string | undefined {
   const parts: string[] = [];
   for (const name of names) {
     const value = normalizeArgValue(values[name]);
     if (value) {
-      parts.push(name === positional ? value : `${name}${separator}${value}`);
+      parts.push(format(name, value));
     }
   }
   return parts.length > 0 ? parts.join(" ") : undefined;
@@ -57,6 +60,10 @@ export const COMMAND_ARG_FORMATTERS: Record<string, CommandArgsFormatter> = {
   mcp: formatActionArgs,
   plugins: (values) => formatActionArgs(values, ["show", "get", "enable", "disable"]),
   debug: (values) => formatActionArgs(values, []),
-  queue: (values) => formatNamedArgs(values, ["mode", "debounce", "cap", "drop"], ":", "mode"),
-  exec: (values) => formatNamedArgs(values, ["host", "security", "ask", "node"], "="),
+  queue: (values) =>
+    formatNamedArgs(values, ["mode", "debounce", "cap", "drop"], (name, value) =>
+      name === "mode" ? value : `${name}:${value}`,
+    ),
+  exec: (values) =>
+    formatNamedArgs(values, ["host", "security", "ask", "node"], formatExecAssignment),
 };

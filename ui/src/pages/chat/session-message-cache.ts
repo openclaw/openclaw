@@ -534,12 +534,32 @@ export function savedEntry(row: unknown) {
   return { messageId, seq, key, source: at.source };
 }
 
-export const keepFull = (rows: unknown[], held: unknown[]) =>
-  rows.flatMap((row) => {
+export const savedEntryParts = (rows: unknown[], key: string) =>
+  rows.filter((part) => savedEntry(part)?.key === key);
+
+export function replaceSavedParts(rows: unknown[], displayed: unknown[], saved: unknown[]) {
+  const first = rows.indexOf(displayed[0]);
+  if (displayed.length === 1) {
+    return rows.toSpliced(first, 1, ...saved);
+  }
+  const replaced = new Set(displayed);
+  return rows.filter((part) => !replaced.has(part)).toSpliced(first, 0, ...saved);
+}
+
+export function keepFull(rows: unknown[], held: unknown[]) {
+  let result = rows;
+  for (const row of rows) {
     const entry = pendingTailEntry(row) && savedEntry(row);
-    const saved = entry && held.filter((part) => savedEntry(part)?.key === entry.key);
-    return saved && saved.length && saved.every((m) => boundedHistoryRow(m) === m) ? saved : [row];
-  });
+    if (!entry || !result.includes(row)) {
+      continue;
+    }
+    const saved = savedEntryParts(held, entry.key);
+    if (saved.length && saved.every((m) => boundedHistoryRow(m) === m)) {
+      result = replaceSavedParts(result, savedEntryParts(result, entry.key), saved);
+    }
+  }
+  return result;
+}
 
 export function cacheChatSessionSnapshot(
   cache: ChatMessageCache,

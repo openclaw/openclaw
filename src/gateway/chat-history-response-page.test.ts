@@ -22,34 +22,83 @@ it("keeps no-flag native history rows complete and chronological", () => {
   expect({ messages, hasMore }).toEqual({ messages: rows, hasMore: false });
 });
 
-it.each([32, 9216])("keeps the visible answer before a reasoning-only row (%i bytes)", (size) => {
-  const entry = (seq: number) => ({
-    id: `row-${seq}`,
-    seq,
-    transcriptPosition: { source: "history", rawSeq: seq },
-  });
-  const answer = {
-    role: "assistant",
-    content: [{ type: "text", text: "a".repeat(6144) }],
-    __openclaw: entry(1),
-  };
+const entry = (seq: number) => ({
+  id: `row-${seq}`,
+  seq,
+  transcriptPosition: { source: "history", rawSeq: seq },
+});
+const answer = {
+  role: "assistant",
+  content: [{ type: "text", text: "a".repeat(6144) }],
+  __openclaw: entry(1),
+};
+const bounded = {
+  entry: undefined,
+  maxHistoryBytes: 8192,
+  boundedTail: true,
+  messageId: undefined,
+};
+const answerReference = { __openclaw: { id: "row-1", reason: "oversized", truncated: true } };
+
+it.each([
+  ["reasoning", 32],
+  ["reasoning", 9216],
+  ["aborted", 32],
+  ["aborted", 9216],
+  ["recorded abort", 9216],
+] as const)("keeps the completed answer before %s (%i bytes)", (kind, size) => {
   const prompt = { role: "user", content: "p".repeat(4096), __openclaw: entry(2) };
-  const thinking = {
+  const trailing = {
     role: "assistant",
-    stopReason: "stop",
-    content: [{ type: "thinking", thinking: "x".repeat(size) }],
+    stopReason: kind === "aborted" ? "aborted" : "stop",
+    ...(kind === "recorded abort" ? { openclawAbort: { aborted: true } } : {}),
+    content:
+      kind === "reasoning"
+        ? [{ type: "thinking", thinking: "x".repeat(size) }]
+        : [{ type: "text", text: "x".repeat(size) }],
     __openclaw: entry(3),
   };
-  const page = prepareChatHistoryResponsePage(
-    { messages: [answer, prompt, thinking] },
-    { entry: undefined, maxHistoryBytes: 8192, boundedTail: true, messageId: undefined },
-  );
+  const page = prepareChatHistoryResponsePage({ messages: [answer, prompt, trailing] }, bounded);
   expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThanOrEqual(8192);
   expect(page.messages).toMatchObject([
-    { __openclaw: { id: "row-1", reason: "oversized", truncated: true } },
+    answerReference,
     prompt,
-    size < 8192 ? thinking : { phase: "commentary", __openclaw: { id: "row-3", truncated: true } },
+    size < 8192 ? trailing : { phase: "commentary", __openclaw: { id: "row-3", truncated: true } },
   ]);
+});
+
+it("keeps a stopped reply out of the answer slot on a clipped older page", () => {
+  const stopped = { ...answer, stopReason: "timeout", content: "x".repeat(132_000) };
+  const page = prepareChatHistoryResponsePage(
+    { messages: [stopped] },
+    {
+      entry: undefined,
+      maxHistoryBytes: 256 * 1024,
+      includeAssistantPhase: true,
+      messageId: undefined,
+    },
+  );
+  expect(page.messages).toMatchObject([{ ...answerReference, phase: "commentary" }]);
+});
+
+it("makes room for the answer by clipping the whole saved progress entry once", () => {
+  const notes = ["first", "second"].map((itemId) => ({
+    role: "assistant",
+    content: itemId.padEnd(3800, "x"),
+    openclawStreamFallback: { itemId },
+    __openclaw: entry(2),
+  }));
+  const maxHistoryBytes = Buffer.byteLength(JSON.stringify(notes));
+  const page = prepareChatHistoryResponsePage(
+    { messages: [answer, ...notes] },
+    { ...bounded, maxHistoryBytes },
+  );
+  expect(page.messages).toMatchObject([
+    answerReference,
+    { phase: "commentary", __openclaw: { id: "row-2", truncated: true } },
+  ]);
+  expect(page.messagesBytes).toBe(Buffer.byteLength(JSON.stringify(page.messages)));
+  expect(page.messagesBytes).toBeLessThanOrEqual(maxHistoryBytes);
 });
 
 it("defers only native display pages and keeps their pagination until final encoding", () => {

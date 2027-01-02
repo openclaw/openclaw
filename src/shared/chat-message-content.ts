@@ -9,6 +9,7 @@ import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import { hasPersistedMedia } from "../sessions/user-turn-media.js";
 import { projectAssistantDisplayContent } from "./assistant-display-content.js";
+import { isStoppedPartialMessage } from "./transcript-only-openclaw-assistant.js";
 
 export function extractFirstTextBlock(message: unknown): string | undefined {
   const content = asOptionalObjectRecord(message)?.content;
@@ -106,10 +107,20 @@ function isReasoningType(type: unknown): boolean {
   return type === "thinking" || type === "reasoning" || type === "redacted_thinking";
 }
 
+export function isInterruptedAssistantReply(message: unknown): boolean {
+  const reason = asOptionalRecord(message)?.stopReason;
+  return (
+    isStoppedPartialMessage(message) ||
+    (typeof reason === "string" &&
+      ["aborted", "cancelled", "canceled", "timeout", "timed_out"].includes(reason.toLowerCase()))
+  );
+}
+
 export function resolveSavedAssistantPhase(message: unknown): AssistantPhase | undefined {
   const row = asOptionalRecord(message);
   return row?.openclawStreamFallback ||
     row?.stopReason === "toolUse" ||
+    isInterruptedAssistantReply(row) ||
     (Array.isArray(row?.content) &&
       !row.content.some((value) => {
         const block = asOptionalRecord(value);
