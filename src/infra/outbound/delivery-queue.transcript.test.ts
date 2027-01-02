@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createRenderedMessageBatchPlan } from "../../channels/message/rendered-batch.js";
 import {
   markConversationDeliveryRejected,
   markConversationDeliverySent,
@@ -11,12 +12,17 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as confirmedVisibleMessage from "../../sessions/confirmed-visible-message.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
 } from "../../state/openclaw-agent-db.js";
+import {
+  createChannelTestPluginBase,
+  createTestRegistry,
+} from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
@@ -32,6 +38,7 @@ import {
   installDeliveryQueueTmpDirHooks,
   loadPendingDeliveries,
 } from "./delivery-queue.test-helpers.js";
+import { createUnmodifiedPreparedOutboundBatch } from "./prepared-batch.js";
 
 const resolveOutboundChannelMessageAdapterMock = vi.hoisted(() => vi.fn());
 // mock-isolation: Recovery controls only external reconciliation, not plugin discovery.
@@ -86,6 +93,69 @@ describe("delivery-queue confirmed transcript recovery", () => {
     });
     return { result, log };
   }
+  it.each([
+    {
+      sentReply: "333.444",
+      payloadReply: "222.333",
+      receiptThread: "444.555",
+      expected: "444.555",
+    },
+    { sentReply: "333.444", payloadReply: "222.333", expected: "333.444" },
+    { sentReply: null, payloadReply: "222.333", expected: undefined },
+    { sentReply: undefined, payloadReply: "222.333", expected: "222.333" },
+    { sentReply: undefined, payloadReply: "", expected: undefined },
+    { sentReply: undefined, payloadReply: undefined, expected: "111.222" },
+  ])(
+    "recovers sent $sentReply with payload reply $payloadReply",
+    async ({ sentReply, payloadReply, receiptThread, expected }) => {
+      const id = "recover-slack-thread";
+      const payloads = [
+        { text: "late answer", ...(payloadReply !== undefined ? { replyToId: payloadReply } : {}) },
+      ];
+      const scope = await createConversationRecoveryFixture(id, {
+        channel: "slack",
+        to: "channel:C12345678",
+        reply: { source: "explicit", replyToId: "111.222" },
+        preparedBatch: {
+          ...createUnmodifiedPreparedOutboundBatch(payloads),
+          channelNormalized: true,
+        },
+        renderedBatchPlan: createRenderedMessageBatchPlan(payloads),
+      });
+      const plugin = {
+        ...createChannelTestPluginBase({ id: "slack" }),
+        threading: { threadAddressing: "message" as const },
+      };
+      setActivePluginRegistry(createTestRegistry([{ pluginId: "slack", source: "test", plugin }]));
+      const commit = vi
+        .spyOn(confirmedVisibleMessage, "commitConfirmedVisibleMessage")
+        .mockResolvedValue({ ok: true });
+      try {
+        if (sentReply !== undefined) {
+          await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), { replyToId: sentReply });
+        }
+        if (receiptThread) {
+          await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+          const sent = reconciledSent("sent-once");
+          installUnknownSendResult({
+            ...sent,
+            receipt: { ...sent.receipt, threadId: receiptThread },
+          });
+        } else {
+          await markConversationDeliverySent(scope, id, "sent-once");
+        }
+        const deliver = vi.fn();
+        expect((await runRecovery({ deliver })).result).toEqual(RECOVERY_SUMMARY.recovered);
+        expect(deliver).not.toHaveBeenCalled();
+        expect(commit).toHaveBeenCalledOnce();
+        expect(commit.mock.calls[0]?.[0].threadId).toBe(expected);
+      } finally {
+        commit.mockRestore();
+        setActivePluginRegistry(createTestRegistry([]));
+      }
+    },
+  );
+
   it.each([
     ["sent", false],
     ["sent", true],
