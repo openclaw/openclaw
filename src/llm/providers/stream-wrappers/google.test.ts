@@ -53,6 +53,19 @@ describe("sanitizeGoogleThinkingPayload", () => {
       { ...thoughts, thinkingLevel: "MEDIUM" },
     ],
     ["gemini-flash-latest", "off", budget, { thinkingLevel: "MINIMAL" }, "generationConfig"],
+    ["gemini-helium", "off", budget, { thinkingLevel: "MINIMAL" }],
+    [
+      "google-vertex/gemini-helium",
+      undefined,
+      { thinkingBudget: 8192, ...thoughts },
+      { thinkingLevel: "MEDIUM", ...thoughts },
+    ],
+    [
+      "gemini-helium",
+      "adaptive",
+      { thinkingBudget: 8192, thinkingLevel: "HIGH", ...thoughts },
+      { ...thoughts, thinkingLevel: "MEDIUM" },
+    ],
     [
       "gemini-3-flash-preview",
       "medium",
