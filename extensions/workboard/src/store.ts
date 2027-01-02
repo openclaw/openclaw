@@ -2,7 +2,6 @@ import type {
   WorkboardAttachment,
   WorkboardBoardMetadata,
   WorkboardCard,
-  WorkboardDiagnostic,
   WorkboardExecution,
   WorkboardExecutionStatus,
   WorkboardLaunchState,
@@ -23,12 +22,13 @@ import {
   computeCardDiagnostics,
   isDependencyPromotableStatus,
   latestRunningAttempt,
-  mergeDiagnostics,
+  refreshCardDiagnostics,
   retryBudgetExhausted,
   shouldSkipPersistedLifecycleStatusUpdate,
   shouldSyncWorkboardLifecycleStatus,
 } from "./store-card-helpers.js";
 import { isWorkboardClaimReclaimable, secondsToDurationMs } from "./store-constants.js";
+import { WorkboardCardConflictError } from "./store-core.js";
 import type {
   WorkboardBulkInput,
   WorkboardDiagnosticsResult,
@@ -43,7 +43,7 @@ import { readCards } from "./store-read.js";
 import { finishRun } from "./store-status-write.js";
 
 export type { WorkboardDispatchResult } from "./store-inputs.js";
-export { WorkboardCardConflictError } from "./store-core.js";
+export { WorkboardCardConflictError };
 
 const log = createSubsystemLogger("workboard");
 
@@ -636,23 +636,23 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return await this.enqueueMutation(async () => {
       const cards = await this.list();
       const rows: WorkboardDiagnosticsResult["diagnostics"] = [];
-      for (const card of cards) {
-        let diagnostics: WorkboardDiagnostic[] = [];
-        const result = await this.updateLatestCard(card.id, (current) => {
-          if (current.metadata?.archivedAt) {
-            return undefined;
-          }
-          diagnostics = mergeDiagnostics(
-            current.metadata?.diagnostics,
-            computeCardDiagnostics(current, now),
-          );
-          if (diagnostics.length === 0 && !current.metadata?.diagnostics?.length) {
-            return undefined;
-          }
-          return { metadata: { ...current.metadata, diagnostics } };
-        });
-        if (diagnostics.length > 0) {
-          rows.push({ card: result.card, diagnostics });
+      for (const { id } of cards) {
+        const current = await this.requireCard(id);
+        const result = refreshCardDiagnostics(current, now);
+        if (!result) {
+          continue;
+        }
+        if (
+          !(await this.store.registerIfUpdatedAt(
+            id,
+            { version: 1, card: result.card },
+            current.updatedAt,
+          ))
+        ) {
+          throw new WorkboardCardConflictError(await this.requireCard(id));
+        }
+        if (result.diagnostics.length) {
+          rows.push(result);
         }
       }
       return {

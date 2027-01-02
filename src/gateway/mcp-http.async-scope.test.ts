@@ -5,6 +5,7 @@ import {
   getActiveDiagnosticTraceContext,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { attachInternalToolResultAcknowledgement } from "../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { PreparedAgentRunAdmission } from "../agents/admitted-run-context.js";
 import {
@@ -321,7 +322,7 @@ describe("MCP HTTP keepalive", () => {
   beforeEach(async () => {
     execute.mockReset();
     resolveTools.mockImplementation(() => mcp.probeTools("wait_probe", execute));
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     await ensureMcpLoopbackServer();
     const runtime = mcp.runtime();
     send = (method, message) => mcp.request(runtime, message, { method });
@@ -349,6 +350,25 @@ describe("MCP HTTP keepalive", () => {
 
   const toolCall = mcp.toolCall("wait_probe");
   const heartbeatResult = { content: [{ type: "text", text: "completed once" }] };
+  async function streamClient(modelProvider = "acp-antigravity") {
+    const runId = "mcp-keepalive";
+    const admission = mcp.prepareAdmission(runId, "mcp-keepalive");
+    admissions.push(admission);
+    const grant = mcp.captureGrant(
+      {
+        context: { sessionKey: "agent:main:keepalive", runId, modelProvider, senderIsOwner: false },
+        runtimeOwnerToken: mcp.runtime().ownerToken,
+        admittedRunContext: await admission.admit("gateway", runId),
+        toolPolicyConfig: {},
+      },
+      "keepalive-capture",
+    );
+    return {
+      ...grant,
+      accept: "application/json, text/event-stream",
+      protocolVersion: "2025-03-26",
+    };
+  }
   const decoder = new TextDecoder();
   const readText = async (reader: ReadableStreamDefaultReader<Uint8Array>) =>
     decoder.decode((await within(reader.read())).value);
@@ -437,6 +457,97 @@ describe("MCP HTTP keepalive", () => {
       }
     },
   );
+
+  it.each(["success", "serialization-error", "oversize"])(
+    "delivers a slow Antigravity POST as one event or full JSON if too large: %s",
+    async (outcome) => {
+      const client = await streamClient();
+      const acknowledged = vi.fn();
+      const block = {
+        type: "text",
+        text: outcome === "oversize" ? "é".repeat(17 * 512 * 1024) : "completed once",
+        ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
+      };
+      execute.mockImplementation(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+        return attachInternalToolResultAcknowledgement({ content: [block] }, acknowledged);
+      });
+      const response = await mcp.request(mcp.runtime(), toolCall, client);
+      expect(response.status).toBe(200);
+      const oversized = outcome === "oversize";
+      expect(response.headers.get("content-type")).toBe(
+        oversized ? "application/json" : "text/event-stream",
+      );
+      const text = await response.text();
+      const body = JSON.parse(
+        oversized ? text : expectDefined(/^data: ([^\n]+)\n\n$/u.exec(text)?.[1], "SSE data"),
+      );
+      expect(body).toMatchObject({ jsonrpc: "2.0", id: 1 });
+      if (outcome === "serialization-error") {
+        expect(body.error.code).toBe(-32603);
+        expect(acknowledged).not.toHaveBeenCalled();
+      } else {
+        expect(body.result).toEqual({ content: [block], isError: false });
+        expect(acknowledged).toHaveBeenCalledOnce();
+      }
+      expect(execute).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    { name: "another grant", modelProvider: "acp-claude" },
+    { name: "a batch", batch: true },
+    { name: "legacy MCP", protocolVersion: "2024-11-05" },
+    { name: "JSON only", accept: "application/json" },
+    { name: "disabled SSE", accept: "*/*, text/event-stream;q=0" },
+  ])("keeps delayed JSON for $name", async ({ modelProvider, batch, ...headers }) => {
+    const client = await streamClient(modelProvider);
+    execute.mockImplementation(async () => {
+      await vi.advanceTimersByTimeAsync(15_000);
+      return heartbeatResult;
+    });
+    const response = await mcp.request(mcp.runtime(), batch ? [toolCall] : toolCall, {
+      ...client,
+      ...headers,
+    });
+    expect(response.headers.get("content-type")).toBe("application/json");
+    const result = { jsonrpc: "2.0", id: 1, result: { ...heartbeatResult, isError: false } };
+    const body = await response.text();
+    expect(body.startsWith("\n")).toBe(true);
+    expect(JSON.parse(body)).toEqual(batch ? [result] : result);
+  });
+
+  it("defers Antigravity headers past the heartbeat and serves a distinct call after cancellation", async () => {
+    const client = await streamClient();
+    const cancelled = createDeferred();
+    const gate = createEnteredGate();
+    const acknowledged = vi.fn();
+    execute
+      .mockImplementationOnce(async (_id, _args, signal: AbortSignal) => {
+        signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
+        await gate.hold();
+        return attachInternalToolResultAcknowledgement({ ...heartbeatResult }, acknowledged);
+      })
+      .mockResolvedValue(heartbeatResult);
+    const timers = vi.getTimerCount();
+    const controller = new AbortController();
+    const pending = mcp.request(mcp.runtime(), toolCall, { ...client, signal: controller.signal });
+    try {
+      await within(gate.entered);
+      await vi.advanceTimersByTimeAsync(15_000);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+      await within(cancelled.promise);
+      expect(vi.getTimerCount()).toBe(timers);
+    } finally {
+      gate.release();
+    }
+    const next = await mcp.request(mcp.runtime(), { ...toolCall, id: 2 }, client);
+    expect(next.headers.get("content-type")).toBe("application/json");
+    expect(await next.json()).toMatchObject({ id: 2, result: { isError: false } });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(acknowledged).not.toHaveBeenCalled();
+  });
 
   it("keeps a GET notification stream alive and releases it during shutdown", async () => {
     const response = await send("GET");

@@ -54,6 +54,18 @@ const {
   runCheckShardFixture,
 } = createCiWorkflowPlanningFixtures(afterEach, afterAll);
 
+function expectDistributedTypeChecks(calls: ReturnType<typeof runCheckShardFixture>["typeCalls"]) {
+  const expected: typeof calls = [];
+  for (const stripe of [1, 2, 3, 4, 5]) {
+    const row = `core-${stripe}`;
+    expected.push({ row, command: `node --stripe ${stripe}/5 --concurrency 2`, localCheck: null });
+    if (stripe > 1) {
+      expected.push({ row, command: `node --root-stripe ${stripe - 1}/4`, localCheck: "0" });
+    }
+  }
+  expect(calls.filter((call) => call.command.startsWith("node "))).toEqual(expected);
+}
+
 describe("ci workflow guards", () => {
   it.each(
     ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
@@ -953,6 +965,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -987,6 +1000,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -1049,6 +1063,7 @@ describe("ci workflow guards", () => {
     const requiredScripts = [
       "check:doctor-deprecation-registry",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:coercion-helpers",
     ];
     const current = runCheckShardFixture({
@@ -1061,6 +1076,7 @@ describe("ci workflow guards", () => {
       "tool-display:check",
       "check:host-env-policy:swift",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:temp-path-guardrails",
       "dup:check",
       "check:coercion-helpers",
@@ -1378,6 +1394,64 @@ describe("ci workflow guards", () => {
     },
   );
 
+  it("keeps frozen targets without distributed root support on paired core rows", () => {
+    const { outputs } = runBundledManifest({
+      eventName: "workflow_dispatch",
+      runnerProfile: "github",
+      targetContextCompatibility: true,
+      historicalCompatibility: false,
+      changedPaths: [],
+    });
+    expect(outputs.pair_core_type_stripes).toBe("true");
+    expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual([
+      { stripe: 1 },
+      { stripe: 2 },
+    ]);
+  });
+
+  it.each([
+    ["github", true],
+    ["hybrid", true],
+    ["github", false],
+  ] as const)(
+    "distributes each compiler partition once on a capable frozen %s target (release context %s)",
+    (profile, targetContextCompatibility) => {
+      const { outputs } = runBundledManifest({
+        eventName: "workflow_dispatch",
+        historicalCompatibility: false,
+        targetContextCompatibility,
+        releaseGate: false,
+        runnerProfile: profile,
+        changedCoreTestSupport: true,
+        changedPaths: [],
+      });
+      expect(outputs.frozen_target).toBe("true");
+      expect(outputs.compatibility_target).toBe(String(targetContextCompatibility));
+      expect(outputs.pair_core_type_stripes).toBe("false");
+      expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual(
+        [1, 2, 3, 4, 5].map((stripe) => ({ stripe })),
+      );
+      const result = runCheckShardFixture({
+        task: "test-types",
+        scripts: ["tsgo:scripts", "tsgo:test:root"],
+        frozenTarget: true,
+        types: {
+          compose: true,
+          profile,
+          rootStripeSupport: true,
+          preflightOutputs: outputs,
+          failStripe: profile === "hybrid" ? "2/5" : undefined,
+        },
+      });
+      expect(result.status, result.output).toBe(profile === "hybrid" ? 17 : 0);
+      expect(result.rows.filter((row) => row.status !== 0).map((row) => row.name)).toEqual(
+        profile === "hybrid" ? ["core-2"] : [],
+      );
+      expectDistributedTypeChecks(result.typeCalls);
+      expect(result.calls).toEqual(["tsgo:extensions:test", "tsgo:scripts"]);
+    },
+  );
+
   it.each([
     { failStripe: "1/5", frozenTarget: false },
     { failStripe: "5/5", frozenTarget: false },
@@ -1585,11 +1659,14 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["test/scripts/local-workspace-btrfs-probes.test.ts"], true],
+    ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
+    ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
     ["node", undefined, true],
     ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
   ] as const)(
-    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    "provisions Bun with %s for the Node shard selecting %j: %s",
     (policy, files, requiresBun) => {
       const manifest = runBundledManifest({
         bunTestRuntime: true,
@@ -2343,6 +2420,7 @@ describe("ci workflow guards", () => {
     expect(mainPushRatchets.run).toBe("source scripts/ci-main-push-checks.sh ratchets");
     const mainPushChecks = readFileSync("scripts/ci-main-push-checks.sh", "utf8");
     expect(mainPushChecks).toContain('prepare_ratchet_base_args "$BASE_SHA"');
+    expect(mainPushChecks).toContain('pnpm check:source-comments "${ratchet_base_args[@]}"');
     expect(mainPushChecks).toContain(
       'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
     );
@@ -2762,24 +2840,7 @@ describe("extension lint PR admission", () => {
               "central",
             ]);
             if (hostedCore) {
-              for (let stripe = 1; stripe <= 5; stripe++) {
-                expect(result.typeCalls.filter((call) => call.row === `core-${stripe}`)).toEqual([
-                  {
-                    row: `core-${stripe}`,
-                    command: `node --stripe ${stripe}/5 --concurrency 2`,
-                    localCheck: null,
-                  },
-                  ...(stripe >= 2
-                    ? [
-                        {
-                          row: `core-${stripe}`,
-                          command: `node --root-stripe ${stripe - 1}/4`,
-                          localCheck: "0",
-                        },
-                      ]
-                    : []),
-                ]);
-              }
+              expectDistributedTypeChecks(result.typeCalls);
             }
           }
           const failed = runCheckShardFixture({

@@ -17,7 +17,7 @@ import {
   failedAttachmentDisposition,
   readAudioApiKeyFailure,
 } from "./media-attachment-outcomes.js";
-import { assertMediaExecutionCurrent } from "./provider-execution.js";
+import { assertMediaExecutionCurrent, resolvePinnedAudioAuthDir } from "./provider-execution.js";
 import type { ResolvedMediaModelEntry } from "./resolve.js";
 import { buildModelDecision, runCliEntry, runProviderEntry } from "./runner.entries.js";
 
@@ -113,6 +113,11 @@ export async function runAttachmentEntries(
           ? ok(await runCliEntry({ ...params, entry }))
           : await runProviderEntry({
               ...params,
+              agentDir:
+                params.agentDir ??
+                (params.capability === "audio"
+                  ? await resolvePinnedAudioAuthDir(params.cfg, entry, params.ctx.SessionKey)
+                  : undefined),
               entry,
               attachmentIndex,
               configuredModelIndex: candidate.configuredModelIndex,

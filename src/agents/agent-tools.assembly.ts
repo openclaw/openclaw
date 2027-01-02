@@ -716,6 +716,7 @@ export function* assembleOpenClawCodingTools(
   const requester = buildHarnessHostRequester(options ?? {});
   const hookContext = {
     awaitSessionDiffBaseline: options?.awaitSessionDiffBaseline,
+    settleSandboxWorkspace: options?.settleSandboxWorkspace,
     watchdogAttempt: options?.watchdogAttempt,
     getRunAbortDeadlineAtMs: options?.getRunAbortDeadlineAtMs,
     agentId: executionAgentId,

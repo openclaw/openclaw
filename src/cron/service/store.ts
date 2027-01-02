@@ -527,7 +527,7 @@ export async function persistCronJobMutation(params: {
   assertCurrent?: () => void;
   agentId?: string;
   preconditionJob?: CronJob;
-  expectedJob?: { id: string; configRevision: string };
+  expectedJob?: CronRuntimeMutationInputs["cron.mutateJobs"]["expectedJob"];
   receiptMutation?: CronRuntimeMutationInputs["cron.mutateJobs"]["receiptMutation"];
   afterCommit?: () => void;
   afterPublish?: (reauthorization?: CronJobMutationPlan["reauthorization"]) => void;

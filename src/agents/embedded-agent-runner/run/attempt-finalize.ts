@@ -41,6 +41,7 @@ import { shouldFlagCompactionTimeout } from "./compaction-timeout.js";
 import type { EmbeddedAttemptDeferredLifecycleOwner } from "./deferred-lifecycle-owner.js";
 import { resolveFinalAssistantVisibleText } from "./helpers.js";
 import {
+  canYieldSilentTurn,
   isEmbeddedRunTerminalInterrupted,
   resolveEmbeddedRunAttemptTerminalOutcome,
 } from "./terminal-outcome.js";
@@ -584,7 +585,7 @@ export function createEmbeddedAttemptIdleInterruption(input: {
       phase: input.activeSession.isCompacting ? "compaction" : "prompt",
       source: "idle",
     });
-    input.abortRun(true, error);
+    input.abortRun(true, Object.assign(error, { modelSilent: true }));
     return true;
   };
 }
@@ -594,7 +595,13 @@ export function createEmbeddedAttemptRunAbort(input: {
   activeSession: Pick<AgentSession, "abortCompaction" | "isCompacting">;
   attempt: Pick<
     EmbeddedRunAttemptParams,
-    "onAttemptTimeout" | "runId" | "sessionFile" | "sessionId" | "sessionKey"
+    | "jobId"
+    | "onAttemptTimeout"
+    | "oneShotCliRun"
+    | "runId"
+    | "sessionFile"
+    | "sessionId"
+    | "sessionKey"
   >;
   getQueueHandle: () => EmbeddedAgentQueueHandle | undefined;
   isProbeSession: boolean;
@@ -634,7 +641,7 @@ export function createEmbeddedAttemptRunAbort(input: {
     }
     void input.abortActiveSession(input.runAbortController.signal.reason);
     const queueHandle = input.getQueueHandle();
-    if (isTimeout && queueHandle) {
+    if (isTimeout && queueHandle && !canYieldSilentTurn(input.state.terminal, input.attempt)) {
       markActiveEmbeddedRunAbandoned({
         sessionId: input.attempt.sessionId,
         handle: queueHandle,

@@ -1777,7 +1777,13 @@ exec ${shellEscape(bash)} "$@"
 
   it("admits the current bundle contract from the parent's sparse tooling checkout", () => {
     const client = "test/e2e/qa-lab/runtime/agent-bundle-mcp-tools-docker-client.ts";
-    const f = liveAdmissionFixture({ docker_lanes: "agent-bundle-mcp-tools" }, {}, {}, [client]);
+    const source = "src/utils/run-with-concurrency.ts";
+    const testFile = "src/utils/run-with-concurrency.test.ts";
+    const f = liveAdmissionFixture({ docker_lanes: "agent-bundle-mcp-tools" }, {}, {}, [
+      client,
+      source,
+      testFile,
+    ]);
     const origin = join(f.root, "tooling-origin.git");
     const sparse = join(f.root, "sparse-tooling");
     f.toolingGit("clone", "--bare", "--no-hardlinks", f.tooling, origin);
@@ -1799,6 +1805,8 @@ exec ${shellEscape(bash)} "$@"
       ...String(checkout.with?.["sparse-checkout"]).trim().split("\n"),
     );
     f.toolingGit("-C", sparse, "checkout", "--detach", f.toolingSha);
+    expect(existsSync(join(sparse, source))).toBe(true);
+    expect(existsSync(join(sparse, testFile))).toBe(false);
     const planned = f.run("Plan frozen source admission", { ADMISSION_TOOLING_ROOT: sparse });
     expect(planned.status, planned.stderr).toBe(0);
     const admitted = f.admit({ ADMISSION_TOOLING_ROOT: sparse });
@@ -3128,7 +3136,6 @@ gh() {
 promote_android_release_asset() { record android; }
 promote_windows_release_assets() { record windows; }
 wait_for_core_npm_visibility() { :; }
-sync_npm_beta_floor() { :; }
 verify_published_release() {
   record "verify:workflow=$openclaw_npm_expected_workflow_ref"
   record "verify-attempt:\${openclaw_npm_run_attempt:-}"
@@ -14406,6 +14413,14 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(pluginCompatibilityJob.if).toBe("inputs.rerun_group != 'build-only'");
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
+    );
+    expect(workflowStep(pluginCompatibilityJob, "Setup target package manager").with).toMatchObject(
+      {
+        "cache-mode": "off",
+      },
+    );
+    expect(workflowStep(pluginCompatibilityJob, "Install target dependencies").run).toBe(
+      "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
     );
     const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
     expect(mockExports.env).toMatchObject({

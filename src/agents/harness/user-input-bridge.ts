@@ -28,7 +28,7 @@ export type RunAgentHarnessGatewayQuestionParams = {
   runId?: string;
   timeoutMs: number;
   gatewayCall?: AgentHarnessQuestionGatewayCall | AgentQuestionDispatcher;
-  delivery: Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onPartialReply"> & {
+  delivery: QuestionDeliveryParams & {
     hostCapabilities?: AgentHarnessHostCapabilities;
     channelAnswerScope?: string;
   };
@@ -47,6 +47,7 @@ type AgentHarnessQuestionPromptPayload = {
 };
 
 type PromptDeliveryParams = Pick<EmbeddedRunAttemptParams, "onBlockReply" | "onPartialReply">;
+type QuestionDeliveryParams = PromptDeliveryParams & Pick<EmbeddedRunAttemptParams, "onToolResult">;
 
 export function emptyAgentHarnessUserInputAnswers(): AgentHarnessUserInputAnswers {
   return { answers: {} };
@@ -227,7 +228,7 @@ function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion
 }
 
 export async function deliverAgentHarnessQuestionPrompt(
-  params: PromptDeliveryParams,
+  params: QuestionDeliveryParams,
   questionId: string,
   questions: readonly AgentHarnessUserInputQuestion[],
   options?: AgentHarnessUserInputPromptOptions,
@@ -242,6 +243,10 @@ export async function deliverAgentHarnessQuestionPrompt(
         deliveryIntentId: `block-reply:v1:agent-question:${questionId}`,
       }),
     );
+    return;
+  }
+  if (params.onToolResult) {
+    await runWithQuestionChannelDeliveries([questionId], () => params.onToolResult?.(payload));
     return;
   }
   signal?.throwIfAborted();

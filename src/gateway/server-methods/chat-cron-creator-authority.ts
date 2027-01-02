@@ -1,6 +1,11 @@
 import { createCronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
+import { resolveSessionLimitSource } from "../../config/sessions/session-entry-provenance.js";
 import { isDashboardSessionKey } from "../../sessions/session-key-utils.js";
-import { recordCronDashboardReadOrigin } from "../cron-creator-authority-grant.js";
+import {
+  getCronDashboardReadOrigin,
+  recordCronDashboardReadOrigin,
+} from "../cron-creator-authority-grant.js";
+import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
 import {
   isDirectGatewayChatUserTurn,
   resolveGatewayChatCronCreatorAuthorityAdmission,
@@ -8,7 +13,7 @@ import {
 
 export function createGatewayChatCronCreatorAuthority(
   params: Parameters<typeof resolveGatewayChatCronCreatorAuthorityAdmission>[0],
-) {
+): CronCreatorAuthorityCapability | undefined {
   const authority = resolveGatewayChatCronCreatorAuthorityAdmission(params);
   if (!authority) {
     return undefined;
@@ -36,6 +41,34 @@ export function createGatewayChatCronCreatorAuthority(
     isDirectGatewayChatUserTurn(params)
   ) {
     recordCronDashboardReadOrigin(scope, "cli");
+  }
+  if (
+    params.isReplayedUserTurn &&
+    scope?.managementEntitlement &&
+    operator?.recoverySnapshot?.automationAdmin
+  ) {
+    recordCronDashboardReadOrigin(scope);
+  }
+  if (scope) {
+    scope.readmit = (runId, operatorAuthority, entry) => {
+      if (!entry || operatorAuthority?.profileId !== operator?.profileId) {
+        return undefined;
+      }
+      const next = createGatewayChatCronCreatorAuthority({
+        ...params,
+        runId,
+        operatorAuthority,
+        grant: operatorAuthority?.grant,
+        spawnedBy: resolveSessionLimitSource(entry).sessionKey,
+        hasRestoredCronContinuation: entry.cronRunContinuation !== undefined,
+        isIncognito: params.isIncognito || entry.incognito === true,
+      });
+      const readOrigin = getCronDashboardReadOrigin(scope);
+      if (next && readOrigin) {
+        recordCronDashboardReadOrigin(next, readOrigin);
+      }
+      return next;
+    };
   }
   return scope;
 }

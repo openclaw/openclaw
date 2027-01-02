@@ -14,7 +14,7 @@ import {
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
-import type { SessionSourceAssertion } from "./session-source-authority.js";
+import { isSessionSourceLocalTo, type SessionSourceAssertion } from "./session-source-authority.js";
 import type { SessionEntry } from "./types.js";
 
 export type { SessionGoalOperation, SessionGoalOperationResult } from "./goals-operations.types.js";
@@ -86,6 +86,9 @@ export async function mutateSessionGoal(
     expectedSessionId: options.expectedSessionId,
     operation: options.operation,
   };
+  const assertion = options.assertCurrent;
+  const chatKeys =
+    !assertion || isSessionSourceLocalTo(assertion, resolved) ? [input.sessionKey] : [];
   return runExclusiveSqliteSessionWrite(
     resolved,
     async () => {
@@ -99,9 +102,14 @@ export async function mutateSessionGoal(
         resolved.agentId,
         execution,
         input,
-        options.assertCurrent,
+        chatKeys,
+        assertion,
       );
     },
     "session.goal.mutate",
+    undefined,
+    "foreground",
+    undefined,
+    chatKeys,
   );
 }

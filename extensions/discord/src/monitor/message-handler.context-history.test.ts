@@ -374,10 +374,11 @@ describe("Discord native recent history through process context", () => {
     expect(get).toHaveBeenCalledWith("/channels/c1/messages", { before: "1000", limit: 3 });
   });
 
-  it.each(["users", "roles"] as const)(
+  it.each(["users", "roles", "roles of a second entry"] as const)(
     "filters native history by %s, resolving cold roles and retaining permitted bots",
     async (access) => {
-      const roles = access === "roles";
+      const roles = access !== "users";
+      const rule = { allowed: true, [roles ? "roles" : "users"]: [roles ? "333" : "111"] };
       const body = roles ? "role-permitted discussion" : "permitted bot discussion";
       const messages = roles
         ? [nativeMessage(900, body)]
@@ -394,7 +395,10 @@ describe("Discord native recent history through process context", () => {
         get,
         historyLimit: roles ? 20 : 2,
         discordConfig: roles ? {} : { allowBots: "mentions" },
-        channelConfig: { allowed: true, [access]: [roles ? "333" : "111"] },
+        channelConfig:
+          access === "roles of a second entry"
+            ? { allowed: true, nameRules: [{ allowed: true }, rule] }
+            : rule,
       });
       ctx.cfg = {
         ...ctx.cfg,

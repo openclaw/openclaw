@@ -17,7 +17,7 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
-import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
+import { getTelegramAdoptedDmThreadId, isTelegramDmTopicMessage } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
 import {
   buildTelegramThreadParams,
@@ -36,6 +36,7 @@ import {
   joinTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramNonTextBody,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
   resolveTelegramQuoteText,
   resolveTelegramRichMessagePlaceholder,
@@ -62,6 +63,7 @@ export {
   isBinaryContent,
   joinTelegramTextParts,
   normalizeForwardedContext,
+  isCaptionlessTelegramAudio,
   resolveTelegramPrimaryMedia,
 };
 
@@ -99,6 +101,10 @@ export function shouldUseTelegramDmThreadSession(params: {
   botHasTopicsEnabled?: boolean;
 }): boolean {
   return params.dmThreadId != null && params.botHasTopicsEnabled === true;
+}
+
+export function usesTelegramDmTopics(message: Message, me: unknown): boolean {
+  return isTelegramDmTopicMessage(message) || resolveTelegramBotHasTopicsEnabled(me);
 }
 
 export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {

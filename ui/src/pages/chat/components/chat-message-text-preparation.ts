@@ -40,7 +40,7 @@ export function resolveMessageMarkdownRender(
         mode: "document",
         remoteImages: markdownRenderOptions.remoteImages ?? isAssistant,
       }
-    : markdownRenderOptions;
+    : { ...markdownRenderOptions, hexPalette: "stream" };
   return { source, options, recoverFullMessage, recovered };
 }
 

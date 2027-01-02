@@ -46,11 +46,6 @@ export function getFeishuUserAgent(): string {
   return FEISHU_USER_AGENT;
 }
 
-Lark.defaultHttpInstance.interceptors.request.use((req) => {
-  req.headers["User-Agent"] = getFeishuUserAgent();
-  return req;
-});
-
 function readHeader(headers: unknown, name: string): string | undefined {
   if (!isRecord(headers)) {
     return undefined;
@@ -245,7 +240,18 @@ function createFeishuHttpInstance(
     opts?: Lark.HttpRequestOptions<D>,
     authority?: FeishuRequestAuthority,
   ): Promise<FeishuProxyAwareHttpRequestOptions<D>> {
-    const next: FeishuProxyAwareHttpRequestOptions<D> = { timeout: defaultTimeoutMs, ...opts };
+    const headers = { ...opts?.headers };
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === "user-agent") {
+        delete headers[key];
+      }
+    }
+    headers["User-Agent"] = getFeishuUserAgent();
+    const next: FeishuProxyAwareHttpRequestOptions<D> = {
+      timeout: defaultTimeoutMs,
+      ...opts,
+      headers,
+    };
     if (typeof next.url === "string") {
       next.url = resolveRequestUrl(next.url);
     }

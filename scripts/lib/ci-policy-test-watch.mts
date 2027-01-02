@@ -1455,6 +1455,13 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-correction-preparation.test.ts",
     "test/scripts/pr-current-workflow-recovery.test.ts",
     "test/scripts/pr-host-tools.test.ts",
+    "test/scripts/pr-main-refresh.bootstrap.test.ts",
+    "test/scripts/pr-main-refresh.checkout.test.ts",
+    "test/scripts/pr-main-refresh.drift.test.ts",
+    "test/scripts/pr-main-refresh.preparation.test.ts",
+    "test/scripts/pr-main-refresh.recovery.test.ts",
+    "test/scripts/pr-main-refresh.review.test.ts",
+    "test/scripts/pr-main-refresh.supervision.test.ts",
     "test/scripts/pr-main-refresh.test.ts",
     "test/scripts/pr-merge-auto-recovery.test.ts",
     "test/scripts/pr-merge-body-provenance.test.ts",
@@ -1903,6 +1910,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
   {
     testFile: "src/state/openclaw-database-preflight.artifacts.test.ts",
     watchGlobs: [
+      "src/agents/session-dirs.ts",
       "src/state/openclaw-agent-schema-inspection.worker.ts",
       "src/state/openclaw-agent-schema-inspection.ts",
       "src/infra/sqlite-readonly-location.worker.ts",
@@ -2134,6 +2142,8 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     addedOnly: true,
   },
   ...[
+    "test/scripts/pr-worktree-provision.hooks.test.ts",
+    "test/scripts/pr-worktree-provision.setup.test.ts",
     "test/scripts/pr-worktree-provision.test.ts",
     "test/scripts/eager-import-closure.test.ts",
     "test/scripts/pr-wrapper-source-closure.test.ts",

@@ -75,6 +75,8 @@ export function request(
     sessionKey?: string;
     signal?: AbortSignal;
     connection?: string;
+    accept?: string;
+    protocolVersion?: string;
     method?: "GET" | "POST";
   } = {},
 ) {
@@ -87,6 +89,8 @@ export function request(
       ...(options.captureKey ? { "x-openclaw-cli-capture-key": options.captureKey } : {}),
       ...(options.sessionKey ? { "x-session-key": options.sessionKey } : {}),
       ...(options.connection ? { connection: options.connection } : {}),
+      ...(options.accept ? { accept: options.accept } : {}),
+      ...(options.protocolVersion ? { "mcp-protocol-version": options.protocolVersion } : {}),
     },
     ...(message ? { body: JSON.stringify(message) } : {}),
   });

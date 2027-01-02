@@ -124,11 +124,6 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
   const failure = () => props.failure;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
-  const retiredTitle = createMemo(() =>
-    retired()
-      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
-      : undefined,
-  );
   const activeRecovery = () => {
     const recovery = props.recovery;
     return recovery?.failureActionsRunId === failure().runId && !recovery.runActive && !retired()
@@ -203,6 +198,16 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
       openModels: () => Boolean(modelsAction()),
       chooseModel: Boolean(activeRecovery()?.onChooseRunFailureModel),
     }),
+  );
+  const retiredTitle = createMemo(() =>
+    retired()
+      ? readRetiredChatFailureTitle(
+          failure(),
+          props.item.repeatCount,
+          retirement() === "inline",
+          resolvedPresentation(),
+        )
+      : undefined,
   );
   const feedback = () => {
     const recovery = retired() ? undefined : props.recovery;
@@ -335,7 +340,9 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
-          usageDetails={props.recovery?.readUsageLimitDetails?.(failure().runId)}
+          usageDetails={
+            retired() ? undefined : props.recovery?.readUsageLimitDetails?.(failure().runId)
+          }
           feedback={feedback()}
           title={
             retiredTitle() ??
@@ -343,9 +350,9 @@ function RunFailure(props: ChatNoticeProps & { failure: RunFailureNotice }) {
               ? claudeLimitTitle()
               : readChatFailureTitle(failure(), resolvedPresentation()))
           }
-          card={claudeRateLimit()}
-          description={description()}
-          details={oldLimit() ? undefined : detail()}
+          card={!retired() && claudeRateLimit()}
+          description={retired() ? undefined : description()}
+          details={retired() || oldLimit() ? undefined : detail()}
           repeatCount={props.item.repeatCount}
           actions={actions()}
           waiting={waiting()}

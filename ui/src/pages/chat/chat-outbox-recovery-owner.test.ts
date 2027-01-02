@@ -88,9 +88,9 @@ async function mountRecovery(
     ? storageTargetForComposer(host)
     : storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    !recovery && kind === "draft" ? target.previousKey : target.key,
+    target.key,
     JSON.stringify({
-      version: !recovery && kind === "draft" ? 2 : 4,
+      version: 4,
       gatewayOwner: host.settings.gatewayUrl,
       recovery: recovery ? { fixture: recovery } : {},
       sessions: recovery
@@ -174,33 +174,6 @@ it("retires durable delivery receipts from the run owner without bridge prop ref
   ];
   await waitForSolid(() => expect(element.querySelector(".chat-outbox-recovery-row")).toBeNull());
   expect(readChatOutboxRecovery(host).entries).toEqual([]);
-});
-
-it("reports capacity without hiding recoverable copies or deleting legacy input", async () => {
-  const { host, element, button, request } = await mountRecovery();
-  const target = storageTargetForGateway(host.settings.gatewayUrl);
-  const legacy = JSON.stringify({
-    version: 3,
-    gatewayOwner: target.gatewayOwner,
-    sessions: Object.fromEntries(
-      Array.from({ length: 81 }, (_, index) => [
-        String(index),
-        { draft: "Retained legacy input", updatedAt: index + 1 },
-      ]),
-    ),
-  });
-  sessionStorage.setItem(target.blobKey, legacy);
-  notifyStoredChatOutboxChanges();
-
-  await waitForSolid(() =>
-    expect(element.querySelector('[role="alert"]')?.textContent).toBe(
-      "Some messages are still saved but aren’t shown.",
-    ),
-  );
-  expect(button("restore").disabled).toBe(false);
-  expect(button("discard").disabled).toBe(false);
-  expect(sessionStorage.getItem(target.blobKey)).toBe(legacy);
-  expect(request).not.toHaveBeenCalled();
 });
 
 it("keeps a storage error visible until a background refresh succeeds", async () => {

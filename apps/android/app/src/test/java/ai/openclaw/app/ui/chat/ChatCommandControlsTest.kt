@@ -6,6 +6,16 @@ import org.junit.Test
 
 class ChatCommandControlsTest {
   @Test
+  fun sideChatCommandsRequireAnExactAliasAndKeepMultilineQuestions() {
+    assertEquals("", sideChatQuestion("/side"))
+    assertEquals("", sideChatQuestion(" /BTW:  "))
+    assertEquals("one\ntwo", sideChatQuestion("/side: one\ntwo"))
+    assertEquals("what changed?", sideChatQuestion("/btw what changed?"))
+    assertEquals(null, sideChatQuestion("/sidebar"))
+    assertEquals(null, sideChatQuestion("mention /btw"))
+  }
+
+  @Test
   fun matchingSlashCommandsFiltersByNameAndAliasPrefixes() {
     val commands =
       listOf(
@@ -180,5 +190,18 @@ class ChatCommandControlsTest {
         ),
       ),
     )
+  }
+
+  @Test
+  fun choosingASkillKeepsTheRestOfTheDraft() {
+    val review = ChatCommandEntry(name = "review", description = "Check changes", acceptsArgs = true, isSkill = true)
+    val commands = listOf(ChatCommandEntry(name = "reset", description = "Check nothing"), review)
+
+    assertEquals(listOf(review), matchingSkills("changes", commands))
+    assertEquals(listOf(review), matchingSkills("", commands))
+    assertEquals(emptyList<ChatCommandEntry>(), matchingSkills("nothing", commands))
+
+    assertEquals("/review look at the login\nand the tests", draftWithSkill("  look at the login\nand the tests", review))
+    assertEquals("/review ", draftWithSkill("/re", review))
   }
 }
