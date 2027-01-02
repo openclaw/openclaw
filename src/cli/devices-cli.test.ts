@@ -281,7 +281,7 @@ describe("approval", () => {
   });
 
   it("refuses implicit approval without pending requests", async () => {
-    callGateway.mockResolvedValueOnce({ pending: [] });
+    callGateway.mockResolvedValueOnce({ pending: [], paired: [] });
     await run("approve");
     expect(callGateway).toHaveBeenCalledOnce();
     expect(runtime.error).toHaveBeenCalledWith("No pending device pairing requests to approve");
@@ -668,5 +668,40 @@ describe("list output", () => {
     expect(mocks.formatGatewayTransportErrorJson).toHaveBeenCalledWith(error);
     expect(runtime.writeJson).toHaveBeenCalledWith(payload);
     expect(runtime.exit).toHaveBeenCalledWith(1);
+  });
+});
+
+describe("malformed pairing list replies", () => {
+  const message =
+    "Gateway device.pair.list reply did not include pending and paired arrays. Try again, or contact the Gateway admin if the problem persists.";
+  it.each([
+    null,
+    undefined,
+    {},
+    [],
+    { pending: [] },
+    { paired: [] },
+    { pending: {}, paired: [] },
+    { pending: [], paired: "stale" },
+  ])("rejects malformed device.pair.list reply %j", async (reply) => {
+    for (const argv of [
+      ["list"],
+      ["list", "--json"],
+      ["clear", "--yes"],
+      ["rotate", "--device", "device-1", "--role", "operator"],
+    ]) {
+      callGateway.mockReset();
+      callGateway.mockResolvedValueOnce(reply);
+      expect(await refusal(...argv)).toBe(message);
+      expect(callGateway).toHaveBeenCalledOnce();
+      expectCall(0, "device.pair.list");
+    }
+    expect(runtime.writeJson).not.toHaveBeenCalled();
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+  it("preserves empty device.pair.list collections", async () => {
+    list();
+    await run("list", "--json");
+    expect(runtime.writeJson).toHaveBeenCalledWith({ pending: [], paired: [] });
   });
 });
