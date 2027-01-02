@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/apple-fm-provider",
-  "version": "2027.1.1-beta.2",
+  "version": "2027.1.1-beta.3",
   "private": true,
   "description": "OpenClaw on-device Apple Foundation Models provider",
   "type": "module",
@@ -15,7 +15,7 @@
       "./index.ts"
     ],
     "build": {
-      "openclawVersion": "2027.1.1-beta.2",
+      "openclawVersion": "2027.1.1-beta.3",
       "staticAssets": [
         {
           "source": "./assets/AppleFoundationModels.swift",
