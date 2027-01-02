@@ -17,6 +17,7 @@ import type {
   ChatSelectionAnnotation,
   ChatSelectionSource,
 } from "../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunVisuallyActive } from "../../lib/session-run-state.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
@@ -290,8 +291,7 @@ export function createChatViewFrame(
       : chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
   const gatewayFollowUp = inputDisplay.queuedInputs.some(
-    (input) =>
-      !input.paused && input.runId !== props.runError?.runId && isRealUserInput(input.message),
+    (input) => input.runId !== props.runError?.runId && isRealUserInput(input.message),
   );
   const retiredFailures = createMemo(() =>
     projectChatFailureRetirements(props, queue, gatewayFollowUp),
