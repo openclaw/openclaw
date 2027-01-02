@@ -1552,6 +1552,19 @@ describe("check-workflows", () => {
       const changed = run("yes");
       expect(changed.status, changed.stderr).toBe(1);
       expect(changed.stderr).toContain("zizmor changed workflow files");
+
+      const dir = path.join(temp, "restricted");
+      mkdirSync(dir);
+      renameSync(ignored, path.join(dir, "target"));
+      symlinkSync("../../restricted/target", ignored);
+      chmodSync(dir, 0);
+      try {
+        const inaccessible = run("no");
+        expect(inaccessible.status, inaccessible.stderr).toBe(1);
+        expect(inaccessible.stderr).toMatch(/EACCES|EPERM/u);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
     },
   );
 

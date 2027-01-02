@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { hash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import { isAlias, isScalar, parseDocument, Scalar, Schema, type SchemaOptions, visit } from "yaml";
@@ -284,16 +284,18 @@ function workflowPlan(
 }
 
 function workflowFingerprint(file: string) {
-  let info;
+  const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!info?.isFile()) {
+    return null;
+  }
   try {
-    info = statSync(file, { bigint: true, throwIfNoEntry: false });
-    return info?.isFile() ? hash("sha256", readFileSync(file)) : null;
+    return hash("sha256", readFileSync(file));
   } catch (error) {
     const code = error instanceof Error && "code" in error && error.code;
     if (code !== "EACCES" && code !== "EPERM") {
       throw error;
     }
-    const { dev, ino, size, mtimeNs, ctimeNs } = info ?? lstatSync(file, { bigint: true });
+    const { dev, ino, size, mtimeNs, ctimeNs } = info;
     return `${dev}:${ino}:${size}:${mtimeNs}:${ctimeNs}`;
   }
 }
