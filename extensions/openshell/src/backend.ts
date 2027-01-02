@@ -479,7 +479,7 @@ export function createOpenShellSandboxBackendManager(params: {
 class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private creationPromise: Promise<void> | null = null;
-  private remoteWorkspaceReady = false;
+  private remoteWorkspaceState: "initialized" | "ready" | undefined;
 
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
     return openShellSkillsPublicationStates.get(
@@ -953,8 +953,9 @@ class OpenShellSandboxBackendImpl {
     await this.ensureSandboxCreated();
     signal?.throwIfAborted();
     if (this.params.execContext.config.mode === "remote") {
-      if (!this.remoteWorkspaceReady) {
+      if (!this.remoteWorkspaceState) {
         await this.seedUninitializedRemoteWorkspace(signal);
+        this.remoteWorkspaceState = "initialized";
       }
       return;
     }
@@ -1373,18 +1374,21 @@ class OpenShellSandboxBackendImpl {
     if (this.params.execContext.config.mode === "mirror") {
       return this.ensureSandboxCreated();
     }
-    if (this.remoteWorkspaceReady) {
+    if (this.remoteWorkspaceState === "ready") {
       return;
     }
     await this.runWorkspaceOperation(async () => {
-      if (this.remoteWorkspaceReady) {
+      if (this.remoteWorkspaceState === "ready") {
         return;
       }
       await this.ensureSandboxCreated();
-      if (!(await this.seedUninitializedRemoteWorkspace())) {
+      if (
+        this.remoteWorkspaceState === "initialized" ||
+        !(await this.seedUninitializedRemoteWorkspace())
+      ) {
         await this.syncSkillsWorkspaceToRemote();
       }
-      this.remoteWorkspaceReady = true;
+      this.remoteWorkspaceState = "ready";
     });
   }
 

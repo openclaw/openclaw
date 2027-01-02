@@ -957,6 +957,41 @@ it.skipIf(process.platform === "win32").each([true, false])(
   },
 );
 
+it.skipIf(process.platform === "win32").each([
+  { workspaceAccess: "ro", existing: false },
+  { workspaceAccess: "none", existing: true },
+] as const)(
+  "preserves guest deletions after a $workspaceAccess probe (existing: $existing)",
+  async ({ workspaceAccess, existing }) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { "seed.txt": "original" });
+    const guest = await connectProbeGuest();
+    if (existing) {
+      await writeFiles(guest, { "seed.txt": "operator" });
+    }
+    const backend = await createBackend("agent:probe-deletion-" + workspaceAccess, workspaceDir, {
+      mode: "remote",
+      workspaceAccess,
+      skillsWorkspaceDir: workspaceDir,
+    });
+    const transport = backend.skillRuntimeTransport!;
+    const probe = () => transport.runCommand({ script: 'test -d "$1" && printf ready' });
+    await transport.prepare();
+    await probe();
+    const seed = path.join(guest, "seed.txt");
+    expect(await fs.readFile(seed, "utf8")).toBe(existing ? "operator" : "original");
+    await fs.unlink(seed);
+    await probe();
+    await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    await withExec(backend, async () => {
+      await expect(fs.stat(seed)).rejects.toMatchObject({ code: "ENOENT" });
+    });
+    expect(
+      seedUploadCalls().filter(([p]) => path.basename(p.args.at(-2)) === "seed.txt"),
+    ).toHaveLength(existing ? 0 : 1);
+  },
+);
+
 it("leaves unmanaged workspaces alone when selecting a runtime", async () => {
   const backend = await createBackend("agent:unmanaged", await createWorkspace(), {
     workspaceAccess: "rw",
