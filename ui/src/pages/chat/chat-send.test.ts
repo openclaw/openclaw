@@ -62,7 +62,11 @@ import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { loadChatBranches } from "./chat-history-branches.ts";
 import { CHAT_HISTORY_RETRY_WINDOW_MS } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  chatHistoryRequests,
+  getChatHistoryLoadState,
+  setChatHistoryLoad,
+} from "./chat-history-state.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory,
@@ -89,6 +93,7 @@ import {
   idleChatHistory,
   row,
 } from "./chat-outbox-recovery.test-support.ts";
+import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
 import {
   keepVolatileQueuedMessage,
@@ -5790,6 +5795,52 @@ describe("handleSendChat", () => {
     expect(host.chatRunId).toBe("run-1");
   });
 
+  it("keeps paused and failed messages intact and explains why they cannot be sent", async () => {
+    const host = makeChatHost({
+      requestHandlers: {},
+      chatRunId: "active-run",
+      chatQueue: [
+        queuedMessage("queued", "Keep queued", {
+          sendState: "waiting-idle",
+          sendRunId: "queued-run",
+        }),
+        queuedMessage("failed", "Try again", { sendState: "failed", sendRunId: "failed-run" }),
+      ],
+    });
+    admitHostQueueItems(host);
+    setChatQueuePaused(host, true);
+    setChatHistoryLoad(host, {
+      phase: "pending-presentation",
+      startup: true,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+    });
+    host.lastError = "Unrelated notice";
+    await retryQueuedChatMessage(host, "failed", { source: "user" });
+    const notice = chatHistoryRequests(host).queueNotice;
+    expect(notice?.signal.aborted).toBe(false);
+    expect(host.lastError).toBe("Unrelated notice");
+    setChatHistoryLoad(host, { phase: "idle" });
+    expect(notice?.signal.aborted).toBe(true);
+    setChatHistoryLoad(host, {
+      phase: "failed",
+      startup: true,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+      message: "Chat history is rebuilding",
+      retryable: true,
+      outcome: "error",
+    });
+    await steerQueuedChatMessage(host, "queued");
+    expect(host.lastError).toBe("Chat history is rebuilding");
+    expect(parkedChatQueueRows(host)?.has("queued")).toBe(true);
+    host.lastError = null;
+    await retryQueuedChatMessage(host, "failed", { source: "user" });
+    expect(host.lastError).toBe("Chat history is rebuilding");
+    expect(host.chatQueue.find((item) => item.id === "failed")?.sendState).toBe("failed");
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  });
+
   it("sends a queued row through the generic outbox with only its durable steer mode", async () => {
     const ack = createDeferred<unknown>();
     const original = queuedMessage("queued-steer", "tighten the plan", {
@@ -5807,6 +5858,15 @@ describe("handleSendChat", () => {
     });
     admitItem(host, original, host.sessionKey, original.agentId);
 
+    setChatHistoryLoad(host, {
+      phase: "failed",
+      startup: false,
+      sessionKey: host.sessionKey,
+      requestAgentId: undefined,
+      message: "Background refresh failed",
+      retryable: true,
+      outcome: "error",
+    });
     const sending = steerQueuedChatMessage(host, original.id);
     await waitForFast(() => expectRpc(host.request, "chat.send"));
 

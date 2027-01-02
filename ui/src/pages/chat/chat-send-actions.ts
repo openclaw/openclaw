@@ -17,9 +17,11 @@ import { prepareChatMessageRender } from "../../lib/chat/message-display.ts";
 import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
 import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import { formatUiError } from "../../lib/format-error.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { withdrawQueuedChatInput } from "./chat-history-actions.ts";
 import {
+  chatHistoryRequests,
   getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
   isExpiredIncognitoSession,
@@ -62,8 +64,32 @@ export { flushChatQueueForEvent, resumeStoredChatOutboxes } from "./chat-outbox-
 
 registerChatGoalsEnglish();
 
+function queueActionBlocked(host: ChatHost, manual: boolean): boolean {
+  if (chatProviderReviewRow(host)?.providerReview) {
+    return true;
+  }
+  if (!isInitialChatHistoryUnavailable(host)) {
+    return false;
+  }
+  if (manual) {
+    const history = getChatHistoryLoadState(host);
+    if (history.phase === "failed") {
+      setChatError(host, history.message);
+    } else {
+      const requests = chatHistoryRequests(host);
+      const notice = (requests.queueNotice ??= new AbortController());
+      showToast({
+        severity: "info",
+        message: t("chat.queue.historyPending"),
+        signal: notice.signal,
+      });
+    }
+  }
+  return true;
+}
+
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
-  if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
+  if (queueActionBlocked(host, true)) {
     return;
   }
   if (id.startsWith("pending-input:")) {
@@ -443,11 +469,7 @@ export function moveQueuedChatMessage(
 export async function retryQueuedChatMessage(host: ChatHost, id: string, intent: ChatRetryIntent) {
   const userInitiated = intent.source === "user";
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
-  if (
-    chatProviderReviewRow(host)?.providerReview ||
-    isInitialChatHistoryUnavailable(host) ||
-    (canDispatch && !canDispatch())
-  ) {
+  if (queueActionBlocked(host, userInitiated) || (canDispatch && !canDispatch())) {
     return;
   }
   const item = host.chatQueue.find((entry) => entry.id === id);

@@ -9,6 +9,7 @@ import {
 } from "../../lib/chat/outbox-store-codec.ts";
 import { isSessionAwaitingResult } from "../../lib/session-run-state.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   getAcceptedChatHistorySession,
@@ -181,7 +182,19 @@ export function waitForQueuedChatHistory(
             startup: isInitialChatHistoryUnavailable(host),
             deferBranches: true,
           }));
-  return loading.then((loaded) => {
+  const progress = options?.userInitiated && host.chatLoading ? new AbortController() : undefined;
+  if (progress) {
+    showToast({
+      severity: "progress",
+      message: t(
+        item.queueMode === "steer" ? "chat.pendingInputs.steering" : "chat.thread.loading",
+      ),
+      signal: progress.signal,
+      durationMs: null,
+    });
+  }
+  const pending = progress ? loading.finally(() => progress.abort()) : loading;
+  return pending.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
       !connectionIsCurrent() ||
@@ -194,6 +207,10 @@ export function waitForQueuedChatHistory(
       return null;
     }
     if (!loaded) {
+      const failure = getChatHistoryLoadState(host);
+      if (options?.userInitiated && failure.phase === "failed") {
+        setChatError(host, failure.message);
+      }
       if (branchChange) {
         const write = deliveryStateWriter(host, options?.storageMode ?? "durable", item.id);
         if (!write(queuedChatRejectionState(item), t("chat.sendErrors.activeLeafChanged"))) {
