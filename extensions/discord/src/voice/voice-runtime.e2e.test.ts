@@ -754,6 +754,7 @@ defineDiscordVoiceTests(
       );
       const audio = { on: vi.fn(), off: vi.fn(), send: vi.fn() };
       const session = new realtimeModule.DiscordRealtimeVoiceSession({
+        agentContexts: new Map(),
         accountId: "default",
         cfg: {},
         discordConfig: { voice: { enabled: true, mode: "agent-proxy", realtime: {} } },
