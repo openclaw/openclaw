@@ -1,3 +1,4 @@
+import { zstdDecompressSync } from "node:zlib";
 import type { Model, SimpleStreamOptions } from "@openclaw/llm-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
@@ -8,6 +9,7 @@ import { projectProviderError } from "../utils/provider-error.js";
 import {
   captureApiRejection,
   copyProviderFailure,
+  readRejectedMessagesEffort,
   recordSelectedProviderRequestCredential,
 } from "../utils/provider-failure.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
@@ -636,3 +638,78 @@ it("keeps the two-argument byte observer's fetch promise and notifications", asy
   const headers = (await response).headers;
   expect(readMessagesRequestReceipt(headers)).toBeUndefined();
 });
+
+it.each([
+  ["managed native fallback", false],
+  ["managed native fallback", true],
+  ["stock SDK host fetch", false],
+  ["stock SDK host fetch", true],
+] as const)(
+  "retains direct Messages effort through %s compression (fallback %s)",
+  async (adapter, declinesCompression) => {
+    const model: Model<"anthropic-messages"> = {
+      ...anthropicModel,
+      id: "claude-opus-5-5",
+      provider: "test-messages",
+      baseUrl:
+        "https://compressed.example.invalid/" +
+        (adapter.startsWith("managed") ? "transport" : "sdk") +
+        (declinesCompression ? "-fallback" : "-accepted"),
+      reasoning: true,
+    };
+    const attempts: Array<{ encoding: string | null; body: unknown }> = [];
+    const send = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      const encoding = request.headers.get("content-encoding");
+      const bytes = new Uint8Array(await request.arrayBuffer());
+      const payload = encoding === "zstd" ? zstdDecompressSync(bytes) : bytes;
+      attempts.push({ encoding, body: JSON.parse(new TextDecoder().decode(payload)) });
+      const declined = declinesCompression && encoding === "zstd";
+      const response = Response.json(
+        {
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: declined ? "Compression declined" : "Selected validation",
+          },
+        },
+        { status: declined ? 400 : 422, headers: { "x-cpa-trace-id": "fixture-trace" } },
+      );
+      Object.defineProperty(response, "url", { value: request.url });
+      return response;
+    });
+    vi.stubGlobal("fetch", send);
+    try {
+      const managed = adapter.startsWith("managed");
+      const host = createAiTransportHost(managed ? {} : { buildModelFetch: () => send });
+      const dispatch = managed ? createAnthropicMessagesTransportStreamFn() : streamSimpleAnthropic;
+      const context = {
+        messages: [
+          { role: "user" as const, content: "fixture content ".repeat(512), timestamp: 1 },
+        ],
+      };
+      const options = { apiKey: "fixture-key", reasoning: "high" as const };
+      for (let turn = 0; turn < 2; turn++) {
+        const failure = await runWithAiTransportHost(host, async () =>
+          (await dispatch(model, context, options)).result(),
+        );
+        expect(failure.errorMessage).toContain("Selected validation");
+        expect(readRejectedMessagesEffort(captureApiRejection(failure.errorMessage, failure))).toBe(
+          "high",
+        );
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(attempts.map(({ encoding }) => encoding)).toEqual(
+      declinesCompression ? [null, "zstd", null] : [null, "zstd"],
+    );
+    const [first] = attempts;
+    assert(first);
+    expect(first.body).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "high" },
+    });
+    expect(attempts.map(({ body }) => body)).toEqual(attempts.map(() => first.body));
+  },
+);

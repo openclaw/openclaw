@@ -193,7 +193,7 @@ export function readPluginSdkSurfaceBudgets(env: NodeJS.ProcessEnv = process.env
     ),
     publicExports: readPluginSdkSurfaceBudgetEnv(
       "OPENCLAW_PLUGIN_SDK_MAX_PUBLIC_EXPORTS",
-      3986,
+      3987,
       env,
     ),
     publicFunctionExports: readPluginSdkSurfaceBudgetEnv(

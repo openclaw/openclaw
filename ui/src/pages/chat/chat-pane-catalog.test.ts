@@ -16,6 +16,7 @@ import {
   createI18nManagerForTesting,
 } from "../../i18n/lib/translate.test-support.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import * as downloads from "../../lib/download.ts";
 import { buildCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -112,6 +113,28 @@ function expectNoContinuation({ pane, state }: ReturnType<typeof createCatalogCo
 }
 
 describe("chat pane catalog", () => {
+  it("decodes a catalog attachment once when the reader asks for it", async () => {
+    const digest = "sha256:" + "f".repeat(64);
+    const file = { name: "brief.pdf", sizeBytes: 8, mimeType: "application/pdf", digest };
+    const data = "JVBERi0xLjA=";
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(catalogList(catalogKey, [catalogSession]))
+      .mockResolvedValueOnce({ ...catalogKey, items: [], attachments: [file] })
+      .mockResolvedValueOnce({ ...catalogKey, items: [], downloadedAttachment: { digest, data } });
+    const { pane } = createCatalogPane(request, catalogKey, true);
+    using decode = vi.spyOn(Uint8Array, "fromBase64");
+    using save = vi.spyOn(downloads, "downloadBlobFile").mockImplementation(() => {});
+    await pane.loadCatalogSession(catalogKey, false);
+    expect(decode).not.toHaveBeenCalled();
+    await pane.downloadCatalogAttachment(
+      expectDefined(pane.history.catalogAttachments?.[0], "PDF"),
+    );
+    expect(decode).toHaveBeenCalledExactlyOnceWith(data);
+    expect(save).toHaveBeenCalledExactlyOnceWith(file.name, expect.any(Blob));
+    await expect(save.mock.calls[0]![1].text()).resolves.toBe("%PDF-1.0");
+  });
+
   it("localizes the source handoff gate and clears it after handoff", async () => {
     onTestFinished(captureI18nStateForTesting());
     const localized = "原始发布者必须在原始会话中运行移交命令，才能在此继续。";

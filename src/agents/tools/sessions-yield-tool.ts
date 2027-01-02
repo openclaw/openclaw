@@ -1,5 +1,8 @@
 import { Type } from "typebox";
-import { attachInternalToolResultAcknowledgement } from "../../../packages/agent-core/src/internal-hooks.js";
+import {
+  attachInternalToolResultAcknowledgement,
+  internalRunsAfterOtherCalls,
+} from "../../../packages/agent-core/src/internal-hooks.js";
 import { getAgentToolExecutionContext } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { bindAgentToolExecutionLocation } from "../agent-tool-metadata.js";
 import type { UnsettledRequesterChild } from "../subagents/registry/subagent-registry-requester-yield.js";
@@ -132,6 +135,8 @@ const OrchestratorYieldSchema = Type.Object({
   ),
 });
 
+const afterOtherCalls = { [internalRunsAfterOtherCalls]: true };
+
 export function createSessionsYieldTool(opts?: {
   orchestrator?: boolean;
   sessionId?: string;
@@ -146,6 +151,7 @@ export function createSessionsYieldTool(opts?: {
     name: "sessions_yield",
     catalogMode: "direct-only",
     async: false,
+    ...afterOtherCalls,
     description:
       "End this turn only to await already-started child or wake-armed background-command exits (call in a subsequent tool batch, never alongside exec/sessions_spawn). If nothing can resume you, reply now; this tool keeps your turn open. Return completed work normally. Does not message other sessions." +
       (opts?.orchestrator

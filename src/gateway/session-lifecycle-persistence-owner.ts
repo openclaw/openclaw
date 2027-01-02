@@ -1,3 +1,4 @@
+import { WorkerTaskQueueAbortError } from "@openclaw/worker-runtime";
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
@@ -58,7 +59,7 @@ function lifecycleEventAuthority(
 export function createSessionLifecyclePersistenceOwner() {
   let prepared = new WeakMap<LifecyclePersistenceParams["event"], Promise<void>>();
   const work = new AsyncWorkScope();
-  const pendingBySession = new Map<string, Promise<void>>();
+  const pendingBySession = new Map<string, { promise: Promise<void>; promote?: AbortController }>();
   let closing = false;
   const track = (persist: () => Promise<void>) => {
     if (closing) {
@@ -76,19 +77,26 @@ export function createSessionLifecyclePersistenceOwner() {
       agentId: params.agentId,
     });
     const context = captureSessionLifecycleContext(params, cfg);
-    const persist = () => prepareGatewaySessionLifecycleEvent(params, context)();
     const key = JSON.stringify([target.agentId, target.canonicalKey]);
     const previous = pendingBySession.get(key);
+    const stopping = params.stopRequested;
+    const promote = stopping ? undefined : (previous?.promote ?? new AbortController());
+    const persist = () => prepareGatewaySessionLifecycleEvent(params, context, promote?.signal)();
     const promise = previous
-      ? measureDiagnosticsTimelineSpan("gateway.session_lifecycle.fifo", () => previous, {
+      ? measureDiagnosticsTimelineSpan("gateway.session_lifecycle.fifo", () => previous.promise, {
           config: cfg,
           attributes: { runId: params.event.runId ?? null },
           omitErrorMessage: true,
         }).then(persist, persist)
       : persist();
-    pendingBySession.set(key, promise);
+    pendingBySession.set(key, { promise, promote });
+    if (stopping) {
+      previous?.promote?.abort(
+        new WorkerTaskQueueAbortError("Stop is waiting for this session read"),
+      );
+    }
     const release = () => {
-      if (pendingBySession.get(key) === promise) {
+      if (pendingBySession.get(key)?.promise === promise) {
         pendingBySession.delete(key);
       }
     };
@@ -118,6 +126,7 @@ export function createSessionLifecyclePersistenceOwner() {
     const persist = () =>
       enqueue({
         sessionKey: params.sessionKey,
+        ...(params.stopRequested ? { stopRequested: true } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
         event: params.event,
         ...(params.clientRunId ? { clientRunId: params.clientRunId } : {}),
@@ -139,6 +148,7 @@ export function createSessionLifecyclePersistenceOwner() {
 
   return {
     observe,
+    persistAbort: (params: LifecyclePersistenceParams) => track(() => enqueue(params)),
     persist: (params: LifecyclePersistenceParams) => {
       const preparedPersistence = prepared.get(params.event);
       if (preparedPersistence) {

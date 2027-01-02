@@ -74,7 +74,6 @@ function resolveMatrixActionAccount(params: { cfg: CoreConfig; accountId?: strin
 
 function describeMatrixMessageTool(
   account: ResolvedMatrixAccount | null,
-  senderIsOwner?: boolean,
 ): ChannelMessageToolDiscovery {
   if (!account?.enabled || !account.configured) {
     return { actions: [], capabilities: [] };
@@ -95,12 +94,10 @@ function describeMatrixMessageTool(
   addGatedActions("messages", "send", "read", "edit", "delete");
   addGatedActions("reactions", "react", "reactions", "emoji-list");
   addGatedActions("pins", "pin", "unpin", "list-pins");
-  if (gate("profile") && senderIsOwner === true) {
-    actions.add("set-profile");
-  }
+  addGatedActions("profile", "set-profile");
   addGatedActions("memberInfo", "member-info");
   addGatedActions("channelInfo", "channel-info");
-  if (encryptionEnabled && gate("verification") && senderIsOwner === true) {
+  if (encryptionEnabled && gate("verification")) {
     actions.add("permissions");
   }
   const listedActions = Array.from(actions);
@@ -177,13 +174,12 @@ export const matrixMessageActions: ChannelMessageActionAdapter = {
     "channel-info",
   ],
   /** @deprecated Use describeMessageToolAsync. Removal is pending until published plugins have migrated. */
-  describeMessageTool: ({ cfg, accountId, senderIsOwner }) => {
+  describeMessageTool: ({ cfg, accountId }) => {
     return describeMatrixMessageTool(
       resolveMatrixActionAccount({ cfg: cfg as CoreConfig, accountId }),
-      senderIsOwner,
     );
   },
-  describeMessageToolAsync: async ({ cfg, accountId, senderIsOwner }) => {
+  describeMessageToolAsync: async ({ cfg, accountId }) => {
     // SAFETY: The host validates channels.matrix against this plugin's config schema.
     const resolvedCfg = cfg as CoreConfig;
     const account =
@@ -193,7 +189,7 @@ export const matrixMessageActions: ChannelMessageActionAdapter = {
             cfg: resolvedCfg,
             accountId: accountId ?? resolveDefaultMatrixAccountId(resolvedCfg),
           });
-    return describeMatrixMessageTool(account, senderIsOwner);
+    return describeMatrixMessageTool(account);
   },
   supportsAction: ({ action }) => MATRIX_PLUGIN_HANDLED_ACTIONS.has(action),
   extractToolSend: ({ args }) => {

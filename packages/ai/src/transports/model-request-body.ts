@@ -267,11 +267,17 @@ function readSerializedMessagesThinking(
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
-  observeMessages?: { canonicalProjection: boolean; allowVertexModelInUrl?: boolean },
+  observeMessages?: {
+    canonicalProjection: boolean;
+    allowVertexModelInUrl?: boolean;
+    forwardsToNativeFetch?: boolean;
+  },
 ): typeof globalThis.fetch {
   const state = modelRequestBodyState(options ?? {});
   state.reportsBytes = true;
-  const usesNativeFetch = observeMessages && fetch === globalThis.fetch;
+  const usesNativeFetch =
+    observeMessages &&
+    (fetch === globalThis.fetch || observeMessages.forwardsToNativeFetch === true);
   return (input, init) => {
     if (typeof init?.body === "string") {
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));

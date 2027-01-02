@@ -49,6 +49,7 @@ export type ChatPendingInputView = {
   error?: string;
   request?: PendingInputRequest;
   cancelling?: Set<string>;
+  clearing?: Promise<boolean>;
   dismissing?: Map<string, object>;
   dismissed?: ReadonlySet<string>;
 };

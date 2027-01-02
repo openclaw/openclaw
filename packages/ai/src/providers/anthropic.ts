@@ -10,6 +10,7 @@ import {
 } from "../transports/anthropic-payload-policy.js";
 import { runAnthropicStreamLifecycle } from "../transports/anthropic-stream-lifecycle.js";
 import { applyAnthropicThinkingOptions } from "../transports/anthropic-transport-options.js";
+import { withRequestCompression } from "../transports/compressed-request-fetch.js";
 import {
   preservesCanonicalMessagesPayload,
   withModelRequestBodyBytes,
@@ -124,9 +125,13 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
     }
   }
 
-  const observeFetch = (fetch: typeof globalThis.fetch | undefined) =>
+  const observeFetch = (fetch: typeof globalThis.fetch | undefined, compress = false) =>
     typeof fetch === "function"
-      ? withModelRequestBodyBytes(requestOptions, fetch, observeMessages)
+      ? withModelRequestBodyBytes(
+          requestOptions,
+          compress ? withRequestCompression(fetch) : fetch,
+          { ...observeMessages, forwardsToNativeFetch: fetch === globalThis.fetch },
+        )
       : undefined;
 
   void runAnthropicStreamLifecycle({
@@ -249,7 +254,7 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
         const { default: Anthropic } = await (anthropicSdkModule ??= import("@anthropic-ai/sdk"));
         client = new Anthropic({
           ...clientOptions,
-          fetch: observeFetch(modelFetch ?? globalThis.fetch),
+          fetch: observeFetch(modelFetch ?? globalThis.fetch, modelFetch !== undefined),
           apiKey: configuredApiKey,
           authToken,
           defaultHeaders,

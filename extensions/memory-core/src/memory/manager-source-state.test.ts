@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { ensureMemoryIndexSchema } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   inspectMemorySourceState,
   loadMemorySourceFileState,
@@ -60,6 +60,37 @@ it("stops dispatching file inspections after discovery is cancelled", async () =
   } finally {
     release.resolve();
     await Promise.allSettled([discovery]);
+  }
+});
+
+it.each([
+  ["EACCES", "memory/locked.md"],
+  ["EPERM", "memory/locked.md"],
+  ["EIO", "memory/locked.md"],
+  ["path-mismatch", "memory/locked.md"],
+  ["EACCES", undefined],
+])("only skips reported file permission failures (%s, %s)", async (code, memoryPath) => {
+  const failure = Object.assign(new Error("inspection failed"), { code, memoryPath });
+  const params = {
+    workspaceDir: "/workspace",
+    settings: { extraPaths: [], multimodal: { enabled: false, modalities: [], maxFileBytes: 0 } },
+    concurrency: 1,
+    files: {
+      listFiles: async () => ["/workspace/memory/locked.md"],
+      inspectFile: async () => {
+        throw failure;
+      },
+    },
+  };
+  await expect(resolveMemorySourceFileEntries(params)).rejects.toBe(failure);
+  const onUnreadableFile = vi.fn();
+  const partial = resolveMemorySourceFileEntries({ ...params, onUnreadableFile });
+  if (memoryPath && (code === "EACCES" || code === "EPERM")) {
+    await expect(partial).resolves.toEqual([]);
+    expect(onUnreadableFile.mock.calls).toEqual([[memoryPath, code]]);
+  } else {
+    await expect(partial).rejects.toBe(failure);
+    expect(onUnreadableFile).not.toHaveBeenCalled();
   }
 });
 

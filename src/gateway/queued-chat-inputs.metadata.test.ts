@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as harnessHooks from "../agents/harness/hook-helpers.js";
 import { loadRunReplyDispatchRuntime } from "../agents/prepared-run-reply-dispatch-runtime.js";
@@ -69,7 +70,11 @@ import {
   pairedOperator,
   persistDevices,
 } from "./operator-run-recovery.test-support.js";
-import { continueSessionQueuedInputs, noticeUndeliveredSend } from "./queued-chat-inputs.js";
+import {
+  continueSessionQueuedInputs,
+  deliverUnreadSend,
+  noticeUndeliveredSend,
+} from "./queued-chat-inputs.js";
 import * as inProcess from "./server-in-process-dispatch.js";
 import { handleChatAbortRequest } from "./server-methods/chat-abort-handler.js";
 import * as admissionCleanup from "./server-methods/chat-send-admission-cleanup.js";
@@ -89,6 +94,7 @@ import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "./session-restart-resume.js";
+import { readSessionSendDeliveryAdmission } from "./session-send-delivery.js";
 import {
   agentCommandMock,
   dispatchInboundMessageMock,
@@ -1479,3 +1485,171 @@ it("publishes a retained human mention once as its freshly admitted queued princ
     await inbox.dispose();
   }
 });
+
+it.each(["unchanged", "reset", "deleted", "revoked", "disabled", "stopped", "consumed", "unsaved"])(
+  "recovers a queued owner relay only with its original access: %s",
+  async (mode) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    const runId = "owner-queued";
+    const key = mode === "deleted" ? "agent:main:deleted" : "agent:main:original-sender";
+    const sending = { ...fixture.scope, sessionKey: key, sessionId: "sender-session" };
+    if (mode !== "deleted") {
+      await replaceSessionEntry(sending, {
+        sessionId: sending.sessionId,
+        updatedAt: 1,
+        createdActor: { type: "human", source: "profile", id: created.profile.id },
+      });
+    }
+    fixture.context.isSessionOrchestrator = () => mode !== "disabled";
+    const turn = await userTurn.prepareAgentRunUserTurn({
+      request: { message: fixture.params.message, idempotencyKey: runId, deliver: false },
+      client: {
+        ...fixture.client,
+        internal: {
+          ...fixture.client.internal,
+          agentToolCaller: {
+            agentId: "main",
+            sessionKey: key,
+            workerMessageOwner: created.profile.id,
+            senderPermissionMode: "read-only",
+          },
+        },
+      },
+      context: fixture.context,
+      cfg: getRuntimeConfig(),
+      admittedOperatorAuthority:
+        mode === "unsaved"
+          ? createTestOperatorAuthority({
+              profileId: created.profile.id,
+              scopes: ["operator.admin"],
+              recoverySnapshotUnavailableReason: "no-source",
+            })
+          : created.source.sourceAuthority,
+      admittedSessionId: fixture.scope.sessionId,
+      sessionEntry: created.source.entry,
+      resolvedSessionKey: fixture.scope.sessionKey,
+      activeSessionAgentId: fixture.scope.agentId,
+      inputProvenance: { kind: "external_user", sourceTool: "sessions_send" },
+      message: fixture.params.message,
+      effectiveTranscriptInputText: fixture.params.message,
+      runId,
+      images: [],
+      offloadedRefs: [],
+      senderIsOwner: true,
+      suppressVisibleSessionEffects: false,
+      requestedPromptPersistenceSuppression: false,
+      canUseInternalRuntimeHandoff: false,
+      onUserTurnMediaPersisted() {},
+      assertCurrent() {},
+    });
+    if (mode === "consumed") {
+      await turn.recorder!.persistApproved();
+    }
+    await userTurn.releasePreparedAgentRunUserTurn(
+      turn,
+      "interrupted",
+      AbortSignal.abort(createAgentRunRestartAbortError()),
+    );
+    const inputId = (await listSessionPendingInputs(fixture.scope)).items.find(
+      (item) => item.runId === runId,
+    )?.id;
+    const retained = await retireOriginalInputs(fixture);
+    if (mode !== "consumed") {
+      expect(inputId).toBeDefined();
+    }
+    if (mode === "stopped") {
+      if (!inputId) {
+        throw new Error("Expected the accepted pending input before Stop");
+      }
+      openOpenClawAgentDatabase({ agentId: fixture.scope.agentId, path: retained.target.storePath })
+        .db.prepare(
+          "UPDATE session_pending_inputs SET state='cancelled', end_cause='user-stop' WHERE input_id=?",
+        )
+        .run(inputId);
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id: inputId, endCause: "user-stop" },
+      ]);
+    }
+    if (mode === "revoked") {
+      persistDevices(resolveStateDir(), [], "both");
+    }
+    if (mode === "reset") {
+      await patchSessionEntryCore(sending, () => ({ sessionStartedAt: Date.now() + 1 }));
+    }
+    if (mode === "unchanged") {
+      const db = openOpenClawAgentDatabase({
+        agentId: fixture.scope.agentId,
+        path: retained.target.storePath,
+      }).db;
+      const id = expectDefined(inputId, "Expected the accepted owner input");
+      const original = db
+        .prepare("SELECT message_json FROM session_pending_inputs WHERE input_id=?")
+        .get(id)?.message_json;
+      if (typeof original !== "string") {
+        throw new Error("Expected the accepted owner message");
+      }
+      db.prepare(
+        "UPDATE session_pending_inputs SET message_json=json_set(message_json, '$.__openclaw.activeSteer', json('true')) WHERE input_id=?",
+      ).run(id);
+      await continueSessionQueuedInputs(fixture.context, retained.target, {
+        ...retained,
+        inputId: "another-input",
+      });
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id, state: "queued" },
+      ]);
+      db.prepare("UPDATE session_pending_inputs SET message_json=? WHERE input_id=?").run(
+        original,
+        id,
+      );
+    }
+    fixture.context.loadReplyDispatchRuntime = (params) =>
+      loadRunReplyDispatchRuntime({ ...params, config: getRuntimeConfig() });
+    let executions = 0;
+    agentCommandMock.mockClear().mockImplementation(async (input) => {
+      executions++;
+      expect(
+        readSessionSendDeliveryAdmission({
+          runId,
+          sessionKey: fixture.scope.sessionKey,
+          sessionId: fixture.scope.sessionId,
+          agentId: fixture.scope.agentId,
+        })?.delivery,
+      ).toMatchObject({
+        source: { sessionKey: key, sessionId: sending.sessionId },
+        target: { sessionKey: fixture.scope.sessionKey },
+      });
+      expect(input.message).toBe(fixture.params.message);
+      expect(input.inputProvenance).toMatchObject({
+        kind: "external_user",
+        sourceTool: "sessions_send",
+      });
+      await input.userTurnTranscriptRecorder?.persistApproved();
+      return { payloads: [{ text: "done", mediaUrl: null }], meta: { durationMs: 0 } };
+    });
+    if (mode === "unchanged" || mode === "consumed" || mode === "stopped") {
+      expect(await deliverUnreadSend(fixture.context, retained.target, runId)).toBe(
+        mode !== "stopped",
+      );
+    }
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    expect(executions, JSON.stringify(vi.mocked(fixture.context.logGateway.warn).mock.calls)).toBe(
+      mode === "unchanged" ? 1 : 0,
+    );
+    if (mode === "unchanged" || mode === "consumed") {
+      expect((await listSessionPendingInputs(fixture.scope)).items).toEqual([]);
+    } else {
+      expect((await listSessionPendingInputs(fixture.scope)).items).toMatchObject([
+        { id: inputId, state: "cancelled" },
+      ]);
+      if (mode === "revoked" || mode === "disabled" || mode === "unsaved") {
+        const notices = (await loadSessionTranscriptEvents(sending)).filter((e) =>
+          JSON.stringify(e).includes('"owner-undelivered-send"'),
+        );
+        expect(notices).toMatchObject([{ display: true }]);
+      }
+    }
+  },
+);

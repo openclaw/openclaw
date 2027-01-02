@@ -6,7 +6,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { GatewayRequestError, toGatewayErrorInfo } from "../../api/gateway-connect-errors.ts";
 import { pendingReconnectDispatch } from "../../app/connection-bootstrap.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
@@ -20,6 +20,7 @@ import {
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import {
+  getAcceptedChatRetryTarget,
   getChatHistoryLoadState,
   isInitialChatHistoryUnavailable,
   reviewedChatRetryMatches,
@@ -48,6 +49,16 @@ export function prepareChatSendSettings(
     : undefined;
 }
 
+export class PendingChatAdmission extends GatewayRequestError {
+  constructor(
+    error: GatewayRequestError,
+    readonly expectedLeafEntryId: string | null | undefined,
+    readonly lifecycleRevision: string | null | undefined,
+  ) {
+    super(toGatewayErrorInfo(error));
+  }
+}
+
 export async function requestChatSend(
   state: ChatHost,
   params: {
@@ -62,12 +73,11 @@ export async function requestChatSend(
     sessionKey?: string;
     agentId?: string;
     queueMode?: QueueMode;
+    replacesQueued?: string;
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
     expectedSessionId?: string;
-    requireIdle?: true;
-    retryAbortedAttempt?: string;
     retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
@@ -116,6 +126,9 @@ export async function requestChatSend(
   );
   const head = canReuseCurrentSessionId && state.chatQueue[0];
   let sent = head && head.sendRunId === params.runId && head.sessionId === sessionId && head;
+  const target = canReuseCurrentSessionId ? getAcceptedChatRetryTarget(state) : undefined;
+  const revision =
+    sessionId && target?.sessionId === sessionId ? target.retryLifecycleRevision : undefined;
   let expectedLeafEntryId = params.expectedLeafEntryId;
   let payload: unknown;
   const client = state.client!;
@@ -164,7 +177,11 @@ export async function requestChatSend(
           ) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));
           }
-          if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
+          if (
+            expectedLeafEntryId !== undefined &&
+            !params.expectedSessionId &&
+            !(sent && sent.admissionPending)
+          ) {
             expectedLeafEntryId = resolveDisplayedLeafEntryId(state) ?? null;
           }
         }
@@ -189,10 +206,6 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
-        ...(params.requireIdle ? { requireIdle: true } : {}),
-        ...(params.requireIdle && params.retryAbortedAttempt
-          ? { retryAbortedAttempt: params.retryAbortedAttempt }
-          : {}),
         ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
@@ -204,6 +217,7 @@ export async function requestChatSend(
         deliver: false,
         ...(params.replyToId ? { replyToId: params.replyToId } : {}),
         ...(params.queueMode ? { queueMode: params.queueMode } : {}),
+        ...(params.replacesQueued ? { replacesQueued: params.replacesQueued } : {}),
         ...(params.widgetPrompt ? { widgetPrompt: true } : {}),
         ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
         idempotencyKey: params.runId,
@@ -223,6 +237,14 @@ export async function requestChatSend(
     );
   } catch (err) {
     sent = err instanceof GatewayProtocolRequestTimeoutError && err.requestSent && sent;
+    if (
+      err instanceof GatewayRequestError &&
+      err.gatewayCode === "UNAVAILABLE" &&
+      err.retryable &&
+      err.message === "Chat input is being admitted; retry the same request."
+    ) {
+      throw new PendingChatAdmission(err, expectedLeafEntryId, revision);
+    }
     throw err;
   } finally {
     const hit = sent && projectedPrompts.get(sent);

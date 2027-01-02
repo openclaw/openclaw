@@ -72,6 +72,16 @@ it.each([
   ["usage.cost", { endDate: "2026-2-5" }, "invalid endDate"],
   ["usage.cost", { startDate: 0 }, "startDate"],
   ["sessions.usage", { mode: "specific", timeZone: "Invalid/Timezone" }, "invalid timeZone"],
+  ["sessions.usage", { creatorModel: { provider: null, model: null } }, "creatorModel requires"],
+  [
+    "sessions.usage",
+    {
+      projection: "activity",
+      creatorKey: "creator",
+      creatorModel: { provider: null, model: null },
+    },
+    "creatorModel requires",
+  ],
   [
     "sessions.usage",
     { startDate: "2026-02-03", endDate: "2026-02-02" },

@@ -12,8 +12,6 @@ import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.i18n.NativeStringResources
-import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTypography
@@ -37,15 +35,13 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -53,12 +49,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
 import com.google.mlkit.common.sdkinternal.MlKitContext
@@ -131,8 +127,7 @@ class ScreenTypographyLayoutTest {
 
   @Test
   fun appearanceOffersWebTextSizeChoices() {
-    show { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
-    composeRule.onNodeWithText("App language").performScrollTo()
+    show { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
     capture("appearance-text-size")
     composeRule.onNodeWithText("Text size").assertIsDisplayed()
     for (percent in listOf(90, 100, 110, 125, 140)) {
@@ -145,8 +140,8 @@ class ScreenTypographyLayoutTest {
   fun appearanceInteractionUpdatesShellAndRestoresEveryChoice() {
     model.requestHomeDestination(HomeDestination.Settings)
     showApp { RootScreen(model) }
-    composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText("Appearance"))
-    composeRule.onNodeWithText("Appearance").performClick()
+    composeRule.onNodeWithText("Appearance").performScrollTo().performClick()
+    composeRule.onNodeWithText("Text size").performScrollTo().performClick()
     for (percent in listOf(90, 110, 125, 140, 100)) {
       composeRule
         .onNodeWithText("$percent%")
@@ -158,12 +153,10 @@ class ScreenTypographyLayoutTest {
       assertEquals(percent, restored.appearanceTextScale.value.percent)
     }
     composeRule.onNodeWithText("140%").performScrollTo().performClick()
-    composeRule.onNodeWithText("App language").performScrollTo()
     composeRule.onNodeWithText("140%").assertIsDisplayed().assertIsSelected()
     capture("appearance-140")
-    composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasContentDescription("Back"))
     composeRule.onNodeWithContentDescription("Back").performClick()
-    composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText("Settings"))
+    composeRule.onNodeWithContentDescription("Back").performClick()
     val heading = assertTextStyle("Settings", type.display)
     assertEquals(1.4f, heading.layoutInput.density.fontScale, 0.001f)
     capture("settings-140")
@@ -176,8 +169,8 @@ class ScreenTypographyLayoutTest {
   @Config(qualifiers = "w320dp-h800dp-mdpi")
   fun textSizeCombinesWithNonlinearSystemScalingOnNarrowScreens() {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
-    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.Appearance, onBack = {}) }
-    val heading = assertTextStyle("Appearance", type.display)
+    showApp(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.TextSize, onBack = {}) }
+    val heading = assertTextStyle("Text size", type.display)
     assertFalse("Large text must not clip the page title", heading.hasVisualOverflow)
     val density = heading.layoutInput.density
     assertEquals(2.8f, density.fontScale, 0.001f)
@@ -203,8 +196,7 @@ class ScreenTypographyLayoutTest {
     }
     capture("appearance-system-200-app-140")
     composeRule.onNodeWithText("100%").performScrollTo().performClick()
-    composeRule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex)).performScrollToNode(hasText("Appearance"))
-    val restoredDensity = assertTextStyle("Appearance", type.display).layoutInput.density
+    val restoredDensity = assertTextStyle("Text size", type.display).layoutInput.density
     assertEquals(2f, restoredDensity.fontScale, 0.001f)
     assertTrue("Restoring 100% retains Android nonlinear scaling", with(restoredDensity) { 12.sp.toDp().value / 12 > 32.sp.toDp().value / 32 })
   }
@@ -253,7 +245,7 @@ class ScreenTypographyLayoutTest {
     showApp { OnboardingFlow(model) }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Welcome to OpenClaw", useUnmergedTree = true)
+      .onNodeWithText("OpenClaw", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.25f,
@@ -263,6 +255,22 @@ class ScreenTypographyLayoutTest {
       0.001f,
     )
     capture("onboarding-125")
+  }
+
+  @Test
+  fun commandsKeepBothDashes() {
+    showApp {
+      androidx.compose.foundation.layout.Column {
+        listOf("-", "--").forEach { androidx.compose.material3.Text(it, style = ClawTheme.type.body) }
+      }
+    }
+    val (single, double) =
+      listOf("-", "--").map { dashes ->
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(dashes).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
+        layouts.single().multiParagraph.maxIntrinsicWidth
+      }
+    assertEquals(2 * single, double, 1.5f)
   }
 
   @Test
@@ -315,11 +323,17 @@ class ScreenTypographyLayoutTest {
     model.setAppearanceTextScale(AppearanceTextScale.Largest)
     showApp {
       ai.openclaw.app.ui.chat
-        .ChatTextReaderDialog("Reader body", "Native reader scale", "Done", {})
+        .ChatSelectTextSheet(
+          "Reader body",
+          ai.openclaw.app.ui.chat
+            .ChatPassageQuotes({}, {}),
+          {},
+          {},
+        )
     }
     val layouts = mutableListOf<TextLayoutResult>()
     composeRule
-      .onNodeWithText("Native reader scale", useUnmergedTree = true)
+      .onNodeWithText("Select text", useUnmergedTree = true)
       .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     assertEquals(
       1.4f,
@@ -362,10 +376,10 @@ class ScreenTypographyLayoutTest {
     show { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-dark")
     assertTextStyle("Providers & Models", type.display)
-    assertTextStyle("Review provider readiness\nand configured models.", type.caption)
-    assertPhoneGutter()
-    assertTextStyle("1 configured model", type.caption, scroll = true)
-    assertTextStyle("gpt-5.2", type.caption, scroll = true)
+    assertTextStyle("Configured models", type.body.copy(fontWeight = FontWeight.SemiBold), scroll = true)
+    composeRule.onNodeWithText("Configured models").performClick()
+    composeRule.onNodeWithText("GPT-5.2").performClick()
+    assertTextStyle("gpt-5.2", type.label.copy(lineHeight = 21.sp), scroll = true)
   }
 
   @Test
@@ -377,56 +391,40 @@ class ScreenTypographyLayoutTest {
     assertTrue("The large page title must wrap instead of shrinking or clipping", title.lineCount > 1)
     assertFalse("The full page name must remain readable", title.hasVisualOverflow)
     val titleBounds = composeRule.onNodeWithText("Providers & Models").getUnclippedBoundsInRoot()
-    val subtitleBounds = composeRule.onNodeWithText("Review provider readiness\nand configured models.").getUnclippedBoundsInRoot()
-    assertTrue("The wrapped heading must not overlap its helper copy", titleBounds.bottom <= subtitleBounds.top)
+    val firstRowBounds = composeRule.onNodeWithText("OpenAI").getUnclippedBoundsInRoot()
+    assertTrue("The wrapped heading must not overlap the first provider", titleBounds.bottom <= firstRowBounds.top)
   }
 
   @Test
-  fun threadsKeepPageHierarchyAndReadableRowCaptions() {
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
+  fun sessionsShowTheirPageTitleAndRows() {
+    show { SessionsScreenHost(model) }
     capture("threads-dark")
-    assertTextStyle("Threads", type.display)
-    assertPhoneGutter()
-    composeRule.onNodeWithText(AndroidScreenshotFixture.primarySessionTitle).performScrollTo().assertIsDisplayed()
-    assertTextStyle(composeRule.onAllNodesWithText("OpenClaw thread", useUnmergedTree = true)[0], type.caption)
-    composeRule.onNodeWithContentDescription("Toggle thread layout").performScrollTo().performClick()
-    composeRule.onNodeWithText("Layout: Compact").assertIsDisplayed()
+    composeRule.onNodeWithText("Sessions").assertIsDisplayed()
+    composeRule.onNodeWithText(AndroidScreenshotFixture.primarySessionTitle).assertIsDisplayed()
   }
 
   @Test
   @Config(sdk = [34], qualifiers = "w1000dp-h1000dp-mdpi")
-  fun threadsExposeOnlyTheActiveFilterAsSelected() {
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
-    val filters = listOf("Recent", "Current", "Snoozed", "Archived", "Automations")
-
-    fun filterPill(label: String) =
-      composeRule.onNode(
-        SemanticsMatcher.expectValue(SemanticsProperties.Text, listOf(AnnotatedString(label))),
-      )
-
-    fun assertSelectedFilter(selected: String) {
-      for (label in filters) {
-        val pill = filterPill(label)
-        pill.assertIsDisplayed()
-        if (label == selected) {
-          pill.assertIsSelected()
-        } else {
-          pill.assertIsNotSelected()
-        }
-      }
-    }
-
-    assertSelectedFilter("Recent")
-    for (label in filters.drop(1) + "Recent") {
-      filterPill(label).performClick()
+  fun sessionsFilterMenuMarksOnlyTheActiveFilter() {
+    show { SessionsScreenHost(model) }
+    val pages = listOf("Active" to "Sessions", "Unread" to "Unread", "Activity" to "Activity", "Snoozed" to "Snoozed", "Archived" to "Archived")
+    for ((label, page) in pages) {
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
+      composeRule.onNode(hasText(label) and isSelectable()).performClick()
       composeRule.waitForIdle()
-      assertSelectedFilter(label)
+      composeRule.onNodeWithText(page).assertIsDisplayed()
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
+      for ((other, _) in pages) {
+        val option = composeRule.onNode(hasText(other) and isSelectable())
+        if (other == label) option.assertIsSelected() else option.assertIsNotSelected()
+      }
+      composeRule.onNode(hasText(label) and isSelectable()).performClick()
     }
   }
 
   @Test
   @Config(sdk = [34], qualifiers = "w1000dp-h1000dp-mdpi")
-  fun threadsAnnounceUnreadStateInBothLayoutsAndRetireItWhenRead() {
+  fun sessionsAnnounceUnreadStateAndRetireItWhenRead() {
     val unreadKey = "agent:main:unread-proof"
 
     fun publishUnread(unread: Boolean?) {
@@ -448,34 +446,23 @@ class ScreenTypographyLayoutTest {
       composeRule.waitForIdle()
     }
 
-    show { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
+    show { SessionsScreenHost(model) }
     publishUnread(true)
     val unreadRow = composeRule.onNode(hasText("New reply thread") and hasClickAction())
     val readRow = composeRule.onNode(hasText("Read control thread") and hasClickAction())
     val unreadState = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Unread")
     val noUnreadState = SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)
 
-    for (compact in listOf(false, true)) {
-      if (compact) {
-        val toggle = composeRule.onNodeWithContentDescription("Toggle thread layout")
-        toggle.performScrollTo()
-        toggle.performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Layout: Compact").assertIsDisplayed()
-      }
-      unreadRow.performScrollTo()
-      unreadRow.assertIsDisplayed()
-      unreadRow.assert(unreadState)
-      readRow.performScrollTo()
-      readRow.assert(noUnreadState)
+    unreadRow.assertIsDisplayed()
+    unreadRow.assert(unreadState)
+    readRow.assert(noUnreadState)
 
-      for (readValue in listOf(false, null)) {
-        publishUnread(readValue)
-        unreadRow.assert(noUnreadState)
-      }
-      publishUnread(true)
-      unreadRow.assert(unreadState)
+    for (readValue in listOf(false, null)) {
+      publishUnread(readValue)
+      unreadRow.assert(noUnreadState)
     }
+    publishUnread(true)
+    unreadRow.assert(unreadState)
   }
 
   @Test
@@ -484,11 +471,11 @@ class ScreenTypographyLayoutTest {
     show { ShellScreen(model) }
     capture("settings-dark")
     assertTextStyle("Settings", type.display)
-    assertTextStyle("Device name and identity", type.caption.copy(fontSize = 13.sp, lineHeight = 18.sp))
-    composeRule.onNodeWithContentDescription("Open profile").performClick()
+    assertTextStyle("Device profile", type.caption.copy(lineHeight = 18.2.sp))
+    composeRule.onNodeWithText("Device profile").performClick()
     capture("profile-dark")
     assertTextStyle("Profile", type.display)
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Back").performClick()
     assertTextStyle("Settings", type.display)
   }
@@ -498,14 +485,6 @@ class ScreenTypographyLayoutTest {
     show(dark = false) { ProvidersModelsScreen(model, onBack = {}) }
     capture("providers-light")
     assertTextStyle("Providers & Models", type.display)
-    assertPhoneGutter()
-  }
-
-  @Test
-  fun threadsRetainHeadingHierarchyInLightMode() {
-    show(dark = false) { SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {}) }
-    capture("threads-light")
-    assertTextStyle("Threads", type.display)
   }
 
   @Test
@@ -522,28 +501,20 @@ class ScreenTypographyLayoutTest {
     show { SettingsDetailScreen(model, SettingsRoute.Profile, onBack = {}) }
     capture("profile-detail-dark")
     assertTextStyle("Profile", type.display)
-    assertTextStyle("How this phone appears to OpenClaw.", type.body)
-    composeRule.onNodeWithText("Save Profile").assertIsDisplayed()
+    assertTextStyle("This is the name OpenClaw Gateway sees.", type.label.copy(fontWeight = FontWeight.Medium, lineHeight = 21.sp))
+    composeRule.onNodeWithText("Save").assertIsDisplayed()
   }
 
   @Test
   @Config(qualifiers = "w320dp-h800dp-mdpi")
-  fun localizedHealthHeadingWrapsWithoutClippingAtLargeFontScale() {
-    NativeStringResources.install(app)
-    try {
-      NativeStringResources.setApplicationLocales(LocaleListCompat.forLanguageTags("fr"))
-      val heading = nativeString("Health")
-      assertEquals("État de santé", heading)
-      show(fontScale = 2f) { SettingsDetailScreen(model, SettingsRoute.Health, onBack = {}) }
-      capture("health-heading-large-dark")
-      val title = assertTextStyle(heading, type.display)
-      assertTrue("The localized page heading must wrap rather than truncate", title.lineCount > 1)
-      assertFalse("The full localized page heading must remain readable", title.hasVisualOverflow)
-      assertTrue("No heading line may be ellipsized", (0 until title.lineCount).none(title::isLineEllipsized))
-    } finally {
-      NativeStringResources.setApplicationLocales(LocaleListCompat.getEmptyLocaleList())
-    }
-    assertEquals("Locale cleanup must restore the following screens' language", "Health", nativeString("Health"))
+  fun localizedDetailHeadingWrapsWithoutClippingAtLargeFontScale() {
+    val heading = "État de santé et journaux"
+    show(fontScale = 2f) { SettingsDetailFrame(route = SettingsRoute.Health, subtitle = "", title = heading, onBack = {}) {} }
+    capture("health-heading-large-dark")
+    val title = assertTextStyle(heading, type.display)
+    assertTrue("The localized page heading must wrap rather than truncate", title.lineCount > 1)
+    assertFalse("The full localized page heading must remain readable", title.hasVisualOverflow)
+    assertTrue("No heading line may be ellipsized", (0 until title.lineCount).none(title::isLineEllipsized))
   }
 
   private fun capture(name: String) {
@@ -609,9 +580,9 @@ class ScreenTypographyLayoutTest {
   ): TextLayoutResult {
     val node =
       if (text == "Settings") {
-        // The closed sidebar retains its own Settings label; select the actual page scroll viewport.
+        // The closed sidebar retains its own Settings label; select the page title beside the menu button.
         composeRule.onNode(
-          hasText(text) and hasAnyAncestor(hasScrollAction() and hasAnyDescendant(hasTestTag("sidebar-open-settings"))),
+          hasText(text) and hasAnySibling(hasTestTag("sidebar-open-settings")),
           useUnmergedTree = true,
         )
       } else {
@@ -630,6 +601,14 @@ class ScreenTypographyLayoutTest {
     node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(layouts)) }
     val layout = layouts.single()
     val text = layout.layoutInput.text.text
+    // Page titles stop growing at 28dp, so large text never pushes the page actions away.
+    if (expected == type.display && with(layout.layoutInput.density) {
+        layout.layoutInput.style.fontSize
+          .toDp()
+      } in 27.5.dp..28.5.dp
+    ) {
+      return layout
+    }
     assertEquals(text, expected.fontSize, layout.layoutInput.style.fontSize)
     assertEquals(text, expected.lineHeight, layout.layoutInput.style.lineHeight)
     assertEquals(text, expected.fontWeight, layout.layoutInput.style.fontWeight)

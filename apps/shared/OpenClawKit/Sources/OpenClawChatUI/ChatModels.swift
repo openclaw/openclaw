@@ -819,7 +819,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     // Transient projection fields; deliberately absent from CodingKeys.
-    var presentationHasLiveReview = false
+    var presentationHasLiveRefusedReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
     var isTransientNarration = false
