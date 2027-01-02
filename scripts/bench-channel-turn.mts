@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   createWriteStream,
   existsSync,
   mkdirSync,
@@ -16,11 +17,13 @@ import path from "node:path";
 import { json } from "node:stream/consumers";
 import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
+import { isRecord as isJsonRecord } from "@openclaw/normalization-core/record-coerce";
 import { startQaBusServer, createQaBusState } from "../extensions/qa-lab/bus-api.ts";
 import type { AnyAgentTool } from "../src/agents/agent-tools.types.js";
 import type { ToolHandlerContext } from "../src/agents/embedded-agent-subscribe.handlers.types.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
+import { readMockUserText } from "./e2e/lib/mock-inference-facts.ts";
 import { stopChild } from "./lib/gateway-bench-child.ts";
 import { getFreePort } from "./lib/gateway-bench-probes.ts";
 import {
@@ -49,6 +52,7 @@ const { values } = parseArgs({
     help: { type: "boolean", short: "h" },
     resources: { type: "boolean", default: false },
     "after-idle": { type: "boolean", default: false },
+    voice: { type: "boolean", default: false },
     "cpu-profile": { type: "boolean", default: false },
     "tool-invocations": { type: "boolean", default: false },
     "tool-argument-bytes": { type: "string", default: "65536" },
@@ -63,7 +67,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--voice] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --voice attaches a 1 s synthetic WAV voice note to each turn with a local CLI audio model in tools.media.models so media understanding runs end-to-end without external providers. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
   );
   process.exit(0);
 }
@@ -134,6 +138,87 @@ const toolCallSource = readFileSync(new URL(import.meta.url), "utf8");
 const toolCallContent = toolCallSource
   .repeat(Math.ceil(toolArgsChars / toolCallSource.length))
   .slice(0, toolArgsChars);
+const SYNTHETIC_VOICE_TRANSCRIPT_PREFIX = "Synthetic voice note transcript for benchmark turn";
+const SYNTHETIC_VOICE_TRANSCRIPT_PATTERN = new RegExp(
+  `${SYNTHETIC_VOICE_TRANSCRIPT_PREFIX} (\\d+)\\.`,
+  "g",
+);
+const SYNTHETIC_VOICE_MARKER_PREFIX = "OPENCLAW_BENCH_TURN_";
+const SYNTHETIC_VOICE_MARKER_SUFFIX = "_END";
+function buildSyntheticVoiceWavBase64(turnIndex: number): string {
+  const sampleRate = 16000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const dataBytes = sampleRate * numChannels * (bitsPerSample / 8);
+  const marker = Buffer.from(
+    `${SYNTHETIC_VOICE_MARKER_PREFIX}${turnIndex}${SYNTHETIC_VOICE_MARKER_SUFFIX}\0`,
+    "ascii",
+  );
+  const icmtChunkSize = marker.length;
+  const icmtPad = icmtChunkSize % 2;
+  const listPayloadBytes = 4 + 4 + 4 + icmtChunkSize + icmtPad;
+  const buffer = Buffer.alloc(44 + dataBytes + 8 + listPayloadBytes);
+  buffer.write("RIFF", 0, "ascii");
+  buffer.writeUInt32LE(36 + dataBytes + 8 + listPayloadBytes, 4);
+  buffer.write("WAVE", 8, "ascii");
+  buffer.write("fmt ", 12, "ascii");
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28);
+  buffer.writeUInt16LE(numChannels * (bitsPerSample / 8), 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write("data", 36, "ascii");
+  buffer.writeUInt32LE(dataBytes, 40);
+  const listOffset = 44 + dataBytes;
+  buffer.write("LIST", listOffset, "ascii");
+  buffer.writeUInt32LE(listPayloadBytes, listOffset + 4);
+  buffer.write("INFO", listOffset + 8, "ascii");
+  buffer.write("ICMT", listOffset + 12, "ascii");
+  buffer.writeUInt32LE(icmtChunkSize, listOffset + 16);
+  marker.copy(buffer, listOffset + 20);
+  return buffer.toString("base64");
+}
+function readCurrentTurnUserText(line: string): string | undefined {
+  let entry: unknown;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+  if (!isJsonRecord(entry) || typeof entry.body !== "string") {
+    return undefined;
+  }
+  if (
+    isJsonRecord(entry.inferenceFacts) &&
+    (entry.inferenceFacts.purpose === "activity-recap" ||
+      entry.inferenceFacts.purpose === "session-observer")
+  ) {
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(entry.body);
+  } catch {
+    return undefined;
+  }
+  if (!isJsonRecord(body)) {
+    return undefined;
+  }
+  const items = Array.isArray(body.input)
+    ? body.input
+    : Array.isArray(body.messages)
+      ? body.messages
+      : [];
+  for (const item of items.toReversed()) {
+    const text = readMockUserText(item);
+    if (text !== undefined) {
+      return text;
+    }
+  }
+  return undefined;
+}
 const output = mkdtempSync(path.join(tmpdir(), "sqlmeasure-channel-"));
 const fixture = values["state-dir"]
   ? path.resolve(values["state-dir"])
@@ -163,6 +248,15 @@ const evidence: {
   shutdown?: [number | null, NodeJS.Signals | null];
   bus?: unknown;
   resources?: { before: GatewayResourceSnapshot; after: GatewayResourceSnapshot };
+  voice?: {
+    enabled: boolean;
+    turnsWithCurrentTranscript: number;
+    missingTurnIndexes: number[];
+    ambiguousTurnIndexes: number[];
+    turnRequests: number;
+    totalRequests: number;
+    totalTurns: number;
+  };
   ok?: boolean;
   error?: string;
 } = {
@@ -262,6 +356,39 @@ try {
   bus = await startQaBusServer({ state });
   const cfg: OpenClawConfig = structuredClone(BASE_GATEWAY_BENCH_CONFIG);
   cfg.tools = { codeMode: false };
+  if (values.voice) {
+    const voiceTranscriber = path.join(output, "voice-transcribe.sh");
+    writeFileSync(
+      voiceTranscriber,
+      [
+        "#!/bin/sh",
+        `marker=$(LC_ALL=C grep -ao '${SYNTHETIC_VOICE_MARKER_PREFIX}[0-9][0-9]*${SYNTHETIC_VOICE_MARKER_SUFFIX}' "$1" | head -n 1)`,
+        `turn=\${marker#${SYNTHETIC_VOICE_MARKER_PREFIX}}`,
+        `turn=\${turn%${SYNTHETIC_VOICE_MARKER_SUFFIX}}`,
+        'if [ -z "$turn" ]; then',
+        '  echo "missing benchmark turn marker in $1" >&2',
+        "  exit 1",
+        "fi",
+        `printf '%s %s.\\n' '${SYNTHETIC_VOICE_TRANSCRIPT_PREFIX}' "$turn"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(voiceTranscriber, 0o755);
+    cfg.tools = {
+      ...cfg.tools,
+      media: {
+        audio: { enabled: true },
+        models: [
+          {
+            type: "cli",
+            command: voiceTranscriber,
+            args: ["{{MediaPath}}"],
+            capabilities: ["audio"],
+          },
+        ],
+      },
+    };
+  }
   const mcpAddress = mcp?.address();
   if (mcpAddress && typeof mcpAddress !== "string") {
     cfg.mcp = {
@@ -417,7 +544,24 @@ try {
         conversation: { kind: "direct", id: peer },
         senderId: separateChats ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
         senderName: "SQL measurement",
-        text: `Please give a short synthetic status report for measurement turn ${i}.`,
+        text: values.voice
+          ? ""
+          : `Please give a short synthetic status report for measurement turn ${i}.`,
+        ...(values.voice
+          ? {
+              attachments: [
+                {
+                  id: `voice-${i}`,
+                  kind: "audio" as const,
+                  mimeType: "audio/wav",
+                  fileName: "voice-note.wav",
+                  inline: true,
+                  contentBase64: buildSyntheticVoiceWavBase64(i),
+                  durationMs: 1000,
+                },
+              ],
+            }
+          : {}),
         timestamp: 1800000000000 + i,
       },
       messageId,
@@ -504,7 +648,48 @@ try {
     }),
   ]);
   evidence.bus = state.getSnapshot();
-  evidence.ok = evidence.turns.length === 11 && evidence.shutdown[0] === 0;
+  if (values.voice) {
+    const reqLogPath = path.join(output, "provider-requests.jsonl");
+    const reqLines = existsSync(reqLogPath)
+      ? readFileSync(reqLogPath, "utf8").split("\n").filter(Boolean)
+      : [];
+    const turnTexts = reqLines
+      .map((line) => readCurrentTurnUserText(line))
+      .filter((text): text is string => text !== undefined);
+    const missingTurnIndexes: number[] = [];
+    const ambiguousTurnIndexes: number[] = [];
+    for (let turnIndex = 0; turnIndex < evidence.turns.length; turnIndex += 1) {
+      const text = turnTexts[turnIndex] ?? "";
+      const matchedTurnLabels = Array.from(
+        text.matchAll(SYNTHETIC_VOICE_TRANSCRIPT_PATTERN),
+        (match) => match[1],
+      ).filter((label): label is string => label !== undefined);
+      const expectedLabel = String(turnIndex);
+      const isExactMatch = matchedTurnLabels.length === 1 && matchedTurnLabels[0] === expectedLabel;
+      if (matchedTurnLabels.length > 1 || (matchedTurnLabels.length === 1 && !isExactMatch)) {
+        ambiguousTurnIndexes.push(turnIndex);
+      }
+      if (!isExactMatch) {
+        missingTurnIndexes.push(turnIndex);
+      }
+    }
+    const turnsWithCurrentTranscript = evidence.turns.length - missingTurnIndexes.length;
+    evidence.voice = {
+      enabled: true,
+      turnsWithCurrentTranscript,
+      missingTurnIndexes,
+      ambiguousTurnIndexes,
+      turnRequests: turnTexts.length,
+      totalRequests: reqLines.length,
+      totalTurns: evidence.turns.length,
+    };
+  }
+  evidence.ok =
+    evidence.turns.length === 11 &&
+    evidence.shutdown[0] === 0 &&
+    (!evidence.voice ||
+      (evidence.voice.turnRequests === evidence.turns.length &&
+        evidence.voice.turnsWithCurrentTranscript === evidence.turns.length));
   setPhase("done");
   console.log("COMPLETE", output, "ok=" + evidence.ok);
   if (!evidence.ok) {
