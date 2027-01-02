@@ -353,6 +353,9 @@ export function normalizeStoredQueueItem(
   if (entry.waitingForInjection === true) {
     item.waitingForInjection = true;
   }
+  if (entry.paused === true) {
+    item.paused = true;
+  }
   if (
     item.sendState === "failed" &&
     (entry.savedRecording === "send" || entry.savedRecording === "local") &&
