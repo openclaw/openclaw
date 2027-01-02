@@ -409,6 +409,70 @@ suite.define(() => {
     });
   });
 
+  it.each([
+    { team: false, keyboard: false },
+    { team: true, keyboard: false },
+    { team: false, keyboard: true },
+    { team: true, keyboard: true },
+  ])(
+    "aligns the welcome name with its description beside the avatar ($team, $keyboard)",
+    async ({ team, keyboard }) => {
+      await suite.withPage(
+        { ...mobile, viewport: { width: 390, height: 480 } },
+        async ({ page }) => {
+          const description = "A short tagline about this agent.";
+          await installMockGateway(page, {
+            defaultAgentId: "research",
+            assistantAgentId: "research",
+            assistantName: "Atlas",
+            methodResponses: {
+              "agents.list": {
+                defaultId: "research",
+                mainKey: "main",
+                scope: "per-sender",
+                agents: [
+                  { id: "research", name: "Atlas", description },
+                  ...(team ? [{ id: "writer", name: "Scout" }] : []),
+                ],
+              },
+            },
+          });
+          await page.goto(suite.server.baseUrl + "new?agent=research");
+          const identity = page.locator(".new-session-page .agent-chat__welcome-identity");
+          const text = identity.getByText(description, { exact: true });
+          await text.waitFor();
+          const name = team
+            ? identity.locator(".agent-chat__welcome-name .agent-select__label")
+            : identity.getByRole("heading", { name: "Atlas" });
+          if (keyboard) {
+            await page.locator("html").evaluate((element) => {
+              element.toggleAttribute("data-shell-keyboard", true);
+            });
+          }
+          if (team) {
+            const arcFaces = identity.locator(".agent-arc__face:visible");
+            await expect.poll(() => arcFaces.count()).toBe(keyboard ? 1 : 2);
+          }
+          await waitForLayoutSettled(page, ".new-session-page__composer");
+          const textLeft = (element: Element) => {
+            const range = document.createRange();
+            range.selectNodeContents(element);
+            return range.getBoundingClientRect().left;
+          };
+          expect(
+            Math.abs((await name.evaluate(textLeft)) - (await text.evaluate(textLeft))),
+          ).toBeLessThanOrEqual(1);
+          const nameBox = (await name.boundingBox())!;
+          const faces = identity.locator(".agent-chat__welcome-avatar, .agent-arc__face:visible");
+          for (const face of await faces.all()) {
+            const faceBox = (await face.boundingBox())!;
+            expect(nameBox.x - faceBox.x - faceBox.width).toBeGreaterThanOrEqual(4);
+          }
+        },
+      );
+    },
+  );
+
   it.each(["chat", "new"] as const)("opens the team composer directly from %s", async (route) => {
     await suite.withPage(mobile, async ({ page }) => {
       const gateway = await installScenario(page, undefined, true);

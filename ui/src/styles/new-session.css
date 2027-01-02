@@ -1465,8 +1465,31 @@ span.new-session-page__select {
     justify-content: center;
   }
 
+  .new-session-page .agent-chat__welcome-identity-copy {
+    justify-items: start;
+    text-align: start;
+  }
+
+  .new-session-page .agent-chat__welcome-name .agent-select--compact .agent-select__trigger {
+    grid-template-columns: minmax(0, 1fr) var(--chrome-icon-size);
+    padding-inline-start: 0;
+  }
+
+  .new-session-page .agent-chat__welcome-name .agent-select__label {
+    grid-column: 1;
+  }
+
   :root[data-shell-keyboard] .agent-chat__welcome-identity {
-    gap: 0;
+    gap: 0 8px;
+  }
+
+  @media (hover: none) {
+    :root:not([data-shell-keyboard])
+      .new-session-page
+      .agent-arc
+      + .agent-chat__welcome-identity-copy {
+      margin-inline-start: 26px;
+    }
   }
 
   :root[data-shell-keyboard]
