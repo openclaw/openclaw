@@ -1,4 +1,3 @@
-import { normalizeCommandHeadLine } from "../../../../src/auto-reply/command-normalize-primitives.js";
 import { parseSoftResetCommand } from "../../../../src/auto-reply/reply/commands-reset-mode.js";
 import { captureChatWorkContext } from "../../../../src/chat/work-context.js";
 import { sanitizeChatSendMessageInput } from "../../../../src/gateway/chat-input-sanitize.js";
@@ -85,13 +84,13 @@ export function formatChatQueueAdmissionError(
 
 export function isChatResetCommand(text: string) {
   const sanitized = sanitizeChatSendMessageInput(text);
-  const normalized = sanitized.ok
-    ? sanitized.message.trim().replace(/^[^\n]*/, (line) => normalizeCommandHeadLine(line.trim()))
-    : "";
-  const parsed = parseSlashCommand(normalized);
+  const normalized = sanitized.ok ? sanitized.message.trim() : "";
+  const head = normalized.split("\n", 1)[0] ?? "";
+  const parsed = parseSlashCommand(head);
   return (
     parsed?.command.key === "new" ||
-    (parsed?.command.key === "reset" && !parseSoftResetCommand(normalized).matched)
+    (parsed?.command.key === "reset" &&
+      !parseSoftResetCommand(`/reset ${parsed.args}${normalized.slice(head.length)}`).matched)
   );
 }
 
