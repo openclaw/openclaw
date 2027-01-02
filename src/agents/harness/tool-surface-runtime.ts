@@ -254,7 +254,13 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           modelId: params.modelId,
         }),
       });
-      if (exec.security === "deny" || exec.participationDenyMisses) {
+      if (
+        (exec.security !== undefined && exec.security !== "full") ||
+        (exec.ask !== undefined && exec.ask !== "off") ||
+        exec.host === "node" ||
+        exec.host === "sandbox" ||
+        exec.participationDenyMisses
+      ) {
         hiddenEditors = undefined;
       }
     } else if (hiddenEditors?.size && plan.editorPreference === "apply_patch") {

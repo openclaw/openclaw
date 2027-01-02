@@ -124,6 +124,7 @@ async function plan(
       ? { mode: "workspace" as const, root: attempt.workspaceDir }
       : undefined;
     const preparedToolBase = {
+      editorExecPolicy: undefined,
       get sessionPermissionPolicy() {
         return sessionPermissionPolicy;
       },

@@ -473,7 +473,7 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
     },
   );
 
-  it.each(["absent", "gated", "denied"] as const)(
+  it.each(["absent", "gated", "deny", "allowlist", "ask", "auto", "always", "node"] as const)(
     "keeps move and delete callable with edit_write when exec is %s",
     async (state) => {
       const modelProfile = directoryProfileFixture("edit_write")({
@@ -488,9 +488,13 @@ describe("createAgentHarnessToolSurfaceRuntime", () => {
           tools: {
             codeMode: false,
             toolSearch: false,
-            ...(state === "denied"
-              ? { exec: { mode: "deny" as const } }
-              : { deny: ["exec", "process"] }),
+            ...(state === "absent" || state === "gated"
+              ? { deny: ["exec", "process"] }
+              : state === "always"
+                ? { exec: { security: "full" as const, ask: "always" as const } }
+                : state === "node"
+                  ? { exec: { mode: "full" as const, host: "node" as const } }
+                  : { exec: { mode: state } }),
           },
         },
       });

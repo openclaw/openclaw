@@ -32,6 +32,7 @@ import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
+import { resolveExecDefaultsAsync, type ExecPolicyOverrides } from "../../exec-defaults.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { captureHarnessToolConstructionFacts } from "../../harness/host-requester.js";
@@ -420,6 +421,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     onToolOutcome: attempt.onToolOutcome,
     allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
   };
+  let editorExecPolicy: ExecPolicyOverrides | undefined;
   const constructTools = async (
     sessionPermissionPolicy: PreparedSessionPermissionPolicy | undefined,
     abortSignal: AbortSignal,
@@ -581,6 +583,22 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     }
     const toolsRaw = constructedToolsRaw;
     assertMemoryFlushPersistenceToolAvailable(toolsRaw, attempt.memoryFlushTools);
+    editorExecPolicy = undefined;
+    if (
+      toolSurfaceRuntime.plan.editorPreference === "edit_write" &&
+      toolsRaw.some((tool) => tool.name === "apply_patch") &&
+      toolsRaw.some((tool) => tool.name === "exec")
+    ) {
+      const exec = await resolveExecDefaultsAsync({
+        cfg: attempt.config,
+        agentId: params.setup.sessionAgentId,
+        sessionEntry: { permissionMode: sessionPermissionPolicy?.mode },
+        sandboxAvailable: params.setup.sandbox?.enabled === true,
+        execOverrides: attempt.execOverrides,
+        participationCeiling,
+      });
+      editorExecPolicy = { host: exec.effectiveHost, security: exec.security, ask: exec.ask };
+    }
     return toolsRaw;
   };
   let toolAbortController = new AbortController();
@@ -607,6 +625,9 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     return {
       get sessionPermissionPolicy() {
         return sessionPermissionPolicy;
+      },
+      get editorExecPolicy() {
+        return editorExecPolicy;
       },
       settleSessionEventSteerEligibility: (promptToolsAllow: string[] | undefined) => {
         if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
