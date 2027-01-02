@@ -1,8 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, extname, join, posix, resolve } from "node:path";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import * as ts from "typescript/ast";
 import { createFileSystem, createFileSystemWithLib } from "typescript/fs";
 import { JsxEmit, ModuleDetectionKind } from "typescript/proto";
@@ -11,7 +12,11 @@ import type { Node as ShellNode } from "web-tree-sitter";
 import { splitPromptArgs } from "../src/utils/shell-argv.ts";
 import { isConfigurableTimeoutSource } from "./lib/changed-path-facts.mjs";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { resolveInstalledNativeTypeScriptCompiler } from "./lib/native-typescript.mts";
+import {
+  createNativeTypeScriptParser,
+  type NativeTypeScriptParser,
+  resolveInstalledNativeTypeScriptCompiler,
+} from "./lib/native-typescript.mts";
 import { escapeRegExp } from "./lib/regexp.mjs";
 import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
@@ -36,6 +41,7 @@ const directDeadlineArguments = new Map([
   ["extensions/browser/src/sdk-node-runtime.js.withTimeout", 1],
   ["extensions/codex/src/app-server/timeout.js.withTimeout", 1],
   ["src/plugins/hook-timeout.js.withHookTimeout", 1],
+  ["src/process/exec-spawn.js.waitForCommandProcessGroupExit", 2],
   ["src/shared/settle-within.js.settlesWithin", 1],
   ["test/helpers/promise.js.raceWithTimeoutResult", 1],
   ["src/utils/fetch-timeout.js.fetchWithTimeout", 2],
@@ -114,6 +120,11 @@ const processOptions = new Map([
     ["runCommandBuffersWithTimeout", "runUtf8CommandBuffersWithTimeout"],
     commandDeadline,
   ),
+  ...processExports(["extensions/crabbox/src/crabbox-process.js"], ["runCrabboxProcess"], {
+    slots: [1],
+    fields: commandDeadline.fields,
+    signal: "signal",
+  }),
   ...processExports(processRuntime, ["runCommandBuffered"], {
     slots: [1],
     fields: commandDeadline.fields,
@@ -144,10 +155,41 @@ const directDeadlineNames = new Map(
   ]),
 );
 
+const costCacheFile = "src/infra/session-cost-usage-cache-runtime.ts";
+const costCache = "src/infra/session-cost-usage-cache-runtime.js.";
+const costReports = "src/infra/session-cost-usage-reporting.js.";
+const costExports = "src/infra/session-cost-usage.js.";
+const publicationWait = "maxPublicationWaitMs";
+const publicationDeadline = "publicationDeadline";
+const publicationOptions = new Map<string, [number, string]>([
+  ["flushPendingUsageCostRefresh", [2, publicationWait]],
+  ["loadSessionCostResultFromCache", [0, publicationWait]],
+  [costCache + "loadCapturedSessionCostSummariesFromCache", [0, publicationWait]],
+  [costCache + "loadSessionCostSummariesFromCache", [0, publicationWait]],
+  [costExports + "loadSessionCostSummariesFromCache", [0, publicationWait]],
+  [costCache + "runUsageReportAfterRefresh", [1, publicationDeadline]],
+  [costCache + "loadCostUsageSummary", [0, publicationDeadline]],
+  [costExports + "loadCostUsageSummary", [0, publicationDeadline]],
+  [costCache + "loadCostUsageSummaryFromCache", [0, publicationDeadline]],
+  [costExports + "loadCostUsageSummaryFromCache", [0, publicationDeadline]],
+  [costReports + "loadSessionCostSummary", [0, publicationDeadline]],
+  [costExports + "loadSessionCostSummary", [0, publicationDeadline]],
+]);
+function publicationField(key: string) {
+  return key === publicationWait || key === publicationDeadline;
+}
+const groupOwner = "src/process/supervisor/service-child-group-ownership";
+const censusReaders = new Set([
+  groupOwner + ".js.readProcessGroupMembers",
+  groupOwner + ".js.readLinuxProcessGroupMembersAsync",
+  "src/process/darwin-process-inspection.js.readDarwinProcessCensus",
+]);
 const deadlineKeyword = /timeout|--max-time/iu;
-const otherDirectDeadlineNames = [...directDeadlineNames.keys()].filter(
-  (name) => !deadlineKeyword.test(name),
-);
+const otherDirectDeadlineNames = [
+  ...directDeadlineNames.keys(),
+  ...Array.from(censusReaders, (name) => name.slice(name.lastIndexOf(".") + 1)),
+  "readWindowsProcessCensus",
+].filter((name) => !deadlineKeyword.test(name));
 const transportOptions: readonly [RegExp, TransportOptions][] = [
   [
     /^src\/gateway\/call\.js\.callGateway$/u,
@@ -1809,6 +1851,7 @@ type OptionClaim = {
   optional: boolean;
   configurable: boolean;
   noPositiveLiteral?: boolean;
+  openRefresh?: boolean;
 };
 function union<T>(a?: ReadonlySet<T>, b?: ReadonlySet<T>) {
   return a && b && a !== b ? new Set([...a, ...b]) : (a ?? b);
@@ -2121,11 +2164,189 @@ function entryFilter(
   }
 }
 
+function numericExports(parser: NativeTypeScriptParser, file: string, text: string) {
+  const values = new Map<string, string>();
+  if (!/\bexport(?:\s+const\b|\s*\/)/u.test(text) || !/[=]\s*[(</.\d]/u.test(text)) {
+    return values;
+  }
+  const source = parser.parseSourceFile(file, text);
+  if (parser.getSyntacticDiagnostics().length) {
+    return values;
+  }
+  for (const statement of source.statements) {
+    if (
+      !ts.isVariableStatement(statement) ||
+      !(statement.declarationList.flags & ts.NodeFlags.Const) ||
+      !statement.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+      statement.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+    ) {
+      continue;
+    }
+    for (const decl of statement.declarationList.declarations) {
+      const value = decl.initializer && unwrapExpression(decl.initializer);
+      if (
+        ts.isIdentifier(decl.name) &&
+        value &&
+        ts.isNumericLiteral(value) &&
+        Number.isFinite(Number(value.text)) &&
+        Number(value.text) > 0
+      ) {
+        values.set(decl.name.text, value.text);
+      }
+    }
+  }
+  return values;
+}
+
+function isNumericModulePath(file: string) {
+  return (
+    /^[\w-]+(?:\/[\w-][\w.-]*)*[.][cm]?[jt]s$/u.test(file) &&
+    !file.split("/").includes("node_modules") &&
+    isConfigurableTimeoutSource(file)
+  );
+}
+
+function numericImports(root: string, parser: NativeTypeScriptParser, ref?: string) {
+  const cache = new Map<string, Map<string, string>>();
+  function readSource(file: string) {
+    const paths = new Set([file, file.replace(/([.][cm]?)js$/u, "$1ts")]);
+    if (ref !== undefined) {
+      const args = ref ? ["ls-tree", "-z", ref] : ["ls-files", "--stage", "-z"];
+      const entries = execFileSync("git", ["--literal-pathspecs", ...args, "--", ...paths], {
+        cwd: root,
+        encoding: "utf8",
+      })
+        .split("\0")
+        .filter(Boolean);
+      const entry = entries[0];
+      if (entries.length !== 1 || !entry || !/^100(?:644|755) /u.test(entry)) {
+        return undefined;
+      }
+      const name = entry.slice(entry.indexOf("\t") + 1);
+      return paths.has(name)
+        ? { name, text: loadRatchetSources(root, [name], ref).get(name) }
+        : undefined;
+    }
+    let dir = root;
+    for (const part of posix.dirname(file).split("/")) {
+      dir = join(dir, part);
+      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+        return undefined;
+      }
+    }
+    const matches = [...paths].filter((path) =>
+      lstatSync(join(root, path), { throwIfNoEntry: false }),
+    );
+    const name = matches[0];
+    if (matches.length === 1 && name && lstatSync(join(root, name)).isFile()) {
+      return { name, text: readFileSync(join(root, name), "utf8") };
+    }
+    return undefined;
+  }
+  return (file: string, member: string) => {
+    if (!isNumericModulePath(file)) {
+      return undefined;
+    }
+    const cached = cache.get(file);
+    if (cached) {
+      return cached.get(member);
+    }
+    const target = readSource(file);
+    const values = target?.text
+      ? numericExports(parser, target.name, target.text)
+      : new Map<string, string>();
+    cache.set(file, values);
+    return values.get(member);
+  };
+}
+
+function unchangedNumericImporters(
+  root: string,
+  staged: boolean,
+  changed: ReadonlyMap<string, string | undefined>,
+  modules: ReadonlyMap<string, ReadonlySet<string>>,
+  parser: NativeTypeScriptParser,
+) {
+  const callers = new Map<string, string>();
+  if (!modules.size) {
+    return callers;
+  }
+  const names = new Set([...modules.keys()].map((file) => escapeRegExp(posix.basename(file))));
+  const literal = String.raw`["'][.]{1,2}/([^"'\\]*/)?(${[...names].join("|")})["']`;
+  const escaped = String.raw`["']([.]{1,2}/[^"'\\]*\\|[.]{0,2}\\([./ux]|[[:space:]]*$))`;
+  const result = spawnSync(
+    "git",
+    [
+      "grep",
+      "--no-color",
+      "--no-column",
+      "--no-line-number",
+      "-z",
+      "-o",
+      "-a",
+      "-E",
+      "-f",
+      "-",
+      ...(staged ? ["--cached"] : []),
+      "--",
+      "*.[jt]s",
+      "*.[jt]sx",
+      "*.[cm][jt]s",
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, LC_ALL: "C" },
+      encoding: "utf8",
+      input: literal + "\n" + escaped,
+      maxBuffer: 64 * 1024 * 1024,
+    },
+  );
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    throw result.error ?? new Error(result.stderr || "Could not search numeric imports");
+  }
+  const candidates = new Set<string>();
+  for (const match of result.stdout.matchAll(/([^\0]+)\0([^\n]+)\n/gu)) {
+    const file = match[1]!;
+    const specifier = match[2]!;
+    if (
+      !changed.has(file) &&
+      isConfigurableTimeoutSource(file) &&
+      (specifier.includes("\\") ||
+        modules.has(posix.join(posix.dirname(file), specifier.slice(1, -1))))
+    ) {
+      candidates.add(file);
+    }
+  }
+  const sources = staged ? loadRatchetSources(root, [...candidates]) : undefined;
+  for (const file of candidates) {
+    const text = sources?.get(file) ?? readFileSync(join(root, file), "utf8");
+    const source = parser.parseSourceFile(file, text);
+    for (const statement of source.statements) {
+      if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
+        continue;
+      }
+      const bindings = statement.importClause?.namedBindings;
+      const members = modules.get(posix.join(posix.dirname(file), statement.moduleSpecifier.text));
+      if (
+        members &&
+        bindings &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.some((item) => members.has((item.propertyName ?? item.name).text))
+      ) {
+        callers.set(file, text);
+        break;
+      }
+    }
+  }
+  return callers;
+}
+
 function fixedTimeouts(
   source: ts.SourceFile,
   checker: Checker,
   file: string,
   standardTypes: () => Checker,
+  importedNumber: ReturnType<typeof numericImports>,
   playwright?: PlaywrightTypes,
 ) {
   const imports = new Map<ts.Node, { module: string; method?: string }>();
@@ -2445,6 +2666,7 @@ function fixedTimeouts(
         "AbortSignal",
         "Promise",
         "AbortController",
+        "Math",
         "Error",
         "Bun",
       ].includes(key)
@@ -2475,6 +2697,7 @@ function fixedTimeouts(
       (key !== undefined &&
         !isSignalField(key) &&
         !(hasAxios && key === "timeout") &&
+        !(hasReports && (publicationField(key) || key === "requestRefresh")) &&
         !(value && deadlineField.test(key)))
     ) {
       return;
@@ -2835,6 +3058,7 @@ function fixedTimeouts(
           ),
           values: mergedValues(key, later, next, "fallback"),
           configurable: later.configurable || next.configurable,
+          openRefresh: later.openRefresh || next.openRefresh,
           noPositiveLiteral: later.noPositiveLiteral && next.noPositiveLiteral,
           optional: next.optional,
         });
@@ -2874,7 +3098,10 @@ function fixedTimeouts(
     }
     function collectProperty(key: string, property: ts.Node) {
       const blocking = claim(key, optionValue(property), undefined, property);
-      if (blocking !== undefined && deadlineField.test(key)) {
+      if (
+        blocking !== undefined &&
+        (deadlineField.test(key) || (blocking && publicationField(key)))
+      ) {
         observedOptions.set(property, key);
         if (blocking) {
           deadlineKeys.candidates.set(property, key);
@@ -2883,9 +3110,40 @@ function fixedTimeouts(
     }
     function uncertain(filter = include) {
       for (const key of deadlineKeys.possible) {
-        if (filter?.(key) !== false) {
-          supply(key, { configurable: true, optional: !isSignalField(key) });
+        if (filter?.(key) === false) {
+          continue;
         }
+        if (key === "requestRefresh" && form === "spread") {
+          if (keys.has(key) && !keys.get(key)?.optional) {
+            continue;
+          }
+          const local = checker.getTypeAtLocation(node);
+          const spread =
+            local.flags & TypeFlags.Any ? standardTypes().getTypeAtLocation(node) : local;
+          const parts = isUnionType(spread) ? spread.getTypes() : [spread];
+          const openRefresh = parts.some((part) => {
+            const index = !part.getProperty(key) && part.getStringIndexType();
+            return (
+              index &&
+              (isUnionType(index) ? index.getTypes() : [index]).some((type) =>
+                type.isBooleanLiteralType()
+                  ? !type.value
+                  : Boolean(
+                      type.flags &
+                      (TypeFlags.Any |
+                        TypeFlags.Unknown |
+                        TypeFlags.Boolean |
+                        TypeFlags.TypeParameter),
+                    ),
+              )
+            );
+          });
+          if (openRefresh || parts.some((part) => part.getProperty(key))) {
+            supply(key, { configurable: true, optional: true, openRefresh });
+          }
+          continue;
+        }
+        supply(key, { configurable: true, optional: !isSignalField(key) });
       }
     }
     if (seen.has(node)) {
@@ -2952,6 +3210,7 @@ function fixedTimeouts(
             value: left?.value === right?.value ? left?.value : undefined,
             values: mergedValues(key, left, right, guard),
             configurable: Boolean(left?.configurable || right?.configurable),
+            openRefresh: left?.openRefresh || right?.openRefresh,
             noPositiveLiteral:
               (!left || left.noPositiveLiteral) && (!right || right.noPositiveLiteral),
             optional: !left || !right || left.optional || right.optional,
@@ -2984,7 +3243,11 @@ function fixedTimeouts(
           }
           const later = keys.get(key);
           const direct = last.node.parent.parent === block && last.node.end < use.pos;
-          if (isSignalField(key)) {
+          if (
+            isSignalField(key) ||
+            key === "requestRefresh" ||
+            (publicationField(key) && !last.value)
+          ) {
             claim(key, direct ? last.value : undefined);
             continue;
           }
@@ -3263,7 +3526,15 @@ function fixedTimeouts(
     return undefined;
   }
   const hasAxios = Array.from(imports.values()).some((item) => item.module === "axios");
-  const mutableFields = hasAxios ? ["timeout", ...signalFields] : signalFields;
+  const hasReports =
+    file === costCacheFile ||
+    file === "src/infra/session-cost-usage-reporting.ts" ||
+    Array.from(imports.values()).some(({ module }) => module.includes("session-cost-usage"));
+  const mutableFields = [
+    ...signalFields,
+    ...(hasAxios ? ["timeout"] : []),
+    ...(hasReports ? [publicationWait, publicationDeadline, "requestRefresh"] : []),
+  ];
   type OptionMember = { api: string; owner: ts.Node };
   const replaced = new Map<string, Set<ts.Node>>();
   function replaceMember(member: OptionMember) {
@@ -4350,6 +4621,15 @@ function fixedTimeouts(
       ? type.getTarget().elementFlags.filter((flag) => flag === ElementFlags.Required).length
       : 0;
   }
+  function localReportFunction(callee: ts.Expression) {
+    if (file !== costCacheFile && file !== "src/infra/session-cost-usage-reporting.ts") {
+      return undefined;
+    }
+    const { binding } = reference(callee);
+    return binding && ts.isFunctionDeclaration(binding) && binding.parent === source
+      ? binding
+      : undefined;
+  }
   function optionsFor(
     node: ts.CallExpression | ts.NewExpression,
     api = signalApi(node.expression, optionMember(node.expression)?.api),
@@ -4373,6 +4653,19 @@ function fixedTimeouts(
       return /^(?:openai\.(?:default|OpenAI)|@anthropic-ai\/sdk\.(?:default|Anthropic))$/u.test(api)
         ? { slots: [0] }
         : undefined;
+    }
+    const local = hasReports && !api && localReportFunction(callee)?.name?.text;
+    const consumer = api || (local && (file === costCacheFile ? costCache : costReports) + local);
+    const publication =
+      hasReports &&
+      consumer &&
+      (publicationOptions.get(consumer) ??
+        (file === costCacheFile && local ? publicationOptions.get(local) : undefined));
+    if (consumer && publication) {
+      const [slot, field] = publication;
+      return node.arguments.slice(0, slot + 1).some(ts.isSpreadElement)
+        ? undefined
+        : { consumer, slots: [slot], fields: [field] };
     }
     if (api === "stream/promises.pipeline") {
       const args = node.arguments;
@@ -4730,11 +5023,21 @@ function fixedTimeouts(
         if (
           bags.length &&
           !method &&
-          !(ts.isNewExpression(node) && requestFetch(node.expression)) &&
-          !optionsFor(node)?.signal
+          !(ts.isNewExpression(node) && requestFetch(node.expression))
         ) {
+          const signature = optionsFor(node);
           for (const bag of bags) {
+            if (signature?.signal) {
+              continue;
+            }
+            const reportInput =
+              signature?.fields?.some(publicationField) &&
+              signature.slots !== "overload" &&
+              signature.slots.some((slot) => node.arguments?.[slot] === bag);
             for (const key of mutableFields) {
+              if (reportInput && (publicationField(key) || key === "requestRefresh")) {
+                continue;
+              }
               recordMemberWrite(bag, key, node);
             }
           }
@@ -4821,6 +5124,35 @@ function fixedTimeouts(
     blocking = true,
   ) {
     const claim = options.claimed.get(key);
+    if (key === publicationDeadline && consumer.api.endsWith(".loadCostUsageSummaryFromCache")) {
+      const refresh = options.claimed.get("requestRefresh");
+      const flag = refresh && entryLiteral(refresh.value);
+      if (flag === false || refresh?.openRefresh) {
+        return;
+      }
+      if (flag === unknownEntry) {
+        const input = checker.getTypeAtLocation(options.argument);
+        for (const arm of isUnionType(input) ? input.getTypes() : [input]) {
+          const property = arm.getProperty("requestRefresh");
+          if (!property) {
+            if (isUnionType(input)) {
+              continue;
+            }
+            return;
+          }
+          const type = checker.getTypeOfSymbolAtLocation(property, options.argument);
+          const parts = isUnionType(type) ? type.getTypes() : [type];
+          if (
+            !parts.every(
+              (part) =>
+                part.flags & TypeFlags.Undefined || (part.isBooleanLiteralType() && part.value),
+            )
+          ) {
+            return;
+          }
+        }
+      }
+    }
     if (isSignalField(key)) {
       consumeSignals(claim, consumer, blocking);
       if (request && claim?.value && !claim.optional) {
@@ -4877,7 +5209,12 @@ function fixedTimeouts(
           claimed,
           new Set(),
           {
-            possible: eligible && signalKey ? [...keys, signalKey] : keys,
+            possible:
+              eligible && consumer.api.endsWith(".loadCostUsageSummaryFromCache")
+                ? [...keys, "requestRefresh"]
+                : eligible && signalKey
+                  ? [...keys, signalKey]
+                  : keys,
             blocking: (key) => keys.includes(key),
             candidates,
             optionalBag: slots === "overload" && index === 1 && address,
@@ -5066,22 +5403,60 @@ function fixedTimeouts(
   for (const [consumer, field] of requestOptions) {
     acceptOption(field, consumer, enforcesDeadline(consumer.call, consumer.call));
   }
-  function fixedValue(value: ts.Expression, resolveName = true): string | undefined {
-    const node = unwrapExpression(value);
-    if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
-      return node.text;
-    }
-    if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
-      const initializer = constantAt(node, constants, checker);
-      return initializer && fixedValue(initializer, false);
-    }
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
-      const left = fixedValue(node.left, resolveName);
-      const right = fixedValue(node.right, resolveName);
-      return left && right ? left + " * " + right : undefined;
+  function mathPair(value: ts.Expression, name: "min" | "max") {
+    const call = unwrapExpression(value);
+    if (
+      ts.isCallExpression(call) &&
+      ts.isPropertyAccessExpression(call.expression) &&
+      call.expression.name.text === name &&
+      globalBuiltin(call.expression.expression, "Math") &&
+      call.arguments.length === 2 &&
+      !call.arguments.some(ts.isSpreadElement)
+    ) {
+      return call.arguments.map(unwrapExpression);
     }
     return undefined;
   }
+  function fixedDuration(
+    value: ts.Expression,
+    resolveName = true,
+  ): { label: string; ms: number } | undefined {
+    const node = unwrapExpression(value);
+    if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
+      return { label: node.text, ms: Number(node.text) };
+    }
+    const floor = mathPair(node, "max");
+    const upper = floor?.some((arg) => ts.isNumericLiteral(arg) && Number(arg.text) <= 1)
+      ? floor.find((arg) => !ts.isNumericLiteral(arg))
+      : node;
+    const caps = upper && mathPair(upper, "min");
+    if (caps) {
+      let cap: ReturnType<typeof fixedDuration>;
+      for (const arg of caps) {
+        if (ts.isNumericLiteral(arg) && Number(arg.text) === 0) {
+          return undefined;
+        }
+        const candidate = fixedDuration(arg, resolveName);
+        if (candidate && candidate.ms < (cap?.ms ?? MAX_TIMER_TIMEOUT_MS)) {
+          cap = candidate;
+        }
+      }
+      return cap;
+    }
+    if (resolveName && ts.isIdentifier(node) && !isNullish(node, checker)) {
+      const initializer = constantAt(node, constants, checker);
+      return initializer && fixedDuration(initializer, false);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
+      const left = fixedDuration(node.left, resolveName);
+      const right = fixedDuration(node.right, resolveName);
+      return left && right
+        ? { label: left.label + " * " + right.label, ms: left.ms * right.ms }
+        : undefined;
+    }
+    return undefined;
+  }
+  const fixedValue = (amount: ts.Expression) => fixedDuration(amount)?.label;
   const hits: TimeoutHit[] = [];
   function check(
     label: string,
@@ -5094,9 +5469,27 @@ function fixedTimeouts(
       return;
     }
     for (const [amount, independent] of reachableChoices(value)) {
-      const fixed = fixedValue(amount);
+      let fixed = fixedValue(amount);
+      if (!fixed && independent && !advisory && uses && [...uses.values()].some(Boolean)) {
+        const node = unwrapExpression(amount);
+        const binding = ts.isIdentifier(node) && reference(node).binding;
+        const origin = binding && ts.isImportSpecifier(binding) && imports.get(binding);
+        if (origin && origin.method && /^\.\.?\//u.test(origin.module)) {
+          fixed = importedNumber(moduleId(origin.module), origin.method);
+        }
+      }
       if (!fixed) {
         continue;
+      }
+      if (label === publicationWait || label === "monotonicDeadlineAfter") {
+        const duration = reference(amount).value;
+        const floor = mathPair(duration, "max");
+        const cap = floor?.some((part) => entryLiteral(part) === 0)
+          ? floor.find((part) => entryLiteral(part) !== 0)
+          : duration;
+        if (cap && mathPair(cap, "min")?.some((part) => entryLiteral(part) === 0)) {
+          continue;
+        }
       }
       const consumers: TimeoutHit["consumers"] = [];
       if (uses) {
@@ -5123,15 +5516,198 @@ function fixedTimeouts(
       });
     }
   }
+  function publicationEnd(value: ts.Expression) {
+    let remaining = reference(value).value;
+    if (ts.isCallExpression(remaining) && !remaining.arguments.length) {
+      const getter = reference(remaining.expression).value;
+      if (ts.isArrowFunction(getter) && !getter.parameters.length && !ts.isBlock(getter.body)) {
+        remaining = unwrapExpression(getter.body);
+      }
+    }
+    const pair = mathPair(remaining, "max");
+    if (pair?.some((part) => ts.isNumericLiteral(part) && Number(part.text) === 0)) {
+      remaining = pair.find(ts.isBinaryExpression) ?? remaining;
+    }
+    if (
+      !ts.isBinaryExpression(remaining) ||
+      remaining.operatorToken.kind !== ts.SyntaxKind.MinusToken
+    ) {
+      return undefined;
+    }
+    const now = unwrapExpression(remaining.right);
+    return ts.isCallExpression(now) &&
+      signalApi(now.expression) === "src/shared/monotonic-time.js.monotonicNow"
+      ? remaining.left
+      : undefined;
+  }
+  const publicationClocks = new Map<ts.Expression, Map<Consumer, boolean>>();
+  function checkPublication(
+    key: string,
+    value: ts.Expression,
+    uses?: ReadonlyMap<Consumer, boolean>,
+  ) {
+    let amount = value;
+    const end = key === publicationDeadline ? value : publicationEnd(value);
+    if (end) {
+      let call = reference(end).value;
+      if (
+        file === costCacheFile &&
+        ts.isBinaryExpression(call) &&
+        call.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken &&
+        ts.isPropertyAccessExpression(call.left) &&
+        call.left.name.text === publicationDeadline
+      ) {
+        call = reference(call.right).value;
+      }
+      if (
+        !ts.isCallExpression(call) ||
+        !call.arguments[0] ||
+        signalApi(call.expression) !== "src/shared/monotonic-time.js.monotonicDeadlineAfter"
+      ) {
+        return;
+      }
+      amount = call.arguments[0];
+    }
+    const duration = unwrapExpression(amount);
+    if (file === costCacheFile && ts.isCallExpression(duration)) {
+      const helper = localReportFunction(duration.expression);
+      const statements = helper?.body?.statements;
+      if (
+        helper?.name?.text === "usageReportRefreshWaitMs" &&
+        statements?.length === 1 &&
+        ts.isReturnStatement(statements[0]!) &&
+        statements[0].expression
+      ) {
+        amount = statements[0].expression;
+      }
+    }
+    if (end && uses) {
+      const joined = publicationClocks.get(amount) ?? new Map<Consumer, boolean>();
+      for (const [consumer, blocking] of uses) {
+        joined.set(consumer, blocking || joined.get(consumer) === true);
+      }
+      publicationClocks.set(amount, joined);
+      return;
+    }
+    check(
+      end ? "monotonicDeadlineAfter" : key,
+      amount,
+      false,
+      uses ? undefined : costCache + "createUsageCostPublicationDeadline",
+      uses,
+    );
+  }
+  function censusConsumer(node: ts.CallExpression, api: string) {
+    if (api === "src/infra/windows-process-census.js.readWindowsProcessCensus") {
+      return api;
+    }
+    const parent = node.parent;
+    if (
+      !ts.isSpreadElement(parent) &&
+      !(ts.isForOfStatement(parent) && parent.expression === node)
+    ) {
+      return undefined;
+    }
+    if (file === groupOwner + ".ts") {
+      const { binding } = reference(node.expression);
+      if (
+        binding &&
+        ts.isFunctionDeclaration(binding) &&
+        binding.parent === source &&
+        binding.name &&
+        binding.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+        const local = groupOwner + ".js." + binding.name.text;
+        return censusReaders.has(local) ? local : undefined;
+      }
+    }
+    return censusReaders.has(api) ? api : undefined;
+  }
+  function processClock(expr: ts.Expression) {
+    return (
+      ts.isCallExpression(expr) &&
+      !expr.arguments.length &&
+      ts.isPropertyAccessExpression(expr.expression) &&
+      expr.expression.name.text === "now" &&
+      globalBuiltin(expr.expression.expression, "performance")
+    );
+  }
+  function checkProcessDeadline(node: ts.IfStatement) {
+    if (!ts.isBlock(node.parent)) {
+      return;
+    }
+    const test = node.expression;
+    const loop = node.parent.parent;
+    if (
+      !(ts.isForStatement(loop) || ts.isWhileStatement(loop)) ||
+      !ts.isBinaryExpression(test) ||
+      test.operatorToken.kind !== ts.SyntaxKind.GreaterThanEqualsToken ||
+      !processClock(test.left)
+    ) {
+      return;
+    }
+    const body = node.thenStatement;
+    const end = ts.isBlock(body) ? body.statements.at(-1) : body;
+    if (!end || !(ts.isThrowStatement(end) || ts.isReturnStatement(end))) {
+      return;
+    }
+    const deadline = reference(test.right).value;
+    if (
+      !ts.isBinaryExpression(deadline) ||
+      deadline.operatorToken.kind !== ts.SyntaxKind.PlusToken
+    ) {
+      return;
+    }
+    const anchor = reference(deadline.left).value;
+    if (
+      ts.isBinaryExpression(anchor) &&
+      anchor.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      processClock(anchor.left)
+    ) {
+      check("cleanup deadline", deadline.right);
+    }
+  }
   function visit(node: ts.Node) {
+    if (file.startsWith("src/process/") && ts.isIfStatement(node)) {
+      checkProcessDeadline(node);
+    }
     const key = observedOptions.get(node);
     if (key) {
       const field = ts.isBinaryExpression(node) ? node.right : optionValue(node);
       const uses = optionConsumers.get(node);
-      check(key, field, !uses, undefined, uses);
+      if (publicationField(key)) {
+        if (field && uses) {
+          checkPublication(key, field, uses);
+        }
+      } else {
+        check(key, field, !uses, undefined, uses);
+      }
+    } else if (file === costCacheFile && ts.isReturnStatement(node) && node.expression) {
+      const owner = functionOwner(node);
+      if (
+        ts.isFunctionDeclaration(owner) &&
+        owner.parent === source &&
+        owner.name?.text === "createUsageCostPublicationDeadline" &&
+        owner.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+        checkPublication(publicationDeadline, node.expression);
+      }
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
       const api = signalApi(node.expression, importedMember(node.expression));
+      if (
+        file === costCacheFile &&
+        node.arguments[1] &&
+        !node.arguments.slice(0, 2).some(ts.isSpreadElement) &&
+        localReportFunction(node.expression)?.name?.text === "waitForUsageCostPublication"
+      ) {
+        checkPublication(
+          publicationWait,
+          node.arguments[1],
+          new Map([[{ call: node, api: costCache + "waitForUsageCostPublication" }, true]]),
+        );
+      }
+      const census = censusConsumer(node, api);
       const position = directDeadlineArguments.get(api);
       const checkArgument = (
         slot: number,
@@ -5145,7 +5721,9 @@ function fixedTimeouts(
           owner || undefined,
           new Map([[{ call: node, api: owner || callee }, true]]),
         );
-      if (
+      if (census && node.arguments[0] && !ts.isSpreadElement(node.arguments[0])) {
+        checkArgument(0, false, census);
+      } else if (
         ts.isIdentifier(node.expression) &&
         (api === "timers/promises.setTimeout" ||
           importedMember(
@@ -5200,7 +5778,160 @@ function fixedTimeouts(
     node.forEachChild(visit);
   }
   visit(source);
+  if (file === "src/process/exec.ts" || file === "src/process/exec-runner.ts") {
+    for (const fn of source.statements) {
+      if (
+        !ts.isFunctionDeclaration(fn) ||
+        !fn.name ||
+        !fn.body ||
+        !fn.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword)
+      ) {
+        continue;
+      }
+      const name = fn.name.text;
+      const api = file.slice(0, -3) + ".js." + name;
+      const signature = processOptions.get(api);
+      if (!signature || signature.consumer !== api) {
+        continue;
+      }
+      const value = fn.parameters[signature.slots[0]]?.initializer;
+      if (!value) {
+        continue;
+      }
+      if (signature.numeric) {
+        check(name + " default", value, false, api + ".default");
+      }
+      const fields = signature.fields ?? [];
+      const claimed = new Map<string, OptionClaim>();
+      const candidates = new Map<ts.Node, string>();
+      collectOptions(value, claimed, new Set(), {
+        possible: fields,
+        blocking: (key) => fields.includes(key),
+        candidates,
+      });
+      for (const [node, key] of candidates) {
+        if (claimed.get(key)?.fixed?.has(node)) {
+          check(name + " default " + key, optionValue(node), false, api + ".default." + key);
+        }
+      }
+    }
+  }
+  for (const [duration, uses] of publicationClocks) {
+    check("monotonicDeadlineAfter", duration, false, undefined, uses);
+  }
   return hits;
+}
+
+const launcherFile = "src/update/launcher.ts";
+const launcherValues = new Set([
+  "LAUNCHER_FORMAT",
+  "TRIAL_BUDGET_MS",
+  "POST_UPGRADE_BUDGET_MS",
+  "GATEWAY_SERVICE_STOP_TIMEOUT_MS",
+]);
+const launcherStatements = new Set([
+  "LINK_SOURCE",
+  "LEGACY_ROLLBACK_SOURCE",
+  "MANIFEST_RESTORE_SOURCE",
+]);
+
+function launcherNumber(expression: ts.Expression): number {
+  const value = unwrapExpression(expression);
+  if (ts.isNumericLiteral(value)) {
+    return Number(value.text);
+  }
+  if (ts.isBinaryExpression(value) && value.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
+    return launcherNumber(value.left) * launcherNumber(value.right);
+  }
+  return Number.NaN;
+}
+
+function residentLauncher(source: ts.SourceFile, checker: Checker) {
+  const constants = new Map<string, ts.Expression>();
+  for (const statement of source.statements) {
+    if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
+      for (const entry of statement.declarationList.declarations) {
+        if (ts.isIdentifier(entry.name) && entry.initializer) {
+          constants.set(entry.name.text, entry.initializer);
+        }
+      }
+    }
+  }
+  function receiver(expression: ts.Expression, name: string) {
+    const access = unwrapExpression(expression);
+    return ts.isPropertyAccessExpression(access) && access.name.text === name
+      ? unwrapExpression(access.expression)
+      : undefined;
+  }
+  const initializer = constants.get("LAUNCHER_SOURCE");
+  const output = initializer && unwrapExpression(initializer);
+  if (!output || !ts.isCallExpression(output)) {
+    return undefined;
+  }
+  const unsigned = receiver(output.expression, "replace");
+  if (!unsigned || !ts.isIdentifier(unsigned) || unsigned.text !== "UNSIGNED_LAUNCHER") {
+    return undefined;
+  }
+  const binding = constantAt(unsigned, constants, checker);
+  const input = binding && unwrapExpression(binding);
+  if (!input || !ts.isTaggedTemplateExpression(input)) {
+    return undefined;
+  }
+  const tag = receiver(input.tag, "raw");
+  if (
+    !tag ||
+    !ts.isIdentifier(tag) ||
+    tag.text !== "String" ||
+    checker.getSymbolAtLocation(tag)?.declarations?.length
+  ) {
+    return undefined;
+  }
+  if (
+    output.arguments.length !== 2 ||
+    !ts.isStringLiteral(output.arguments[0]!) ||
+    output.arguments[0]!.text !== "\n"
+  ) {
+    return { line: toLine(source, output), error: "unsupported launcher source transformation" };
+  }
+  const { template } = input;
+  const line = toLine(source, template);
+  if (ts.isNoSubstitutionTemplateLiteral(template)) {
+    return { line, body: template.getText(source).slice(1, -1) };
+  }
+  let body = template.head.rawText;
+  let previous = template.head.end;
+  for (const { expression, literal } of template.templateSpans) {
+    const value = unwrapExpression(expression);
+    const slot = value.getText(source);
+    if (
+      launcherStatements.has(slot) &&
+      /(?:^|\n)[ \t]*$/u.test(body) &&
+      /^[ \t]*(?:\r?\n|$)/u.test(literal.rawText)
+    ) {
+      body += ";";
+    } else if (ts.isIdentifier(value) && launcherValues.has(slot)) {
+      const local = constantAt(value, constants, checker);
+      const number = local && launcherNumber(local);
+      if (number !== undefined && !Number.isFinite(number)) {
+        return { line: toLine(source, expression), error: "unsupported launcher interpolation" };
+      }
+      body += number ?? slot;
+    } else if (
+      ts.isCallExpression(expression) &&
+      expression.expression.getText(source) === "JSON.stringify" &&
+      expression.arguments.length === 1 &&
+      (ts.isArrayLiteralExpression(expression.arguments[0]!) ||
+        expression.arguments[0]!.getText(source) === "LAUNCHER_CONFIG_URL")
+    ) {
+      body += ts.isArrayLiteralExpression(expression.arguments[0]!) ? "[]" : '""';
+    } else {
+      return { line: toLine(source, expression), error: "unsupported launcher interpolation" };
+    }
+    const start = source.getLineAndCharacterOfPosition(previous).line;
+    body += "\n".repeat(toLine(source, literal) - 1 - start) + literal.rawText;
+    previous = literal.end;
+  }
+  return { line, body };
 }
 
 export async function findNewFixedTimeouts(
@@ -5261,17 +5992,32 @@ export async function findNewFixedTimeouts(
     [...files.values()].filter((file) => file !== undefined),
     base,
   );
-  const after = options.staged ? loadRatchetSources(root, [...files.keys()]) : undefined;
+  const after = options.staged
+    ? loadRatchetSources(root, [...files.keys()])
+    : new Map<string, string>();
+  const launcherScript = "./src/update/launcher.mjs";
+  let launcherOffset = 0;
   const findings: string[] = [];
   using resources = new DisposableStack();
   let compiler: API | undefined;
   let playwrightDeclarations: string | undefined;
   let processTypes: (readonly [string, string])[] | undefined;
   let bash: Awaited<ReturnType<typeof shellScanner>> | undefined;
-  async function scan(file: string, source: string): Promise<TimeoutHit[]> {
+  using parser = createNativeTypeScriptParser({ cwd: root });
+  const beforeNumber = numericImports(root, parser, base);
+  const afterNumber = numericImports(root, parser, options.staged ? "" : undefined);
+  async function scan(
+    file: string,
+    source: string,
+    importedNumber: ReturnType<typeof numericImports>,
+  ): Promise<TimeoutHit[]> {
     const js = jsSource.test(file);
     if (
+      file !== launcherFile &&
+      file !== costCacheFile &&
+      !(file.startsWith("src/process/") && source.includes("performance")) &&
       !deadlineKeyword.test(source) &&
+      !(js && (source.includes(publicationWait) || source.includes(publicationDeadline))) &&
       !((file.endsWith(".sh") || file === "Dockerfile") && /curl|wget/u.test(source)) &&
       !(js
         ? otherDirectDeadlineNames.some((name) => source.includes(name))
@@ -5314,6 +6060,30 @@ export async function findNewFixedTimeouts(
       throw new Error(`Native TypeScript did not parse ${fileName}`);
     }
     const checker = program.getProject().checker;
+    if (file === launcherFile) {
+      const generated = residentLauncher(parsed, checker);
+      if (generated && source === before.get(file)) {
+        if (generated.body) {
+          before.set(launcherScript, generated.body);
+        }
+      } else if (generated?.error) {
+        findings.push(file + ":" + generated.line + " " + generated.error);
+      } else if (generated?.body) {
+        launcherOffset = generated.line - 1;
+        after.set(launcherScript, generated.body);
+        files.set(launcherScript, launcherScript);
+      }
+    }
+    const diagnostic = file === launcherScript && program.getSyntacticDiagnostics()[0];
+    if (diagnostic) {
+      if (source === after.get(file)) {
+        const line = parsed.getLineAndCharacterOfPosition(diagnostic.pos).line + 1;
+        findings.push(
+          launcherFile + ":" + (launcherOffset + line) + " unsupported launcher syntax",
+        );
+      }
+      return [];
+    }
     const usePlaywright = parsed.imports.some(
       (name) => ts.isStringLiteral(name) && /^(?:playwright|playwright-core)$/u.test(name.text),
     );
@@ -5370,6 +6140,7 @@ export async function findNewFixedTimeouts(
       checker,
       file,
       standardTypes,
+      importedNumber,
       usePlaywright
         ? {
             checker: standardTypes(),
@@ -5378,17 +6149,56 @@ export async function findNewFixedTimeouts(
         : undefined,
     );
   }
+  const modules = new Map<string, Set<string>>();
   for (const [file, previous] of files) {
     const path = join(root, file);
-    if (!after && !lstatSync(path).isFile()) {
+    if (!after.has(file) && !options.staged && !lstatSync(path).isFile()) {
       continue;
     }
-    const hits = await scan(file, after?.get(file) ?? readFileSync(path, "utf8"));
-    if (!hits.length) {
+    const source = after.get(file) ?? readFileSync(path, "utf8");
+    after.set(file, source);
+    if (!isNumericModulePath(file)) {
+      continue;
+    }
+    const values = numericExports(parser, file, source);
+    if (!values.size) {
+      continue;
+    }
+    const prior = previous === file && before.get(file);
+    const old = prior ? numericExports(parser, file, prior) : undefined;
+    for (const [name, value] of values) {
+      if (old?.get(name) === value) {
+        continue;
+      }
+      for (const id of [file, file.replace(/([.][cm]?)ts$/u, "$1js")]) {
+        const names = modules.get(id) ?? new Set<string>();
+        names.add(name);
+        modules.set(id, names);
+      }
+    }
+  }
+  for (const [file, source] of unchangedNumericImporters(
+    root,
+    options.staged,
+    files,
+    modules,
+    parser,
+  )) {
+    files.set(file, file);
+    after.set(file, source);
+    before.set(file, source);
+  }
+  for (const [file, previous] of files) {
+    const source = after.get(file);
+    if (source === undefined) {
+      continue;
+    }
+    const hits = await scan(file, source, afterNumber);
+    if (!hits.length && (file !== launcherFile || !after.has(launcherScript))) {
       continue;
     }
     const prior = previous && before.get(previous);
-    const existing = previous && prior ? await scan(previous, prior) : [];
+    const existing = previous && prior ? await scan(previous, prior, beforeNumber) : [];
     const allowances = new Map<string, number>();
     function identities(hit: TimeoutHit) {
       const owners = hit.consumers ?? [{ api: undefined, advisory: Boolean(hit.advisory) }];
@@ -5416,7 +6226,11 @@ export async function findNewFixedTimeouts(
         }
       }
       if (advisory !== undefined) {
-        const message = file + ":" + hit.line + " fixed " + hit.label;
+        const location =
+          file === launcherScript
+            ? launcherFile + ":" + (launcherOffset + hit.line)
+            : file + ":" + hit.line;
+        const message = location + " fixed " + hit.label;
         if (advisory) {
           onAdvisory?.(message);
         } else {

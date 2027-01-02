@@ -112,6 +112,8 @@ describe("operation timeout catalog", () => {
       'function unrelated(budget) { return budget("not.real", 1); }',
       '// budget("comment.only", 2);',
       'const message = \x27budget("string.only", 3)\x27;',
+      'Math.min(budget("rpc.reply", 1000), 2000);',
+      'function shadow(Math) { return Math.min(budget("rpc.reply", 1000), 5); }',
     ].join("\n");
     const files = [
       { file: "src/rpc/lifecycle.ts", text },
@@ -128,7 +130,15 @@ describe("operation timeout catalog", () => {
         key: "rpc.reply",
         unit: "ms",
         fallback: 1000,
-        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:5"],
+        maximum: 2000,
+        locations: ["src/rpc/lifecycle.ts:10"],
+      },
+      {
+        surface: "operation",
+        key: "rpc.reply",
+        unit: "ms",
+        fallback: 1000,
+        locations: ["src/rpc/another.ts:1", "src/rpc/lifecycle.ts:11", "src/rpc/lifecycle.ts:5"],
       },
       {
         surface: "operation",
@@ -148,21 +158,59 @@ describe("operation timeout catalog", () => {
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
   });
   it.each([
-    ["resolvePackageTimeoutMs", "ms", 1500],
-    ["resolvePackageTimeoutSeconds", "s", 2],
-  ] as const)(
-    "recognizes an aliased %s from the internal resolver source",
-    (name, unit, fallback) => {
-      const file = "src/rpc/request.ts";
-      const text = [
-        `import { ${name} as budget } from "../../packages/normalization-core/src/timeout-defaults.ts";`,
-        `budget("rpc.request", ${fallback});`,
-      ].join("\n");
-      expect(buildTimeoutCatalog([{ file, text }])).toEqual([
-        { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
-      ]);
-    },
-  );
+    [
+      "resolvePackageTimeoutMs",
+      "ms",
+      1500,
+      "../../packages/normalization-core/src/timeout-defaults.ts",
+    ],
+    [
+      "resolvePackageTimeoutSeconds",
+      "s",
+      2,
+      "../../packages/normalization-core/src/timeout-defaults.ts",
+    ],
+    ["resolvePackageTimeoutMs", "ms", 1500, "@openclaw/normalization-core/timeout-defaults"],
+    ["resolvePackageTimeoutSeconds", "s", 2, "@openclaw/normalization-core/timeout-defaults"],
+  ] as const)("recognizes an aliased %s (%s, %i) from %s", (name, unit, fallback, source) => {
+    const file = "src/rpc/request.ts";
+    const text = [
+      `import { ${name} as budget } from "${source}";`,
+      `budget("rpc.request", ${fallback});`,
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
+    ]);
+  });
+
+  it("distinguishes SDK deadlines and caps from unrelated names", () => {
+    const file = "extensions/example/src/requests.ts";
+    const text = [
+      'import { resolveTimeoutMs as budget } from "openclaw/plugin-sdk/time-runtime";',
+      'import { resolveVideoOperationTimeoutMs as video } from "openclaw/plugin-sdk/video-generation";',
+      'import { resolveTimeoutMs as other } from "./unrelated.js";',
+      'Math.min(5000, budget("example.body", 1000));',
+      'video("example.video", 60000);',
+      'other("example.unrelated", 123);',
+    ].join("\n");
+    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+      {
+        surface: "operation",
+        key: "example.body",
+        unit: "ms",
+        fallback: 1000,
+        maximum: 5000,
+        locations: [file + ":4"],
+      },
+      {
+        surface: "operation",
+        key: "example.video",
+        unit: "ms",
+        fallback: 60000,
+        locations: [file + ":5"],
+      },
+    ]);
+  });
 
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [
@@ -204,7 +252,20 @@ describe("operation timeout catalog", () => {
         file: "apps/android/wear-shared/OperationTimeout.kt",
         text: "enum class OperationTimeout {\n  GatewayRead(20_000),\n  WatchRpc(null),\n}\nprivate val watchKeys = setOf(OperationTimeout.WatchRpc)",
       },
-      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.call", 4_000)' },
+      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.legacy", 4_000)' },
+      { file: "apps/linux/omarchy/bridge.cpp", text: 'timeoutMs("bridge.call", 4000)' },
+      {
+        file: "apps/macos/Sources/Discovery.swift",
+        text: 'timeouts.probeWindow("macos.discovery.serve", default: 2.4)',
+      },
+      {
+        file: "packages/gateway-client/src/read.ts",
+        text: 'import {resolvePackageTimeoutMs} from "@openclaw/normalization-core/timeout-defaults"; resolvePackageTimeoutMs("gateway.read", 6000);',
+      },
+      {
+        file: "ui/public/sw.js",
+        text: 'function workerTimeout(key, fallback) { return fallback; } workerTimeout("ui.offline.navigation", 10_000);',
+      },
       {
         file: "crates/socket/src/lib.rs",
         text: '#[cfg(test)]\nmod tests { crate::operation_timeout("fake.socket", 1); }\nopenclaw_gateway_client::operation_timeout("socket.write", 4_500);',
@@ -215,8 +276,16 @@ describe("operation timeout catalog", () => {
         text: 'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then wait="$(openclaw_timeout_seconds install.stop 6)"; fi',
       },
       {
+        file: "apps/linux/scripts/stage-env.mjs",
+        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-env", 300_000);',
+      },
+      {
         file: "apps/linux/scripts/stage-runtime.mjs",
-        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-runtime", 300_000);',
+        text: 'const runtime = await import("../../../packages/normalization-core/src/timeout-defaults.ts"); runtime.resolvePackageTimeoutMs("build.linux.stage-runtime", 300_000);',
+      },
+      {
+        file: "ui/src/lib/ui-timeouts.ts",
+        text: 'function resolveUiRequestTimeoutMs(key, fallback) { return fallback; } resolveUiRequestTimeoutMs("ui.gateway.request", 30_000);',
       },
       {
         file: "ui/src/pages/probe.ts",
@@ -238,19 +307,69 @@ describe("operation timeout catalog", () => {
       ["config", "plugins.entries.search.config.requestTimeoutSeconds", "s", 3],
       ["env", "OPENCLAW_HEALTH_TIMEOUT", "s", 5],
       ["env", "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS", "s", "set by caller or enclosing policy"],
+      ["environment operation", "build.linux.stage-env", "ms", 300_000],
       ["environment operation", "build.linux.stage-runtime", "ms", 300_000],
       ["environment operation", "install.stop", "s", 6],
       ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
       ["ios", "share.http", "s", 2.5],
       ["ios", "share.wait", "ms", "set by caller or enclosing policy"],
+      ["macos", "macos.discovery.serve", "s", 2.4],
       ["omarchy", "bridge.call", "ms", 4000],
+      ["omarchy", "bridge.legacy", "ms", 4000],
       ["operation", "gateway.probe", "ms", 2000],
+      ["operation", "gateway.read", "ms", 6000],
       ["rust-native", "socket.write", "ms", 4500],
+      ["ui", "ui.gateway.request", "ms", 30_000],
+      ["ui", "ui.offline.navigation", "ms", 10_000],
       ["ui", "ui.probe", "ms", "retry policy (no fixed elapsed deadline)"],
       ["ui", "ui.request", "ms", 1200],
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],
     ]);
   });
+  it("keeps standalone installer defaults separate from explicit seconds and PowerShell", () => {
+    const rows = buildTimeoutCatalog([
+      {
+        file: "scripts/install.sh",
+        text: [
+          'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then',
+          '  echo "$OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS"',
+          "else",
+          "    installer_timeout_ms installer.probe 5000",
+          "fi",
+          "# installer_timeout_ms installer.probe 1000",
+          "echo installer_timeout_ms installer.probe 7500",
+        ].join("\n"),
+      },
+      { file: "scripts/install.ps1", text: "Get-InstallerTimeoutMs installer.probe $budget" },
+    ]);
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: 5000,
+          locations: ["scripts/install.sh:4"],
+        },
+        {
+          surface: "environment operation",
+          key: "installer.probe",
+          unit: "ms",
+          fallback: "runtime-dependent",
+          locations: ["scripts/install.ps1:1"],
+        },
+        {
+          surface: "env",
+          key: "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS",
+          unit: "s",
+          fallback: "set by caller or enclosing policy",
+          locations: ["scripts/install.sh:1"],
+        },
+      ]),
+    );
+    expect(rows).toHaveLength(3);
+  });
+
   it("includes schema-only settings and shipped QA suite controls but not counters or test cases", () => {
     const suite =
       'import {resolveTimeoutMs} from "../../../src/config/timeout-defaults.js"; resolveTimeoutMs("qa.fetch", 2000);';
@@ -264,6 +383,10 @@ describe("operation timeout catalog", () => {
         {
           file: "extensions/qa-lab/src/suite-runtime-probe.test.ts",
           text: suite.replace("qa.fetch", "qa.test-only"),
+        },
+        {
+          file: "scripts/entrypoint.sh",
+          text: 'wait="${OPENCLAW_READY_TIMEOUT_MS:-$(timeout_ms sandbox.ready 12000)}"',
         },
         { file: "scripts/install.sh", text: 'need="${OPENCLAW_DOCKER_BUILD_REQUIRE_TIMEOUT:-1}"' },
       ],
@@ -280,7 +403,9 @@ describe("operation timeout catalog", () => {
     );
     expect(entries.map(({ surface, key, fallback }) => [surface, key, fallback])).toEqual([
       ["config", "tools.readTimeoutMs", 5000],
+      ["env", "OPENCLAW_READY_TIMEOUT_MS", "operation: sandbox.ready"],
       ["environment operation", "plugin.knowledge.gmail-cli", 900_000],
+      ["environment operation", "sandbox.ready", 12000],
       ["operation", "qa.fetch", 2000],
     ]);
   });

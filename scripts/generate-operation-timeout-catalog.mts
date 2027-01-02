@@ -38,10 +38,24 @@ type Surface =
   | "build argument"
   | "service"
   | "environment operation";
-type Entry = { surface: Surface; key: string; unit: Unit; fallback: Fallback; locations: string[] };
-type Add = (surface: Surface, key: string, unit: Unit, fallback: Fallback, line: number) => void;
+type Entry = {
+  surface: Surface;
+  key: string;
+  unit: Unit;
+  fallback: Fallback;
+  maximum?: number;
+  locations: string[];
+};
+type Add = (
+  surface: Surface,
+  key: string,
+  unit: Unit,
+  fallback: Fallback,
+  line: number,
+  maximum?: number,
+) => void;
 const KEYED_CALL =
-  /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
+  /^(?:resolve(?:Package(?:Lifecycle)?|Ui(?:Request)?)?Timeout(?:Ms|Seconds)|resolveVideoOperationTimeoutMs|configuredUiTimeoutMs|workerTimeout|OperationRetryWindow|PageRetryWindow)$/u;
 const runtime = "runtime-dependent";
 const delegated = "set by caller or enclosing policy";
 
@@ -56,6 +70,7 @@ function eligible(file: string) {
       file,
     ) &&
     (file === "Dockerfile" ||
+      file === "apps/linux/omarchy/bridge.cpp" ||
       JS.test(file) ||
       /\.(?:kt|swift|rs|go|py|sh|ps1|ya?ml|service)$|\/openclaw\.plugin\.json$|^ui\/index\.html$/u.test(
         file,
@@ -238,13 +253,16 @@ function imported(
     return imported(binding.node, binding.scope, file, depth + 1);
   }
   if (path?.isFunctionDeclaration()) {
-    return { name: id.name, module: file };
+    return { name: id.name, module: file.replace(/\.ts$/u, "") };
   }
   return undefined;
 }
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
+  ["openclaw/plugin-sdk/time-runtime", "operation"],
+  ["openclaw/plugin-sdk/video-generation", "operation"],
   ["packages/normalization-core/src/timeout-defaults", "operation"],
+  ["@openclaw/normalization-core/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",
@@ -388,9 +406,25 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
       const [keyNode, valueNode, defaultNode] = node.arguments;
       const line = node.loc!.start.line;
       const target = imported(node.callee, scope, file);
-      const owner = target && owners.get(target.module);
-      if (owner && KEYED_CALL.test(target.name)) {
+      const surface = target && owners.get(target.module);
+      const owner =
+        surface === "operation" && file.startsWith("apps/linux/scripts/")
+          ? "environment operation"
+          : surface;
+      if (target && owner && KEYED_CALL.test(target.name)) {
         const unit = target.name.endsWith("Seconds") ? "s" : "ms";
+        const parent = path.parent;
+        const bound =
+          t.isCallExpression(parent) &&
+          t.matchesPattern(parent.callee, "Math.min") &&
+          !scope.getBinding("Math") &&
+          parent.arguments.length === 2
+            ? readFallback(
+                parent.arguments.find((arg) => arg !== node),
+                scope,
+              )
+            : undefined;
+        const maximum = typeof bound === "number" ? bound : undefined;
         const record = (
           keyExpr: t.Node | undefined,
           val: t.Node | undefined,
@@ -412,12 +446,13 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
               ? "sentinel: " + value + " (caller-defined behavior)"
               : value,
             at,
+            maximum,
           );
         };
         record(keyNode, valueNode, scope, line);
         if (t.isIdentifier(keyNode) && scope.getBinding(keyNode.name)?.kind === "param") {
           const fn = path.getFunctionParent();
-          if (fn?.isFunctionDeclaration() && fn.node.id) {
+          if (fn?.isFunctionDeclaration() && fn.node.id && !KEYED_CALL.test(fn.node.id.name)) {
             const k = fn.node.params.findIndex((p) => t.isIdentifier(p, { name: keyNode.name }));
             const v = fn.node.params.findIndex(
               (p) => t.isIdentifier(valueNode) && t.isIdentifier(p, { name: valueNode.name }),
@@ -442,7 +477,14 @@ function js(source: Source, add: Add, findNumber: FindNumber) {
               } else {
                 const key = simple(call.node.arguments[k], call.scope);
                 if (typeof key === "string" && KEY.test(key)) {
-                  add(owner, key, unit, readFallback(valueNode, scope), call.node.loc!.start.line);
+                  add(
+                    owner,
+                    key,
+                    unit,
+                    readFallback(valueNode, scope),
+                    call.node.loc!.start.line,
+                    maximum,
+                  );
                 }
               }
             }
@@ -794,12 +836,19 @@ function native({ file, text: source }: Source, add: Add) {
     text = maskRustTestItems(text);
   }
   const line = (i: number) => text.slice(0, i).split("\n").length;
-  if (file.endsWith(".swift") || file.endsWith(".rs") || file === "apps/linux/omarchy/bridge.py") {
+  if (
+    file.endsWith(".swift") ||
+    file.endsWith(".rs") ||
+    file === "apps/linux/omarchy/bridge.cpp" ||
+    file === "apps/linux/omarchy/bridge.py"
+  ) {
     const api = file.endsWith(".swift")
-      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|OpenClawChatGatewayRequest)\(\s*/gu
+      ? /\b((?:NativeTimeouts|AppTimeouts|OpenClawNativeTimeoutDefaults|timeouts)\s*\.(?:milliseconds|seconds|rpc|overrideMilliseconds)|timeouts\s*\.probeWindow|OpenClawChatGatewayRequest)\(\s*/gu
       : file.endsWith(".rs")
         ? /\b(?:openclaw_gateway_client|crate)::(operation_timeout|configured_timeout_ms|configured_timeout)\(\s*/gu
-        : /\b(TIMEOUTS\.get)\(\s*/gu;
+        : file.endsWith(".py")
+          ? /\b(TIMEOUTS\.get)\(\s*/gu
+          : /\b(timeoutMs)\(\s*/gu;
     for (const m of text.matchAll(api)) {
       if (/^\s*(?:\/\/|#|\*)/u.test(text.slice(text.lastIndexOf("\n", m.index - 1) + 1, m.index))) {
         continue;
@@ -816,7 +865,7 @@ function native({ file, text: source }: Source, add: Add) {
               .find((a) => a.startsWith("defaultTimeoutMs:"))
               ?.replace(/^defaultTimeoutMs:\s*/u, "")
           : args[1];
-        const valueUnit = m[1]!.endsWith(".seconds") ? "s" : "ms";
+        const valueUnit = /\.(?:seconds|probeWindow)$/u.test(m[1]!) ? "s" : "ms";
         const val =
           chat && !value
             ? atom(text.match(/defaultTimeoutMs:\s*Int\s*=\s*([\d_]+)/u)?.[1] ?? "defaultTimeoutMs")
@@ -826,7 +875,7 @@ function native({ file, text: source }: Source, add: Add) {
         add(
           file.endsWith(".swift")
             ? apple
-            : file.endsWith(".py")
+            : file.endsWith(".cpp") || file.endsWith(".py")
               ? "omarchy"
               : file.startsWith("apps/linux/")
                 ? "desktop"
@@ -893,18 +942,17 @@ function native({ file, text: source }: Source, add: Add) {
       );
     }
     const calls =
-      /(?:\$\(|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gu;
+      /(?:\$\(|^[\t ]*|\bGet-InstallerTimeoutMs\s+)(?:(?:(?:openclaw|installer|stage|mac_app)_)?timeout_(ms|seconds)\s+)?["']?([a-z][\w-]*\.[\w.-]+)["']?\s+([^\s)]+)/gmu;
     for (const m of text.matchAll(calls)) {
       if (!m[1] && !m[0].startsWith("Get-InstallerTimeoutMs")) {
         continue;
       }
-      add(
-        "environment operation",
-        m[2]!,
-        m[1] === "seconds" ? "s" : "ms",
-        atom(m[3]!),
-        line(m.index),
-      );
+      const unit = m[1] === "seconds" ? "s" : "ms";
+      const variable = text.slice(0, m.index).match(/\$\{(OPENCLAW_[A-Z0-9_]+):-$/u)?.[1];
+      if (variable && ENV.test(variable)) {
+        add("env", variable, unit, "operation: " + m[2], line(m.index));
+      }
+      add("environment operation", m[2]!, unit, atom(m[3]!), line(m.index));
     }
   }
   if (file.endsWith(".sh")) {
@@ -968,7 +1016,7 @@ export function buildTimeoutCatalog(
   const schemaKeys = new Set<string>();
   const addFor =
     (file: string): Add =>
-    (surface, key, unit, fallback, line) => {
+    (surface, key, unit, fallback, line, maximum) => {
       if (
         surface === "env" &&
         (key === "OPENCLAW_TIMEOUTS" ||
@@ -989,8 +1037,21 @@ export function buildTimeoutCatalog(
           schemaKeys.add(key);
         }
       }
-      const id = JSON.stringify([surface, key, unit, fallback]);
-      const row = entries.get(id) ?? { surface, key, unit, fallback, locations: [] };
+      const id = JSON.stringify([
+        surface,
+        key,
+        unit,
+        fallback,
+        ...(maximum === undefined ? [] : [maximum]),
+      ]);
+      const row = entries.get(id) ?? {
+        surface,
+        key,
+        unit,
+        fallback,
+        ...(maximum === undefined ? {} : { maximum }),
+        locations: [],
+      };
       const location = file + (line ? ":" + line : "");
       if (!row.locations.includes(location)) {
         row.locations.push(location);
@@ -1050,13 +1111,10 @@ export function buildTimeoutCatalog(
         !coreSchema || row.surface !== "config" || schemaKeys.has(row.key.replaceAll("[]", ".*")),
     )
     .toSorted(([a], [b]) => cmp(a, b))
-    .map(([, { surface, key, unit, fallback: value, locations }]) => ({
-      surface,
-      key,
-      unit,
-      fallback: value,
-      locations: locations.toSorted(cmp),
-    }));
+    .map(([, row]) => {
+      row.locations.sort(cmp);
+      return row;
+    });
 }
 function repositoryFiles() {
   return new Set(
@@ -1098,7 +1156,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const result =
     '{\n  "schemaVersion": 1,\n  "generatedBy": "' +
     SCRIPT +
-    '",\n  "scope": "Static fallbacks at production declarations and recognized resolver calls; distinct caller defaults are retained. A schema-only setting is not proof of its runtime fallback. A source reference is not an end-to-end test. Units describe fallbacks, not the units of overrides. Operation rows use the runtime map; environment operation rows read the launch environment (OPENCLAW_TIMEOUTS). Desktop, Omarchy and Rust native controls also read their own launch environment. UI uses browser/Gateway settings. Apple, Android and Wear use device settings; apple-shared identifies shared Apple code, not availability on every device. Config, env, service, browser storage, build argument and flag rows identify separate controls or service directives, not keys for the operation map. Family rows are patterns, not literal keys.",\n  "entries": [\n' +
+    '",\n  "scope": "Static fallbacks at production declarations and recognized resolver calls; distinct caller defaults are retained. A schema-only setting is not proof of its runtime fallback. A source reference is not an end-to-end test. Units describe fallbacks and any reported maximum, not the units of overrides. A maximum identifies a statically recognized cap at that call site. Operation rows use the runtime map; environment operation rows read the launch environment (OPENCLAW_TIMEOUTS). Desktop, Omarchy and Rust native controls also read their own launch environment. UI uses browser/Gateway settings. Apple, Android and Wear use device settings; apple-shared identifies shared Apple code, not availability on every device. Config, env, service, browser storage, build argument and flag rows identify separate controls or service directives, not keys for the operation map. Family rows are patterns, not literal keys.",\n  "entries": [\n' +
     rows.map((row) => "    " + JSON.stringify(row)).join(",\n") +
     "\n  ]\n}\n";
   if (mode === "--check") {
