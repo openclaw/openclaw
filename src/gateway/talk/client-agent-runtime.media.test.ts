@@ -58,8 +58,6 @@ const managedRecords = vi.hoisted(() => ({
 }));
 // mock-isolation: Simulate command transcript writes without starting a model, keeping real media custody and cleanup.
 vi.mock("../../agents/agent-command.js", () => ({ agentCommandFromGatewayIngress: model.run }));
-// mock-isolation: fault injection for the managed-record write, plus the resize warning block the
-// real preparer appends after an image it had to shrink; the real attach and preparation run otherwise.
 vi.mock("../managed-image-attachments.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../managed-image-attachments.js")>();
   return {
@@ -904,7 +902,6 @@ it("reports a partial chat media delivery when the same image is sent twice and 
     expect(managedImages).toHaveLength(1);
     const [owned] = managedImages;
     const blocks = Array.isArray(displayContent) ? displayContent : [];
-    // The withdrawal replaces the unowned block in place, so the committed row keeps its order.
     expect(
       blocks
         .map((block) => asOptionalRecord(block)?.type)

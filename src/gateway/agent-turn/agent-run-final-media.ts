@@ -308,8 +308,6 @@ export async function finalizeAgentRunMedia(
                   failures.set(url, failure);
                 }
               }
-              // Replace the committed display blocks in place: re-running enrichment would keep
-              // the stored image when commentary precedes a media-only final in the same row.
               const withdrawn = await withSessionTranscriptWriteAssertion(
                 scope,
                 prepared.assertCurrent,
