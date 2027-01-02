@@ -140,11 +140,19 @@ it("settles a payload failure even when its cause accessor throws", async () => 
 });
 
 it("helps with a refused loopback socket without changing retries", async () => {
-  const refused = await stream(model(`http://127.0.0.1:${await fixture.claimPort()}/v1`)).result();
-  expect(formatUserFacingAssistantErrorText(refused)).toBe(
-    "The local model service refused the connection. Check that it is running and listening on the configured port.",
-  );
-  expect(isRetryableAssistantError(refused)).toBe(true);
+  try {
+    vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "0");
+    vi.stubEnv("no_proxy", "127.0.0.1");
+    const refused = await stream(
+      model(`http://127.0.0.1:${await fixture.claimPort()}/v1`),
+    ).result();
+    expect(formatUserFacingAssistantErrorText(refused)).toBe(
+      "The local model service refused the connection. Check that it is running and listening on the configured port.",
+    );
+    expect(isRetryableAssistantError(refused)).toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it.each(["bypass", "managed", "env-proxy", "trusted"] as const)(
