@@ -350,6 +350,8 @@ instead; the command has not started yet. If you deny it or it times out, it doe
 
 In allowlist mode, every part of a pipeline or chain (`;`, `&&`, `||`) must be on the allowlist or be a safe bin. Redirections are not supported.
 
+One exception: with `security: "allowlist"` and `ask: "on-miss"`, a chain, pipeline, or wrapper that starts a Python or Node program from a file or stdin is an allowlist miss even when every part matches. It asks for approval, and an unattended run uses `askFallback`; set `askFallback: "allowlist"` to let scheduled jobs run such chains. See [Shell chaining, wrappers, and multiplexers](/tools/exec-approvals#shell-chaining-wrappers-and-multiplexers).
+
 `safeBins` is only for small filters that read stdin. Do not add interpreters such as `python3`, `node`, or `bash`. See
 [Allowlist](/tools/exec-approvals#allowlist-per-agent), [Safe bins](/tools/exec-approvals#safe-bins-stdin-only), and
 [Safe bins versus allowlist](/tools/exec-approvals#safe-bins-versus-allowlist).

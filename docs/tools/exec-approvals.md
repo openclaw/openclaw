@@ -351,6 +351,7 @@ Verify jobs before resuming.
 In allowlist mode:
 
 - All chained commands (`&&`, `||`, `;`) must match.
+- With `security: "allowlist"` and `ask: "on-miss"`, a chain, pipeline, or wrapper that starts a Python or Node program from a file or stdin is still an allowlist miss, even when every part matches. It asks for approval; unattended runs use `askFallback`, so `askFallback: "allowlist"` lets scheduled jobs run such chains.
 - Redirections and command substitution (`$()`, backticks) fail. Single-quote literal text.
 - Assignments (`NAME=value cmd`, `NAME=value; cmd`) need approval even for single-quoted literals.
 - Arithmetic loops (`for ((…))`) fail analysis. Unbindable commands fail before prompting.
