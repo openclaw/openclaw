@@ -183,6 +183,7 @@ const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
   "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-talk-unspoken.real-gateway.e2e.test.ts",
   "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
   "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",

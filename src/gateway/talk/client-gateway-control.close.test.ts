@@ -2,6 +2,7 @@ import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -17,6 +18,69 @@ import { sessionTarget, controlContext } from "./client-gateway-control.test-sup
 import { cleanupTalkConnection } from "./session-registry.js";
 
 describe("Talk client Gateway control teardown", () => {
+  it.each([false, true])(
+    "recovers complete text but not a continuing turn (continuation: %s)",
+    async (continuation) => {
+      const text = continuation
+        ? "I am still checking the details."
+        : "The complete report includes these details. ".repeat(220);
+      const appendConsultAnswer = vi.fn(async () => undefined);
+      const { owner } = createControlFixture({
+        voiceSessionId: "voice-answer",
+        connId: "conn-answer",
+        appendConsultAnswer,
+      });
+      await activate(owner);
+      const message = Object.assign(
+        makeAgentAssistantMessage({ content: [{ type: "text", text }] }),
+        { endTurn: continuation ? false : undefined },
+      );
+      const prepare = owner.prepareClientConsultTranscript({ runId: "consult", sessionId: "chat" });
+      const prepared = prepare(message, text);
+      if (!continuation) {
+        expect(prepared).toHaveProperty("display", false);
+        owner.recordClientTranscript(text);
+      }
+      await owner.close();
+      if (continuation) {
+        expect(appendConsultAnswer).not.toHaveBeenCalled();
+        expect(prepare(message, text)).toHaveProperty("display", false);
+        const final = prepare(
+          makeAgentAssistantMessage({ content: [{ type: "text", text: "The complete answer." }] }),
+          "The complete answer.",
+        );
+        expect(final).not.toHaveProperty("display", false);
+        expect(final.content).toEqual([{ type: "text", text: "The complete answer." }]);
+      } else {
+        expect(appendConsultAnswer).toHaveBeenCalledExactlyOnceWith({
+          runId: "consult",
+          sessionId: "chat",
+          message,
+        });
+      }
+    },
+  );
+  it("preserves ambiguous identical consult answers after one spoken transcript", async () => {
+    const recovered: string[] = [];
+    const { owner } = createControlFixture({
+      voiceSessionId: "voice-identical",
+      connId: "conn-identical",
+      appendConsultAnswer: async ({ runId }) => {
+        recovered.push(runId);
+      },
+    });
+    await activate(owner);
+    const text = "The requested file was saved.";
+    for (const runId of ["first", "second"]) {
+      const prepare = owner.prepareClientConsultTranscript({ runId, sessionId: "chat" });
+      expect(
+        prepare(makeAgentAssistantMessage({ content: [{ type: "text", text }] }), text),
+      ).toHaveProperty("display", false);
+    }
+    owner.recordClientTranscript(text);
+    await owner.close();
+    expect(recovered).toEqual(["first", "second"]);
+  });
   it.each(["close", "disconnect", "provider-close"] as const)(
     "detaches accepted tool-call consults on %s without aborting them",
     async (ending) => {

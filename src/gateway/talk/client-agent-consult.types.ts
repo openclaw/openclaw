@@ -1,3 +1,5 @@
+import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import type {
   ReplyToolAuthorityOverlay,
   SessionControllerInput,
@@ -66,8 +68,22 @@ export type GatewayControlOwner = {
   control: RealtimeVoiceGatewayControl & Required<Pick<RealtimeVoiceGatewayControl, "bindControl">>;
   runAgentConsult: GatewayTalkAgentConsultRunner & TalkAgentConsultLifecycleMethods;
   sendSpeech: (text: string) => void;
+  prepareClientConsultTranscript: (
+    binding: TalkClientConsultBinding,
+  ) => PrepareAssistantTranscriptMessage;
+  recordClientTranscript: (text: string) => void;
   sessionTarget: PreparedTalkSessionTarget;
   voiceSessionId: string;
+};
+
+type TalkClientConsultBinding = {
+  runId: string;
+  sessionId: string;
+  lifecycleRevision?: string;
+};
+
+export type TalkClientConsultAnswer = TalkClientConsultBinding & {
+  message: AssistantHistoryMessage;
 };
 
 export type GatewayControlCommands = Parameters<
@@ -92,6 +108,7 @@ export type TalkClientGatewayControlOptions = {
   }) => Promise<void>;
   flushTranscript: () => Promise<void>;
   closeLogicalSession: () => Promise<void>;
+  appendConsultAnswer?: (answer: TalkClientConsultAnswer) => Promise<void>;
   withCloseSettlement?: (run: () => Promise<void>) => Promise<void>;
   controlAgentRun?: typeof controlTalkAgentRun;
   getToolAuthorityOverlay?: (source?: "reply" | "attempt") => Promise<ReplyToolAuthorityOverlay>;

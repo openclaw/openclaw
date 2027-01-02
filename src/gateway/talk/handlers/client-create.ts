@@ -51,7 +51,11 @@ import {
   type TalkClientRunAuthority,
 } from "../client-run-authority.js";
 import { resolveTalkAgentConsultAuthority } from "../client-tool-authority.js";
-import { appendTalkClientTranscript } from "../client-transcript.js";
+import {
+  appendTalkClientTranscript,
+  appendUnspokenTalkAnswer,
+  withTalkTranscriptRetries,
+} from "../client-transcript.js";
 import { talkRequestError } from "../request-error.js";
 import {
   assertTalkClientSessionEntryDeadline,
@@ -398,6 +402,29 @@ export const createTalkClient: GatewayRequestHandler = async (request) => {
           }
         },
         closeLogicalSession,
+        appendConsultAnswer: (answer) =>
+          withVoiceWriter((writer) =>
+            withTalkTranscriptRetries(
+              () =>
+                appendUnspokenTalkAnswer(
+                  {
+                    answer,
+                    sessionTarget: target,
+                    voiceSessionId: activeVoiceSessionId,
+                    assertCurrent: composeSessionSourceAssertion(
+                      [writer.assertCurrent],
+                      (assertSource) => {
+                        assertSource();
+                        runAuthority?.assertCurrent();
+                        target.assertCurrent(context.getRuntimeConfig());
+                      },
+                    ),
+                  },
+                  writer,
+                ),
+              true,
+            ),
+          ),
         withCloseSettlement: (run) => {
           closing = true;
           const close = async (admissionFailure?: { error: unknown }) => {

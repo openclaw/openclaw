@@ -93,7 +93,13 @@ transcripts with stable entry IDs; for other sessions, the Gateway saves them.
 New Gateway-relay and Gateway-controlled calls start with recent session history: the
 newest 16 entries, up to 800 characters each and 8,000 UTF-8 bytes in total.
 
-Chat shows the spoken answer once. In native provider-owned calls, assistant speech
+Chat shows the spoken answer. When a browser call ends, unfinished agent work
+continues and its written answer appears in chat. An answer completed before hang-up
+also appears unless it unambiguously matches the full text of a saved voice transcript.
+If the voice used different words or only a short acknowledgment, or several written
+answers are identical, chat keeps the written answers as well. Long calls can still
+show duplicate copies of a spoken answer.
+In native provider-owned calls, assistant speech
 appears in an expandable **Voice transcript** next to the agent's answer. Internal
 consult prompts are hidden from chat but included in
 [session exports](/tools/slash-commands).

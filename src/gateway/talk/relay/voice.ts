@@ -16,33 +16,8 @@ import {
   normalizeVoiceTranscriptText,
   VOICE_TRANSCRIPT_QUEUE_POLICY,
 } from "../../../talk/voice-transcript.js";
-import { sleep } from "../../../utils/sleep.js";
-import { appendTalkClientTranscript } from "../client-transcript.js";
+import { appendTalkClientTranscript, withTalkTranscriptRetries } from "../client-transcript.js";
 import { drainingRelaySessions, type RelaySession } from "./state.js";
-
-const RELAY_TRANSCRIPT_RETRY_DELAYS_MS = [0, 500, 2_000] as const;
-
-async function withRelayTranscriptRetries(
-  run: () => Promise<unknown>,
-  reconcileUnknown = false,
-): Promise<void> {
-  let lastError: unknown;
-  for (const delayMs of RELAY_TRANSCRIPT_RETRY_DELAYS_MS) {
-    if (delayMs > 0) {
-      await sleep(delayMs);
-    }
-    try {
-      await run();
-      return;
-    } catch (error) {
-      if (hasSqliteWorkerOutcomeUnknown(error) && !reconcileUnknown) {
-        throw error;
-      }
-      lastError = error;
-    }
-  }
-  throw lastError;
-}
 
 function logRelayVoiceFailure(session: RelaySession, message: string, error: unknown): void {
   session.context.logGateway?.warn(`${message}: ${formatErrorMessage(error)}`);
@@ -143,7 +118,7 @@ export function enqueueRelayVoiceTranscript(
             physicalSource: captureRelayVoiceSessionSource(session),
           });
           try {
-            await withRelayTranscriptRetries(() =>
+            await withTalkTranscriptRetries(() =>
               appendTalkClientTranscript(
                 {
                   agentId,
@@ -222,7 +197,7 @@ export function closeRelayVoiceSession(
         if (disposition === "detach") {
           for (const append of session.unspokenAnswers?.values() ?? []) {
             try {
-              await withRelayTranscriptRetries(() => append(writer), true);
+              await withTalkTranscriptRetries(() => append(writer), true);
             } catch (error) {
               errors.push(error);
             }
