@@ -8,6 +8,8 @@ import type { ChatMessageCache } from "../pages/chat/session-message-cache.ts";
 import {
   controlUiBundledSettingsStorageKey,
   controlUiSessionUrl,
+  createControlUiMockBootstrapConfig,
+  installControlUiMockBootstrapDocument,
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
@@ -38,7 +40,7 @@ function installVisibleSurfaceProbe() {
         element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
       );
     return {
-      skeleton: visible(".loading-skeleton, .connect-splash__sidebar"),
+      skeleton: visible(".loading-skeleton, .connect-splash__sidebar, [data-panel-skeleton=chat]"),
       sidebar: visible("openclaw-app-sidebar [data-session-key]"),
       transcript: visible(".chat-virtual-row .chat-text"),
       details: ["subagents", "outputs", "automations"].every((section) =>
@@ -114,6 +116,7 @@ async function prepareWarmPage(page: Page) {
     const asset = fixture.assets.get(new URL(route.request().url()).pathname);
     return asset ? route.fulfill(asset) : route.fallback();
   });
+  const match = { key: fixture.selectedSessionKey };
   const gateway = await installMockGateway(
     page,
     { ...fixture.scenario, deferredMethods: ["connect"] },
@@ -186,6 +189,42 @@ async function prepareWarmPage(page: Page) {
   await page.addInitScript(installVisibleSurfaceProbe);
   await page.clock.install();
   await pauseVirtualClock(page);
+  return { gateway, match, scenario: fixture.scenario };
+}
+
+async function admitCurrentHistory(
+  page: Page,
+  { gateway, match }: Awaited<ReturnType<typeof prepareWarmPage>>,
+) {
+  await page.clock.runFor(50);
+  await gateway.waitForRequest("connect");
+  const rows = page.locator(".chat-virtual-row .chat-text");
+  expect(await rows.count()).toBe(0);
+  const sidebar = page.locator("openclaw-app-sidebar");
+  expect(await sidebar.getByText("Project dashboard 1", { exact: true }).count()).toBe(0);
+  await gateway.deferNext("sessions.messages.subscribe", match);
+  await gateway.resolveDeferred("connect");
+  await page.clock.runFor(100);
+  const request = await gateway.waitForRequest("sessions.messages.subscribe", { match });
+  expect(request.params).toHaveProperty("initialHistory");
+  expect(request.params).not.toHaveProperty("initialHistory.cursor");
+  await page
+    .locator(".chat-thread :is(.loading-skeleton, [data-panel-skeleton=chat])")
+    .first()
+    .waitFor();
+  expect(await readSurface(page)).toMatchObject({
+    skeleton: true,
+    transcript: false,
+    routeError: false,
+  });
+  expect(await rows.count()).toBe(0);
+  const samples: Surface[] = await page.evaluate(
+    () => Reflect.get(window, "warmJoinSurface").samples,
+  );
+  expect(samples.some((sample) => sample.transcript || sample.routeError)).toBe(false);
+  await gateway.resolveDeferred("sessions.messages.subscribe", undefined, { match });
+  await page.clock.runFor(150);
+  await rows.filter({ hasText: "Project checkpoint 240" }).first().waitFor();
 }
 
 function expectComplete(surface: Surface) {
@@ -199,18 +238,17 @@ function expectComplete(surface: Surface) {
 }
 
 suite.define(() => {
-  it("shows the cached chat before Details on a fresh navigation", async () => {
+  it("shows the current chat before Details on a fresh navigation", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const warm = await prepareWarmPage(page);
       const details = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/components/chat-details-session.tsx"),
       );
       try {
         await page.goto(page.url(), { waitUntil: "domcontentloaded" });
+        await admitCurrentHistory(page, warm);
         await details.request;
-        await page.clock.runFor(300);
-        await page.locator(".chat-virtual-row .chat-text").first().waitFor();
         expect(await readSurface(page)).toMatchObject({ transcript: true, details: false });
         const composer = page.locator(".agent-chat__composer-combobox textarea");
         await composer.fill("Keep this draft while Details loads");
@@ -218,15 +256,16 @@ suite.define(() => {
         await page.clock.runFor(300);
         expectComplete(await readSurface(page));
         expect(await composer.inputValue()).toBe("Keep this draft while Details loads");
+        expect(await warm.gateway.getRequests("chat.send")).toEqual([]);
       } finally {
         details.release();
       }
     });
   });
 
-  it("reveals cached sidebar, transcript and Details together after independent commits", async () => {
+  it("keeps the current transcript and Details visible as the sidebar joins", async () => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
+      const warm = await prepareWarmPage(page);
       const pane = await holdModuleResponse(
         page,
         controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
@@ -237,25 +276,33 @@ suite.define(() => {
       );
       try {
         await page.reload({ waitUntil: "domcontentloaded" });
-        await Promise.all([pane.request, sidebar.request]);
         await releaseModule(page, pane);
-        await page.clock.runFor(100);
-        await page.locator(".chat-virtual-row").first().waitFor({ state: "attached" });
-        expect(await readSurface(page)).toEqual({
+        await admitCurrentHistory(page, warm);
+        await sidebar.request;
+        const beforeJoin = await readSurface(page);
+        expect(beforeJoin).toEqual({
           skeleton: false,
           sidebar: false,
-          transcript: false,
-          details: false,
+          transcript: true,
+          details: true,
           routeError: false,
         });
+        const joinStart = await page.evaluate(
+          () => Reflect.get(window, "warmJoinSurface").samples.length,
+        );
         await releaseModule(page, sidebar);
-        await page.clock.runFor(300);
+        await page.clock.runFor(100);
         expectComplete(await readSurface(page));
         const samples: Surface[] = await page.evaluate(
           () => Reflect.get(window, "warmJoinSurface").samples,
         );
-        expect(samples.length).toBeGreaterThan(0);
-        for (const surface of samples) {
+        expect(joinStart).toBeGreaterThan(0);
+        const joined = samples.findIndex((surface) => surface.sidebar);
+        expect(joined).toBeGreaterThanOrEqual(joinStart);
+        for (const surface of samples.slice(joinStart, joined)) {
+          expect(surface).toEqual(beforeJoin);
+        }
+        for (const surface of samples.slice(joined)) {
           expectComplete(surface);
         }
         const probe = await page.evaluate(() => Reflect.get(window, "__warmReloadProof"));
@@ -268,63 +315,47 @@ suite.define(() => {
     });
   });
 
-  it("reveals the usable critical skeleton at the deadline, then hands off its draft", async () => {
+  it.each([
+    {
+      name: "reveals the usable critical skeleton at the deadline, then hands off its draft",
+      identified: true,
+    },
+    {
+      name: "reveals the deadline skeleton in the first frame when timeout delivery is stalled",
+      identified: false,
+    },
+  ])("$name", async ({ identified }) => {
     await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
-      const pane = await holdModuleResponse(
-        page,
-        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
-      );
-      try {
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await pane.request;
-        await page.clock.runFor(449);
-        expect((await readSurface(page)).skeleton).toBe(false);
-        expect((await readNextFrame(page)).surface.skeleton).toBe(true);
-        expect((await readSurface(page)).transcript).toBe(false);
-        const boot = page.locator("#openclaw-boot-composer");
-        expect(
-          await boot.evaluate((element) =>
-            element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
-          ),
-        ).toBe(true);
-        await boot.fill("Synthetic draft typed in the deadline fallback");
-        await releaseModule(page, pane);
-        await page.clock.runFor(400);
-        expectComplete(await readSurface(page));
-        expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
-          "Synthetic draft typed in the deadline fallback",
+      const warm = await prepareWarmPage(page);
+      if (identified) {
+        await installControlUiMockBootstrapDocument(
+          page,
+          createControlUiMockBootstrapConfig(warm.scenario),
         );
-        expect(await page.locator("#openclaw-boot-composer").count()).toBe(0);
-      } finally {
-        pane.release();
-      }
-    });
-  });
-
-  it("reveals the deadline skeleton in the first frame when timeout delivery is stalled", async () => {
-    await suite.withPage({ viewport, serviceWorkers: "block" }, async ({ page }) => {
-      await prepareWarmPage(page);
-      await page.addInitScript(() => {
-        window.setTimeout = new Proxy(window.setTimeout, {
-          apply(schedule, receiver, args) {
-            if (
-              args[1] === 450 &&
-              document.documentElement?.getAttribute("data-openclaw-warm-frame") === "holding"
-            ) {
-              args[0] = () => {};
-            }
-            return Reflect.apply(schedule, receiver, args);
-          },
+      } else {
+        await page.addInitScript(() => {
+          window.setTimeout = new Proxy(window.setTimeout, {
+            apply(schedule, receiver, args) {
+              if (
+                args[1] === 450 &&
+                document.documentElement?.getAttribute("data-openclaw-warm-frame") === "holding"
+              ) {
+                args[0] = () => {};
+              }
+              return Reflect.apply(schedule, receiver, args);
+            },
+          });
         });
-      });
-      const pane = await holdModuleResponse(
+      }
+      const entry = await holdModuleResponse(
         page,
-        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-entry.ts"),
+        controlUiE2eBuiltModuleRequest("ui/src/main.ts"),
       );
       try {
-        await page.reload({ waitUntil: "domcontentloaded" });
-        await pane.request;
+        await page.reload({ waitUntil: "commit" });
+        await entry.request;
+        const boot = page.locator("#openclaw-boot-composer");
+        await boot.waitFor({ state: "attached" });
         await page.clock.runFor(449);
         expect((await readSurface(page)).skeleton).toBe(false);
         const frame = await readNextFrame(page);
@@ -332,11 +363,25 @@ suite.define(() => {
         expect(frame.surface.skeleton).toBe(true);
         expect(frame.surface.transcript).toBe(false);
         expect(frame.composerVisible).toBe(true);
-        await releaseModule(page, pane);
-        await page.clock.runFor(400);
+        const draft = "Synthetic draft typed in the deadline fallback";
+        await boot.fill(draft);
+        if (!identified) {
+          await boot.press("Enter");
+          expect(await boot.getAttribute("data-submit-queued")).toBe("");
+        }
+        expect(await boot.inputValue()).toBe(draft);
+        await releaseModule(page, entry);
+        await page.waitForLoadState("domcontentloaded");
+        await admitCurrentHistory(page, warm);
+        await page.clock.runFor(100);
         expectComplete(await readSurface(page));
+        expect(await page.locator(".agent-chat__composer-combobox textarea").inputValue()).toBe(
+          identified ? draft : "",
+        );
+        expect(await boot.count()).toBe(0);
+        expect(await warm.gateway.getRequests("chat.send")).toEqual([]);
       } finally {
-        pane.release();
+        entry.release();
       }
     });
   });

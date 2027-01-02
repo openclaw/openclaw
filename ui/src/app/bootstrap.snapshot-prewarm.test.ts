@@ -75,7 +75,7 @@ it.each([
     url: "/chat?gatewayUrl=ws%3A%2F%2Fanother.example",
     expected: null,
   },
-])("prewarms $key at $url only when warm boot permits it", async ({ key, url, expected }) => {
+])("prewarms $key at $url only on explicit request", async ({ key, url, expected }) => {
   const settings = configure({ sessionKey: key, lastActiveSessionKey: key });
   const record = bootRecord(gatewayCredentialScope(settings.gatewayUrl), {
     recoveryScope: "account-a",
@@ -88,9 +88,13 @@ it.each([
   localStorage.setItem(BOOT_RECORD_PREFIX + record.scope, JSON.stringify(record));
   window.history.replaceState({}, "", url);
   const startRead = spyPrewarm();
-  const runtime = bootstrapApplication();
+  const startup = prepareApplicationStartup();
+  const runtime = bootstrapApplication(startup);
   onTestFinished(() => runtime.stop());
   try {
+    expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
+    expect(startRead).not.toHaveBeenCalled();
+    startup.prewarmChatSnapshot();
     if (expected) {
       expect(startRead).toHaveBeenCalledExactlyOnceWith(
         `scope:${JSON.stringify([record.scope, "account-a"])}\u0000${expected}`,
@@ -98,7 +102,6 @@ it.each([
     } else {
       expect(startRead).not.toHaveBeenCalled();
     }
-    expect(runtime.context.gateway.snapshot.phase).not.toBe("connected");
   } finally {
     await readSidebarBootSnapshot(runtime.context.gateway);
   }
@@ -159,7 +162,7 @@ it.each([
     const runtime = bootstrapApplication();
     onTestFinished(() => runtime.stop());
     expect(runtime.warmBoot).toBe(warm);
-    expect(startRead).toHaveBeenCalledTimes(warm ? 1 : 0);
+    expect(startRead).not.toHaveBeenCalled();
     expect(runtime.context.agents.state.agentsList).toBeNull();
     expect(localStorage.getItem(BOOT_RECORD_PREFIX + scope)).toBe(retained ? savedRecord : null);
   },

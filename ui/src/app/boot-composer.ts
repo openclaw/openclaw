@@ -138,7 +138,7 @@ export function confirmBootComposer(
   if (
     element.scope !== gatewayCredentialScope(gatewayUrl) ||
     (pending
-      ? profileFailed && !element.writer && (!restoredWriter || "bootInput" in element)
+      ? profileFailed && !element.writer && !(element.bootInput ?? restoredWriter)
       : (element.writer ? profileId !== element.writer : "bootInput" in element) ||
         (element.value && element.bootInput !== true && (!viewer || viewer !== restoredWriter)))
   ) {

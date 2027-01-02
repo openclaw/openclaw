@@ -625,7 +625,10 @@ export async function verifyChatSessionRoute(
   ) {
     return;
   }
-  if (data.sessionResolutionFromCache) {
+  if (
+    data.sessionResolutionFromCache ||
+    (data.routeLoadingSkeleton && data.canonicalLocationReady)
+  ) {
     await revalidate();
     return;
   }
