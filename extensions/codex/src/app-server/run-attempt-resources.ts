@@ -440,6 +440,9 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     | { thread: CodexAppServerThreadLifecycleBinding; retained: boolean }
     | undefined;
   const retainThreadSubscription = async (afterConfirmedStop = false): Promise<boolean> => {
+    if (params.bootstrapContextMode === "none") {
+      return false;
+    }
     const { client, thread } = state;
     if (subscriptionSettlement && subscriptionSettlement.thread === thread) {
       return subscriptionSettlement.retained;

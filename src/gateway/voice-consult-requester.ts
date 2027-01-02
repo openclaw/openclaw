@@ -13,6 +13,7 @@ import {
   resolveAgentHarnessSelectionDecision,
 } from "../agents/harness/selection-decision.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
+import { resolveNativeCommandAuthRoute } from "../agents/model-native-command-auth.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import { getGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -147,6 +148,16 @@ export async function captureVoiceConsultRequesterV1(target: Target) {
         );
         admitOperatorTurnModel(admitted.authority, selected);
         const route = { config: admitted.config, agentId, provider: selected.provider };
+        if (
+          resolveNativeCommandAuthRoute({
+            ...route,
+            modelId: selected.model,
+            metadataSnapshot,
+            workspaceDir: resolveAgentWorkspaceDir(admitted.config, agentId),
+          })
+        ) {
+          throw new Error("Requester consults cannot use native-command authentication.");
+        }
         const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider({
           provider: selected.provider,
           entry,

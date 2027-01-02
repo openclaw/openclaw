@@ -361,20 +361,43 @@ export async function persistCallRecord(
       }
       await stores.events.register(eventKey, { ...encoded.meta, ...order }, options);
     } catch (error) {
-      if (encoded.meta.requesterCallId) {
-        try {
-          if (!(await stores.events.lookup(eventKey))) {
-            for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
-              await stores.chunks.delete(buildChunkKey(eventKey, index));
-            }
-          }
-        } catch {
-          console.warn(
-            "[voice-call] Could not verify cleanup of an unpublished requester snapshot.",
-          );
-        }
+      if (!encoded.meta.requesterCallId) {
+        throw error;
       }
-      throw error;
+      let committed = false;
+      try {
+        const saved = await stores.events.lookup(eventKey);
+        if (!saved) {
+          for (let index = 0; index < encoded.meta.chunkCount; index += 1) {
+            await stores.chunks.delete(buildChunkKey(eventKey, index));
+          }
+        } else if (
+          saved.requesterCallId === encoded.meta.requesterCallId &&
+          saved.sequence === order.sequence &&
+          saved.persistedAt === order.persistedAt &&
+          saved.settled === encoded.meta.settled &&
+          saved.chunkCount === encoded.meta.chunkCount &&
+          saved.byteLength === encoded.meta.byteLength
+        ) {
+          const keys = Array.from({ length: saved.chunkCount }, (_, index) =>
+            buildChunkKey(eventKey, index),
+          );
+          const chunks = await stores.chunks.lookupMany(keys);
+          committed =
+            chunks.length === keys.length &&
+            chunks.every(
+              (result, index) =>
+                result.ok &&
+                result.value?.index === index &&
+                result.value.dataBase64 === encoded.chunk(index).dataBase64,
+            );
+        }
+      } catch {
+        console.warn("[voice-call] Could not verify requester snapshot after a write error.");
+      }
+      if (!committed) {
+        throw error;
+      }
     }
     if (!prePrune) {
       try {

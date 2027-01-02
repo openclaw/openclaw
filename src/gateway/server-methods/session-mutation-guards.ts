@@ -263,6 +263,7 @@ export function bindGatewayRequestHandlerMutationAuthority<T extends GatewayRequ
     }
   }
   bindRequestMutationAuthority(handler, authority);
+  handler.assertMutationCurrent = authority.assertCurrent;
   return handler;
 }
 

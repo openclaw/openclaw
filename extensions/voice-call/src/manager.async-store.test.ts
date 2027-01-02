@@ -105,6 +105,7 @@ async function createDelayedStore(
   const gates: ReturnType<typeof createDeferred<void>>[] = [];
   let nextWrite: (() => Promise<void>) | undefined;
   let failPrune = false;
+  let loseReceipt = false;
   setVoiceCallStateRuntime({
     state: {
       resolveStateDir: () => storePath,
@@ -128,6 +129,10 @@ async function createDelayedStore(
               await hold();
             }
             await store.register(...args);
+            if (options.namespace === "call-record-events" && loseReceipt) {
+              loseReceipt = false;
+              throw new Error("Synthetic lost event acknowledgement");
+            }
           },
         };
       },
@@ -180,6 +185,9 @@ async function createDelayedStore(
           }),
         ),
       ),
+    loseNextReceipt() {
+      loseReceipt = true;
+    },
     failNextPrune() {
       failPrune = true;
     },
@@ -514,34 +522,41 @@ it("keeps committed requester snapshots usable when pruning fails before and aft
   expect(store.manager.getPendingRecoveries()).toEqual([]);
 });
 
-it("publishes a committed requester outcome once even if history pruning fails", async () => {
-  const store = await createDelayedStore({ initialize: false });
-  await store.persist("held", "leg", {
-    metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
-  });
-  vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
-    status: "unknown",
-    isTerminal: false,
-    isUnknown: true,
-  });
-  const updates = vi.fn();
-  store.manager.onCallUpdated = updates;
-  await store.initialize();
-  store.failNextPrune();
-  await store.manager.processEvent({
-    type: "call.ended",
-    callId: "held",
-    providerCallId: "leg",
-    id: "carrier-end",
-    reason: "completed",
-    timestamp: Date.now(),
-  });
-  expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
-  expect((await store.read("held"))?.endReason).toBe("completed");
-  expect(updates).toHaveBeenCalledTimes(1);
-  expect(store.manager.getPendingRecoveries()).toEqual([]);
-  expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
-});
+it.each(["prune", "receipt"] as const)(
+  "publishes a committed requester outcome once after a %s failure",
+  async (failure) => {
+    const store = await createDelayedStore({ initialize: false });
+    await store.persist("held", "leg", {
+      metadata: { requesterConsult: true, recoveryAccount: "fixture-account" },
+    });
+    vi.spyOn(store.provider, "getCallStatus").mockResolvedValue({
+      status: "unknown",
+      isTerminal: false,
+      isUnknown: true,
+    });
+    const updates = vi.fn();
+    store.manager.onCallUpdated = updates;
+    await store.initialize();
+    if (failure === "prune") {
+      store.failNextPrune();
+    } else {
+      store.loseNextReceipt();
+    }
+    await store.manager.processEvent({
+      type: "call.ended",
+      callId: "held",
+      providerCallId: "leg",
+      id: "carrier-end",
+      reason: "completed",
+      timestamp: Date.now(),
+    });
+    expect(await store.manager.confirmEnded("held", "leg")).toBe(false);
+    expect((await store.read("held"))?.endReason).toBe("completed");
+    expect(updates).toHaveBeenCalledTimes(1);
+    expect(store.manager.getPendingRecoveries()).toEqual([]);
+    expect((await store.manager.initiateCall("+15550000002")).success).toBe(true);
+  },
+);
 
 it("preserves the confirmed carrier result while cleanup is in flight", async () => {
   const store = await createDelayedStore({ initialize: false });

@@ -338,7 +338,7 @@ export default definePluginEntry({
 
     registerGatewayCommand(
       "voicecall.confirmEnded",
-      async ({ params, signal, sessionMutationCommitGuard, hasCurrentClientAuthority }) => {
+      async ({ params, assertMutationCurrent, assertHandlerCurrent }) => {
         const callId = normalizeOptionalString(params?.callId);
         if (!callId || params?.carrierChecked !== true) {
           throw new VoiceCallCommandInputError("callId and carrierChecked: true required");
@@ -347,16 +347,18 @@ export default definePluginEntry({
         if (params.providerCallId !== undefined && !providerCallId) {
           throw new VoiceCallCommandInputError("Invalid providerCallId");
         }
+        if (!assertMutationCurrent || !assertHandlerCurrent) {
+          throw new Error("Recovery requires current Gateway and plugin authority.");
+        }
+        const assertCurrent = () => {
+          assertMutationCurrent();
+          assertHandlerCurrent();
+        };
+        assertCurrent();
         return {
           settled: await (
             await ensureRuntime()
-          ).manager.confirmEnded(callId, providerCallId, () => {
-            signal?.throwIfAborted();
-            sessionMutationCommitGuard?.();
-            if (hasCurrentClientAuthority && !hasCurrentClientAuthority()) {
-              throw new VoiceCallCommandInputError("Recovery caller authority expired");
-            }
-          }),
+          ).manager.confirmEnded(callId, providerCallId, assertCurrent),
         };
       },
       { scope: "operator.admin" },

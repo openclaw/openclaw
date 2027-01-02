@@ -42,6 +42,8 @@ import { createVoiceCallRuntime } from "./runtime-entry.js";
 const noopLogger = createVoiceCallLogger();
 
 type TestGatewayHandler = (ctx: {
+  assertMutationCurrent?: () => void;
+  assertHandlerCurrent?: () => void;
   params: Record<string, unknown>;
   client?: { internal?: { pluginRuntimeOwnerId?: string } };
   respond: ReturnType<typeof vi.fn>;
@@ -107,7 +109,13 @@ async function invokeGateway(
   client?: Parameters<TestGatewayHandler>[0]["client"],
 ) {
   const respond = vi.fn();
-  await (methods.get(method) as TestGatewayHandler | undefined)?.({ params, client, respond });
+  await (methods.get(method) as TestGatewayHandler | undefined)?.({
+    params,
+    client,
+    respond,
+    assertMutationCurrent: vi.fn(),
+    assertHandlerCurrent: vi.fn(),
+  });
   const call = respond.mock.calls[0];
   if (!call) {
     throw new Error("Expected gateway response");
@@ -323,6 +331,38 @@ it("requires carrier confirmation to release an interrupted call", async () => {
   });
   expect(confirm).toHaveBeenLastCalledWith("lost", "leg", expect.any(Function));
 });
+
+it.each(["gateway", "plugin"] as const)(
+  "rechecks %s authority at requester settlement",
+  async (expired) => {
+    let active = true;
+    const guard = (owner: string) => () => {
+      if (!active && owner === expired) {
+        throw new Error("expired");
+      }
+    };
+    runtimeStub.manager.confirmEnded = async (_id, _leg, check) => {
+      active = false;
+      check?.();
+      return true;
+    };
+    const handler = (await setupActive()).methods.get(
+      "voicecall.confirmEnded",
+    ) as TestGatewayHandler;
+    const respond = vi.fn();
+    await handler({
+      params: { callId: "held", carrierChecked: true },
+      respond,
+      assertMutationCurrent: guard("gateway"),
+      assertHandlerCurrent: guard("plugin"),
+    });
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("expired") }),
+    );
+  },
+);
 
 it("preserves legacy start options and accepts agent routing from plugin runtime", async () => {
   const respond = await gateway(
