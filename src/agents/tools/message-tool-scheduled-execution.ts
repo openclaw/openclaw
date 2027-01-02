@@ -46,12 +46,11 @@ export async function prepareMessageActionAccount(input: {
     normalizeMessageChannel(requestedChannel) !==
       normalizeMessageChannel(toolContext?.currentChannelProvider) &&
     hasExternalRouteParam(input, params);
-  if (
+  const rewriteActionChannel =
     routedRead ||
     routedTurnAccount ||
-    routedSendAccount ||
-    (action === "broadcast" && requestedChannel && requestedChannel !== "all")
-  ) {
+    (action === "broadcast" && requestedChannel && requestedChannel !== "all");
+  if (rewriteActionChannel || routedSendAccount) {
     selection = await resolveMessageChannelSelection({
       cfg,
       channel: requestedChannel,
@@ -60,11 +59,13 @@ export async function prepareMessageActionAccount(input: {
       agentId,
       ...(routedRead ? { accountResolution: "read_only" as const } : {}),
     });
-    params.channel = selection.channel;
+    if (rewriteActionChannel) {
+      params.channel = selection.channel;
+    }
     if ((routedRead && selection.channel === "discord") || action === "send") {
       accountParams = normalizeMessageActionInput({
         action,
-        args: params,
+        args: { ...params, channel: selection.channel },
         toolContext,
         targetAliasSpec: selection.plugin.actions?.messageActionTargetAliases?.[action] ?? null,
       });

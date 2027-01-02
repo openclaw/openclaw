@@ -529,7 +529,7 @@ function* createMessageToolSteps(
             args: accountParams,
             accountId: scope.accountId,
             agentId: resolvedAgentId,
-            gateway,
+            hasGateway: Boolean(gateway),
           }).accountId ?? undefined;
       }
       const scopedTargets = getScopedChannelsCommandSecretTargets({

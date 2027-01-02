@@ -209,7 +209,7 @@ export async function prepareMessageRoute(params: {
       args: actionParams,
       accountId: explicitAccountId ?? input.defaultAccountId,
       agentId,
-      gateway: input.gateway,
+      hasGateway: Boolean(input.gateway),
       gatewayOwnedDelivery: input.gatewayOwnedDelivery,
     });
   let accountId = selectedAccountId;

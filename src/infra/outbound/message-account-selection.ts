@@ -16,7 +16,6 @@ import { isAccountEnabled } from "../../shared/account-enabled.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveOutboundChannelPlugin } from "./channel-resolution.js";
 import { isConfiguredChannel } from "./channel-selection.js";
-import type { MessageActionInput } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveMessageAgentBinding } from "./message-agent-binding.js";
 import { listRuntimeVisibleChannelPlugins } from "./runtime-visible-channels.js";
@@ -35,7 +34,7 @@ export function resolveMessageActionAccountSelection(params: {
   args: Record<string, unknown>;
   accountId?: string | null;
   agentId?: string;
-  gateway?: MessageActionInput["gateway"];
+  hasGateway: boolean;
   gatewayOwnedDelivery?: boolean;
 }) {
   const { cfg, channel, plugin, action, args, agentId } = params;
@@ -50,8 +49,7 @@ export function resolveMessageActionAccountSelection(params: {
     );
   }
   const delegatesActionToGateway =
-    Boolean(params.gateway) &&
-    plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
+    params.hasGateway && plugin.actions?.resolveExecutionMode?.({ action, args }) === "gateway";
   if (
     !accountId &&
     action === "send" &&

@@ -63,6 +63,28 @@ it.each([
     bound: true,
   },
   {
+    name: "required fallback explicit",
+    source: "signal",
+    sourceAccount: "office",
+    requested: "slack",
+    channel: "signal",
+    expected: "office",
+    bound: true,
+    required: true,
+    omitTarget: false,
+  },
+  {
+    name: "required fallback implicit",
+    source: "signal",
+    sourceAccount: "office",
+    requested: "slack",
+    channel: "signal",
+    expected: "office",
+    bound: true,
+    required: true,
+    omitTarget: true,
+  },
+  {
     name: "destination binding with an unresolved sibling",
     source: "telegram",
     sourceAccount: "ops",
@@ -82,14 +104,23 @@ it.each([
   },
 ])(
   "sends through the selected account for $name",
-  async ({ source, sourceAccount, requested, channel, expected, bound }) => {
+  async ({
+    source,
+    sourceAccount,
+    requested,
+    channel,
+    expected,
+    bound,
+    required = false,
+    omitTarget = false,
+  }) => {
     const sent: Array<string | undefined> = [];
     const plugin: ChannelPlugin = {
       ...createChannelTestPluginBase({
         id: channel,
         config: {
           listAccountIds: () => (channel === "signal" ? ["default", "office"] : ["ops", "broken"]),
-          defaultAccountId: () => (channel === "signal" ? "default" : "ops"),
+          defaultAccountId: () => (channel === "signal" || bound ? "default" : "ops"),
           resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
           isConfigured: () => true,
         },
@@ -131,15 +162,23 @@ it.each([
       config,
       agentId: "main",
       currentChannelProvider: source,
-      currentChannelId: "source",
+      currentChannelId: required ? "123456789012345678" : "source",
+      sourceReplyDeliveryMode: required ? "message_tool_only" : undefined,
       agentAccountId: sourceAccount,
     });
-    await tool.execute("send", {
+    const sending = tool.execute("send", {
       action: "send",
       channel: requested,
-      target: "123456789012345678",
+      ...(!omitTarget ? { target: "123456789012345678" } : {}),
+      bestEffort: required ? false : undefined,
       message: "account routing proof",
     });
-    expect(sent).toEqual([expected]);
+    if (required) {
+      await expect(sending).rejects.toThrow("missing reconcileUnknownSend");
+      expect(sent).toEqual([]);
+    } else {
+      await sending;
+      expect(sent).toEqual([expected]);
+    }
   },
 );
