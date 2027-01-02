@@ -1334,7 +1334,7 @@ function manifestDefaultKey({ pluginId, provider, model }) {
 }
 
 /**
- * @param {import("@openclaw/model-catalog-core/model-catalog-types").ModelCatalog | undefined} catalog
+ * @param {import("../packages/model-catalog-core/src/model-catalog-types.ts").ModelCatalog | undefined} catalog
  * @param {string} provider
  * @param {string} modelId
  */
