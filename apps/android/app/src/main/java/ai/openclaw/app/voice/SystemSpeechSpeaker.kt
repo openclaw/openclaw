@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.BreakIterator
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -25,11 +26,38 @@ internal interface LocalSpeechSpeaking {
   fun stop()
 }
 
+/** Most that speech without word positions repeats after a pause, roughly 20 seconds. */
+internal const val UNTIMED_SPEECH_MAX_LENGTH = 300
+
+/** Shortens an utterance to whole sentences where possible, so the extra breaks fall on natural pauses. */
+private fun untimedSpeechEnd(
+  text: String,
+  start: Int,
+  end: Int,
+): Int {
+  if (end - start <= UNTIMED_SPEECH_MAX_LENGTH) return end
+  val sentences = BreakIterator.getSentenceInstance().apply { setText(text.substring(start, end)) }
+  val sentenceEnd = sentences.preceding(UNTIMED_SPEECH_MAX_LENGTH + 1)
+  if (sentenceEnd > 0) return start + sentenceEnd
+  return wordEnd(text, start, start + UNTIMED_SPEECH_MAX_LENGTH)
+}
+
+/** Moves a cut inside [text] back to the last whitespace, and never splits a surrogate pair. */
+private fun wordEnd(
+  text: String,
+  start: Int,
+  limit: Int,
+): Int {
+  val end = if (text[limit - 1].isHighSurrogate() && text[limit].isLowSurrogate()) limit - 1 else limit
+  return (end - 1 downTo start).firstOrNull { text[it].isWhitespace() }?.let { it + 1 } ?: end
+}
+
 /** Owns initialization and one cancellable, ordered local speech request for Chat or Talk. */
 internal class SystemSpeechSpeaker(
   private val context: Context,
-  private val paused: StateFlow<Boolean> = MutableStateFlow(false),
+  private val pauses: StateFlow<Boolean>? = null,
 ) : LocalSpeechSpeaking {
+  private val paused = pauses ?: MutableStateFlow(false)
   private val lock = Any()
   private var engine: TextToSpeech? = null
   private var ready: CompletableDeferred<Int>? = null
@@ -56,17 +84,17 @@ internal class SystemSpeechSpeaker(
       }
       val speechEngine = ensureEngine(request)
       var start = 0
+      var reportsWords = false
       while (start < text.length) {
         paused.first { !it }
         // Android caps each utterance in UTF-16 units. Keep every character, including
         // boundary whitespace, and never split a surrogate pair or flush an unfinished chunk.
         var end = start + minOf(TextToSpeech.getMaxSpeechInputLength(), text.length - start)
-        if (end < text.length) {
-          if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end -= 1
-          (end - 1 downTo start).firstOrNull { text[it].isWhitespace() }?.let { end = it + 1 }
-        }
+        if (end < text.length) end = wordEnd(text, start, end)
+        // Engines may omit word positions. Until one arrives, a pause can only go back to the start of the utterance.
+        if (pauses != null && !reportsWords) end = untimedSpeechEnd(text, start, end)
         val utteranceId = UUID.randomUUID().toString()
-        val wordStart = AtomicInteger(start)
+        val wordStart = AtomicInteger(-1)
         val finished = CompletableDeferred<Int>()
         try {
           withContext(Dispatchers.Main.immediate) {
@@ -132,11 +160,12 @@ internal class SystemSpeechSpeaker(
             launch {
               paused.first { it }
               synchronized(lock) {
-                if (active === request && finished.complete(wordStart.get())) speechEngine.stop()
+                if (active === request && finished.complete(maxOf(start, wordStart.get()))) speechEngine.stop()
               }
             }
           start = finished.await()
           pausing.cancel()
+          reportsWords = wordStart.get() >= 0
         } finally {
           finished.cancel()
         }
