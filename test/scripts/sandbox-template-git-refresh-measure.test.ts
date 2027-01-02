@@ -3,6 +3,7 @@ import { once } from "node:events";
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   statSync,
   symlinkSync,
@@ -169,7 +170,7 @@ describe.runIf(process.platform === "linux")("sandbox template Git refresh", () 
     expect(report()).toMatchObject({ complete: false, measurements: [] });
   }
 
-  it("rolls back an interrupted storage load before seed creation", async () => {
+  it("discards an interrupted storage load before seed creation", async () => {
     const probe = fixture();
     const file = join(probe.root, "btrfs/synthetic-sessions.sqlite");
     // Wait for dirty pages to spill so the signal lands inside the real transaction.
@@ -179,19 +180,8 @@ describe.runIf(process.platform === "linux")("sandbox template Git refresh", () 
       "--database-gib",
       "1",
     );
-    const count = execFileSync(
-      probe.bun,
-      [
-        "--no-install",
-        "-e",
-        'import { Database } from "bun:sqlite"; const db = new Database(process.argv[1], {readonly: true}); console.log(db.query("SELECT count(*) AS n FROM sessions").get().n);',
-        file,
-      ],
-      { env: probe.env, encoding: "utf8", timeout: 5000 },
-    );
-    expect(count.trim()).toBe("0");
+    expect(readdirSync(join(probe.root, "btrfs"))).toEqual([]);
     expect(probe.report()).not.toHaveProperty("database");
-    expect(existsSync(join(probe.root, "btrfs/seed"))).toBe(false);
   }, 20000);
 
   it("drains a stalled command and its descendant before unmounting", async () => {

@@ -13,6 +13,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -135,6 +136,9 @@ async function createDatabase(file, gib, signal) {
     const code = await new Promise((resolve) => {
       worker.once("exit", resolve);
     });
+    // SQLite may already be committing when cancellation reaches the worker.
+    // Once it closes, discard the unaccepted load before unmounting the image.
+    if (signal.aborted) rmSync(file, { force: true });
     signal.throwIfAborted();
     if (failure) throw failure;
     assert.equal(code, 0, "Database worker failed");
