@@ -262,6 +262,6 @@ final class AppearanceChoices {
     }
 
     private static func appearance(_ themeID: String, definition: Data? = nil) -> OpenClawAppearance {
-        ControlUIAppearanceSelection(themeID: themeID, definition: definition).appearance
+        ControlUIAppearanceSelection(themeID: themeID, definition: definition).appearance()
     }
 }

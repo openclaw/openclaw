@@ -176,7 +176,8 @@ struct NativeAppearanceSettingsScreen: View {
     // MARK: - Theme
 
     private var themeSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        @Bindable var appearance = ControlUIAppearance.shared
+        return VStack(alignment: .leading, spacing: 0) {
             self.sectionHeader("Theme", failed: self.choices.failed.flatMap { $0.isTheme ? $0 : nil })
             ScrollViewReader { rail in
                 ScrollView(.horizontal) {
@@ -195,6 +196,14 @@ struct NativeAppearanceSettingsScreen: View {
                 }
             }
             .disabled(self.choices.access != .full)
+            Toggle(isOn: $appearance.useThemeFonts) {
+                Text("Use theme fonts").font(SettingsType.label)
+            }
+            .tint(OpenClawBrand.switchOn)
+            .frame(minHeight: 44)
+            .padding(.top, 8)
+            .padding(.horizontal, Self.textMargin)
+            .accessibilityIdentifier("Appearance.UseThemeFonts")
         }
     }
 
