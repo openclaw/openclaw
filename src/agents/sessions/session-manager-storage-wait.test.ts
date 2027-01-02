@@ -1,9 +1,11 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { loadTranscriptEvents } from "../../config/sessions/session-accessor.js";
 import { getOwnedSessionTranscriptActor } from "../../config/sessions/transcript-write-context.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-error.js";
+import { forceFullGc } from "../../test-utils/retention.js";
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
@@ -95,26 +97,42 @@ it("stops waiting for space once the turn is stopped", async () => {
   });
 });
 
-it("lets go of a finished turn's callbacks", async () => {
+it("lets go of a finished turn's conversation while its writer and signals live on", async () => {
   await withSessionState("storage-wait-release", async ({ scope }) => {
-    const prepared = await prepareEmbeddedAttemptTranscriptLifecycle({
-      attempt: {
-        config: {},
-        runId: "storage-wait-release",
-        sessionId: scope.sessionId,
-        sessionFile: scope.sessionKey,
-        sessionKey: scope.sessionKey,
-        sessionTarget: scope,
-      },
-      runAbortController: new AbortController(),
-      externalAbortController: { arm() {}, async throwIfFiredAfterPrepCleanup() {} },
-    });
-    const binding = expectDefined(
-      prepared.ownedTranscriptWriteContext.sessionActor,
-      "session actor",
+    const turn = new AbortController();
+    const run = new AbortController();
+    async function finishTurn() {
+      const conversation = { messages: ["First user turn"] };
+      const prepared = await prepareEmbeddedAttemptTranscriptLifecycle({
+        attempt: {
+          config: {},
+          runId: "storage-wait-release",
+          sessionId: scope.sessionId,
+          sessionFile: scope.sessionKey,
+          sessionKey: scope.sessionKey,
+          sessionTarget: scope,
+          abortSignal: turn.signal,
+          onAgentEvent: () => void conversation.messages.length,
+        },
+        runAbortController: run,
+        externalAbortController: { arm() {}, async throwIfFiredAfterPrepCleanup() {} },
+      });
+      const binding = expectDefined(
+        prepared.ownedTranscriptWriteContext.sessionActor,
+        "session actor",
+      );
+      expectDefined(binding.storageWait?.onWait, "storage wait notice")(diskFull());
+      await prepared.transcriptLifecycle.dispose();
+      return { prepared, binding, conversation: new WeakRef(conversation) };
+    }
+    const finished = await finishTurn();
+    await nextTurn();
+    forceFullGc();
+    expect(finished.conversation.deref()).toBeUndefined();
+    expect(finished.binding.storageWait).toBeUndefined();
+    await expect(finished.prepared.withOwnedTranscriptWrite(async () => {})).rejects.toThrow(
+      "attempt disposed",
     );
-    expect(binding.storageWait).toBeDefined();
-    await prepared.transcriptLifecycle.dispose();
-    expect(binding.storageWait).toBeUndefined();
+    expect([turn.signal.aborted, run.signal.aborted]).toEqual([false, false]);
   });
 });

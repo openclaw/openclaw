@@ -39,7 +39,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { buildAbortedAgentPayload } from "../agent-turn/agent-dedupe.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
-import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
+import { waitForUserStopPersistence } from "../chat-abort-lifecycle-internal.js";
 import { resolveChatRunOwnerAgentId } from "../chat-run-owner.js";
 import { formatStopRequest } from "../control-plane-audit.js";
 import { resolveSessionForRun } from "../server-session-key.js";
@@ -468,11 +468,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       await Promise.all(
         runIds.flatMap((runId) => {
           const entry = preAbortRuns.get(runId);
-          return entry ? [waitForChatAbortTerminalPersistence(entry)] : [];
+          return entry ? [waitForUserStopPersistence(entry)] : [];
         }),
       );
       if (aborted && sessionEmbeddedRun && !preAbortRuns.has(sessionEmbeddedRun.runId)) {
-        await persistSessionAbort(sessionEmbeddedRun);
+        await waitForUserStopPersistence(persistSessionAbort(sessionEmbeddedRun));
       }
       if (
         stopSucceeded &&
@@ -496,7 +496,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
           sessionKey: canonicalKey,
         });
         for (const [runId, pin] of stoppedYields) {
-          await persistSessionAbort(
+          const saved = persistSessionAbort(
             { runId, sessionId: pin.sessionId },
             {
               chat,
@@ -513,6 +513,7 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
                 }),
             },
           );
+          await waitForUserStopPersistence(saved);
         }
       }
     };
