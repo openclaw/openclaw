@@ -1095,6 +1095,24 @@ describe("native provider records", () => {
     expect(getActiveMemorySearchManagerMock).not.toHaveBeenCalled();
   });
 
+  const completeLookup = `memory-ref:${encodeURIComponent(
+    JSON.stringify({ providerId: "knowledge", id: "record" }),
+  )}`;
+  it.each([
+    ["percent escape", completeLookup.slice(0, -1)],
+    ["JSON object", completeLookup.slice(0, -3)],
+    ["missing fields", "memory-ref:%7B%7D"],
+  ])("explains how to recover an incomplete wiki_get lookup (%s)", async (_label, lookup) => {
+    const { config, appConfig } = await createInput();
+    useProvider({ get: vi.fn(), close: vi.fn() });
+    const tool = createWikiGetTool(config, appConfig);
+    await expect(tool.execute("wiki-get-incomplete", { lookup })).rejects.toThrow(
+      "Invalid memory reference. Search again and retry with the complete lookup from the matching result.",
+    );
+    expect(getActiveMemoryProviderMock).not.toHaveBeenCalled();
+    expect(getActiveMemorySearchManagerMock).not.toHaveBeenCalled();
+  });
+
   it("releases a denied provider read without retrying it as a path", async () => {
     const input = await createInput();
     const reference = { providerId: "knowledge", id: "private:record" };

@@ -100,9 +100,13 @@ export function parseMemoryReferenceLookup(lookup: string): MemoryReference | nu
   if (!lookup.startsWith(MEMORY_REFERENCE_PREFIX)) {
     return null;
   }
-  const record = asNullableRecord(
-    JSON.parse(decodeURIComponent(lookup.slice(MEMORY_REFERENCE_PREFIX.length))),
-  );
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(decodeURIComponent(lookup.slice(MEMORY_REFERENCE_PREFIX.length)));
+  } catch {
+    decoded = null;
+  }
+  const record = asNullableRecord(decoded);
   if (
     !record ||
     typeof record.providerId !== "string" ||
@@ -112,7 +116,9 @@ export function parseMemoryReferenceLookup(lookup: string): MemoryReference | nu
     (record.revision !== undefined && typeof record.revision !== "string") ||
     (record.fragment !== undefined && typeof record.fragment !== "string")
   ) {
-    throw new Error("Invalid memory reference.");
+    throw new Error(
+      "Invalid memory reference. Search again and retry with the complete lookup from the matching result.",
+    );
   }
   return {
     providerId: record.providerId,
