@@ -188,7 +188,11 @@ export type PostgresWriterSelection = number | (() => number | undefined);
 
 type AdmissionScope =
   | "store"
-  | { chatKeys: readonly string[]; postgresWriter?: PostgresWriterSelection }
+  | {
+      chatKeys: readonly string[];
+      postgresWriter?: PostgresWriterSelection;
+      sqlite?: true;
+    }
   | { resource: "preparation" | "usage-cache" };
 type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
 
@@ -210,7 +214,7 @@ function encodeSqliteSessionScopeKeys(chatKeys?: readonly string[]): string[] | 
   const encoded = new Set<string>();
   for (const raw of chatKeys) {
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith("label:")) {
+    if (!trimmed || trimmed.startsWith("label:") || trimmed.startsWith("transcript:")) {
       return undefined;
     }
     for (const lookupKey of collectSessionEntryLookupKeys(trimmed)) {
@@ -227,7 +231,7 @@ function resolveWriterQueueKeys(
   if (getDatabaseEngineInput("agent")) {
     return admissionKeys(scope);
   }
-  if (scope !== "store" && "chatKeys" in scope) {
+  if (scope !== "store" && "chatKeys" in scope && scope.sqlite) {
     const encoded = encodeSqliteSessionScopeKeys(scope.chatKeys);
     if (encoded) {
       return concurrentBoardReads === "transcript-only"

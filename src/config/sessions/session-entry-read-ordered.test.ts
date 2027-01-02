@@ -667,7 +667,7 @@ test("waits behind a scoped writer on another key when an ordered read requests 
   const releaseWriter = createDeferred();
   const order: string[] = [];
   const writer = runOpenClawAgentWorkerWrite(
-    { ...options, admissionScope: { chatKeys: [runKey] } },
+    { ...options, admissionScope: { chatKeys: [runKey], sqlite: true } },
     async () => {
       writerEntered.resolve();
       await releaseWriter.promise;
@@ -764,7 +764,7 @@ test("orders an exact ordered read behind a scoped writer when two key spellings
   const releaseWriter = createDeferred();
   const order: string[] = [];
   const writer = runOpenClawAgentWorkerWrite(
-    { ...options, admissionScope: { chatKeys: [storedKey] } },
+    { ...options, admissionScope: { chatKeys: [storedKey], sqlite: true } },
     async () => {
       writerEntered.resolve();
       await releaseWriter.promise;
@@ -787,7 +787,7 @@ test("orders an exact ordered read behind a scoped writer when two key spellings
     [{ agentId: options.agentId, storePath: database.path, sessionKeys: [lookupKey], env }],
     ([read]) => {
       order.push("ordered-read");
-      return read.result.entries[0]?.entry.label;
+      return read?.result.entries[0]?.entry.label;
     },
     {
       ordered: true,

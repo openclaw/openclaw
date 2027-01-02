@@ -998,7 +998,7 @@ it("lets scoped ordered reads overlap unrelated session writes while preserving 
   const releaseReadA2 = createDeferred();
   let nestedRejection: unknown;
   const writerB = workerWrite(
-    { ...options, admissionScope: { chatKeys: ["session-b"] } },
+    { ...options, admissionScope: { chatKeys: ["session-b"], sqlite: true } },
     async () => {
       writerBEntered.resolve();
       await releaseWriterB.promise;
@@ -1042,7 +1042,7 @@ it("lets scoped ordered reads overlap unrelated session writes while preserving 
     await withinTest(Promise.all([readA1Entered.promise, readA2Entered.promise]), signal);
     const writerATiming: { holderAtEnqueue?: { operation: string; heldMs: number } } = {};
     const writerA = workerWrite(
-      { ...options, admissionScope: { chatKeys: ["session-a"] } },
+      { ...options, admissionScope: { chatKeys: ["session-a"], sqlite: true } },
       record("writer-a"),
       writerATiming,
     );
