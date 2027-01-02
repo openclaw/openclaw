@@ -14,6 +14,7 @@ import {
   asSchemaObject,
   type ConfigJsonSchemaObject as JsonSchemaObject,
   type ConfigSchemaResponse,
+  isExtensionRootRef,
 } from "./schema.shared.js";
 import { applyConfigTierHints, applyResolvedConfigTierHints } from "./schema.tiers.js";
 
@@ -35,13 +36,7 @@ type JsonSchemaNode = Record<string, unknown>;
 function rebaseLocalSchemaRefs(schema: JsonSchemaNode, path: string[]): JsonSchemaNode {
   const base = path.map((key) => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
   return mapJsonSchema(structuredClone(schema), (node, ancestors) =>
-    typeof node.$ref === "string" &&
-    (node.$ref === "#" || node.$ref.startsWith("#/")) &&
-    ![...ancestors, node].some(
-      ({ $id }) => typeof $id === "string" && $id !== "" && !$id.startsWith("#"),
-    )
-      ? { ...node, $ref: `#${base}${node.$ref.slice(1)}` }
-      : node,
+    isExtensionRootRef(node, ancestors) ? { ...node, $ref: `#${base}${node.$ref.slice(1)}` } : node,
   ) as JsonSchemaNode; // SAFETY: mapJsonSchema maps an object schema to an object schema.
 }
 
