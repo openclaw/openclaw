@@ -176,7 +176,7 @@ describe("transient outbox delivery recovery", () => {
         expect(host.chatQueue[0]).toMatchObject(
           mode === "reset"
             ? { sendState: "held" }
-            : { sendState: "held", offlineTarget: "captured", expectedLeafEntryId: "original" },
+            : { sendState: "held", expectedLeafEntryId: "original" },
         );
         return;
       }

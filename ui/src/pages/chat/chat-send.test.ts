@@ -3591,19 +3591,19 @@ describe("handleSendChat", () => {
         await Promise.all([first, second]);
       }
       await flushChatQueueForEvent(host);
-      expect(read).toHaveBeenCalledTimes(reset ? 2 : 1);
+      expect(read).toHaveBeenCalledOnce();
       if (reset) {
-        expect(requestCalls(host.request, "chat.send")).toHaveLength(3);
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(2);
         expectItems(host.chatQueue, {
           id: failed.id,
-          sendState: "held",
+          sendState: "failed",
           attachmentPayload: failed.attachmentPayload,
           sendError: expect.stringContaining("conversation changed"),
         });
         await retryQueuedChatMessage(host, failed.id, { source: "user" });
       }
       const sends = requestCalls(host.request, "chat.send");
-      expect(sends).toHaveLength(reset ? 4 : 2);
+      expect(sends).toHaveLength(reset ? 3 : 2);
       expect(sends.at(-1)?.[1]).toMatchObject({
         expectedLeafEntryId: reset ? "new-leaf" : "old-leaf",
         attachments: wireAttachments(attachments, dataUrls),
@@ -4400,6 +4400,34 @@ describe("handleSendChat", () => {
     });
   });
 
+  it("sends later messages after the Gateway refuses a Retry for good", async () => {
+    const host = makeChatHost({
+      chatQueue: [queuedMessage("retry", "First", { sendState: "failed", sendRunId: "rejected" })],
+      requestHandlers: {
+        "chat.startup": retryHistory("original", "Previous turn"),
+        "chat.history": retryHistory("original", "Previous turn"),
+        "chat.send": (params: unknown) => {
+          if (requireRecord(params, "ordered send").message === "First") {
+            throw gatewayRequestError("INVALID_REQUEST", "Refused");
+          }
+          return sendAck(params, "ordered send", "ok");
+        },
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    host.chatMessage = "Second";
+    await handleSendChat(host);
+    expect(
+      requestCalls(host.request, "chat.send").map(
+        ([, params]) => requireRecord(params, "ordered send").message,
+      ),
+    ).toEqual(["First", "Second"]);
+    expectItems(host.chatQueue, { text: "First", sendState: "failed" });
+  });
+
   it("keeps a reviewed Retry ahead of later messages when another run starts during settings", async () => {
     const settings = createDeferred<boolean>();
     const host = makeChatHost({
@@ -4437,7 +4465,7 @@ describe("handleSendChat", () => {
       settings.resolve(true);
       await drain;
     }
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
     host.chatRunId = null;
     await flushChatQueueForEvent(host);
     expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([

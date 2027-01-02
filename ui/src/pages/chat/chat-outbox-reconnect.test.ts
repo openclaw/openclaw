@@ -1377,7 +1377,7 @@ it("keeps an unbound legacy attempt held until its saved thread is reviewed", as
 
 it("keeps the original unbound submission key after a local payload rejection", async () => {
   const history = { ...idleChatHistory(), sessionId: "original" };
-  history.sessionInfo.sessionId = history.sessionId;
+  Object.assign(history.sessionInfo, { sessionId: "original", activeLeafEntryId: "leaf" });
   const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
   const host = makeChatHost({
     chatQueue: [
