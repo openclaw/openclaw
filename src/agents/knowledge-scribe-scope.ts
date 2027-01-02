@@ -3,6 +3,7 @@ import { type FenceScanState, scanFenceSpans } from "../../packages/markdown-cor
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
+import { findCodeRegions } from "../shared/text/code-ranges.js";
 
 export class ConversationScribeScopeError extends Error {
   constructor() {
@@ -15,11 +16,19 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
+  const text: string[] = [];
+  let cursor = 0;
+  for (const region of findCodeRegions(prompt, { includeFenceBounds: true })) {
+    if (region.fence?.closeStart !== undefined) {
+      text.push(prompt.slice(cursor, region.start));
+      cursor = region.end;
+    }
+  }
+  text.push(prompt.slice(cursor));
   const lines: string[] = [];
   let fence: FenceScanState = {};
   let base = "";
-  for (const line of prompt.split(/\r?\n/)) {
-    // Strip list indentation relative to the opener. Deeper markers are literal content.
+  for (const line of text.join("\n").split(/\r?\n/)) {
     if (!fence.open) {
       const indent = line.slice(0, line.length - line.trimStart().length);
       base = indent.length > 3 || indent.includes("\t") ? indent : "";
@@ -33,15 +42,15 @@ export function readConversationScribeScope(prompt: string) {
   }
   const start = lines.findIndex((line) => line.trim() === "Settings:");
   const end = lines.findIndex((line, i) => i > start && line.trim() === "Steps:");
-  const section = lines.slice(start + 1, end < 0 ? undefined : end);
-  function entries(prefix: string) {
-    const matches = (line: string) => line.trimStart().startsWith(prefix);
+  const section = start < 0 ? lines : lines.slice(start + 1, end < 0 ? undefined : end);
+  function entries(pattern: RegExp) {
+    const matches = (line: string) => pattern.test(line.trimStart());
     const local = section.filter(matches);
     const candidates = local.length ? local : lines.filter(matches);
-    const topLevel = candidates.filter((line) => line.startsWith(prefix));
+    const topLevel = candidates.filter((line) => pattern.test(line));
     return topLevel.length ? topLevel : candidates;
   }
-  const scopes = entries("- Conversations:");
+  const scopes = entries(/^- Conversations:/);
   const settings =
     /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/m.exec(
       scopes.length === 1 ? scopes[0] : "",
@@ -49,10 +58,9 @@ export function readConversationScribeScope(prompt: string) {
   if (!settings) {
     throw new ConversationScribeScopeError();
   }
-  const limits = entries("- Each run:");
-  const batch = /^[ \t]*- Each run: learn up to (\d+) pending conversations\.[ \t]*$/m.exec(
-    limits.length === 1 ? limits[0] : "",
-  );
+  const limit = /^- Each run: learn up to (\d+) pending conversations\.[ \t]*$/;
+  const limits = entries(limit);
+  const batch = limits.length === 1 ? limit.exec(limits[0].trimStart()) : null;
   return {
     activeOnly: settings[1] === "active only",
     range: settings[2],
