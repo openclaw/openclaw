@@ -957,10 +957,8 @@ class OpenShellSandboxBackendImpl {
       ...Array.from(directories, (dir) => "mkdir " + shellEscape("./" + dir)),
       ...entrypointLast.flatMap((file) => {
         const name = shellEscape("./" + file.path);
-        return [
-          `printf %s '${Buffer.from(file.bytes).toString("base64")}' | base64 -d > ${name}`,
-          ...(file.executable ? [`chmod 700 ${name}`] : []),
-        ];
+        const write = `printf %s '${Buffer.from(file.bytes).toString("base64")}' | base64 -d > ${name}`;
+        return file.executable ? [write, `chmod 700 ${name}`] : [write];
       }),
       ")",
       'elif ! test -e "$1" && ! test -L "$1"; then exit 1; fi',

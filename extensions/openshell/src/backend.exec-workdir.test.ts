@@ -1119,8 +1119,8 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     const replaced = { ...request, destination: "replaced" };
     const replaceAfterEntering = [
       "cd() {",
-      '  command cd "$@"',
-      "  unset -f cd",
+      '  command cd "$@" || return 1',
+      "  if test -d ../detached; then return 0; fi",
       "  mv ../replaced ../detached",
       "  mkdir ../replaced",
       "}",
@@ -1133,6 +1133,9 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       );
     await expect(g.publish!(replaced)).resolves.toBe("occupied");
     expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
+    expect(await fs.readFile(path.join(guest, "skills", "detached", "SKILL.md"), "utf8")).toBe(
+      "approved",
+    );
     await fs.writeFile(path.join(dir, "SKILL.md"), "locally changed");
     await expect(g.publish!(request)).resolves.toBe("occupied");
     expect(await fs.readFile(path.join(dir, "SKILL.md"), "utf8")).toBe("locally changed");
