@@ -1,7 +1,24 @@
 import { readConversationBindingRouteFacts } from "../../channels/conversation-binding-route-facts.js";
 import type { MsgContext } from "../templating.js";
 
-/** Compare the admitted channel origin, not the target session shared by multiple bindings. */
+export const NO_ACP_CHANNEL_ANSWER_SCOPE = "[]";
+
+export function formatAcpChannelAnswerScope(params: {
+  channel: string;
+  accountId?: string;
+  conversationId: string;
+  threadId?: string | number | null;
+  senderId: string;
+}) {
+  return JSON.stringify([
+    params.channel,
+    params.accountId ?? "default",
+    params.conversationId,
+    params.threadId == null ? null : String(params.threadId),
+    params.senderId,
+  ]);
+}
+
 export function resolveAcpChannelAnswerScope(ctx: MsgContext) {
   if (!ctx.SenderId?.trim()) {
     return undefined;
@@ -13,11 +30,11 @@ export function resolveAcpChannelAnswerScope(ctx: MsgContext) {
   if (!channel || !conversation) {
     return undefined;
   }
-  return JSON.stringify([
+  return formatAcpChannelAnswerScope({
     channel,
-    observed?.accountId ?? ctx.AccountId ?? "default",
-    conversation,
-    ctx.MessageThreadId == null ? null : String(ctx.MessageThreadId),
-    ctx.SenderId,
-  ]);
+    accountId: observed?.accountId ?? ctx.AccountId,
+    conversationId: conversation,
+    threadId: ctx.MessageThreadId,
+    senderId: ctx.SenderId,
+  });
 }

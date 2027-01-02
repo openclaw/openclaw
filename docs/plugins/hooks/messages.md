@@ -25,57 +25,35 @@ synthetic reply, and the sending hooks below to transform outgoing payloads.
 Runtime takeovers should forward `ctx.onPreparedAgentRunStart`,
 `ctx.userTurnTranscriptRecorder`, and optional
 `ctx.prepareAssistantTranscriptMessage` to their runtime helper. The ACP dispatch
-helper forwards all three automatically. Share the recorder so the runtime and
-Gateway do not append the same user turn independently; mark runtime
-persistence only after a successful transcript write.
+helper forwards all three automatically. If you do not share the recorder, the runtime
+and the Gateway can both save the same user turn. Mark the turn as saved only after the
+transcript write succeeds.
 
-The optional `ctx.turnAdoption` handle transfers custody of the input to a
-runtime takeover. Await `adopt()` immediately before backend submission; the host
-acknowledges adoption once and stops the ingress startup watchdog. Its
-`assertCurrent()` throws after dispatch cleanup or a failed adoption. Propagate
-adoption failures instead of returning a handled result so the input remains
-retryable. Forward the same handle through adapters, including when rebuilding
-the message context. The ACP helper does this automatically. Older callers may
-omit the handle; no SDK migration is required.
+If `ctx.turnAdoption` is present, await its `adopt()` immediately before you submit the
+input to your backend. If `adopt()` fails, throw instead of returning a handled result, so
+the message can be retried. Its `assertCurrent()` throws after the dispatch has ended.
+The ACP helper does this automatically.
 
-The host-provided preparer records display ownership before the stored
-assistant append, using original runtime text captured before transcript-only
-hooks. It preserves raw content and IDs and grants no file access or write
-authority. Keep it in process and bound to its owning turn; after that turn
-aborts, is replaced, or completes, it returns the message unchanged.
+The `options` field of `onPreparedAgentRunStart` controls who reports chat completion:
 
-The `options` field of the `onPreparedAgentRunStart` notification can offer
-`completionSource: "reply-dispatch"` with a `getResult()` callback. Its required
-`transcriptStart` field carries the prepared boundary or `null` for a run without
-a transcript. The host must
-return `"reply-dispatch"` synchronously to accept completion ownership; observers
-and other callback results leave lifecycle completion unchanged. Wrappers must
-forward the complete notification and its return value. The deprecated
-`onAgentRunStart` callback retains its positional arguments for released plugins;
-see [run-start migration](/plugins/sdk-migration/compatibility-policy#reply-run-start-transcript-facts).
-After dispatch settles,
-`getResult()` supplies the recorded `terminalOutcome` and, when an
-assistant write succeeded, its `assistantTranscript` receipt (target, message
-ID, idempotency key, and optional projection anchor). The host then emits one
-chat completion from the delivered, post-hook payloads while retaining runtime
-lifecycle events. A receipt prevents a duplicate append; it does not authorize
-writes to a replaced session. Omit this declaration for runtimes whose event
-stream already owns chat completion.
+- To let the host report it, offer `completionSource: "reply-dispatch"` with a
+  `getResult()` callback and `transcriptStart` (the prepared boundary, or `null` for a run
+  without a transcript). The host accepts by returning `"reply-dispatch"` synchronously.
+- `getResult()` returns `terminalOutcome` and, when the assistant message was saved, an
+  `assistantTranscript` receipt (target, message ID, idempotency key, and optional
+  projection anchor). The receipt prevents a duplicate append.
+- Omit this when your runtime's own events already report chat completion.
+- Wrappers must forward the whole notification and its return value.
 
-Use `eligibleDispatchKinds: ["acp"]` for an ACP-only dispatcher. The host
-classifies the resolved target, including conversation bindings, and passes
-`ctx.dispatchKind` as `acp` or `agent`. Stored ACP metadata and ACP session keys
-both select `acp`; a missing ACP binding does not fall back to agent dispatch.
-The host applies the same eligibility check before invocation and when deciding
-whether a hook prevents durable chat admission. An ACP-only hook therefore
-does not block ordinary agent sessions. Omitted, empty, malformed, or partly
-unknown eligibility lists remain unrestricted. Missing or unknown dispatch
-context also keeps the hook eligible.
+`onAgentRunStart` is deprecated; see
+[run-start migration](/plugins/sdk-migration/compatibility-policy#reply-run-start-transcript-facts).
 
-For ACP dispatch, a thrown `reply_dispatch` error or timeout ends the turn as a
-task error. The host does not try another handler or the ordinary agent runtime:
-the invoked handler may already have started work. Missing handlers and explicit
-declines retain their fallback behavior.
+Use `eligibleDispatchKinds: ["acp"]` for an ACP-only dispatcher, so that it does not
+block ordinary agent sessions. `ctx.dispatchKind` is `acp` or `agent`. An omitted, empty,
+or invalid list matches every kind.
+
+For ACP dispatch, an error or timeout in `reply_dispatch` ends the turn as a task error.
+OpenClaw does not try another handler, because yours may already have started work.
 
 Use message hooks for channel-level routing and delivery policy:
 
@@ -89,33 +67,26 @@ Use message hooks for channel-level routing and delivery policy:
   `{ cancel: true }`.
 - `message_sent`: observe final success or failure.
 
-For audio-only TTS replies, `content` may contain the hidden spoken
-transcript even when the channel payload has no visible text/caption.
-Rewriting that `content` updates the hook-visible transcript only; it is not
-rendered as a media caption.
+For audio-only TTS replies, `content` may contain the spoken transcript. Rewriting it does
+not change the audio or add a caption.
 
-`reply_payload_sending` events may include `usageState`, a best-effort live
-per-turn model/usage/context snapshot. Durable delivery, recovered replay, and
-replies without exact run correlation omit it.
+`reply_payload_sending` events may include `usageState`, a best-effort snapshot of the
+turn's model, usage, and context.
 
 Message hook contexts expose stable correlation fields when available:
 `ctx.sessionKey`, `ctx.runId`, `ctx.messageId`, `ctx.senderId`, `ctx.trace`,
 `ctx.traceId`, `ctx.spanId`, `ctx.parentSpanId`, and `ctx.callDepth`. Inbound
 and `before_dispatch` contexts also expose reply metadata when the channel
 has visibility-filtered quoted message data: `replyToId`, `replyToIdFull`,
-`replyToBody`, `replyToSender`, and `replyToIsQuote`. Prefer these
-first-class fields before reading legacy metadata.
-
-`before_dispatch` receives the assigned inbound `messageId` in both its event
-and context.
-
-Prefer typed `threadId` and `replyToId` fields before using channel-specific
-metadata.
+`replyToBody`, `replyToSender`, and `replyToIsQuote`. Prefer these fields and
+`threadId` over channel-specific metadata.
 
 Inbound claim and message-received events expose `media?:
 PluginHookMediaFact[]` as the standard attachment API. Each fact can carry
-`path`, `url`, `contentType`, `kind`, `transcribed`, `messageId`, and
-`workspaceDir`; array position is attachment identity. When a remote attachment
+`path`, `url`, `contentType`, `kind`, `transcribed`, `messageId`, `source`, and
+`workspaceDir`; array position is attachment identity. Attachments from a
+quoted or replied-to message carry `source: "quote"`; attachments sent with
+the current message omit `source`. When a remote attachment
 has not been staged locally yet, `media` is omitted,
 `mediaStagingPending: true`, and `originalMedia` contains the provider-side
 facts. Do not treat `originalMedia.path` as locally readable until a later
@@ -136,12 +107,14 @@ Decision rules:
   delivery, including replies routed back to the originating channel.
   Handlers run sequentially and each handler sees the latest payload produced
   by higher-priority handlers.
+- In native webchat, changing the text of the final failure reply changes the
+  notice in live chat, reloaded history, and the session list. A canceled or empty
+  reply keeps the original notice. Provider policy notices keep their required wording.
 - `reply_payload_sending` payloads do not expose runtime trust markers such as
   `trustedLocalMedia`; plugins can edit payload shape but cannot grant local
   media trust.
-- `message_sending` can return `cancelReason` and bounded `metadata` with a
-  cancellation. New message lifecycle APIs expose this as a suppressed
-  delivery outcome with reason `cancelled_by_message_sending_hook`; legacy
-  direct delivery keeps returning an empty result array for compatibility.
+- `message_sending` can return `cancelReason` and `metadata` with a cancellation.
+  Message lifecycle APIs report it as suppressed delivery with reason
+  `cancelled_by_message_sending_hook`. Older direct delivery returns an empty array.
 - `message_sent` is observation-only. Handler failures are logged and do not
   change the delivery result.

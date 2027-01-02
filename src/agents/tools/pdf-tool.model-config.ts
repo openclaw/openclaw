@@ -86,7 +86,6 @@ function resolveConfiguredTextModelFromConfig(params: {
 export function resolvePdfModelConfigForTool(
   params: PdfModelConfigContext & { activeModel?: PdfToolActiveModel },
 ): ImageModelConfig | null {
-  // PDF-specific config wins over generic image model config.
   for (const coerce of [coercePdfModelConfig, coerceImageModelConfig]) {
     const explicit = coerce(params.cfg);
     if (explicit.primary?.trim() || (explicit.fallbacks?.length ?? 0) > 0) {
@@ -111,7 +110,6 @@ export function resolvePdfModelConfigForTool(
     hasProviderAuthForTool({ ...params, provider: activeProvider })
       ? formatProviderModelRef(activeProvider, activeModel)
       : null;
-  // No configured model contributes no primary-provider preference.
   const providerOk =
     primary !== undefined && hasProviderAuthForTool({ ...params, provider: primary.provider });
   const providerVision =
@@ -141,7 +139,6 @@ export function resolvePdfModelConfigForTool(
   });
   const nativePdfCandidates: string[] = [];
   const genericImageCandidates: string[] = [];
-  // Resolve each authenticated image candidate once, retaining native PDF priority.
   for (const providerId of autoImageProviders) {
     if (!hasProviderAuthForTool({ ...params, provider: providerId })) {
       continue;
@@ -237,7 +234,6 @@ export function resolvePdfModelConfigForTool(
     textExtractionCandidates.some((ref) => ref.startsWith(`${primary.provider}/`));
 
   if (params.cfg?.models?.providers) {
-    // Configured provider vision models are added even when not present in static media defaults.
     for (const [providerKey, providerCfg] of Object.entries(params.cfg.models.providers)) {
       const providerId = providerKey.trim();
       const documentImageModel = providerId
@@ -278,8 +274,6 @@ export function resolvePdfModelConfigForTool(
       ? (providerVision ?? `${primary.provider}/${providerDefault}`)
       : (fallbackCandidates[0] ?? null);
 
-  // Preserve every existing native/auto candidate decision. The admitted session model
-  // only fills the previous no-model gap when it can inspect images and has usable auth.
   preferred ??= activeFallback;
 
   if (preferred?.trim()) {

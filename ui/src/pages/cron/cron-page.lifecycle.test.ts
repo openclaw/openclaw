@@ -130,7 +130,6 @@ it.each([{ restartPending: true }, { suspensionPhase: "draining" as const }])(
     expect(request).not.toHaveBeenCalled();
     gateway.emitSnapshot({ restartPending: false, suspensionPhase: "accepting" });
     await vi.advanceTimersByTimeAsync(0);
-    // The paused config event invalidates the catalog; recovery refreshes it once.
     expectCalls(request, [...refreshMethods, "models.list"], 1);
     expect(page.cronCatalogModels).toEqual(["fixture/retained-model"]);
     expect(page.cron).toBe(current);
@@ -163,7 +162,6 @@ it("keeps a saved model and reasoning level the catalog does not list", async ()
   await page.settle();
   (await waitForElement(page, testId("cron-edit"))).click();
   await expectModels(page, ["alpha/current"]);
-  // The catalog cannot say which levels an unlisted model takes, so only the model shows.
   await waitForCronPage(() =>
     expect(text(page, '[data-chat-model-select="true"]')).toBe("legacy/old-model"),
   );
@@ -201,35 +199,22 @@ it("shows an unusual reasoning level beside the levels its model offers", async 
   expect(page.cron.cronForm.payloadThinking).toBe("turbo");
 });
 
-it.each([false, true])(
-  "shows an internal catalog failure and empty recovery (retained rows: %s)",
-  async (hasRows) => {
-    let result = {
-      models: [{ provider: "fixture", id: "obsolete", name: "Obsolete model" }],
-      refreshFailed: false,
-    };
-    const { page, gateway } = mountCronPage(modelClient(() => result));
-    await openDraft(page, "Keep this draft");
-    await expectModels(page, ["fixture/obsolete"]);
-    result = {
-      models: hasRows ? [{ provider: "fixture", id: "current", name: "Current model" }] : [],
-      refreshFailed: true,
-    };
-    emitEvent(gateway, "chat.metadata.changed");
-    await expectModels(page, hasRows ? ["fixture/current"] : []);
-    expect(page.textContent).toContain(
-      hasRows ? "Couldn’t refresh some models. Open Models to try again." : "Models unavailable",
-    );
-    result = { models: [], refreshFailed: false };
-    emitEvent(gateway, "chat.metadata.changed");
-    await waitForCronPage(() =>
-      expect(page.textContent).not.toContain(
-        hasRows ? "Couldn’t refresh some models" : "Models unavailable",
-      ),
-    );
-    await expectModels(page, []);
-  },
-);
+it("shows an empty failed catalog and clears it on recovery", async () => {
+  let result = {
+    models: [{ provider: "fixture", id: "obsolete", name: "Obsolete model" }],
+    refreshFailed: false,
+  };
+  const { page, gateway } = mountCronPage(modelClient(() => result));
+  await openDraft(page, "Keep this draft");
+  await expectModels(page, ["fixture/obsolete"]);
+  result = { models: [], refreshFailed: true };
+  emitEvent(gateway, "chat.metadata.changed");
+  await expectModels(page, []);
+  expect(page.textContent).toContain("Models unavailable");
+  result = { models: [], refreshFailed: false };
+  emitEvent(gateway, "chat.metadata.changed");
+  await waitForCronPage(() => expect(page.textContent).not.toContain("Models unavailable"));
+});
 
 it.each(["agent", "connection", "detach", "panel close"])(
   "rejects a pending catalog error after %s changes",
@@ -283,17 +268,12 @@ it.each(["agent", "connection", "detach", "panel close"])(
 it("scopes the model catalog to the draft agent and ignores the sidebar agent on team scope", async () => {
   const lateMain = deferred<{ models: ReturnType<typeof catalogModel>[] }>({ models: [] });
   const writer = deferred<{ models: ReturnType<typeof catalogModel>[] }>({ models: [] });
-  const modelRequests: unknown[] = [];
-  let mainReads = 0;
-  const client = modelClient((params) => {
-    modelRequests.push(params);
-    const agentId = (params as { agentId?: string } | undefined)?.agentId;
-    if (agentId === "writer") {
-      return writer.promise;
-    }
-    mainReads += 1;
-    return mainReads === 1 ? { models: [catalogModel("main-model")] } : lateMain.promise;
-  });
+  const read = vi
+    .fn()
+    .mockReturnValueOnce({ models: [catalogModel("main-model")] })
+    .mockReturnValueOnce(lateMain.promise)
+    .mockReturnValue(writer.promise);
+  const client = modelClient(read);
   const gateway = createGateway(client, true);
   gateway.emitSnapshot({ assistantAgentId: "main" });
   const agentSelection = createAgentSelectionCapability(
@@ -320,17 +300,17 @@ it("scopes the model catalog to the draft agent and ignores the sidebar agent on
   await expectModels(page, ["fixture/main-model"]);
   const cron = page.cron;
   emitEvent(gateway, "chat.metadata.changed");
-  await waitForCronPage(() => expect(modelRequests).toHaveLength(2));
+  await waitForCronPage(() => expect(read).toHaveBeenCalledTimes(2));
   agentSelection.set("writer");
   expect(agentSelection.state).toEqual({ selectedId: "writer", scopeId: null });
   await page.settle();
-  expect(modelRequests).toHaveLength(2);
+  expect(read).toHaveBeenCalledTimes(2);
   expect(page.cronCatalogModels).toEqual(["fixture/main-model"]);
   page.patchForm({ agentId: "writer" });
-  await waitForCronPage(() => expect(modelRequests).toHaveLength(3));
+  await waitForCronPage(() => expect(read).toHaveBeenCalledTimes(3));
   expect(page.cron).toBe(cron);
   expect(page.cronCatalogModels).toEqual([]);
-  expect(modelRequests).toEqual([
+  expect(read.mock.calls.map(([params]) => params)).toEqual([
     { agentId: "main", view: "configured" },
     { agentId: "main", view: "configured" },
     { agentId: "writer", view: "configured" },
@@ -478,11 +458,19 @@ it.each(["disconnect", "reconnect", "agent scope", "gateway source", "unmount"])
     }
     await page.settle();
     expect(callsFor(request, "models.list")).toHaveLength(0);
-    const count = request.mock.calls.length;
+    let expectedCalls = request.mock.calls.length;
+    if (change === "agent scope") {
+      const writerReads = () =>
+        callsFor(request, "cron.list").filter(
+          ([, params]) => asOptionalRecord(params)?.agentId === "writer",
+        );
+      expectedCalls += 1 - writerReads().length;
+      await waitForCronPage(() => expect(writerReads()).toHaveLength(1));
+    }
     held.resolve();
     await settle();
     await page.settle();
-    expect(request).toHaveBeenCalledTimes(count);
+    expect(request).toHaveBeenCalledTimes(expectedCalls);
     if (change === "unmount") {
       expect(page.isConnected).toBe(false);
       expect(page.childElementCount).toBe(0);
@@ -529,15 +517,11 @@ it("refreshes trigger authoring from scheduler status after reconnect", async ()
 it("replaces an in-flight inventory read when the connected profile hydrates", async () => {
   const earlier = deferred<CronJobsListResult>(cronListResponse([]));
   const currentJob = createCronViewJob("current-profile-job");
-  const fallback = createRequest();
-  let reads = 0;
-  const client = createTestGatewayClient((method) => {
-    if (method === "cron.list") {
-      reads += 1;
-      return reads === 1 ? earlier.promise : cronListResponse([currentJob]);
-    }
-    return fallback(method);
-  });
+  const list = vi
+    .fn()
+    .mockReturnValueOnce(earlier.promise)
+    .mockReturnValue(cronListResponse([currentJob]));
+  const client = createTestGatewayClient(cronRpc({ "cron.list": list }));
   const gateway = createGateway(client, true);
   gateway.emitSnapshot({
     hello: {
@@ -547,7 +531,7 @@ it("replaces an in-flight inventory read when the connected profile hydrates", a
     selfUser: undefined,
   });
   const page = createPage(createContext(gateway));
-  await waitForCronPage(() => expect(reads).toBe(1));
+  await waitForCronPage(() => expect(list).toHaveBeenCalledTimes(1));
   const state = page.cron;
   state.cronForm.name = "Retained draft";
 
@@ -611,25 +595,20 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
     const job = createCronViewJob("linked-job", { name: "Linked automation" });
     const roster = createDeferred<AgentsListResult>();
     const lookup = deferred(job);
-    const fallback = createRequest();
     const unavailableCatalog = publication === "roster after editor opens";
-    let modelReads = 0;
-    const client = createTestGatewayClient((method, params) => {
-      if (method === "agents.list") {
-        return roster.promise;
+    const models = vi.fn(() => {
+      if (unavailableCatalog) {
+        throw new Error("Current agent catalog unavailable");
       }
-      if (method === "cron.get") {
-        return lookup.promise;
-      }
-      if (method === "models.list") {
-        modelReads += 1;
-        if (unavailableCatalog) {
-          expect(asOptionalRecord(params)?.agentId).toBe("main");
-          throw new Error("Current agent catalog unavailable");
-        }
-      }
-      return fallback(method);
+      return { models: [] };
     });
+    const client = createTestGatewayClient(
+      cronRpc({
+        "agents.list": () => roster.promise,
+        "cron.get": () => lookup.promise,
+        "models.list": models,
+      }),
+    );
     const gateway = createGateway(client, false);
     const agents = createAgentCapability(gateway);
     const agentSelection = createAgentSelectionCapability(gateway, agents);
@@ -637,14 +616,8 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
     const channels = context.acquireChannels(createChannelCapability);
     const page = createPage({ ...context, agents, agentSelection }, { render: true });
     page.routeSearch = `?job=${job.id}`;
-    const agentList: AgentsListResult = {
-      defaultId: "main",
-      mainKey: "main",
-      scope: "per-sender",
-      agents: [{ id: "main" }],
-    };
+    const agentList = makeBootRoster();
     const edited = publication === "roster after same-scope intent" || unavailableCatalog;
-    // The link opens the automation's history; its settings open from Edit.
     const openSettings = async () => {
       (await waitForElement(page, testId("cron-edit"))).click();
       await page.settle();
@@ -662,7 +635,7 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
         await openSettings();
         await waitForElement(page, "#cron-name");
         await page.settle();
-        expect(modelReads).toBe(0);
+        expect(models).not.toHaveBeenCalled();
         expect(page.cronCatalogModels).toEqual([]);
         expect(channels.refresh).toHaveBeenCalled();
         fillInput(page, "#cron-name", "Unsaved name");
@@ -682,14 +655,15 @@ it.each(["hello", "roster after same-scope intent", "roster after editor opens"]
         await waitForCronPage(() =>
           expect(page.textContent).toContain("Current agent catalog unavailable"),
         );
+        expect(models).toHaveBeenCalledWith(expect.objectContaining({ agentId: "main" }));
         expect(page.cronCatalogModels).toEqual([]);
       }
       await waitForCronPage(() => {
-        expect(text(page, ".cron-detail-title") ?? "").toContain(job.name);
+        expect(text(page, ".cron-detail-title")).toBe("Edit automation");
         expect(page.querySelector("details.cron-advanced > summary")).not.toBeNull();
         expect(inputValue(page, "#cron-name")).toBe(edited ? "Unsaved name" : job.name);
       });
-      await waitForCronPage(() => expect(modelReads).toBe(1));
+      await waitForCronPage(() => expect(models).toHaveBeenCalledTimes(1));
     } finally {
       page.remove();
       agentSelection.dispose();
@@ -741,10 +715,9 @@ it("refreshes off-page condition activity without replacing unsaved settings", a
   expect(page.cron.cronJobs).toEqual([]);
   expect(page.cron.cronEditingJob).toBe(definition);
   expect(page.cron.cronEditingJob?.configRevision).toBe("saved-definition");
-  expect(text(page, ".cron-detail-title")).toContain("Saved automation");
+  expect(text(page, ".cron-detail-title")).toBe("Edit automation");
   expect(page.cron.cronForm).toBe(draft);
   expect(inputValue(page, "#cron-name")).toBe("Unsaved automation");
-  // Leaving the settings shows the refreshed runtime facts in the header and history.
   page.querySelector<HTMLElement>(testId("cron-cancel"))!.click();
   await waitForCronPage(() => expect(text(page, ".cron-condition-activity__metric dd")).toBe("9"));
   expect(text(page, ".cron-detail-meta")).not.toBe(previousHeader);

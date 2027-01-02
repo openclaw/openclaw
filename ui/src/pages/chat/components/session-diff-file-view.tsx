@@ -30,7 +30,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     wordDiffs,
     selectedPath,
     motionInstant,
-    gapRevision,
+    sourceGapRevision,
     pairedRows,
     effectiveSplit,
     toggleFile,
@@ -45,7 +45,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     const gap = () => gapProps.line.gap;
     const chunkCount = () => (gap()!.count <= 25 ? gap()!.count : 20);
     const expanded = () => {
-      gapRevision();
+      sourceGapRevision(gapProps.view.source);
       return gapProps.view.source.expandedGaps?.get(gapProps.line);
     };
     const label = () => {
@@ -148,12 +148,9 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
   function File(fileProps: { view: FileView; result: SessionsDiffResult }) {
     let fileElement!: HTMLElement;
     let fileToggle: HTMLButtonElement | undefined;
-    // The keyed list retains this owner by source, not refreshed metadata.
     const source = () => fileProps.view.source;
     const file = () => fileProps.view.file;
     const collapsed = () => isCollapsed(file().path);
-    // The pairing budget skips collapsed files. Keep its last real result while
-    // the desktop reader is still painting its exit, rather than emptying Split.
     const rows = createMemo<ReturnType<typeof pairSessionDiffLines>>(
       (previous) =>
         pairedRows().get(fileProps.view) ?? (desktop() && collapsed() ? previous : undefined) ?? [],
@@ -166,8 +163,12 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
         return props.active !== false && !collapsed();
       },
       get lines() {
-        gapRevision();
-        return source().parsed?.lines ?? [];
+        const current = source();
+        if (collapsed() && current.hasParsed === false) {
+          return [];
+        }
+        sourceGapRevision(current);
+        return current.parsed?.lines ?? [];
       },
       get file() {
         return fileProps.view.file;
@@ -176,7 +177,6 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
         return rows();
       },
     });
-    // A retained source has one immutable file path across metadata refreshes.
     onSettled(() => {
       const path = file().path;
       registerFileElement(path, fileElement, () => fileToggle);
@@ -184,7 +184,7 @@ export function createSessionDiffFileView(bindings: SessionDiffViewBindings) {
     });
     const path = () => splitPath(file().path);
     const intrinsicSize = () => {
-      gapRevision();
+      sourceGapRevision(source());
       return `auto ${Math.max(80, Math.min(12_000, (source().parsed?.lines.length ?? 2) * 19))}px`;
     };
     const statusLabel = () => FILE_STATUS_LABELS[file().status] ?? FILE_STATUS_LABELS.modified;

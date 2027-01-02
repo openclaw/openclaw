@@ -402,8 +402,6 @@ public struct OpenClawWatchAppStatus: Codable, Sendable, Equatable {
 public struct OpenClawWatchAppSnapshotMessage: Codable, Sendable, Equatable {
     public var type: OpenClawWatchPayloadType
     public var gatewayStatus: OpenClawWatchAppStatus
-    // iPhone and Watch updates are staggered; keep encoding the shipped text fields
-    // until every supported Watch build decodes semantic statuses.
     public var gatewayStatusText: String
     public var gatewayConnected: Bool
     public var agentName: String
@@ -488,7 +486,6 @@ public struct OpenClawWatchAppSnapshotMessage: Codable, Sendable, Equatable {
         snapshotId: String? = nil,
         chatDeliveryContext: OpenClawWatchChatDeliveryContext? = nil)
     {
-        // Preserve the shipped source API while producers migrate to semantic statuses.
         self.init(
             gatewayStatus: OpenClawWatchAppStatus.decodeLegacyGateway(
                 text: gatewayStatusText,

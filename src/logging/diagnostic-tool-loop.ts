@@ -1,5 +1,4 @@
-/** Tool-loop diagnostic logging and trusted tool.loop event emission. */
-import type { ToolRepeatVerdict } from "../../packages/agent-core/src/tool-repeat-guard.js";
+import type { AgentLoopConfig } from "../../packages/agent-core/src/types.js";
 import {
   areDiagnosticsEnabledForProcess,
   emitInternalDiagnosticEvent as emitDiagnosticEvent,
@@ -49,13 +48,12 @@ function logToolLoopAction(
   markActivity();
 }
 
-/** One `tool.loop` record per repeat-guard note (warn) or stop (block). */
 export function toolRepeatDiagnostics({
   sessionKey,
   sessionId,
   agentId,
-}: SessionRef & { agentId?: string }): (verdict: ToolRepeatVerdict) => void {
-  return ({ kind, toolName, count }) => {
+}: SessionRef & { agentId?: string }): NonNullable<AgentLoopConfig["onToolRepeat"]> {
+  return ({ kind, toolName, count }, turnEnded) => {
     const stop = kind === "stop";
     logToolLoopAction({
       sessionKey,
@@ -66,7 +64,11 @@ export function toolRepeatDiagnostics({
       level: stop ? "critical" : "warning",
       action: stop ? "block" : "warn",
       detector: "tool_repeat",
-      message: stop ? "repeat limit reached; turn ended" : "redirect note added",
+      message: !stop
+        ? "redirect note added"
+        : turnEnded
+          ? "repeat limit reached; turn ended"
+          : "repeat limit reached; call blocked",
     });
   };
 }

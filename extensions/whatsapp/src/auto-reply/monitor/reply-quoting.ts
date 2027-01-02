@@ -7,18 +7,23 @@ export function createWhatsAppReplyQuoting(
   context: Pick<FinalizedMsgContext, "ReplyToId" | "ReplyToIdFull">,
   { correlationId, replyToMode }: { correlationId?: string; replyToMode?: ReplyToMode },
 ) {
+  const sourceId = normalizeOptionalString(correlationId);
   const swipeReplyTarget =
     normalizeOptionalString(context.ReplyToId) || normalizeOptionalString(context.ReplyToIdFull)
-      ? normalizeOptionalString(correlationId)
+      ? sourceId
       : undefined;
+  const queuedMode = replyToMode ?? (swipeReplyTarget ? "first" : undefined);
   return {
     durableTarget(payload: ReplyPayload, kind: ReplyDispatchKind) {
       return replyToMode === "off" || payload.replyToId === null
         ? null
         : (normalizeOptionalString(payload.replyToId) ??
-            (kind === "final" ? swipeReplyTarget : undefined) ??
+            (kind === "final" && replyToMode !== "batched" ? swipeReplyTarget : undefined) ??
             null);
     },
-    queuedOriginFirstReplyToId: replyToMode === undefined ? swipeReplyTarget : undefined,
+    queuedOriginReply:
+      sourceId && (queuedMode === "first" || queuedMode === "all")
+        ? ({ source: "implicit", replyToId: sourceId, mode: queuedMode } as const)
+        : undefined,
   };
 }

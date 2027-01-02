@@ -85,6 +85,7 @@ it.each([false, true])("isolates webhook update IDs (polling offset: %s)", (hasP
         });
       const abort = new AbortController();
       const provider = monitorTelegramProvider({
+        channelRuntime: createPluginRuntimeMock().channel,
         token,
         config: {},
         useWebhook: true,

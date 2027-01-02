@@ -89,12 +89,14 @@ const PARTIAL_EFFECT = 1 as import("@trycua/cua-driver").ActionEffect;
 const VALUE_READBACK_EVIDENCE = 0 as import("@trycua/cua-driver").ActionEvidenceKind;
 
 export function platformActions(platform: NodeJS.Platform): ComputerUseV2ActionName[] {
-  return COMPUTER_USE_V2_ACTION_NAMES.filter(
+  const actions: ComputerUseV2ActionName[] = COMPUTER_USE_V2_ACTION_NAMES.filter(
     (action) =>
       action !== "hold_key" &&
       action !== "wait" &&
       (platform === "linux" || (action !== "left_mouse_down" && action !== "left_mouse_up")),
   );
+  actions.push("run_steps");
+  return actions;
 }
 
 function boundedItems<T>(items: T[]): { items: T[]; truncated: number } {
@@ -202,16 +204,27 @@ export async function callWindowTool(
 ): Promise<CuaToolResult> {
   const callGeneration = driver.generation;
   const stateWasCurrent = state.generation === callGeneration;
-  const result = await driver.callTool(name, args, signal);
+  const result: CuaToolResult = await driver.callTool(name, args, signal);
   if (stateWasCurrent && driver.generation !== callGeneration) {
     adoptGeneration(state, driver.generation);
     throw new Error("COMPUTER_STALE_OBSERVATION: computer driver generation changed during action");
   }
   adoptGeneration(state, driver.generation);
-  // The SDK also puts successful diagnostic codes in errorCode.
+  if (
+    name === "run_steps" &&
+    result.isError &&
+    (result.structuredContent || result.structuredJson) &&
+    typeof projectedToolDetails(result, name).failed_step === "number"
+  ) {
+    return result;
+  }
   const refusalCode =
     (result.isError ? result.errorCode : undefined) ?? structuredRefusalCode(result);
   if (result.isError || refusalCode) {
+    if (name === "run_steps") {
+      const { code, recovery } = stepFailure(refusalCode);
+      throw new Error(`COMPUTER_REFUSED_${code}: ${recovery}`);
+    }
     if (
       refusalCode &&
       [
@@ -243,7 +256,6 @@ function structuredRefusalCode(result: CuaToolResult): string | undefined {
       ? refusal.code
       : undefined;
   } catch {
-    // Malformed optional refusal metadata cannot supply a refusal code.
     return undefined;
   }
 }
@@ -260,9 +272,7 @@ export function projectedToolDetails(result: CuaToolResult, tool: string): Recor
     if (isRecord(value)) {
       return value;
     }
-  } catch {
-    // Malformed JSON is reported by the driver error below.
-  }
+  } catch {}
   throw new Error(`COMPUTER_DRIVER_ERROR: ${tool} returned invalid structuredContent`);
 }
 
@@ -396,6 +406,15 @@ export function windowObservation(
   });
   const details: Record<string, unknown> = {
     coordinateSpace: "image-pixels",
+    ...(typeof structured.tree_markdown === "string"
+      ? {
+          displayText: structured.tree_markdown
+            .split("\n")
+            .filter((row) => /^\s*- (?!\[)/.test(row))
+            .join("\n")
+            .slice(0, 8192),
+        }
+      : {}),
     ...(typeof structured.total_element_count === "number"
       ? { totalElementCount: structured.total_element_count }
       : {}),
@@ -414,7 +433,6 @@ export function windowObservation(
     ...action,
     observation: {
       kind: "window",
-      // CUA zoom returns JPEG with width/height; window snapshots use screenshot_* fields.
       ...observationImage(
         result,
         structured[options.fromZoom ? "width" : "screenshot_width"],
@@ -426,6 +444,69 @@ export function windowObservation(
     ...(!action.escalation && structured.escalation && typeof structured.escalation === "object"
       ? { escalation: { recommended: "window-pixel", reasonCode: "ax_tree_unavailable" } }
       : {}),
+  };
+}
+
+function stepFailure(code: unknown) {
+  switch (code) {
+    case "unverified_focus":
+      return {
+        code,
+        recovery: "Typing stopped after a click. Check the new view and target the intended field.",
+      };
+    case "background_unavailable":
+    case "background_occluded":
+    case "off_space_or_ax_unresolved":
+      return { code, recovery: "Check the window, then use a single foreground action if needed." };
+    case "no_focused_text_input":
+      return { code, recovery: "Focus a text field before typing." };
+    case "type_text_incomplete":
+      return { code, recovery: "Read the text field and enter only the missing text." };
+    case "desktop_locked":
+      return { code, recovery: "Ask the user to unlock the desktop before continuing." };
+    case "not_found":
+    case "ambiguous":
+    case "not_addressable":
+    case "stale_element_token":
+    case "element_outside_target_window":
+      return {
+        code,
+        recovery: "Read the window again and choose a current element or pixel target.",
+      };
+    default:
+      return { code: "step_failed", recovery: "Check the window before continuing." };
+  }
+}
+
+export function windowStepsResult(
+  result: CuaToolResult,
+  state: CuaFrameState,
+  windowRef: string,
+  window: { pid: number; windowId: number },
+  stoppedAt: number,
+): ComputerActResult {
+  const batch = projectedToolDetails(result, "run_steps");
+  const ran = !result.isError && batch.ok === true;
+  const failed = ran ? stoppedAt : batch.failed_step;
+  const code = ran
+    ? "unverified_focus"
+    : Array.isArray(batch.steps) && typeof failed === "number"
+      ? asOptionalRecord(batch.steps[failed])?.code
+      : batch.code;
+  const receipt =
+    typeof failed === "number" && failed >= 0
+      ? { failedStep: failed + 1, ...stepFailure(code) }
+      : {};
+  const observed = asOptionalRecord(asOptionalRecord(batch.observation)?.state);
+  const view =
+    observed?.pid === window.pid && observed.window_id === window.windowId
+      ? windowObservation({ ...result, structuredContent: observed, images: [] }, state, windowRef)
+      : undefined;
+  return {
+    ...view,
+    ok: ran && stoppedAt < 0,
+    effect: "unverifiable",
+    details: { ...view?.details, executed: batch.executed, ...receipt },
   };
 }
 

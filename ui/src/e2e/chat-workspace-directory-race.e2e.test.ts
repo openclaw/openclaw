@@ -47,7 +47,6 @@ suite.define(() => {
         });
         await originalFile.waitFor();
 
-        // A removed or renamed directory returns a successful listing without browser.
         const refreshedRoot = {
           ...rootListing,
           browser: {
@@ -154,7 +153,6 @@ suite.define(() => {
         },
         { match: { path: "" } },
       );
-      // This new root entry proves the held response committed before selection is checked.
       await rail.getByRole("button", { name: "refreshed-root", exact: true }).waitFor();
       const row = rail.getByRole("button", { name: "reports/inventory.csv", exact: true });
       await row.waitFor();

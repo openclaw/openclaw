@@ -22,13 +22,14 @@ export default {
       guests: "Couldn’t confirm that OpenClaw changed guest mode. Select Refresh to check.",
       handleRequired:
         "OpenClaw didn’t add the account. Enter an X handle with up to 15 letters, numbers, or underscores.",
-      budget: "The X API budget is spent. Paid lookups can resume at {time}.",
+      budget:
+        "This lookup would exceed the X API budget. Select Refresh after {time} to check the budget.",
     },
     notices: {
       added: "Account added. Its mentions can now receive replies.",
       removed: "Stored entry removed. Any other allowlist source still applies.",
       guestsBlocked:
-        "Guest mode is on. Complete the setup below before guests can receive replies.",
+        "Guest mode is on, but guests can’t receive replies yet. Check the setup message under Guest mode.",
       guestsOn:
         "Guest mode is on. Guest replies use the configured repository restrictions and limits.",
       guestsOff: "Guest mode is off. Only maintainers can receive replies.",
@@ -48,7 +49,8 @@ export default {
       label: "X API spend",
       today: "Today (UTC)",
       cycle: "Billing cycle since {date}",
-      exhausted: "X API budget reached. Paid requests resume at {time}.",
+      exhausted:
+        "The X API budget is limiting paid requests. Select Refresh after {time} to check the budget.",
     },
     allowlist: {
       account: "Account",
@@ -68,7 +70,7 @@ export default {
       verifiedThrough:
         "Verified through {repo}. To enable yourself, add your X handle to your GitHub profile.",
       profileSetup: "Profile setup",
-      stale: "Sync is stale.",
+      stale: "GitHub verification isn’t up to date.",
       neverSynced: "No successful sync yet.",
       lastSync: "Last successful sync: {time}.",
       lastGoodSetActive: "The last good set remains active.",
@@ -82,7 +84,7 @@ export default {
       empty: "No GitHub-derived accounts yet.",
     },
     footer: {
-      guestsBlocked: "Guest replies are blocked until the setup above is complete.",
+      guestsBlocked: "Guests can’t receive replies yet. Check Guest mode for what’s missing.",
       guestsOn: "Allowlisted users are maintainers. Other users receive limited guest replies.",
       guestsOff: "Guest mode is off. Only allowlisted maintainers receive replies.",
     },

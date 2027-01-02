@@ -25,7 +25,7 @@ scenario:
     - docs/gateway/logging.md
     - docs/gateway/opentelemetry.md
     - docs/gateway/prometheus.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - Dockerfile
     - docker-compose.yml

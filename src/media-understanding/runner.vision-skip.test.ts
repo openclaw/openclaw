@@ -13,6 +13,7 @@ import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
 import type { ImageCompressionModelPolicy } from "../media/web-media.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
+import { withTestDir } from "../test-helpers/temp-dir.js";
 import { MediaAttachmentCache } from "./attachments.cache.js";
 import { mediaModels } from "./media-config.test-support.js";
 import type { ImageDescriptionRequest, MediaUnderstandingProvider } from "./provider-types.js";
@@ -20,6 +21,7 @@ import { runMediaFixture } from "./runner-case.test-support.js";
 import { runProviderEntry } from "./runner.entries.js";
 import { resolveAutoImageModel } from "./runner.js";
 import { withMediaFixture } from "./runner.test-utils.js";
+import { describeImageFile } from "./runtime.js";
 
 type TestCatalogEntry = Pick<ModelDefinitionConfig, "id" | "name" | "input"> & { provider: string };
 
@@ -106,7 +108,6 @@ function activateProvider(
     source: "test",
     provider,
   });
-  // The capability resolver mock reads this registry directly, without a loader cache key.
   setActivePluginRegistry(registry);
   return buildProviderRegistry(undefined, cfg);
 }
@@ -215,6 +216,73 @@ describe("automatic media selection", () => {
   beforeEach(() => {
     catalog = [];
   });
+
+  it.each(["PNG", "PNG with an inferred provider", "PDF", "oversized PDF", "denied PNG"])(
+    "classifies an extensionless %s before calling the default image model",
+    async (kind) => {
+      await withTestDir({ prefix: "openclaw-extensionless-image-" }, async (root) => {
+        const inferred = kind === "PNG with an inferred provider";
+        const accepted = kind === "PNG" || inferred;
+        const buffer =
+          accepted || kind === "denied PNG"
+            ? createSolidPngBuffer(2, 2, { r: 24, g: 96, b: 208 })
+            : Buffer.from("%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
+        const filePath = path.join(root, "receipt");
+        await fs.writeFile(filePath, buffer);
+        const cfg: OpenClawConfig = {
+          agents: { defaults: { imageModel: { primary: "file-vision/vision" } } },
+        };
+        if (inferred) {
+          cfg.tools = {
+            media: {
+              image: { maxBytes: 16 },
+              models: [{ provider: "file-vision", model: "vision", maxBytes: buffer.length }],
+            },
+          };
+        } else if (kind === "oversized PDF") {
+          cfg.tools = { media: { image: { maxBytes: 16 } } };
+        } else if (kind === "denied PNG") {
+          cfg.tools = { media: { image: { scope: { default: "deny" } } } };
+        }
+        const describeImage = vi.fn(async (_request: ImageDescriptionRequest) => ({
+          text: plantedVisionSentinel,
+          model: "vision",
+        }));
+        activateProvider(cfg, imageProvider("file-vision", describeImage));
+        discover.mockClear();
+
+        const getBuffer = vi.spyOn(MediaAttachmentCache.prototype, "getBuffer");
+        try {
+          const result = await describeImageFile({ filePath, cfg, agentDir: root });
+          if (kind === "denied PNG") {
+            expect(getBuffer).not.toHaveBeenCalled();
+            expect(discover).not.toHaveBeenCalled();
+          }
+          if (!accepted) {
+            expect(result).toMatchObject({
+              text: undefined,
+              decision: { outcome: "no-attachment" },
+            });
+            expect(describeImage).not.toHaveBeenCalled();
+            return;
+          }
+          expect(result).toMatchObject({
+            text: plantedVisionSentinel,
+            provider: "file-vision",
+            model: "vision",
+          });
+          expect(describeImage).toHaveBeenCalledWith(
+            expect.objectContaining({ buffer, fileName: "receipt", mime: "image/png" }),
+          );
+          expect(discover).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ key: "mediaUnderstandingProviders" }),
+          );
+        } finally {
+          getBuffer.mockRestore();
+        }
+      });
+    },
+  );
 
   it("resolves explicit image defaults when fallback discovery is unavailable", async () => {
     discover.mockImplementation(() => {
@@ -425,28 +493,45 @@ it("uses explicit image models even when the active model supports vision", asyn
   expect(ctx.Body).not.toContain("attachment limit reached");
 });
 
-it("lets per-request image prompts override entry prompts", async () => {
-  let seenPrompt: string | undefined;
+it("does not pass the image server's authorization to a different model endpoint", async () => {
+  const baseUrl = "https://fallback.example";
+  const describeImage = describeSentinel();
+  const result = await runImage({
+    cfg: imageConfig([{ provider: "ollama", model: "vision", capabilities: ["image"], baseUrl }]),
+    config: {
+      baseUrl: "https://vision.example",
+      headers: { Authorization: "Bearer vision-only" },
+      request: { auth: { mode: "authorization-bearer", token: "vision-only" } },
+    },
+    providerRegistry: imageRegistry(imageProvider("ollama", describeImage)),
+  });
+  expectImageOutput(result, "ollama", "vision");
+  const [request] = describeImage.mock.calls[0]!;
+  expect(request).toHaveProperty("requestEndpoint.baseUrl", baseUrl);
+  expect(request).not.toHaveProperty("requestEndpoint.headers.Authorization");
+});
+
+it("uses the requested image prompt and timeout ahead of the model entry", async () => {
+  const describeImage = describeSentinel();
   const result = await runImage({
     cfg: imageConfig([
       {
         provider: "openrouter",
         model: "google/gemini-2.5-flash",
         prompt: "entry prompt",
+        timeoutSeconds: 10,
         capabilities: ["image"],
       },
     ]),
-    providerRegistry: imageRegistry(
-      imageProvider("openrouter", async ({ prompt, model }) => {
-        seenPrompt = prompt;
-        return { text: "request prompt ok", model };
-      }),
-    ),
-    request: { prompt: "Use this request prompt" },
+    providerRegistry: imageRegistry(imageProvider("openrouter", describeImage)),
+    request: { prompt: "Use this request prompt", timeoutMs: 120_123 },
     activeModel: activeVisionModel,
   });
   expect(result.decision.outcome).toBe("success");
-  expect(seenPrompt).toBe("Use this request prompt");
+  expect(describeImage.mock.calls[0]?.[0]).toMatchObject({
+    prompt: "Use this request prompt",
+    timeoutMs: 120_123,
+  });
 });
 
 it("skips malformed image defaults and runs providerless fallbacks on their configured provider", async () => {
@@ -581,7 +666,7 @@ describe("image resizing", () => {
     maxBytes?: number;
     policy?: ImageCompressionModelPolicy;
   };
-  async function setupProvider(source: Buffer, options: ImageFixtureOptions = {}) {
+  async function setupProvider(source: Buffer, options: ImageFixtureOptions) {
     imagePolicy
       .mockReset()
       .mockResolvedValue(options.policy ?? { maxSidePx: 1600, preferredSidePx: 1400 });
@@ -675,7 +760,7 @@ describe("image resizing", () => {
   );
 });
 
-describe("apply registry lifetime", () => {
+describe("media provider registry lifetime", () => {
   const activeModel = { provider: "usage-proxy", model: "gpt-5.4" };
   const registryBuild = vi.fn();
   const visionConfig: OpenClawConfig = {
@@ -722,6 +807,67 @@ describe("apply registry lifetime", () => {
     catalog = [{ ...catalogModel(activeModel.provider, activeModel.model), input: [...input] }];
     await apply(imageContext(audio), cfg);
     expect(registryBuild).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["current", "cancelled", "revoked"])(
+    "uses the uploaded file on registry failure only for an active turn (%s)",
+    async (state) => {
+      const { withAudioUploadPrompt } = await import("../agents/audio-upload-fallback.js");
+      const controller = new AbortController();
+      const stop = new Error("stopped");
+      let current = true;
+      registryBuild.mockImplementation(() => {
+        if (state === "cancelled") {
+          controller.abort(stop);
+        }
+        if (state === "revoked") {
+          current = false;
+        }
+        throw new Error("registry build failed");
+      });
+      const url = "media://inbound/recording.wav";
+      const upload = {
+        url,
+        contentType: "audio/wav",
+        nativeAudio: true,
+        audioUpload: true,
+        audioCaption: "DISPLAY ONLY",
+      } as const;
+      const pending = withAudioUploadPrompt({ prompt: "listen", media: [upload] }, [upload], {
+        provider: activeModel.provider,
+        modelId: activeModel.model,
+        config: configWithModels(["audio"]),
+        signal: controller.signal,
+        assertCurrent() {
+          if (!current) {
+            throw stop;
+          }
+        },
+      });
+      if (state === "current") {
+        const result = await pending;
+        expect(result.prompt).toContain(url);
+        expect(result.prompt).not.toContain("DISPLAY ONLY");
+      } else {
+        await expect(pending).rejects.toBe(stop);
+      }
+      expect(registryBuild).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("hands local images to native vision without discovering providers", async () => {
+    const result = await describeImageFile({
+      filePath: "/tmp/screenshot.png",
+      mime: "image/png",
+      cfg: visionConfig,
+      activeModel,
+    });
+    expect(result.decision).toMatchObject({
+      outcome: "skipped",
+      nativeVisionActive: true,
+      attachmentDispositions: { 0: { kind: "handed-to-native-vision" } },
+    });
+    expect(registryBuild).not.toHaveBeenCalled();
   });
 
   it("rejects apply on registry failure without partially recording decisions", async () => {

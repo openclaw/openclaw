@@ -1,7 +1,7 @@
 import { captureSessionEntryView } from "../config/sessions/session-entry-view.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { readParticipantPublicationAuthority } from "./github-publication-participation.js";
-import { prepareGitHubPublicationRequesterV2 } from "./github-publication-requester.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
 type Request = Pick<
@@ -9,7 +9,6 @@ type Request = Pick<
   "client" | "context" | "signal" | "sessionMutationAuthorization"
 >;
 
-/** Only exact-session participant publication can use the retained principal instead of a human socket. */
 export async function prepareParticipantPublicationRead(
   options: Request,
   params: { sessionKey: string; agentId?: string },
@@ -45,7 +44,7 @@ export async function prepareParticipantPublicationRead(
       archivedAt: loaded.entry.archivedAt ?? null,
     };
     const view = captureSessionEntryView(session, ["sessionId", "lifecycleRevision", "archivedAt"]);
-    const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+    const admitted = await admitGitHubPublicationRequester(session, { request: options });
     resources.defer(admitted.release);
     const assertCurrent = () => {
       assertInvocation();

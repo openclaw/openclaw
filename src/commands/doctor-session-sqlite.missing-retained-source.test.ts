@@ -3,6 +3,7 @@ import path from "node:path";
 import { expect, it } from "vitest";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { messageEvent } from "../config/sessions/transcript-message.test-support.js";
 import { readDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { readDeferredPluginSessionImport } from "../infra/deferred-plugin-session-sources.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
@@ -11,12 +12,8 @@ import { seedDeferredPluginSessionSource } from "./doctor-session-sqlite.deferre
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
 import { noteSessionTranscriptHealth } from "./doctor-session-transcripts.js";
 
-const message = (id: string, parentId: string | null, content = id) => ({
-  type: "message",
-  id,
-  parentId,
-  message: { role: "user", content },
-});
+const message = (id: string, parentId: string | null, content = id) =>
+  messageEvent(id, parentId, { role: "user", content });
 
 it.each(["import", "recover"] as const)(
   "%s settles a missing retained primary only when its recorded bytes match canonical history",
@@ -24,7 +21,13 @@ it.each(["import", "recover"] as const)(
     await withOpenClawTestState({ label: "missing-retained-primary" }, async (state) => {
       const { cfg, scope, storePath } = await seedDeferredPluginSessionSource(state, "default");
       const run = (importMode: "import" | "recover") =>
-        runDoctorSessionSqlite({ cfg, env: state.env, allAgents: true, mode: importMode });
+        runDoctorSessionSqlite({
+          cfg,
+          env: state.env,
+          allAgents: true,
+          mode: importMode,
+          integrityCheck: "quick",
+        });
       const repairCodes = async () =>
         (await run(mode)).targets.flatMap(({ issues }) => issues.map(({ code }) => code));
       const readTranscript = () => loadTranscriptEventsSync({ ...scope, sessionId: "legacy-kept" });
@@ -39,13 +42,11 @@ it.each(["import", "recover"] as const)(
       const canonical = readTranscript();
       expect(canonical).toHaveLength(11);
       fs.unlinkSync(transcript);
-      // Match the reported shape: a diagnostic pointer survives without its primary.
       fs.writeFileSync(
         transcript.replace(/\.jsonl$/, ".trajectory-path.json"),
         '{"traceSchema":"openclaw-trajectory-pointer","runtimeFile":"missing.trajectory.jsonl"}',
       );
 
-      // The same row count cannot prove the missing content; leave its receipt active.
       const transcriptScope = { ...scope, sessionKey: "agent:main:kept", sessionId: "legacy-kept" };
       await replaceTranscriptEvents(transcriptScope, [
         canonical[0]!,

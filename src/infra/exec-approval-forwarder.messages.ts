@@ -190,7 +190,8 @@ export function buildForwardedSystemAgentPendingPayload(params: {
     approvalSlug: params.request.id.slice(0, 8),
     text: [
       "🛠️ OpenClaw change requires approval",
-      `Change: ${request.request.description}`,
+      "Change:",
+      formatFencedCodeBlock(request.request.description),
       ...(request.request.agentId ? [`Agent: ${request.request.agentId}`] : []),
       `ID: ${request.id}`,
       `Expires in: ${expiresIn}s`,

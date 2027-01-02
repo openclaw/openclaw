@@ -23,7 +23,6 @@ import { acknowledgeNodeInvokeRequestForTest } from "./test-helpers.node-invoke.
 installGatewayTestHooks({ scope: "suite" });
 
 async function expectNoForwardedInvoke(hasInvoke: () => boolean): Promise<void> {
-  // Yield a couple of macrotasks so any accidental async forwarding would fire.
   await setImmediate();
   await setImmediate();
   expect(hasInvoke()).toBe(false);
@@ -149,7 +148,6 @@ describe("node.invoke approval bypass", () => {
     for (const ws of sockets.splice(0)) {
       ws.close();
     }
-    // The operator result can arrive before the node's acknowledgement settles.
     const results = (await Promise.all(acknowledgements.splice(0))).flat();
     results.push(...(await Promise.allSettled(nodes.splice(0).map((node) => node.stopAndWait()))));
     const failures = results.flatMap((result) =>
@@ -429,7 +427,6 @@ describe("node.invoke approval bypass", () => {
     );
 
     const approvalId = await requestAllowOnceApproval(wsApprover, "echo hi", nodeId);
-    // Separate caller connection simulates per-call clients.
     const invoke = await invokeApprovedRun(wsCaller, nodeId, approvalId, {
       approvalDecision: "allow-always",
       injected: "nope",

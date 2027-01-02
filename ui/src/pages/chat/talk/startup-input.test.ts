@@ -2,57 +2,37 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { waitForFast } from "../../../test-helpers/wait-for.ts";
+import { audioFixture as microphone } from "./input.test-support.ts";
 import type { RealtimeTalkTransportContext } from "./shared.ts";
 
-const transports = vi.hoisted(
+const Transport = vi.hoisted(
   () =>
-    [] as Array<{
-      context: RealtimeTalkTransportContext;
-      stop: ReturnType<typeof vi.fn>;
-    }>,
+    class {
+      constructor(
+        _session: unknown,
+        readonly context: RealtimeTalkTransportContext,
+      ) {
+        transports.push(this);
+      }
+      start = async () => "ready" as const;
+      stop = vi.fn(() => this.context.input.stop());
+    },
 );
-
-function transportFixture(context: RealtimeTalkTransportContext) {
-  const stop = vi.fn(() => context.input.stop());
-  transports.push({ context, stop });
-  return { start: async () => "ready" as const, stop };
-}
-
-vi.mock("./webrtc.ts", () => ({
-  WebRtcSdpRealtimeTalkTransport: vi.fn(function (
-    _session: unknown,
-    context: RealtimeTalkTransportContext,
-  ) {
-    return transportFixture(context);
-  }),
+const transports: InstanceType<typeof Transport>[] = [];
+vi.mock("./webrtc.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./webrtc.ts")>()),
+  WebRtcSdpRealtimeTalkTransport: Transport,
 }));
-vi.mock("./google-live.ts", () => ({
-  GoogleLiveRealtimeTalkTransport: vi.fn(function (
-    _session: unknown,
-    context: RealtimeTalkTransportContext,
-  ) {
-    return transportFixture(context);
-  }),
+vi.mock("./google-live.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./google-live.ts")>()),
+  GoogleLiveRealtimeTalkTransport: Transport,
 }));
-vi.mock("./gateway-relay.ts", () => ({
-  GatewayRelayRealtimeTalkTransport: vi.fn(function (
-    _session: unknown,
-    context: RealtimeTalkTransportContext,
-  ) {
-    return transportFixture(context);
-  }),
+vi.mock("./gateway-relay.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-relay.ts")>()),
+  GatewayRelayRealtimeTalkTransport: Transport,
 }));
 
 import { RealtimeTalkSession } from "./session.ts";
-
-function microphone() {
-  const track = Object.assign(new EventTarget(), { stop: vi.fn() });
-  const stream = {
-    getTracks: () => [track],
-    getAudioTracks: () => [track],
-  } as unknown as MediaStream;
-  return { track, stream };
-}
 
 const sessions: RealtimeTalkSession[] = [];
 function sessionFor(request: ReturnType<typeof vi.fn>) {

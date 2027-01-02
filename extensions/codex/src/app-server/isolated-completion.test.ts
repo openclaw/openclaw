@@ -101,6 +101,33 @@ describe("runCodexIsolatedCompletion", () => {
     });
   });
 
+  it.each([
+    { command: "operator-codex", preferred: true, requiresRelay: false },
+    { command: "operator-codex", preferred: false, requiresRelay: true },
+    { command: undefined, preferred: true, requiresRelay: true },
+  ])(
+    "handles observer sampling with command=$command preferred=$preferred",
+    async ({ command, preferred, requiresRelay }) => {
+      const streamParams = { maxTokens: 300, temperature: 0.2 };
+      await runCodexIsolatedCompletion(
+        {
+          ...createParams(),
+          purpose: "session-observer",
+          streamParams,
+          streamParamsMode: preferred ? "preferred" : undefined,
+        },
+        { pluginConfig: { appServer: { command } } },
+      );
+      expectCall(mocks.runBoundedTurn, {
+        profile: "openai:test",
+        authRequirement: "subscription",
+        isolation: "private-stdio",
+        requireInferenceRoute: requiresRelay,
+        streamParams: requiresRelay ? streamParams : undefined,
+      });
+    },
+  );
+
   it("forwards prepared profile auth without also selecting a profile", async () => {
     const preparedAuth = {
       kind: "profile",

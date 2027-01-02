@@ -169,9 +169,12 @@ it.each([
       .prepare("UPDATE worker_environments SET resource_receipt_json = ? WHERE environment_id = ?")
       .run(encoded, environmentId);
     database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
-    await expect(createWorkerEnvironmentStore({ database })).rejects.toThrow(
-      /resource (receipt|identity)/,
-    );
+    store = await createWorkerEnvironmentStore({ database });
+    expect(store.listForDisplay()).toMatchObject({
+      environments: [],
+      unreadable: [{ kind: "unreadable", environmentId }],
+    });
+    expect(() => store.get(environmentId)).toThrow(/resource-owner.*repair/);
     await closeOpenClawStateDatabaseAsync();
     expect(
       offline

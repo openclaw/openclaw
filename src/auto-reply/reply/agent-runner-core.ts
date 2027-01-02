@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasSessionAutoModelFallbackProvenance } from "../../agents/agent-scope.js";
 import { hasVisibleCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { renderOverloadCause } from "../../agents/failover/user-copy.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import {
@@ -17,6 +17,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import type { TypingMode } from "../../config/types.js";
 import { logVerbose } from "../../globals.js";
+import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import {
@@ -24,6 +25,7 @@ import {
   runAfterReplyOperationClear,
 } from "../../sessions/session-controller.js";
 import { getSessionControllerEntryForOperation } from "../../sessions/session-controller.state.js";
+import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
 import {
   type DeliveryContext,
@@ -43,6 +45,7 @@ import type {
   ReplyAgentTurnContext,
   RuntimeFallbackAttempt,
 } from "./agent-runner-execution.types.js";
+import type { ReplyFailureAudience } from "./agent-runner-failure-audience.js";
 import {
   buildKnownAgentRunFailureReplyPayload,
   buildTerminalAgentRunFailureReplyPayload,
@@ -63,6 +66,8 @@ import type { ReplySteeringIntent } from "./reply-steering-intent.js";
 import { resolveRoutedDeliveryThreadId } from "./routed-delivery-thread.js";
 import { resolveSourceReplyVisibilityPolicy } from "./source-reply-delivery-mode.js";
 import type { TypingController } from "./typing.js";
+
+const replyFailureLog = createSubsystemLogger("auto-reply/reply-failure");
 export const BLOCK_REPLY_SEND_TIMEOUT_MS = 15_000;
 
 export function scheduleFollowupDrainAfterReplyOperationClear(params: {
@@ -72,7 +77,6 @@ export function scheduleFollowupDrainAfterReplyOperationClear(params: {
 }): void {
   runAfterReplyOperationClear(params.operation, (admissionSessionId) => {
     const completedSessionId = params.operation.sessionId;
-    // Same-key sessions in other physical stores may retain their own dedupe mailbox.
     scheduleFollowupDrain(
       params.queueKey,
       params.runFollowup,
@@ -112,27 +116,19 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  // Local skips retain old failure reasons, not evidence of a new backend attempt.
-  if (
+  // A raw diagnostic can be local, and 503 can be synthesized from the overload reason.
+  const hasConfirmedOverload =
     selectedAttempts.length > 0 &&
-    selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
-    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim())
-  ) {
-    if (
-      selectedAttempts.every(({ reason }) =>
-        ["timeout", "server_error", "overloaded", "tls_certificate"].includes(reason),
-      )
-    ) {
-      primary = `⚠️ I couldn't reach the configured model backend ${selected}. `;
-    } else if (
-      selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
-    ) {
-      primary = `⚠️ The configured model backend ${selected} responded but produced no usable reply. `;
-    }
-  }
+    selectedAttempts.every(
+      ({ reason, status, errorIsProviderDiagnostic }) =>
+        reason === "overloaded" && status === 529 && errorIsProviderDiagnostic === true,
+    ) &&
+    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim());
+  const primary = hasConfirmedOverload
+    ? renderOverloadCause(selected)
+    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
   return markReplyPayloadForSourceSuppressionDelivery({
-    text: `${primary}Fallback used ${active}, but it produced no visible reply.`,
+    text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,
   });
 }
@@ -177,13 +173,15 @@ export function resolveReplyRunDeliveryContext(
   ) {
     return undefined;
   }
+  const replyRoute = resolveEffectiveReplyRoute({
+    ctx: params.sessionCtx,
+    entry: params.sessionEntry,
+  });
   return normalizeDeliveryContext({
-    ...resolveEffectiveReplyRoute({
-      ctx: params.sessionCtx,
-      entry: params.sessionEntry,
-    }),
+    ...replyRoute,
     threadId: resolveRoutedDeliveryThreadId({
       ctx: params.sessionCtx,
+      replyChannel: replyRoute.channel,
       sessionKey: params.sessionCtx.SessionKey ?? params.sessionKey,
     }),
   });
@@ -207,6 +205,7 @@ export async function resolveTerminalReplyDelivery(params: {
   blockReplyPipeline?: BlockReplyPipeline | null;
   directBlockDeliveries?: DirectBlockDelivery[];
   minimumAssistantMessageIndex?: number;
+  refusedAssistantMessageIndex?: number;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   sourceReplyDeliveryState?: ReplyDeliveryState;
 }): Promise<ReplyDeliveryState> {
@@ -216,7 +215,11 @@ export async function resolveTerminalReplyDelivery(params: {
   ) {
     return params.sourceReplyDeliveryState;
   }
-  const { blockReplyPipeline, minimumAssistantMessageIndex = 0 } = params;
+  const {
+    blockReplyPipeline,
+    minimumAssistantMessageIndex = 0,
+    refusedAssistantMessageIndex,
+  } = params;
   if (params.sourceReplyDeliveryState === undefined) {
     await blockReplyPipeline?.flush({ force: true });
   }
@@ -224,19 +227,22 @@ export async function resolveTerminalReplyDelivery(params: {
     params.resolveReplyDelivery,
     minimumAssistantMessageIndex,
     (error) => logVerbose(`reply delivery observation failed; retaining custody: ${String(error)}`),
+    refusedAssistantMessageIndex,
   );
   if (sourceDelivery === "delivered") {
     return sourceDelivery;
   }
-  // Runtime facts can miss host-owned block/direct sends. Their terminal
-  // receipts still confirm delivery or retain custody before recovery.
   let pending =
     sourceDelivery === "pending" ||
-    blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(minimumAssistantMessageIndex) === true;
+    blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(
+      minimumAssistantMessageIndex,
+      refusedAssistantMessageIndex,
+    ) === true;
   for (const delivery of params.directBlockDeliveries ?? []) {
+    const messageIndex = getReplyPayloadMetadata(delivery.payload)?.assistantMessageIndex ?? 0;
     if (
-      (getReplyPayloadMetadata(delivery.payload)?.assistantMessageIndex ?? 0) <
-        minimumAssistantMessageIndex ||
+      messageIndex < minimumAssistantMessageIndex ||
+      messageIndex >= (refusedAssistantMessageIndex ?? Infinity) ||
       !isReplyPayloadTerminalContent(delivery.payload)
     ) {
       continue;
@@ -246,7 +252,10 @@ export async function resolveTerminalReplyDelivery(params: {
     }
     pending ||= hasBlockReplyDeliveryCustody(delivery);
   }
-  return blockReplyPipeline?.didStreamTerminalReply?.(minimumAssistantMessageIndex)
+  return blockReplyPipeline?.didStreamTerminalReply?.(
+    minimumAssistantMessageIndex,
+    refusedAssistantMessageIndex,
+  )
     ? "delivered"
     : pending
       ? "pending"
@@ -258,7 +267,6 @@ export function resolveFallbackOriginModel(params: {
   fallbackStateEntry?: SessionEntry;
   runtimeModelSelection?: ModelRef;
 }): { provider: string; model: string; persistedAutoFallback: boolean } {
-  // Runtime-owned selection is not a fallback from the caller's nominal model.
   if (params.runtimeModelSelection) {
     return { ...params.runtimeModelSelection, persistedAutoFallback: false };
   }
@@ -312,7 +320,6 @@ export async function refreshSessionEntryFromStore(params: {
       undefined,
       params.reader,
     );
-    // Completion may refresh facts, but only admission can adopt a replacement generation.
     if (
       !latestEntry ||
       (params.expectedGeneration &&
@@ -339,11 +346,13 @@ export async function handleReplyAgentRunError(
     resolveVisibleReplyDelivery: () => Promise<boolean>;
     replyExpectation: ReplyExpectation;
     userTurnAccepted?: boolean;
+    onObservedReplyDelivery?: () => Promise<void> | void;
     replyOperation: ReplyOperation;
     resolvedVerboseLevel: VerboseLevel;
     returnWithQueuedFollowupDrain: <T>(value: T) => T;
     sessionCtx: TemplateContext;
     config?: OpenClawConfig;
+    audience?: ReplyFailureAudience;
   },
 ): Promise<ReplyPayload | undefined> {
   const {
@@ -358,10 +367,7 @@ export async function handleReplyAgentRunError(
   if (isReplyOperationSuperseded(replyOperation)) {
     return {};
   }
-  if (
-    replyOperation.result?.kind === "aborted" &&
-    replyOperation.result.code === "aborted_by_user"
-  ) {
+  if (replyOperation.result?.kind === "aborted") {
     return returnWithQueuedFollowupDrain({});
   }
   if (resolveReplyOperationAbortReason(replyOperation, error) === "restart") {
@@ -375,11 +381,26 @@ export async function handleReplyAgentRunError(
       isError: true,
     });
   }
+  if (
+    replyOperation.sourceReplyDelivered &&
+    !replyOperation.result &&
+    !replyOperation.abortSignal.aborted
+  ) {
+    replyOperation.fail("run_failed", error);
+    replyFailureLog.warn("an error after the delivered answer was not shown in the chat");
+    try {
+      await context.onObservedReplyDelivery?.();
+    } catch (observerError) {
+      logVerbose(`observed reply delivery callback failed: ${String(observerError)}`);
+    }
+    return returnWithQueuedFollowupDrain(undefined);
+  }
   const knownFailurePayload = buildKnownAgentRunFailureReplyPayload({
     err: error,
     config: context.config,
     sessionCtx,
     resolvedVerboseLevel,
+    audience: context.audience,
   });
   if (knownFailurePayload) {
     replyOperation.fail("run_failed", error);
@@ -393,8 +414,6 @@ export async function handleReplyAgentRunError(
     );
   }
   replyOperation.fail("run_failed", error);
-  // Keep the followup queue moving even when an unexpected exception escapes
-  // the run path; the caller still receives the original error.
   returnWithQueuedFollowupDrain(undefined);
   throw error;
 }
@@ -422,6 +441,7 @@ export async function cleanupReplyAgentRun(context: {
     typing,
   } = context;
 
+  markReplyRunStep(replyOperation, "source-admission-release");
   try {
     await releaseSourceAdmission?.();
   } catch (error) {
@@ -429,6 +449,7 @@ export async function cleanupReplyAgentRun(context: {
       `failed to release reply admission for ${sessionKey ?? "unknown"}: ${String(error)}`,
     );
   }
+  markReplyRunStep(replyOperation, "reply-operation-completion");
   if (shouldDrainQueuedFollowupsAfterClear) {
     scheduleFollowupDrainAfterReplyOperationClear({
       operation: replyOperation,
@@ -441,13 +462,10 @@ export async function cleanupReplyAgentRun(context: {
   }
   blockReplyPipeline?.stop();
   typing.markRunComplete();
-  // Early exits may never reach dispatcher onIdle, leaving typing's other half open.
-  // The typing controller seals cleanup, so repeated completion is safe.
   typing.markDispatchIdle();
 }
 
 export type RunReplyAgentParams = ReplyAgentTurnContext & {
-  /** Absent only for legacy callers, which retain fresh incoming-policy checks. */
   steeringIntent?: ReplySteeringIntent;
   queueKey: string;
   resolvedQueue: QueueSettings;

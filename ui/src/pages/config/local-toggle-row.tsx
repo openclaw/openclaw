@@ -8,11 +8,9 @@ registerEnglishCatalog(registerPreferencesEnglish);
 
 export function LocalToggleRow(props: {
   config: ConfigProps;
-  /** The browser preference the row edits; its setting ID is `local.<preference>`. */
   preference:
     | "chatShowTaskProgress"
     | "chatCollapseTaskProgress"
-    | "composerHoldToRecord"
     | "sidebarLiveActivity"
     | "sessionDeleteConfirm"
     | "lobsterPetVisits"
@@ -24,6 +22,13 @@ export function LocalToggleRow(props: {
   onAct?: (enabled: boolean) => void;
 }) {
   const setting = (): SettingIdentifier => `local.${props.preference}`;
+  const openedFromProgressMenu = () =>
+    (props.preference === "chatShowTaskProgress" ||
+      props.preference === "chatCollapseTaskProgress") &&
+    document.location.hash === "#local.chatShowTaskProgress" &&
+    new URLSearchParams(document.location.search).get("from") === "task-progress";
+  let input: HTMLInputElement | undefined;
+  let preserveFocus = false;
   return (
     <SettingsToggleRow
       setting={setting()}
@@ -35,7 +40,43 @@ export function LocalToggleRow(props: {
         </>
       }
       checked={props.config[props.preference]}
-      onChange={(enabled) => props.config.onAppearanceChange({ [props.preference]: enabled })}
+      inputRef={(element) => (input = element)}
+      onFocus={(event) => {
+        if (
+          event.target === event.currentTarget &&
+          props.preference === "chatShowTaskProgress" &&
+          openedFromProgressMenu()
+        ) {
+          input?.focus({ preventScroll: true });
+        }
+      }}
+      onFocusOut={(event) => {
+        const control = input;
+        if (!preserveFocus || !control || event.target !== control) {
+          return;
+        }
+        preserveFocus = false;
+        if (event.relatedTarget === null) {
+          queueMicrotask(() => {
+            if (
+              control.isConnected &&
+              !control.disabled &&
+              document.activeElement === document.body
+            ) {
+              control.focus({ preventScroll: true });
+            }
+          });
+        }
+      }}
+      onChange={(enabled) => {
+        if (input && document.activeElement === input && openedFromProgressMenu()) {
+          preserveFocus = true;
+          requestAnimationFrame(() => {
+            preserveFocus = false;
+          });
+        }
+        props.config.onAppearanceChange({ [props.preference]: enabled });
+      }}
       onAct={(enabled) => props.onAct?.(enabled)}
       disabled={props.disabled}
     />

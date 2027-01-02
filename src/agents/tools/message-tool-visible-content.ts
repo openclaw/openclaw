@@ -4,6 +4,7 @@ import {
   hasInboundMetadataSentinel,
   stripInboundMetadata,
 } from "../../auto-reply/reply/strip-inbound-meta.js";
+import { isSilentReplyText } from "../../auto-reply/tokens.js";
 import {
   getBootEchoContextForSession,
   stripBootEchoFromOutboundText,
@@ -12,6 +13,7 @@ import { parseJsonMessageParam } from "../../infra/outbound/message-action-param
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { stripFormattedReasoningMessage } from "../../shared/text/formatted-reasoning-message.js";
 import { stripReasoningTagsFromText } from "../../shared/text/reasoning-tags.js";
+import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { stripInternalRuntimeContext } from "../internal-runtime-context.js";
 import { readStringArrayParam, readToolStringParam } from "./common.js";
 
@@ -21,13 +23,10 @@ export function normalizeEscapedLineBreaksForVisibleText(text: string): string {
   if (!text.includes("\\")) {
     return text;
   }
-  // The send path turns literal "\n" sequences into line breaks later; match
-  // that before privacy stripping so escaped delimiter lines cannot bypass it.
   return text.replace(ESCAPED_LINE_BREAKS, "\n");
 }
 
 function sliceLiteralPollBody(literal: string, start: number, end: number): string {
-  // Map the formatter's two UTF-16 boundaries back across the decoded escapes.
   let literalStart = start;
   let literalEnd = end;
   for (const match of literal.matchAll(ESCAPED_LINE_BREAKS)) {
@@ -172,8 +171,6 @@ function sanitizePresentationTextFields(
                 delete sanitizedAction.url;
                 sanitizedButton.action = sanitizedAction;
               } else {
-                // Explicit typed actions own the control. If sanitization removes
-                // the target, legacy shadow fields must not become active fallbacks.
                 delete sanitizedButton.action;
                 delete sanitizedButton.value;
                 delete sanitizedButton.url;
@@ -220,16 +217,29 @@ function readStructuredAttachmentMediaParam(value: unknown): string | undefined 
       continue;
     }
     for (const key of ["media", "mediaUrl", "path", "filePath", "fileUrl", "url"]) {
-      // Preserve eager alias reads; earlier content must not hide a later accessor error.
       media = readToolStringParam(attachment, key) || media;
     }
   }
   return media;
 }
 
+const SEND_TEXT_FIELDS = ["message", "text", "content", "caption", "SendMessage"] as const;
+
+export function hasNoReplyControlToken(params: Record<string, unknown>): boolean {
+  return SEND_TEXT_FIELDS.some((field) => {
+    const value = params[field];
+    return (
+      typeof value === "string" &&
+      isSilentReplyText(
+        parseInlineDirectives(value, { stripAudioTag: true, stripReplyTags: true }).text,
+      )
+    );
+  });
+}
+
 export function hasSanitizedSendPayloadContent(params: Record<string, unknown>): boolean {
   let text: string | undefined;
-  for (const field of ["message", "text", "content", "caption", "SendMessage"]) {
+  for (const field of SEND_TEXT_FIELDS) {
     const value = typeof params[field] === "string" ? params[field] : "";
     if (value.trim()) {
       text = value;
@@ -245,7 +255,6 @@ export function hasSanitizedSendPayloadContent(params: Record<string, unknown>):
     interactive: params.interactive,
     location: params.location,
   });
-  // Inline buffers are staged by the outbound media owner after sanitization.
   return hasPayload || Boolean(readToolStringParam(params, "buffer"));
 }
 
@@ -257,7 +266,6 @@ export function sanitizeMessageToolVisiblePayload(
   let suppressedVisiblePayloadReason: VisibleTextSuppressionReason | undefined;
   const filterVisibleText = (text: string) => {
     const sanitized = sanitizeUserVisibleToolTextResult(text, bootPromptForSession);
-    // Keep sanitizing after suppression; the first reason only labels the outcome.
     suppressedVisiblePayloadReason ??= sanitized.suppressionReason;
     return sanitized.text;
   };

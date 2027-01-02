@@ -23,14 +23,8 @@ export { DiscordError, isUnknownDiscordVoiceStateError, RateLimitError } from ".
 
 export type RequestClientOptions = {
   baseUrl?: string;
-  /** Complete versioned REST base supplied by the Discord endpoint override. */
   apiBaseUrl?: string;
   signal?: AbortSignal;
-  /**
-   * Originating invocation cancellation. Drops queued work that was never
-   * issued and stops retry waits; requests already dispatched settle normally
-   * so a successful write is never reported as unsent.
-   */
   callerSignal?: AbortSignal;
   timeout?: number;
   queueRequests?: boolean;
@@ -56,9 +50,6 @@ const defaultOptions = {
   queueRequests: true,
 };
 
-// Cap the REST response body well above any legitimate Discord JSON payload
-// (bulk message/member fetches stay in the low hundreds of KB) so a controlled
-// or hijacked endpoint cannot flood the body into an unbounded buffer (OOM).
 const DISCORD_REST_RESPONSE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const GZIP_MAGIC = [0x1f, 0x8b] as const;
 
@@ -104,11 +95,21 @@ function coerceResponseBody(raw: string): unknown {
   }
 }
 
+export function resolveDiscordWaitSignal({
+  signal,
+  callerSignal,
+}: Pick<RequestClientOptions, "signal" | "callerSignal">) {
+  return signal && callerSignal
+    ? AbortSignal.any([signal, callerSignal])
+    : (callerSignal ?? signal);
+}
+
 export class RequestClient {
   readonly options: NormalizedRequestClientOptions;
   protected token: string;
   protected customFetch: DiscordEndpointRuntime["fetch"] | undefined;
   private readonly guardedEndpoint: boolean;
+  private readonly waitSignal?: AbortSignal;
   private scheduler: RestScheduler<RequestDispatchData>;
 
   constructor(token: string, options?: RequestClientOptions) {
@@ -124,6 +125,7 @@ export class RequestClient {
     this.customFetch = resolvedOptions?.fetch;
     this.guardedEndpoint = endpoint !== undefined;
     this.options = normalizeRequestClientOptions(resolvedOptions);
+    this.waitSignal = resolveDiscordWaitSignal(this.options);
     this.scheduler = new RestScheduler<RequestDispatchData>(
       async (request) =>
         await this.executeRequest(
@@ -163,8 +165,6 @@ export class RequestClient {
     params: { data?: RequestData; query?: RequestQuery },
   ): Promise<unknown> {
     const routeKey = createRouteKey(method, path);
-    // A shared scheduler can drain under another caller's async context. Capture
-    // both host action and read authority before queueing or rate-limit retries.
     const assertActionAuthority = captureDiscordRequestAuthority();
     const assertReadAuthority = captureChannelReadAuthority();
     const effect = captureEffectAuthority();
@@ -174,8 +174,7 @@ export class RequestClient {
           assertReadAuthority?.();
         }
       : assertReadAuthority;
-    const callerSignal = this.options.callerSignal;
-    callerSignal?.throwIfAborted();
+    this.waitSignal?.throwIfAborted();
     assertCurrent?.();
     if (!this.options.queueRequests) {
       return await this.executeRequest(method, path, params, routeKey, assertCurrent, effect);
@@ -186,7 +185,7 @@ export class RequestClient {
       priority: getRequestPriority(method, path),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
-      ...(callerSignal ? { signal: callerSignal } : {}),
+      ...(this.waitSignal ? { signal: this.waitSignal } : {}),
     });
   }
 

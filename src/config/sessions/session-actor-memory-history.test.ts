@@ -5,7 +5,11 @@ import type {
   SessionActorMemoryHistoryQuery,
   SessionActorMemoryHistoryReads,
 } from "./session-actor-memory-history-contract.js";
-import { mutateMemory, readMemory } from "./session-actor-memory-publication.test-support.js";
+import {
+  commitMemory,
+  mutateMemory,
+  readMemory,
+} from "./session-actor-memory-publication.test-support.js";
 import { createMemorySessionActorOwner } from "./session-actor-memory.js";
 import { transcriptTurnCommand } from "./session-actor-transcript.test-support.js";
 import type { InternalSessionEntry } from "./types.js";
@@ -114,6 +118,98 @@ async function fixture(events: unknown[], entry: Partial<InternalSessionEntry> =
 }
 
 describe("memory actor history", () => {
+  const appendAnchor = async (events: unknown[], event: ReturnType<typeof message>) => {
+    const { storage } = await fixture(events);
+    const { message: payload, ...envelope } = event;
+    const outcome = await mutateMemory(storage, "session.metadata.append", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      event: envelope,
+      message: { messageJson: JSON.stringify(payload), cwd: "/synthetic", validateTurn: false },
+      options: {},
+    });
+    assert(outcome.kind === "committed" && outcome.value.snapshot.ok);
+    const result = outcome.value.snapshot.value.result;
+    return result && "anchor" in result ? result.anchor : undefined;
+  };
+  const plainHistory = [
+    message("first", null, "user", "First"),
+    message("second", "first", "assistant", "Second"),
+  ];
+
+  it("stamps the display seq when every visible history row is a message", async () => {
+    expect(
+      await appendAnchor(plainHistory, message("third", "second", "user", "Third")),
+    ).toMatchObject({ activeMessagePosition: 2, displaySeq: 3 });
+  });
+
+  it.each([
+    {
+      name: "a visible compaction",
+      events: [...plainHistory, compaction("second", "first")],
+      next: message("third", "compact", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 4 },
+    },
+    {
+      name: "a reset",
+      events: [
+        ...plainHistory,
+        {
+          type: "reset",
+          id: "reset",
+          parentId: "second",
+          reason: "new",
+          timestamp: "2026-10-11T00:00:01.000Z",
+        },
+      ],
+      next: message("third", "reset", "user", "Third"),
+      expected: { activeMessagePosition: 2, displaySeq: 2 },
+    },
+  ])("stamps the history seq after $name", async ({ events, next, expected }) => {
+    const anchor = await appendAnchor(events, next);
+    expect(anchor).toMatchObject(expected);
+    const { read } = await fixture([...events, next]);
+    expect(await read("count", {})).toBe(expected.displaySeq);
+  });
+
+  it("returns the append anchor with each fresh worker transcript row", async () => {
+    const { storage } = await fixture(plainHistory);
+    const workerInput = {
+      role: "user" as const,
+      content: "Worker input",
+      timestamp: 3,
+      idempotencyKey: "worker-input",
+    };
+    const { result } = await commitMemory(storage, "session.workerTranscript.commit", {
+      scope: { agentId: "main", storePath, sessionKey, sessionId },
+      receipt: {
+        environmentId: "worker-env",
+        sessionId,
+        runEpoch: 1,
+        seq: 1,
+        requestHash: "a".repeat(64),
+      },
+      batch: {
+        lifecycleRevision: undefined,
+        requestedBaseLeafId: "second",
+        recoverPersistedBatch: false,
+        messages: [workerInput],
+        cwd: "/synthetic",
+      },
+      preparedMessages: [workerInput],
+    });
+    assert(result.ok, "Expected the worker batch to commit");
+    expect(result.messages).toEqual([
+      expect.objectContaining({
+        appended: true,
+        anchor: expect.objectContaining({
+          entryId: result.messages[0]?.messageId,
+          activeMessagePosition: 2,
+          displaySeq: 3,
+        }),
+      }),
+    ]);
+  });
+
   it("selects retained message owners across memory branches and keeps an empty selection empty", async () => {
     const { read } = await fixture([
       message("root", null, "user", "Question"),
@@ -185,6 +281,8 @@ describe("memory actor history", () => {
     expect(await read("count", {})).toBe(2);
     const current = await read("recent", { options: { maxMessages: 10, captureReadWindow: true } });
     expect(messageIds(current.messages)).toEqual(["reset", "current"]);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["current"]);
     const historical = await read("around-id", {
       options: {
         messageId: "reset",
@@ -211,6 +309,20 @@ describe("memory actor history", () => {
       }),
     ).toEqual({ found: false, oversized: false });
     expect(await read("by-id", { messageId: "old-answer" })).toMatchObject({ found: true, seq: 2 });
+    const messageIdsToRead = ["current", "old-user", "missing", "reset"];
+    const batch = await read("by-ids", {
+      batch: { messageIds: messageIdsToRead, options: { historyVisibility: {} } },
+    });
+    expect([...batch.groups()].flat()).toMatchObject([
+      {
+        found: true,
+        seq: 2,
+        historyContext: { precedingMessage: { __openclaw: { id: "reset" } } },
+      },
+      { found: true, seq: 1, message: { content: "Before reset" } },
+      { found: false },
+      { found: true, seq: 1 },
+    ]);
     if (isRecord(current.messages[1])) {
       current.messages[1].content = "caller mutation";
     }
@@ -280,26 +392,122 @@ describe("memory actor history", () => {
     await expect(read("hydrate", { maxEventBytes: 1024 })).rejects.toThrow("too large to export");
   });
 
-  it("keeps history readable across oversized rows while retaining exact and source limits", async () => {
+  it.each(
+    Array.from({ length: 8 }, (_, mask) =>
+      [false, true].map((closed) => ({ mask, closed })),
+    ).flat(),
+  )(
+    "preserves history across oversized mask $mask with closed=$closed",
+    async ({ mask, closed }) => {
+      const identities = ["before", "middle", "after"];
+      const roles = ["user", "assistant", "user"];
+      const contents = identities.map((id, index) =>
+        mask & (1 << index) ? id[0]!.repeat(8 * 1024 * 1024 + index + 1) : `Small ${id}`,
+      );
+      const { read } = await fixture([
+        ...identities.map((id, index) =>
+          message(id, identities[index - 1] ?? null, roles[index]!, contents[index]!),
+        ),
+        ...(closed
+          ? [
+              {
+                type: "reset",
+                id: "reset",
+                parentId: "after",
+                reason: "new",
+                timestamp: "2026-10-11T00:00:01.000Z",
+              },
+              message("current", "reset", "user", "Current"),
+            ]
+          : []),
+      ]);
+      const expectPage = (messages: readonly unknown[], count = 3) => {
+        expect(messageIds(messages)).toEqual(identities.slice(0, count));
+        messages.forEach((value, index) => {
+          assert(isRecord(value) && isRecord(value["__openclaw"]));
+          expect(value.role).toBe(roles[index]);
+          if (mask & (1 << index)) {
+            expect(value.content).toEqual([
+              { type: "text", text: "[chat.history omitted: message too large]" },
+            ]);
+            expect(value["__openclaw"]).toMatchObject({ truncated: true, reason: "oversized" });
+          } else {
+            expect(value.content).toBe(contents[index]);
+            expect(value["__openclaw"].truncated).toBeUndefined();
+            expect(value["__openclaw"].reason).toBeUndefined();
+          }
+        });
+        expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(8 * 1024 * 1024);
+      };
+      if (closed) {
+        expectPage(
+          (
+            await read("around-id", {
+              options: {
+                messageId: "reset",
+                closedResetInterval: true,
+                direction: "older",
+                maxMessages: 3,
+              },
+            })
+          ).messages,
+        );
+      } else {
+        expectPage(
+          (await read("recent", { options: { maxMessages: 3, maxBytes: 16 * 1024 * 1024 } }))
+            .messages,
+        );
+        expectPage((await read("page", { options: { offset: 0, maxMessages: 3 } })).messages);
+      }
+      for (const [index, messageId] of identities.entries()) {
+        expectPage(
+          (
+            await read("around-id", {
+              options: { messageId, maxMessages: 3, ...(closed ? { direction: "older" } : {}) },
+            })
+          ).messages,
+          closed ? index + 1 : 3,
+        );
+        const exact = await read("by-id", { messageId });
+        assert(exact.found && !exact.oversized && isRecord(exact.message));
+        expect(exact.message.role).toBe(roles[index]);
+        expect(exact.message.content).toBe(contents[index]);
+        expect(isRecord(exact.message["__openclaw"]) && exact.message["__openclaw"].truncated).toBe(
+          undefined,
+        );
+      }
+      if (!closed && mask !== 0) {
+        await expect(read("source", { options: { mode: "page" } })).rejects.toThrow(
+          "Chat history message exceeds the 8388608-byte page limit",
+        );
+      } else {
+        expect(messageIds((await read("source", { options: { mode: "page" } })).messages)).toEqual(
+          closed ? ["reset", "current"] : identities,
+        );
+      }
+    },
+  );
+
+  it("retains artifact, media and stale-window recovery across an oversized row", async () => {
     const content = "x".repeat(8 * 1024 * 1024);
     const { read } = await fixture([
       message("before", null, "user", "Before"),
       message("large", "before", "assistant", content),
       message("after", "large", "user", "After"),
     ]);
-    const pages = [
-      await read("recent", { options: { maxMessages: 3, maxBytes: 16 * 1024 * 1024 } }),
-      await read("page", { options: { offset: 0, maxMessages: 3 } }),
-      await read("around-id", { options: { messageId: "large", maxMessages: 3 } }),
-    ];
-    for (const page of pages) {
-      expect(messageIds(page.messages)).toEqual(["before", "large", "after"]);
-      expect(page.messages[1]).toMatchObject({
-        content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
-        __openclaw: { truncated: true, reason: "oversized" },
-      });
-      expect(Buffer.byteLength(JSON.stringify(page.messages))).toBeLessThan(8 * 1024 * 1024);
-    }
+    expect(await read("visitor-source", { purpose: "artifacts" })).toMatchObject({
+      messages: [
+        { seq: 1, message: { content: "Before" } },
+        {
+          seq: 2,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
+          },
+        },
+        { seq: 3, message: { content: "After" } },
+      ],
+    });
     const older = await read("page", { options: { offset: 1, maxMessages: 2 } });
     expect(messageIds(older.messages)).toEqual(["before", "large"]);
     expect(
@@ -317,18 +525,11 @@ describe("memory actor history", () => {
       windowReset: true,
       hasOverreadContext: false,
     });
-    const exact = await read("by-id", { messageId: "large" });
-    expect(
-      exact.found && !exact.oversized && isRecord(exact.message) && exact.message.content,
-    ).toBe(content);
     const media = await read("page", {
       options: { offset: 1, maxMessages: 1, maxBytes: 16 * 1024 * 1024 },
     });
     expect(messageIds(media.messages)).toEqual(["large"]);
     expect(media.messages[0]).toMatchObject({ content });
-    await expect(read("source", { options: { mode: "page" } })).rejects.toThrow(
-      "Chat history message exceeds the 8388608-byte page limit",
-    );
   });
 
   it("honors explicit anchor-page byte bounds near the display ceiling", async () => {
@@ -409,6 +610,11 @@ describe("memory actor history", () => {
       admission: { ...anchor, role: "user", logicalTurnId: "turn" },
     });
     expect(ids(admitted.snapshot.events)).not.toContain("new");
+    const batch = await read("by-ids", {
+      admission: { ...anchor, role: "user", logicalTurnId: "turn" },
+      batch: { messageIds: ["old", "new"], options: {} },
+    });
+    expect([...batch.groups()].flat()).toMatchObject([{ found: true }, { found: false }]);
   });
 });
 
@@ -531,6 +737,8 @@ describe("memory actor history facts", () => {
       answer,
     ]);
     expect(history.snapshot.boundarySeq).toBe(5);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["answer"]);
     const accounting = await read("accounting", {
       options: { includeByteSize: true, includeUsage: true },
     });

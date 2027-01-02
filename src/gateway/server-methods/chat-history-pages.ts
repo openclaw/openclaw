@@ -18,9 +18,8 @@ import { encodeChatHistoryResponsePage } from "../chat-history-response-page.js"
 import { resolveCurrentUserProfileDisplay } from "../current-user-profile-display.js";
 import { createSessionActorTranscriptReader } from "../session-transcript-memory-reader.js";
 import * as sessionTranscriptReaders from "../session-transcript-readers.js";
+import { readSessionMessagesByIdsAsync } from "../session-transcript-readers.js";
 
-// History workers do not inherit the Gateway environment, so resolve Claude's
-// projects root (including CLAUDE_CONFIG_DIR) here.
 function prepareChatHistoryParams<Params extends ChatHistoryPageParams>(input: Params): Params {
   return getCliSessionBinding(input.entry, "claude-cli")?.sessionId
     ? { ...input, cliHistoryProjectsDir: resolveClaudeCliProjectsDir() }
@@ -111,7 +110,7 @@ async function readChatHistoryPageUnprojected(
     isIncognitoSessionKey(params.canonicalKey)
   ) {
     const page = await readChatHistoryPageKernel(params, {
-      readers: sessionTranscriptReaders,
+      readers: { ...sessionTranscriptReaders, readSessionMessagesByIdsAsync },
       resolveCurrentUserProfileDisplay,
       resolveCronJobName: () => undefined,
     });
@@ -150,7 +149,6 @@ export type ChatHistoryMessageProjector = {
   project: (messages: unknown[]) => Promise<unknown[]>;
 };
 
-/** Enrich only the admitted display copy, then budget the bytes actually sent. */
 export async function readChatHistoryPage(
   input: ChatHistoryPageParams,
   signal?: AbortSignal,

@@ -1,3 +1,4 @@
+import { formatCompactTokenCount } from "@openclaw/normalization-core";
 import { truncateToVisibleWidth, visibleWidth } from "../../../packages/terminal-core/src/ansi.js";
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { isRich as isRichTerminal } from "../../../packages/terminal-core/src/theme.js";
@@ -9,11 +10,7 @@ export const formatTokenK = (value?: number | null) => {
   if (!value || !Number.isFinite(value)) {
     return "-";
   }
-  // Provider context windows use decimal K, so 200000 must stay "200k".
-  if (value < 1000) {
-    return `${Math.round(value)}`;
-  }
-  return `${Math.round(value / 1000)}k`;
+  return formatCompactTokenCount(value, { thousandsPrecision: 0 });
 };
 
 export const isRich = (opts?: { json?: boolean; plain?: boolean }) =>

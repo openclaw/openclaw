@@ -44,7 +44,6 @@ function stripThreadTitleWrappers(raw: string): string {
   while (current && current !== previous) {
     previous = current;
     current = current.replace(/^["'`]+|["'`]+$/g, "").trim();
-    // Preserve separate spans ("*Plan* for *project*") while unwrapping nested emphasis.
     for (const marker of ["**", "__", "*", "_", "~~"]) {
       current = stripBalancedWrapper(current, marker);
     }
@@ -182,9 +181,7 @@ export async function maybeCreateDiscordAutoThread(
       if (existingThreadId) {
         return existingThreadId;
       }
-    } catch {
-      // Best effort only. A failed message refetch must not block creating the thread.
-    }
+    } catch {}
     return undefined;
   };
   try {

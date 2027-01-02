@@ -1,4 +1,16 @@
-export { createAbortError, racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+import { createAbortError as createRetryAbortError } from "../../packages/retry/src/index.js";
+
+export { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
+
+export function createAbortError(message: string, options?: ErrorOptions): Error {
+  const stackTraceLimit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  try {
+    return createRetryAbortError(message, options);
+  } finally {
+    Error.stackTraceLimit = stackTraceLimit;
+  }
+}
 
 export function isAbortError(error: unknown): boolean {
   if (!error || typeof error !== "object") {
@@ -16,7 +28,6 @@ export function isAbortError(error: unknown): boolean {
   }
 }
 
-/** Resolves on abort or when `until` settles; passing the source releases abandoned listeners. */
 export async function waitForAbortSignal(
   signal?: AbortSignal,
   until?: Promise<unknown>,

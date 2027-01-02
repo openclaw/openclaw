@@ -14,7 +14,9 @@ export type SandboxRegistryInsert = Insertable<DB["sandbox_registry_entries"]>;
 export type SandboxRegistryPrune = { now: number; idleHours: number; maxAgeDays: number };
 export type SandboxRegistryCleanupOperations = {
   "sandboxRegistry.finishRemoval": { input: SandboxRegistryEntry; output: void };
+  "sandboxRegistry.releaseLock": { input: SandboxRegistryLock; output: void };
 };
+export type SandboxRegistryLock = { containerName: string; owner: string };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
 /**
  * The live row a removal began on, with the runtime state that row held before the removal fence.
@@ -26,6 +28,8 @@ export type SandboxRegistryRemovalStart = {
   fenced: boolean;
 };
 export type SandboxRegistryOperations = {
+  "sandboxRegistry.acquireLock": { input: SandboxRegistryLock; output: boolean };
+  "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
   "sandboxRegistry.reserve": {
     input: SandboxRegistryEntry & SandboxStatePathGuard;
@@ -96,8 +100,6 @@ export function shouldPruneSandboxRegistryEntry(
   const lastUsed = asDateTimestampMs(entry.lastUsedAtMs) ?? 0;
   const created = asDateTimestampMs(entry.createdAtMs) ?? 0;
   return (
-    // Builders hold runtime-use custody during installation; abandoned builders
-    // must recover even when ordinary idle/age pruning is disabled.
     entry.sessionKey?.startsWith("worktree-dependencies:") === true ||
     (prune.idleHours > 0 && now - lastUsed > prune.idleHours * 60 * 60 * 1000) ||
     (prune.maxAgeDays > 0 && now - created > prune.maxAgeDays * 24 * 60 * 60 * 1000)
@@ -185,7 +187,6 @@ export function assertSandboxRegistryGenerationCurrent(
   }
 }
 
-/** Persistent admission and retirement consume the same durable removal fence. */
 export function assertSandboxRegistryPersistentExecCurrentInDatabase(
   db: EngineConnection,
   containerName: string,
@@ -323,7 +324,6 @@ export function writeSandboxRegistryInDatabase(
   }
 }
 
-// Activity stamps can advance without changing custody; all allocation facts must match.
 export function sameSandboxRegistryGeneration(
   current: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   expected: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
@@ -485,20 +485,24 @@ function normalizeSandboxRegistryEntry(entry: SandboxRegistryEntry): SandboxRegi
 function readRegistryRows(
   db: EngineConnection,
   kind: "container" | "browser",
-  filter?: { backendId: string; scopeKey: string },
+  filter?: { backendId?: string; scopeKey: string },
 ): SandboxRegistryRow[] {
   let query = getNodeSqliteKysely<SandboxRegistryDatabase>(db)
     .selectFrom("sandbox_registry_entries")
     .selectAll()
     .where("registry_kind", "=", kind);
-  if (filter) {
+  if (filter?.backendId !== undefined) {
     query = query
       .where("session_key", "=", filter.scopeKey)
       .where("backend_id", "=", filter.backendId);
+  } else if (filter) {
+    query = query.where((eb) =>
+      eb.or([eb("session_key", "=", filter.scopeKey), eb("session_key", "is", null)]),
+    );
   }
   return executeSqliteQuerySync(
     db,
-    filter
+    filter?.backendId !== undefined
       ? query
           .orderBy("last_used_at_ms", (order) => order.desc().nullsLast())
           .orderBy("container_name", "asc")
@@ -533,11 +537,17 @@ function readSandboxRegistryRowInDatabase(
 }
 
 export const sandboxRegistryReadOperations = {
-  "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
+  "sandboxRegistry.list": (
+    { workspaceDir, scopeKey }: { workspaceDir?: string; scopeKey?: string },
+    db: EngineConnection,
+  ) => ({
     type: "sandboxRegistry.list" as const,
-    entries: readRegistryRows(db, "container")
+    entries: readRegistryRows(db, "container", scopeKey === undefined ? undefined : { scopeKey })
       .map((row) => rowToContainerEntry(row, workspaceDir))
-      .filter((entry): entry is SandboxRegistryEntry => entry !== null),
+      .filter(
+        (entry): entry is SandboxRegistryEntry =>
+          entry !== null && (scopeKey === undefined || entry.sessionKey === scopeKey),
+      ),
   }),
   "sandboxRegistry.get": ({ containerName }: { containerName: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.get" as const,

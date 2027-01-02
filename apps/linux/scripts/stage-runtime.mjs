@@ -41,9 +41,15 @@ export async function stageWindowsRuntime(work, target, pin) {
     return false;
   }
   const download = async (name) => {
-    const response = await fetch(`https://github.com/openclaw/bun/releases/download/${encodeURIComponent(pin.tag)}/${encodeURIComponent(name)}`, {
-      signal: AbortSignal.timeout(300_000),
-    });
+    const url = `https://github.com/openclaw/bun/releases/download/${encodeURIComponent(pin.tag)}/${encodeURIComponent(name)}`;
+    const options = { signal: AbortSignal.timeout(300_000) };
+    let response = await fetch(url, options);
+    if (response.status === 618) {
+      // GitHub can serve a cached redirect whose release-asset JWT has expired.
+      await response.body?.cancel();
+      console.warn(`Bun ${name} download returned HTTP 618, requesting a fresh release redirect`);
+      response = await fetch(`${url}?t=${Date.now()}`, options);
+    }
     if (!response.ok) {
       throw new Error(`Bun ${name} download failed: HTTP ${response.status}`);
     }

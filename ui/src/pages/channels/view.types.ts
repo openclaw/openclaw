@@ -16,9 +16,18 @@ export type ChannelPairingPrompt = {
   request: ChannelsPairingRequest;
   notify: boolean;
   bootstrapCommandOwner: boolean;
+  linkProfileId: string | null;
 };
 
-/** What the last Save of one channel reported; only that channel's dialog shows it. */
+type ChannelPairingPromptPatch = Partial<
+  Pick<ChannelPairingPrompt, "notify" | "bootstrapCommandOwner" | "linkProfileId">
+>;
+
+export type ChannelPairingLinkTargets = {
+  selfProfileId: string | null;
+  people: ReadonlyArray<{ id: string; label: string }>;
+};
+
 export type ChannelSaveFeedback = { channelId: string } & (
   | { kind: "error"; message: string }
   | { kind: "conflict"; paths: Array<Array<string | number>> }
@@ -27,7 +36,6 @@ export type ChannelSaveFeedback = { channelId: string } & (
 );
 
 export type ChannelsProps = {
-  /** Unsaved form edits per channel; they reach the config only through Save. */
   configEdits: ChannelsState["configEdits"];
   savingChannel: string | null;
   savedChannel: string | null;
@@ -47,6 +55,7 @@ export type ChannelsProps = {
   pairingNotice: string | null;
   canManagePairing: boolean;
   canAdmin: boolean;
+  pairingLinkTargets: ChannelPairingLinkTargets | null;
   showAdvancedSettings: boolean;
   selectedChannel: string | null;
   onShowDetail: (channelId: string) => void;
@@ -59,9 +68,7 @@ export type ChannelsProps = {
   onPairingReviewAccount: (channel: string, accountId: string) => void;
   onPairingApprove: (request: ChannelsPairingRequest) => void;
   onPairingDismiss: (request: ChannelsPairingRequest) => void;
-  onPairingPromptChange: (
-    patch: Partial<Pick<ChannelPairingPrompt, "notify" | "bootstrapCommandOwner">>,
-  ) => void;
+  onPairingPromptChange: (patch: ChannelPairingPromptPatch) => void;
   onPairingPromptCancel: () => void;
   onPairingPromptConfirm: () => void;
   onWhatsAppStart: (force: boolean) => void | Promise<void>;
@@ -71,6 +78,5 @@ export type ChannelsProps = {
   onConfigPatch: (channelId: string, path: Array<string | number>, value: unknown) => void;
   onConfigSave: (channelId: string) => void;
   onConfigDiscard: (channelId: string) => void;
-  /** Keep the edits to fields changed elsewhere, or take the newer values; then save. */
   onConfigConflict: (channelId: string, choice: "keep" | "latest") => void;
 };

@@ -12,10 +12,8 @@ import {
 } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resolveStateDir } from "../config/paths.js";
-import {
-  resolveDaemonRuntimePinStorePath,
-  withDaemonRuntimePinStore,
-} from "../daemon/runtime-pin-store.js";
+import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
+import { withDaemonRuntimePinStore } from "../daemon/runtime-pin-store.js";
 import { runWithProcessCleanupBudget } from "../process/supervisor/cleanup-budget.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -247,7 +245,6 @@ it.each([false, true])(
       await closeOpenClawAgentDatabaseByPathAsync(agent.path);
       await executeExistingOpenClawStateRead({ env }, { type: "backup.runs" });
       expect(database.db.isOpen).toBe(true);
-      // Closed native scopes still retain physical identity custody until handoff.
       expect(control.db.isOpen).toBe(false);
       expect(agent.db.isOpen).toBe(false);
       for (const [location, descriptor] of descriptors) {
@@ -255,7 +252,6 @@ it.each([false, true])(
         expect(fsSync.fstatSync(descriptor).isFile()).toBe(true);
       }
       if (borrowed) {
-        // Startup's independent read can outlive its maintenance scope and stop budget.
         const read = borrowOpenClawStateDatabaseForAsyncRead(database.path);
         if (!read) {
           throw new Error("Expected a borrowed canonical native read.");
@@ -341,7 +337,6 @@ it.each(["root", "projection"])(
     const pathname = kind === "root" ? seed.lockPath : seed.stateLockPath;
     const record = JSON.parse(await fs.readFile(pathname, "utf8"));
     await seed.release();
-    // A dead PID alone must not authorize reclamation of a malformed record.
     const corrupt = JSON.stringify({ ...record, pid: 2_147_483_647, createdAt: 42 });
     await fs.writeFile(pathname, corrupt);
     await expect(acquireForTest(env, { timeoutMs: 0 })).rejects.toThrow();
@@ -354,7 +349,6 @@ it.each(["root", "projection"])(
         const access = await captureStateDatabaseAccess(databasePath);
         expect(captured).toBeDefined();
         captured!.assertCurrent();
-        // Preserve the acquisition token: exact payload bytes still bind custody.
         const held = fsSync.readFileSync(pathname, "utf8");
         fsSync.writeFileSync(pathname, held.replace(/"createdAt":\s*"[^"]*"/u, '"createdAt":42'));
         await expect(access.prepareAccess()).rejects.toThrow();
@@ -467,6 +461,15 @@ it.each([
   },
 );
 
+it("reports the recorded folder for a live Gateway lock without an explicit role", async () => {
+  const env = await makeEnv();
+  const { lockPath, configPath, stateDir } = resolveLockPath(env);
+  const owner = createLockPayload({ configPath, startTime: 111, port: 48789 });
+  await fs.writeFile(lockPath, JSON.stringify({ ...owner, stateDir }));
+  mockProcessIdentity(["openclaw-gateway"], 111);
+  expect((await readActiveGatewayLockIdentity(observation(env)))?.stateDir).toBe(stateDir);
+});
+
 it("serializes concurrent stale-lock reclamation", async () => {
   const env = await makeEnv();
   const { stateLockPath } = await writeLockFile(env, {}, true);
@@ -489,6 +492,32 @@ it("serializes concurrent stale-lock reclamation", async () => {
   }
   const nextLock = expectGatewayLock(await acquireForTest(env));
   await nextLock.release();
+});
+
+it("recovers a reused Windows PID whose start time takes longer than a second to read", async () => {
+  const env = await makeEnv();
+  const { stateLockPath } = await writeLockFile(env, {}, true);
+  mockProcessIdentity(null);
+  const readStartTime = vi
+    .mocked(gatewayLockProcessModule.readGatewayLockProcessStartTime)
+    .mockImplementation((_pid, _platform, timeoutMs) => (timeoutMs >= 1400 ? 222 : null));
+  const options = { ...observation(env, "win32"), requireInspection: true };
+
+  await withLock(env, { platform: "win32" }, async () => {});
+
+  await writeLockFile(env, {}, true);
+  await expect(readActiveGatewayLockIdentity({ ...options, timeoutMs: 5_000 })).resolves.toBe(
+    undefined,
+  );
+  expect(readStartTime.mock.lastCall?.[2]).toBeLessThanOrEqual(4_000);
+  await expect(
+    readActiveGatewayLockIdentity({ ...options, timeoutMs: 500 }),
+  ).rejects.toBeInstanceOf(GatewayLockError);
+  expect(readStartTime.mock.lastCall?.[2]).toBeLessThanOrEqual(500);
+
+  readStartTime.mockReturnValue(null);
+  await expectContention(env, { platform: "win32" });
+  await fs.access(stateLockPath);
 });
 
 it("preserves a fresh gateway lock that replaces the stale reclaim candidate", async () => {
@@ -670,6 +699,28 @@ it("bounds a live owner's wait at five minutes and names state ownership", async
   expect(elapsedMs).toBe(300_000);
   expect(sleep).toHaveBeenCalled();
 });
+
+it.each(["agent-embedded", "sqlite-maintenance"] as const)(
+  "tells restart health that the state owner is %s",
+  async (role) => {
+    const env = await makeEnv();
+    mockProcessIdentity(["openclaw", "gateway"]);
+    await withLock(env, { platform: "darwin", role, timeoutMs: 30 }, async () => {
+      const options = {
+        ...observation(env),
+        includeEmbedded: true,
+        requireInspection: true,
+      } as const;
+      await expect(readActiveGatewayLockIdentity(options)).resolves.toMatchObject({
+        pid: process.pid,
+        role: "agent-embedded",
+      });
+      await expect(
+        readActiveGatewayLockIdentity({ ...options, includeMaintenance: true }),
+      ).resolves.toMatchObject({ pid: process.pid, role });
+    });
+  },
+);
 
 it("observes embedded custody only when requested", async () => {
   const env = await makeEnv();

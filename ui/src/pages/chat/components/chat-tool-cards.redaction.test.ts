@@ -28,60 +28,26 @@ describe("tool-card source fidelity", () => {
   const numericSlashSecret = "1234/" + "Ab9Q".repeat(8) + "Ab9";
 
   it.each([
-    ["long URL hostname", `https://${secret}.example.test`, `https://${secret}.example.test`],
-    [
-      "numeric URL port",
-      `https://example.test:8080/path-${secret}`,
-      `https://example.test:8080/path-${secret}`,
-    ],
+    ["long URL hostname", `https://${secret}.example.test`],
+    ["numeric URL port", `https://example.test:8080/path-${secret}`],
     [
       "base64 payload with key-shaped suffix",
       `data:application/octet-stream;base64,AAAA/${secret}@`,
-      `data:application/octet-stream;base64,AAAA/${secret}@`,
     ],
-    ["URL fragment", `https://example.test/#${secret}`, `https://example.test/#${secret}`],
-    [
-      "adjacent Markdown label",
-      `https://example.test/[${secret}](target)`,
-      `https://example.test/[${secret}](target)`,
-    ],
-    [
-      "at-sign beyond query cutoff",
-      `https://example.test/path-${secret}?foo=@`,
-      `https://example.test/path-${secret}?foo=@`,
-    ],
-    [
-      "path ending in a version",
-      `https://example.test/${secret}@latest`,
-      `https://example.test/${secret}@latest`,
-    ],
-    [
-      "compact URLs after a query",
-      JSON.stringify([`${publicUrl}?safe=1`, publicUrl]),
-      JSON.stringify([`${publicUrl}?safe=1`, publicUrl]),
-    ],
+    ["URL fragment", `https://example.test/#${secret}`],
+    ["adjacent Markdown label", `https://example.test/[${secret}](target)`],
+    ["at-sign beyond query cutoff", `https://example.test/path-${secret}?foo=@`],
+    ["path ending in a version", `https://example.test/${secret}@latest`],
+    ["compact URLs after a query", JSON.stringify([`${publicUrl}?safe=1`, publicUrl])],
     [
       "URL in parenthesized query value",
       `https://example.test/?next=(https://example.test/path-${secret})`,
-      `https://example.test/?next=(https://example.test/path-${secret})`,
     ],
-    [
-      "userinfo before punctuation",
-      `https://name-${secret})@example.test`,
-      `https://name-${secret})@example.test`,
-    ],
-    [
-      "s3 numeric slash password",
-      `s3://user:${numericSlashSecret}@bucket`,
-      `s3://user:${numericSlashSecret}@bucket`,
-    ],
-    ["credential after URL", `${publicUrl} ${secret}`, `${publicUrl} ${secret}`],
-    [
-      "credential query",
-      `https://example.test/?access_token=${secret}`,
-      `https://example.test/?access_token=${secret}`,
-    ],
-  ])("preserves %s in the expanded tool input", async (_label, input, expected) => {
+    ["userinfo before punctuation", `https://name-${secret})@example.test`],
+    ["s3 numeric slash password", `s3://user:${numericSlashSecret}@bucket`],
+    ["credential after URL", `${publicUrl} ${secret}`],
+    ["credential query", `https://example.test/?access_token=${secret}`],
+  ])("preserves %s in the expanded tool input", async (_label, input) => {
     const container = document.createElement("div");
     await mountCard(
       {
@@ -93,6 +59,6 @@ describe("tool-card source fidelity", () => {
       { messageKey: "test-message", expanded: true, onToggleExpanded: vi.fn() },
       container,
     );
-    expect(container.querySelector(".chat-tool-msg-body")?.textContent).toContain(expected);
+    expect(container.querySelector(".chat-tool-msg-body")?.textContent).toContain(input);
   });
 });

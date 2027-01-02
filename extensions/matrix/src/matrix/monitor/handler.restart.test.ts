@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from "vitest";
 import { SqliteBackedMatrixSyncStore } from "../client/file-sync-store.js";
 import { matrixSyncResponse, useSyncStoreFixture } from "../client/sync-store.test-support.js";
 import { MatrixClient, type MatrixRawEvent } from "../sdk.js";
+import { createMatrixCryptoFacade } from "../sdk/crypto-facade.js";
+import { MatrixRecoveryKeyStore } from "../sdk/recovery-key-store.js";
+import { MatrixVerificationManager } from "../sdk/verification-manager.js";
 import { createMatrixIngressMonitor } from "./ingress.js";
 
 type Dispatch = Parameters<typeof createMatrixIngressMonitor>[0]["dispatch"];
@@ -37,10 +40,11 @@ describe("Matrix inbound restart recovery", () => {
       client,
       startupMs,
       queue: createQueue(),
+      shouldAwaitDecryption: async () => true,
       dispatch,
     });
     const unbind = await client.bindSyncIngress(monitor.admitSync);
-    return { ...monitor, store, unbind };
+    return { ...monitor, client, store, unbind };
   }
   async function closeDatabase() {
     await closeOpenClawStateDatabaseAsync();
@@ -102,7 +106,6 @@ describe("Matrix inbound restart recovery", () => {
     await first.store.flush();
     first.unbind();
     await first.stop();
-    // Shared retention prunes completed identities after 30 days; the sync cache keeps the event.
     expect(await createQueue().prune({ completedTtlMs: 1, now: Date.now() + 60_000 })).toBe(1);
     await closeDatabase();
     const restarted = await openMonitor(2_000, dispatch);
@@ -125,6 +128,76 @@ describe("Matrix inbound restart recovery", () => {
     }
   });
 
+  it("keeps unreadable messages across database reopening without blocking later messages", async () => {
+    const encrypted = {
+      ...event,
+      event_id: "$encrypted-unadopted",
+      type: "m.room.encrypted",
+      content: { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "encrypted-fixture" },
+    };
+    const decrypted = { ...event, event_id: encrypted.event_id };
+    const configureClient = (client: MatrixClient, keyAvailable: boolean) => {
+      client.crypto = createMatrixCryptoFacade({
+        client: { getCrypto: () => undefined, getUserId: () => null },
+        verificationManager: new MatrixVerificationManager(),
+        recoveryKeyStore: new MatrixRecoveryKeyStore(),
+        downloadContent: async () => Buffer.alloc(0),
+      });
+      vi.spyOn(client, "hydrateEvents").mockImplementation(async (_room, events) =>
+        events.map((raw) =>
+          keyAvailable && raw.event_id === encrypted.event_id ? decrypted : (raw as MatrixRawEvent),
+        ),
+      );
+    };
+    const sync = matrixSyncResponse("encrypted-cursor", roomId, encrypted, "previous");
+    sync.rooms.join[roomId]!.timeline!.events.push({ ...event, event_id: "$later-readable" });
+    const dispatch = adoptingDispatch();
+    const delivered = () => dispatch.mock.calls.map(([, received]) => received.event_id);
+    let active = await openMonitor(0, dispatch);
+    try {
+      configureClient(active.client, false);
+      active.start();
+      await active.store.setSyncData(sync);
+      await active.waitForIdle();
+      expect(delivered()).toEqual(["$later-readable"]);
+      await active.store.flush();
+      active.unbind();
+      await active.stop();
+      await closeDatabase();
+
+      active = await openMonitor(2_000, dispatch);
+      configureClient(active.client, false);
+      active.start();
+      await active.waitForIdle();
+      await active.store.setSyncData(
+        matrixSyncResponse(
+          "after-restart-cursor",
+          roomId,
+          { ...event, event_id: "$after-restart", origin_server_ts: 2_500 },
+          "encrypted-cursor",
+        ),
+      );
+      await active.waitForIdle();
+      expect(delivered()).toEqual(["$later-readable", "$after-restart"]);
+      await active.store.flush();
+      active.unbind();
+      await active.stop();
+      await closeDatabase();
+
+      active = await openMonitor(3_000, dispatch);
+      configureClient(active.client, true);
+      active.start();
+      await active.waitForIdle();
+      await active.store.setSyncData(sync);
+      await active.waitForIdle();
+      expect(delivered()).toEqual(["$later-readable", "$after-restart", encrypted.event_id]);
+      await expectDrained();
+    } finally {
+      active.unbind();
+      await active.stop();
+    }
+  });
+
   it.each(["SIGTERM", "SIGKILL"] as const)(
     "replays an unadopted message exactly once after %s-style restart",
     async (shutdown) => {
@@ -141,7 +214,6 @@ describe("Matrix inbound restart recovery", () => {
         expect(await createQueue().listClaims()).toHaveLength(1);
         await first.stop();
       } else {
-        // Leave a committed claim with a dead process owner, as a hard kill does.
         await createQueue().claim(event.event_id, { ownerId: "2147483647:0:dead-worker" });
       }
       first.unbind();
@@ -152,7 +224,6 @@ describe("Matrix inbound restart recovery", () => {
       try {
         restarted.start();
         await adopted.promise;
-        // A server replay must not create another delivery after adoption.
         await restarted.store.setSyncData(response);
         expect(dispatch).toHaveBeenCalledExactlyOnceWith(
           roomId,

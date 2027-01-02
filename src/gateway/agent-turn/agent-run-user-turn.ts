@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
@@ -16,9 +17,12 @@ import type { RuntimeContextFragment } from "../../agents/internal-runtime-conte
 import type { ReplyExpectation } from "../../agents/reply-completion.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
 import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
+import { isSubagentAnnounceCompletionHandoff } from "../../agents/subagents/announce/subagent-announce-handoff.js";
 import { prepareCommandOwnerAuthority } from "../../auto-reply/command-owner-facts.js";
 import type { InternalSessionEntry } from "../../config/sessions.js";
 import { readSessionSubmittedInput } from "../../config/sessions/session-accessor.pending-inputs.js";
+import { assertFailedSubagentInput } from "../../config/sessions/session-pending-input-source.js";
+import { restartResumeSkipReason } from "../../config/sessions/session-run-lifecycle-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deleteMediaBuffer } from "../../media/store.js";
 import {
@@ -49,19 +53,110 @@ import {
   type ChatImageContent,
   type OffloadedRef,
 } from "../chat-attachments.js";
+import { readInProcessSubagentResume } from "../in-process-subagent-resume.js";
+import { decodeQueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
+import {
+  captureOrdinaryOperatorRecoverySource,
+  captureOwnerRelaySource,
+} from "../operator-run-recovery-source.js";
+import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
+import { isDirectGatewayUserClient } from "../server-methods/cron-creator-authority-admission.js";
 import { gatewayClientSenderFields } from "../server-methods/gateway-client-identity.js";
+import { isAttendedSessionCreator } from "../server-methods/gateway-personal-caller.js";
 import { resolveGatewayInputParticipant } from "../session-input-participant.js";
-import { readSessionSendDeliveryAdmission } from "../session-send-delivery.js";
+import {
+  readSessionSendDeliveryAdmission,
+  sessionSendReplyBelongsToPeer,
+} from "../session-send-delivery.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { formatForLog } from "../ws-log.js";
 import type { RequesterSettleWakeReplay } from "./internal-facade.types.js";
 import type { AgentTurnContext, AgentTurnIo, AgentTurnPrincipal } from "./types.js";
 
+function captureOwnerAgentSource(
+  params: Parameters<typeof prepareAgentRunUserTurn>[0],
+  caller: NonNullable<NonNullable<typeof params.client>["internal"]>["agentToolCaller"],
+) {
+  if (!caller?.workerMessageOwner) {
+    return undefined;
+  }
+  const source = captureOwnerRelaySource(params.admittedOperatorAuthority, caller);
+  if (source.kind !== "gateway" && source.kind !== "local-owner") {
+    return source;
+  }
+  if (
+    params.images.length ||
+    params.offloadedRefs.length ||
+    params.request.extraSystemPrompt ||
+    params.request.cwd
+  ) {
+    return {
+      kind: "unavailable" as const,
+      reason: "no-source" as const,
+      ownerRelay: source.ownerRelay,
+    };
+  }
+  const { provider, model, thinking, timeout, lane } = params.request;
+  return decodeQueuedOperatorRecoverySource({
+    ...source,
+    agentRequest: {
+      idempotencyKey: params.runId,
+      provider,
+      model,
+      thinking,
+      timeout,
+      lane,
+      toolsAllow: params.client?.internal?.pluginSubagentToolsAllow,
+      deliver: false,
+    },
+  });
+}
+
+export function isDirectAgentUserRequest(
+  params: Pick<
+    Parameters<typeof prepareAgentRunUserTurn>[0],
+    "client" | "inputProvenance" | "suppressVisibleSessionEffects" | "request"
+  >,
+): boolean {
+  return (
+    isDirectGatewayUserClient(params.client) &&
+    !params.client?.internal?.agentToolCaller &&
+    !params.inputProvenance &&
+    !params.suppressVisibleSessionEffects &&
+    !params.request.swarmCollector &&
+    !params.request.internalEvents?.length
+  );
+}
+
+function captureQueuedAgentSource(params: Parameters<typeof prepareAgentRunUserTurn>[0]) {
+  if (
+    params.inputProvenance ||
+    !params.resolvedSessionKey ||
+    !isAttendedSessionCreator(params.client) ||
+    restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
+  ) {
+    return undefined;
+  }
+  const source = captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority);
+  if (source?.kind !== "gateway" && source?.kind !== "local-owner") {
+    return undefined;
+  }
+  const { message: _message, ...agentRequest } = params.request;
+  try {
+    const toolsAllow = params.client?.internal?.pluginSubagentToolsAllow;
+    return decodeQueuedOperatorRecoverySource({
+      ...source,
+      agentRequest: { ...agentRequest, toolsAllow },
+    });
+  } catch {
+    return undefined;
+  }
+}
+
 export type PreparedAgentRunUserTurn = {
   privateCompletion?: true;
-  /** Trusted input-owner policy; not accepted from the wire request. */
   replyExpectation?: ReplyExpectation;
   bashElevated?: ExecElevatedDefaults;
   claimedExecApprovalFollowupHandoffId?: string;
@@ -72,6 +167,7 @@ export type PreparedAgentRunUserTurn = {
   inputProvenance?: InputProvenance;
   recorder?: UserTurnTranscriptRecorder;
   requesterOrigin?: RequesterOrigin;
+  runtimePolicySessionKey?: string;
   senderIsOwner: boolean;
   suppressPromptPersistence: boolean;
   releaseProcessingAbortObserver?: () => void;
@@ -84,13 +180,9 @@ export function reconcileAgentRunUserTurnCompletion(
   io: AgentTurnIo,
 ): Promise<void> | undefined {
   const completion = userTurn.recorder?.getProcessingCompletion?.();
-  // No-receipt admission must stay synchronous through ownership transfer;
-  // yielding here could accept a run cancelled after its final revalidation.
   if (!completion) {
     return undefined;
   }
-  // Durable processing outlives Gateway dedupe. Release the fresh admission
-  // before acknowledging the receipt so the parent is never dispatched twice.
   return cleanupPreaccept().then(() => {
     io.emitAcceptance(
       [
@@ -144,6 +236,7 @@ export function recordAgentRunUserTurnParticipant(
 }
 
 export async function prepareAgentRunUserTurn(params: {
+  admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent: () => void;
   onUserTurnMediaPersisted: () => void;
   assertCompletionCurrent?: () => void;
@@ -158,7 +251,6 @@ export async function prepareAgentRunUserTurn(params: {
   cfg: OpenClawConfig;
   cfgForAgent?: OpenClawConfig;
   sessionEntry?: InternalSessionEntry;
-  /** Exact creation target carried only by the host-bound fresh-child admission. */
   freshChildStorePath?: string;
   resolvedSessionKey?: string;
   requestedSessionKeyRaw?: string;
@@ -176,12 +268,12 @@ export async function prepareAgentRunUserTurn(params: {
   inputProvenance?: InputProvenance;
   runId: string;
   client: AgentTurnPrincipal | null;
-  /** The admitted turn grant's owner bit; admission runs before input is recorded. */
   senderIsOwner: boolean;
   context: AgentTurnContext;
 }): Promise<PreparedAgentRunUserTurn> {
   const caller = params.client?.internal?.agentToolCaller;
   const operatorAuthority = params.client?.internal?.operatorRunAuthority;
+  const requester = gatewayClientSenderFields(params.client).sender;
   let requesterOrigin = caller
     ? captureRequesterOrigin(caller)
     : operatorAuthority ||
@@ -190,6 +282,8 @@ export async function prepareAgentRunUserTurn(params: {
           sessionKey: params.resolvedSessionKey,
           operatorProfileId:
             operatorAuthority?.profileId ?? params.client?.authenticatedUserProfile?.profileId,
+          senderId: requester?.id,
+          senderName: requester?.name,
         })
       : undefined;
   const execApprovalFollowupHandoffClaimId = randomUUID();
@@ -236,6 +330,18 @@ export async function prepareAgentRunUserTurn(params: {
     }
 
     const settleWakeReplay = params.settleWakeReplay;
+    const failedInput = readInProcessSubagentResume(params.client?.internal)?.recovery?.failedInput;
+    if (
+      failedInput &&
+      (params.suppressVisibleSessionEffects ||
+        params.requestedPromptPersistenceSuppression ||
+        !params.resolvedSessionKey)
+    ) {
+      throw new Error("The original task input no longer belongs to this session.");
+    }
+    if (failedInput) {
+      assertFailedSubagentInput(failedInput, params.admittedSessionId, message);
+    }
     if (
       settleWakeReplay &&
       (!params.runId.startsWith("announce:") ||
@@ -262,7 +368,10 @@ export async function prepareAgentRunUserTurn(params: {
     const trackRequesterCompletion =
       params.privateCompletion ||
       settleWakeReplay !== undefined ||
-      Boolean(params.subagentCompletions?.length);
+      isSubagentAnnounceCompletionHandoff({
+        inputProvenance: params.inputProvenance,
+        internalEvents: params.request.internalEvents,
+      });
     const suppressPromptPersistence =
       !params.privateCompletion && params.requestedPromptPersistenceSuppression;
     if (
@@ -277,8 +386,6 @@ export async function prepareAgentRunUserTurn(params: {
         logContext: "agent",
         assertCurrent: params.assertCurrent,
       });
-      // The parser still owns offloaded files until admission retains them.
-      // This scope only removes inline files it created, avoiding a second delete.
       createdMediaIds = persistedMedia.entries
         .filter((entry) => entry.imageKind === "inline")
         .map((entry) => entry.id);
@@ -305,8 +412,6 @@ export async function prepareAgentRunUserTurn(params: {
         params.assertCurrent();
         const latestEntry = loaded.entry;
         const loadedSessionId = latestEntry?.sessionId?.trim();
-        // Fresh children carry committed creation facts; their live lease still
-        // authorizes the write. Other callers must resolve their current target.
         if (
           !params.freshChildStorePath &&
           (!latestEntry || loadedSessionId !== params.admittedSessionId)
@@ -337,7 +442,6 @@ export async function prepareAgentRunUserTurn(params: {
         const sender = senderFields.sender;
         const metadata = submitted?.["__openclaw"];
         const acceptedOrigin = metadata?.requesterOrigin;
-        // Restart re-admits the operator, but has no tool caller to carry the original channel facts.
         if (
           !caller &&
           operatorAuthority?.profileId &&
@@ -348,8 +452,6 @@ export async function prepareAgentRunUserTurn(params: {
         }
         const senderId = sender?.id ?? requesterOrigin?.operatorProfileId;
         if (senderId && metadata?.senderId === senderId) {
-          // Restart authority retains the profile without its presentation client.
-          // Replay preserves accepted attribution, never authority from the transcript.
           senderFields.sender = {
             ...sender,
             id: senderId,
@@ -363,10 +465,17 @@ export async function prepareAgentRunUserTurn(params: {
         sessionId: params.admittedSessionId,
         agentId: params.activeSessionAgentId,
       });
+      const replyRecipient =
+        peerDelivery && sessionSendReplyBelongsToPeer(peerDelivery.delivery)
+          ? {
+              agentId: peerDelivery.delivery.source.agentId,
+              sessionKey: peerDelivery.delivery.source.sessionKey,
+            }
+          : undefined;
       const input: UserTurnInput = {
         subagentCompletions: params.subagentCompletions,
+        ...(replyRecipient ? { replyRecipient } : {}),
         ...(params.privateCompletion ||
-        peerDelivery?.delivery.returnedResult?.hideInput === true ||
         isCompletionReportInputProvenance(params.inputProvenance) ||
         isSubagentCoordinationInputProvenance(params.inputProvenance)
           ? { display: false as const }
@@ -378,7 +487,8 @@ export async function prepareAgentRunUserTurn(params: {
                 .join("\n")
             : effectiveTranscriptInputText,
         timestamp: Date.now(),
-        idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
+        idempotencyKey:
+          failedInput?.idempotency_key ?? buildRunUserTurnIdempotencyKey(params.runId),
         ...senderFields,
         senderIsOwner: params.senderIsOwner,
         requesterOrigin,
@@ -388,6 +498,7 @@ export async function prepareAgentRunUserTurn(params: {
       };
       recorder = createUserTurnTranscriptRecorder({
         trackInputCompletion: trackRequesterCompletion || peerDelivery !== undefined,
+        awaitsCommittedReply: isDirectAgentUserRequest(params),
         pendingInputReplaySourceSessionKeys: settleWakeReplay?.sourceSessionKeys,
         input,
         target: trackRequesterCompletion
@@ -397,7 +508,6 @@ export async function prepareAgentRunUserTurn(params: {
             }
           : resolveTarget,
         errorContext: "gateway agent user turn transcript",
-        // Direct completion results live in a runtime carrier after the trigger message.
         ...(params.onTranscriptCommitted
           ? params.request.internalEvents?.length
             ? { onInputSubmitted: () => params.onTranscriptCommitted?.(params.runId) }
@@ -414,11 +524,37 @@ export async function prepareAgentRunUserTurn(params: {
           );
         },
       });
+      const recoveryEntry = settleWakeReplay
+        ? completionTarget?.sessionEntry
+        : params.inputProvenance?.kind === "inter_session" &&
+            params.inputProvenance.sourceTool === "sessions_send" &&
+            !params.request.deliver &&
+            !caller?.workerMessageOwner
+          ? params.sessionEntry
+          : undefined;
+      const recoverySource =
+        caller?.workerMessageOwner &&
+        params.inputProvenance?.kind === "external_user" &&
+        params.inputProvenance.sourceTool === "sessions_send" &&
+        !params.request.deliver &&
+        params.sessionEntry &&
+        params.resolvedSessionKey &&
+        !restartResumeSkipReason(params.resolvedSessionKey, params.sessionEntry)
+          ? captureOwnerAgentSource(params, caller)
+          : recoveryEntry && !restartResumeSkipReason(params.resolvedSessionKey, recoveryEntry)
+            ? captureOrdinaryOperatorRecoverySource(params.admittedOperatorAuthority)
+            : captureQueuedAgentSource(params);
       if (
         !(await recorder.stageApproved!({
-          runId: params.runId,
-          // This live, freshly authorized completion can retry; stored Stop/completed receipts win.
-          retryCancelled: trackRequesterCompletion,
+          runId: failedInput?.run_id ?? params.runId,
+          recoverySource:
+            recoverySource && caller?.senderPermissionMode
+              ? { ...recoverySource, permissionCeiling: caller.senderPermissionMode }
+              : recoverySource,
+          retryCancelled: trackRequesterCompletion || failedInput !== undefined,
+          recoverQueuedInput: failedInput
+            ? { ...failedInput, failedTask: true }
+            : readQueuedChatInputAdmission(params.runId)?.recoverQueuedInput,
           storageTarget: params.freshChildStorePath
             ? {
                 agentId: params.activeSessionAgentId,
@@ -438,15 +574,15 @@ export async function prepareAgentRunUserTurn(params: {
       ) {
         throw new Error("agent turn was not durably admitted");
       }
-      // Storage may prove the scheduling source used by a shipped batch. Carry
-      // that exact provenance into execution, not only its transcript receipt.
-      if (settleWakeReplay) {
+      if (failedInput && recorder.getPendingInputMessage?.()?.content !== message) {
+        throw new Error("Retry requires the original unread task input.");
+      }
+      if (settleWakeReplay || failedInput) {
         inputProvenance = normalizeInputProvenance(recorder.getPendingInputMessage?.()?.provenance);
       }
       requesterOrigin = readUserTurnRequesterOrigin(recorder) ?? requesterOrigin;
     }
 
-    // An asserted channel owner has no grant; its child turns keep the `ownerAllowFrom` match.
     const requesterOwner =
       requesterOrigin?.messageProvider &&
       requesterOrigin.messageProvider !== INTERNAL_MESSAGE_CHANNEL &&
@@ -467,8 +603,6 @@ export async function prepareAgentRunUserTurn(params: {
         const stopReason = isAgentRunRestartAbortReason(params.abortSignal?.reason)
           ? "restart"
           : (params.getAbortStopReason?.() ?? "rpc");
-        // Intentional Stop seals non-retry custody immediately. A timeout
-        // retains its source until the producer publishes its actual terminal facts.
         if (stopReason === "timeout") {
           return;
         }
@@ -481,8 +615,6 @@ export async function prepareAgentRunUserTurn(params: {
           );
         });
       };
-      // Abort reserves terminal ownership before notifying listeners. Record
-      // the stop while that exact controller still exists, even after input consumption.
       params.abortSignal?.addEventListener("abort", recordAbort, { once: true });
       releaseProcessingAbortObserver = () =>
         params.abortSignal?.removeEventListener("abort", recordAbort);
@@ -506,17 +638,17 @@ export async function prepareAgentRunUserTurn(params: {
       ...(recorder ? { recorder } : {}),
       senderIsOwner,
       requesterOrigin,
+      runtimePolicySessionKey:
+        caller?.sessionKey === params.resolvedSessionKey
+          ? caller?.runtimePolicySessionKey
+          : undefined,
       suppressPromptPersistence,
     };
   } catch (error) {
     const mediaRetained = recorder !== undefined && retainsUserTurnTranscriptMedia(recorder);
     if (mediaRetained) {
-      // This callback transfers parser cleanup ownership, not a public success fact.
-      // Retained input must keep its media even if later preparation or cleanup fails.
       params.onUserTurnMediaPersisted();
     }
-    // Failed preparation settles as an ordinary failed send. The pending-input
-    // owner independently preserves queued inputs selected for graceful restart.
     const failure = await releasePreparedAgentRunUserTurnAfterFailure(
       { recorder, claimedExecApprovalFollowupHandoffId, execApprovalFollowupHandoffClaimId },
       error,
@@ -598,7 +730,6 @@ export async function releasePreparedAgentRunUserTurn(
   }
 }
 
-/** A recorded abort cannot replace a failed custody settlement. */
 export class AgentRunUserTurnCleanupError extends AggregateError {
   constructor(error: unknown, cleanupError: unknown) {
     super(
@@ -608,7 +739,6 @@ export class AgentRunUserTurnCleanupError extends AggregateError {
   }
 }
 
-/** Settles failed input while preserving both admission and settlement failures. */
 export async function releasePreparedAgentRunUserTurnAfterFailure(
   prepared: Parameters<typeof releasePreparedAgentRunUserTurn>[0],
   error: unknown,

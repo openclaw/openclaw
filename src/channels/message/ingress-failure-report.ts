@@ -9,7 +9,6 @@ export type IngressDeadLetterNotice<TPayload, TMetadata> = (
   signal: AbortSignal,
 ) => void | Promise<void>;
 
-/** Report committed failure outcomes; only delivery failures can notify the transport. */
 export function createIngressFailureReporter<TPayload, TMetadata>(
   onDeadLetter: IngressDeadLetterNotice<TPayload, TMetadata> | undefined,
   log: (message: string) => void,

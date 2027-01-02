@@ -34,7 +34,19 @@ import type {
 import { prepareUserPreferenceUpdate } from "./user-preferences.validation.js";
 import { fenceUserProfileMutationAuthority } from "./user-profile-events.js";
 
-/** Read one preference for a canonical profile batch without opening SQLite on the caller. */
+async function readPreferenceValues(
+  context: ReturnType<typeof captureOpenClawStateReadWorkerContext>,
+  profileIds: readonly string[],
+  key: string,
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "userPreferences.values", profileIds, key },
+    { context, current: true },
+  );
+  return reply?.values ?? new Map<string, unknown>();
+}
+
 export async function getUserPreferenceValues(
   profileIds: readonly string[],
   key: string,
@@ -46,26 +58,20 @@ export async function getUserPreferenceValues(
   const ids = [...new Set(profileIds)];
   const context = captureOpenClawStateReadWorkerContext(options);
   const isCurrent = await captureUserPreferenceRead(context.admission);
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "userPreferences.values", profileIds: ids, key },
-    { context, current: true },
-  );
-  return { values: reply?.values ?? new Map(), isCurrent };
+  return { values: await readPreferenceValues(context, ids, key), isCurrent };
 }
 
-/** An already-authorized profile lookup; cold reads select one profile and one preference key. */
 export function readProfileSidebarOrder(
   profileId: string,
   aliases: ReadonlySet<string>,
   options: OpenClawStateDatabaseOptions = {},
 ) {
-  const { admission } = captureOpenClawStateReadWorkerContext(options);
-  return readPublishedSidebarOrder(admission, profileId, aliases, async () => {
-    const { values } = await getUserPreferenceValues(
+  const context = captureOpenClawStateReadWorkerContext(options);
+  return readPublishedSidebarOrder(context.admission, profileId, aliases, async () => {
+    const values = await readPreferenceValues(
+      context,
       [profileId],
       UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
-      options,
     );
     const raw = values.get(profileId);
     return [...personalSessionPinKeys(Array.isArray(raw) ? raw : [])];
@@ -93,9 +99,7 @@ export async function setCanonicalUserPreferences(
     assertCurrent?: () => void;
     expectedEntries?: Record<string, unknown>;
     cronFailure?: PreparedUserPreferenceUpdate["cronFailure"];
-    /** Internal authenticated-proxy import only; never accepted from preference RPC parameters. */
     trustedProxyGitCoauthor?: true;
-    /** Internal current-policy projection; never accepted from preference RPC parameters. */
     organizationPolicy?: string | null;
   } = {},
 ): Promise<
@@ -177,7 +181,6 @@ export async function setCanonicalUserPreferences(
             let receiptValid = false;
             try {
               const receipt = admission.committed;
-              // Ordinary writes may publish an engine receipt without coauthor authority facts.
               if (receipt && pending) {
                 if (!isDeepStrictEqual(receipt.facts, pending.facts)) {
                   throw new Error("Profile preference receipt changed its prepared mutation");
@@ -197,7 +200,6 @@ export async function setCanonicalUserPreferences(
       },
     );
   } finally {
-    // Caller revocation cannot discard a committed preference change or its authority fence.
     try {
       await publicationSettled;
     } finally {

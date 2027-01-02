@@ -19,8 +19,7 @@ const azureEndpoint = "https://example.openai.azure.com/openai/v1";
 
 const manifestMocks = vi.hoisted(() => ({
   getCurrentPluginMetadataSnapshot: vi.fn(),
-  listOpenClawPluginManifestMetadata: vi.fn(),
-  loadPluginManifest: vi.fn(),
+  loadBundledPluginManifestRegistry: vi.fn(),
   loadPluginManifestRegistryCore: vi.fn(),
 }));
 const providerMocks = vi.hoisted(() => ({
@@ -32,18 +31,14 @@ const providerMocks = vi.hoisted(() => ({
   runProviderStaticCatalog: vi.fn(),
 }));
 
-vi.mock("../../plugins/manifest-metadata-scan.js", () => ({
-  listOpenClawPluginManifestMetadata: manifestMocks.listOpenClawPluginManifestMetadata,
-}));
-
 vi.mock("../../plugins/current-plugin-metadata-snapshot.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../plugins/current-plugin-metadata-snapshot.js")>()),
   getCurrentPluginMetadataSnapshot: manifestMocks.getCurrentPluginMetadataSnapshot,
 }));
 
-vi.mock("../../plugins/manifest.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../plugins/manifest.js")>()),
-  loadPluginManifest: manifestMocks.loadPluginManifest,
+vi.mock("../../plugins/manifest-registry-build.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../plugins/manifest-registry-build.js")>()),
+  loadBundledPluginManifestRegistry: manifestMocks.loadBundledPluginManifestRegistry,
 }));
 
 vi.mock("../../plugins/manifest-registry.js", async (importOriginal) => ({
@@ -105,17 +100,7 @@ beforeEach(() => {
   for (const mock of [...Object.values(manifestMocks), ...Object.values(providerMocks)]) {
     mock.mockReset();
   }
-  setManifestPlugins(manifestMocks, []);
-  manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue(undefined);
-  manifestMocks.loadPluginManifestRegistryCore.mockReturnValue({ plugins: [] });
-  providerMocks.resolveActivatableProviderOwnerPluginIds.mockImplementation(
-    ({ pluginIds }: { pluginIds: string[] }) => pluginIds,
-  );
-  providerMocks.resolveBundledProviderCompatPluginIds.mockReturnValue([]);
-  providerMocks.resolveOwningPluginIdsForProviderRef.mockReturnValue(undefined);
-  providerMocks.resolveRuntimePluginDiscoveryProviders.mockResolvedValue([]);
-  providerMocks.runProviderStaticCatalog.mockResolvedValue(undefined);
-  providerMocks.normalizePluginDiscoveryResult.mockReturnValue({});
+  setPlugins();
 });
 
 describe("resolveBundledStaticCatalogModel", () => {
@@ -224,6 +209,10 @@ describe("resolveBundledProviderStaticCatalogModel", () => {
   });
 
   it("does not borrow nested provider context across plugin owners", async () => {
+    providerMocks.resolveActivatableProviderOwnerPluginIds.mockImplementation(
+      ({ pluginIds }: { pluginIds: string[] }) => pluginIds,
+    );
+    providerMocks.runProviderStaticCatalog.mockResolvedValue(undefined);
     providerMocks.resolveOwningPluginIdsForProviderRef.mockImplementation(
       ({ provider }: { provider: string }) =>
         ["openrouter", "anthropic"].includes(provider) ? [provider] : undefined,
@@ -252,15 +241,13 @@ describe("resolveBundledProviderStaticCatalogModel", () => {
 
 function aliasPlugin(
   id: string,
-  aliases: Record<string, ModelCatalogAlias>,
+  modelCatalog: NonNullable<PluginManifestRecord["modelCatalog"]>,
   overrides: Partial<PluginManifestRecord> = {},
 ): PluginManifestRecord {
   return createManifestRecord(id, {
-    id,
-    origin: "bundled",
     enabledByDefault: true,
     providers: [id],
-    modelCatalog: { aliases },
+    modelCatalog,
     ...overrides,
   });
 }
@@ -273,11 +260,11 @@ function setPlugins(...plugins: ReturnType<typeof aliasPlugin>[]) {
 function conflictingPlugins() {
   setPlugins(
     aliasPlugin("openai", {
-      [azureAlias]: { provider: "openai", api: azureAlias },
+      aliases: { [azureAlias]: { provider: "openai", api: azureAlias } },
     }),
     aliasPlugin(
       "workspace-override",
-      { [azureAlias]: { provider: "github-copilot" } },
+      { aliases: { [azureAlias]: { provider: "github-copilot" } } },
       { origin: "workspace", enabledByDefault: false, providers: ["github-copilot"] },
     ),
   );
@@ -287,28 +274,22 @@ describe("manifest provider aliases", () => {
   it("keeps custom environments on their own manifest registry context", () => {
     const env = { HOME: "/custom-home" };
     manifestMocks.getCurrentPluginMetadataSnapshot.mockReturnValue({ plugins: [] });
-    setPlugins(aliasPlugin("moonshot", { "moonshot-ai": { provider: "moonshot" } }));
+    setPlugins(aliasPlugin("moonshot", { aliases: { "moonshot-ai": { provider: "moonshot" } } }));
     expect(resolveAlias({ provider: "moonshot-ai", env })).toEqual({ provider: "moonshot" });
     expect(manifestMocks.getCurrentPluginMetadataSnapshot).not.toHaveBeenCalled();
   });
 
   it("canonicalizes endpoint-less aliases and retains complete transport metadata", () => {
     setPlugins(
-      aliasPlugin(
-        "openai",
-        {},
-        {
-          modelCatalog: {
-            aliases: {
-              [azureAlias]: { provider: "openai", api: azureAlias },
-              "openai-fixed-endpoint": {
-                provider: "openai",
-                baseUrl: "https://manifest-alias.example.com/openai/v1",
-              },
-            },
+      aliasPlugin("openai", {
+        aliases: {
+          [azureAlias]: { provider: "openai", api: azureAlias },
+          "openai-fixed-endpoint": {
+            provider: "openai",
+            baseUrl: "https://manifest-alias.example.com/openai/v1",
           },
         },
-      ),
+      }),
     );
     expect(resolveAlias({ provider: azureAlias })).toEqual({ provider: "openai" });
     expect(
@@ -339,18 +320,12 @@ describe("manifest provider aliases", () => {
 
   it("canonicalizes transport aliases with unconditional suppressions", () => {
     setPlugins(
-      aliasPlugin(
-        "target-provider",
-        {},
-        {
-          modelCatalog: {
-            aliases: {
-              "conditional-alias": { provider: "target-provider", api: "openai-responses" },
-            },
-            suppressions: [{ provider: "conditional-alias", model: "conditional-model" }],
-          },
+      aliasPlugin("target-provider", {
+        aliases: {
+          "conditional-alias": { provider: "target-provider", api: "openai-responses" },
         },
-      ),
+        suppressions: [{ provider: "conditional-alias", model: "conditional-model" }],
+      }),
     );
     expect(
       resolveAlias({

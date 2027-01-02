@@ -43,7 +43,7 @@ extension OpenClawSnapshotUITests {
 
         let text = app.staticTexts["Toast.Text"]
         XCTAssertTrue(text.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(text.label, "Couldn’t export this chat.")
+        XCTAssertEqual(text.label, "Couldn’t export this chat")
         XCTAssertFalse(app.alerts.firstMatch.exists, "No alert any more")
         let tryAgain = app.buttons["Toast.Action"]
         XCTAssertEqual(tryAgain.label, "Try again")
@@ -57,7 +57,7 @@ extension OpenClawSnapshotUITests {
         // The retry fails again and posts a fresh toast, which outlives the first one's 5 s.
         Thread.sleep(forTimeInterval: 4)
         XCTAssertTrue(text.exists)
-        XCTAssertEqual(text.label, "Couldn’t export this chat.")
+        XCTAssertEqual(text.label, "Couldn’t export this chat")
     }
 
     /// The toast draws above an open sheet, and above the composer with the keyboard up.
@@ -85,8 +85,9 @@ extension OpenClawSnapshotUITests {
         let appearanceRow = app.descendants(matching: .any)["SettingsHub.Appearance"]
         XCTAssertTrue(appearanceRow.exists)
         let capsule = text.frame
-        XCTAssertTrue(capsule.intersects(appearanceRow.frame))
-        let overValue = CGVector(dx: capsule.maxX - 12, dy: (appearanceRow.frame.minY + capsule.maxY) / 2)
+        let overlap = capsule.intersection(appearanceRow.frame)
+        XCTAssertFalse(overlap.isEmpty)
+        let overValue = CGVector(dx: overlap.maxX - 12, dy: overlap.minY + overlap.height / 4)
         let onCapsule = CGVector(
             dx: (overValue.dx - capsule.minX) / capsule.width,
             dy: (overValue.dy - capsule.minY) / capsule.height)

@@ -5,7 +5,10 @@ import {
   buildPluginLoaderAliasMap,
   buildPluginLoaderJitiOptions,
 } from "../../../../src/plugins/sdk-alias.js";
-import { createMemorySearchDeadlineControl } from "./search-deadline-control.js";
+import {
+  createMemorySearchDeadlineControl,
+  MEMORY_SEARCH_DEADLINE_CONTROL,
+} from "./search-deadline-control.js";
 
 describe("createMemorySearchDeadlineControl", () => {
   it("shares the legacy memory channel with embedding providers through the SDK loader", async () => {
@@ -19,8 +22,9 @@ describe("createMemorySearchDeadlineControl", () => {
       typeof import("../../../../src/plugin-sdk/memory-core-host-engine-storage.js")
     >("openclaw/plugin-sdk/memory-core-host-engine-storage");
     expect(memory.MEMORY_SEARCH_DEADLINE_CONTROL).toBe(embedding.EMBEDDING_DEADLINE_CONTROL);
-    const control = memory.createMemorySearchDeadlineControl();
-    const options = { [memory.MEMORY_SEARCH_DEADLINE_CONTROL]: control };
+    expect(MEMORY_SEARCH_DEADLINE_CONTROL).toBe(embedding.EMBEDDING_DEADLINE_CONTROL);
+    const control = createMemorySearchDeadlineControl();
+    const options = { [MEMORY_SEARCH_DEADLINE_CONTROL]: control };
     const listener = vi.fn();
     control.subscribe(listener);
     options[embedding.EMBEDDING_DEADLINE_CONTROL].report("pause");
@@ -56,6 +60,35 @@ describe("createMemorySearchDeadlineControl", () => {
     expect(events).toEqual(["pause"]);
     control.report("resume");
     expect(events).toEqual(["pause", "resume"]);
+  });
+
+  it("rolls back only new subscriptions when pause replay throws", () => {
+    const control = createMemorySearchDeadlineControl();
+    const error = new Error("init-failed");
+    const fail = () => {
+      throw error;
+    };
+    const [existing, failing, healthy] = [vi.fn(), vi.fn(fail), vi.fn()];
+    control.subscribe(existing);
+    control.report("pause");
+    expect(() => control.subscribe(existing.mockImplementationOnce(fail))).toThrow(error);
+    expect(() => control.subscribe(failing)).toThrow(error);
+    const nested = vi.fn().mockImplementationOnce(() => {
+      control.subscribe(nested);
+      throw error;
+    });
+    expect(() => control.subscribe(nested)).toThrow(error);
+    const caughtInner = vi.fn().mockImplementationOnce(() => {
+      expect(() => control.subscribe(caughtInner.mockImplementationOnce(fail))).toThrow(error);
+    });
+    control.subscribe(caughtInner);
+    control.subscribe(healthy);
+    control.report("resume");
+    expect(failing.mock.calls).toEqual([["pause"]]);
+    expect(nested.mock.calls).toEqual([["pause"], ["pause"], ["resume"]]);
+    expect(caughtInner.mock.calls).toEqual([["pause"], ["pause"], ["resume"]]);
+    expect(healthy.mock.calls).toEqual([["pause"], ["resume"]]);
+    expect(existing).toHaveBeenLastCalledWith("resume");
   });
 
   it("stops notifying after unsubscribe", () => {

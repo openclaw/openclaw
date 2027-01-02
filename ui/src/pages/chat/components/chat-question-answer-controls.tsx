@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, onSettled 
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Kbd } from "../../../components/solid/kbd.tsx";
 import { RadioMark } from "../../../components/solid/radio.tsx";
-import { registerChatQuestionsEnglish } from "../../../i18n/locales/en-chat-questions.ts";
+import { registerChatQuestionPanelEnglish } from "../../../i18n/locales/en-chat-question-panel.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import {
   adjustTextareaHeight,
@@ -13,10 +13,9 @@ import {
   observeTextareaOverflow,
 } from "./chat-composer-dom.ts";
 
-registerEnglishCatalog(registerChatQuestionsEnglish);
+registerEnglishCatalog(registerChatQuestionPanelEnglish);
 
 type QuestionFreeTextProps = {
-  getTranscriptElement?: () => HTMLElement | null;
   question: Question;
   value: string;
   selected: boolean;
@@ -140,23 +139,13 @@ type FreeTextControlProps = QuestionFreeTextProps & {
 
 function FreeTextTextarea(props: FreeTextControlProps) {
   let textarea!: HTMLTextAreaElement;
-  let getTranscriptElement: QuestionFreeTextProps["getTranscriptElement"];
   const value = createMemo(() => props.value);
   onSettled(() => {
-    getTranscriptElement = props.getTranscriptElement;
-    observeTextareaOverflow(textarea, () => getTranscriptElement?.() ?? null);
+    observeTextareaOverflow(textarea);
     adjustTextareaHeight(textarea);
     return () => disconnectTextareaOverflowObserver(textarea);
   });
-  // Keep the native textarea's measured height in sync with its committed answer.
-  createEffect(
-    () => ({ value: value(), getTranscriptElement: props.getTranscriptElement }),
-    (next) => {
-      getTranscriptElement = next.getTranscriptElement;
-      adjustTextareaHeight(textarea);
-    },
-    { defer: true },
-  );
+  createEffect(value, () => adjustTextareaHeight(textarea), { defer: true });
   return (
     <textarea
       ref={(element) => {
@@ -188,7 +177,6 @@ function FreeTextTextarea(props: FreeTextControlProps) {
 
 function FreeTextControl(props: FreeTextControlProps) {
   const questionId = createMemo(() => props.question.questionId);
-  // Revealing applies only to this question; a new question starts masked.
   const [revealed, setRevealed] = createSignal(() => {
     questionId();
     return false;
@@ -262,7 +250,7 @@ export function QuestionFreeText(props: QuestionFreeTextProps) {
                     : undefined
                 }
               >
-                {/* Own answer is one more choice beside the options, so it takes their mark. */}
+                {}
                 {props.question.multiSelect ? (
                   <span class="chat-question-panel__option-marker" aria-hidden="true">
                     {props.selected ? "✓" : ""}

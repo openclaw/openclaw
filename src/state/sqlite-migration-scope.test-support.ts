@@ -18,7 +18,6 @@ function captureUndeclaredTables(database: DatabaseSync, declaredTables: Readonl
   const snapshots = new Map<string, { schema: string; content: string }>();
   const schemaFor = (name: string) =>
     JSON.stringify(objects.filter((object) => fold(String(object.tbl_name)) === fold(name)));
-  // Table scopes cannot restore views, including views over declared tables.
   for (const object of objects.filter((entry) => entry.type === "view")) {
     snapshots.set(String(object.name), { schema: schemaFor(String(object.name)), content: "" });
   }
@@ -47,7 +46,6 @@ function captureUndeclaredTables(database: DatabaseSync, declaredTables: Readonl
           .filter((column) => Number(column.pk) > 0)
           .toSorted((left, right) => Number(left.pk) - Number(right.pk))
           .map((column) => String(column.name));
-    // Preserve storage classes, integer precision, embedded NULs and raw BLOB bytes.
     const selections = names.map((column, index) => {
       const quoted = quote(column);
       return `typeof(${quoted}) AS type_${index}, CASE typeof(${quoted})
@@ -77,7 +75,6 @@ function captureUndeclaredTables(database: DatabaseSync, declaredTables: Readonl
   return snapshots;
 }
 
-/** Run the owning migration, including its finalizer; callers declare metadata tables too. */
 export async function assertSqliteMigrationScopePreserved<T>(
   database: DatabaseSync,
   declaredTables: readonly string[],

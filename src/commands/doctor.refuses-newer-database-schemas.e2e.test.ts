@@ -39,7 +39,7 @@ beforeEach(async () => {
 
 it("refuses a newer shared database before offering an interactive update", async () => {
   const statePath = resolveOpenClawStateSqlitePath(process.env);
-  writeSchemaVersion(statePath, OPENCLAW_STATE_SCHEMA_VERSION + 1);
+  writeSchemaVersion(statePath, OPENCLAW_STATE_SCHEMA_VERSION + 2);
   mockInteractiveGitUpdate({ status: "ok" });
   const original = fs.readFileSync(statePath);
 
@@ -94,7 +94,7 @@ function mockInteractiveGitUpdate(
 }
 
 function writeNewerAgentSchema(): void {
-  openOpenClawStateDatabase(); // Fresh installation before adding the incompatible agent database.
+  openOpenClawStateDatabase();
   const agentPath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
   writeSchemaVersion(agentPath, OPENCLAW_AGENT_SCHEMA_VERSION + 1);
   registerOpenClawAgentDatabase({ agentId: "main", path: agentPath });

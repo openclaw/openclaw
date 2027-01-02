@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { StatementSync } from "node:sqlite";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import * as configEnv from "../../config/config-env-vars.js";
+import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
@@ -50,7 +51,7 @@ function canonicalTarget(
 
 async function seedHistory(target: ReturnType<typeof canonicalTarget>, text: string) {
   await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
-  return SessionManager.open(target).appendMessage(makeUserMessage(text, 1));
+  await SessionManager.open(target).appendMessageAsync(makeUserMessage(text, 1));
 }
 
 function expectMessages(manager: SessionManager, ...messages: unknown[]) {
@@ -77,8 +78,6 @@ it("shares physical text strings with active history across reloads without shar
       );
     }
     await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
-    // Value equality cannot distinguish physical string copies. Keep V8 diagnostics
-    // in a fresh Node isolate, including when the suite runs under Bun.
     const output = execNodeEvalSync(
       `
       import assert from "node:assert/strict";
@@ -245,7 +244,6 @@ it.each(["canonical", "shared"])(
         expect(detached.buildSessionContext()).toEqual(expectedBounded);
         detached.appendMessage(makeUserMessage("detached only", 20));
         expect(probes.flatMap((probe) => probe.mock.calls)).toEqual([]);
-        // Warm admission must use the requested lane, not the cold reader's reserved-lane fallback.
         const warm = openOpenClawAgentDatabase({ agentId: database.agentId, path: database.path });
         expect(warm.db.isOpen).toBe(true);
         probes.forEach((probe) => probe.mockClear());
@@ -371,6 +369,10 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
       "changed before replay admission",
     );
+    const afterAppend = await reader.readCurrentTurnEntry({ ...request, allowLaterAppends: true });
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),
@@ -639,7 +641,6 @@ it.each([
             await manager.appendMessageAsync(added);
             expectMessages(await SessionManager.openAsync(original), initial, added);
           } else {
-            // A boolean prevents a failed environment capture from printing process secrets.
             expect(JSON.stringify(manager.getSessionTarget()).includes(canary)).toBe(false);
             expect(manager.getSessionTarget()?.env?.OPENCLAW_SUPERVISOR_MODE).toBeUndefined();
             await manager.appendThinkingLevelChange("high");
@@ -760,16 +761,7 @@ it.each(["canonical", "custom"])(
       }
       env.OpenClaw_State_Dir = state.stateDir;
       env.OpenClaw_Supervisor_Mode = "external";
-      const cloneEnv = configEnv.cloneEnvWithPlatformSemantics;
-      expect(withMockedPlatform("win32", () => cloneEnv(env)).OPENCLAW_STATE_DIR).toBe(
-        state.stateDir,
-      );
-      const clone = vi
-        .spyOn(configEnv, "cloneEnvWithPlatformSemantics")
-        .mockImplementation((input) =>
-          // Only environment lookup uses Windows semantics; SQLite and paths use the actual host.
-          withMockedPlatform("win32", () => cloneEnv(input)),
-        );
+      const windowsEnv = withMockedPlatform("win32", () => cloneEnvWithPlatformSemantics(env));
       let transferred: unknown;
       const gate = pauseRead(
         layout === "canonical" ? historyLane.pool : WorkerTaskPool.prototype,
@@ -778,13 +770,13 @@ it.each(["canonical", "custom"])(
           transferred = request;
         },
       );
-      const inputTarget = { ...target, env };
+      const inputTarget = { ...target, env: windowsEnv };
       const pending = SessionManager.openAsync(inputTarget);
       const result = expect(pending).resolves.toBeInstanceOf(SessionManager);
       try {
         await gate.wait(result, "Hydration settled before the intercepted environment transfer");
-        env.OpenClaw_State_Dir = state.path("later-state");
-        env.OpenClaw_Supervisor_Mode = "changed-after-capture";
+        windowsEnv.OpenClaw_State_Dir = state.path("later-state");
+        windowsEnv.OpenClaw_Supervisor_Mode = "changed-after-capture";
         expect(process.platform).toBe(hostPlatform);
         gate.release();
         await result;
@@ -799,10 +791,28 @@ it.each(["canonical", "custom"])(
         expect(fs.existsSync(state.path("later-state"))).toBe(false);
       } finally {
         gate.release();
-        clone.mockRestore();
         gate.restore();
         await Promise.allSettled([pending]);
       }
     });
   },
 );
+
+it("keeps the canonical session id when the persisted header carries a foreign id", async () => {
+  await withOpenClawTestState({ label: "foreign-header-id" }, async (state) => {
+    const target = canonicalTarget(state, "foreign-header-id");
+    await seedHistory(target, "hello");
+    const seeded = await SessionManager.openAsync(target);
+    const events = seeded.getPersistedEntries();
+    for (const [index, entry] of events.entries()) {
+      if (isRecord(entry) && entry.type === "session") {
+        events[index] = { ...entry, id: "foreign-header-session-id" };
+      }
+    }
+    await replaceTranscriptEvents(target, events);
+    const reopened = await SessionManager.openAsync(target);
+    expect(reopened.getHeader()?.id).toBe("foreign-header-session-id");
+    expect(reopened.getSessionId()).toBe(target.sessionId);
+    await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
+  });
+});

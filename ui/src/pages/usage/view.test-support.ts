@@ -61,12 +61,17 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
   const props: UsageProps = {
     data: {
       loading: false,
+      manualRefreshPending: false,
+      querySubmitting: false,
       read: null,
       exporting: false,
       error: null,
       partialNotice: null,
       sessions: [],
       creatorOptions: [],
+      creatorModelScope: null,
+      creatorBreakdown: null,
+      retainedCreators: undefined,
       filterOptions: undefined,
       totals: null,
       aggregates: null,
@@ -128,7 +133,14 @@ export function createUsageProps(overrides: Partial<UsageProps> = {}): UsageProp
         onApplyQuery: noop,
         onClearQuery: noop,
       },
-      display: { onExportJson: noop, onExportCsv: noop, onPageChange: noop, onChange: noop },
+      display: {
+        onCreatorModelChange: noop,
+        onToggleCreatorBreakdown: undefined,
+        onExportJson: noop,
+        onExportCsv: noop,
+        onPageChange: noop,
+        onChange: noop,
+      },
       details: {
         onToggleContextExpanded: noop,
         onOpenConversation: noop,

@@ -1,4 +1,3 @@
-// Register fixture mocks before loading maintenance owners.
 import "./doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -105,6 +104,30 @@ async function runManagedRepair(
     materializeSharedStateDatabase(state.env);
     await seedCompletedRuntimePinMigration(state.env);
     const interactive = outcome.startsWith("interactive-");
+    const legacyService = outcome === "interactive-ready" && process.platform === "linux";
+    if (legacyService) {
+      vi.spyOn(await import("../daemon/systemd-exec.js"), "isSystemctlAvailable").mockResolvedValue(
+        false,
+      );
+      vi.spyOn(
+        await import("../daemon/systemd-command-query.js"),
+        "createSystemdCommandQuery",
+      ).mockRejectedValue(new ServiceInspectionError("service-manager-unavailable"));
+      vi.spyOn(
+        await import("../daemon/systemd-unavailable.js"),
+        "isSystemdNotBooted",
+      ).mockResolvedValue(true);
+      const packages = await import("../infra/package-json.js");
+      const readName = packages.readPackageName;
+      vi.spyOn(packages, "readPackageName").mockImplementation(async (root) =>
+        root === "/opt/clawdbot" ? "clawdbot" : readName(root),
+      );
+      vi.stubEnv("XDG_CONFIG_HOME", state.stateDir);
+      await state.writeText(
+        "systemd/user/clawdbot-gateway.service",
+        "[Service]\nExecStart=/usr/bin/node /opt/clawdbot/dist/entry.js gateway\n",
+      );
+    }
     const declined = outcome === "interactive-declined";
     const clean = declined || outcome.startsWith("clean-") || outcome.startsWith("update-");
     const archiveVerification = is("archive-verification", "update-parent-stopped");
@@ -202,6 +225,14 @@ async function runManagedRepair(
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
     }
     const pid = outcome === "ancestor-blocked" ? process.pid : process.pid + 1;
+    if (legacyService) {
+      const wait = mocks.waitForGatewayHealthyRestart.getMockImplementation()!;
+      mocks.waitForGatewayHealthyRestart.mockImplementationOnce(async (params) => {
+        const result = await wait(params);
+        result.portUsage.listeners.push({ pid });
+        return result;
+      });
+    }
     mocks.resident.mockImplementation(() => (running ? { pid } : undefined));
     const packageRoot = process.cwd();
     mocks.packageRoot.mockReturnValue(packageRoot);
@@ -232,7 +263,6 @@ async function runManagedRepair(
           expect(() => assertNoOpenClawAgentDatabaseLeases(agentId, { env })).not.toThrow();
         }
       }
-      // Pre-convergence refusals restore the prior runtime; otherwise all schemas must reopen.
       if (!is("repair-failed", "repair-cancelled", "config-refused")) {
         for (const agentId of ["main", "research"]) {
           const reopened = openOpenClawAgentDatabase({ agentId, env });
@@ -241,7 +271,6 @@ async function runManagedRepair(
           );
         }
       }
-      // Running-but-unverified readiness has separate coverage; this case remains stopped.
       running = outcome !== "restart-unhealthy";
       return { outcome: "completed" as const };
     });
@@ -269,7 +298,6 @@ async function runManagedRepair(
       }),
       readLoadState: async () => ({ status: running ? "loaded" : "not-loaded" }),
       isLoaded: async () => running,
-      // Stopping the process leaves the native autostart policy unchanged.
       isEnabled: async () => true,
       stop,
       start,
@@ -277,7 +305,6 @@ async function runManagedRepair(
     });
     mocks.runContributions.mockImplementation(async (ctx) => {
       events.push("repair");
-      // Doctor's own stop holds diagnostics for after the restart; an updater's run does not.
       expect(ctx.afterRestartContributions !== undefined).toBe(
         ctx.gatewayMaintenanceActive === true && !outcome.startsWith("update-"),
       );
@@ -344,7 +371,6 @@ async function runManagedRepair(
         await collectSecurityWarnings(ctx.cfg, state.env);
       }
       if (is("ready", "interactive-ready", "store-close-failed")) {
-        // Later diagnostics reopen runtime handles after the migration closes its own.
         const reopened = openOpenClawAgentDatabase({ agentId: "main", env });
         openOpenClawAgentDatabase({ agentId: "research", env });
         if (outcome === "store-close-failed") {
@@ -428,7 +454,6 @@ async function runManagedRepair(
         expect(events).toEqual(parentRestarts ? ["stop"] : []);
         events.length = 0;
         stop.mockClear();
-        // Published parents grant repair; the candidate still owns maintenance inspection.
         for (const [key, value] of Object.entries(
           buildUpdateDoctorEnv({
             allowGatewayServiceRepair: true,
@@ -456,7 +481,6 @@ async function runManagedRepair(
       }
       if (inconclusiveActivation) {
         await run;
-        // Diagnostics still run when Doctor leaves the Gateway stopped.
         expect(events).toEqual(["repair", "diagnose"]);
         expect(running).toBe(false);
         expect(mocks.waitForGatewayHealthyRestart).not.toHaveBeenCalled();
@@ -510,13 +534,24 @@ async function runManagedRepair(
         expectUnchanged();
         return;
       }
+      if (legacyService) {
+        expect(mocks.confirm).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            message: expect.stringContaining(
+              "The service may keep running. Remove the service file clawdbot-gateway.service?",
+            ),
+            initialValue: false,
+          }),
+        );
+        expect(mocks.confirm.mock.invocationCallOrder.at(-1)).toBeGreaterThan(
+          mocks.waitForGatewayHealthyRestart.mock.invocationCallOrder[0]!,
+        );
+      }
       if (outcome === "ready") {
         expect(runtime.log).not.toHaveBeenCalledWith(
           expect.stringContaining("Gateway maintenance drain deadline reached"),
         );
       }
-      // Declined, update-owned and inconclusive activation cases returned above.
-      // A refusal summary closes the report inside the stop, so its diagnostics run first.
       expect(events).toEqual(
         inspectionOnly
           ? ["repair"]
@@ -529,7 +564,6 @@ async function runManagedRepair(
             ],
       );
       if (!inspectionOnly && outcome !== "update-legacy") {
-        // The finding reaches the report whether or not the restart succeeded.
         const gateway = is("config-refused", "restart-unhealthy") ? "stopped" : "running";
         expect(runtime.log).toHaveBeenCalledWith(
           `- fixture diagnostic finding (Gateway ${gateway})`,
@@ -582,7 +616,7 @@ async function runManagedRepair(
       archiveRepair?.mockRestore();
       archiveTransform?.mockRestore();
       releaseOpenClawAgentDatabaseLease(leaseId, { env });
-      if (linuxService) {
+      if (linuxService || legacyService) {
         vi.restoreAllMocks();
       }
     }

@@ -55,7 +55,6 @@ vi.mock("matrix-js-sdk/lib/matrix.js", async (importOriginal) => {
       const client = actual.createClient(...args);
       fixture.sdk = client;
       vi.spyOn(client, "initRustCrypto").mockImplementation(fixture.init);
-      // Mock only readiness; uploads retain the real SDK transport.
       vi.mocked(vi.spyOn(client, "getCrypto"), { partial: true }).mockReturnValue({
         isEncryptionEnabledInRoom: fixture.probe,
       });
@@ -217,6 +216,27 @@ describe("Matrix live encrypted room ownership", () => {
       );
     },
   );
+
+  it("checks the live room again when a queued message reaches encryption", async () => {
+    liveSync();
+    const scheduler = sdk.getScheduler();
+    expect.assert(scheduler);
+    const hold = gate({ event_id: "$first" });
+    const prepare = vi.fn(hold.run);
+    scheduler.setProcessFunction(prepare);
+    const first = new MatrixEvent({ room_id: roomId, type: "m.room.message" });
+    const busy = scheduler.queueEvent(first);
+    await hold.started;
+    const sent = client.sendMessage(roomId, { msgtype: "m.text", body: "waiting" });
+    pending.push(Promise.allSettled([sent]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(scheduler.getQueueForEvent(first)).toHaveLength(2);
+    vi.mocked(fixture.room!).getMyMembership.mockReturnValue("leave");
+    hold.finish({ event_id: "$first" });
+    await busy;
+    await expect(sent).rejects.toThrow("room changed");
+    expect(prepare).toHaveBeenCalledOnce();
+  });
 
   it("cancels a production send waiting for live sync without another sync event", async () => {
     const message = vi.spyOn(sdk, "sendMessage").mockResolvedValue({ event_id: "$sent" });

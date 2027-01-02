@@ -8,11 +8,6 @@ import {
 import { inspectUpdateRunDriver, type UpdateRunDriver } from "./update-run-driver.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
-// Ancestors are fixed when a process starts, so an identity-verified ancestor stays one
-// for this process's lifetime. Keys carry the recorded start identity, and every check
-// still re-verifies driver liveness, so a reused PID never matches a retained entry.
-// Retaining the proof keeps a later transient process-inspection failure from
-// revoking a continuation this process already verified.
 const verifiedAncestorDrivers = new Set<string>();
 
 function updateRunDriverKey(driver: UpdateRunDriver): string {
@@ -21,16 +16,24 @@ function updateRunDriverKey(driver: UpdateRunDriver): string {
 
 type UpdateRunContinuationCheck = "continuation" | "not-continuation" | "ancestry-unverified";
 
-/** Correlation alone cannot let another process continue a live update. */
 function inspectCurrentUpdateRunContinuation(
   record: UpdateRunRecord,
   inheritedRunId: string | undefined,
+  legacyCreatedAtMs?: number,
 ): UpdateRunContinuationCheck {
   if (!isUpdateRunContinuationCandidate(record, inheritedRunId)) {
     return "not-continuation";
   }
+  const drivers = recordedUpdateRunDrivers(record);
+  if (legacyCreatedAtMs !== undefined) {
+    return record.status === "running" &&
+      record.createdAtMs === legacyCreatedAtMs &&
+      !drivers.length
+      ? "continuation"
+      : "not-continuation";
+  }
   let ownsDriver = false;
-  for (const driver of recordedUpdateRunDrivers(record)) {
+  for (const driver of drivers) {
     const liveness = inspectUpdateRunDriver(driver);
     if (liveness === "dead") {
       continue;
@@ -40,7 +43,6 @@ function inspectCurrentUpdateRunContinuation(
     }
     const key = updateRunDriverKey(driver);
     if (!verifiedAncestorDrivers.has(key)) {
-      // Containment ends at this driver; higher supervisors may be unreadable.
       const ancestry = inspectSelfAndAncestorPidsSync(undefined, {
         requireVerifiedParent: true,
         throughPid: driver.pid,
@@ -73,14 +75,14 @@ export type UpdateRepairDriverAdmission =
 export function inspectUpdateRepairDriverAdmission(
   runs: UpdateRunRecord[],
   inheritedRunId: string | undefined,
+  legacyCreatedAtMs?: number,
 ): UpdateRepairDriverAdmission {
   let continuation: UpdateRunRecord | undefined;
   for (const run of runs) {
-    const check = inspectCurrentUpdateRunContinuation(run, inheritedRunId);
+    const check = inspectCurrentUpdateRunContinuation(run, inheritedRunId, legacyCreatedAtMs);
     if (check === "continuation") {
       continuation = run;
     } else if (!inspectUpdateRunDriverAbandonment(run, { explicit: true })) {
-      // A captured continuation remains relevant after its driver terminalizes it.
       return {
         kind: "conflict",
         reason: check === "ancestry-unverified" ? "ancestry-unverified" : "driver-conflict",

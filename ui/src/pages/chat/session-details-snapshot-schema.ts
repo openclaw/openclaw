@@ -13,7 +13,6 @@ const subagentStatus = json.enumeration([
 export const detailsSnapshotSchema = json.optional(
   json.object({
     locale: json.text,
-    // The roster and transcript omit unprompted invitees; retain the settled display result.
     selfOnlyPeople: json.optionalTrue,
     docking: json.optional(json.object({ layout: json.text, wide: json.boolean })),
     session: json.optional(
@@ -55,6 +54,7 @@ export const detailsSnapshotSchema = json.optional(
           hasActiveSubagentRun: json.optionalBoolean,
           lastRunError: json.optionalText,
           childError: json.optionalText,
+          waitingOn: json.optionalText,
           children: json.optional(
             json.object({
               running: json.nonnegative,

@@ -2,9 +2,14 @@ import fsp, { symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
+} from "../../state/user-profile-writes.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import {
   approvedStreamJob,
@@ -97,13 +102,13 @@ describe("agent stream approval through the automation tool", () => {
     "removes only the captured watcher without another question (definition changed=%s)",
     async (changed) => {
       await withStreamApprovalFixture(
-        async ({ add, tools, read }) => {
+        async ({ add, updateJob, tools, read }) => {
           await add();
           const original = expectDefined((await read())[0], "saved watcher");
           const remove = cron.remove.bind(cron);
           const mutation = vi.spyOn(cron, "remove").mockImplementationOnce(async (...args) => {
             if (changed) {
-              await cron.update(original.id, { name: "Changed during preparation" });
+              await updateJob(original.id, { name: "Changed during preparation" });
             }
             return await remove(...args);
           });
@@ -113,7 +118,6 @@ describe("agent stream approval through the automation tool", () => {
               jobId: original.id,
             });
             if (changed) {
-              // Native commit checks reject a definition changed after it was captured.
               await expect(removal).rejects.toMatchObject({
                 code: "INVALID_REQUEST",
                 details: { code: "CRON_JOB_CHANGED" },
@@ -290,7 +294,6 @@ describe("agent stream approval through the automation tool", () => {
         });
         const listed = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list" });
         expect(JSON.stringify(listed)).toContain(stored.id);
-        // An owner's turn manages every automation, whichever client the owner used.
         expect(JSON.stringify(listed)).toContain(operatorJob.id);
         const disabled = await updateJob(stored.id, {
           name: "Renamed log watcher",
@@ -356,19 +359,32 @@ describe("agent stream approval through the automation tool", () => {
     );
   });
 
-  it.each(["reactivate", "replace source"] as const)(
+  it.each(["reactivate", "reactivate someone else's", "replace source"] as const)(
     "commits one approved %s from a Control UI management turn",
     async (change) => {
+      const owner =
+        change === "reactivate someone else's"
+          ? (await ensureCanonicalUserProfileForEmail("stream-owner@example.test")).id
+          : undefined;
       await withStreamApprovalFixture(
         async ({ add, updateJob, read, takeApproval, decide, setPolicy, deliveries }) => {
           await add();
-          const stored = expectDefined((await read())[0], "unattended stream");
-          if (change === "reactivate") {
-            await updateJob(stored.id, { enabled: false });
+          const created = expectDefined((await read())[0], "unattended stream");
+          if (change !== "replace source") {
+            await updateJob(created.id, { enabled: false });
           }
+          if (owner) {
+            await cron.update(
+              created.id,
+              { ownerProfileId: owner },
+              { saver: { profileId: owner } },
+            );
+          }
+          const stored = expectDefined((await read())[0], "paused stream");
+          expect(stored.ownerProfileId).toBe(owner ?? GATEWAY_OWNER_PROFILE_ID);
           await setPolicy("full", "always");
           const patch =
-            change === "reactivate"
+            change !== "replace source"
               ? { enabled: true }
               : {
                   schedule: {
@@ -485,6 +501,48 @@ describe("agent stream approval through the automation tool", () => {
       { ask: "off" },
     );
   });
+
+  it.each(["personal", "shared token"] as const)(
+    "checks the requester before reauthorizing a paused host stream across chats (%s)",
+    async (identity) => {
+      const email = "stream-owner@example.test";
+      const owner =
+        identity === "personal"
+          ? await ensureCanonicalUserProfileForEmail(email)
+          : await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+      const personalRequester = identity === "personal" ? { id: owner.id, email } : undefined;
+      let savedId = "";
+      await withStreamApprovalFixture(
+        async ({ add, updateJob, read }) => {
+          await add();
+          savedId = expectDefined((await read())[0], "authorized stream").id;
+          await updateJob(savedId, { enabled: false });
+        },
+        { ask: "off", personalChat: "source", personalRequester },
+      );
+      await withStreamApprovalFixture(
+        async ({ updateJob, read, deliveries }) => {
+          const before = expectDefined((await read())[0], "paused stream");
+          expect(before.enabled).toBe(false);
+          expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
+          expect(before.ownerProfileId).toBe(owner.id);
+          if (!personalRequester) {
+            await expect(updateJob(savedId, { enabled: true })).rejects.toThrow(
+              /cron job not found/i,
+            );
+            expect(await read()).toEqual([before]);
+            expect(deliveries).toEqual([]);
+            return;
+          }
+          await updateJob(savedId, { enabled: true });
+          const after = expectDefined((await read())[0], "enabled stream");
+          expect(after.enabled).toBe(true);
+          expect(after.ownerProfileId).toBe(owner.id);
+        },
+        { ask: "off", personalChat: "edit", personalRequester },
+      );
+    },
+  );
 
   it("requires a delivered question even when the host fallback permits execution", async () => {
     await withStreamApprovalFixture(
@@ -727,7 +785,6 @@ describe("agent stream approval through the automation tool", () => {
               },
             );
           }
-          // Config revocation can close the question before the operator resolver consumes it.
           await Promise.allSettled([decide(request.id, "allow-once")]);
           const settled = await outcome;
           if (change === "unrelated config") {

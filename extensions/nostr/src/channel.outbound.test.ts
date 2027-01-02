@@ -104,7 +104,6 @@ async function startClosingGateway() {
     return close.promise;
   });
   const gateway = await startGateway({ bus });
-  // Release shutdown before startGateway's cleanup waits for the task.
   cleanups.push(async () => close.resolve());
   return { ...gateway, close, closing };
 }

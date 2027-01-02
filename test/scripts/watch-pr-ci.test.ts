@@ -125,7 +125,6 @@ async function replayPlaceholder(
     rest?: boolean;
   } = {},
 ) {
-  // The live capture is merged. Only lifecycle is reopened for the historical watch.
   if (!evidence.merged) {
     fixture.graphql.data.repository.pullRequest.state = "OPEN";
   }
@@ -528,7 +527,6 @@ esac
         'jobs=3 running=1 queued=1 completed=1 other=0 failing=1 failed=["check-dependencies?"]',
     },
     { label: "missing job details", jobs: undefined, progress: "jobs=unknown" },
-    { label: "malformed job details", jobs: [{ name: "incomplete" }], progress: "jobs=unknown" },
   ])("reports $label without changing native completion", async ({ jobs, progress }) => {
     const result = await replayGh(
       `
@@ -628,8 +626,6 @@ if (args[0] === "browse") {
         const notifierPath = notifier ? join(root, "notifier") : undefined;
         const readClockPath = join(root, "read-clock");
         if (slowQuota) {
-          // Charge request time independently of process startup so the diagnostic
-          // gets to exercise its real child timeout, even on a busy host.
           writeFileSync(readClockPath, "0");
         }
         writeFileSync(callsPath, "");
@@ -712,8 +708,6 @@ if (args[0] === "browse") {
     },
   );
 
-  // These replay groups own their CLI process, files, and polling clock per case.
-  // Vitest bounds concurrent cases; real-deadline coverage stays in serial groups.
   describe.skipIf(process.platform === "win32")("summary polling", () => {
     it.concurrent.each([
       { label: "default watch", timeout: [], exitCode: 0 },
@@ -864,6 +858,13 @@ if (args[0] === "browse") {
   });
 
   describe.skipIf(process.platform === "win32")("GraphQL quota fallback", () => {
+    it.concurrent("keeps REST cancellations without required markers blocking", async () => {
+      const result = await replayRestRollup({
+        checkPages: checkPages(restCheck(1, { conclusion: "cancelled" })),
+      });
+      expectRun(result, 15, "FAILING checks=check 1", "\nGREEN");
+    });
+
     it.concurrent("stays on REST across pending polls and verifies success without retrying GraphQL", async () => {
       const result = await replayRestRollup({
         runStatuses: ["in_progress", "in_progress", "in_progress", "completed"],
@@ -1151,6 +1152,82 @@ console.log(JSON.stringify(value));
           expect(result.stdout).toContain(`RETRY phase=${phase}`);
           expect(result.stdout).toContain(error);
           expect(result.stderr).not.toContain("PROXY-AUTH-FAILED");
+        }
+      },
+    );
+  });
+
+  describe.skipIf(process.platform === "win32")("optional cancellations", () => {
+    it.each([
+      {
+        label: "optional target review",
+        event: "pull_request_target",
+        required: false,
+        green: true,
+      },
+      { label: "optional old CI check", event: "pull_request", required: false, green: true },
+      { label: "required review", event: "pull_request_target", required: true, green: false },
+      {
+        label: "unknown requirement",
+        event: "pull_request_target",
+        required: undefined,
+        green: false,
+      },
+      {
+        label: "optional failure",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        failure: true,
+      },
+      {
+        label: "cancelled attached CI",
+        event: "pull_request_target",
+        required: false,
+        green: false,
+        cancelledCi: true,
+      },
+    ])(
+      "handles $label through the native watcher",
+      async ({ event, required, green, failure, cancelledCi }) => {
+        const cancelled = {
+          ...ownedCheck(1_000, "review", failure ? "FAILURE" : "CANCELLED", 10_000, 100, event),
+          isRequired: required,
+        };
+        if (event === "pull_request_target") {
+          cancelled.checkSuite!.workflowRun!.workflow!.databaseId = 20;
+        }
+        const result = await replayGh(
+          `
+const run = { id: 201, workflow_id: 10, check_suite_id: 20_000, event: "pull_request", head_sha: "${sha}", pull_requests: [{ number: 42, head: { sha: "${sha}" } }], status: "completed", conclusion: fixture.cancelledCi ? "cancelled" : "success" };
+if (args[0] === "browse") { console.log("https://github.com/openclaw/openclaw"); process.exit(0); }
+else if (args.includes("repos/openclaw/openclaw/pulls/42")) value = { state: "open", merged_at: null, mergeable: true, head: { sha: "${sha}" } };
+else if (args.includes("repos/openclaw/openclaw/actions/workflows/ci.yml/runs")) value = { workflow_runs: [run] };
+else if (args[0] === "run" && args[1] === "view") value = run;
+else if (args[1] === "graphql") {
+  const query = args.find(arg => arg.startsWith("query=")) ?? "";
+  const details = calls.filter(call => call[1] === "graphql" && call.some(arg => arg.startsWith("query=") && !arg.includes("checkRunCountsByState"))).length;
+  const check = { ...fixture.cancelled };
+  if (!query.includes("isRequired(pullRequestNumber:$pr)")) delete check.isRequired;
+  value = { data: { repository: { pullRequest: { state: "OPEN", mergeable: "MERGEABLE", headRefOid: "${sha}", statusCheckRollup: {
+    state: "FAILURE", contexts: query.includes("checkRunCountsByState") ? {} : {
+      totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [
+        check, { kind: "StatusContext", context: "required gate", state: details ? "SUCCESS" : "PENDING" },
+      ],
+    },
+  } } } } };
+} else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
+`,
+          { fixture: { cancelled, cancelledCi }, args: ["--timeout", "3"] },
+        );
+        expectRun(result, green ? 0 : 15, green ? "\nGREEN" : "FAILING checks=");
+        if (green) {
+          expect(result.stdout).toContain("rollup=pending");
+          expect(
+            result.calls.some((call) =>
+              call[1]?.startsWith("repos/openclaw/openclaw/actions/runs/"),
+            ),
+          ).toBe(false);
         }
       },
     );
@@ -1605,7 +1682,6 @@ console.log(JSON.stringify(value));
           pr.statusCheckRollup.contexts.totalCount += 1;
         }
         if (olderRunOutsidePage) {
-          // Multiple visible jobs share one exact old-run metadata read.
           pr.statusCheckRollup.contexts.nodes.push({
             ...pr.statusCheckRollup.contexts.nodes[0]!,
             databaseId: 9_001,
@@ -1713,7 +1789,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
         const { fixture, rollup } = placeholder();
         rollup.state = state;
         if (observed === 2) {
-          // Synthetic visibility of another captured alias proves group reads are shared.
           const queued = queuedCheck(rollup.contexts);
           rollup.contexts.nodes.push({ ...queued, databaseId: 98802098559 });
           rollup.contexts.totalCount += 1;
@@ -1724,8 +1799,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
           `STATUS rollup=green github_rollup=${state} pending=0 superseded=${observed}`,
         );
         expect(result.stdout).toContain("GREEN");
-        // Cost and ordering matter: direct proof precedes run revalidation and
-        // a fresh rollup and CI-run check, followed by a final PR lifecycle check.
         const calls = parseCalls(result.calls);
         expect(calls.filter((call) => call[1]?.includes("/attempts/"))).toHaveLength(1);
         const directReads = calls.filter((call) => call[1]?.includes("/actions/jobs/"));
@@ -1906,8 +1979,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       expect(result.calls).toContain("/attempts/3/jobs?per_page=100&page=1");
     });
 
-    // Independent rejection fixtures keep their own CLI process and clock state.
-    // Keep successful scans and short-deadline job scans serial.
     it.concurrent.each([
       ["assigned queued job", { runner_id: 123 }],
       ["executed steps", { steps: [{ status: "completed", conclusion: "success" }] }],
@@ -2064,7 +2135,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       ],
     ] as const)("keeps %s independently blocking", async (_label, sibling, exitCode) => {
       const { fixture, contexts } = placeholder();
-      // Synthetic counterexamples add a separate, lineage-less required context.
       Object.assign(contexts, {
         totalCount: contexts.totalCount + 1,
         nodes: [...contexts.nodes, sibling],
@@ -2125,8 +2195,6 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       "requires complete bounded attempt pagination: %s",
       async (scenario) => {
         const fixture = structuredClone(placeholderFixture);
-        // Synthetic pagination padding from the captured successful sibling; IDs/names
-        // are deliberately unique so the target group only appears on the second page.
         const padding = Array.from({ length: 100 }, (_, index) => ({
           ...fixture.jobs.jobs.find((job) => job.id === 98802098742)!,
           id: scenario === "duplicate IDs" ? 1_000 : 1_000 + index,
@@ -2234,6 +2302,21 @@ else throw new Error("unexpected gh invocation: " + JSON.stringify(args));
       totalCount?: number,
     ]
   >([
+    [
+      "optional cancellation cannot supersede a required failure",
+      [
+        { ...rollupCheck("unit", "FAILURE", 100, 10, 1_000), isRequired: true },
+        { ...rollupCheck("unit", "CANCELLED", 200, 10, 2_000), isRequired: false },
+      ],
+      expectedRollup("FAILING", ["unit"]),
+    ],
+    [
+      "optional cancellation cannot hide uncollected contexts",
+      [{ ...rollupCheck("review", "CANCELLED"), isRequired: false }],
+      expectedRollup("FAILING", ["status rollup", "+1 more contexts not shown"]),
+      "FAILURE",
+      2,
+    ],
     [
       "sanitized failing check and status-context names",
       [

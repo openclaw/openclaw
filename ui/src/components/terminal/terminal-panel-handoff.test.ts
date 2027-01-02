@@ -137,7 +137,6 @@ it("retains unsent text and a pasted image upload across tabs and a native docki
   Object.defineProperty(file, "arrayBuffer", {
     value: async () => new TextEncoder().encode("test").buffer,
   });
-  // WebKit screenshot paste: the image is only in items, never in files.
   const paste = new Event("paste", { bubbles: true, cancelable: true });
   const item = { kind: "file", type: file.type, getAsFile: () => file };
   Object.defineProperty(paste, "clipboardData", { value: { items: [item], files: [] } });
@@ -232,7 +231,7 @@ describe("terminal panel readiness", () => {
       };
       const expectTimeout = () =>
         expect(panel.querySelector(".tp-error")?.textContent).toContain(
-          "Session did not connect within 30 seconds",
+          "The terminal session didn’t become ready in time.",
         );
       if (siblingReady === "before timeout") {
         await resolveSibling();

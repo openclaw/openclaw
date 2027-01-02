@@ -10,6 +10,7 @@ import { afterEach, assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { requireGit } from "../../agents/worktrees/git.js";
+import * as gitOwner from "../../agents/worktrees/git.js";
 import { extractSqliteTableSchema } from "../../infra/sqlite-schema-sql.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../state/openclaw-state-schema.js";
 import {
@@ -29,6 +30,7 @@ import * as inventory from "./local-workspace-inventory.js";
 import {
   executeLocalWorkspaceManifestRead,
   readLocalWorkspaceManifestRows,
+  type LocalWorkspaceScanReuse,
 } from "./local-workspace-manifest-scan.js";
 import {
   createLocalWorkspaceManifestTree,
@@ -38,6 +40,7 @@ import { mutateLocalWorkspaceProjection } from "./local-workspace-store.kernel.j
 import { localWorkspaceProjectionFixture } from "./local-workspace-store.test-support.js";
 import type { LocalWorkspaceMutation } from "./local-workspace-store.types.js";
 import * as workspaceHashes from "./workspace-hash-memo.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -46,23 +49,51 @@ afterEach(() => {
   syncBuiltinESMExports();
 });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const oldDigest = hash("old");
+const oldFile = (entryPath: string) => ({
+  path: entryPath,
+  type: "file" as const,
+  mode: 0o644,
+  size: 3,
+  sha256: oldDigest,
+});
+
+it("reads only the scanned side's fingerprints during checkpoint prehash", () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-prehash-");
+  const row = {
+    ...localWorkspaceProjectionFixture("prehash", canonicalRoot),
+    canonical_fingerprints: Buffer.from([1]),
+    projection_fingerprints: Buffer.from([2]),
+  };
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const read = (target: "canonical" | "projection", prehash?: true) =>
+    readLocalWorkspaceManifestRows(db, {
+      id: row.worktree_id,
+      revision: 0,
+      action: { kind: "scan", target, canonicalRoot, prehash },
+    }).row;
+  const toCanonical = read("canonical", true);
+  expect(toCanonical.canonical_fingerprints).toBeNull();
+  expect(toCanonical.projection_fingerprints?.[0]).toBe(2);
+  const toProjection = read("projection", true);
+  expect(toProjection.canonical_fingerprints?.[0]).toBe(1);
+  expect(toProjection.projection_fingerprints).toBeNull();
+  const ordinary = read("canonical");
+  expect(ordinary.canonical_fingerprints?.[0]).toBe(1);
+  expect(ordinary.projection_fingerprints?.[0]).toBe(2);
+});
 
 it("scans selected paths to the same result in any order", async () => {
   using db = new DatabaseSync(":memory:");
-  const root = await fs.realpath(dirs.make("workspace-scan-order-"));
+  const root = dirs.make("workspace-scan-order-");
   const directories = ["a", "a/b", "a/b/c", "d", "e"];
   const files = [...directories, ""].flatMap((directory) =>
     ["x", "y", "z"].map((name) => (directory ? `${directory}/${name}.txt` : `${name}.txt`)),
   );
   const nodes = [
     ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
-    ...files.map((entryPath) => ({
-      path: entryPath,
-      type: "file" as const,
-      mode: 0o644,
-      size: 3,
-      sha256: hash("old"),
-    })),
+    ...files.map(oldFile),
   ];
   for (const directory of directories) {
     await fs.mkdir(path.join(root, directory), { recursive: true });
@@ -88,8 +119,8 @@ it("scans selected paths to the same result in any order", async () => {
   }
   await fs.rm(path.join(root, "e/y.txt"));
   const select = inventory.selectLocalWorkspaceCanonicalPaths;
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
   let order: (paths: string[]) => string[] = (paths) => paths.toSorted();
-  // Siblings within a depth are scanned concurrently; no consumer may depend on their order.
   vi.spyOn(inventory, "selectLocalWorkspaceCanonicalPaths").mockImplementation(
     async (...args) => new Set(order([...(await select(...args))])),
   );
@@ -118,42 +149,72 @@ it("scans selected paths to the same result in any order", async () => {
   for (let round = 0; round < 8; round++) {
     expect(await scan()).toEqual(expected);
   }
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(root, "dist"));
+  await fs.writeFile(path.join(root, "dist", "checked-in.txt"), "tracked");
+  await requireGit(root, ["add", "-f", "dist/checked-in.txt"]);
+  expect((await scan()).currentManifestRaw).toContain("dist/checked-in.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
+});
+
+it("queries Git ignores only when a guest scan reaches a build output", async () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-guest-canonical-");
+  const row = localWorkspaceProjectionFixture("guest", dirs.make("workspace-guest-scan-"));
+  await fs.mkdir(row.projection_path, { recursive: true });
+  await requireGit(canonicalRoot, ["init", "--quiet"]);
+  await fs.writeFile(
+    path.join(row.projection_path, ".gitignore"),
+    "/dist/\n/.cache/openclaw-bun/\n",
+  );
+  await fs.writeFile(path.join(row.projection_path, "edit.txt"), "include\n");
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const ignoreDiscovery = vi.spyOn(inventory, "readLocalWorkspaceGitExclusions");
+  const scan = async () => {
+    const action = { kind: "scan", target: "canonical", canonicalRoot } as const;
+    const result = await executeLocalWorkspaceManifestRead(
+      readLocalWorkspaceManifestRows(db, { id: row.worktree_id, revision: 0, action }),
+      action,
+    );
+    assert(result.kind === "scan");
+    return result.currentManifestRaw;
+  };
+  expect(await scan()).toContain("edit.txt");
+  expect(ignoreDiscovery).not.toHaveBeenCalled();
+
+  await fs.mkdir(path.join(row.projection_path, "dist"));
+  await fs.mkdir(path.join(row.projection_path, ".cache/openclaw-bun"), { recursive: true });
+  await fs.writeFile(path.join(row.projection_path, "dist/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, ".cache/openclaw-bun/new.txt"), "generated\n");
+  await fs.writeFile(path.join(row.projection_path, "dist/retained.txt"), "tracked\n");
+  await fs.mkdir(path.join(canonicalRoot, "dist"));
+  await fs.writeFile(path.join(canonicalRoot, "dist/retained.txt"), "tracked\n");
+  await requireGit(canonicalRoot, ["add", "--", "dist/retained.txt"]);
+
+  const manifest = await scan();
+  expect(manifest).toContain("dist/retained.txt");
+  expect(manifest).not.toContain("new.txt");
+  expect(ignoreDiscovery).toHaveBeenCalledTimes(1);
 });
 
 it.each(["edit", "delete one-child root", "delete two-sided root"])(
   "keeps a complete incremental pack graph through acceptance and GC after %s",
   async (operation) => {
     using db = new DatabaseSync(":memory:");
-    const root = await fs.realpath(dirs.make("workspace-incremental-scan-"));
+    const root = dirs.make("workspace-incremental-scan-");
     const files = Array.from(
       { length: operation === "delete one-child root" ? 2 : 64 },
-      (_, index) => ({
-        path: `edited/deep/file-${String(index).padStart(4, "0")}.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      }),
+      (_, index) => oldFile(`edited/deep/file-${String(index).padStart(4, "0")}.txt`),
     );
     const siblings = Array.from({ length: 64 }, (_, index) => `sibling-${index}`);
     const directories = ["edited", "edited/deep", "untouched", ...siblings];
     const nodes = [
       ...directories.map((entryPath) => ({ path: entryPath, type: "directory" as const })),
       ...files,
-      ...siblings.map((directory) => ({
-        path: `${directory}/kept.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      })),
-      ...["a", "b"].map((name) => ({
-        path: `untouched/${name}.txt`,
-        type: "file" as const,
-        mode: 0o644,
-        size: 3,
-        sha256: hash("old"),
-      })),
+      ...siblings.map((directory) => oldFile(`${directory}/kept.txt`)),
+      oldFile("untouched/a.txt"),
+      oldFile("untouched/b.txt"),
     ];
     await Promise.all(
       directories.map((entryPath) => fs.mkdir(path.join(root, entryPath), { recursive: true })),
@@ -200,7 +261,6 @@ it.each(["edit", "delete one-child root", "delete two-sided root"])(
       ),
     );
     const promoted = expected.get(expected.get("edited/deep")!.children!)!;
-    // Initial publication must not accidentally supply the pack needed after deletion.
     expect(
       db
         .prepare("SELECT 1 FROM local_workspace_tree_packs WHERE tree_digest = ?")
@@ -276,7 +336,6 @@ it.each(["edit", "delete one-child root", "delete two-sided root"])(
     const packs = result.preparations!.flatMap(
       (batch) => (deserialize(inflateRawSync(batch)) as LocalWorkspacePreparation).packs!,
     );
-    // The three path components select three directory packs plus the sentinel root pack.
     expect(packs).toHaveLength(4);
     expect(result.resultingRoot).toBe(
       localWorkspaceManifestRootReference(expected, row.base_commit),
@@ -299,14 +358,15 @@ async function repairFixture(
   historicalPaths: readonly string[] = [],
   disposablePaths: readonly string[] = [],
 ) {
-  const root = await fs.realpath(dirs.make("workspace-baseline-repair-"));
+  const root = dirs.make("workspace-baseline-repair-");
   const projection = path.join(root, "projection");
   const canonical = path.join(root, "canonical");
   const files = ["nested/file.txt", ...historicalPaths];
   const baselineFile = { type: "file" as const, mode: 0o644, size: 8, sha256: hash("baseline") };
   const directories = new Set(files.flatMap((file) => [...workspacePathAncestors(file)]));
+  const diskFiles = new Set([...files, ...disposablePaths]);
   for (const directory of [projection, canonical]) {
-    for (const file of new Set([...files, ...disposablePaths])) {
+    for (const file of diskFiles) {
       await fs.mkdir(path.dirname(path.join(directory, file)), { recursive: true });
       await fs.writeFile(path.join(directory, file), "baseline");
     }
@@ -341,6 +401,263 @@ async function repairFixture(
   };
   return { projection, canonical, snapshot, treeRoot, records };
 }
+
+it("shares one cached Git inventory across paired unchanged workspace probes", async () => {
+  const { canonical, snapshot, records } = await repairFixture();
+  const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+  const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+  for (const target of ["canonical", "projection"] as const) {
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { kind: "probe", target, canonicalRoot: canonical },
+      records,
+      reuse,
+    );
+    expect(result).toMatchObject({ kind: "scan", resultingRoot: snapshot.row.baseline_ref });
+  }
+  expect(
+    listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+  ).toHaveLength(1);
+});
+
+it.each(["canonical", "projection"] as const)(
+  "carries validated probe hashes into the %s reconciliation scan",
+  async (target) => {
+    const { projection, canonical, snapshot, records } = await repairFixture();
+    const filename = path.join(target === "canonical" ? projection : canonical, "nested/file.txt");
+    await fs.writeFile(filename, "changed!");
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+    const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+    const opened = vi.spyOn(fs, "open");
+    const action = { kind: "probe", target, canonicalRoot: canonical } as const;
+    expect(await executeLocalWorkspaceManifestRead(snapshot, action, records, reuse)).toMatchObject(
+      {
+        kind: "rescan",
+      },
+    );
+    expect(opened.mock.calls.filter(([file]) => file === filename)).toHaveLength(1);
+    opened.mockClear();
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { ...action, kind: "scan" },
+      records,
+      reuse,
+    );
+    assert(result.kind === "scan");
+    expect(result.currentManifestRaw).toContain(hash("changed!"));
+    expect(result.currentManifestRaw).not.toContain(hash("baseline"));
+    expect(opened.mock.calls.filter(([file]) => file === filename)).toHaveLength(0);
+    expect(
+      listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+    ).toHaveLength(1);
+  },
+);
+
+it.each(["same-size edit", "deletion", "symlink", "new file"] as const)(
+  "does not replay probe observations after a concurrent %s",
+  async (change) => {
+    const { projection, canonical, snapshot, records } = await repairFixture();
+    const source = change === "new file" ? projection : canonical;
+    const filename = path.join(source, "nested/file.txt");
+    await fs.writeFile(filename, "observed");
+    const before = await fs.stat(filename);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+    const action = {
+      kind: "probe",
+      target: change === "new file" ? "canonical" : "projection",
+      canonicalRoot: canonical,
+    } as const;
+    expect(await executeLocalWorkspaceManifestRead(snapshot, action, records, reuse)).toMatchObject(
+      {
+        kind: "rescan",
+      },
+    );
+    if (change === "same-size edit") {
+      await fs.writeFile(filename, "new edit");
+      await fs.utimes(filename, before.atime, before.mtime);
+    } else if (change === "new file") {
+      await fs.writeFile(path.join(source, "nested/after-probe.txt"), "created after probe");
+    } else {
+      await fs.unlink(filename);
+      if (change === "symlink") {
+        await fs.symlink("../kept.txt", filename);
+      }
+    }
+    const result = await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { ...action, kind: "scan" },
+      records,
+      reuse,
+    );
+    assert(result.kind === "scan");
+    const { entries } = parseWorkerWorkspaceManifest(
+      result.currentManifestRaw,
+      result.currentManifestRef,
+    );
+    if (change === "same-size edit") {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/file.txt",
+          type: "file",
+          sha256: hash("new edit"),
+        }),
+      );
+    } else if (change === "deletion") {
+      expect(entries).not.toContainEqual(expect.objectContaining({ path: "nested/file.txt" }));
+    } else if (change === "new file") {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/after-probe.txt",
+          type: "file",
+          sha256: hash("created after probe"),
+        }),
+      );
+      expect(entries).toContainEqual(
+        expect.objectContaining({ path: "nested/file.txt", sha256: hash("observed") }),
+      );
+    } else {
+      expect(entries).toContainEqual(
+        expect.objectContaining({
+          path: "nested/file.txt",
+          type: "symlink",
+          target: "../kept.txt",
+        }),
+      );
+    }
+    if (change !== "new file") {
+      expect(result.currentManifestRaw).not.toContain(hash("observed"));
+    }
+  },
+);
+
+it("refreshes shared admission after an index change without importing ignored neighbors", async () => {
+  const { canonical, snapshot, records } = await repairFixture();
+  await fs.writeFile(path.join(canonical, ".gitignore"), "/dist/\n");
+  await fs.mkdir(path.join(canonical, "dist"));
+  await fs.writeFile(path.join(canonical, "dist/admitted.txt"), "admitted");
+  await fs.writeFile(path.join(canonical, "dist/ignored.txt"), "private ignored neighbor");
+  const reuse: LocalWorkspaceScanReuse = { hashes: new Map() };
+  const listed = vi.spyOn(gitOwner, "requireGitBuffer");
+  expect(
+    await executeLocalWorkspaceManifestRead(
+      snapshot,
+      { kind: "probe", target: "canonical", canonicalRoot: canonical },
+      records,
+      reuse,
+    ),
+  ).toMatchObject({ kind: "scan", resultingRoot: snapshot.row.baseline_ref });
+  await requireGit(canonical, ["add", "--force", "--", "dist/admitted.txt"]);
+  const result = await executeLocalWorkspaceManifestRead(
+    snapshot,
+    { kind: "scan", target: "projection", canonicalRoot: canonical },
+    records,
+    reuse,
+  );
+  assert(result.kind === "scan");
+  expect(result.currentManifestRaw).toContain("dist/admitted.txt");
+  expect(result.currentManifestRaw).toContain(hash("admitted"));
+  expect(result.currentManifestRaw).not.toContain("dist/ignored.txt");
+  expect(
+    listed.mock.calls.filter(([, args]) => args[0] === "ls-files" && args.includes("--cached")),
+  ).toHaveLength(2);
+});
+
+it.skipIf(process.platform === "win32")(
+  "reports the inventory limit when a reused file fills it before a nested edit",
+  async () => {
+    const { projection, canonical, snapshot } = await repairFixture(["baseline.bin"]);
+    const filename = path.join(projection, "baseline.bin");
+    const entry = {
+      path: "baseline.bin",
+      type: "file" as const,
+      mode: 0o644,
+      size: 4 * 1024 ** 3,
+      // "baseline" padded with zeros to the inventory limit.
+      sha256: "91b7ab9b21ac22118fcdf48544e2234ce6eb1eef882bb10d5c7bef3b26bd06f5",
+    };
+    await fs.truncate(filename, entry.size);
+    const identity = workspaceHashes.workspaceStatIdentity(
+      "gateway",
+      await fs.stat(filename, { bigint: true }),
+    );
+    await fs.symlink("../baseline.bin", path.join(projection, "nested/alias"));
+    await fs.mkdir(path.join(projection, "nested/child"));
+    const edit = path.join(projection, "nested/child/edit.bin");
+    await fs.writeFile(edit, "");
+    await fs.truncate(edit, 65 * 1024 ** 2);
+    const records = createLocalWorkspaceManifestTree([entry]);
+    snapshot.row.tree_root_digest = localWorkspaceDigestBytes(records.get("")!.treeRef);
+    snapshot.row.baseline_ref = localWorkspaceManifestRootReference(
+      records,
+      snapshot.row.base_commit,
+    );
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    await expect(
+      executeLocalWorkspaceManifestRead(
+        { ...snapshot, records: [JSON.stringify([...records.values()])] },
+        {
+          kind: "scan",
+          target: "canonical",
+          canonicalRoot: canonical,
+          preparedEntries: [{ entry, identity }],
+        },
+      ),
+    ).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+  },
+);
+
+it.skipIf(process.platform === "win32").each(["canonical", "projection"] as const)(
+  "labels known mode changes separately from files the inventory could not hash toward %s",
+  async (target) => {
+    const { projection, canonical, snapshot } = await repairFixture();
+    const file = "nested/file.txt";
+    const source = target === "canonical" ? projection : canonical;
+    const filename = path.join(source, file);
+    const size = 4 * 1024 ** 3;
+    await fs.truncate(filename, size);
+    await fs.symlink(file, path.join(source, "alias"));
+    snapshot.row.source_paths_json = JSON.stringify([file, "alias"]);
+    const records = createLocalWorkspaceManifestTree([
+      { path: "nested", type: "directory" },
+      {
+        path: file,
+        type: "file",
+        mode: 0o644,
+        size,
+        // "baseline" padded with zeros to the inventory limit.
+        sha256: "91b7ab9b21ac22118fcdf48544e2234ce6eb1eef882bb10d5c7bef3b26bd06f5",
+      },
+    ]);
+    snapshot.row.tree_root_digest = localWorkspaceDigestBytes(records.get("")!.treeRef);
+    snapshot.row.baseline_ref = localWorkspaceManifestRootReference(
+      records,
+      snapshot.row.base_commit,
+    );
+    const scan = () =>
+      executeLocalWorkspaceManifestRead(
+        { ...snapshot, records: [JSON.stringify([...records.values()])] },
+        { kind: "scan", target, canonicalRoot: canonical },
+      );
+
+    await fs.chmod(filename, 0o600);
+    const unchanged = scan();
+    await expect(unchanged).rejects.toThrow("manifest exceeds its eligible byte limit");
+    await expect(unchanged).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+    const handle = await fs.open(filename, "r+");
+    try {
+      await handle.write(Buffer.from("B"), 0, 1, 0);
+    } finally {
+      await handle.close();
+    }
+    await expect(scan()).rejects.toMatchObject({ code: "WORKSPACE_INVENTORY_BYTE_LIMIT" });
+    await fs.writeFile(filename, "baseline");
+    await fs.truncate(filename, size);
+    await fs.chmod(filename, 0o700);
+    await expect(scan()).rejects.toMatchObject({ code: "OVERSIZED_WORKSPACE_FILE" });
+  },
+);
 
 it("does not age a racy prehash identity into permission to reuse stale bytes", async () => {
   const { projection, canonical, snapshot, records } = await repairFixture();
@@ -469,8 +786,6 @@ it.each([
       snapshot.row.checkpoint_json = JSON.stringify(scan);
     }
     if (matching === "canonical" && !historicalPaths.length) {
-      // A later guest name must not enroll unrelated canonical bytes or spoil
-      // an already matching canonical candidate.
       await fs.writeFile(path.join(projection, "unaccepted.txt"), "guest addition");
       await fs.writeFile(path.join(canonical, "unaccepted.txt"), "host-only bytes");
     }

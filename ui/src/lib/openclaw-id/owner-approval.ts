@@ -1,4 +1,3 @@
-// Browser-owned SAS approver. Private ephemeral state never leaves this origin or enters Solid.
 import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { sleepWithAbort } from "@openclaw/retry";
 import {
@@ -47,19 +46,13 @@ type Attempt = {
   busy: boolean;
   error?: string;
   submissionStarted?: boolean;
-  /** Sealed before the membership submit, so a lost submit response can still finish. */
   sealed?: Awaited<ReturnType<typeof sealHandoff>>;
   cancelled?: boolean;
 };
-/** Display facts and public navigation targets only; no signing keys, credentials, or handoff material. */
 export type OwnerApprovalRequest = {
   id: string;
   label: string;
   member?: { name: string; email: string | null; location: string | null };
-  /**
-   * What the new device's node may use, when it also asked to run tools for the claw. Its node
-   * key and this surface are in the SAS commitment, so the compared code covers them.
-   */
   tools?: { commands: string[]; caps: string[] };
   code?: string;
   busy: boolean;
@@ -68,21 +61,15 @@ export type OwnerApprovalRequest = {
   uncertain?: boolean;
   memberDevice?: { accountId: string; peerKey: string };
 };
-/** Browser lifetime state for owner approval. */
-export type OwnerApprovalState = {
+type OwnerApprovalState = {
   requests: OwnerApprovalRequest[];
   error: string | null;
   ready: boolean;
-  /** The claw's hostname, once known; approval dialogs name the claw. */
   hostname?: string;
 };
 
 const now = () => Math.floor(Date.now() / 1000);
 
-/**
- * An app's node from a `start`: its key and the surface it asks for, both bound by the
- * commitment. Undefined when absent (a browser); null when malformed, so the start is ignored.
- */
 function appNode(
   value: unknown,
   devicePeerKey: string,
@@ -110,7 +97,6 @@ const reconnecting = "Reconnecting to the Gateway. Try again in a moment.";
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 15_000;
 
-/** Owns one cancellable mailbox reader and bounded SAS attempts for this original browser D. */
 export function createOwnerApproval(
   initialClient: GatewayBrowserClient,
   onRequest: (request: OwnerApprovalRequest) => void,
@@ -129,7 +115,6 @@ export function createOwnerApproval(
   let started = false;
   let ownsLock = false;
   let polling = false;
-  // Set while the lifetime admits a reconnected Gateway connection again.
   let held = false;
   let wake: (() => void) | undefined;
   const lifetime = Promise.withResolvers<void>();
@@ -179,7 +164,6 @@ export function createOwnerApproval(
       attempt.expiryTimer = setTimeout(() => expire(id), remaining);
       return;
     }
-    // Keep only display facts after expiry; pending/uncertain admissions still own their result.
     if (!attempt.busy) {
       expiredRequests.set(id, projectRequest(id, attempt));
     }
@@ -207,7 +191,6 @@ export function createOwnerApproval(
     });
   };
 
-  // A start is only a request, not authority. Bind its reported sender to the committed D.
   const startAttempt = async (
     message: MailboxMessage,
     payload: Extract<MailboxPayload, { kind: "enrollment" }>,
@@ -291,7 +274,6 @@ export function createOwnerApproval(
       (typeof d.member_account_id === "string" &&
         previous.start.member_account_id === d.member_account_id);
     const previous = [...attempts].filter(([, a]) => replaces(a));
-    // Admission owns its outcome; a delayed older start cannot replace the latest request.
     if (
       previous.some(([, a]) => a.busy || a.submissionStarted || a.receivedAt > message.received_at)
     ) {
@@ -303,7 +285,6 @@ export function createOwnerApproval(
     for (const [id] of previous) {
       drop(id);
     }
-    // A fresh request replaces the prior expired display, keeping retained facts bounded.
     expiredRequests.clear();
     attempts.set(payload.request_id, attempt);
     expire(payload.request_id);
@@ -320,16 +301,13 @@ export function createOwnerApproval(
     onRequest(projectRequest(payload.request_id, attempt));
   };
 
-  // Reveal must match N's commitment before computing the matching number.
   const receive = async (message: MailboxMessage) => {
     const p = message.payload;
     if (p.kind === "notice" && message.claw_id === mail!.clawId) {
       if (p.event === "kit_used") {
-        // A hint only: name the device the Gateway now lists under that fingerprint, if any.
         const ctx = await readOwnerApprovalContext(client);
         onKitUsed(ctx.link.ownerDevices?.find((device) => device.deviceFp === p.ref)?.label);
       } else if (p.event === "member_device_added") {
-        // History is append-ordered and survives revocation; current admission owns provenance.
         const ctx = await readOwnerApprovalContext(client);
         abort.signal.throwIfAborted();
         const use = ctx.link.recoveryUses?.findLast((entry) => entry.peerFp === p.ref);
@@ -371,7 +349,6 @@ export function createOwnerApproval(
     try {
       attempt.secret = await sasSharedSecret(attempt.ephemeral, ephemeralN);
     } catch {
-      // Invalid peer points reject this request, not the shared mailbox reader.
       drop(p.request_id);
       return;
     }
@@ -387,7 +364,6 @@ export function createOwnerApproval(
     publish();
   };
 
-  // A submit whose response was lost may still have admitted N; finish only an admitted one.
   const finishAdmitted = async () => {
     const pending = [...attempts].filter(
       ([, a]) => a.submissionStarted && a.error && a.sealed && !a.cancelled && a.expires > now(),
@@ -402,27 +378,23 @@ export function createOwnerApproval(
             ?.find((m) => m.accountId === a.start.member_account_id)
             ?.devices?.some((d) => d.peerKey === a.start.peer_key)
         : link.ownerDevices?.some((d) => d.devicePub === a.start.device_pub);
-      // The context read is I/O: the attempt may have expired, ended or been held meanwhile.
       if (admitted && attempts.get(id) === a && !a.cancelled && a.expires > now() && !held) {
         await send(a, "sealed", a.sealed!);
         drop(id, true);
       }
     }
   };
-  // A Gateway timeout, an unavailable relay or a dropped connection is retried with backoff.
   const transient = (failure: unknown) =>
     failure instanceof GatewayProtocolRequestTimeoutError ||
     (failure instanceof GatewayRequestError
       ? failure.gatewayCode === "UNAVAILABLE" && failure.retryable
       : !client.connected);
-  // Backoff ends early on stop or an explicit retry.
   const pause = async (ms: number) => {
     const early = new AbortController();
     wake = () => early.abort();
     await sleepWithAbort(ms, AbortSignal.any([abort.signal, early.signal])).catch(() => {});
     wake = undefined;
   };
-  // Existing Discovery long-poll protocol; other failures stop it, with explicit Retry in the UI.
   const poll = async () => {
     if (polling) {
       wake?.();
@@ -485,7 +457,6 @@ export function createOwnerApproval(
     if (!navigator.locks || !link.clawId) {
       throw new Error("This browser needs Web Locks to coordinate owner approval across tabs.");
     }
-    // Same-origin tabs share D: exactly one may answer with its ephemeral key.
     await navigator.locks.request(
       `openclaw-id-approval:${link.clawId}`,
       { ifAvailable: true },
@@ -526,18 +497,15 @@ export function createOwnerApproval(
         void run().catch(failed);
       }
     },
-    /** Holds mail, handoff recovery and decisions until the reconnected client is admitted. */
     suspend() {
       held = true;
     },
-    /** Continues on the admitted client for the same Gateway, retrying at once. */
     resume(next: GatewayBrowserClient) {
       client = next;
       held = false;
       wake?.();
       this.retry();
     },
-    /** Retry now after a failure or reconnect, never a repeat membership submission. */
     retry() {
       if (error && !abort.signal.aborted) {
         error = null;
@@ -558,7 +526,6 @@ export function createOwnerApproval(
       }
       listeners.clear();
     },
-    /** Deny never submits membership. Approval admits first, then releases the sealed handoff. */
     async decide(
       id: string,
       approve: boolean,
@@ -567,11 +534,11 @@ export function createOwnerApproval(
     ) {
       const a = attempts.get(id);
       if (!a || a.busy) {
-        return;
+        return null;
       }
       if (a.expires <= now()) {
         expire(id);
-        return;
+        return null;
       }
       const requireLive = () => {
         abort.signal.throwIfAborted();
@@ -612,7 +579,7 @@ export function createOwnerApproval(
                 });
             }
           }
-          return;
+          return null;
         }
         if (!a.code || !a.secret || !a.transcript) {
           throw new Error("Wait for the matching number on both screens.");
@@ -705,15 +672,16 @@ export function createOwnerApproval(
         drop(id, true);
       } catch (failure) {
         const detail = failure instanceof Error ? failure.message : String(failure);
-        // Do not add an automatic retry of an external write or admit the same N twice.
         a.error = a.submissionStarted
           ? a.member
             ? `${detail} Check the member’s devices in Access: if this browser was admitted, remove it before starting a new request.`
-            : `${detail} Check Your devices: if this browser was admitted, revoke it before starting a new request.`
+            : `${detail} Check Signed-in devices: if this browser was admitted, revoke it before starting a new request.`
           : detail;
         a.busy = Boolean(a.submissionStarted);
         publish();
+        return { error: failure, uncertain: Boolean(a.submissionStarted), member: a.member };
       }
+      return null;
     },
   };
 }

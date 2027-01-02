@@ -194,7 +194,18 @@ describe("progress card request authorization", () => {
       }),
   );
 
-  it("does not publish a shared card after its visibility changes during storage", () =>
+  it.each([
+    {
+      name: "returns a shared card after its session is renamed during storage",
+      patch: { label: "Renamed session" },
+      expected: [true, { card: expect.objectContaining({ markdown: "shared card" }) }, undefined],
+    },
+    {
+      name: "does not publish a shared card after its visibility changes during storage",
+      patch: { visibility: "draft" },
+      expected: [false, undefined, expect.objectContaining({ code: "INVALID_REQUEST" })],
+    },
+  ] as const)("$name", ({ patch, expected }) =>
     withState(async () => {
       const cfg = rolePolicyConfig();
       setRuntimeConfigSnapshot(cfg, cfg);
@@ -215,21 +226,18 @@ describe("progress card request authorization", () => {
         try {
           await awaitEntered(entered.promise, pending);
           expect(respond).not.toHaveBeenCalled();
-          await upsertSessionEntryCore(target, { visibility: "draft" });
+          await upsertSessionEntryCore(target, patch);
           release.resolve();
           const [result] = await settled;
           expect(result).toEqual({ status: "fulfilled", value: undefined });
-          expect(respond).toHaveBeenCalledExactlyOnceWith(
-            false,
-            undefined,
-            expect.objectContaining({ code: "INVALID_REQUEST" }),
-          );
+          expect(respond).toHaveBeenCalledExactlyOnceWith(...expected);
         } finally {
           release.resolve();
           await settled;
         }
       });
-    }));
+    }),
+  );
 
   it.each([
     { method: "progressCard.get", beforeCommit: false },

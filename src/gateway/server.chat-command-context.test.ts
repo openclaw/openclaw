@@ -97,7 +97,6 @@ test.each([
       console.error("[chat-command-context] before cleanup", error);
       throw error;
     } finally {
-      // The final event can precede dispatch cleanup; settle it before the suite resets runtime.
       await vi.waitFor(() =>
         expect(getActiveGatewayRootWorkCount(), getActiveGatewayRootWorkHolders().join(", ")).toBe(
           0,

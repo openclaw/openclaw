@@ -7,6 +7,7 @@ import { GatewayClientRequestError } from "../../packages/gateway-client/src/ind
 import { retainGatewayResponsePayload } from "../../packages/gateway-client/src/protocol-request.js";
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { waitForGatewayDiagnosticReadiness } from "../cli/daemon-cli/diagnostic-readiness.js";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { ExitError } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -64,6 +65,7 @@ const {
 const rpc = vi.hoisted(() => ({
   callGateway: vi.fn(),
   isGatewayCredentialsRequiredError: vi.fn<(_value: unknown) => boolean>(),
+  isGatewayExplicitAuthRequiredError: vi.fn<(_value: unknown) => boolean>(),
   buildGatewayConnectionDetails: vi.fn<(...args: unknown[]) => { message: string; url: string }>(),
   buildGatewayProbeConnectionDetails:
     vi.fn<(...args: unknown[]) => { message: string; url: string }>(),
@@ -111,8 +113,60 @@ describe("healthCommand", () => {
       formatterMock.mockReset().mockReturnValue(null);
     }
     rpc.isGatewayCredentialsRequiredError.mockReturnValue(false);
+    rpc.isGatewayExplicitAuthRequiredError.mockReset();
     isGatewaySecretRefUnavailableErrorMock.mockReturnValue(false);
     probeGatewayStatusMock.mockReset();
+  });
+
+  async function diagnose(url: string, json = false) {
+    const { emitReachableGatewayAuthDiagnostic: emit } = await import("./health.js");
+    return emit({ url, json, error: new Error(url), config: {}, runtime });
+  }
+  it("ignores a blank URL on explicit auth errors", async () => {
+    rpc.isGatewayExplicitAuthRequiredError.mockReturnValueOnce(true);
+    expect(await diagnose("   ")).toBe(false);
+    expect(probeGatewayStatusMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["ordinary", "explicit", "explicit JSON"])("keeps %s auth guidance", async (mode) => {
+    const url = "ws://user:fixture@127.0.0.1:19084/?token=fixture";
+    const explicit = mode !== "ordinary";
+    rpc.isGatewayExplicitAuthRequiredError.mockReturnValueOnce(explicit);
+    rpc.isGatewayCredentialsRequiredError.mockReturnValue(!explicit);
+    probeGatewayStatusMock.mockResolvedValueOnce({ gatewayReached: true });
+    await diagnose(` ${url} `, mode === "explicit JSON");
+    expect(probeGatewayStatusMock.mock.calls[0]?.[0]).toMatchObject({ urlOverride: url });
+    const hint = "\nFix: pass --token or --password, or remove --url to use the configured target.";
+    const message = GATEWAY_HEALTH_CREDENTIALS_REQUIRED_MESSAGE + (explicit ? hint : "");
+    if (mode === "explicit JSON") {
+      expect(JSON.parse(requireFirstRuntimeLog())).toEqual({
+        ok: false,
+        error: { type: "gateway_credentials_required", message },
+        gateway: { reachable: true },
+      });
+    } else {
+      expect(textOutput()).toBe(`${GATEWAY_HEALTH_REACHABLE_LINE}\n${message}`);
+    }
+  });
+
+  it.each([null, undefined, {}, { sessions: {} }, { sessions: { recent: "none" } }])(
+    "rejects a health reply without a sessions.recent array: %j",
+    async (reply) => {
+      const message =
+        "Gateway health reply did not include a sessions.recent array. Try again, or contact the Gateway admin if the problem persists.";
+      for (const opts of [{ json: true }, {}]) {
+        rpc.callGateway.mockResolvedValueOnce(reply);
+        const error = await runHealth(opts).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(ExpectedCliError);
+        expect(error).toMatchObject({ message, humanOutput: message, machineOutput: message });
+        expect(runtime.log).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("preserves an empty recent session list while health is pending", async () => {
+    await renderHealth(createHealthSummary({ ts: 0 }), { json: true });
+    expect(JSON.parse(requireFirstRuntimeLog())).toMatchObject({ ts: 0, sessions: { recent: [] } });
   });
 
   it("preserves plugin health in JSON while surfacing configured failures and unavailable warnings", async () => {
@@ -171,6 +225,33 @@ describe("healthCommand", () => {
     expect(output).toContain(
       "Plugin memory-owner: unavailable - unreadable-package-json: manifest unreadable",
     );
+  });
+
+  it("requests and prints session maintenance warnings even while health is pending", async () => {
+    const warning = "main: 7 unarchived sessions / cap 5 (2 over).";
+    const output = await renderHealth(
+      createHealthSummary({ ts: 0, sessionMaintenanceWarnings: [warning] }),
+    );
+    expect(rpc.callGateway).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "health",
+        params: { includeSessionMaintenanceWarnings: true },
+      }),
+    );
+    expect(output).toContain("Session maintenance: " + warning);
+    expect(output).toContain("Gateway health diagnostics are still pending.");
+  });
+
+  it.each([
+    ["paused", "paused"],
+    ["scheduled", "scheduled"],
+    ["disabled", "disabled"],
+    ["", "disabled"],
+  ])("keeps the projected heartbeat state %j without an interval", async (every, expected) => {
+    const snapshot = createHealthSummary({ heartbeatSeconds: 0 });
+    const agent = snapshot.agents[0]!;
+    agent.heartbeat = { ...agent.heartbeat, every, everyMs: null };
+    expect(await renderHealth(snapshot)).toContain(`Heartbeat interval: ${expected} (main)`);
   });
 
   it("preserves configured duration precision in heartbeat", async () => {

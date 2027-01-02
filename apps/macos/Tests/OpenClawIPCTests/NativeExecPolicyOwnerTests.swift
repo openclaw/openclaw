@@ -158,15 +158,15 @@ struct NativeExecPolicyOwnerTests {
         }
     }
 
-    @Test func `unavailable PostgreSQL denies with a visible diagnostic without an anchor policy`() async throws {
+    @Test func `unavailable PostgreSQL stops execution without reporting a policy denial`() async throws {
         try await self.withFixture(engine: .postgres) { fixture in
             try await fixture.replace(self.policy(security: .full, ask: .off))
             try fixture.writeConfig(connection: "postgresql://nativeproof@127.0.0.1:1/postgres?connect_timeout=1")
             let response = await ExecHostExecutor.handle(ExecHostRequest(
                 command: ["/usr/bin/touch", fixture.marker.path], cwd: fixture.root.path))
             #expect(!response.ok)
-            #expect(response.error?.reason == "approval-store-unavailable")
-            #expect(response.error?.message.contains("Exec policy unavailable") == true)
+            #expect(response.error?.reason == "approval-read-failed")
+            #expect(response.error?.message.hasPrefix("Exec policy unavailable") == true)
             #expect(!FileManager.default.fileExists(atPath: fixture.marker.path))
             #expect(try fixture.sqliteText(
                 "SELECT count(*) FROM sqlite_schema WHERE name='exec_approvals_config'") == "0")

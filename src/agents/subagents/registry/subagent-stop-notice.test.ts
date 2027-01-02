@@ -47,4 +47,33 @@ describe("enqueueStoppedSubagentsNotice", () => {
     });
     expect(peekSystemEvents(sessionKey)).toEqual([text]);
   });
+
+  it("tells the agent how many finished results were left out, even if nothing was running", () => {
+    enqueueStoppedSubagentsNotice({
+      source: "client-session",
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      killed: 0,
+      labels: [],
+      unaddedResults: 2,
+    });
+    expect(peekSystemEvents(sessionKey)).toEqual([
+      expect.stringContaining("left out results of 2 finished sub-agents. Tell the user."),
+    ]);
+  });
+
+  it("drops a label character instead of splitting an astral character at the limit", () => {
+    enqueueStoppedSubagentsNotice({
+      source: "channel-user",
+      requesterSessionKey: sessionKey,
+      requesterAgentId: "main",
+      killed: 1,
+      labels: [`${"x".repeat(79)}\u{1F9EA}tail`],
+    });
+    expect(peekSystemEvents(sessionKey)).toEqual([
+      `A user /stop command canceled 1 running sub-agent: ${"x".repeat(79)}. ` +
+        "It won't report back. Check its session before relying on any partial work, " +
+        "and don't restart it unless the user asks.",
+    ]);
+  });
 });

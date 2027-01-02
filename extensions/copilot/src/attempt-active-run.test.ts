@@ -162,7 +162,6 @@ describe("registerCopilotActiveRun", () => {
       harnessMocks.claimPendingAgentQuestionAnswer,
       harnessMocks.cancelPendingAgentQuestionForSession,
     );
-    // Permission omitted preserves the existing question-answer behavior.
     await expect(
       handle.queueMessage("Continue", { isInboundUserMessage: true }),
     ).resolves.toBeUndefined();
@@ -306,7 +305,11 @@ describe("registerCopilotActiveRun", () => {
       }
       await expect(delivery).resolves.toEqual(
         failed && waitForTranscriptCommit
-          ? { transcriptCommit: "unconfirmed", errorMessage: "journal failed" }
+          ? {
+              transcriptCommit: "unconfirmed",
+              errorMessage: "journal failed",
+              cause: new Error("journal failed"),
+            }
           : undefined,
       );
       expect(onQueueAccepted).toHaveBeenCalledOnce();

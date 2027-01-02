@@ -1,9 +1,11 @@
 /* @vitest-environment jsdom */
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ControlUiAction } from "../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { showConfirmChoiceDialog, showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { showInputDialog } from "../../components/input-dialog.tsx";
 import * as sessionMenuWork from "../../components/session-menu-work.ts";
 import { agentRoster } from "../../e2e/agent-roster.test-support.ts";
@@ -14,10 +16,11 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import type {
   SessionDeleteOutcome,
   SessionDeleteTarget,
-  SessionGroupMutationResult,
 } from "../../lib/sessions/session-capability.ts";
+import { showToast } from "../../lib/toast.ts";
 import { registerSessionPluginAction } from "../../test-helpers/control-ui-plugin-action.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayHelloForMethods,
   sessionMutationGatewayHello,
@@ -28,6 +31,7 @@ import {
   getRenderedModalDialog,
   waitForConfirmDialogActions,
 } from "../../test-helpers/modal-dialog.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createRouteLoaderOptions } from "../../test-helpers/route-loader-options.ts";
 import {
   openSubmenu,
@@ -51,7 +55,15 @@ import {
   withNotifyingAgentSelection,
 } from "./sessions-page.test-support.ts";
 
-vi.mock("../../components/confirm-dialog.ts", () => ({ showConfirmDialog: vi.fn() }));
+vi.mock("../../components/confirm-dialog.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../components/confirm-dialog.ts")>()),
+  showConfirmDialog: vi.fn(),
+  showConfirmChoiceDialog: vi.fn(),
+}));
+vi.mock("../../lib/toast.ts", async (importOriginal) => {
+  const toast = await importOriginal<typeof import("../../lib/toast.ts")>();
+  return { ...toast, showToast: vi.fn(toast.showToast) };
+});
 vi.mock("../../components/input-dialog.tsx", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../components/input-dialog.tsx")>()),
   showInputDialog: vi.fn(),
@@ -118,6 +130,7 @@ async function createDeletionPage(rows: GatewaySessionRow[], agentId = "main") {
 afterEach(() => {
   document.body.replaceChildren();
   vi.mocked(showConfirmDialog).mockReset();
+  vi.mocked(showConfirmChoiceDialog).mockReset();
   vi.mocked(showInputDialog).mockReset();
   vi.restoreAllMocks();
 });
@@ -175,6 +188,31 @@ describe("sessions page lifecycle", () => {
     },
   );
 
+  it("keeps the message query when reconnect replaces the client, not the viewer", async () => {
+    const connection = createGateway();
+    connection.emit({ selfUser: { id: "reader", name: "Reader" } });
+    const row = sessionRow("harbor");
+    const page = await createRenderedPage(
+      createContext(connection.gateway, createSessions()),
+      sessionsResult([row], 1),
+    );
+    page.updateTranscriptSearchQuery("west pier checklist");
+    page.onToggleSelect(row.key);
+    expect(page.selectedKeys.has(row.key)).toBe(true);
+
+    connection.emit({
+      phase: "reconnecting",
+      client: createTestGatewayClient(async () => ({})),
+      hello: null,
+    });
+    connection.emit({ phase: "connected", hello: sessionMutationGatewayHello() });
+    expect(page.transcriptSearchQuery).toBe("west pier checklist");
+    expect(page.selectedKeys.size).toBe(0);
+
+    connection.emit({ selfUser: { id: "another-reader", name: "Another reader" } });
+    expect(page.transcriptSearchQuery).toBe("");
+  });
+
   it("retries a retained agent identity on roster publication after reconnect backoff", async () => {
     let now = 1_000;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -189,7 +227,7 @@ describe("sessions page lifecycle", () => {
     const context = { ...createContext(connection.gateway, managed.sessions), agentIdentity };
     const row = sessionRow("webchat:identity");
     const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
-    const label = () => page.querySelector(".session-link")?.textContent;
+    const label = () => page.querySelector(".session-row__agent")?.getAttribute("aria-label");
     await waitForFast(() => expect(label()).toContain("Before"));
 
     connection.emit({ phase: "reconnecting" });
@@ -207,7 +245,15 @@ describe("sessions page lifecycle", () => {
     expect(readIdentity).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps a failed rename editable until a confirmed retry succeeds", async () => {
+  it.each([
+    [new Error("Rename unavailable. Try again."), "Rename unavailable. Try again."],
+    [
+      gatewayRequestError("INVALID_REQUEST", "label already in use: Retryable rename", {
+        details: { code: "ARCHIVED_SESSION_LABEL_IN_USE" },
+      }),
+      "An archived session uses this name. Look in Sessions → Archived.",
+    ],
+  ])("keeps a failed rename editable after %s", async (error, message) => {
     const actual = await vi.importActual<typeof import("../../components/input-dialog.tsx")>(
       "../../components/input-dialog.tsx",
     );
@@ -236,11 +282,9 @@ describe("sessions page lifecycle", () => {
       form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
       await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
       await waitForFast(() => expect(input.disabled).toBe(true));
-      pending.reject(new Error("Rename unavailable. Try again."));
+      pending.reject(error);
       await waitForFast(() =>
-        expect(modal.querySelector('[role="alert"]')?.textContent).toContain(
-          "Rename unavailable. Try again.",
-        ),
+        expect(modal.querySelector('[role="alert"]')?.textContent).toContain(message),
       );
       expect(input.value).toBe("Retryable rename");
       expect(input.disabled).toBe(false);
@@ -292,7 +336,7 @@ describe("sessions page lifecycle", () => {
   it("disables refresh during transport loss and restores it after reconnect", async () => {
     const { page, connection, sessions } = await mountMutation();
     const refreshList = vi.mocked(sessions.refreshList);
-    const refresh = () => page.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]')!;
+    const refresh = () => page.querySelector<HTMLButtonElement>(".sessions-toolbar__refresh")!;
     await waitForFast(() => expect(refresh().disabled).toBe(false));
     for (const phase of ["reconnecting", "offline"] as const) {
       connection.emit({ phase });
@@ -439,7 +483,7 @@ describe("sessions page lifecycle", () => {
       connection.emit({ phase: "connected" });
       let mountedPage: Awaited<ReturnType<typeof createPage>> | undefined;
       try {
-        expect(routeData).toEqual({ expandedSessionKey: null, statusFilter: "active" });
+        expect(routeData).toEqual({ linkedSessionKey: null, statusFilter: "active" });
         const page = await createPage(context, routeData);
         mountedPage = page;
         await waitForFast(() => expect(page.result?.sessions[0]?.key).toBe("agent:main:current-1"));
@@ -493,30 +537,30 @@ describe("sessions page lifecycle", () => {
       const target = sessionRow("work", { key: "agent:writer:work" });
       const { page, sessions, connection, deleteRequest, query, setRows } =
         await createDeletionPage([target], "writer");
-      const started = createDeferred();
+      const requestStarted = createDeferred();
       const response = createDeferred<SessionDeleteOutcome>();
       deleteRequest.mockImplementationOnce(() => {
-        started.resolve();
+        requestStarted.resolve();
         return response.promise;
       });
       connection.emit({ sessionKey: target.key });
       vi.mocked(showConfirmDialog).mockResolvedValue(true);
-      const selectRow = () => {
+      const selectRow = async () => {
+        page.querySelector<HTMLButtonElement>(".sessions-select")?.click();
+        await page.updateComplete;
         const checkbox = page.querySelector<HTMLInputElement>(
-          `input[aria-label="Select session: ${target.key}"]`,
+          '.session-row input[type="checkbox"]',
         );
         expect(checkbox).not.toBeNull();
         checkbox!.click();
       };
       try {
-        selectRow();
+        await selectRow();
         await page.updateComplete;
-        const button = [
-          ...page.querySelectorAll<HTMLButtonElement>(".data-table-bulk-bar button"),
-        ].find((entry) => entry.textContent?.trim() === "Delete");
+        const button = page.querySelector<HTMLButtonElement>(".sessions-selection__delete");
         expect(button).toBeDefined();
         button!.click();
-        await started.promise;
+        await requestStarted.promise;
         expect(deleteRequest).toHaveBeenCalledExactlyOnceWith({
           key: target.key,
           deleteTranscript: true,
@@ -528,7 +572,7 @@ describe("sessions page lifecycle", () => {
           await sessions.refreshList({ ...query, force: true });
           await page.updateComplete;
           expect(page.result?.sessions).toEqual([replacement]);
-          selectRow();
+          await selectRow();
           await page.updateComplete;
           expect(page.selectedSessions.get(target.key)?.sessionId).toBe(replacement.sessionId);
         }
@@ -570,22 +614,519 @@ describe("sessions page lifecycle", () => {
     expect(sessions.deleteMany).toHaveBeenCalledWith([capturedTarget(target)]);
   });
 
-  it("warns about automations added to a selected conversation after selection", async () => {
-    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+  it("stops when a newly linked automation cannot be inspected after selection", async () => {
+    vi.mocked(showConfirmDialog).mockResolvedValue(true);
     const target = sessionRow("gained-automation");
     const { page, sessions } = await mountMutation();
     page.result = sessionsResult([target], 1);
-    // Selecting captures a row copy through the page's real selection owner.
     selectRows(page, target);
-    // A refreshed row for the same incarnation keeps the captured selection copy.
     page.result = sessionsResult([{ ...target, hasAutomation: true }], 2);
     await page.deleteSelected();
     expect(showConfirmDialog).toHaveBeenCalledOnce();
-    expect(showConfirmDialog).toHaveBeenCalledWith(
-      expect.objectContaining({ confirmLabel: "Delete anyway" }),
-    );
     expect(sessions.deleteMany).not.toHaveBeenCalled();
   });
+
+  it.each(["manage", "partial", "archived", "changed", "period", "writer", "retained"] as const)(
+    "reviews all source jobs before %s deletion",
+    async (mode) => {
+      const retained = sessionRow("first", { archived: true });
+      const rows = [retained, sessionRow("second", { archived: true })];
+      const { page, sessions, connection, context } = await mountMutation({
+        list: vi.fn(async () => sessionsResult(rows)),
+      });
+      const updates: unknown[] = [];
+      let reviewed = false;
+      const client = createTestGatewayClient(async (method, params) => {
+        if (method === "cron.list") {
+          if (mode === "retained") {
+            return { jobs: [], total: 0, hasMore: false };
+          }
+          const id = asOptionalRecord(params)?.sessionId;
+          const jobs = [
+            {
+              id,
+              name: id,
+              enabled: mode !== "archived" && mode !== "writer",
+              sessionRelation: "source",
+              configRevision: reviewed && mode === "changed" ? "edited" : "reviewed",
+            },
+            {
+              id: "temporary",
+              name: "Reminder",
+              enabled: true,
+              sessionRelation: "source",
+              lifetime: "temporary",
+              retirementRetentionMs: reviewed && mode === "period" ? 3600000 : 604800000,
+            },
+            {
+              id: "retired",
+              name: "Previous check",
+              enabled: false,
+              lifetime: "temporary",
+              sessionRelation: "source",
+              state: { retiredAtMs: 1000 },
+            },
+            { id: "target", name: "Remote", enabled: true, sessionRelation: "target" },
+            { id: "unknown", name: "Old", enabled: true, sessionRelation: "unresolved" },
+          ];
+          return { jobs, total: jobs.length, hasMore: false };
+        }
+        if (method === "cron.update") {
+          updates.push(params);
+          if (updates.length >= 2) {
+            throw new Error("revision mismatch");
+          }
+          return { id: asOptionalRecord(params)?.id, enabled: false };
+        }
+        if (method === "cron.get") {
+          return { id: asOptionalRecord(params)?.id, enabled: true, configRevision: "reviewed" };
+        }
+        return { profiles: [] };
+      });
+      connection.emit({
+        client,
+        hello: gatewayHelloForMethods(
+          ["sessions.delete", "cron.list", "cron.update"],
+          mode === "writer" ? ["operator.read", "operator.write"] : ["operator.admin"],
+        ),
+      });
+      page.result = sessionsResult(rows);
+      selectRows(page, ...rows);
+      if (mode === "retained") {
+        vi.mocked(showConfirmDialog).mockImplementationOnce(async () => {
+          page.result = sessionsResult([retained], 2);
+          return true;
+        });
+        await page.deleteSelected();
+        expect(sessions.deleteMany).toHaveBeenCalledWith([capturedTarget(retained)]);
+        return;
+      }
+      vi.mocked(showConfirmChoiceDialog).mockImplementation(async () => {
+        reviewed = true;
+        return mode === "manage" ? "alternative" : "confirm";
+      });
+      vi.mocked(showConfirmDialog).mockResolvedValue(false);
+      if (mode === "archived") {
+        await page.deleteAllArchived();
+      } else {
+        await page.deleteSelected();
+      }
+      if (mode !== "partial") {
+        expect(updates).toEqual([]);
+      }
+      if (mode === "writer") {
+        expect(showConfirmChoiceDialog).not.toHaveBeenCalled();
+        expect(sessions.deleteMany).not.toHaveBeenCalled();
+        return;
+      }
+      const prompt = vi.mocked(showConfirmChoiceDialog).mock.calls[0]?.[0];
+      if (mode === "archived") {
+        const details = prompt?.details;
+        if (typeof details !== "function") {
+          throw new Error("Expected the deletion review");
+        }
+        const review = mountSolid(details);
+        try {
+          const sections = review.container.querySelectorAll("section");
+          expect(sections).toHaveLength(3);
+          expect(sections[0]?.textContent).toContain("Reminder");
+          expect(sections[0]?.textContent).toContain("7 days");
+          expect(sections[2]?.textContent).toContain("Previous check");
+          expect(sections[2]?.textContent).toContain("Remote");
+          expect(sections[2]?.textContent).toContain("Old");
+        } finally {
+          review.unmount();
+        }
+        expect(sessions.deleteMany).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+      if (mode === "manage") {
+        expect(context.navigate).toHaveBeenCalledWith("cron");
+      } else if (mode === "partial") {
+        expect(updates).toEqual(
+          [rows[0]!, rows[1]!, rows[1]!].map((row) => ({
+            id: row.sessionId,
+            expectedConfigRevision: "reviewed",
+            patch: { enabled: false },
+          })),
+        );
+        expect(showConfirmDialog).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each([
+    { landed: true, writes: 1 },
+    { landed: false, writes: 2 },
+  ])("settles a lost pause answer before deleting (landed=$landed)", async ({ landed, writes }) => {
+    const target = sessionRow("lost-pause", { hasAutomation: true });
+    const { page, sessions, connection } = await mountMutation();
+    const job = {
+      id: "backup",
+      name: "Nightly backup",
+      enabled: true,
+      sessionRelation: "source",
+      configRevision: "reviewed",
+    };
+    let updates = 0;
+    const client = createTestGatewayClient(async (method) => {
+      if (method === "cron.list") {
+        return { jobs: [{ ...job }], total: 1, hasMore: false };
+      }
+      if (method === "cron.get") {
+        return { ...job };
+      }
+      if (method === "cron.update") {
+        updates++;
+        job.enabled = updates === 1 && !landed;
+        if (updates === 1) {
+          throw new Error("connection closed");
+        }
+        return { ...job };
+      }
+      return { profiles: [] };
+    });
+    connection.emit({
+      client,
+      hello: gatewayHelloForMethods(
+        ["sessions.delete", "cron.list", "cron.update"],
+        ["operator.admin"],
+      ),
+    });
+    page.result = sessionsResult([target]);
+    selectRows(page, target);
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+    vi.mocked(showConfirmDialog).mockClear().mockResolvedValue(false);
+    vi.mocked(sessions.deleteMany).mockImplementationOnce(async () => {
+      expect(job.enabled).toBe(false);
+      return { deleted: [target.key], errors: [], preservedWorktrees: [] };
+    });
+    await page.deleteSelected();
+    expect(sessions.deleteMany).toHaveBeenCalledOnce();
+    expect(updates).toBe(writes);
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+  });
+
+  it.each(["access lost", "edited"] as const)(
+    "deletes nothing when the reviewed job can no longer be paused: %s",
+    async (change) => {
+      const target = sessionRow("changed-pause", { hasAutomation: true });
+      const { page, sessions, connection } = await mountMutation();
+      const job = {
+        id: "backup",
+        name: "Nightly backup",
+        enabled: true,
+        sessionRelation: "source",
+        configRevision: "reviewed",
+      };
+      const notFound = () =>
+        new GatewayRequestError({
+          code: "INVALID_REQUEST",
+          message: "unknown cron job id",
+          details: { code: "CRON_JOB_NOT_FOUND" },
+        });
+      let lists = 0;
+      const writes: unknown[] = [];
+      const client = createTestGatewayClient(async (method, params) => {
+        if (method === "cron.list") {
+          const jobs = [{ ...job }];
+          if (++lists === 2 && change === "edited") {
+            job.configRevision = "edited";
+          }
+          return { jobs, total: 1, hasMore: false };
+        }
+        if (method === "cron.get" || method === "cron.update") {
+          if (change === "access lost") {
+            throw notFound();
+          }
+          if (method === "cron.update") {
+            const expected = asOptionalRecord(params)?.expectedConfigRevision;
+            writes.push(expected);
+            if (expected !== job.configRevision) {
+              throw new GatewayRequestError({ code: "INVALID_REQUEST", message: "changed" });
+            }
+            job.enabled = false;
+          }
+          return { ...job };
+        }
+        return { profiles: [] };
+      });
+      connection.emit({
+        client,
+        hello: gatewayHelloForMethods(
+          ["sessions.delete", "cron.list", "cron.update"],
+          ["operator.admin"],
+        ),
+      });
+      page.result = sessionsResult([target]);
+      selectRows(page, target);
+      vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+      vi.mocked(showConfirmDialog)
+        .mockClear()
+        .mockImplementation(async () => {
+          expect(sessions.deleteMany).not.toHaveBeenCalled();
+          expect(job.enabled).toBe(true);
+          return change === "edited";
+        });
+      await page.deleteSelected();
+      expect(showConfirmDialog).toHaveBeenCalledOnce();
+      expect(vi.mocked(showConfirmDialog).mock.calls[0]?.[0]).toMatchObject({
+        message: "Couldn’t confirm that “Nightly backup” is paused. No chats were deleted.",
+        confirmLabel: "Try again",
+      });
+      if (change === "edited") {
+        expect(writes).toEqual(["reviewed", "edited"]);
+        expect(sessions.deleteMany).toHaveBeenCalledOnce();
+      } else {
+        expect(sessions.deleteMany).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("names the automations that stay off when a later one can't be paused", async () => {
+    const target = sessionRow("partly-paused", { hasAutomation: true });
+    const { page, sessions, connection } = await mountMutation();
+    const jobs = ["Nightly backup", "Weekly report", "Morning brief"].map((name) => ({
+      id: name,
+      name,
+      enabled: true,
+      sessionRelation: "source",
+      configRevision: "reviewed",
+    }));
+    const client = createTestGatewayClient(async (method, params) => {
+      if (method === "cron.list") {
+        return { jobs: jobs.map((job) => ({ ...job })), total: jobs.length, hasMore: false };
+      }
+      const job = jobs.find(({ id }) => id === asOptionalRecord(params)?.id);
+      if (!job) {
+        return { profiles: [] };
+      }
+      if (job.name === "Morning brief") {
+        throw new Error("unavailable");
+      }
+      const patch = asOptionalRecord(asOptionalRecord(params)?.patch);
+      if (method === "cron.update" && patch?.enabled === false) {
+        job.enabled = false;
+      }
+      return { ...job };
+    });
+    connection.emit({
+      client,
+      hello: gatewayHelloForMethods(
+        ["sessions.delete", "cron.list", "cron.update"],
+        ["operator.admin"],
+      ),
+    });
+    page.result = sessionsResult([target]);
+    selectRows(page, target);
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+    vi.mocked(showConfirmDialog).mockClear().mockResolvedValue(false);
+    await page.deleteSelected();
+    expect(vi.mocked(showConfirmDialog).mock.calls[0]?.[0]).toMatchObject({
+      message:
+        "Couldn’t confirm that “Morning brief” is paused. No chats were deleted. Already paused, and staying off: “Nightly backup”, “Weekly report”.",
+      confirmLabel: "Try again",
+    });
+    expect(jobs.map(({ enabled }) => enabled)).toEqual([false, false, true]);
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  async function pausingDelete(
+    answer: (method: string, job: { enabled: boolean }) => Promise<unknown>,
+    count = 1,
+  ) {
+    const targets = Array.from({ length: count }, (_, index) =>
+      sessionRow(`pausing-${index}`, { hasAutomation: true }),
+    );
+    const { page, sessions, connection } = await mountMutation();
+    const job = {
+      id: "backup",
+      name: "Nightly backup",
+      enabled: true,
+      sessionRelation: "source",
+      configRevision: "reviewed",
+    };
+    const calls: string[] = [];
+    const client = createTestGatewayClient(async (method, _params, options) => {
+      if (method === "cron.list") {
+        return { jobs: [{ ...job }], total: 1, hasMore: false };
+      }
+      if (method !== "cron.update" && method !== "cron.get") {
+        return { profiles: [] };
+      }
+      calls.push(method);
+      const limit = options?.timeoutMs;
+      return Promise.race([
+        answer(method, job),
+        new Promise((_, reject) => {
+          if (typeof limit === "number") {
+            setTimeout(() => reject(new Error("request timed out")), limit);
+          }
+        }),
+      ]);
+    });
+    connection.emit({
+      client,
+      hello: gatewayHelloForMethods(
+        ["sessions.delete", "cron.list", "cron.update"],
+        ["operator.admin"],
+      ),
+    });
+    page.result = sessionsResult(targets);
+    selectRows(page, ...targets);
+    vi.mocked(showConfirmChoiceDialog).mockResolvedValue("confirm");
+    vi.mocked(showConfirmDialog).mockResolvedValue(false);
+    vi.mocked(showToast).mockClear();
+    return { page, sessions, connection, client, job, calls };
+  }
+  const silence = () => createDeferred<never>().promise;
+
+  it("deletes after a pause that timed out but was saved", async () => {
+    const { page, sessions, job, calls } = await pausingDelete(async (method, current) => {
+      if (method === "cron.get") {
+        return { ...current };
+      }
+      current.enabled = false;
+      return silence();
+    });
+    vi.useFakeTimers();
+    try {
+      void page.deleteSelected();
+      await vi.advanceTimersByTimeAsync(9_900);
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(sessions.deleteMany).toHaveBeenCalledOnce();
+      expect(calls).toEqual(["cron.update", "cron.get"]);
+      expect(job.enabled).toBe(false);
+      expect(showConfirmDialog).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops after one timed-out pause and read, and Try again sees the late pause", async () => {
+    const { page, sessions, job, calls } = await pausingDelete(silence);
+    vi.mocked(showConfirmDialog).mockImplementationOnce(async () => {
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+      job.enabled = false;
+      return true;
+    });
+    vi.useFakeTimers();
+    try {
+      void page.deleteSelected();
+      await vi.advanceTimersByTimeAsync(14_900);
+      expect(showConfirmDialog).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(showConfirmDialog).toHaveBeenCalledOnce();
+      expect(vi.mocked(showConfirmDialog).mock.calls[0]?.[0]).toMatchObject({
+        title: "Deletion stopped",
+        confirmLabel: "Try again",
+      });
+      expect(calls).toEqual(["cron.update", "cron.get"]);
+      expect(sessions.deleteMany).toHaveBeenCalledOnce();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      count: 1,
+      message:
+        "The chat wasn’t deleted because the connection was lost. Some of its automations may already be paused.",
+    },
+    {
+      count: 2,
+      message:
+        "The chats weren’t deleted because the connection was lost. Some of their automations may already be paused.",
+    },
+  ])("says once that a lost connection ended the delete (chats=$count)", async (row) => {
+    const reply = createDeferred<never>();
+    const { page, sessions, connection, calls } = await pausingDelete((method, job) => {
+      job.enabled = false;
+      return method === "cron.update" ? reply.promise : Promise.reject(new Error("not connected"));
+    }, row.count);
+    const deleting = page.deleteSelected();
+    await waitForFast(() => expect(calls).toEqual(["cron.update"]));
+    connection.emit({ phase: "reconnecting" });
+    reply.reject(new Error("connection closed"));
+    await deleting;
+    connection.emit({ phase: "connected" });
+    await page.updateComplete;
+    expect(vi.mocked(showToast).mock.calls).toEqual([
+      [{ severity: "warning", message: row.message, durationMs: null }],
+    ]);
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+    expect(showConfirmDialog).not.toHaveBeenCalled();
+    expect(calls.filter((method) => method === "cron.update")).toHaveLength(1);
+  });
+
+  it("says that a connection lost while the delete is stopped ended it", async () => {
+    const { page, sessions, connection } = await pausingDelete(() =>
+      Promise.reject(new Error("unavailable")),
+    );
+    vi.mocked(showConfirmDialog).mockImplementationOnce(async () => {
+      connection.emit({ phase: "reconnecting" });
+      return false;
+    });
+    await page.deleteSelected();
+    expect(showToast).toHaveBeenCalledOnce();
+    expect(sessions.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["cancels", "leaves the page", "is replaced by another sign-in"] as const)(
+    "shows no connection message when the person %s",
+    async (ending) => {
+      const reply = createDeferred<never>();
+      const { page, sessions, connection, calls } = await pausingDelete((method) =>
+        ending !== "cancels" && method === "cron.update"
+          ? reply.promise
+          : Promise.reject(new Error("unavailable")),
+      );
+      const deleting = page.deleteSelected();
+      await waitForFast(() => expect(calls).toContain("cron.update"));
+      if (ending === "leaves the page") {
+        page.remove();
+      } else if (ending === "is replaced by another sign-in") {
+        connection.emit({
+          client: createTestGatewayClient(async () => ({ profiles: [] })),
+          phase: "connecting",
+        });
+      }
+      reply.promise.catch(() => undefined);
+      reply.reject(new Error("connection closed"));
+      await deleting;
+      connection.emit({ phase: "reconnecting" });
+      expect(showConfirmDialog).toHaveBeenCalledTimes(ending === "cancels" ? 1 : 0);
+      expect(showToast).not.toHaveBeenCalled();
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["deselects the chat", "leaves the page"] as const)(
+    "sends no second pause once the person %s",
+    async (ending) => {
+      const read = createDeferred<unknown>();
+      const { page, sessions, job, calls } = await pausingDelete((method) =>
+        method === "cron.get" ? read.promise : Promise.reject(new Error("unavailable")),
+      );
+      const deleting = page.deleteSelected();
+      await waitForFast(() => expect(calls).toEqual(["cron.update", "cron.get"]));
+      if (ending === "deselects the chat") {
+        selectRows(page);
+      } else {
+        page.remove();
+      }
+      read.resolve({ ...job });
+      await deleting;
+      expect(calls).toEqual(["cron.update", "cron.get"]);
+      expect(showConfirmDialog).not.toHaveBeenCalled();
+      expect(showToast).not.toHaveBeenCalled();
+      expect(sessions.deleteMany).not.toHaveBeenCalled();
+    },
+  );
 
   it("publishes unrelated roster updates while an optimistic deletion is pending", async () => {
     const target = sessionRow("before");
@@ -623,9 +1164,9 @@ describe("sessions page lifecycle", () => {
   });
 
   it("derives per-row archive gates and retains failed selections", async () => {
-    const active = sessionRow("active", { archived: false });
+    const active = sessionRow("active", { archived: false, label: "Garden" });
     const archived = sessionRow("archived", { archived: true });
-    const retryError = `Session ${active.key} changed before deletion. Retry.`;
+    const retryError = "Workspace busy";
     const { page, sessions, deleteRequest } = await createDeletionPage([active, archived]);
     deleteRequest.mockRejectedValueOnce(new Error(retryError));
     selectRows(page, active, archived);
@@ -640,19 +1181,19 @@ describe("sessions page lifecycle", () => {
       sessions: [{ key: active.key, archived: false }],
     });
     expect([...page.selectedSessions.keys()]).toEqual([active.key]);
-    expect(page.error).toBe(retryError);
+    expect(page.error).toBe("Garden: Workspace busy");
   });
 
   it("drops stale mutation state, errors, menus, and navigation after disconnect", async () => {
     const deleted = createDeferred<Awaited<ReturnType<SessionCapability["deleteMany"]>>>();
     const patched = createDeferred<Awaited<ReturnType<SessionCapability["patch"]>>>();
     const forked = createDeferred<Awaited<ReturnType<SessionCapability["createResult"]>>>();
-    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsPut"]>>>();
+    const groups = createDeferred<Awaited<ReturnType<SessionCapability["groupsCreate"]>>>();
     const { page, sessions, connection, context } = await mountMutation({
       deleteMany: vi.fn(() => deleted.promise),
       patch: vi.fn(() => patched.promise),
       createResult: vi.fn(() => forked.promise),
-      groupsPut: vi.fn(() => groups.promise),
+      groupsCreate: vi.fn(() => groups.promise),
     });
     const target = sessionRow("main", { key: "main" });
     page.result = sessionsResult([target], 1);
@@ -687,6 +1228,37 @@ describe("sessions page lifecycle", () => {
     expect(context.navigate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["global", "main"],
+    ["global", "work"],
+    ["agent:main:desk", "main"],
+    ["agent:work:desk", "work"],
+  ])("forks the visible %s row for %s", async (key, agentId) => {
+    const sessions = createSessions({
+      createResult: vi.fn<SessionCapability["createResult"]>(async () => ({
+        key: `agent:${agentId}:dashboard:forked`,
+        entry: { sessionId: "forked-id" },
+        initialRun: { status: "idle" },
+      })),
+    });
+    const connection = createGateway();
+    const context = createContext(connection.gateway, sessions);
+    context.agentSelection.state.scopeId = null;
+    const row = sessionRow(key, {
+      key,
+      agentId,
+      kind: key === "global" ? "global" : "direct",
+      sharingRole: "owner",
+    });
+    const page = await createRenderedPage(context, sessionsResult([row], 1), "all");
+    await chooseAdvanced(page, row, "fork");
+    await waitForFast(() => expect(sessions.createResult).toHaveBeenCalledOnce());
+    expect(sessions.createResult).toHaveBeenCalledWith(
+      { parentSessionKey: key, fork: true, ...(key === "global" ? { agentId } : {}) },
+      { signal: expect.any(AbortSignal) },
+    );
+  });
+
   it.each(["operator.write", "operator.sessions.write"])(
     "forks an active owned session with %s",
     async (scope) => {
@@ -710,150 +1282,6 @@ describe("sessions page lifecycle", () => {
       );
     },
   );
-});
-
-describe("sessions page new group", () => {
-  const key = "agent:main:move-me";
-  const sessionId = "original-session";
-  const group = "Client work";
-  const row = { key, sessionId, kind: "direct" as const, archived: false };
-  const identity = { agentId: undefined, expectedSessionId: sessionId };
-  const assignment = [key, { category: group }, identity];
-  async function mount(groupsPut: () => Promise<SessionGroupMutationResult>) {
-    const sessions = createSessions({
-      groupsPut: vi.fn(groupsPut),
-      patch: vi.fn(async () => ({ ok: true as const, key, path: "", entry: { sessionId } })),
-    });
-    const connection = createGateway();
-    connection.emit({
-      hello: gatewayHelloForMethods(
-        ["sessions.groups.put", "sessions.patch"],
-        ["operator.read", "operator.write"],
-      ),
-    });
-    const page = await createRenderedPage(
-      createContext(connection.gateway, sessions),
-      sessionsResult([row], 1),
-    );
-    const messages: Array<string | null | undefined> = [];
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      messages.push(await options.submit?.(group));
-      return group;
-    });
-    return { page, sessions, connection, messages };
-  }
-
-  it("keeps the live dialog abortable when a second open overlaps it", async () => {
-    const { page, sessions } = await mount(async () => "completed");
-    const signals: Array<AbortSignal | undefined> = [];
-    vi.mocked(showInputDialog).mockImplementation(async (options) => {
-      signals.push(options.signal);
-      await new Promise<void>((resolve) => {
-        options.signal?.addEventListener("abort", () => resolve(), { once: true });
-      });
-      return null;
-    });
-    const first = page.requestNewCategory(key);
-    await waitForFast(() => expect(signals).toHaveLength(1));
-    const second = page.requestNewCategory(key);
-    await waitForFast(() => expect(signals).toHaveLength(2));
-    page.remove();
-    await Promise.all([first, second]);
-    expect(signals[0]?.aborted).toBe(true);
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
-  });
-
-  it("rejects a stale catalog write and lets the operator resubmit on the new connection", async () => {
-    const pending = createDeferred<SessionGroupMutationResult>();
-    const groupsPut = vi
-      .fn<() => Promise<SessionGroupMutationResult>>()
-      .mockResolvedValue("completed")
-      .mockReturnValueOnce(pending.promise);
-    const { connection, page, sessions, messages } = await mount(groupsPut);
-    const created = page.requestNewCategory(key);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledOnce());
-    connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
-    pending.resolve("completed");
-    await created;
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual(["The connection changed before the group was saved. Try again."]);
-    page.result = sessionsResult([row], 1);
-    await page.requestNewCategory(key);
-    expect(messages[1]).toBeNull();
-    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
-  });
-
-  it("lets the Gateway reject a replaced row using the captured identity", async () => {
-    const pending = createDeferred<SessionGroupMutationResult>();
-    const { page, sessions, messages } = await mount(() => pending.promise);
-    const failure = `Session ${key} changed before patch. Retry.`;
-    vi.mocked(sessions.patch).mockImplementation(async (_key, _patch, options) => {
-      if (options?.expectedSessionId !== "replacement-session") {
-        throw new Error(failure);
-      }
-      return { ok: true, key, path: "", entry: { sessionId: "replacement-session" } };
-    });
-    const created = page.requestNewCategory(key);
-    page.result = sessionsResult([{ ...row, sessionId: "replacement-session" }], 2);
-    await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
-    expect(sessions.patch).not.toHaveBeenCalled();
-    pending.resolve("completed");
-    await created;
-    expect(sessions.patch).toHaveBeenCalledExactlyOnceWith(...assignment);
-    expect(vi.mocked(sessions.patch).mock.invocationCallOrder[0]).toBeGreaterThan(
-      vi.mocked(sessions.groupsPut).mock.invocationCallOrder[0]!,
-    );
-    expect(messages).toEqual([failure]);
-  });
-
-  it("creates an empty group without assigning a row", async () => {
-    const { page, sessions, messages } = await mount(async () => "completed");
-    await page.requestNewCategory();
-    expect(sessions.groupsPut).toHaveBeenCalledWith([group]);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual([null]);
-  });
-
-  it("does not assign when the catalog write fails", async () => {
-    const { page, sessions, messages } = await mount(async () => {
-      throw new Error("Group name rejected");
-    });
-    await page.requestNewCategory(key);
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(messages).toEqual(["Group name rejected"]);
-    await page.updateComplete;
-    const alert = page.querySelector('[role="alert"]');
-    expect(alert?.classList.contains("sessions-error")).toBe(true);
-    expect(alert?.textContent).toContain("Group name rejected");
-  });
-
-  it.each(["failure", "retirement"])(
-    "does not assign a dropped row after catalog %s",
-    async (outcome) => {
-      const catalog = createDeferred<SessionGroupMutationResult>();
-      const { page, sessions, connection } = await mount(() => catalog.promise);
-      const operation = page.onAssignCategory(key, group);
-      await waitForFast(() => expect(sessions.groupsPut).toHaveBeenCalledWith([group]));
-      if (outcome === "retirement") {
-        connection.emit({ client: createTestGatewayClient(async () => ({ profiles: [] })) });
-        catalog.resolve("completed");
-      } else {
-        catalog.reject(new Error("Group name rejected"));
-      }
-      await operation;
-      expect(sessions.patch).not.toHaveBeenCalled();
-    },
-  );
-
-  it("requires a refresh before starting an unbound move", async () => {
-    const { page, sessions } = await mount(async () => "completed");
-    page.result = sessionsResult([{ key, kind: "direct" }], 1);
-    await page.requestNewCategory(key);
-    expect(showInputDialog).not.toHaveBeenCalled();
-    expect(sessions.groupsPut).not.toHaveBeenCalled();
-    expect(sessions.patch).not.toHaveBeenCalled();
-    expect(page.error).toBe("Refresh");
-  });
 });
 
 describe("sessions page plugin actions", () => {

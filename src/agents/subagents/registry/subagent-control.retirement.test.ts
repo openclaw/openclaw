@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   runSubagentStateWorkerOperation as runWorker,
@@ -170,7 +169,6 @@ it.each([
       controller,
       runs: [ancestor],
       beforeKill: async () => {
-        // Real reconciliation retires the held ancestor while partial persistence awaits.
         clock.mockReturnValue(now + RETIRE_AFTER);
         let retirementRejected = false;
         if (transition === "retirement write rollback") {
@@ -306,8 +304,6 @@ it.each([
         });
   try {
     await entered.promise;
-    // Independent canonical termination during the drain, followed by modeled
-    // reconciliation ageing. A fresh provisional kill must still retain its row.
     expect(await terminate({ runId: ancestor.runId, suppressTaskDelivery: true })).toBe(1);
     expect(subagentRuns.get(ancestor.runId)?.killReconciliation?.killedAt).toBe(now);
     clock.mockReturnValue(now + RETIRE_AFTER);
@@ -452,7 +448,7 @@ it("does not create a missing child database while binding cancellation", async 
   }
 });
 
-function historicalCancellation(days = 9) {
+function historicalCancellation() {
   vi.mocked(resolveContextEngine).mockReset();
   wake.mockImplementation(async (params) => {
     await params.completeBatch([params.settledEntry], 1, {
@@ -465,7 +461,7 @@ function historicalCancellation(days = 9) {
   announce.mockResolvedValue("delivered");
   capture.mockResolvedValue(undefined);
   const input = records();
-  const endedAt = Date.now() - days * 24 * 60 * 60_000;
+  const endedAt = Date.now() - 9 * 24 * 60 * 60_000;
   input.subagent = createSubagentRunRecord({
     runId: input.subagent.runId,
     generation: 1,

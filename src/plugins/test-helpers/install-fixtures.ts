@@ -101,3 +101,41 @@ export function createInstalledPackageDirFactory(makeTempDir: () => string) {
     return dir;
   };
 }
+
+export function createCapabilityConsentPackageFactory(
+  createInstalledPackageDir: ReturnType<typeof createInstalledPackageDirFactory>,
+) {
+  return (params: {
+    pluginId: string;
+    version: string;
+    childProviders: string[];
+    installPath?: string;
+  }): string => {
+    const packageName = `@acme/${params.pluginId}`;
+    const rootDir = createInstalledPackageDir(packageName, params.version, {
+      installPath: params.installPath,
+    });
+    writeFixtureFiles(rootDir, {
+      "package.json": {
+        name: packageName,
+        version: params.version,
+        openclaw: { extensions: ["./index.js", "./children/addon/addon.js"] },
+      },
+      "index.js": "export default () => {};\n",
+      "children/addon/addon.js": "export default () => {};\n",
+      "openclaw.plugin.json": {
+        id: params.pluginId,
+        name: "Consent fixture",
+        version: params.version,
+        providers: ["root-provider"],
+        configSchema: { type: "object" },
+      },
+      "children/addon/openclaw.plugin.json": {
+        id: `${params.pluginId}-addon`,
+        providers: params.childProviders,
+        configSchema: { type: "object" },
+      },
+    });
+    return rootDir;
+  };
+}

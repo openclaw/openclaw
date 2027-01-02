@@ -79,7 +79,6 @@ export function usePreparedCatalogWorkerFixtures(
     if (options?.requireCreated) {
       expect(workers.size, "the catalog worker creation owner was observed").toBeGreaterThan(0);
     }
-    // Retirement removes exit listeners; Node's threadId still records actual termination.
     await expect
       .poll(() => [...workers].map((worker) => worker.threadId).filter((id) => id !== -1), {
         timeout: waitTimeoutMs,
@@ -94,7 +93,6 @@ export function usePreparedCatalogWorkerFixtures(
     catalogWorkerUrls.add(catalogWorkerUrl);
     const tracking = vi.spyOn(workerCpu, "createCpuTrackedWorker").mockImplementation((...args) => {
       const worker = createWorker(...args);
-      // Compiler services also use Worker threads; this fixture owns only catalog computation.
       if (catalogWorkerUrls.has(String(args[0]))) {
         workers.add(worker);
         for (const observe of workerObservers) {
@@ -114,7 +112,6 @@ export function usePreparedCatalogWorkerFixtures(
             ...worker,
             loadCatalog: (...args) => {
               const operation = worker.loadCatalog(...args);
-              // Bounded foreground reads may return retained rows before acquisition even starts.
               catalogSettlements.get(params.agentFacts.input.agentDir)?.(operation);
               catalogSettlements.delete(params.agentFacts.input.agentDir);
               return operation;
@@ -126,8 +123,6 @@ export function usePreparedCatalogWorkerFixtures(
   });
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
     afterEach(async () => {
-      // Direct snapshots bypass registered owners. Fence them even when worker warmup times out,
-      // before late continuations can use a removed fixture or enter the next test's catalog queue.
       for (const retire of retirements) {
         await retire();
       }
@@ -136,7 +131,6 @@ export function usePreparedCatalogWorkerFixtures(
       try {
         await waitForWorkers();
       } finally {
-        // Keep a failed retirement assertion, but never leave its threads in the next test.
         await Promise.all([...workers].map((worker) => worker.terminate()));
         restoreWorkerFactory?.();
         restoreWorkerFactory = undefined;
@@ -150,7 +144,6 @@ export function usePreparedCatalogWorkerFixtures(
         closeAuthProfileReadPool();
         await closeOpenClawAgentDatabasesAsync();
         closeOpenClawAgentDatabasesForTest();
-        // Agent lease retirement can retain shared actors; retire them before roots can reuse inodes.
         await closeStateDatabaseForTest();
         cleanup();
       }
@@ -229,7 +222,6 @@ await import(${JSON.stringify(workerUrl.href)});`,
   };
 }
 
-/** Confirms the durable start record if the worker reply beats its independent receipt. */
 async function catalogFixtureEventBeforeSettlement(
   receipts: FixtureReceiptChannel,
   marker: string,
@@ -338,7 +330,6 @@ export function readCatalogDiscoveryCaptures(root: string) {
     .map((line) => JSON.parse(line) as { threadId: number; filename: string });
 }
 
-/** Full-result assertions follow publication after the bounded foreground read returns. */
 export async function loadCompletedFullCatalog(
   snapshot: PreparedModelRuntimeSnapshot,
   options?: { refresh?: boolean },

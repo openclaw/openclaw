@@ -1,8 +1,10 @@
 import type { GatewayClient } from "../gateway/client.js";
-import type {
-  AcpAgentWaitResult,
-  AcpDisconnectContext,
-  AcpPendingPrompt,
+import {
+  activeReplyRunId,
+  isTerminalAgentWaitResult,
+  type AcpAgentWaitResult,
+  type AcpDisconnectContext,
+  type AcpPendingPrompt,
 } from "./translator.prompt-state.js";
 
 const ACP_GATEWAY_DISCONNECT_GRACE_MS = 5_000;
@@ -13,7 +15,6 @@ export function isGatewayCloseError(err: unknown): boolean {
 }
 
 export class AcpTranslatorDisconnects {
-  // An editor prompt can settle before its run-scoped Stop reaches the Gateway.
   private readonly undeliveredAborts = new Map<string, string>();
   private stopped = false;
   private disconnectTimer: NodeJS.Timeout | null = null;
@@ -28,15 +29,17 @@ export class AcpTranslatorDisconnects {
       runId: string,
     ) => AcpPendingPrompt | undefined,
     private readonly settleRecoveredPrompt: (
-      sessionId: string,
       pending: AcpPendingPrompt,
       result: AcpAgentWaitResult,
+      disconnectContext: AcpDisconnectContext,
     ) => Promise<void>,
     private readonly rejectPendingPrompt: (
       pending: AcpPendingPrompt,
       error: Error,
       options?: { recordDisconnectNotice?: boolean },
     ) => Promise<void>,
+    private readonly restoreSubscription: (pending: AcpPendingPrompt) => Promise<void> | undefined,
+    private readonly followSteerTarget: (pending: AcpPendingPrompt, runId: string) => void,
     private readonly log: (msg: string) => void,
   ) {}
 
@@ -168,10 +171,9 @@ export class AcpTranslatorDisconnects {
         continue;
       }
       let subscriptionError: Error | undefined;
-      if (!deadlineExpired && pending.restoreSubscription) {
+      if (!deadlineExpired) {
         try {
-          // Subscribe first: the snapshot then covers any final missed during setup.
-          await pending.restoreSubscription();
+          await this.restoreSubscription(pending);
         } catch (err) {
           if (this.disconnectGeneration !== observedDisconnectGeneration) {
             continue;
@@ -180,37 +182,38 @@ export class AcpTranslatorDisconnects {
         }
       }
       let result: AcpAgentWaitResult | undefined;
+      const waitRunId = activeReplyRunId(pending);
       try {
         result = await this.gateway.request(
           "agent.wait",
           {
-            runId: pending.idempotencyKey,
+            runId: waitRunId,
             timeoutMs: 0,
           },
           { timeoutMs: null },
         );
       } catch (err) {
-        this.log(`agent.wait reconcile failed for ${pending.idempotencyKey}: ${String(err)}`);
+        this.log(`agent.wait reconcile failed for ${waitRunId}: ${String(err)}`);
       }
 
       const currentPending = this.getPendingPrompt(sessionId, pending.idempotencyKey);
       if (!currentPending) {
         continue;
       }
-      const hasVisibleReply = result?.terminalReply?.disposition === "visible";
-      if (
-        result?.status === "ok" ||
-        result?.status === "error" ||
-        (result?.status === "timeout" && hasVisibleReply)
-      ) {
-        await this.settleRecoveredPrompt(sessionId, currentPending, result);
+      if (result?.status === "pending") {
+        void currentPending.confirmAcceptance?.();
+      }
+      if (isTerminalAgentWaitResult(result, deadlineExpired)) {
+        await this.settleRecoveredPrompt(currentPending, result, disconnectContext);
         continue;
       }
       if (this.disconnectGeneration !== observedDisconnectGeneration) {
         continue;
       }
-      // Publish the failure only after this probe found no terminal result. If the
-      // deadline probe ran first, it already cleared the prompt's disconnect context.
+      if (result && currentPending.replyRunId) {
+        this.followSteerTarget(currentPending, currentPending.replyRunId);
+        continue;
+      }
       if (subscriptionError) {
         currentPending.subscriptionError = subscriptionError;
       }

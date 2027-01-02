@@ -256,8 +256,6 @@ async function runSandboxHttpRequest(
       });
     }
     child.once("error", (error) => {
-      // ChildProcess error can precede close while the helper is still alive.
-      // Keep its backend lease until close provides the terminal exit state.
       childFailure ??= error.message;
       lifecycle.failed = true;
     });
@@ -311,7 +309,6 @@ async function runSandboxHttpRequest(
       owner.assertCurrent();
       child.stdin.end(JSON.stringify(params));
     }
-    // Headers can finish the RPC while its body or backend finalization is still running.
     await completion.promise;
     await termination;
   } catch (error) {

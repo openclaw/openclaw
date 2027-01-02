@@ -1,6 +1,7 @@
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { hasOperatorSelfReadAccess } from "../../../app/operator-access.ts";
 import { t } from "../../../i18n/index.ts";
+import { isRetryableGatewayReadError } from "../../../lib/gateway-errors.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import { readWorkspaceFileText } from "./chat-session-workspace-file-content.ts";
 import {
@@ -33,6 +34,9 @@ export function resolveSessionWorkspaceDiff(
   if (reason) {
     return { kind: "unavailable", message: reason, permission: true };
   }
+  if (state.sessionWorktreeRemoved) {
+    return { kind: "unavailable", message: t("chat.composer.workspaceRemoved") };
+  }
   if (workspace.diffContent) {
     return workspace.diffContent;
   }
@@ -42,27 +46,46 @@ export function resolveSessionWorkspaceDiff(
     isGatewayMethodAdvertised(state, "sessions.files.get") === true && Boolean(state.client);
   let latestUncommittedLoad: Promise<SessionsDiffResult> | undefined;
   const uncommittedLoads = new Map<boolean, Promise<SessionsDiffResult>>();
+  const canRead = () =>
+    state.sessionWorkspaceReadDisabledReason === null &&
+    hasOperatorSelfReadAccess(state.hello?.auth ?? null) &&
+    !state.sessionWorktreeRemoved &&
+    isCurrentSessionWorkspace(state, workspace) &&
+    workspace.diffContent?.load === content.load;
   const content: Extract<SidebarContent, { kind: "session-diff" }> = {
     kind: "session-diff",
-    // Checkout retirement replaces this identity; ordinary refreshes retain it.
     owner: workspace,
     load: (scope, options) => {
-      const currentReason = state.sessionWorkspaceReadDisabledReason;
-      if (currentReason !== null || !hasOperatorSelfReadAccess(state.hello?.auth ?? null)) {
-        return Promise.reject(new Error(currentReason ?? t("chat.detailPanel.unavailable")));
+      if (!canRead()) {
+        return Promise.reject(
+          new Error(state.sessionWorkspaceReadDisabledReason ?? t("chat.detailPanel.unavailable")),
+        );
       }
-      // Counts and patch readers share only matching work; refresh revalidates native state.
       const summaryOnly = options?.summaryOnly === true;
       const pending = scope.scope === "uncommitted" && uncommittedLoads.get(summaryOnly);
       if (pending && !options?.refresh) {
         return pending;
       }
-      const request = client.request<SessionsDiffResult>("sessions.diff", {
-        sessionKey,
-        ...(agentId ? { agentId } : {}),
-        ...scope,
-        ...(summaryOnly ? { summaryOnly } : {}),
-        poll: !options?.refresh,
+      const read = () =>
+        client.request<SessionsDiffResult>("sessions.diff", {
+          sessionKey,
+          ...(agentId ? { agentId } : {}),
+          ...scope,
+          ...(summaryOnly ? { summaryOnly } : {}),
+          poll: !options?.refresh,
+        });
+      const request = read().catch((error: unknown) => {
+        if (
+          isRetryableGatewayReadError(error, "sessions.diff") &&
+          "retryable" in error &&
+          !error.retryAfterMs &&
+          state.connected &&
+          state.client === client &&
+          canRead()
+        ) {
+          return read();
+        }
+        throw error;
       });
       if (scope.scope !== "uncommitted") {
         return request;
@@ -104,9 +127,7 @@ export function resolveSessionWorkspaceDiff(
           if (active && result.computing) {
             timer = setTimeout(() => void refresh(), 500);
           }
-        } catch {
-          // A later visible demand retries errors; only computing responses poll.
-        }
+        } catch {}
       };
       void refresh();
       return () => {
@@ -120,6 +141,7 @@ export function resolveSessionWorkspaceDiff(
         owner !== workspace ||
         result.computing ||
         scope.scope !== "uncommitted" ||
+        state.sessionWorktreeRemoved ||
         !isCurrentSessionWorkspace(state, workspace) ||
         !current ||
         current.load !== content.load ||

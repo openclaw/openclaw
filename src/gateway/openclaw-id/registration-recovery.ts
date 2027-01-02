@@ -1,4 +1,3 @@
-// Reconciles a lost registration receipt, never membership or owner-key authority.
 import { isDeepStrictEqual } from "node:util";
 import { parseClawDescriptor } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
@@ -7,11 +6,15 @@ import { isRetryableDiscoveryError, type PublishOutcome } from "./publisher.js";
 
 type Failure = Extract<PublishOutcome, { state: "failed" }>;
 
-/**
- * Restores only an account receipt tied to the exact locally committed root and signed binding.
- * With `registering` (the caller sends a registration when Discovery has none), a missing
- * registration is first marked as sent, for this claw only (unlink-operations.ts).
- */
+export function registrationClawChanged(): Failure {
+  return {
+    state: "failed",
+    code: "claw_changed",
+    message: "this claw was unlinked, so its registration was not sent",
+    retryable: false,
+  };
+}
+
 export async function reconcileRegistration(
   authority: OpenClawIdAuthority,
   client: DiscoveryClient,
@@ -24,7 +27,6 @@ export async function reconcileRegistration(
   try {
     const receipt = await client.getRegistration(record.claw_id);
     const parsed = parseClawDescriptor(receipt?.descriptor);
-    // Discovery supplies the account label, but cannot replace any local signed identity fact.
     if (
       !receipt ||
       receipt.claw_id !== record.claw_id ||
@@ -42,7 +44,6 @@ export async function reconcileRegistration(
         retryable: false,
       };
     }
-    // The serialized authority writer rechecks the binding after the network wait.
     await authority.recordDiscovery(
       {
         owner_account_id: receipt.owner_account_id,
@@ -52,21 +53,14 @@ export async function reconcileRegistration(
     );
     return undefined;
   } catch (error) {
-    // Only a definite missing registration permits the ordinary enrollment-code path.
     if (
       error instanceof DiscoveryRequestError &&
       error.status === 404 &&
       error.code === "not_found"
     ) {
-      // From here Discovery may hold the claw. An unlink or new link meanwhile stops the send.
       return !registering || (await authority.registrationSending(record.claw_id))
         ? undefined
-        : {
-            state: "failed",
-            code: "claw_changed",
-            message: "this claw was unlinked, so its registration was not sent",
-            retryable: false,
-          };
+        : registrationClawChanged();
     }
     return {
       state: "failed",

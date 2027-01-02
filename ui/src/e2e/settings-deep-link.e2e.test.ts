@@ -1,4 +1,3 @@
-// Control UI tests cover links that open one setting: arrival, mark, focus and no writes.
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { findControlUiSetting } from "../../../src/shared/control-ui-settings/index.ts";
@@ -11,11 +10,13 @@ import { SETTINGS_ROW_SELECTOR } from "../lib/settings-row-classes.ts";
 import { createReadToolCatalog } from "../pages/agents/panels-tools-skills.test-support.ts";
 import { emptyPairingSnapshot } from "../pages/channels/pairing.test-support.ts";
 import { configPageForSection } from "../pages/config/config-sections.ts";
+import { sessionStorageStatus } from "../pages/config/session-storage.test-support.ts";
 import { waitForControlUiInitialRoster } from "../test-helpers/control-ui-e2e-readiness.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { meetingStatus } from "../test-helpers/transcripts.test-support.ts";
 import {
   configSchema,
   createConfigSuite,
@@ -45,7 +46,6 @@ const gatewayScenario = {
       "settings-deep-link-e2e",
     ),
     "models.list": { models },
-    // Thinking levels show the agent's Thinking row, which hides without them.
     "agents.list": {
       agents: [{ id: "main", name: "Main", thinkingLevels: [{ id: "low", label: "Low" }] }],
       defaultId: "main",
@@ -69,7 +69,6 @@ const gatewayScenario = {
 };
 const WRITE_METHODS = ["config.set", "config.patch", "config.apply"] as const;
 const settingRow = (page: Page, id: string) => page.locator(`[id=${JSON.stringify(id)}]`);
-/** The link a message carries for a setting, as the server will build it. */
 function placeHref(id: string) {
   const place = findControlUiSetting(id);
   const page = place?.page;
@@ -82,7 +81,6 @@ const placeUrl = (id: string) => `${suite.server.baseUrl}${placeHref(id).slice(1
 
 async function expectArrival(page: Page, row: Locator, title: string) {
   await expect.poll(() => row.getAttribute("data-settings-arrival")).toBe("");
-  // The row sits clear of the viewport edges, with its neighbors around it.
   const box = (await row.boundingBox())!;
   expect(box.y).toBeGreaterThan(40);
   expect(box.y + box.height).toBeLessThan(page.viewportSize()!.height - 40);
@@ -259,7 +257,6 @@ suite.define(() => {
         expect(new URL(page.url()).hash).toBe("#agents.defaults.model.fallbacks");
         const row = settingRow(page, id);
         await expectArrival(page, row, "Fallback model");
-        // A row that is not a control is named for screen readers by its title.
         expect(await row.getAttribute("role")).toBe("group");
         expect(await row.getAttribute("aria-labelledby")).toBe(`${id}-title`);
         if (reducedMotion === "reduce") {
@@ -300,13 +297,11 @@ suite.define(() => {
         ...gatewayScenario,
         methodResponses: { ...gatewayScenario.methodResponses, "config.schema": schema },
       });
-      // Opening the enclosing disclosure mounts its exact field even without a saved policy.
       const allow = "agents.defaults.modelPolicy.allow";
       await page.goto(placeUrl(allow));
       await expectArrival(page, settingRow(page, allow), "Allowed models");
       await page.goto(placeUrl("local.customTheme"));
       await expectArrival(page, settingRow(page, "local.customTheme"), "Import from tweakcn");
-      // A key press ends the mark and edits nothing.
       await page.goto(placeUrl("gateway.publicOrigin"));
       const row = settingRow(page, "gateway.publicOrigin");
       await expectArrival(page, row, "Public origin");
@@ -321,8 +316,6 @@ suite.define(() => {
     const schema = buildConfigSchemaCore();
     const sections = Object.keys(schema.schema.properties ?? {}).flatMap((section) => {
       const routeId = configPageForSection(section);
-      // Memory, Plugins and Updates build their own rows; those get IDs with the other
-      // hand-built pages.
       return routeId === "memory" || routeId === "plugin-settings" || routeId === "updates"
         ? []
         : [{ section, routeId }];
@@ -331,17 +324,21 @@ suite.define(() => {
     await withPage(async ({ page }) => {
       await installMockGateway(page, {
         ...gatewayScenario,
-        methodResponses: { ...gatewayScenario.methodResponses, "config.schema": schema },
+        featureMethods: [...defaultControlUiFeatureMethods, "transcripts.status"],
+        methodResponses: {
+          ...gatewayScenario.methodResponses,
+          "config.schema": schema,
+          "sessions.storage.status": sessionStorageStatus([]),
+          "transcripts.status": meetingStatus,
+        },
       });
       const failures: string[] = [];
       const visitedPages = new Set<string>();
-      let checked = 0;
       for (const { section, routeId } of sections) {
         const formId = `config-section-${section}`;
         const search = `?section=${section}&advanced=1`;
         const hash = `#${formId}`;
         const url = `${suite.server.baseUrl}${pathForRoute(routeId).slice(1)}${search}${hash}`;
-        // Cold-load every page; changing sections only needs the existing Settings router.
         if (visitedPages.has(routeId)) {
           await page.evaluate(
             (destination) => {
@@ -355,67 +352,36 @@ suite.define(() => {
           await page.goto(url);
           visitedPages.add(routeId);
         }
-        // Sections a page replaces with its own editor render no schema form.
-        const rendered = await page
-          .locator(`[id="${formId}"] .settings-row`)
-          .first()
-          .waitFor({ timeout: 4000 })
-          .then(
-            () => true,
-            () => false,
-          );
-        if (!rendered) {
-          continue;
-        }
-        const audit = () =>
-          page.evaluate((sectionElementId) => {
-            const element = document.getElementById(sectionElementId);
-            // The page replaces the form once while its first reads settle.
-            if (!element) {
-              return null;
-            }
-            // A setting row names itself. The disclosure that reveals advanced rows is not a
-            // setting, and a map without a label of its own is named by its section.
-            const rows = [...element.querySelectorAll<HTMLElement>(".settings-row")].filter(
-              (row) => {
-                const title = row.querySelector(
-                  ":scope > .settings-row__text > .settings-row__title",
-                );
-                return (
-                  title &&
-                  !row.classList.contains("settings-disclosure__summary") &&
-                  !(
-                    row.matches(".cfg-map > .cfg-collection-row") &&
-                    title.textContent?.trim() === "Custom entries"
-                  )
-                );
-              },
+        const form = page.locator(`[id="${formId}"]`);
+        await form.locator(".settings-row").first().waitFor({ timeout: 4000 });
+        const result = await form.evaluate((element) => {
+          const rows = [...element.querySelectorAll<HTMLElement>(".settings-row")].filter((row) => {
+            const title = row.querySelector(":scope > .settings-row__text > .settings-row__title");
+            return (
+              title &&
+              !row.classList.contains("settings-disclosure__summary") &&
+              !(
+                row.matches(".cfg-map > .cfg-collection-row") &&
+                title.textContent?.trim() === "Custom entries"
+              )
             );
-            const ids = rows.map((row) => row.id).filter(Boolean);
-            return {
-              unnamed: rows
-                .filter((row) => !row.id)
-                .map((row) => row.querySelector(".settings-row__title")!.textContent!.trim()),
-              duplicates: [...new Set(ids.filter((key, index) => ids.indexOf(key) !== index))],
-              foreign: rows
-                .map((row) => row.id)
-                .filter(
-                  (rowId) =>
-                    rowId &&
-                    !rowId.startsWith(`${element.id.slice(15)}.`) &&
-                    !rowId.startsWith(`${element.id.slice(15)}[`),
-                ),
-            };
-          }, formId);
-        let result = await audit();
-        for (let attempt = 0; attempt < 10 && !result; attempt += 1) {
-          await page.waitForTimeout(200);
-          result = await audit();
-        }
-        if (!result) {
-          continue;
-        }
-        checked += 1;
+          });
+          const ids = rows.map((row) => row.id).filter(Boolean);
+          return {
+            unnamed: rows
+              .filter((row) => !row.id)
+              .map((row) => row.querySelector(".settings-row__title")!.textContent!.trim()),
+            duplicates: [...new Set(ids.filter((key, index) => ids.indexOf(key) !== index))],
+            foreign: rows
+              .map((row) => row.id)
+              .filter(
+                (rowId) =>
+                  rowId &&
+                  !rowId.startsWith(`${element.id.slice(15)}.`) &&
+                  !rowId.startsWith(`${element.id.slice(15)}[`),
+              ),
+          };
+        });
         for (const [problem, values] of Object.entries(result)) {
           if (values.length > 0) {
             failures.push(`${section}: ${problem} ${values.slice(0, 8).join(", ")}`);
@@ -423,7 +389,6 @@ suite.define(() => {
         }
       }
       expect(failures).toEqual([]);
-      expect(checked).toBeGreaterThan(15);
     });
   });
 
@@ -455,7 +420,6 @@ suite.define(() => {
           .first()
           .waitFor({ timeout: 4000 })
           .catch(() => {});
-        // Late reads add rows; give them one settle window before counting.
         await page.waitForTimeout(400);
         const result = await page.evaluate((selector) => {
           const found = [...document.querySelectorAll<HTMLElement>(`main :is(${selector})`)];
@@ -489,7 +453,6 @@ suite.define(() => {
       expect(rows).toBeGreaterThan(300);
       expect(linked.has("role.sessions.invitedTools")).toBe(true);
 
-      // Every listed row the page drew opens from the link a message would carry.
       const missed: string[] = [];
       for (const id of linked) {
         await page.goto(placeUrl(id));
@@ -505,7 +468,6 @@ suite.define(() => {
       expect(missed).toEqual([]);
       expect(linked.size).toBeGreaterThan(80);
     });
-    // Two passes over every Settings page; each visit is a full load against the mock Gateway.
   }, 600_000);
 
   it("opens the linked Search provider field without editing its credential", async () => {
@@ -576,7 +538,6 @@ suite.define(() => {
       await expect.poll(() => refresh.isEnabled()).toBe(true);
       expect(await provider.getAttribute("aria-expanded")).toBe("false");
 
-      // A credential may live outside this provider's config subtree.
       await page.evaluate(
         (id) => window.openclawControlUi!.navigate("search", { hash: "#" + id }),
         keyPath.join("."),
@@ -612,7 +573,6 @@ suite.define(() => {
           "channels.pairing.list": emptyPairingSnapshot(),
         },
       });
-      // The WhatsApp plugin draws this row inside the channel's detail.
       await page.goto(
         `${suite.server.baseUrl}settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone`,
       );

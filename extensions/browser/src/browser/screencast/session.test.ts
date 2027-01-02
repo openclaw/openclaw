@@ -175,7 +175,6 @@ describe("browser screencast sessions", () => {
     });
     const fastWrites: Array<() => void> = [];
     first.send.mockImplementation((_data, callback) => fastWrites.push(() => callback?.()));
-    // The slow viewer accepts the frame but its write never completes.
     second.send.mockImplementation(() => {});
     page.paint(1);
     expect(first.frames()[0]).toBe(second.frames()[0]);
@@ -200,7 +199,6 @@ describe("browser screencast sessions", () => {
 
   it("releases a frame stalled on the only viewer when another viewer joins", async () => {
     const stalled = await attach();
-    // The only viewer accepts the frame but its write never completes.
     stalled.send.mockImplementation(() => {});
     page.paint(1);
     expect(stalled.frames()).toHaveLength(1);
@@ -367,7 +365,7 @@ describe("browser screencast sessions", () => {
     await resume(title, "Old title");
     expect(viewer.messages()).toEqual([
       { type: "ready", targetId: "target-1", url: "https://example.test/", title: "Example" },
-      { type: "meta", url: nextUrl, title: "Next" },
+      { type: "meta", url: nextUrl, title: "Next", navigated: true },
     ]);
   });
 });

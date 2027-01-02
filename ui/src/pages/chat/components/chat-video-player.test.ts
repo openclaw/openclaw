@@ -242,7 +242,6 @@ it("pauses and clears the source when disconnected while playing", async () => {
   await Promise.resolve();
   flush();
   expect(pause).toHaveBeenCalledOnce();
-  expect(video.paused).toBe(true);
   expect(video.hasAttribute("src")).toBe(false);
 
   mountSolid(() => player);

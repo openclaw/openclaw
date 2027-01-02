@@ -1,6 +1,4 @@
 import { bytesToBase64url, concatBytes, utf8 } from "../bytes.js";
-// ClawUnlink vectors: the vector claw's Gateway unlinks it at binding 2. Discovery checks a
-// ClawUnlink against binding 2; a client checks it against the pin that stored binding 2's K_gw.
 import type { StatementSigner } from "../crypto.js";
 import { canonicalize } from "../jcs.js";
 import { signStatement, statementDomain } from "../statements/envelope.js";
@@ -9,7 +7,6 @@ import type { SignedStatement } from "../statements/types.js";
 import type { VerifyErrorCode } from "../statements/verify.js";
 import type { InvalidStatementVector } from "./vectors.js";
 
-/** One pinned client check of a ClawUnlink served with Discovery's `unlinked` error. */
 export type UnlinkPinVector = {
   name: string;
   pin: ClawPin;
@@ -17,14 +14,11 @@ export type UnlinkPinVector = {
   expected: { ok: true } | { ok: false; error: VerifyErrorCode };
 };
 
-/** The valid unlink, the unlinks Discovery refuses and the client pin checks. */
 export async function buildUnlinkVectors(input: {
   clawId: string;
   gateway: StatementSigner;
   mallory: StatementSigner;
-  /** Pin after verifying binding 2, with its K_gw. */
   keyedPin: ClawPin;
-  /** The same pin without `k_gw`. */
   seenPin: ClawPin;
 }): Promise<{
   statement: SignedStatement<"ClawUnlink">;
@@ -39,7 +33,6 @@ export async function buildUnlinkVectors(input: {
   const otherClaw = await sign(input.gateway, { claw_id: "f".repeat(32) });
   const older = await sign(input.gateway, { binding_seq: 1 });
   const ahead = await sign(input.gateway, { binding_seq: 3 });
-  // Named signer is K_gw, but the signature is over another body or another type's domain.
   const corrupted = { ...unlink, sig: older.sig };
   const crossType = {
     ...unlink,

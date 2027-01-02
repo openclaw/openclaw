@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ACT_MAX_BATCH_ACTIONS } from "../act-policy.js";
+import { resolveCdpTabOwnership } from "../cdp.helpers.js";
 import { BROWSER_ACT_ERROR_CODES } from "../errors.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserOperatorInput } from "../pw-tools-core.interactions.operator.js";
@@ -15,7 +16,6 @@ import {
 } from "./agent.shared.js";
 import type { BrowserRouteRegistrar } from "./types.js";
 
-/** Reuse act validation so operator input accepts exactly what act accepts for these kinds. */
 function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error("inputs must be a non-empty array");
@@ -25,6 +25,20 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   }
   return value.map((entry): BrowserOperatorInput => {
     const record = isRecord(entry) ? entry : undefined;
+    if (record?.kind === "selectOption") {
+      const { menuId, index } = record;
+      if (
+        typeof menuId !== "string" ||
+        !menuId ||
+        !(
+          index === null ||
+          (typeof index === "number" && Number.isSafeInteger(index) && index >= 0)
+        )
+      ) {
+        throw new Error("selectOption requires a menuId and an option index or null");
+      }
+      return { kind: "selectOption", menuId, index };
+    }
     if (record?.kind === "dismissPasskey") {
       return { kind: "dismissPasskey" };
     }
@@ -51,10 +65,6 @@ function normalizeOperatorInputs(value: unknown): BrowserOperatorInput[] {
   });
 }
 
-/**
- * Human input from the Control UI browser panel. Agent tools keep `/act`, which
- * guards each action separately.
- */
 export function registerBrowserOperatorInputRoutes(
   app: BrowserRouteRegistrar,
   ctx: BrowserRouteContext,
@@ -76,7 +86,6 @@ export function registerBrowserOperatorInputRoutes(
       return;
     }
     const capabilities = getBrowserProfileCapabilities(profileCtx.profile);
-    // Operator input drives Playwright mouse and keyboard on a rendered page.
     if (capabilities.usesChromeMcp || !capabilities.supportsVisualActions) {
       res.status(501).json({
         error: "Operator input sessions need a Playwright-managed Chromium profile.",
@@ -91,7 +100,7 @@ export function registerBrowserOperatorInputRoutes(
       profileCtx,
       targetId: normalizeOptionalString(body.targetId),
       enforceCurrentUrlAllowed: true,
-      run: async ({ cdpUrl, tab, signal, assertCurrent }) => {
+      run: async ({ cdpUrl, cdpPolicy, tab, signal, assertCurrent }) => {
         const pw = await requirePwAi(res, "operator input");
         if (!pw) {
           return;
@@ -99,15 +108,44 @@ export function registerBrowserOperatorInputRoutes(
         if (assertCurrent) {
           await assertCurrent();
         }
-        const result = await pw.sendOperatorInputViaPlaywright({
+        const ownership = inputs.some(
+          (input) =>
+            input.kind === "clickCoords" || (input.kind === "press" && input.key === "Enter"),
+        )
+          ? await resolveCdpTabOwnership({
+              profileName: profileCtx.profile.name,
+              cdpUrl,
+              nativeTargetId: tab.targetId,
+              signal,
+              timeoutMs: ctx.state().resolved.remoteCdpTimeoutMs,
+              ssrfPolicy: cdpPolicy,
+            })
+          : undefined;
+        const { openedTargetId, ...result } = await pw.sendOperatorInputViaPlaywright({
           cdpUrl,
+          cdpPolicy,
           targetId: tab.targetId,
           inputs,
           ...browserNavigationPolicyForProfile(ctx, profileCtx),
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
         });
-        res.json({ ok: true, ...result });
+        res.json({
+          ok: true,
+          ...result,
+          ...(openedTargetId && ownership
+            ? {
+                openedTab: {
+                  targetId: openedTargetId,
+                  resolvedProfile: profileCtx.profile.name,
+                  ownership:
+                    ownership.status === "durable"
+                      ? { ...ownership, nativeTargetId: openedTargetId }
+                      : ownership,
+                },
+              }
+            : {}),
+        });
       },
     });
   });

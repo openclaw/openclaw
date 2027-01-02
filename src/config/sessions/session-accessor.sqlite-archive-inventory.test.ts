@@ -40,7 +40,6 @@ describe("SQLite archive inventory", () => {
   it.each(["archive names", "session selectors"] as const)(
     "reads large %s without losing matches, ordering, or agent isolation",
     (selection) => {
-      // Exceed even the 250,000-bind SQLite build; selectors occur in two IN operands.
       const values = Array.from(
         { length: selection === "archive names" ? 250_001 : 125_001 },
         (_, index) => `missing-${index}`,
@@ -97,7 +96,6 @@ describe("SQLite archive inventory", () => {
     },
   );
 
-  // /proc/self/io counts every pread SQLite issues, including page-cache hits.
   it.runIf(fs.existsSync("/proc/self/io"))("lists usage identities without reading blobs", () => {
     const file = path.join(tempDirs.make("openclaw-archive-inventory-"), "agent.sqlite");
     const writer = new DatabaseSync(file);

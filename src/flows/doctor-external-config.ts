@@ -1,28 +1,32 @@
 import type { DoctorMaintenancePending } from "../commands/doctor-maintenance-pending.js";
-import { restoreDoctorConfigEnvRefs } from "../commands/doctor/shared/config-flow-steps.js";
+import { restoreDoctorConfigReferences } from "../commands/doctor/shared/config-flow-steps.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { resolveConfigWidePluginManifestRegistry } from "../config/io.plugin-metadata.js";
 import { createMergePatch } from "../config/merge-patch.js";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
 import { redactConfigObject } from "../config/redact-snapshot.js";
 import { buildRuntimeConfigSchemaFromRegistry } from "../config/runtime-schema.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
+import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
 import type { RuntimeEnv } from "../runtime.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types.js";
 
-/** Report the candidate without granting the authority of a committed config write. */
 export async function reportDoctorExternalConfigRepairs(
   ctx: DoctorHealthFlowContext,
 ): Promise<void> {
   const snapshot = await readConfigFileSnapshot({ observe: false });
-  await preparePluginDoctorContractModules({ config: ctx.cfg, surfaces: ["configRepair"] });
-  const candidate = restoreDoctorConfigEnvRefs(
+  const contracts = await readPluginDoctorContracts({ config: ctx.cfg, surface: "configRepair" });
+  const candidate = restoreDoctorConfigReferences(
+    contracts,
     ctx.cfg,
     ctx.configResult.referenceSource,
     ctx.configResult.explicitSetPaths,
   );
   const before = ctx.externalConfigRepairsPending
-    ? restoreDoctorConfigEnvRefs(ctx.cfgForPersistence, ctx.configResult.referenceSource)
+    ? restoreDoctorConfigReferences(
+        contracts,
+        ctx.cfgForPersistence,
+        ctx.configResult.referenceSource,
+      )
     : (ctx.configResult.referenceSource?.authored ??
       snapshot.sourceConfigBeforeMigrations ??
       snapshot.sourceConfig);
@@ -43,12 +47,10 @@ export async function reportDoctorExternalConfigRepairs(
   ctx.configResult.shouldWriteConfig = false;
   delete ctx.configResult.pendingChangePanels;
   delete ctx.configResult.retiredModelRefConfig;
-  // Subsequent state repairs and readiness checks must consume the persisted config.
   ctx.cfg = snapshot.config;
   ctx.cfgForPersistence = structuredClone(snapshot.config);
 }
 
-/** An externally managed config the Gateway would refuse: its validation or legacy issues. */
 async function readDoctorExternalConfigStartupRefusal() {
   if (!resolveIsConfigReadOnly()) {
     return undefined;
@@ -57,7 +59,6 @@ async function readDoctorExternalConfigStartupRefusal() {
   return persisted.valid && persisted.legacyIssues.length === 0 ? undefined : persisted;
 }
 
-/** Read-only: whether `validateDoctorExternalConfigForStartup` would refuse startup. */
 export async function checkDoctorExternalConfigPending(): Promise<DoctorMaintenancePending> {
   return (await readDoctorExternalConfigStartupRefusal()) ? "work" : "none";
 }

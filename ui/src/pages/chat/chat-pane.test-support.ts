@@ -39,7 +39,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
 import type { ChatTypingActorState } from "./chat-typing-presence.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { createSessionWorkspaceProps } from "./components/chat-session-workspace.ts";
+import { createSessionWorkspaceProps } from "./components/chat-session-workspace-panel.ts";
 import type { ChatMessageCache } from "./session-message-cache.ts";
 
 type PaneHeaderWorkspace = ReturnType<typeof createChatPaneRails>["sessionWorkspace"];
@@ -98,7 +98,6 @@ export function mountBoardPanel(
   };
 }
 
-// The proxy forwards public runtime members; only protected test access needs declarations.
 export type TestChatPane = HTMLElement &
   PaneTestLifecycle &
   Omit<Pick<ChatPaneRuntime, keyof ChatPaneRuntime>, "chatState" | "state"> & {
@@ -112,6 +111,8 @@ export type TestChatPane = HTMLElement &
     ) => ChatPageHost["sidebarLayout"];
     connectedClient: GatewayBrowserClient | null;
     applyGatewaySnapshot: (snapshot: ApplicationContext["gateway"]["snapshot"]) => void;
+    onHeaderVersionsOpenChange: (open: boolean, close?: () => void) => void;
+    setPaneSessionKey: (sessionKey: string) => string | null;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
     forkFromMessage: (entryId: string) => Promise<void>;
@@ -143,9 +144,11 @@ export type TestChatPane = HTMLElement &
     handleTranscriptHistoryIntent: (event: Event) => void;
     historyAutoLoadBlocked: boolean;
     historyReaderIntent: boolean;
-    transcriptScrollTop: number | null;
-    evaluateHistoryEdge: () => void;
+    transcriptEndDistance: number | null;
+    evaluateHistoryEdge: (beforeInitialReveal?: boolean) => boolean | void;
+    reconcileHistoryAfterRender: () => void;
     loadCatalogSession: ChatPaneRuntime["loadCatalogSession"];
+    downloadCatalogAttachment: ChatPaneRuntime["downloadCatalogAttachment"];
     prependUniqueCatalogMessages: (messages: unknown[]) => unknown[];
     loadOlderMessages: (readerIntent?: boolean) => Promise<boolean>;
     resetOlderMessagesViewport: () => void;
@@ -185,7 +188,6 @@ export function createTestChatPane(
 ) {
   const client = params.client ?? createGatewayBrowserClientFixture();
   if (params.sessions) {
-    // Panes sharing a synthetic capability must keep the same owner and live getters.
     const defaults = Object.getOwnPropertyDescriptors(
       createSessionCapabilityFixture(params.sessions),
     );
@@ -226,7 +228,6 @@ export function createTestChatPane(
       connectionEpoch: 4,
       hello: sessionMutationGatewayHello(),
       sidebarLayout: { columns: [] },
-      // Minimal scroll host so scheduleChatScroll is a no-op instead of throwing.
       handleChatScroll: vi.fn(),
       resetToolStream: vi.fn(),
     },
@@ -251,8 +252,6 @@ export function createTestChatPane(
     publishingSnapshot = true;
     paneReceivedSnapshot = false;
     try {
-      // Direct pane calls must notify capability owners first. A mounted pane's
-      // subscription already delivers the snapshot, so do not deliver it twice.
       context.publishGatewaySnapshot(snapshot);
       if (!paneReceivedSnapshot) {
         applyGatewaySnapshot(snapshot);
@@ -263,7 +262,6 @@ export function createTestChatPane(
   });
   onTestFinished(async () => {
     pane.disconnectedCallback();
-    // Let lazy pane imports observe disconnect before Vitest removes their environment.
     await vi.dynamicImportSettled();
   });
   return {
@@ -342,6 +340,10 @@ class RenderTestChatPane extends ChatPaneRuntime {
       },
     );
     return this.state;
+  }
+
+  override render(...args: Parameters<ChatPaneRuntime["render"]>) {
+    return { ...super.render(...args) };
   }
 
   protected override renderChatPaneLayout(params: { chatProps: ChatProps }) {

@@ -1,9 +1,18 @@
-// The native writer records which watched rows a write actually changed, deletions included.
-// A write it cannot account for completely is reported as unknown and invalidates every row.
 import type { DatabaseSync } from "node:sqlite";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { placementGrantWatchedRows } from "../state/openclaw-state-row-watch.js";
-import { sqliteRowRevisionSlot } from "./sqlite-database-generation.js";
+import {
+  placementGrantWatchedRows,
+  sqliteWatchedRowScope,
+} from "../state/openclaw-state-row-watch.js";
+import {
+  exchangeSqliteDatabaseAdmission,
+  sqliteDatabaseAdmissionState,
+} from "./sqlite-database-admission-context.js";
+import type { Admission } from "./sqlite-database-admission-record.js";
+import {
+  advanceSqliteDatabaseGeneration,
+  readSqliteDatabaseGeneration,
+} from "./sqlite-database-generation.js";
 import type { NativeSqlite } from "./sqlite-native-observer.js";
 import type { SqliteTransactionControl } from "./sqlite-schema-mutation.js";
 import type { SqliteSchemaFacts } from "./sqlite-schema-scope.js";
@@ -13,7 +22,7 @@ const ROW_CHANGED = "openclaw_watched_row_changed";
 
 const state = resolveGlobalSingleton(Symbol.for("openclaw.sqliteRowWatch"), () => ({
   coverage: new WeakMap<DatabaseSync, "ready" | "schema-pending" | "unavailable">(),
-  writes: new WeakMap<DatabaseSync, { rows: Set<number>; maySpanTransactions: boolean } | null>(),
+  writes: new WeakMap<DatabaseSync, { rows: Set<string>; maySpanTransactions: boolean } | null>(),
 }));
 
 const rowTriggers = placementGrantWatchedRows.flatMap(({ table, key, columns }) =>
@@ -40,7 +49,6 @@ const replaceTriggers = renderSqliteTempTriggers(
   new Set(rowTriggers.map(({ name }) => name)),
 );
 
-/** Install or restore tracking on an admitted shared-state writer. */
 export function installSqliteRowWatch(
   database: DatabaseSync,
   native: NativeSqlite,
@@ -57,7 +65,14 @@ export function installSqliteRowWatch(
     }
     if (!registered) {
       database.function(ROW_CHANGED, (table, key) => {
-        state.writes.get(database)?.rows.add(sqliteRowRevisionSlot(String(table), String(key)));
+        const write = state.writes.get(database);
+        const record = sqliteDatabaseAdmissionState.dataWriters.get(database);
+        if (write && record) {
+          const scope = sqliteWatchedRowScope(String(table), String(key));
+          if (record.writeScopes.has(scope) || !hasCurrentScopeMap(record)) {
+            write.rows.add(scope);
+          }
+        }
         return null;
       });
       state.coverage.set(database, "unavailable");
@@ -68,12 +83,9 @@ export function installSqliteRowWatch(
       registered ? replaceTriggers : createTriggers,
     );
     state.coverage.set(database, "ready");
-  } catch {
-    // The main schema is already committed. Unobserved writes invalidate all row receipts.
-  }
+  } catch {}
 }
 
-/** Only a settled local schema change can require another trigger installation. */
 export function hasPendingSqliteRowWatchSchema(database: DatabaseSync): boolean {
   return state.coverage.get(database) === "schema-pending";
 }
@@ -82,7 +94,6 @@ export function forgetSqliteRowWatch(database: DatabaseSync): void {
   state.coverage.delete(database);
 }
 
-/** Every statement of one write must be watched for its row list to be complete. */
 export function noteSqliteRowWatchStatement(
   database: DatabaseSync,
   schemaChange: boolean,
@@ -92,7 +103,6 @@ export function noteSqliteRowWatchStatement(
   if (!coverage) {
     return;
   }
-  // A table rebuild can drop this connection's triggers before the batch exposes a commit.
   if (schemaChange) {
     state.coverage.set(database, "schema-pending");
   }
@@ -103,7 +113,6 @@ export function noteSqliteRowWatchStatement(
   }
 }
 
-/** A compound control can commit and begin again before the observer sees settlement. */
 export function settleSqliteRowWatchControl(
   database: DatabaseSync,
   control: SqliteTransactionControl,
@@ -119,9 +128,34 @@ export function settleSqliteRowWatchControl(
   }
 }
 
-/** Undefined means the write's effect on watched rows is unknown. */
-export function takeSqliteRowWatchWrite(database: DatabaseSync): ReadonlySet<number> | undefined {
-  const write = state.writes.get(database);
+function hasCurrentScopeMap(record: Admission): boolean {
+  return record.writeScopeRevision === readSqliteDatabaseGeneration(record, "writeScopeRevision");
+}
+
+export function settleSqliteRowWatchWrite(database: DatabaseSync, record?: Admission): void {
+  let write = state.writes.get(database);
   state.writes.delete(database);
-  return write?.rows;
+  if (!record) {
+    return;
+  }
+  if (write?.rows.size && !hasCurrentScopeMap(record)) {
+    try {
+      exchangeSqliteDatabaseAdmission(record);
+    } catch {
+      write = null;
+    }
+  }
+  if (write) {
+    for (const key of write.rows) {
+      const revision = record.writeScopes.get(key);
+      if (revision && Atomics.load(revision.state, 1) === 0) {
+        Atomics.add(revision.state, 0, 1);
+      } else if (!hasCurrentScopeMap(record)) {
+        advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
+        return;
+      }
+    }
+  } else {
+    advanceSqliteDatabaseGeneration(record, "unknownRowRevision");
+  }
 }

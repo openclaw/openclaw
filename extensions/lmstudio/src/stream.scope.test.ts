@@ -4,7 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { wrapLmstudioInferencePreload } from "./stream.js";
 import { listedModel, streamModel } from "./stream.test-support.js";
 
-// Keep stream, authentication, discovery, and loading real; replace only HTTP I/O.
 vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-transport-runtime")>()),
   buildGuardedModelFetch: () => (url: string, init?: RequestInit) => fetch(url, init),

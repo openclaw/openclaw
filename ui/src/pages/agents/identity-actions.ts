@@ -19,7 +19,6 @@ export type AgentIdentityDraft = {
 export type AgentIdentityOutcome = { error: string } | null;
 
 export function identityDraftStatus(draft: AgentIdentityDraft) {
-  // agents.update can replace fields, but cannot clear them with a blank edit.
   if (
     (draft.name !== null && !draft.name.trim()) ||
     (draft.emoji !== null && !draft.emoji.trim())
@@ -100,7 +99,6 @@ export function selectIdentityAvatar(
     .catch((error: unknown) => finish(formatUiError(error)));
 }
 
-/** A rendered preset or accepted generated candidate is already size-bounded. */
 export function setIdentityAvatar(
   host: AgentIdentityEditorHost,
   dataUrl: string,
@@ -112,8 +110,6 @@ export function setIdentityAvatar(
   host.identityOutcome = null;
 }
 
-/** Persist the draft via agents.update, then refresh the roster and the
-    identity cache so the sidebar chip and page pick up the new identity. */
 export async function saveIdentityDraft(params: {
   host: AgentIdentityEditorHost;
   config?: ApplicationConfigCapability;
@@ -125,13 +121,10 @@ export async function saveIdentityDraft(params: {
   canDispatch: () => boolean;
   isCurrent: () => boolean;
   onSaved: () => void;
-  /** Answers the shared save status's Retry. */
   onRetry: () => Promise<unknown>;
 }) {
   const { host, expectedClient, agentId, agents, agentIdentity, runtimeConfig } = params;
   const draft = host.identityDraft;
-  // Set/replace only: agents.update has no explicit clear operation. Keep a
-  // blank edit visible and unsaved instead of pretending it removed a field.
   const name = draft.name?.trim();
   const emoji = draft.emoji?.trim();
   const avatar = draft.avatar ?? undefined;
@@ -172,8 +165,6 @@ export async function saveIdentityDraft(params: {
       },
     );
     if (!mutation.ok) {
-      // A failure the shared save status shows keeps the edit for its Retry. The status
-      // stays with a paused or conflicted form, so the block reports anything else.
       if (staleClient || !mutation.reported) {
         throw new Error(mutation.error);
       }

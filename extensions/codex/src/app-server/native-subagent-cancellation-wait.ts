@@ -1,7 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { NativeSubagentMonitorClient } from "./native-subagent-monitor-types.js";
 
-/** Bound pending registration and turn discovery by Stop's shared native deadline. */
 export async function waitForNativeCancellationWork<T>(
   client: NativeSubagentMonitorClient,
   work: Promise<T>,

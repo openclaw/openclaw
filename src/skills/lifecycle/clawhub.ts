@@ -204,7 +204,6 @@ export async function updateSkillsFromClawHub(params: {
   logger?: Logger;
   config?: OpenClawConfig;
   onInstallPolicyWarning?: InstallSafetyOverrides["onInstallPolicyWarning"];
-  /** Once aborted, no further skill update starts; one already in progress finishes. */
   signal?: AbortSignal;
 }): Promise<UpdateClawHubSkillResult[]> {
   const tracking = resolveWorkspaceClawHubSkills(params.workspaceDir);
@@ -240,8 +239,6 @@ export async function updateSkillsFromClawHub(params: {
       async () => {
         let localPlan: ClawHubSkillUninstallPlan | undefined;
         if (!params.force) {
-          // Carry the verified digests into the install transaction. Re-resolving the
-          // live path after download would leave another check-to-backup race.
           const local = await (
             tracking?.guardTrackedSkillLocalState ?? guardTrackedSkillLocalState
           )({

@@ -42,7 +42,6 @@ async function expectCollapsed(work: Locator) {
   expect(await summary.locator(".chat-activity-group__label").textContent()).toBe(
     "Read files, commands",
   );
-  // The wrapper returned, but the failed child keeps its own outcome inside the group.
   expect(await summary.textContent()).not.toContain("Some actions failed");
   expect(await summary.textContent()).not.toContain("/workspace/README.md");
   expect(await work.textContent()).not.toContain("gh: command not found");

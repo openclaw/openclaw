@@ -26,8 +26,6 @@ it("rechecks invited membership in retained sessions.list after child and parent
       return client;
     });
     const original = sharingRead.prepareProjectedSessionSharing;
-    // Configuration activation is step 13; the handlers, membership writes,
-    // projection publications, and serialized inventory path are production owners.
     vi.spyOn(sharingRead, "prepareProjectedSessionSharing").mockImplementation((params) => ({
       ...original(params),
       ...sharingRead.prepareSessionSharing(params, {

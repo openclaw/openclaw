@@ -20,7 +20,6 @@ export type MessageSentEvent = {
   messageId?: string;
 };
 
-/** Creates a best-effort emitter shared by direct and inbound-turn delivery owners. */
 export function createMessageSentEmitter(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner>;
   channel: string;
@@ -47,8 +46,6 @@ export function createMessageSentEmitter(params: {
       channelId: params.channel,
       accountId: params.accountId,
       conversationId: params.to,
-      // Reuse the canonical runtime session key for plugin/internal correlation; policy keys
-      // describe the delivery target and must never leak into this lifecycle identity.
       sessionKey: params.sessionKeyForInternalHooks,
       runId: params.runId,
       messageId: event.messageId,
@@ -84,7 +81,6 @@ export function createMessageSentEmitter(params: {
   return { emitMessageSent, hasMessageSentHooks };
 }
 
-/** Bind outbound hook correlation to the accepted delivery's runtime session. */
 export function createOutboundMessageSentEmitter(
   params: {
     channel: string;

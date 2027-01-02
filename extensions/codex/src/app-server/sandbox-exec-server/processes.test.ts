@@ -24,7 +24,9 @@ it("terminates a process whose backend exec spec is still queued", async () => {
   const terminated = terminateProcess(processes, { processId: "queued" });
   const outcome = await Promise.race([
     terminated,
-    new Promise((resolve) => setTimeout(() => resolve("still waiting"), 2_000)),
+    new Promise((resolve) => {
+      setTimeout(() => resolve("still waiting"), 2_000);
+    }),
   ]);
   expect(outcome).toEqual({ running: true });
   await start;

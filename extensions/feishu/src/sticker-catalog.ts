@@ -7,8 +7,6 @@ type StickerSetEntries = Array<[fileKey: string, keywords: string[]]>;
 const STICKER_QUERY_PATTERN = /^[^\p{Cs}]{1,128}$/u;
 
 function fitsStickerSearchResult(stickers: StickerMatch[]): boolean {
-  // 3 KiB fits a full 512-scalar key, a 64-scalar JSON-escaped keyword, and framing.
-  // Reserve the longer boolean spelling so changing truncated cannot exceed the cap.
   return Buffer.byteLength(JSON.stringify({ stickers, truncated: false }), "utf8") <= 3072;
 }
 
@@ -16,7 +14,6 @@ export function resolveFeishuStickerSet(
   cfg: ClawdbotConfig,
   account: ResolvedFeishuAccount,
 ): StickerSetEntries {
-  // Bot identity owns received keys; merged account config must never supply a catalog.
   // SAFETY: Feishu's channel schema validates this plugin-owned config before use.
   const sets = (cfg.channels?.feishu as FeishuConfig | undefined)?.stickerSets;
   const set =

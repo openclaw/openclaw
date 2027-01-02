@@ -6,6 +6,7 @@ import * as sessionMembers from "../config/sessions/session-sharing-store.native
 import type { SessionEntry } from "../config/sessions/types.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { expectRpcFailure } from "./rpc-frame.test-support.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
@@ -122,9 +123,6 @@ async function createFixture(
   };
 }
 
-// The suite WS connector supports shared credentials, not selected profile
-// authentication. Use its real RPC router: directSessionReq calls core handlers
-// directly and would skip the creator/admin check this regression must prove.
 async function request(
   context: GatewayRequestContext,
   client: GatewayClient,
@@ -180,8 +178,6 @@ test("sessions.create inherits communication for a new explicit child, not an ad
     loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath }),
     "adopted target",
   );
-  // Parent linkage and the label prove that the existing-row write reached the
-  // old inherited spread, rather than being denied or returning a cached ACK.
   expect(after).toMatchObject({
     sessionId: before.sessionId,
     parentSessionKey: f.parentKey,
@@ -199,12 +195,9 @@ test("communication writes require the creator or admin and existing creates can
       key: f.targetKey,
       communication: { receive: "always" },
     });
-    expect(denied).toMatchObject({
-      ok: false,
-      error: {
-        code: "FORBIDDEN",
-        message: "Only the session creator or an admin can change communication settings.",
-      },
+    expectRpcFailure(denied, {
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can change communication settings.",
     });
     expect(
       loadSessionEntry({ sessionKey: f.targetKey, storePath: f.storePath })?.communication,
@@ -216,12 +209,9 @@ test("communication writes require the creator or admin and existing creates can
     key: f.targetKey,
     communication: { receive: "always" },
   });
-  expect(overwrite).toMatchObject({
-    ok: false,
-    error: {
-      code: "INVALID_REQUEST",
-      message: "sessions.create communication requires a new session",
-    },
+  expectRpcFailure(overwrite, {
+    code: "INVALID_REQUEST",
+    message: "sessions.create communication requires a new session",
   });
   for (const client of [f.creatorClient, f.adminClient]) {
     const receive = client === f.creatorClient ? "ask" : "never";
@@ -251,8 +241,6 @@ test("communication writes require the creator or admin and existing creates can
   expect(resetEntry.sessionId).toBe(beforeReset.sessionId);
   expect(resetEntry.lifecycleRevision).not.toBe(beforeReset.lifecycleRevision);
 
-  // Retire projection/readers and real SQLite workers through the fixture owner,
-  // then read the same candidate database through fresh RPC state.
   await disposeSessionReadContexts();
   await releaseGatewaySessionStoreFixture(f.dir);
   testState.sessionStorePath = f.storePath;
@@ -308,7 +296,6 @@ test.each([
     expect(described.payload).toMatchObject({
       session: { ...metadata, sessionId: before.sessionId, effectiveCommunication: effective },
     });
-    // Describing a sparse row projects defaults without backfilling stored overrides.
     expect(loadSessionEntry(scope)).toEqual(before);
     expect(loadSessionEntry(scope)).not.toHaveProperty("communication");
 
