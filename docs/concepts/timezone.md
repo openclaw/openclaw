@@ -31,7 +31,10 @@ The runtime context has the date but not the time. For the exact time, the agent
 ```
 
 If `userTimezone` is unset, OpenClaw uses the host timezone. Message envelopes, queued
-system events, the prompt's local date, and heartbeat active hours all use the same zone.
+system events, and the prompt's local date all use the same zone. Active hours default to
+this zone as well, but each automation can set its own `activeHours.timezone` (`local` or
+an IANA zone); see
+[Monitoring policies](/automation/cron-jobs/schedules#monitoring-policies) for the options.
 
 The 12-hour or 24-hour clock follows the host's operating system and locale. There is no
 config setting for it.
