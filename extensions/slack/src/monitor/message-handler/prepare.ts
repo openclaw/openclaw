@@ -77,7 +77,7 @@ import { slackInboundLog } from "../inbound-log.js";
 import { getOrCreateWeakOwnerMap } from "../lru-map-cache.js";
 import type { SlackMediaPreparation, SlackMediaResult } from "../media-types.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
-import { resolveSlackRoomContextHints } from "../room-context.js";
+import { resolveSlackChannelMetadata } from "../room-context.js";
 import { resolveSlackThreadStarter, type SlackThreadStarter } from "../thread.js";
 import { qualifySlackRoutePeerId } from "../workspace-routing.js";
 import {
@@ -1018,11 +1018,7 @@ export async function prepareSlackMessage(params: {
     combinedBody = `${dmHistoryContext.body}\n\n${combinedBody}`;
   }
 
-  const { channelMetadata, groupSystemPrompt } = resolveSlackRoomContextHints({
-    isRoomish,
-    channelInfo,
-    channelConfig,
-  });
+  const channelMetadata = resolveSlackChannelMetadata({ isRoomish, channelInfo });
 
   const threadContextData = await resolveSlackThreadContextData({
     ctx,
@@ -1206,7 +1202,6 @@ export async function prepareSlackMessage(params: {
         historyBody: supplementalThreadHistoryBody,
         label: directThreadRoutedToDmSession ? undefined : threadLabel,
       },
-      groupSystemPrompt,
     },
     channelContext: {
       chat: {

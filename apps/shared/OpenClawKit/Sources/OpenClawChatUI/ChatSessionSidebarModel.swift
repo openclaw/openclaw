@@ -757,8 +757,10 @@ public enum ChatSessionSidebarModel {
         _ session: OpenClawChatSessionEntry,
         mainSessionKey: String) -> Bool
     {
-        self.offersArchive(session, mainSessionKey: mainSessionKey) &&
-            !self.isRunning(session) && session.hasActiveSubagentRun != true
+        var own = session
+        own.hasActiveRun = session.hasOwnActiveRun
+        return self.offersArchive(session, mainSessionKey: mainSessionKey) &&
+            !self.isRunning(own) && session.hasActiveSubagentRun != true
     }
 
     public static func isSessionInActiveAgentScope(
