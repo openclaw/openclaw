@@ -2,14 +2,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope-config.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import type { RealtimeTranscriptionSessionCallbacks } from "../../realtime-transcription/provider-types.js";
 import { resolveTalkSessionAgentId } from "../../talk/agent-target.js";
 import { mulawToPcmInto } from "../../talk/audio-codec.js";
+import {
+  sessionDeliveryChannel,
+  sessionDeliveryOrigin,
+} from "../../utils/delivery-context.read.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
+import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 export type TalkFileTranscriptionConfig = {
+  sessionTarget?: PreparedTalkSessionTarget;
   cfg: OpenClawConfig;
   agentId: string;
   agentDir: string;
@@ -128,6 +136,25 @@ function encodeWav(audio: Buffer): Buffer {
   return wav;
 }
 
+async function resolveAudioScopeContext(
+  target: PreparedTalkSessionTarget,
+  assertCurrent: () => void,
+) {
+  const sessionKey = target.canonicalKey;
+  const entry = await readSessionEntryReadOnlyInWorker(
+    { agentId: target.agentId, storePath: target.storePath, sessionKey, projection: "list" },
+    assertCurrent,
+  );
+  return {
+    sessionKey,
+    chatType: entry?.chatType ?? sessionDeliveryOrigin(entry)?.chatType,
+    channel:
+      entry?.delivery?.kind === "internal"
+        ? INTERNAL_MESSAGE_CHANNEL
+        : sessionDeliveryChannel(entry),
+  };
+}
+
 export function createTalkFileTranscriptionSession(
   config: TalkFileTranscriptionConfig,
   callbacks: RealtimeTranscriptionSessionCallbacks,
@@ -166,21 +193,32 @@ export function createTalkFileTranscriptionSession(
       try {
         const filePath = path.join(directory, "speech.wav");
         await fs.writeFile(filePath, encodeWav(audio), { mode: 0o600 });
-        const { transcribeAudioFile } = await import("../../media-understanding/runtime.js");
+        const { runMediaUnderstandingFile } = await import("../../media-understanding/runtime.js");
+        const scopeContext =
+          config.sessionTarget && config.cfg.tools?.media?.audio?.scope
+            ? await resolveAudioScopeContext(config.sessionTarget, assertCurrent)
+            : undefined;
         if (cancellation.signal.aborted) {
           return;
         }
         assertCurrent();
-        const result = await transcribeAudioFile(
+        const execution = {
+          signal: cancellation.signal,
+          assertCurrent,
+          providerRegistry: config.providerRegistry,
+        };
+        const result = await runMediaUnderstandingFile(
           {
+            capability: "audio",
             cfg: config.cfg,
             agentId: config.agentId,
             agentDir: config.agentDir,
             workspaceDir: config.workspaceDir,
+            scopeContext,
             filePath,
             mime: "audio/wav",
           },
-          { signal: cancellation.signal, assertCurrent, providerRegistry: config.providerRegistry },
+          execution,
         );
         if (!cancellation.signal.aborted) {
           assertCurrent();
