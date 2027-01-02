@@ -187,6 +187,12 @@ it("transfers one exact local move before staging but never a copy or edited fil
   check(0);
   git("add", ".");
   check(0, "--staged");
+  commit();
+  const final = "extensions/demo/model-profiles/final.yml";
+  fs.renameSync(file(after), file(final));
+  check(0, "--base", "HEAD~1", "--prune");
+  expect(read(baseline)).toContain(`${final}\t1`);
+  check(0, "--base", "HEAD~1");
 });
 
 it("excludes only matching compiler-private layers from chat budgets in the selected snapshot", () => {
@@ -198,8 +204,17 @@ it("excludes only matching compiler-private layers from chat budgets in the sele
     extends: "demo/family",
     spec: { common: { behavior: { chat: { defaults: { generation: { verbosity: "medium" } } } } } },
   };
+  const child = "extensions/demo/model-profiles/child.yml";
+  const descendant = {
+    metadata: { namespace: "demo", name: "child" },
+    extends: "demo/layer",
+    appliesTo: { tasks: ["chat"] },
+    spec: { limit: 100, cache: "short" },
+  };
+  const direct = { ...descendant, extends: "demo/family" };
+  write(child, JSON.stringify(direct));
   write(family, `metadata: {namespace: demo, name: family}\n${chat}${behavior}`);
-  write(baseline, "profile-leaf-count-ratchet extensions/demo/model-profiles\t1\n");
+  write(baseline, "profile-leaf-count-ratchet extensions/demo/model-profiles\t2\n");
   commit();
   write(file, JSON.stringify(layer));
   const output = check(1);
@@ -207,14 +222,23 @@ it("excludes only matching compiler-private layers from chat budgets in the sele
   expect(output).toContain("[no-scalar-leaf-wrapper]");
   write(
     generated,
-    `const LAYER_MODEL_PROFILE = JSON.parse('${JSON.stringify(layer)}') as AgentProfileV2Resource;\nexport const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [LAYER_MODEL_PROFILE];`,
+    `const LAYER_MODEL_PROFILE = JSON.parse('${JSON.stringify(layer)}') as AgentProfileV2Resource;
+    const CHILD_MODEL_PROFILE = JSON.parse('${JSON.stringify(descendant)}') as AgentProfileV2Resource;
+    export const PLUGIN_MODEL_PROFILE_ANCESTORS: readonly AgentProfileV2Resource[] = [LAYER_MODEL_PROFILE];
+    export const PLUGIN_MODEL_PROFILE_BINDINGS = [[CHILD_MODEL_PROFILE, {classId: 'demo:child'}]];`,
   );
+  expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
+  write(child, JSON.stringify(descendant));
   check(0);
   git("add", ".");
   write(generated, "export const PLUGIN_MODEL_PROFILE_ANCESTORS = [];");
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
   check(0, "--staged");
   git("checkout", "--", generated);
+  write(child, JSON.stringify(direct));
+  expect(check(1)).toContain("[profile-leaf-count-ratchet]");
+  check(0, "--staged");
+  git("checkout", "--", child);
   write(file, JSON.stringify({ ...layer, spec: { other: true } }));
   expect(check(1)).toContain("[no-scalar-leaf-wrapper]");
 });

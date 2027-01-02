@@ -31,7 +31,7 @@ const fixes = {
   "no-sources-in-generated-runtime":
     "Strip metadata.sources in scripts/generate-model-profile-base.mjs before serializing runtime *.generated.ts modules. Regenerate them; do not edit generated files.",
   "profile-leaf-count-ratchet":
-    "Consolidate into the provider's family profile instead of minting another leaf YAML. Use demand-driven layering: family -> gen/route -> rare model delta only when real data diverges. A new provider family needs intentional baseline review; --prune cannot grant new allowances.",
+    "Consolidate into the provider's family profile instead of minting another leaf YAML. Use demand-driven layering: family -> gen/route -> rare model delta only when real data diverges. The first chat family also requires a separate maintainer policy change before adding profiles; neither --prune nor editing this baseline can grant allowances.",
 };
 
 type Rule = keyof typeof fixes;
@@ -117,6 +117,8 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
     return ancestors;
   }
   const symbols = new Map<string, Profile>();
+  const privateSymbols = new Set<string>();
+  const boundSymbols = new Set<string>();
   const ast = parse(source, { sourceType: "module", plugins: ["typescript"] });
   for (const statement of ast.program.body) {
     const declaration =
@@ -128,11 +130,16 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
       if (id.type !== "Identifier" || !init) {
         continue;
       }
-      if (id.name === "PLUGIN_MODEL_PROFILE_ANCESTORS" && init.type === "ArrayExpression") {
+      if (init.type === "ArrayExpression") {
         for (const item of init.elements) {
-          const profile = item?.type === "Identifier" && symbols.get(item.name);
-          if (profile) {
-            ancestors.add(profile);
+          if (id.name === "PLUGIN_MODEL_PROFILE_ANCESTORS" && item?.type === "Identifier") {
+            privateSymbols.add(item.name);
+          }
+          if (id.name === "PLUGIN_MODEL_PROFILE_BINDINGS" && item?.type === "ArrayExpression") {
+            const symbol = item.elements[0];
+            if (symbol?.type === "Identifier") {
+              boundSymbols.add(symbol.name);
+            }
           }
         }
         continue;
@@ -160,12 +167,29 @@ function compiledAncestors(sources: Map<string, string>, registry: Map<string, P
       const profile = registry.get(`${namespace}/${name}`);
       if (
         profile &&
-        !profile.appliesTo &&
         profile.extends === resource.extends &&
         isDeepStrictEqual(profile.spec, resource.spec)
       ) {
         symbols.set(id.name, profile);
       }
+    }
+  }
+  const privateLayers = new Set<Profile>();
+  for (const name of privateSymbols) {
+    const layer = symbols.get(name);
+    if (layer && !layer.appliesTo && !boundSymbols.has(name)) {
+      privateLayers.add(layer);
+    }
+  }
+  for (const name of boundSymbols) {
+    let child = symbols.get(name);
+    while (typeof child?.extends === "string") {
+      const parent = registry.get(child.extends);
+      if (!parent || !privateLayers.has(parent) || ancestors.has(parent)) {
+        break;
+      }
+      ancestors.add(parent);
+      child = parent;
     }
   }
   return ancestors;
@@ -354,8 +378,14 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
       args.prune && !indexedBaseline && reference && !fs.existsSync(path.join(root, baselinePath))
         ? reference
         : loadRatchetSnapshot(root, baselinePath, indexedBaseline, parseBaseline);
-    if (ref && reference) {
-      for (const { from, to } of listRatchetRenames(root, ref, args.staged, inputs, "exact")) {
+    function transfer(sourceRef: string, counts: Map<string, number>) {
+      for (const { from, to } of listRatchetRenames(
+        root,
+        sourceRef,
+        args.staged,
+        inputs,
+        "exact",
+      )) {
         if (path.posix.dirname(from) !== path.posix.dirname(to)) {
           continue;
         }
@@ -368,13 +398,20 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
           if (!current.has(next) || current.has(previous)) {
             continue;
           }
-          for (const counts of args.prune ? [reference, baseline] : [reference]) {
-            const allowed = counts.get(previous);
-            if (allowed && !counts.has(next)) {
-              counts.delete(previous);
-              counts.set(next, allowed);
-            }
+          const allowed = counts.get(previous);
+          if (allowed && !counts.has(next)) {
+            counts.delete(previous);
+            counts.set(next, allowed);
           }
+        }
+      }
+    }
+    if (ref && reference) {
+      transfer(ref, reference);
+      if (args.prune && baseline !== reference) {
+        transfer("HEAD", baseline);
+        if (ref !== "HEAD") {
+          transfer(ref, baseline);
         }
       }
     }
