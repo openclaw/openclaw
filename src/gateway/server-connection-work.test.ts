@@ -9,6 +9,7 @@ import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/cont
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { GatewayConnectionWork } from "./server-connection-work.js";
+import { WEBSOCKET_CLOSE_GRACE_MS } from "./server-constants.js";
 
 async function expectWorkRefused(work: GatewayConnectionWork) {
   const late = vi.fn();
@@ -85,7 +86,7 @@ describe("Gateway connection work", () => {
       requestGate.resolve();
       await request;
       await nextTurn();
-      expect(events).toEqual(["request", "transport closed", "request settled"]);
+      expect(events).toEqual(["request", "request settled", "transport closed"]);
       expect(drained).toBe(false);
     } finally {
       requestGate.resolve();
@@ -94,6 +95,28 @@ describe("Gateway connection work", () => {
     }
     expect(drained).toBe(true);
     await expectWorkRefused(work);
+  });
+
+  it("closes connections after the grace period when a request keeps running", async () => {
+    vi.useFakeTimers();
+    try {
+      const work = new GatewayConnectionWork();
+      const request = createDeferredCore();
+      void work.track(() => request.promise);
+      const close = vi.fn(() => {
+        releaseConnection();
+        request.resolve();
+      });
+      const releaseConnection = work.registerConnection(close);
+      const closing = work.drain();
+      await vi.advanceTimersByTimeAsync(WEBSOCKET_CLOSE_GRACE_MS - 1);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledOnce();
+      await closing;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["trackCleanup", "track"] as const)(
