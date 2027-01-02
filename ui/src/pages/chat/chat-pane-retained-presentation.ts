@@ -2,6 +2,7 @@ import type { ProgressCard, ProgressCardGetParams } from "@openclaw/gateway-prot
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { claimControlUiSessionSwitch } from "../../app/interaction-timing.ts";
+import { capturePlacementStartupConnection } from "../../app/session-placement-startup.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { SessionProgressCardRefreshAction } from "../../components/session-progress-card.ts";
 import { t } from "../../i18n/index.ts";
@@ -749,13 +750,20 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     }
     if (handoff.send) {
       const submission = typeof handoff.send === "object" ? handoff.send : undefined;
+      const gateway = this.context.gateway;
+      const submissionIsCurrent = submission
+        ? capturePlacementStartupConnection(gateway, {
+            gatewayUrl: gateway.connection.gatewayUrl,
+            recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
+          })
+        : undefined;
       const composer = getChatComposerState(this.presentationId);
       const editRevision = composer.editRevision;
       queueMicrotask(() => {
         if (this.state !== state || state.sessionKey !== sessionKey) {
           return;
         }
-        const connectionIsCurrent = captureChatConnectionOwner(state);
+        const connectionIsCurrent = submissionIsCurrent ?? captureChatConnectionOwner(state);
         const sessions = state.sessions;
         const attachments = state.chatAttachments;
         const mentions = state.chatMentions;

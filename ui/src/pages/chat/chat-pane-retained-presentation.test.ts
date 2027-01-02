@@ -15,8 +15,10 @@ import { createMockBoardProvider } from "../../test-helpers/board-provider.ts";
 import { installDialogPolyfill } from "../../test-helpers/modal-dialog.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import {
   displayedChatSessionBranches,
   getChatBranchesQueryState,
@@ -30,6 +32,7 @@ import {
 } from "./chat-pane-attachment-handoff.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
 import { ChatPaneRuntime } from "./chat-pane-render.ts";
+import { createCapturedChatSession } from "./chat-pane-session-operations.runtime.ts";
 import {
   consumePaneSessionHandoff,
   focusChatComposerFromKeydown,
@@ -45,15 +48,16 @@ import { createSessionCapabilityFixture } from "./chat-session-capability.test-s
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
-import "./components/chat-session-workspace-content.runtime.ts";
 import {
   openSessionWorkspaceFile,
   prepareSessionWorkspace,
 } from "./components/chat-session-workspace.ts";
+import "./components/chat-session-workspace-content.runtime.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import {
   isSidebarSlotVisible,
   openSlot,
@@ -808,6 +812,58 @@ describe("chat pane retained presentation lifecycle", () => {
 
     expect(state.handleChatDraftChange).toHaveBeenCalledWith("continue from the catalog", []);
     expect(state.handleSendChat).toHaveBeenCalledOnce();
+  });
+
+  it("retains the submitted text and file when the destination adopts while disconnected", async (test) => {
+    installOutboxBrowserStorage();
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    test.onTestFinished(() => vi.restoreAllMocks());
+    const client = versionsClient();
+    const request = vi.spyOn(client, "request");
+    const target = "agent:main:new-chat";
+    const sessions = createSessionCapabilityFixture({ create: async () => target });
+    const { pane, state } = createTestChatPane({ client, sessions });
+    pane.paneId = "new-chat";
+    pane.sessionKey = state.sessionKey;
+    state.chatMessage = "Keep my later draft";
+    expect(
+      await createCapturedChatSession({
+        state,
+        context: pane.context,
+        sessions,
+        paneId: pane.paneId,
+        isCurrent: () => true,
+        onSessionChange: () => true,
+        previousSessionKey: state.sessionKey,
+        expiredIncognito: false,
+        preservesBoard: false,
+        createParams: { agentId: "main" },
+        newCommandText: "Submitted before reconnect",
+        newCommandAttachments: [createStagedAttachment("submitted-file")],
+        readCreateAccess: () => ({ allowed: true, requiredScope: "operator.write" }),
+        confirmReset: async () => true,
+        signal: new AbortController().signal,
+      }),
+    ).toBe(true);
+    pane.presented = false;
+    pane.applyGatewaySnapshot({ ...pane.context.gateway.snapshot, phase: "reconnecting" });
+    pane.sessionKey = target;
+    state.sessionKey = target;
+    pane.presented = true;
+    Object.defineProperty(pane, "active", { configurable: true, value: true });
+    await vi.dynamicImportSettled();
+    await vi.waitFor(() => {
+      expect(state.chatQueue).toMatchObject([{ text: "Submitted before reconnect" }]);
+      expect(state.chatQueue[0]?.sendState).not.toBe("submitting");
+    });
+    expect(state.connected).toBe(false);
+    expect(state.chatMessage).toBe("Keep my later draft");
+    const attachment = state.chatQueue[0]?.attachments?.[0];
+    expect(attachment?.fileName).toBe("brief.pdf");
+    expect(attachment && getChatAttachmentDataUrl(attachment)).toBe(
+      "data:application/pdf;base64,JVBERi0xLjQK",
+    );
+    expect(request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
   });
 
   it.each([
