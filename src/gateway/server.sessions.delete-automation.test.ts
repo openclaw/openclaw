@@ -39,7 +39,7 @@ test("deletion retires temporary creators but leaves an unmarked command running
     admitScheduledOccurrence: ({ job }) =>
       admitGatewayCronOccurrence(job, () => ({ cfg, agentId: "main" })),
   });
-  const source = createSessionAutomationSource(cron, true);
+  const source = createSessionAutomationSource(cron);
   try {
     const commandJob = {
       schedule: { kind: "every" as const, everyMs: 60_000 },

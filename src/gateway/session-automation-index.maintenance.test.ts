@@ -152,13 +152,20 @@ it("keeps archiving deferred while a hot-reloaded cron service replaces a regist
   expect(replaced[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });
 
-it("a hot reload to disabled cron releases the deferral left by an unloaded enabled service", async () => {
-  const cron = { getLoadedJobs: () => undefined, getDefaultAgentId: () => "main" };
-  createSessionAutomationSource(cron, true);
+it("keeps archiving deferred while a hot reload to disabled cron loads its jobs", async () => {
+  const cron = { getLoadedJobs: () => [parentJob(true)], getDefaultAgentId: () => "main" };
+  createSessionAutomationSource(cron);
   const deferred = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(deferred[chatKey]?.archivedAt).toBeUndefined();
   expect(deferred[otherKey]?.archivedAt).toBeUndefined();
 
-  createSessionAutomationSource(cron, false);
-  const released = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
-  expect(released[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
+  const replacement = createSessionAutomationSource(cron);
+  const reloading = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(reloading[chatKey]?.archivedAt).toBeUndefined();
+  expect(reloading[otherKey]?.archivedAt).toBeUndefined();
+
+  registerSessionAutomationSource(replacement);
+  const loaded = await maintain("not-loaded", { archiveDashboardAfterMs: 7 * DAY_MS });
+  expect(loaded[chatKey]?.archivedAt).toBeUndefined();
+  expect(loaded[otherKey]).toMatchObject({ archiveReason: "stale-dashboard" });
 });
