@@ -189,7 +189,9 @@ describe("runEmbeddedAgent silent-error retry", () => {
       ),
     );
 
-    await run({ model: "missing-model" });
+    await expect(run({ model: "missing-model" })).rejects.toMatchObject({
+      reason: "model_not_found",
+    });
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });

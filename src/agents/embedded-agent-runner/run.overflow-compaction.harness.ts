@@ -811,18 +811,7 @@ export async function loadRunOverflowCompactionHarness(): Promise<{
     ): ReturnType<typeof realAssistantMessageFailures.resolveAssistantFailoverFacts> => {
       const facts = realAssistantMessageFailures.resolveAssistantFailoverFacts(...args);
       const reason = mockedClassifyAssistantFailoverReason(args[0]);
-      return (
-        facts && {
-          ...facts,
-          reason,
-          classification:
-            reason === facts.reason
-              ? facts.classification
-              : reason
-                ? { kind: "reason", reason }
-                : null,
-        }
-      );
+      return facts && { ...facts, reason };
     },
     isAuthAssistantError: mockedIsAuthAssistantError,
     isBillingAssistantError: mockedIsBillingAssistantError,
