@@ -1,5 +1,9 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { isCronSessionKey, parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
+import {
+  isCronSessionKey,
+  isIncognitoSessionKey,
+  parseAgentSessionKey,
+} from "openclaw/plugin-sdk/routing";
 import { recordDailyObservedTurn, type DailyObservedTurns } from "./decay-policy.js";
 import { getWorkshopRuntime, readWorkshopRuntimeConfig, workshopLog } from "./runtime.js";
 
@@ -57,7 +61,7 @@ function shouldCountObservedTurn(
   if (!rawSessionKey) {
     return true;
   }
-  if (isCronSessionKey(rawSessionKey)) {
+  if (isCronSessionKey(rawSessionKey) || isIncognitoSessionKey(rawSessionKey)) {
     return false;
   }
   const rest = (parseAgentSessionKey(rawSessionKey)?.rest ?? rawSessionKey).toLowerCase();

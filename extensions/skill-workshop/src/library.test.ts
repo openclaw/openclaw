@@ -930,6 +930,14 @@ describe("archiveUnusedWorkshopSkills", () => {
         },
         startMs + 2 * DAY_MS + i * 1000,
       );
+      await noteUnusedArchiveTurn(
+        "main",
+        {
+          agentHarnessId: "openclaw",
+          sessionKey: "agent:main:dashboard:incognito-temp-session",
+        },
+        startMs + 2 * DAY_MS + i * 1000,
+      );
     }
     expect(await runWorkshopDecayPass(labsConfig, "main", day10)).toEqual({
       archived: [],
