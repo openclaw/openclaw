@@ -123,10 +123,17 @@ export function projectRealtimeVoicePublicProjection(ctx: {
   config: Record<string, unknown>;
 }): {
   config: Record<string, unknown>;
-  clientHints?: { modelSource?: "gateway"; gatewayRelaySupported: boolean };
+  clientHints?: { modelSource?: "gateway"; gatewayRelaySupported?: boolean };
 } {
   const model = normalizeOptionalString(ctx.config.model) ?? ctx.providerConfig.model;
   const modelId = typeof model === "string" ? model : undefined;
+  if (!modelId) {
+    return {
+      config: ctx.config,
+      clientHints: { modelSource: "gateway" },
+    };
+  }
+
   if (!isOpenAIGptLiveModel(modelId)) {
     return { config: ctx.config };
   }
