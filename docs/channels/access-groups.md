@@ -119,7 +119,7 @@ Access groups work in:
 - per-room sender allowlists (for example Google Chat `groups.<space>.users`)
 - command authorization that uses these allowlists
 
-Supported channels are ClickClack, Discord, Feishu, Google Chat, iMessage, IRC, LINE, Mattermost, Microsoft Teams, Nextcloud Talk, Nostr, QQ Bot, Signal, Slack, SMS, Telegram, WhatsApp, Zalo, and Zalo Personal.
+Supported channels are ClickClack, Discord, Feishu, Google Chat, iMessage, IRC, LINE, Matrix, Mattermost, Microsoft Teams, Nextcloud Talk, Nostr, QQ Bot, Signal, Slack, SMS, Telegram, WhatsApp, Zalo, and Zalo Personal.
 
 ## Discord channel audiences
 
