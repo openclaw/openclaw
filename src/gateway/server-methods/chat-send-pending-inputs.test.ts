@@ -4,6 +4,8 @@ import type { GatewayClientInfo } from "../../../packages/gateway-protocol/src/c
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { seedCanonicalAcpSessionMeta } from "../../acp/runtime/session-meta-fixture.test-support.js";
 import * as acpReads from "../../acp/runtime/session-meta-readonly.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
 import {
@@ -27,6 +29,10 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
+import {
+  captureSessionTarget,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import {
@@ -105,6 +111,64 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it.each([false, true])(
+    "saves chat inputs once in order while compaction holds execution (restart=%s)",
+    async (restart) => {
+      await using fixture = await createBrowserFollowupFixture({ active: false });
+      const { agentId, sessionKey, sessionId, storePath } = fixture.scope;
+      const gate = createEnteredGate();
+      const compact = runSessionMutation({
+        target: captureSessionTarget({
+          storeScope: storePath,
+          sessionKey,
+          incarnation: sessionId,
+          agentId,
+        }),
+        kind: "compaction",
+        allowPendingInputs: true,
+        policy: "preempt",
+        preempt: { activeRun: "abort-if-abortable", waitingInputs: "keep", cause: "compact" },
+        run: gate.hold,
+      });
+      await gate.waitForEntry(compact, "compaction did not start");
+      const second = { ...fixture.params, idempotencyKey: "second", message: "Second input" };
+      const runIds = [fixture.params.idempotencyKey, second.idempotencyKey];
+      try {
+        const stale = { ...second, idempotencyKey: "stale", expectedSessionId: "replaced" };
+        const refused = await fixture.send(undefined, undefined, stale);
+        expect(refused.mock.calls[0]?.[2]?.details).toEqual({
+          reason: "session-incarnation-changed",
+        });
+        expectStarted(await fixture.send());
+        expectInFlight(await fixture.send(), fixture.params.idempotencyKey);
+        expectStarted(await fixture.send(undefined, undefined, second));
+        expect((await pending(fixture)).items.map((item) => item.runId)).toEqual(runIds);
+        expect(fixture.readTranscript()).toEqual(fixture.activeTranscript);
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+        if (restart) {
+          for (const runId of runIds) {
+            const source = rpcSourceTesting.get(runId);
+            expect(
+              source && requestRpcSourceCancellation(source, createAgentRunRestartAbortError()),
+            ).toBe(true);
+          }
+        }
+      } finally {
+        gate.release();
+        await compact;
+      }
+      await fixture.finishDispatch();
+      expect(
+        dispatchInboundMessageMock.mock.calls.map(([send]) => send.replyOptions?.runId),
+      ).toEqual(restart ? [] : runIds);
+      if (restart) {
+        expect((await pending(fixture)).items).toMatchObject(
+          runIds.map((runId) => ({ runId, state: "queued" })),
+        );
+      }
+    },
+  );
+
   it("leaves no run behind when an edit is refused or its original can't be checked", async () => {
     await using fixture = await createBrowserFollowupFixture();
     const edit = {

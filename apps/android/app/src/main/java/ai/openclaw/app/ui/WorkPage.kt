@@ -3,7 +3,6 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.R
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawPanel
-import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawRow
 import ai.openclaw.app.ui.design.ClawRowIcon
 import ai.openclaw.app.ui.design.ClawScaffold
@@ -32,8 +31,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -44,16 +41,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -71,6 +67,7 @@ internal class ShellLinks(
 
 internal val LocalShellLinks = staticCompositionLocalOf { ShellLinks() }
 
+private const val ROW_VALUE_WIDTH = 0.42f
 private val pageMaxWidth = 780.dp
 private val pairMinWidth = 600.dp
 
@@ -163,7 +160,8 @@ internal fun WorkRow(
   valueWeight: FontWeight = FontWeight.Medium,
   horizontalPadding: Dp = 12.dp,
   leading: (@Composable () -> Unit)? = icon?.let { { ClawRowIcon(it) } },
-  trailing: (@Composable () -> Unit)? = value?.let { { WorkRowValue(it, valueColor, valueWeight) } },
+  verticalAlignment: Alignment.Vertical = Alignment.CenterVertically,
+  trailing: (@Composable () -> Unit)? = value?.let { { WorkRowValue(it, valueColor, valueWeight, top = if (verticalAlignment == Alignment.Top) 2.dp else 0.dp) } },
   onClick: (() -> Unit)? = null,
 ) {
   ClawRow(
@@ -176,6 +174,7 @@ internal fun WorkRow(
     horizontalPadding = horizontalPadding,
     leading = leading,
     trailing = trailing,
+    verticalAlignment = verticalAlignment,
     onClick = onClick,
   )
 }
@@ -185,10 +184,15 @@ private fun WorkRowValue(
   text: String,
   color: Color,
   weight: FontWeight,
+  top: Dp,
 ) {
   Text(
     text,
-    Modifier.widthIn(max = 160.dp),
+    Modifier.padding(top = top).layout { measurable, constraints ->
+      val width = if (constraints.hasBoundedWidth) (constraints.maxWidth * ROW_VALUE_WIDTH).toInt() else constraints.maxWidth
+      val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = width))
+      layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    },
     style = ClawTheme.type.label.copy(fontWeight = weight, lineHeight = 21.sp),
     color = color,
     textAlign = TextAlign.End,
@@ -211,8 +215,12 @@ internal fun workDetail(
 }
 
 @Composable
-internal fun WorkSectionLabel(title: String) {
-  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = 20.dp, end = 12.dp, bottom = 6.dp))
+internal fun WorkSectionLabel(
+  title: String,
+  top: Dp = 20.dp,
+  bottom: Dp = 6.dp,
+) {
+  ClawSectionLabel(title, Modifier.padding(start = 12.dp, top = top, end = 12.dp, bottom = bottom))
 }
 
 @Composable
@@ -279,39 +287,27 @@ internal fun WorkCopyRow(
 }
 
 @Composable
-internal fun WorkSearchField(
-  value: String,
-  onValueChange: (String) -> Unit,
-  placeholder: String,
+internal fun WorkFab(
+  text: String,
+  icon: ImageVector,
+  onClick: () -> Unit,
 ) {
-  BasicTextField(
-    value = value,
-    onValueChange = onValueChange,
-    modifier = Modifier.fillMaxWidth().padding(8.dp).semantics { contentDescription = placeholder },
-    singleLine = true,
-    textStyle = ClawTheme.type.body.copy(color = ClawTheme.colors.text),
-    cursorBrush = SolidColor(ClawTheme.colors.accent),
-    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-    decorationBox = { field ->
-      Row(
-        Modifier
-          .heightIn(min = 56.dp)
-          .background(ClawTheme.colors.surface, RoundedCornerShape(30.dp))
-          .padding(start = 18.dp, top = 4.dp, end = 8.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Icon(ImageVector.vectorResource(R.drawable.ic_symbol_search), contentDescription = null, modifier = Modifier.size(24.dp), tint = ClawTheme.colors.textMuted)
-        Box(Modifier.weight(1f)) {
-          if (value.isEmpty()) Text(placeholder, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
-          field()
-        }
-        if (value.isNotEmpty()) {
-          ClawPlainIconButton(ImageVector.vectorResource(R.drawable.ic_symbol_close), nativeString("Clear"), { onValueChange("") })
-        }
-      }
-    },
-  )
+  Surface(
+    onClick = onClick,
+    shape = RoundedCornerShape(17.dp),
+    color = ClawTheme.colors.accentSoft.compositeOver(ClawTheme.colors.canvas),
+    contentColor = ClawTheme.colors.selectedText,
+    shadowElevation = 3.dp,
+  ) {
+    Row(
+      Modifier.heightIn(min = 56.dp).padding(horizontal = 18.dp, vertical = 8.dp),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+      Text(text, style = ClawTheme.type.label.copy(fontWeight = FontWeight.Bold))
+    }
+  }
 }
 
 @Composable

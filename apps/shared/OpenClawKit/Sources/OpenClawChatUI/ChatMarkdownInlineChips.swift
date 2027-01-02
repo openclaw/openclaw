@@ -667,10 +667,9 @@ enum ChatMarkdownInlineChips {
         guard let size = fonts?.size, let textStyle = fonts?.relativeTo else { return source }
         let ink = fonts.flatMap(\.ink)
         let reading = OpenClawChatTypography.Reading.self
-        let codeInset = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
-            .scaledValue(for: size * reading.inlineCodeInset)
-        let swatchSize = UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
-            .scaledValue(for: size * ChatInlineCodeSwatch.scale)
+        var metrics: UIFontMetrics?
+        var codeInset: CGFloat?
+        var swatchSize: CGFloat?
         var output = source
         for run in source.runs {
             let isLink = run.link != nil
@@ -698,16 +697,36 @@ enum ChatMarkdownInlineChips {
             // The face now carries these; left in place the system would apply its own on top.
             output[run.range].inlinePresentationIntent = intent.subtracting([.code, .stronglyEmphasized, .emphasized])
             guard ink != nil, isCode, run.link == nil, !run.range.isEmpty else { continue }
-            output[run.range][ChatInlineCodeInsetAttribute.self] = codeInset
-            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map {
-                ChatInlineCodeSwatch(color: $0, size: swatchSize)
+            let resolvedCodeInset: CGFloat
+            if let codeInset {
+                resolvedCodeInset = codeInset
+            } else {
+                let resolvedMetrics = metrics ?? UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+                metrics = resolvedMetrics
+                let computed = resolvedMetrics.scaledValue(for: size * reading.inlineCodeInset)
+                codeInset = computed
+                resolvedCodeInset = computed
+            }
+            output[run.range][ChatInlineCodeInsetAttribute.self] = resolvedCodeInset
+            let swatch = ChatInlineCodeSwatchAttribute.color(for: source[run.range]).map { color in
+                let resolvedSwatchSize: CGFloat
+                if let swatchSize {
+                    resolvedSwatchSize = swatchSize
+                } else {
+                    let resolvedMetrics = metrics ?? UIFontMetrics(forTextStyle: textStyle.uiTextStyle)
+                    metrics = resolvedMetrics
+                    let computed = resolvedMetrics.scaledValue(for: size * ChatInlineCodeSwatch.scale)
+                    swatchSize = computed
+                    resolvedSwatchSize = computed
+                }
+                return ChatInlineCodeSwatch(color: color, size: resolvedSwatchSize)
             }
             if let swatch { output[run.range][ChatInlineCodeSwatchAttribute.self] = swatch }
             let last = output.characters.index(before: run.range.upperBound)
-            output[last..<run.range.upperBound].kern = codeInset + (swatch?.advance ?? 0)
+            output[last..<run.range.upperBound].kern = resolvedCodeInset + (swatch?.advance ?? 0)
             if run.range.lowerBound > output.startIndex {
                 let before = output.characters.index(before: run.range.lowerBound)
-                output[before..<run.range.lowerBound].kern = codeInset
+                output[before..<run.range.lowerBound].kern = resolvedCodeInset
             }
         }
         return output

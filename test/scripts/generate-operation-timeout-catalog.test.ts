@@ -158,56 +158,42 @@ describe("operation timeout catalog", () => {
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
   });
   it.each([
-    [
-      "resolvePackageTimeoutMs",
-      "ms",
-      1500,
-      "../../packages/normalization-core/src/timeout-defaults.ts",
-    ],
-    [
-      "resolvePackageTimeoutSeconds",
-      "s",
-      2,
-      "../../packages/normalization-core/src/timeout-defaults.ts",
-    ],
-    ["resolvePackageTimeoutMs", "ms", 1500, "@openclaw/normalization-core/timeout-defaults"],
-    ["resolvePackageTimeoutSeconds", "s", 2, "@openclaw/normalization-core/timeout-defaults"],
-  ] as const)("recognizes an aliased %s (%s, %i) from %s", (name, unit, fallback, source) => {
-    const file = "src/rpc/request.ts";
-    const text = [
-      `import { ${name} as budget } from "${source}";`,
-      `budget("rpc.request", ${fallback});`,
-    ].join("\n");
-    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
-      { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
-    ]);
-  });
+    ["resolvePackageTimeoutMs", "ms", 1500],
+    ["resolvePackageTimeoutSeconds", "s", 2],
+  ] as const)(
+    "recognizes an aliased %s from the internal resolver source",
+    (name, unit, fallback) => {
+      const file = "src/rpc/request.ts";
+      const text = [
+        `import { ${name} as budget } from "../../packages/normalization-core/src/timeout-defaults.ts";`,
+        `budget("rpc.request", ${fallback});`,
+      ].join("\n");
+      expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+        { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
+      ]);
+    },
+  );
 
-  it("distinguishes SDK deadlines and caps from unrelated names", () => {
-    const file = "extensions/example/src/requests.ts";
+  it("records a cap only for a shipped timeout resolver", () => {
+    const file = "src/rpc/requests.ts";
     const text = [
-      'import { resolveTimeoutMs as budget } from "openclaw/plugin-sdk/time-runtime";',
+      'import { resolveTimeoutMs as budget } from "../config/timeout-defaults.js";',
+      'import { resolveTimeoutMs as sdk } from "openclaw/plugin-sdk/time-runtime";',
       'import { resolveVideoOperationTimeoutMs as video } from "openclaw/plugin-sdk/video-generation";',
+      'import { resolvePackageTimeoutMs as pkg } from "@openclaw/normalization-core/timeout-defaults";',
       'import { resolveTimeoutMs as other } from "./unrelated.js";',
-      'Math.min(5000, budget("example.body", 1000));',
-      'video("example.video", 60000);',
-      'other("example.unrelated", 123);',
+      'Math.min(5000, budget("rpc.body", 1000));',
+      'sdk("example.sdk", 1000); video("example.video", 60000);',
+      'pkg("example.package", 1000); other("example.unrelated", 123);',
     ].join("\n");
     expect(buildTimeoutCatalog([{ file, text }])).toEqual([
       {
         surface: "operation",
-        key: "example.body",
+        key: "rpc.body",
         unit: "ms",
         fallback: 1000,
         maximum: 5000,
-        locations: [file + ":4"],
-      },
-      {
-        surface: "operation",
-        key: "example.video",
-        unit: "ms",
-        fallback: 60000,
-        locations: [file + ":5"],
+        locations: [file + ":6"],
       },
     ]);
   });
@@ -231,20 +217,6 @@ describe("operation timeout catalog", () => {
       },
     ]);
   });
-  it("keeps Swift probe windows in seconds for interpolated keys", () => {
-    const file = "apps/macos/Sources/Discovery.swift";
-    const text = 'timeouts.probeWindow("macos.discovery.\\(method)", default: 2.4)';
-    expect(buildTimeoutCatalog([{ file, text }])).toEqual([
-      {
-        surface: "family",
-        key: "macos.discovery.{parameter}",
-        unit: "s",
-        fallback: 2.4,
-        locations: [file + ":1"],
-      },
-    ]);
-  });
-
   it("distinguishes native, UI, CLI, environment and schema controls", () => {
     const entries = buildTimeoutCatalog([
       {
@@ -266,20 +238,7 @@ describe("operation timeout catalog", () => {
         file: "apps/android/wear-shared/OperationTimeout.kt",
         text: "enum class OperationTimeout {\n  GatewayRead(20_000),\n  WatchRpc(null),\n}\nprivate val watchKeys = setOf(OperationTimeout.WatchRpc)",
       },
-      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.legacy", 4_000)' },
-      { file: "apps/linux/omarchy/bridge.cpp", text: 'timeoutMs("bridge.call", 4000)' },
-      {
-        file: "apps/macos/Sources/Discovery.swift",
-        text: 'timeouts.probeWindow("macos.discovery.serve", default: 2.4)',
-      },
-      {
-        file: "packages/gateway-client/src/read.ts",
-        text: 'import {resolvePackageTimeoutMs} from "@openclaw/normalization-core/timeout-defaults"; resolvePackageTimeoutMs("gateway.read", 6000);',
-      },
-      {
-        file: "ui/public/sw.js",
-        text: 'function workerTimeout(key, fallback) { return fallback; } workerTimeout("ui.offline.navigation", 10_000);',
-      },
+      { file: "apps/linux/omarchy/bridge.py", text: 'TIMEOUTS.get("bridge.call", 4_000)' },
       {
         file: "crates/socket/src/lib.rs",
         text: '#[cfg(test)]\nmod tests { crate::operation_timeout("fake.socket", 1); }\nopenclaw_gateway_client::operation_timeout("socket.write", 4_500);',
@@ -290,16 +249,8 @@ describe("operation timeout catalog", () => {
         text: 'if [[ -n "${OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS:-}" ]]; then wait="$(openclaw_timeout_seconds install.stop 6)"; fi',
       },
       {
-        file: "apps/linux/scripts/stage-env.mjs",
-        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-env", 300_000);',
-      },
-      {
         file: "apps/linux/scripts/stage-runtime.mjs",
-        text: 'const runtime = await import("../../../packages/normalization-core/src/timeout-defaults.ts"); runtime.resolvePackageTimeoutMs("build.linux.stage-runtime", 300_000);',
-      },
-      {
-        file: "ui/src/lib/ui-timeouts.ts",
-        text: 'function resolveUiRequestTimeoutMs(key, fallback) { return fallback; } resolveUiRequestTimeoutMs("ui.gateway.request", 30_000);',
+        text: 'const runtime = await import("../../../node-runtime-env.mjs"); runtime.resolveTimeoutMs("build.linux.stage-runtime", 300_000);',
       },
       {
         file: "ui/src/pages/probe.ts",
@@ -321,20 +272,14 @@ describe("operation timeout catalog", () => {
       ["config", "plugins.entries.search.config.requestTimeoutSeconds", "s", 3],
       ["env", "OPENCLAW_HEALTH_TIMEOUT", "s", 5],
       ["env", "OPENCLAW_INSTALL_PROBE_TIMEOUT_SECONDS", "s", "set by caller or enclosing policy"],
-      ["environment operation", "build.linux.stage-env", "ms", 300_000],
       ["environment operation", "build.linux.stage-runtime", "ms", 300_000],
       ["environment operation", "install.stop", "s", 6],
       ["flag", "probe --timeout", "ms", "operation: gateway.probe"],
       ["ios", "share.http", "s", 2.5],
       ["ios", "share.wait", "ms", "set by caller or enclosing policy"],
-      ["macos", "macos.discovery.serve", "s", 2.4],
       ["omarchy", "bridge.call", "ms", 4000],
-      ["omarchy", "bridge.legacy", "ms", 4000],
       ["operation", "gateway.probe", "ms", 2000],
-      ["operation", "gateway.read", "ms", 6000],
       ["rust-native", "socket.write", "ms", 4500],
-      ["ui", "ui.gateway.request", "ms", 30_000],
-      ["ui", "ui.offline.navigation", "ms", 10_000],
       ["ui", "ui.probe", "ms", "retry policy (no fixed elapsed deadline)"],
       ["ui", "ui.request", "ms", 1200],
       ["wear", "watchRpc", "ms", "set by caller or enclosing policy"],

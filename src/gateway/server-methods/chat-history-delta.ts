@@ -2,11 +2,16 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { composeTranscriptDisplay } from "../../chat/transcript-display-position.js";
 import type { SessionTranscriptReadScope } from "../../config/sessions/session-accessor.js";
 import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
+import {
+  parseRawTranscriptCursor,
+  withRawTranscriptPreviewPending,
+} from "../../config/sessions/session-transcript-raw-cursor.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
 import type { ChatHistoryResetReason } from "../../infra/diagnostic-rpc-types.js";
 import { jsonUtf8BytesOrInfinity } from "../../infra/json-utf8-bytes.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../../shared/transcript-only-openclaw-assistant.js";
+import { isChatCanvasPreviewPending } from "../chat-display-projection.canvas.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
   createCurrentUserProfileMessageProjector,
@@ -167,6 +172,7 @@ async function projectChatHistoryDelta(
   const messages: Record<string, unknown>[] = [];
   const activityMessages: Array<{ messageId: string; message: unknown }> = [];
   let messagesBytes = 2;
+  let previewPending = parseRawTranscriptCursor(params.cursor)?.previewPending === true;
   const envelopeBytes =
     result.events.length > 1 && !params.omitSessionSnapshot
       ? createChatHistoryDeltaByteCounter(params.sessionSnapshot)
@@ -178,6 +184,11 @@ async function projectChatHistoryDelta(
     const entryMessage = asOptionalRecord(displayed[index]);
     if (!entryMessage) {
       continue;
+    }
+    const previewWasPending = previewPending;
+    previewPending = isChatCanvasPreviewPending([entryMessage], previewPending);
+    if (previewWasPending && !previewPending) {
+      return createChatHistoryReset("display-refresh");
     }
     if (
       isOpenClawDeliveryMirrorAssistantMessage(entryMessage) &&
@@ -242,7 +253,7 @@ async function projectChatHistoryDelta(
   }
   return {
     activeLeafEntryId: result.activeLeafEntryId,
-    deltaCursor: result.cursor,
+    deltaCursor: withRawTranscriptPreviewPending(result.cursor, previewPending),
     kind: "delta" as const,
     activity,
     messages: composeTranscriptDisplay(messages, (envelope) => envelope.message),

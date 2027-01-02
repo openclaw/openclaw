@@ -48,7 +48,6 @@ import {
   applyCurrentMessageProvider,
   applyToolSendReceiptForExtraction,
   buildPatchSummaryText,
-  buildProcessTerminalDiagnostic,
   didShellCronAddSucceed,
   emitToolResultOutput,
   extractExecOutput,
@@ -86,6 +85,7 @@ import { parseExecApprovalResultText } from "./exec-approval-result.js";
 import { isCronAddAction } from "./harness/tool-result-facts.js";
 import { readMcpConnectAction } from "./mcp-connect-action.js";
 import { readMcpAppChannelView } from "./mcp-ui-resource.js";
+import { buildProcessTerminalDiagnostic } from "./process-terminal-diagnostic.js";
 import type { AgentEvent } from "./runtime/index.js";
 import {
   createToolValidationErrorSummary,

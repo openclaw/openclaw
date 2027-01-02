@@ -25,6 +25,8 @@ const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
 type TimeoutHit = {
   label: string;
   amount?: string;
+  capped?: boolean;
+  caller?: (string | number)[];
   api?: string;
   consumers?: { api: string; advisory: boolean }[];
   line: number;
@@ -179,10 +181,11 @@ function publicationField(key: string) {
   return key === publicationWait || key === publicationDeadline;
 }
 const groupOwner = "src/process/supervisor/service-child-group-ownership";
+const darwinCensus = "src/process/darwin-process-inspection.js.readDarwinProcessCensus";
 const censusReaders = new Set([
   groupOwner + ".js.readProcessGroupMembers",
   groupOwner + ".js.readLinuxProcessGroupMembersAsync",
-  "src/process/darwin-process-inspection.js.readDarwinProcessCensus",
+  darwinCensus,
 ]);
 const deadlineKeyword = /timeout|--max-time/iu;
 const otherDirectDeadlineNames = [
@@ -2625,6 +2628,9 @@ function fixedTimeouts(
         replacedGlobals.add("Promise.prototype.then");
       }
       markChangedMember(thenOwner(owner), "then");
+    }
+    if ((key === undefined || key === "from") && globalBuiltin(owner, "Array")) {
+      replacedGlobals.add("Array.from");
     }
     if ((key === undefined || key === "withResolvers") && globalPromise(reference(owner).value)) {
       replacedGlobals.add("Promise.withResolvers");
@@ -5436,10 +5442,18 @@ function fixedTimeouts(
     value: ts.Expression,
     resolveImported: boolean,
     resolveName = true,
-  ): { label: string; ms: number } | undefined {
+  ): { label: string; ms: number; capped?: boolean } | undefined {
     const node = unwrapExpression(value);
     if (ts.isNumericLiteral(node) && Number(node.text) > 0) {
       return { label: node.text, ms: Number(node.text) };
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+      const left = entryLiteral(node.left, resolveName);
+      const right = entryLiteral(node.right, resolveName);
+      if (typeof left === "number" && typeof right === "number") {
+        const ms = left + right;
+        return ms > 0 && Number.isFinite(ms) ? { label: String(ms), ms } : undefined;
+      }
     }
     const floor = mathPair(node, "max");
     const upper = floor?.some((arg) => ts.isNumericLiteral(arg) && Number(arg.text) <= 1)
@@ -5448,16 +5462,18 @@ function fixedTimeouts(
     const caps = upper && mathPair(upper, "min");
     if (caps) {
       let cap: ReturnType<typeof fixedDuration>;
+      let capped = false;
       for (const arg of caps) {
         if (ts.isNumericLiteral(arg) && Number(arg.text) === 0) {
           return undefined;
         }
         const candidate = fixedDuration(arg, resolveImported, resolveName);
+        capped ||= !candidate || Boolean(candidate.capped);
         if (candidate && candidate.ms < (cap?.ms ?? MAX_TIMER_TIMEOUT_MS)) {
           cap = candidate;
         }
       }
-      return cap;
+      return cap && { ...cap, capped };
     }
     if (ts.isIdentifier(node) && !isNullish(node, checker)) {
       if (resolveImported) {
@@ -5477,10 +5493,42 @@ function fixedTimeouts(
       const left = fixedDuration(node.left, resolveImported, resolveName);
       const right = fixedDuration(node.right, resolveImported, resolveName);
       return left && right
-        ? { label: left.label + " * " + right.label, ms: left.ms * right.ms }
+        ? {
+            label: left.label + " * " + right.label,
+            ms: left.ms * right.ms,
+            capped: left.capped || right.capped,
+          }
         : undefined;
     }
     return undefined;
+  }
+  function callerShape(amount: ts.Expression) {
+    let caller: ts.Node = amount.parent;
+    while (caller.parent && !ts.isCallExpression(caller) && !ts.isStatement(caller)) {
+      caller = caller.parent;
+    }
+    const parts: (string | number)[] = [];
+    function collect(node: ts.Node) {
+      if (node === amount) {
+        parts.push("duration");
+        return;
+      }
+      if (ts.isParenthesizedExpression(node)) {
+        collect(node.expression);
+        return;
+      }
+      parts.push(node.kind);
+      if ("text" in node && typeof node.text === "string") {
+        parts.push(node.text);
+      }
+      if ("operator" in node && typeof node.operator === "number") {
+        parts.push(node.operator);
+      }
+      node.forEachChild(collect);
+      parts.push(-1);
+    }
+    collect(caller);
+    return parts;
   }
   const hits: TimeoutHit[] = [];
   function check(
@@ -5495,10 +5543,11 @@ function fixedTimeouts(
     }
     const provenConsumer = !advisory && (!uses || [...uses.values()].some(Boolean));
     for (const [amount, independent] of reachableChoices(value)) {
-      const fixed = fixedDuration(amount, independent && provenConsumer)?.label;
-      if (!fixed) {
+      const limit = fixedDuration(amount, independent && provenConsumer);
+      if (!limit) {
         continue;
       }
+      const { label: fixed, capped } = limit;
       if (label === publicationWait || label === "monotonicDeadlineAfter") {
         const duration = reference(amount).value;
         const floor = mathPair(duration, "max");
@@ -5513,7 +5562,7 @@ function fixedTimeouts(
       if (uses) {
         for (const [use, blocking] of uses) {
           const soft = advisory || !independent || !blocking;
-          const key = JSON.stringify([api ?? label, fixed, soft]);
+          const key = JSON.stringify([api ?? label, fixed, Boolean(capped), soft]);
           const counted = (use.counted ??= new Set());
           if (!counted.has(key)) {
             counted.add(key);
@@ -5525,8 +5574,10 @@ function fixedTimeouts(
         }
       }
       hits.push({
+        caller: callerShape(amount),
         label: label + ": " + fixed,
         amount: fixed,
+        capped,
         api,
         consumers: uses ? consumers : undefined,
         line: toLine(source, amount),
@@ -5620,7 +5671,16 @@ function fixedTimeouts(
       return api;
     }
     const parent = node.parent;
+    const fromDarwinCensus =
+      api === darwinCensus &&
+      !replacedGlobal("Array.from") &&
+      ts.isCallExpression(parent) &&
+      parent.arguments[0] === node &&
+      ts.isPropertyAccessExpression(parent.expression) &&
+      parent.expression.name.text === "from" &&
+      globalBuiltin(parent.expression.expression, "Array");
     if (
+      !fromDarwinCensus &&
       !ts.isSpreadElement(parent) &&
       !(ts.isForOfStatement(parent) && parent.expression === node)
     ) {
@@ -5881,6 +5941,32 @@ function residentLauncher(source: ts.SourceFile, checker: Checker) {
       ? unwrapExpression(access.expression)
       : undefined;
   }
+  function serializedSlot(value: ts.Expression) {
+    if (!ts.isCallExpression(value) || value.arguments.length !== 1) {
+      return undefined;
+    }
+    const json = receiver(value.expression, "stringify");
+    if (
+      !json ||
+      !ts.isIdentifier(json) ||
+      json.text !== "JSON" ||
+      checker.getSymbolAtLocation(json)?.declarations?.length
+    ) {
+      return undefined;
+    }
+    const arg = unwrapExpression(value.arguments[0]!);
+    if (ts.isArrayLiteralExpression(arg)) {
+      return "[]";
+    }
+    if (ts.isIdentifier(arg) && arg.text === "LAUNCHER_CONFIG_URL") {
+      return '""';
+    }
+    const local = ts.isIdentifier(arg) ? constantAt(arg, constants, checker) : arg;
+    const literal = local && unwrapExpression(local);
+    return literal && ts.isStringLiteralLikeNode(literal)
+      ? JSON.stringify(literal.text)
+      : undefined;
+  }
   const initializer = constants.get("LAUNCHER_SOURCE");
   const output = initializer && unwrapExpression(initializer);
   if (!output || !ts.isCallExpression(output)) {
@@ -5934,16 +6020,12 @@ function residentLauncher(source: ts.SourceFile, checker: Checker) {
         return { line: toLine(source, expression), error: "unsupported launcher interpolation" };
       }
       body += number ?? slot;
-    } else if (
-      ts.isCallExpression(expression) &&
-      expression.expression.getText(source) === "JSON.stringify" &&
-      expression.arguments.length === 1 &&
-      (ts.isArrayLiteralExpression(expression.arguments[0]!) ||
-        expression.arguments[0]!.getText(source) === "LAUNCHER_CONFIG_URL")
-    ) {
-      body += ts.isArrayLiteralExpression(expression.arguments[0]!) ? "[]" : '""';
     } else {
-      return { line: toLine(source, expression), error: "unsupported launcher interpolation" };
+      const serialized = serializedSlot(value);
+      if (serialized === undefined) {
+        return { line: toLine(source, expression), error: "unsupported launcher interpolation" };
+      }
+      body += serialized;
     }
     const start = source.getLineAndCharacterOfPosition(previous).line;
     body += "\n".repeat(toLine(source, literal) - 1 - start) + literal.rawText;
@@ -6217,7 +6299,7 @@ export async function findNewFixedTimeouts(
     }
     const prior = previous && before.get(previous);
     const existing = previous && prior ? await scan(previous, prior, beforeNumber) : [];
-    const allowances = new Map<string, number>();
+    const allowances = new Map<string, { fixed: number; capped: number }>();
     function identities(hit: TimeoutHit) {
       const owners = hit.consumers ?? [{ api: undefined, advisory: Boolean(hit.advisory) }];
       return owners.map(
@@ -6230,19 +6312,42 @@ export async function findNewFixedTimeouts(
     }
     for (const priorHit of existing) {
       for (const [key] of identities(priorHit)) {
-        allowances.set(key, (allowances.get(key) ?? 0) + 1);
+        const counts = allowances.get(key) ?? { fixed: 0, capped: 0 };
+        counts[priorHit.capped ? "capped" : "fixed"]++;
+        allowances.set(key, counts);
       }
     }
-    for (const hit of hits) {
+    const unchanged = new Set<TimeoutHit>();
+    if (existing.some((hit) => hit.capped)) {
+      const site = (hit: TimeoutHit) =>
+        JSON.stringify([hit.caller, hit.label, hit.api, hit.consumers, Boolean(hit.advisory)]);
+      const priorBySite = Map.groupBy(existing.toReversed(), site);
+      for (const hit of hits) {
+        const priorHit = priorBySite.get(site(hit))?.pop();
+        if (priorHit && !priorHit.capped && !hit.capped) {
+          unchanged.add(hit);
+        }
+      }
+    }
+    const priority = (hit: TimeoutHit) => (hit.capped ? 2 : unchanged.has(hit) ? 0 : 1);
+    const unmatched = new Map<TimeoutHit, boolean>();
+    for (const hit of hits.toSorted((a, b) => priority(a) - priority(b))) {
       let advisory: boolean | undefined;
       for (const [key, soft] of identities(hit)) {
-        const remaining = allowances.get(key) ?? 0;
-        if (remaining) {
-          allowances.set(key, remaining - 1);
+        const counts = allowances.get(key);
+        const kind = hit.capped && counts?.capped ? "capped" : "fixed";
+        if (counts?.[kind]) {
+          counts[kind]--;
         } else {
           advisory = (advisory ?? true) && soft;
         }
       }
+      if (advisory !== undefined) {
+        unmatched.set(hit, advisory);
+      }
+    }
+    for (const hit of hits) {
+      const advisory = unmatched.get(hit);
       if (advisory !== undefined) {
         const location =
           file === launcherScript

@@ -558,9 +558,29 @@ struct IOSGatewayChatTransportTests {
             #expect(await recorder.all().count { $0.method == "tools.effective" } == 1)
 
             if idFirst { model.newChatDraft = nil } else { model.sessionId = "created" }
-            await model.loadComposerCapabilities()
+            await model.loadComposerCapabilitiesForAdd()
             #expect(await recorder.all().filter { $0.method == "tools.effective" }
                 .compactMap { $0.params["sessionKey"]?.value as? String } == [saved, model.sessionKey])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    @MainActor func `a draft's read without session tools is not kept for the sent chat`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let model = OpenClawChatViewModel(sessionKey: "agent:reviewer:saved", transport: transport)
+            defer { model.detachTransport() }
+            try #require(model.startNewChatDraft(agentID: "reviewer"))
+            await model.bootstrapTask?.value
+            model.sessionId = nil
+            await model.loadComposerCapabilities()
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            #expect(await recorder.all().count { $0.method == "tools.effective" } == 0)
+
+            model.newChatDraft = nil
+            model.sessionId = "created"
+            await model.loadComposerCapabilities()
+            #expect(await recorder.all().filter { $0.method == "tools.effective" }
+                .compactMap { $0.params["sessionKey"]?.value as? String } == [model.sessionKey])
         }
     }
 

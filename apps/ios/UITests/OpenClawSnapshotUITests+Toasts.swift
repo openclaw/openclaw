@@ -85,8 +85,9 @@ extension OpenClawSnapshotUITests {
         let appearanceRow = app.descendants(matching: .any)["SettingsHub.Appearance"]
         XCTAssertTrue(appearanceRow.exists)
         let capsule = text.frame
-        XCTAssertTrue(capsule.intersects(appearanceRow.frame))
-        let overValue = CGVector(dx: capsule.maxX - 12, dy: (appearanceRow.frame.minY + capsule.maxY) / 2)
+        let overlap = capsule.intersection(appearanceRow.frame)
+        XCTAssertFalse(overlap.isEmpty)
+        let overValue = CGVector(dx: overlap.maxX - 12, dy: overlap.minY + overlap.height / 4)
         let onCapsule = CGVector(
             dx: (overValue.dx - capsule.minX) / capsule.width,
             dy: (overValue.dy - capsule.minY) / capsule.height)
