@@ -102,6 +102,7 @@ type TrackedLiveReasoning = {
   runId: string;
   itemId: string;
   thinking: string;
+  sharedLive: boolean;
   receipt?: { runId: string; messageId: string };
   optimistic?: boolean;
 };
@@ -630,29 +631,21 @@ function getReasoningDisclosures(sessionKey: string) {
   return getOrCreateSessionCacheValue(reasoningDisclosuresBySession, sessionKey, () => new Map());
 }
 
-function hasOpenReasoningDisclosure(expanded: ReadonlyMap<string, boolean>): boolean {
-  for (const [key, open] of expanded) {
-    if (open && key.startsWith("reasoning:")) {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function syncReasoningExpansionState(
   sessionKey: string,
   items: readonly (ChatItem | MessageGroup)[],
   reasoning: ChatReasoning | null | undefined,
+  showReasoning = true,
   isFilteredProjection = false,
 ): void {
   if (isFilteredProjection) {
     return;
   }
-  const expanded = getExpandedUserMessages(sessionKey);
   const tracked = getReasoningDisclosures(sessionKey);
-  if (tracked.size === 0 && !hasOpenReasoningDisclosure(expanded)) {
+  if (tracked.size === 0 && !reasoning) {
     return;
   }
+  const expanded = getExpandedUserMessages(sessionKey);
   const liveByItemId = new Map<string, TrackedLiveReasoning>();
   const receiptByItemId = new Map<string, { runId: string; messageId: string }>();
   if (reasoning) {
@@ -676,7 +669,7 @@ export function syncReasoningExpansionState(
           ? liveStreamKey
             ? `reasoning:${liveStreamKey}`
             : undefined
-          : entry.receipt?.persisted
+          : showReasoning && entry.receipt?.persisted
             ? undefined
             : `reasoning:reasoning:${reasoning.runId}:${entry.itemId}`;
       if (!disclosureId) {
@@ -687,6 +680,7 @@ export function syncReasoningExpansionState(
         runId: reasoning.runId,
         itemId: entry.itemId,
         thinking,
+        sharedLive: entry === active,
         receipt: entry.receipt
           ? { runId: entry.receipt.runId, messageId: entry.receipt.messageId }
           : undefined,
@@ -759,24 +753,24 @@ export function syncReasoningExpansionState(
     thinking: string;
   }> = [];
   const presentOptimistic = new Set<string>();
-  let nonMatchingGroups = 0;
+  let visitedGroups = 0;
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!;
     if (item.kind !== "group") {
       continue;
     }
+    visitedGroups += 1;
     if (item.role !== "assistant") {
-      if (candidates.length > 0 || nonMatchingGroups >= 4) {
+      if (candidates.length > 0 || visitedGroups >= 4) {
         break;
       }
       continue;
     }
     let matchedGroup = false;
     for (const entry of item.messages) {
-      const disclosureId = `reasoning:${entry.key}`;
       const identity = readChatThreadMessageIdentity(entry.message);
       const runId = identity?.runId ?? item.runId ?? "";
-      if (runId && !targetRunIds.has(runId)) {
+      if (!runId || !targetRunIds.has(runId)) {
         continue;
       }
       matchedGroup = true;
@@ -784,15 +778,14 @@ export function syncReasoningExpansionState(
       if (!thinking) {
         continue;
       }
+      const disclosureId = `reasoning:${entry.key}`;
       if (!identity?.id) {
         presentOptimistic.add(disclosureId);
       }
       candidates.push({ disclosureId, id: identity?.id, runId, thinking });
     }
-    if (!matchedGroup) {
-      if (candidates.length > 0 || ++nonMatchingGroups >= 4) {
-        break;
-      }
+    if (!matchedGroup && (candidates.length > 0 || visitedGroups >= 4)) {
+      break;
     }
   }
 
@@ -814,7 +807,7 @@ export function syncReasoningExpansionState(
           (candidate) => candidate.id === receipt.messageId && candidate.runId === receipt.runId,
         )
       : undefined;
-    if (!target && entry.runId) {
+    if (!receipt && entry.runId) {
       const exact = available.filter(
         (candidate) => candidate.runId === entry.runId && candidate.thinking === entry.thinking,
       );
@@ -832,14 +825,21 @@ export function syncReasoningExpansionState(
     }
     if (target) {
       claimed.add(target.disclosureId);
+      if (entry.sharedLive) {
+        deleteExpansionState(expanded, entry.disclosureId);
+      }
       writeExpansionState(expanded, target.disclosureId, true);
       if (target.id) {
         tracked.delete(trackKey);
       } else {
         entry.disclosureId = target.disclosureId;
+        entry.sharedLive = false;
         entry.optimistic = true;
       }
-    } else if (reasoning?.runId !== entry.runId && !entry.optimistic) {
+    } else if (
+      (!receipt && reasoning?.runId !== entry.runId && !entry.optimistic) ||
+      (reasoning && reasoning.runId !== entry.runId)
+    ) {
       tracked.delete(trackKey);
     }
   }

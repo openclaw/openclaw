@@ -247,7 +247,13 @@ export function projectChatTranscript(
     transcriptItems,
     props.chatBubbleMode === true,
   );
-  syncReasoningExpansionState(props.sessionKey, chatItems, reasoning, searchFiltering);
+  syncReasoningExpansionState(
+    props.sessionKey,
+    chatItems,
+    reasoning,
+    showReasoning,
+    searchFiltering,
+  );
   const replyNavigationId = props.replyMessageAccess?.navigationId;
   if (replyNavigationId) {
     expandReplyTargetWork(
