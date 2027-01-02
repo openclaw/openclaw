@@ -1122,9 +1122,7 @@ export async function syncWorkspaceSkills(params: {
       select(plan, choice);
       return true;
     };
-    // Confirm the current selection before spending its shared deadline on a
-    // different generation. An expired replacement cannot re-probe the guest.
-    const confirmPrevious = async (
+    const verifyBeforeReplacement = async (
       plan: Plan,
       source: BundledSandboxSkillSource,
       proposed?: string,
@@ -1144,8 +1142,6 @@ export async function syncWorkspaceSkills(params: {
         return;
       }
       const isReleased = preservedLegacyDestinations.get(identity) === destination;
-      // For unchanged source, wait for runtime selection to identify whether
-      // this is a replacement. Ordinary refreshes need only one guest check.
       if (
         !isReleased &&
         !proposed &&
@@ -1175,7 +1171,7 @@ export async function syncWorkspaceSkills(params: {
         for (const plan of plans) {
           const source = runtimeSources.get(plan.entry);
           if (source && plan.destinationPath) {
-            await confirmPrevious(plan, source);
+            await verifyBeforeReplacement(plan, source);
           }
         }
       }
@@ -1713,7 +1709,7 @@ export async function syncWorkspaceSkills(params: {
           }
           const destination = path.basename(path.dirname(usage.readPath));
           if (!pendingRuntimePlans.has(identity)) {
-            await confirmPrevious(plan, source, destination);
+            await verifyBeforeReplacement(plan, source, destination);
           }
           const rejected = new Set([destination]);
           const generation = selectedRuntime.get(identity);
