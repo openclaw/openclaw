@@ -123,19 +123,21 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
   const upperBound = now - GRACE_MS;
   const createdSince = lowerBound - CREATION_MARGIN_MS;
   const runsById = new Map();
+  // GitHub's status filter omits rerunning rows its totals still count. List by
+  // creation time, which reruns keep, and check completion on the returned rows.
   async function readRange(start, end, retryIncomplete = true) {
     const created = encodeURIComponent(
       `${new Date(start).toISOString()}..${new Date(end).toISOString()}`,
     );
-    const path = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&status=completed&created=${created}&per_page=${PAGE_SIZE}`;
+    const path = `${prefix}/actions/workflows/ci.yml/runs?event=pull_request&created=${created}&per_page=${PAGE_SIZE}`;
     const first = await api.request(`${path}&page=1`);
     if (!Number.isSafeInteger(first.total_count) || first.total_count < 0) {
       throw new Error("CI workflow response has an invalid total_count.");
     }
-    if (first.total_count > MAX_QUERY_RUNS) {
+    if (first.total_count >= MAX_QUERY_RUNS) {
       if (end - start < MIN_SLICE_MS) {
         throw new Error(
-          "CI reconciliation found more than 1000 runs in a creation range shorter than ten minutes; the covered window does not advance, and the next pass rescans from the last successful pass.",
+          "CI reconciliation found at least 1000 runs in a creation range shorter than ten minutes; the covered window does not advance, and the next pass rescans from the last successful pass.",
         );
       }
       // GitHub's timestamp ranges include both endpoints, at second precision.
@@ -187,7 +189,7 @@ async function reconcileCompletedRuns(api, prefix, repository, defaultBranch) {
       runsById.set(id, run);
     }
   }
-  await readRange(createdSince, now);
+  await readRange(createdSince, upperBound);
   const runsByHead = new Map();
   for (const run of runsById.values()) {
     const updatedAt = timestamp(run.updated_at);
