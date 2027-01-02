@@ -944,10 +944,11 @@ export class RealtimeCallHandler {
               });
               return mapped && hasResultError(result) ? { error: unavailable } : result;
             } catch (error) {
-              if (!mapped || !("error" in buildRealtimeVoiceAgentErrorProviderResult(error))) {
+              if (!mapped) {
                 throw error;
               }
-              return { error: unavailable };
+              const outcome = buildRealtimeVoiceAgentErrorProviderResult(error);
+              return "error" in outcome ? { error: unavailable } : outcome;
             }
           }),
         };
