@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { getRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import { isMissingPathError } from "../../infra/errors.js";
+import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-owner-record.js";
 import { withContentGitSlot } from "../../infra/git-content-budget.js";
 import { enqueueGitRefMutation, requireGitCommandOutput } from "../../infra/git-exec.js";
 import type { GitOperationStarter } from "../../infra/git-network-retry.js";
@@ -267,6 +268,15 @@ async function maintainWorktreePacks(
 
 class GitPackIndexBusyError extends Error {}
 
+function isRetryableContention(error: unknown, phase: "index" | "cleanup"): boolean {
+  if (error instanceof AggregateError || hasSqliteWorkerOutcomeUnknown(error)) {
+    return false;
+  }
+  return (
+    isSqliteLockError(error) || (phase === "cleanup" && isStateDatabaseMaintenanceContention(error))
+  );
+}
+
 async function consolidatePacks(
   repoRoot: string,
   env: NodeJS.ProcessEnv,
@@ -452,11 +462,7 @@ async function consolidatePacks(
     );
   } catch (error) {
     // No pack has been published or retired. A fresh pass can safely repeat index removal.
-    if (
-      error instanceof AggregateError ||
-      !isSqliteLockError(error) ||
-      hasSqliteWorkerOutcomeUnknown(error)
-    ) {
+    if (!isRetryableContention(error, "index")) {
       throw error;
     }
     throw new GitPackIndexBusyError(
@@ -649,6 +655,7 @@ export function createWorktreeGitMaintenance(
       if (params.retryDeferred) {
         failed.delete(repoRoot);
       }
+      let finalStage: "completed" | "throttled" | "suspended" | undefined;
       const report = async (
         stage: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>["stage"],
         counts?: { packsBefore: number; packsAfter?: number },
@@ -661,6 +668,9 @@ export function createWorktreeGitMaintenance(
         };
         await params.checkpoint?.(progress.result);
         assertCurrent();
+        if (stage === "completed" || stage === "throttled" || stage === "suspended") {
+          finalStage = stage;
+        }
       };
       progress.result.gitMaintenance = { repoRoot, stage: "packs" };
       if (failed.get(repoRoot) === "packs") {
@@ -850,6 +860,18 @@ export function createWorktreeGitMaintenance(
         );
       } catch (error) {
         assertCurrent();
+        if (finalStage && isRetryableContention(error, "cleanup")) {
+          const reason =
+            finalStage === "completed"
+              ? "Git maintenance finished. The state database was busy while finalizing the lease. Maintenance will retry automatically."
+              : "The state database was busy while finalizing the Git maintenance lease.";
+          log.warn(`worktree Git maintenance deferred for ${repoRoot}: ${reason}`);
+          if (finalStage === "completed") {
+            progress.record("git-maintenance", "deferred", reason, repoRoot);
+            await report("throttled");
+          }
+          continue;
+        }
         if (error instanceof OpenClawStateLeaseError || error instanceof GitPackIndexBusyError) {
           scheduled.at = 0;
           log.warn(`worktree Git maintenance deferred for ${repoRoot}: ${error.message}`);
