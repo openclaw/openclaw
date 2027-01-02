@@ -134,6 +134,77 @@ describe("encoded transcript archive publication", () => {
     },
   );
 
+  it("publishes by rename over an exclusive claim when the filesystem denies hardlinks", () => {
+    // Android's app sandbox and several FUSE/network mounts refuse link(2)
+    // outright, so a hardlink publish can never succeed there. The publisher
+    // claims the vacant name with an exclusive create (which still works) and
+    // renames the fully written temporary file over that claim - an atomic
+    // publish that never replaces another publisher's archive.
+    const input = archiveInput();
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("hardlinks are denied on this filesystem"), { code: "EACCES" });
+    });
+
+    const archivePath = publishEncodedSessionTranscriptArchive(input);
+    expect(fs.readFileSync(archivePath)).toEqual(input.bytes);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+  });
+
+  it("keeps an archive another publisher created when hardlinks are denied", () => {
+    // A concurrent publisher may win the digest name between this publisher's
+    // vacancy check and its (denied) link attempt. The fallback must verify and
+    // keep theirs - replacing it would change the inode under a cold commit
+    // that already recorded the file's revision.
+    const input = archiveInput();
+    fs.mkdirSync(input.archiveDirectory, { recursive: true });
+    const archivePath = path.join(input.archiveDirectory, input.archiveName);
+    fs.writeFileSync(archivePath, input.bytes);
+    const theirs = fs.statSync(archivePath);
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("hardlinks are denied on this filesystem"), { code: "EACCES" });
+    });
+
+    const result = publishEncodedSessionTranscriptArchive(input);
+    expect(result).toBe(archivePath);
+    expect(fs.statSync(archivePath).ino).toBe(theirs.ino);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+  });
+
+  it("keeps a colliding archive a concurrent publisher won on a normal filesystem", () => {
+    const input = archiveInput();
+    fs.mkdirSync(input.archiveDirectory, { recursive: true });
+    const archivePath = path.join(input.archiveDirectory, input.archiveName);
+    fs.writeFileSync(archivePath, input.bytes);
+    const theirs = fs.statSync(archivePath);
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("concurrent publisher won"), { code: "EEXIST" });
+    });
+
+    const result = publishEncodedSessionTranscriptArchive(input);
+    expect(result).toBe(archivePath);
+    expect(fs.statSync(archivePath).ino).toBe(theirs.ino);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+  });
+
+  it("reclaims a zero-length archive left by an interrupted exclusive claim", () => {
+    // A publisher that dies between claiming the digest name and renaming its
+    // file over the claim leaves a zero-byte file behind. That can never be a
+    // published archive for non-empty content, so it must be healed rather
+    // than reported as a collision forever.
+    const input = archiveInput();
+    fs.mkdirSync(input.archiveDirectory, { recursive: true });
+    const archivePath = path.join(input.archiveDirectory, input.archiveName);
+    fs.writeFileSync(archivePath, Buffer.alloc(0));
+    vi.spyOn(fs, "linkSync").mockImplementation(() => {
+      throw Object.assign(new Error("hardlinks are denied on this filesystem"), { code: "EACCES" });
+    });
+
+    const result = publishEncodedSessionTranscriptArchive(input);
+    expect(result).toBe(archivePath);
+    expect(fs.readFileSync(archivePath)).toEqual(input.bytes);
+    expect(fs.readdirSync(input.archiveDirectory)).toEqual([input.archiveName]);
+  });
+
   it("preserves a colliding temporary file that it did not create", () => {
     const input = archiveInput();
     const originalOpen = fs.openSync;
