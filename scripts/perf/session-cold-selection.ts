@@ -25,6 +25,7 @@ const { values } = parseArgs({
     "worker-module": { type: "string" },
     mutation: { type: "boolean" },
     protection: { type: "boolean" },
+    admission: { type: "string" },
     allocation: { type: "boolean" },
     sql: { type: "boolean" },
     holds: { type: "boolean" },
@@ -49,6 +50,14 @@ assert(
   !(values.history && (values.entry || values.mutation || values.protection)),
   "Choose one measured operation",
 );
+const admission = values.admission;
+if (admission !== undefined) {
+  assert(admission === "first" || admission === "repeat", "Choose --admission first or repeat");
+  assert(
+    !(values.prepare || values.protection || values.mutation || values.entry || values.history),
+    "Use --admission when measuring selection on a prepared fixture",
+  );
+}
 const root = path.resolve(values["state-dir"]);
 const options = { agentId: "main", path: path.join(root, "agent.sqlite") };
 const manifestPath = path.join(root, "fixture.json");
@@ -290,7 +299,16 @@ try {
         "Prepare historical windows with --entry --windows 2 or more",
       );
     }
-    const startIndex = (fixture.recent ?? 0) + (fixture.protectedPrefix ?? 0);
+    let startIndex = (fixture.recent ?? 0) + (fixture.protectedPrefix ?? 0);
+    if (admission) {
+      const admitted = ids[startIndex];
+      assert(
+        admitted && !fixture.windows,
+        "Prepare a selection fixture with an eligible hot session",
+      );
+      input.admissionIdentities.push(`agent:main:${admitted}`);
+      startIndex++;
+    }
     const expected = ids.slice(startIndex, startIndex + input.maxTranscripts);
     const run = () => {
       if (reclaim && historySnapshot) {
@@ -493,7 +511,7 @@ try {
         );
       }
     }
-    for (let warm = 0; warm < 3; warm++) {
+    for (let warm = 0; warm < (admission === "first" ? 0 : 3); warm++) {
       run();
     }
     statements.clear();
@@ -504,7 +522,7 @@ try {
     if (values.allocation) {
       await startCollectedHeapSampling(inspector, 32768);
     }
-    const iterations = values.sql ? 1 : positive(values.iterations);
+    const iterations = values.sql || admission === "first" ? 1 : positive(values.iterations);
     const before = process.memoryUsage();
     const hostLoad = loadavg();
     const collections: { start: number; ms: number; kind: string }[] = [];
@@ -565,6 +583,7 @@ try {
       JSON.stringify(
         {
           fixture,
+          admission,
           mode: values.history
             ? "history-eviction-rollback"
             : values.entry

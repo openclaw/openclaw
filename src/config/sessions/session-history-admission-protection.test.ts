@@ -1,5 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
+import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { collectAdmissionProtectedSessionIds } from "./session-history-eviction.js";
 
@@ -56,9 +58,33 @@ it("reads only admitted entry payloads while protecting normalized keys and ever
     "unrelated",
     json("unrelated", { skillsSnapshot: { prompt: "x".repeat(32_768), skills: [] } }),
   );
+  addWindow.run("different-history", "agent:main:signal:group:abc=");
+  addWindow.run("unrelated-history", dashboardKey("unrelated"));
   using admission = await protect(db, "synthetic-admission-protection", identities);
-  expect(admission.collect()).toEqual(expected);
-  expect(payloadReads).toBe(entries.length);
+  const reads = trackSqliteStatementExecutions(db, ["windows"], (sql) =>
+    sql.includes('from "session_windows"') ? "windows" : null,
+  );
+  try {
+    expect(runSqliteReadSnapshotSync(db, admission.collect)).toEqual(expected);
+    expect(reads.rowCounts.windows).toBe(entries.length + 1);
+    expect(payloadReads).toBe(entries.length);
+  } finally {
+    reads.restore();
+  }
+  payloadReads = 0;
+  const update = trackSqliteStatementExecutions(db, ["windows"], (sql) => {
+    if (!sql.includes('from "session_windows"')) {
+      return null;
+    }
+    insert.run("orphan-owner", "late-current", json("late-current"));
+    return "windows";
+  });
+  try {
+    expect(admission.collect()).toEqual(expected);
+    expect(payloadReads).toBe(entries.length);
+  } finally {
+    update.restore();
+  }
   admission.release();
   payloadReads = 0;
   expect(admission.collect()).toEqual(new Set());
@@ -96,5 +122,6 @@ it.each(["UTF-8", "UTF-16le", "UTF-16be"] as const)(
     identities.forEach((identity) => expected.add(identity));
     using admission = await protect(db, `synthetic-raw-admission-${encoding}`, identities);
     expect(admission.collect()).toEqual(expected);
+    expect(runSqliteReadSnapshotSync(db, admission.collect)).toEqual(expected);
   },
 );
