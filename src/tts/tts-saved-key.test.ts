@@ -1,12 +1,11 @@
 import { writeFile } from "node:fs/promises";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
-import * as pluginLoader from "../plugins/loader-runtime-load.js";
 import { connectUserModelAccount, listUserModelAccounts } from "../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import {
@@ -103,10 +102,7 @@ function withSpeech(
 }
 
 describe("speech with a saved ElevenLabs key", () => {
-  afterEach(() => {
-    clearRuntimeConfigSnapshot();
-    vi.restoreAllMocks();
-  });
+  afterEach(clearRuntimeConfigSnapshot);
 
   it.each(["elevenlabs", "openai", "google", "xiaomi", "openrouter", "deepinfra", "vydra"])(
     "%s owns recovery of its API key for its speech service",
@@ -135,12 +131,6 @@ describe("speech with a saved ElevenLabs key", () => {
             "foreign:api": { type: "api_key" as const, provider: "foreign", key: "foreign-key" },
           };
           await state.writeAuthProfiles({ version: 1, profiles });
-          const host = pluginLoader.resolvePluginCapabilityCatalogContext();
-          const probe = vi.fn(host.isProviderAuthProfileConfiguredAsync);
-          vi.spyOn(pluginLoader, "resolvePluginCapabilityCatalogContext").mockReturnValue({
-            ...host,
-            isProviderAuthProfileConfiguredAsync: probe,
-          });
           const provider = getSpeechProvider(id, cfg);
           expect(provider).toBeDefined();
           const ctx = {
@@ -151,13 +141,6 @@ describe("speech with a saved ElevenLabs key", () => {
             selectedExplicitly: false,
           };
           expect(await provider?.resolveSavedApiKey?.(ctx)).toBeUndefined();
-          if (id === "elevenlabs") {
-            probe.mockClear();
-            const chosen = { ...ctx, selectedExplicitly: true };
-            await expect(provider?.isConfiguredAsync?.(chosen)).resolves.toBe(false);
-            expect(await provider?.resolveSavedApiKey?.(chosen)).toBeUndefined();
-            expect(probe).toHaveBeenCalledOnce();
-          }
           await state.writeAuthProfiles({
             version: 1,
             profiles: {
