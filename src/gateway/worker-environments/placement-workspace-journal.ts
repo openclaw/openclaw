@@ -74,6 +74,81 @@ export function isCurrentJournalOwner(
   );
 }
 
+function isRetainedForcedAbandonmentJournal(
+  placement: WorkerSessionPlacementRecord | undefined,
+  owner: WorkerWorkspaceJournalOwner,
+): boolean {
+  return (
+    placement?.state === "failed" &&
+    placement.environmentId === owner.environmentId &&
+    placement.activeOwnerEpoch === owner.ownerEpoch &&
+    placement.generation > owner.placementGeneration &&
+    placement.recoveryError.startsWith(FORCED_WORKER_ABANDONMENT_ERROR)
+  );
+}
+
+function deleteOwnedWorkspaceReconciliation(
+  db: EngineConnection,
+  owner: WorkerWorkspaceJournalOwner,
+): boolean {
+  const deleted = executeSqliteQuerySync(
+    db,
+    query(db)
+      .deleteFrom("worker_workspace_reconciliations")
+      .where("session_id", "=", owner.sessionId)
+      .where("environment_id", "=", owner.environmentId)
+      .where("owner_epoch", "=", owner.ownerEpoch)
+      .where("placement_generation", "=", owner.placementGeneration),
+  );
+  if (deleted.numAffectedRows !== 1n) {
+    return false;
+  }
+  publishPlacementWorkspaceJournalState(db, owner.sessionId, false);
+  return true;
+}
+
+export function settleSupersededWorkspaceJournalForDispatch(
+  db: EngineConnection,
+  placement: WorkerSessionPlacementRecord,
+): boolean {
+  const row = executeSqliteQuerySync(
+    db,
+    query(db)
+      .selectFrom("worker_workspace_reconciliations")
+      .select(["session_id", "environment_id", "owner_epoch", "placement_generation", "plan_json"])
+      .where("session_id", "=", placement.sessionId),
+  ).rows[0];
+  if (!row) {
+    return true;
+  }
+  const owner: WorkerWorkspaceJournalOwner = {
+    sessionId: row.session_id,
+    environmentId: row.environment_id,
+    ownerEpoch: row.owner_epoch,
+    placementGeneration: row.placement_generation,
+  };
+  const pendingResult = executeSqliteQuerySync(
+    db,
+    query(db)
+      .selectFrom("worker_workspace_pending_results")
+      .select("session_id")
+      .where("session_id", "=", placement.sessionId),
+  ).rows[0];
+  if (
+    pendingResult ||
+    isCurrentJournalOwner(db, placement, owner) ||
+    isRetainedForcedAbandonmentJournal(placement, owner) ||
+    !parseWorkerWorkspaceReconciliationPlan(row.plan_json).appliedManifestRef
+  ) {
+    return false;
+  }
+  if (!deleteOwnedWorkspaceReconciliation(db, owner)) {
+    throw new Error(`Worker workspace journal changed for ${owner.sessionId}`);
+  }
+  sessionChanges.emit({ agentId: placement.agentId, sessionKey: placement.sessionKey }, db);
+  return true;
+}
+
 function assertJournalOwner(
   db: EngineConnection,
   owner: WorkerWorkspaceJournalOwner,
@@ -190,27 +265,13 @@ export function createPlacementWorkspaceJournalOps(
         const changes: WorkspaceJournalChange[] = [];
         for (const owner of listWorkspaceReconciliationOwners(db)) {
           const placement = find(db, owner.sessionId);
-          const stillOwned = isCurrentJournalOwner(db, placement, owner);
-          const retainedFailedOwner =
-            placement?.state === "failed" &&
-            placement.environmentId === owner.environmentId &&
-            placement.activeOwnerEpoch === owner.ownerEpoch &&
-            placement.generation > owner.placementGeneration &&
-            placement.recoveryError.startsWith(FORCED_WORKER_ABANDONMENT_ERROR);
-          if (stillOwned || retainedFailedOwner) {
+          if (
+            isCurrentJournalOwner(db, placement, owner) ||
+            isRetainedForcedAbandonmentJournal(placement, owner)
+          ) {
             continue;
           }
-          const deleted = executeSqliteQuerySync(
-            db,
-            query(db)
-              .deleteFrom("worker_workspace_reconciliations")
-              .where("session_id", "=", owner.sessionId)
-              .where("environment_id", "=", owner.environmentId)
-              .where("owner_epoch", "=", owner.ownerEpoch)
-              .where("placement_generation", "=", owner.placementGeneration),
-          );
-          if (deleted.numAffectedRows === 1n) {
-            publishPlacementWorkspaceJournalState(db, owner.sessionId, false);
+          if (deleteOwnedWorkspaceReconciliation(db, owner)) {
             pruned.push(owner);
             if (placement) {
               const change = { agentId: placement.agentId, sessionKey: placement.sessionKey };
@@ -276,19 +337,9 @@ export function createPlacementWorkspaceJournalOps(
           sessionChanges.emit(change, db);
           return { owners: [owner], changes: [change] };
         }
-        const result = executeSqliteQuerySync(
-          db,
-          query(db)
-            .deleteFrom("worker_workspace_reconciliations")
-            .where("session_id", "=", owner.sessionId)
-            .where("environment_id", "=", owner.environmentId)
-            .where("owner_epoch", "=", owner.ownerEpoch)
-            .where("placement_generation", "=", owner.placementGeneration),
-        );
-        if (result.numAffectedRows !== 1n) {
+        if (!deleteOwnedWorkspaceReconciliation(db, owner)) {
           throw new Error(`Worker workspace journal changed for ${owner.sessionId}`);
         }
-        publishPlacementWorkspaceJournalState(db, owner.sessionId, false);
         const change: WorkspaceJournalChange = { all: true, scope: "worker-placements" };
         sessionChanges.emit(change, db);
         return { owners: [owner], changes: [change] };

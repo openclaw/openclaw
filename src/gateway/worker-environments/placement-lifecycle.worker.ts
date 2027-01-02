@@ -1,9 +1,8 @@
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../../infra/sqlite-worker-operation-admission.js";
-import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type {
   WorkerOperationHandlers,
   WorkerWriteOperationContext,
@@ -29,6 +28,7 @@ import {
   isFailedWorkerPlacementEnvironmentGone,
   matchesWorkerPlacementTarget,
 } from "./placement-target.js";
+import { settleSupersededWorkspaceJournalForDispatch } from "./placement-workspace-journal.js";
 import { assertSessionWorkspaceUnreserved } from "./placement-workspace-reservation.kernel.js";
 import { hasWorkerWorkspacePendingResult } from "./placement-workspace-result.js";
 import { consumePreparedEnvironment } from "./prepared-environment-store.js";
@@ -90,6 +90,11 @@ function startWorkerPlacementDispatch(
     );
   }
   const expected = input.expectedPlacement;
+  const refusePendingRecovery = () =>
+    new Error(`Worker placement ${identity.sessionId} still has pending workspace recovery`);
+  if (!expected && !settleSupersededWorkspaceJournalForDispatch(db, current)) {
+    throw refusePendingRecovery();
+  }
   if (expected) {
     if (
       !matchesWorkerPlacementTarget(current, expected) ||
@@ -99,21 +104,12 @@ function startWorkerPlacementDispatch(
     ) {
       throw new Error(`Worker placement ${identity.sessionId} changed before redispatch`);
     }
-    const journal = executeSqliteQuerySync(
-      db,
-      getNodeSqliteKysely<Pick<DB, "worker_workspace_reconciliations">>(db)
-        .selectFrom("worker_workspace_reconciliations")
-        .select("session_id")
-        .where("session_id", "=", identity.sessionId),
-    ).rows[0];
     if (
       hasWorkerWorkspacePendingResult(db, identity.sessionId) ||
-      journal ||
-      readWorkerPlacementMovesReadOnly(db, [identity.sessionId]).has(identity.sessionId)
+      readWorkerPlacementMovesReadOnly(db, [identity.sessionId]).has(identity.sessionId) ||
+      !settleSupersededWorkspaceJournalForDispatch(db, current)
     ) {
-      throw new Error(
-        `Worker placement ${identity.sessionId} still has pending workspace recovery`,
-      );
+      throw refusePendingRecovery();
     }
     if (current.state === "failed") {
       const environment = current.environmentId
