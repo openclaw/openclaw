@@ -135,6 +135,10 @@ export function localSlashCommandKeepsDraftInput(name: string): boolean {
   ].includes(name);
 }
 
+export function formatChatSlashCommand(name: string, args?: string): string {
+  return args ? `/${name} ${args}` : `/${name}`;
+}
+
 export function shouldQueueLocalSlashCommand(name: string): boolean {
   return !["stop", "export-session", "steer", "redirect", "new", "fork"].includes(name);
 }

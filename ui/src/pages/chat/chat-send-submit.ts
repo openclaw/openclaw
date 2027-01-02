@@ -566,9 +566,7 @@ async function submitChat(
           );
           recordHistory();
           const resetMode = isChatResetCommand(message);
-          const { previousRecall } = clearComposer(
-            key === "reset" && resetMode !== false ? "draft" : "all",
-          );
+          const { previousRecall } = clearComposer("all");
           const queued = enqueueChatMessage(
             host,
             message,
@@ -581,15 +579,13 @@ async function submitChat(
             return;
           }
           if (fromComposer && key === "reset" && resetMode !== false && !keepsDraftInput) {
-            const submittedPastedTextIds = (draftPolicy?.foldedAttachments ?? attachmentsToSend)
-              .filter(
-                (attachment) =>
-                  isPastedTextAttachment(attachment) &&
-                  !draft.attachments.some((remaining) => remaining.id === attachment.id),
-              )
-              .map((attachment) => attachment.id);
-            if (submittedPastedTextIds.length) {
-              queued.submittedPastedTextIds = submittedPastedTextIds;
+            const pastedText = (draftPolicy?.foldedAttachments ?? attachmentsToSend).filter(
+              (attachment) =>
+                isPastedTextAttachment(attachment) &&
+                !draft.attachments.some((remaining) => remaining.id === attachment.id),
+            );
+            if (pastedText.length) {
+              queued.attachments = pastedText;
             }
           }
           queued.supersededFailureRunId = supersededFailureRunId;

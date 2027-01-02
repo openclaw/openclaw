@@ -25,7 +25,7 @@ import {
 } from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { discardChatAttachmentDataUrls } from "./attachment-payload-store.ts";
-import { readChatCommandTargetAccess } from "./chat-commands.ts";
+import { formatChatSlashCommand, readChatCommandTargetAccess } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatHistoryRequests,
@@ -80,6 +80,7 @@ import { attachmentBatchRejection } from "./components/chat-attachment-admission
 import { formatConnectError } from "./connect-error.ts";
 import { readChatSessionProjectionScope, reduceChatSessionProjection } from "./history-merge.ts";
 import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
+import { isPastedTextAttachment } from "./pasted-text-card.ts";
 import {
   adoptStartedChatRun,
   hasDirectSessionRun,
@@ -113,6 +114,7 @@ export async function sendPreparedChatQueueItem(
   const approvedCommand = options?.target ? queued.localCommandName : undefined;
   if (
     storageMode === "durable" &&
+    !(approvedCommand === "reset" && queued.attachments?.every(isPastedTextAttachment)) &&
     (queued.attachments?.length || queued.attachmentPayload || queued.attachmentStorageError)
   ) {
     const prepared = await prepareQueuedChatPayload(
@@ -229,15 +231,17 @@ export async function sendPreparedChatQueueItem(
         prepared = {
           ...prepared,
           refreshSessions: true,
-          text: prepared.localCommandArgs
-            ? `/${approvedCommand} ${prepared.localCommandArgs}`
-            : `/${approvedCommand}`,
+          text: formatChatSlashCommand(approvedCommand, prepared.localCommandArgs),
         };
       }
       const submitted = trimHumanMentions(prepared.text, prepared.mentions);
       const message = prepared.intent ? prepared.text : submitted.text;
-      const attachments =
+      const preparedAttachments =
         (queued.attachmentPayload ? queued.attachments : prepared.attachments) ?? [];
+      const attachments =
+        approvedCommand === "reset"
+          ? preparedAttachments.filter((attachment) => !isPastedTextAttachment(attachment))
+          : preparedAttachments;
       if (!message && attachments.length === 0) {
         return chatOutboxOwner(host).remove(host, id)
           ? "sent"

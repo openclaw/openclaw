@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
@@ -9,17 +9,25 @@ import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
 } from "./attachment-payload-store.ts";
-import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
+import {
+  createStagedAttachment,
+  reloadChatDocumentStorage,
+} from "./chat-delivery-attachments.test-support.ts";
 import {
   createBrowserAnnotationAttachment,
   findChatSendPayload,
   makeChatHost,
   makeRequestMock,
 } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory, row } from "./chat-outbox-recovery.test-support.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { handleChatAttachmentPaste } from "./components/chat-attachments.ts";
+import {
+  captureDurableChatAttachments,
+  hydrateDurableComposerAttachments,
+} from "./durable-composer-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { beginQueuedMessageEdit, updateQueuedMessageEdit } from "./queued-message-edit.ts";
 
@@ -192,8 +200,6 @@ const registeredPasteCard = (text: string) =>
 it.each([
   { command: "/clear", pasteOnly: false },
   { command: "/reset", pasteOnly: false },
-  { command: "/reset soft\fReview this", pasteOnly: false },
-  { command: "/reset \r:soft Review this", pasteOnly: false },
   { command: "/reset \r:soft Review this", pasteOnly: true },
   { command: "/reset soft\0", pasteOnly: true },
 ])(
@@ -220,7 +226,7 @@ it.each([
   },
 );
 
-it.each([false, true])("consumes only the delivered reset paste (queued: %s)", async (queued) => {
+it("delivers the reset paste without consuming a newer draft", async () => {
   const text = "/reset \r:soft Review this\n\n" + "Meeting notes.\n".repeat(80);
   const card = registeredPasteCard(text);
   const file = createStagedAttachment("reset-sibling");
@@ -231,32 +237,22 @@ it.each([false, true])("consumes only the delivered reset paste (queued: %s)", a
   const host = makeChatHost({
     chatMessage: "",
     chatAttachments: [card, file],
-    chatRunId: queued ? "earlier-run" : null,
     confirmConversationReset,
     requestHandlers: { "chat.send": send, "chat.history": idleChatHistory() },
   });
   const submission = handleSendChat(host);
-  let draining: Promise<unknown> | undefined;
   try {
-    if (queued) {
-      await submission;
-      expect(send).not.toHaveBeenCalled();
-      expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe(text.trimEnd());
-      host.chatRunId = null;
-      draining = resumeStoredChatOutboxes(host);
-    }
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(confirmConversationReset).toHaveBeenCalledOnce();
     expect(findChatSendPayload(host).message).toBe(
       "/reset soft Review this\n\n" + "Meeting notes.\n".repeat(80).trimEnd(),
     );
-    expect(host.chatAttachments.map(({ id }) => id)).toEqual([card.id, file.id]);
+    expect(host.chatAttachments.map(({ id }) => id)).toEqual([file.id]);
     host.chatMessage = "Next draft";
     host.chatAttachments = [...host.chatAttachments, newerCard];
   } finally {
     delivery.resolve({ status: "started" });
     await submission;
-    await draining;
   }
   expect(host.chatMessage).toBe("Next draft");
   expect(host.chatAttachments.map(({ id }) => id)).toEqual([file.id, newerCard.id]);
@@ -265,6 +261,108 @@ it.each([false, true])("consumes only the delivered reset paste (queued: %s)", a
   expect(getChatAttachmentDataUrl(newerCard)).toBe(newerCard.dataUrl);
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
+
+it("keeps a pending reset paste out of a later submission", async () => {
+  const text = "/reset \r:soft Review this\n\n" + "Keep this with its reset.\n".repeat(60);
+  const host = makeChatHost({
+    chatMessage: "",
+    chatAttachments: [registeredPasteCard(text)],
+    chatRunId: "prior-run",
+    confirmConversationReset: async () => false,
+    requestHandlers: {
+      "chat.send": { status: "ok" },
+      "chat.history": idleChatHistory(),
+      "sessions.list": sessionListFixture([], 0),
+    },
+  });
+  await handleSendChat(host);
+  host.chatMessage = "Next draft";
+  await handleSendChat(host);
+  host.chatRunId = null;
+  await resumeStoredChatOutboxes(host);
+  await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
+  expect(findChatSendPayload(host).message).toBe("Next draft");
+  expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+  expect(host.chatAttachments).toHaveLength(1);
+  expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+    "data:text/plain;base64," + Buffer.from(text).toString("base64"),
+  );
+});
+
+it.each(["before", "after", "cancel", "cancel during restore"] as const)(
+  "settles a restored reset without duplicating its paste (%s)",
+  async (order) => {
+    const text = "/reset \r:soft Review this\n\n" + "Keep this with its reset.\n".repeat(60);
+    const source = makeChatHost({
+      chatMessage: "",
+      chatAttachments: [registeredPasteCard(text)],
+      chatRunId: "prior-run",
+      requestHandlers: {},
+    });
+    await handleSendChat(source);
+    const stored = captureDurableChatAttachments(source.chatAttachments);
+    expect(stored).not.toBeNull();
+    const durable = (stored ?? []).map(({ blob, ...metadata }) => {
+      if (!(blob instanceof Blob)) {
+        throw new Error("Expected browser Blob capture");
+      }
+      return { ...metadata, blob };
+    });
+    reloadChatDocumentStorage(source.chatAttachments);
+    const restored = await hydrateDurableComposerAttachments(durable);
+    const restoring = createDeferred<void>();
+    const cancelled = order === "cancel" || order === "cancel during restore";
+    const host = Object.assign(
+      makeChatHost({
+        chatMessage: "",
+        chatAttachments: order === "before" ? restored : [],
+        confirmConversationReset: vi.fn(async () => !cancelled),
+        requestHandlers: {
+          "chat.send": { status: "ok" },
+          "chat.history": idleChatHistory(),
+          "sessions.list": sessionListFixture([], 0),
+        },
+      }),
+      { awaitComposerRestoration: () => restoring.promise },
+    );
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const draining = resumeStoredChatOutboxes(host);
+    try {
+      if (order === "cancel during restore") {
+        await vi.waitFor(() => expect(host.confirmConversationReset).toHaveBeenCalledOnce());
+        expect(host.chatQueue).toHaveLength(1);
+        host.chatMessage = "Saved draft";
+        host.chatAttachments = [pasteCard("Separate saved note")];
+      }
+    } finally {
+      restoring.resolve();
+      await draining;
+    }
+    await vi.waitFor(() => expect(host.chatQueue).toEqual([]));
+    if (cancelled) {
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+      expect(host.chatAttachments).toHaveLength(order === "cancel during restore" ? 2 : 1);
+      if (order === "cancel during restore") {
+        expect(host.chatMessage).toBe("Saved draft");
+        expect(getChatAttachmentDataUrl(host.chatAttachments[0]!)).toBe(
+          pasteCard("Separate saved note").dataUrl,
+        );
+      }
+      expect(getChatAttachmentDataUrl(host.chatAttachments.at(-1)!)).toBe(
+        "data:text/plain;base64," + Buffer.from(text).toString("base64"),
+      );
+      return;
+    }
+    expect(findChatSendPayload(host).message).toBe(
+      "/reset soft Review this\n\n" + "Keep this with its reset.\n".repeat(60).trimEnd(),
+    );
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    if (order === "after") {
+      host.chatAttachments = restored;
+    }
+    expect(host.chatAttachments).toEqual([]);
+  },
+);
 
 it("sends a pasted-text card as the /reset soft message", async () => {
   const pasted = "Carry this note.\n".repeat(80);

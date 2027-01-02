@@ -75,7 +75,6 @@ export function sameQueuedDeliveryVersion(left: ChatQueueItem, right: ChatQueueI
     left.storageScope === right.storageScope &&
     left.asyncQuestionItemId === right.asyncQuestionItemId &&
     left.text === right.text &&
-    JSON.stringify(left.submittedPastedTextIds) === JSON.stringify(right.submittedPastedTextIds) &&
     left.workContextUnavailable === right.workContextUnavailable &&
     JSON.stringify(left.workContext) === JSON.stringify(right.workContext) &&
     stableStringify(left.appContext) === stableStringify(right.appContext) &&
@@ -371,14 +370,6 @@ export function normalizeStoredQueueItem(
     if (fieldValue) {
       item[key] = fieldValue;
     }
-  }
-  const submittedPastedTextIds = entry.submittedPastedTextIds;
-  if (
-    Array.isArray(submittedPastedTextIds) &&
-    submittedPastedTextIds.length > 0 &&
-    submittedPastedTextIds.every((attachmentId) => typeof attachmentId === "string")
-  ) {
-    item.submittedPastedTextIds = submittedPastedTextIds;
   }
   if (entry.routingSessionKey !== undefined) {
     // A malformed recorded target stays distinguishable from a legacy missing target.

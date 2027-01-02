@@ -17,7 +17,6 @@ import {
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import type { executeSlashCommand } from "./chat-command-executor.ts";
 import {
   captureChatCommandTarget,
@@ -27,6 +26,7 @@ import {
   isChatCommandConnectionCurrent,
   isChatCommandTargetCurrent,
   confirmConversationResetForCurrentSession,
+  formatChatSlashCommand,
   requireChatSessionAction,
   type ChatCommandAdmission,
   type ChatCommandDispatchResult,
@@ -46,6 +46,7 @@ import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-sco
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { prepareQueuedChatPayload } from "./chat-send-queue-runtime.ts";
 import {
   isChatResetCommand,
   chatSendHoldReason,
@@ -54,6 +55,7 @@ import {
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { isPastedTextAttachment } from "./pasted-text-card.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
@@ -391,36 +393,43 @@ export async function executeQueuedChatCommand(
       return setCommandState("waiting-idle") ? "blocked" : "stop";
     }
     if (confirmation === "cancelled") {
+      const cancelled = item.attachmentPayload
+        ? await prepareQueuedChatPayload(host, item, outbox.sessionKey, routingSessionKey, route)
+        : item;
+      if (!ownerIsCurrent() || !isChatCommandTargetCurrent(host, resetTarget)) {
+        return "stop";
+      }
+      if (typeof cancelled === "string") {
+        return cancelled === "storage-failed" ? "stop" : "blocked";
+      }
+      const pastedText = cancelled.attachments?.filter(isPastedTextAttachment) ?? [];
+      const composer = composerOwner ? composerOwner.resolveOwner() : host;
+      if (pastedText.length && !composer) {
+        return "blocked";
+      }
+      if (pastedText.length && composer) {
+        await composer.awaitComposerRestoration?.();
+        if (!ownerIsCurrent() || !isChatCommandTargetCurrent(host, resetTarget)) {
+          return "stop";
+        }
+        if (composerOwner && composerOwner.resolveOwner() !== composer) {
+          return "blocked";
+        }
+      }
       if (!chatOutboxOwner(host).remove(host, item.id)) {
         return "stop";
+      }
+      if (pastedText.length && composer) {
+        composer.chatAttachments = [...composer.chatAttachments, ...pastedText];
+        composer.composerDraftChanged?.();
       }
       return "continue";
     }
     const result = await sendAsChatMessage(resetTarget);
-    if (result === "continue" && item.submittedPastedTextIds?.length) {
-      const composer = composerOwner
-        ? composerOwner.resolveOwner()
-        : isChatCommandTargetCurrent(host, resetTarget)
-          ? host
-          : undefined;
-      if (composer) {
-        const submittedIds = new Set(item.submittedPastedTextIds);
-        const consumed = composer.chatAttachments.filter((attachment) =>
-          submittedIds.has(attachment.id),
-        );
-        if (consumed.length) {
-          composer.chatAttachments = composer.chatAttachments.filter(
-            (attachment) => !submittedIds.has(attachment.id),
-          );
-          const retainedIds = composerOwner?.retainedAttachmentIds(consumed);
-          releaseChatAttachmentPayloads(
-            consumed.filter((attachment) => !retainedIds?.has(attachment.id)),
-          );
-          composer.composerDraftChanged?.();
-        }
-      }
-    }
-    if (result === "continue" && isChatResetCommand(item.text)) {
+    if (
+      result === "continue" &&
+      isChatResetCommand(formatChatSlashCommand(commandName, item.localCommandArgs)) === true
+    ) {
       releaseLaterPositions();
     }
     return result;
