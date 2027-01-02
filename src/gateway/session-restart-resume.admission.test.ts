@@ -238,6 +238,15 @@ it.each([
     },
   },
   {
+    name: "channel with the answered message",
+    route: { channel: "slack", to: "channel:D1", accountId: "default", replyToId: "1.1" },
+    expected: {
+      deliver: undefined,
+      restartReplyToId: "1.1",
+      deliveryContext: { channel: "slack", to: "channel:D1", accountId: "default" },
+    },
+  },
+  {
     name: "internal",
     route: { channel: "webchat" },
     expected: { deliver: false, deliveryContext: { channel: "webchat", to: "agent:main:main" } },
@@ -295,9 +304,11 @@ it.each([
       expect(resume, JSON.stringify(warn.mock.calls)).toHaveBeenCalledOnce();
       const options = resume.mock.calls[0]![1];
       expect(options.expectedTarget?.deliveryContext).toMatchObject({ to: "telegram:456" });
-      expect({ deliver: options.deliver, deliveryContext: options.deliveryContext }).toEqual(
-        expected,
-      );
+      expect({
+        deliver: options.deliver,
+        restartReplyToId: options.restartReplyToId,
+        deliveryContext: options.deliveryContext,
+      }).toEqual(expected);
     } finally {
       resume.mockRestore();
     }
@@ -463,9 +474,37 @@ it.each(["interrupted", "earlier"] as const)(
     }),
 );
 
-it.each(["gateway", "channel-owner"] as const)(
-  "saves a %s sender's access when an approved opening message is committed by its recorder",
-  (kind) =>
+const answered = {
+  originatingChannel: "slack",
+  originatingReplyToMode: "first",
+  messageId: "1.1",
+  recoveryRoute: { channel: "slack", to: "channel:D1", accountId: "default" },
+} as const;
+
+it.each([
+  { kind: "gateway", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "web chat", source: {} },
+  { kind: "channel-owner", chat: "a first-reply thread", source: answered, replyToId: "1.1" },
+  {
+    kind: "channel-owner",
+    chat: "a message quoting an older one",
+    source: { ...answered, originatingReplyToId: "0.9" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a channel without reply threads",
+    source: { ...answered, originatingReplyToMode: "off" },
+  },
+  {
+    kind: "channel-owner",
+    chat: "a turn that already resumed once",
+    source: { ...answered, messageId: undefined },
+    resumedReplyToId: "1.1",
+    replyToId: "1.1",
+  },
+] as const)(
+  "saves a $kind sender's access and reply target when an approved opening message from $chat is committed by its recorder",
+  ({ kind, source, replyToId, resumedReplyToId }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       const cfg = restartConfig();
       setRuntimeConfigSnapshot(cfg);
@@ -540,6 +579,12 @@ it.each(["gateway", "channel-owner"] as const)(
         followupRun.operatorAuthority = operatorAuthority;
         followupRun.originatingChannel = "webchat";
         followupRun.toolsAllow = ["read"];
+        Object.assign(followupRun, source);
+        if (resumedReplyToId) {
+          Object.assign(followupRun.run, {
+            internalEventExecution: { restartRequester: { replyToId: resumedReplyToId } },
+          });
+        }
         await createReplyInputAdmission({
           ...target,
           followupRun,
@@ -557,6 +602,9 @@ it.each(["gateway", "channel-owner"] as const)(
             sourcePolicy: { toolsAllow: ["read"] },
           },
         });
+        expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart?.route).toEqual(
+          "recoveryRoute" in source ? { ...source.recoveryRoute, replyToId } : undefined,
+        );
       } finally {
         rpc.cleanup();
         resetGlobalHookRunner();

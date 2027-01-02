@@ -423,6 +423,15 @@ it.for([
     notices: [NOTE],
   },
   {
+    name: "a Slack direct message answered in the thread of its first reply",
+    sessionKey: MAIN,
+    source: slackOwner,
+    route: { channel: "slack", to: "user:U1" },
+    saved: { route: { ...slackDm, replyToId: "100.1" } },
+    sentTo: { channel: "slack", to: "user:U1", threadId: undefined, replyToId: "100.1" },
+    notices: [NOTE],
+  },
+  {
     name: "a Slack direct message outside the session's last thread",
     sessionKey: MAIN,
     source: slackOwner,
