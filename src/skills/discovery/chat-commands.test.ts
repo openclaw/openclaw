@@ -148,10 +148,29 @@ describe("skill commands", () => {
 
   it("expands positional bundle arguments once and preserves the original argument string", () => {
     const command: SkillCommandSpec = { ...makeCommand("diffdocs"), bundleFormat: "claude" };
-    const promptTemplate = "Compare $ARGUMENTS[0] against $ARGUMENTS[1].";
-    expect(expand("/diffdocs old.md new.md", [{ ...command, promptTemplate }]).body).toBe(
-      "Compare old.md against new.md.",
-    );
+    for (const [args, expected] of [
+      ["old.md new.md", "Compare old.md against new.md."],
+      [
+        String.raw`C:\docs\old.md D:\docs\new.md`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+      [
+        String.raw`"C:\docs\old.md" "D:\docs\new.md"`,
+        String.raw`Compare C:\docs\old.md against D:\docs\new.md.`,
+      ],
+    ]) {
+      for (const invocation of ["/diffdocs", "/skill diffdocs"]) {
+        for (const template of [
+          "Compare $ARGUMENTS[0] against $ARGUMENTS[1].",
+          "Compare $0 against $1.",
+        ]) {
+          const promptTemplate = `${template}\n$ARGUMENTS`;
+          expect(expand(`${invocation} ${args}`, [{ ...command, promptTemplate }]).body).toBe(
+            `${expected}\n${args}`,
+          );
+        }
+      }
+    }
     const args = '"old $1.md" new\\ file.md "" #123';
     expect(
       expand(`/skill diffdocs ${args}`, [
