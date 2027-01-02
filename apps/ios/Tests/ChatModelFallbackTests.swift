@@ -32,6 +32,15 @@ final class ChatModelFallbackTests: XCTestCase {
         var replay = route
         replay.idempotencyKey = nil
         let switchModel = try self.notice(to: "anthropic/claude-sonnet-4", reason: "timeout", id: "switch")
+        let choices = ["openai/gpt-4o", "anthropic/claude-sonnet-4"].map { ref in
+            OpenClawChatModelChoice(
+                modelID: ref, name: "Review", provider: String(ref.prefix { $0 != "/" }), contextWindow: nil)
+        }
+        XCTAssertEqual(
+            switchModel.modelFallback?.label(choices: choices),
+            "Model: openai/gpt-4o → anthropic/claude-sonnet-4")
+        let routed = try self.notice(to: "router/anthropic/claude-sonnet-4")
+        XCTAssertEqual(routed.modelFallback?.label(choices: [choices[1]]), "Model: GPT-4o → Review")
         let restore = try self.notice(
             from: "anthropic/claude-sonnet-4", to: "openai/gpt-4o", reason: nil, phase: "restored", id: "back")
         let next = try self.notice(id: "next", run: "other")
@@ -55,6 +64,42 @@ final class ChatModelFallbackTests: XCTestCase {
         guard rows.count == 6, case let .message(answer) = rows[1] else { return XCTFail("Missing reply") }
         XCTAssertEqual(answer.content.first?.text, "Done")
         XCTAssertEqual(OpenClawChatViewModel.dedupeMessages([route, replay]).count, 1)
+    }
+
+    func testAnIdleReturnShowsOneLinePerRequest() throws {
+        func reply(_ id: String, before: Int?) -> String {
+            let size = before.map { #","promptTokensBefore":\#($0)"# } ?? ""
+            return #"{"role":"assistant","provider":"openai","model":"gpt-4o","content":"\#(id)","#
+                + #""usage":{"input":10,"contextUsage":{"state":"available","promptTokens":59000,"totalTokens":59100}},"#
+                + #""__openclaw":{"id":"\#(id)","contextHandoff":{"omitted":40,"idle":true\#(size)}}}"#
+        }
+        let rows = [
+            #"{"role":"user","content":"Hello again","__openclaw":{"id":"ask"}}"#,
+            reply("first", before: 212_000),
+            #"{"role":"user","content":"Faster","__openclaw":{"id":"steer","steerTargetRunId":"run"}}"#,
+            reply("second", before: 212_000),
+            #"{"role":"user","content":"photo.png","__openclaw":{"id":"late","lateMedia":true}}"#,
+            reply("retry", before: 212_000),
+            #"{"role":"user","content":"And now?","__openclaw":{"id":"next"}}"#,
+            reply("third", before: nil),
+            #"{"role":"assistant","content":"Plain","__openclaw":{"id":"plain","contextHandoff":{"omitted":4}}}"#,
+            #"{"role":"system","content":"Compaction","__openclaw":{"id":"summary","kind":"compaction","#
+                + #""idle":true,"tokensBefore":180000,"tokensAfter":42000}}"#,
+        ]
+        let decoded = try JSONDecoder().decode(
+            [OpenClawChatMessage].self, from: Data("[\(rows.joined(separator: ","))]".utf8))
+        let saved = try JSONDecoder().decode([OpenClawChatMessage].self, from: JSONEncoder().encode(decoded))
+        for messages in [decoded, saved] {
+            let built = ChatTranscriptRow.build(from: messages)
+            let lines = built.enumerated().compactMap { index, row -> String? in
+                guard case let .historyDivider(line) = row else { return nil }
+                return "\(index) " + [line.label, line.metric].compactMap(\.self).joined(separator: " · ")
+            }
+            XCTAssertEqual(
+                lines,
+                ["1 Idle compacted · 212k → 59k tokens", "8 Idle compacted", "11 Idle compacted · 180k → 42k tokens"])
+            XCTAssertEqual(Set(built.map(\.id)).count, built.count)
+        }
     }
 
     func testOnlyCompleteAssistantNoticesReplaceProse() throws {

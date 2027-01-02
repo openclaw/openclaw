@@ -11,10 +11,14 @@ import {
 import { findSessionControllerOperationByRunId } from "../../../sessions/session-controller.queries.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { reconcileRetiredSubagentCancellation } from "../completion/subagent-completion-admission.store.js";
+import { matchesSubagentChildSessionIdentity } from "./subagent-child-owner-match.js";
 import { hasSubagentKill } from "./subagent-control-kill-intent.js";
 import { isDeliverySuspended } from "./subagent-delivery-state.js";
 import { deliverLateExecCompletion } from "./subagent-late-exec-completion.js";
-import { SUBAGENT_ENDED_REASON_ERROR } from "./subagent-lifecycle-events.js";
+import {
+  SUBAGENT_ENDED_REASON_ERROR,
+  SUBAGENT_GATEWAY_STOPPED_ERROR,
+} from "./subagent-lifecycle-events.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { emitSubagentProgressEndedHook } from "./subagent-registry-completion.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
@@ -590,7 +594,7 @@ export async function terminateLiveSubagentsForShutdown(
       await completeSubagentRunAttempt(subagentLifecycleController, {
         runId: entry.runId,
         reason: SUBAGENT_ENDED_REASON_ERROR,
-        outcome: { status: "error", error: "Gateway stopped" },
+        outcome: { status: "error", error: SUBAGENT_GATEWAY_STOPPED_ERROR },
         triggerCleanup: false,
         suppressSessionEffects: true,
       });
@@ -598,8 +602,11 @@ export async function terminateLiveSubagentsForShutdown(
   );
 }
 
-export function findRestartRetainedSubagentRun(childSessionKey: string) {
-  const entry = latestSubagentRun(getSubagentRunsForChildSession(childSessionKey));
+export function findRestartRetainedSubagentRun(childSessionKey: string, interruptedRunId?: string) {
+  const entry = latestSubagentRun(
+    getSubagentRunsForChildSession(childSessionKey),
+    (run) => !interruptedRunId || isSameSubagentRunOwner(subagentRuns.get(interruptedRunId), run),
+  );
   if (!entry) {
     return undefined;
   }
@@ -619,17 +626,22 @@ export function findRestartRetainedSubagentRun(childSessionKey: string) {
 export async function adoptRestartRetainedSubagentRun(params: {
   childSessionKey: string;
   runId: string;
+  interruptedRunId?: string;
   sessionEntry?: SubagentRunRecord["childSessionIdentity"];
   gatewayContextResolver?: GatewayContextResolver;
   assertCurrent?: () => void;
 }): Promise<boolean> {
-  const retained = findRestartRetainedSubagentRun(params.childSessionKey);
-  if (!retained) {
+  const retained = findRestartRetainedSubagentRun(params.childSessionKey, params.interruptedRunId);
+  if (
+    !retained ||
+    (params.sessionEntry && !matchesSubagentChildSessionIdentity(retained, params.sessionEntry))
+  ) {
     return false;
   }
   return subagentRunManager.replaceSubagentRunAfterSteer({
     previousRunId: retained.runId,
     nextRunId: params.runId,
+    toolsAllow: retained.toolsAllow,
     expected: retained,
     allowEndedSource: isYieldedSubagentRun(retained),
     refreshCompletionAuthority: true,
@@ -640,8 +652,11 @@ export async function adoptRestartRetainedSubagentRun(params: {
   });
 }
 
-export async function settleRestartRetainedSubagentRun(childSessionKey: string): Promise<void> {
-  const entry = findRestartRetainedSubagentRun(childSessionKey);
+export async function settleRestartRetainedSubagentRun(
+  childSessionKey: string,
+  interruptedRunId?: string,
+): Promise<void> {
+  const entry = findRestartRetainedSubagentRun(childSessionKey, interruptedRunId);
   if (!entry) {
     return;
   }
@@ -669,6 +684,11 @@ export async function activateSubagentRegistry(
   activeGatewayContextResolver = resolveGatewayContext()?.resolveGatewayContext;
   bindGatewayContextResolver(subagentRuns, activeGatewayContextResolver);
   await subagentRestorer.activate();
+  for (const entry of subagentRuns.values()) {
+    if (entry.requesterSettleWake) {
+      subagentLifecycleController.markRequesterSettleWakeRestored(entry);
+    }
+  }
   if (subagentRuns.size > 0) {
     subagentSweeper.start();
     scheduleSubagentRegistrySweep({ delayMs: 0 });

@@ -1,7 +1,18 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { hasDiagnosticTracePropagationConsumer } from "../infra/diagnostic-trace-propagation.js";
+import type { SkillUsagePath } from "../skills/types.js";
 
 const deliveredFingerprints = new WeakMap<object, string>();
+type SkillReadIdentity = { name: string; filePath: string; usage?: SkillUsagePath };
+const skillReadIdentities = new WeakMap<object, SkillReadIdentity>();
+
+export function rememberSkillReadIdentity(result: object, identity: SkillReadIdentity): void {
+  skillReadIdentities.set(result, identity);
+}
+
+export function getSkillReadIdentity(result: unknown) {
+  return result && typeof result === "object" ? skillReadIdentities.get(result) : undefined;
+}
 
 export function rememberSkillInstructionDelivery(
   result: object,

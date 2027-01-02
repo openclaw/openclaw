@@ -2,6 +2,7 @@ import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-fact
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { readRetainedAgentDeletionsFromDatabase } from "./agent-deletion-journal.read.js";
 import { readAgentDatabasePreflightTargets } from "./openclaw-agent-db-registry.read.js";
+import { WITHDRAWN_STATE_SCHEMA_VERSION } from "./openclaw-schema-versions.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import { inspectOpenClawStateOwnershipFromDatabase } from "./openclaw-state-ownership.js";
 import type {
@@ -21,7 +22,8 @@ export const stateBootstrapReadOperations = {
     }
     const { version, minReader } = facts;
     const requiredVersion =
-      input.purpose === "runtime" && input.supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION
+      version === WITHDRAWN_STATE_SCHEMA_VERSION ||
+      (input.purpose === "runtime" && input.supportedVersion === OPENCLAW_STATE_SCHEMA_VERSION)
         ? minReader
         : version;
     const inspection: StateSchemaInspection = {
@@ -38,6 +40,7 @@ export const stateBootstrapReadOperations = {
         path: input.pathname,
         foundVersion: version,
         supportedVersion: input.supportedVersion,
+        ...(version > input.supportedVersion && minReader < version && { readerFloor: minReader }),
       });
     }
     if (input.scope !== "state") {

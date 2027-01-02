@@ -15,6 +15,7 @@ import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
+import { readModelPromptProjection } from "../../sessions/user-turn-transcript.message.js";
 import { createTestUserTurnTranscriptTarget } from "../../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -31,6 +32,7 @@ import { steerActiveSessionWithOptionalDeliveryWait } from "../embedded-agent-ru
 import { createUserTranscriptContextRegistry } from "../embedded-agent-runner/run/attempt-user-transcript-context-registry.js";
 import { materializeProviderContext } from "../embedded-agent-runner/run/images.js";
 import { buildSystemUpdateMessage } from "../embedded-agent-runner/run/runtime-context-prompt.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   INTERNAL_RUNTIME_CONTEXT_BEGIN,
@@ -563,6 +565,56 @@ it("replays a steered document attachment with the bytes the model first saw", a
     ).toMatchObject({ message: { content: edited, idempotencyKey: "steer-document:user" } });
     const replayed = JSON.stringify(replayRequests[0]!.messages);
     expect(replayed.slice(0, firstMessages.length - 1)).toBe(firstMessages.slice(0, -1));
+  });
+});
+
+it("continues with a steered message saved while the transcript index is rebuilding", async () => {
+  await withOpenClawTestState({ label: "steered-during-index-rebuild" }, async (state) => {
+    const target = {
+      agentId: "main",
+      sessionId: "steered-during-rebuild",
+      sessionKey: "agent:main:steered-during-rebuild",
+      storePath: join(state.agentDir("main"), "openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
+    const sessionManager = await SessionManager.openAsync(target, state.workspaceDir);
+    await sessionManager.appendMessageAsync({
+      role: "user",
+      content: "Earlier question",
+      timestamp: 1,
+    });
+    await sessionManager.appendMessageAsync(
+      createAssistant(testModel, [
+        { type: "thinking", thinking: "Earlier thought", thinkingSignature: "rejected" },
+        textBlock("Earlier answer"),
+      ]),
+    );
+    const held = holdInitialRequest("Both requests handled");
+    const { session } = await createTestSession({ sessionManager });
+    const contexts = installTranscriptBoundary(session, { sessionVersion: 4, timezone: "UTC" });
+    installModelPromptProjection({
+      session,
+      transcriptPrompt: "",
+      shouldCapturePrompt: () => true,
+      getUserTranscriptContexts: () => contexts.list(),
+    });
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: "Also check the garden.", idempotencyKey: "steer-rebuild:user", timestamp: 2 },
+      target: { ...target, sessionEntry: { sessionId: target.sessionId, updatedAt: 1 } },
+    });
+    await withHeldPrompt(session, held, async (queue) => {
+      await queue("Also check the garden.", { userTurnTranscriptRecorder: recorder });
+      await expect(
+        repairRejectedThinkingReplayInSessionManager({ sessionManager }),
+      ).resolves.toMatchObject({ repaired: true });
+    });
+    expect(session.messages.at(-1)).toMatchObject({ role: "assistant", stopReason: "stop" });
+    expect(held.requests).toHaveLength(2);
+    expect(session.getLastAssistantText()).toBe("Both requests handled");
+    expect(recorder.getAdmissionReceipt()).toMatchObject({ role: "user" });
+    expect(readModelPromptProjection(recorder.getPersistedMessage?.())).toBe(
+      "Also check the garden.",
+    );
   });
 });
 

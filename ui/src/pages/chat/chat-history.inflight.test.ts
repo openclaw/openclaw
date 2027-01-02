@@ -81,6 +81,7 @@ function activeSnapshot(
 
 it.each([
   ["waiting_for_model", "First result.", "slot"],
+  ["provisioning_environment", "", "device"],
   ["waiting_for_state", "", undefined],
 ] as const)("restores %s without a retry or a new run", async (phase, text, waitReason) => {
   const history = activeSnapshot("run-live", text);
@@ -806,6 +807,33 @@ describe("chat history run ownership recovery", () => {
     });
   });
 
+  it("follows the only replacement run before it has a stream snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("resumed");
+    expect(renderedText(state)).not.toContain("The old response.");
+    assistant(state, "resumed", "Continuing the review.");
+    expect(state.chatStream).toBe("Continuing the review.");
+  });
+
+  it("does not guess the replacement from concurrent runs without a snapshot", async () => {
+    const next = activeHistory("resumed");
+    next.sessionInfo!.sessionId = "same-session";
+    next.sessionInfo!.activeRunIds = ["resumed", "other"];
+    delete next.inFlightRun;
+    const { state } = await loadMissedTerminal(next);
+
+    await loadChatHistory(state);
+
+    expect(state.chatRunId).toBe("run-missed-terminal");
+    expect(state.chatStream).toBe("The old response.");
+  });
+
   it("recovers stale Stop ownership from a fresh delta without aborting the replacement run", async () => {
     const replacement = activeSnapshot("run-current", "The current response.");
     replacement.sessionInfo!.sessionId = "same-session";
@@ -992,7 +1020,6 @@ it("reconciles cached identical steers by send identity after reload", async () 
     buildLocalUserMessage({
       text: "Keep going",
       runId: sendId,
-      steerTargetRunId: runId,
       createdAt: 1,
       sender: { id: "owner" },
     }),

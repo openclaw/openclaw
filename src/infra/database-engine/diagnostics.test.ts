@@ -409,7 +409,7 @@ describe("physical store diagnostics", () => {
       pending: OPENCLAW_STATE_SCHEMA_VERSION - 25,
       issue: "Schema migrations pending",
     },
-    { version: OPENCLAW_STATE_SCHEMA_VERSION + 1, pending: 0, issue: "newer than supported" },
+    { version: OPENCLAW_STATE_SCHEMA_VERSION + 2, pending: 0, issue: "newer than supported" },
   ])(
     "preserves readable state schema $version when port admission refuses it",
     async ({ version, pending, issue }) => {
@@ -475,8 +475,8 @@ describe("physical store diagnostics", () => {
     },
     {
       name: "newer content marker",
-      sql: `UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION + 1}' WHERE state_key = 'state.schema.contentVersion'`,
-      version: OPENCLAW_STATE_SCHEMA_VERSION + 1,
+      sql: `UPDATE config_machine_state SET value_json = '${OPENCLAW_STATE_SCHEMA_VERSION + 2}' WHERE state_key = 'state.schema.contentVersion'`,
+      version: OPENCLAW_STATE_SCHEMA_VERSION + 2,
     },
     {
       name: "mismatched metadata version",

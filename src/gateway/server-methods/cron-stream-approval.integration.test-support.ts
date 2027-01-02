@@ -94,7 +94,6 @@ export async function withStreamApprovalFixture(
     sandbox?: boolean;
     turnSourceChannel?: string;
     controlUiAdmin?: boolean;
-    recoverableRequester?: boolean;
     personalChat?: "source" | "edit";
     personalRequester?: { id: string; email: string };
   } = {},
@@ -249,9 +248,6 @@ export async function withStreamApprovalFixture(
       setRuntimeConfigSnapshot(config);
     }
     fixture.context.getRuntimeConfig = () => config;
-    if (options.recoverableRequester === false) {
-      requester.client.authPolicy = undefined;
-    }
     const liveRequester = expectDefined(
       await prepareGatewayOperatorRunAuthority({
         client: expectDefined(captureAgentTurnPrincipal(requester.client), "requester principal"),

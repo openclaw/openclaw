@@ -21,12 +21,12 @@ export async function observeGatewayConnectionWork(releases: Promise<void>[] = [
       const register = kernel.connectionWork.registerConnection.bind(kernel.connectionWork);
       const registration = vi
         .spyOn(kernel.connectionWork, "registerConnection")
-        .mockImplementation((close) => {
+        .mockImplementation((close, connId) => {
           const key = Symbol("gateway connection");
           const released = createDeferredCore();
           connections.add(key);
           releases.push(released.promise);
-          const release = register(close);
+          const release = register(close, connId);
           return () => {
             release();
             connections.delete(key);

@@ -1,6 +1,7 @@
 import { buildControlUiFocusPath } from "@openclaw/session-url-contract";
-import { merge } from "solid-js";
+import { createMemo, createSignal, lazyModule, merge } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { availableLinkReaders } from "../../app/link-reader-routing.ts";
 import "./components/chat-details.tsx";
 import { isDesktopPanelAvailable } from "../../app/panel-availability.ts";
@@ -21,7 +22,8 @@ import { renderSidebarRegion } from "./chat-pane-sidebar-layout.ts";
 import { workspaceLinkPresentation } from "./chat-pane-workspace-links.ts";
 import { hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import { createChatToolIcons, type PluginToolIcons } from "./chat-tool-icon-controller.ts";
+import type { PluginToolIcons } from "./chat-tool-icon-controller.ts";
+import { disclosureIcons } from "./chat-tool-icon-demand.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { getChatComposerState } from "./components/chat-composer-state.ts";
@@ -51,6 +53,8 @@ import {
   type SidebarLayout,
   type SidebarSlotId,
 } from "./sidebar-layout.ts";
+
+const loadToolIcons = lazyModule(() => import("./chat-tool-icon-controller.ts"));
 
 type ChatPaneLayoutRenderParams = {
   state: ChatPageHost;
@@ -92,12 +96,42 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
   private toolIcons?: PluginToolIcons;
 
   mountToolIcons(readGateway: () => unknown): void {
-    this.toolIcons = createChatToolIcons(() => {
+    const readSource = () => {
       readGateway();
       return {
         context: this.context,
         session: this.state && !this.history.catalogHost ? this.resolveChatReadTarget() : undefined,
       };
+    };
+    const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
+    const live = () => this.presentation.documentVisible && this.conversationPresented;
+    const icons = createMemo(() => source()?.createChatToolIcons(readSource, { pane: this, live }));
+    const cached = (name: string) => icons()?.get(name, "cached");
+    this.toolIcons = disclosureIcons(cached, () => {
+      const scope = this.captureConnectionScope();
+      const { session } = readSource();
+      if (!scope || !session || !live()) {
+        return undefined;
+      }
+      const reader = gatewayPresentationScope(scope.context.gateway);
+      const request = async (name: string) => {
+        const module = await loadToolIcons();
+        if (this.isConnectionScopeCurrent(scope)) {
+          setSource(module);
+          await Promise.resolve();
+          const target = readSource().session;
+          if (
+            this.isConnectionScopeCurrent(scope) &&
+            gatewayPresentationScope(scope.context.gateway) === reader &&
+            target?.sessionKey === session.sessionKey &&
+            target.agentId === session.agentId &&
+            live()
+          ) {
+            icons()?.get(name, "open");
+          }
+        }
+      };
+      return (name: string) => void request(name).catch(() => {});
     });
   }
   desktopFocus: {
@@ -234,7 +268,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         (this.inputRegion === "dock" &&
           !this.subagentReader &&
           this.context.assistantDock?.homeOpen)
-          ? this.mobileChatActivities(state, selectedSession, chatProps)
+          ? this.mobileChatActivities(chatProps)
           : undefined,
       mobileKeyboardVisible: mobileHost?.keyboardVisible,
       onComposerEditingChange: mobileHost?.onComposerEditingChange,
@@ -272,7 +306,11 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       pluginToolIcons: this.toolIcons,
       presented: {
         owner: this.element,
-        isPresented: () => (this.active || Boolean(this.subagentReader)) && this.presented,
+        isPresented: () =>
+          (this.active ||
+            Boolean(this.subagentReader) ||
+            this.element.hasAttribute("data-outgoing")) &&
+          this.presented,
       },
       progressCardVisibility: panePresentation,
       transcriptVisible: slotPresentation("conversation"),

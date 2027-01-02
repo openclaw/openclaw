@@ -2,7 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { configureAiTransportHost } from "../host.js";
-import { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  type AudioContent,
+  type ProviderContext,
+} from "../provider-types.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
@@ -423,6 +428,37 @@ describe("google-interactions provider", () => {
     },
   );
 
+  it.each([
+    [401, "no_service", "gateway_credential_missing"],
+    [403, "not_in_session", "gateway_provider_not_in_session"],
+    [401, "authentication_error", "401"],
+    [503, "no_service", "503"],
+  ] as const)("projects a verbose message-only response (%i, %s)", async (status, error, code) => {
+    const fetchMock = mockError(status, () => ({
+      details: "setup instructions ".repeat(250),
+      error,
+    }));
+    const result = await interactionResult("synthetic-token");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorBody).toBeUndefined();
+    expect(result.errorMessage).toContain("[truncated]");
+    expect(result.errorMessage).not.toContain(error);
+    expect(result.errorCode).toBe(code);
+  });
+
+  it("leaves a fully redacted message-only response opaque", async () => {
+    mockError(401, () => ({
+      api_key: "synthetic-private-canary",
+      details: "setup instructions ".repeat(250),
+      error: "no_service",
+    }));
+    const result = await interactionResult("synthetic-token");
+    expect(result.errorCode).toBe("401");
+    expect(result.errorMessage).toContain("[Malformed diagnostic JSON redacted]");
+    expect(JSON.stringify(result)).not.toContain("synthetic-private-canary");
+  });
+
   it("preserves failed response status, body and Retry-After for host cooldown", async () => {
     vi.stubGlobal(
       "fetch",
@@ -619,6 +655,88 @@ describe("google-interactions provider", () => {
     expect(result.stopReason).toBe("error");
     expect(result.errorCode).toBe("400");
     expect(result.errorType).toBeUndefined();
+  });
+
+  it.each([
+    ["direct", streamGoogleInteractions],
+    ["simple", streamSimpleGoogleInteractions],
+  ] as const)("sends and replays %s audio in user block order", async (_, stream) => {
+    const fetchMock = mockSse(
+      'data: {"event_type":"step.delta","delta":{"type":"text","text":"Heard it"}}\n\n' +
+        completedSse(),
+    );
+    const wav: AudioContent = { type: "audio", mimeType: "audio/wav", data: "UklGRgQAAABXQVZF" };
+    const mp3: AudioContent = { type: "audio", mimeType: "audio/mpeg", data: "SUQzBAAAAAAAFA==" };
+    const image = { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgo=" };
+    const caption = { type: "text" as const, text: "Compare these" };
+    const tail = { type: "text" as const, text: "Which is louder?" };
+    const projected: ProviderContext = {
+      messages: [{ role: "user", timestamp: 0, content: [caption, wav, image, mp3, tail] }],
+    };
+    const options = {
+      apiKey: "test-key",
+      [PROVIDER_MODEL_INPUT]: ["text", "image", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => projected,
+    } satisfies GoogleInteractionsOptions;
+    const model = makeInteractionsModel();
+    const answer = await stream(model, basicContext, options).result();
+    expect(answer.stopReason).toBe("stop");
+    const first = {
+      type: "user_input",
+      content: [
+        caption,
+        { type: "audio", mime_type: "audio/wav", data: wav.data },
+        { type: "image", mime_type: "image/png", data: image.data },
+        { type: "audio", mime_type: "audio/mp3", data: mp3.data },
+        tail,
+      ],
+    };
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({ input: [first] });
+    const next = { role: "user" as const, timestamp: 2, content: "Explain" };
+    projected.messages.push(answer, next);
+    const replay = { messages: [...basicContext.messages, answer, next] };
+    expect((await stream(model, replay, options).result()).stopReason).toBe("stop");
+    expect(requestJson(fetchMock.mock.calls[1]?.[1]?.body)).toMatchObject({
+      store: false,
+      input: [
+        first,
+        { type: "model_output", content: [{ type: "text", text: "Heard it" }] },
+        { type: "user_input", content: [{ type: "text", text: "Explain" }] },
+      ],
+    });
+  });
+
+  it("skips undeclared audio handoffs and omits unsupported audio without losing text", async () => {
+    const fetchMock = mockSse(completedSse());
+    const caption = { type: "text" as const, text: "Caption" };
+    const handoff = vi.fn(async (): Promise<ProviderContext> => ({
+      messages: [
+        {
+          role: "user",
+          timestamp: 0,
+          content: [
+            { type: "audio", mimeType: "audio/ogg", data: "T2dnUw==" },
+            caption,
+            { type: "audio", mimeType: "audio/wav", data: " " },
+          ],
+        },
+      ],
+    }));
+    const options = { apiKey: "test-key", [PROVIDER_CONTEXT_HANDOFF]: handoff };
+    const model = makeInteractionsModel();
+    await streamGoogleInteractions(model, basicContext, options).result();
+    expect(handoff).not.toHaveBeenCalled();
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toMatchObject({
+      input: [{ type: "user_input", content: [{ type: "text", text: "Hello" }] }],
+    });
+    await streamGoogleInteractions(model, basicContext, {
+      ...options,
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+    }).result();
+    const omitted = { type: "text", text: "(audio omitted: expected WAV or MP3 audio)" };
+    expect(requestJson(fetchMock.mock.calls[1]?.[1]?.body)).toMatchObject({
+      input: [{ type: "user_input", content: [omitted, caption, omitted] }],
+    });
   });
 
   it.each(
@@ -1017,6 +1135,8 @@ describe("google-interactions provider", () => {
     const cases: Array<{
       frames: string[];
       content: AssistantMessage["content"];
+      textDeltas?: [string, boolean][];
+      seededTool?: boolean;
       toolUse?: boolean;
     }> = [
       {
@@ -1027,6 +1147,8 @@ describe("google-interactions provider", () => {
           'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_99","name":"search","arguments":{"q":"gemini"}}}\n\n',
         ],
         toolUse: true,
+        seededTool: true,
+        textDeltas: [["Reasoning about tool...", true]],
         content: [
           {
             type: "thinking",
@@ -1046,7 +1168,18 @@ describe("google-interactions provider", () => {
           'data: {"event_type":"step.start","step":{"type":"model_output","content":[{"type":"text","text":"Hello"}]}}\n\n',
           'data: {"event_type":"step.delta","delta":{"type":"text","text":" world"}}\n\n',
         ],
+        textDeltas: [
+          ["Hello", true],
+          [" world", false],
+        ],
         content: [{ type: "text", text: "Hello world" }],
+      },
+      {
+        frames: [
+          'data: {"event_type":"step.delta","delta":{"type":"thought_summary","text":"live"}}\n\n',
+        ],
+        textDeltas: [["live", false]],
+        content: [{ type: "thinking", thinking: "live" }],
       },
       {
         frames: [
@@ -1083,6 +1216,7 @@ describe("google-interactions provider", () => {
         frames: [
           'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_exec_1","name":"exec","arguments":{"target":9223372036854775807}}}\n\n',
         ],
+        seededTool: true,
         toolUse: true,
         content: [
           {
@@ -1094,14 +1228,29 @@ describe("google-interactions provider", () => {
         ],
       },
     ];
-    for (const { frames, content, toolUse } of cases) {
+    for (const { frames, content, textDeltas, toolUse, seededTool } of cases) {
       mockSse(
         frames.join("") +
           'data: {"event_type":"step.stop"}\n\n' +
           completedSse({ status: toolUse ? "requires_action" : "completed" }) +
           "data: [DONE]\n\n",
       );
-      const result = await interactionResult("test-key");
+      const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-key",
+      });
+      const deltas = [];
+      const toolStarts = [];
+      for await (const event of stream) {
+        if (event.type === "toolcall_start") {
+          toolStarts.push(event.buffered === true);
+        }
+        if (event.type === "text_delta" || event.type === "thinking_delta") {
+          deltas.push([event.delta, event.buffered === true]);
+        }
+      }
+      expect(deltas).toEqual(textDeltas ?? []);
+      expect(toolStarts).toEqual(toolUse ? [seededTool === true] : []);
+      const result = await stream.result();
       expect(result.content).toEqual(content);
       expect(result.stopReason).toBe(toolUse ? "toolUse" : "stop");
       const toolCall = result.content.find((block): block is ToolCall => block.type === "toolCall");
@@ -1224,15 +1373,49 @@ describe("google-interactions provider", () => {
     expect(result.content).toEqual([{ type: "text", text: "Hello" }]);
   });
 
+  const textFrame = (index: number, value: string) =>
+    `data: ${JSON.stringify({ event_type: "step.delta", index, delta: { type: "text", text: value } })}\n\n`;
+
+  it("releases an open Interactions response without consuming buffered steps after abort", async () => {
+    const controller = new AbortController();
+    const cancel = vi.fn();
+    const frames =
+      `data: ${JSON.stringify({ event_type: "step.start", step: { type: "model_output", content: [] } })}\n\n` +
+      textFrame(0, "first") +
+      textFrame(1, "late") +
+      completedSse() +
+      "data: [DONE]\n\n";
+    const body = makeStallingStream([new TextEncoder().encode(frames)], cancel);
+    mockSse(body);
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+      signal: controller.signal,
+    });
+    const events: string[] = [];
+    for await (const event of stream) {
+      events.push(event.type);
+      if (event.type === "text_delta") {
+        controller.abort();
+      }
+    }
+    expect(events).toEqual(["start", "text_start", "text_delta", "error"]);
+    expect(await stream.result()).toMatchObject({
+      stopReason: "aborted",
+      content: [{ type: "text", text: "first" }],
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+  });
+
   it("coalesces adjacent Google Interactions text for one step and body read", async () => {
-    const text = (index: number, value: string) =>
-      `data: ${JSON.stringify({ event_type: "step.delta", index, delta: { type: "text", text: value } })}\n\n`;
     mockSse(
       new ReadableStream<Uint8Array>({
         start(controller) {
           const encoder = new TextEncoder();
-          controller.enqueue(encoder.encode(text(0, "a") + text(0, "b") + text(1, "c")));
-          controller.enqueue(encoder.encode(text(1, "d") + completedSse()));
+          controller.enqueue(
+            encoder.encode(textFrame(0, "a") + textFrame(0, "b") + textFrame(1, "c")),
+          );
+          controller.enqueue(encoder.encode(textFrame(1, "d") + completedSse()));
           controller.close();
         },
       }),
@@ -1393,6 +1576,7 @@ describe("google-interactions provider", () => {
       input: 65,
       output: 50,
       cacheRead: 40,
+      reasoningTokens: 30,
       totalTokens: 155,
       cacheTelemetry: { state: "available" },
       cost: {
@@ -1533,4 +1717,31 @@ describe("google-interactions provider", () => {
       expect(request).toHaveProperty("generation_config.thinking_level", expected);
     },
   );
+
+  it("stops processing buffered SSE events and omits text_end when aborted on start", async () => {
+    const controller = new AbortController();
+    const sse = [
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: "hello" } })}\n\n`,
+      `data: ${JSON.stringify({ event_type: "step.delta", delta: { type: "text", text: " world" } })}\n\n`,
+      completedSse(),
+    ].join("");
+    mockSse(sse);
+
+    const stream = streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "test-api-key",
+      signal: controller.signal,
+    });
+    const events: AssistantMessageEvent[] = [];
+    for await (const event of stream) {
+      events.push(event);
+      if (event.type === "start") {
+        controller.abort();
+      }
+    }
+    const result = await stream.result();
+
+    expect(result.stopReason).toBe("aborted");
+    expect(result.content).toEqual([]);
+    expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+  });
 });

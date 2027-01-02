@@ -1,19 +1,31 @@
 import { readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { formatAudioTranscriptForDisplay } from "../../../packages/media-understanding-common/src/format.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { resolveMediaFactLocalRef } from "../../agents/media-fact-local-ref.js";
+import { executeAgentTurn } from "../../auto-reply/reply/agent-runner-execution.js";
+import { createFollowupRunner } from "../../auto-reply/reply/followup-runner.js";
+import { enqueueFollowupRun } from "../../auto-reply/reply/queue.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
+import type { InternalFollowupRun } from "../../auto-reply/reply/queue/types.js";
 import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { readChatPendingInputs } from "../../gateway/server-methods/chat-pending-inputs.js";
-import type { MediaFact } from "../../media/media-facts.js";
+import { identifyInboundMedia } from "../../media/inbound-media-identity.js";
+import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { getMediaDir } from "../../media/store-path.js";
 import { saveMediaBuffer } from "../../media/store.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -25,8 +37,13 @@ import {
   loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
+import { sourceTurnMediaRequestHash } from "./session-accessor.pending-input-request.js";
 import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { parseSessionPendingInputMessage } from "./session-pending-input-value.js";
 import { useTempSessionsFixture } from "./test-helpers.js";
+
+// mock-isolation: Record the prompts handed to the model with real queue and input custody, without loading model execution.
+vi.mock("../../auto-reply/reply/agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
 
 const transcriptFault = useSqliteWorkerFault([
   {
@@ -51,7 +68,7 @@ const storedRow = () =>
       "SELECT input_id, run_id, state, consumed_event_id, request_hash, message_json FROM session_pending_inputs",
     )
     .get();
-const download = async (bytes = "jpeg", stage = true) => {
+const download = async (bytes = "jpeg", stage = true, workspaceOnly = false) => {
   const saved = await saveMediaBuffer(
     Buffer.from(bytes),
     "image/jpeg",
@@ -69,6 +86,7 @@ const download = async (bytes = "jpeg", stage = true) => {
   const ctx: MsgContext = { Provider: provider, media: [fact] };
   if (stage) {
     await stageSandboxMedia({
+      requireWorkspaceOnly: workspaceOnly,
       ctx,
       sessionCtx: ctx,
       cfg: {},
@@ -113,6 +131,7 @@ const attempt = (
   text = "what is in this photo?",
   reclaimCancelledSourceTurn = true,
   messageId = "42",
+  senderId?: string,
 ) => {
   const recorder = createUserTurnTranscriptRecorder({
     reclaimCancelledSourceTurn,
@@ -123,6 +142,7 @@ const attempt = (
     }),
     input: {
       text,
+      ...(senderId ? { sender: { id: senderId } } : {}),
       idempotencyKey: buildChannelSourceTurnId({
         provider,
         conversationId: "111",
@@ -133,8 +153,13 @@ const attempt = (
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
-const failFirstAppend = async (media?: MediaFact[], endCause?: "user-stop", reclaim = true) => {
-  const original = attempt("ingress-attempt-1", media, undefined, reclaim);
+const failFirstAppend = async (
+  media?: MediaFact[],
+  endCause?: "user-stop",
+  reclaim = true,
+  text?: string,
+) => {
+  const original = attempt("ingress-attempt-1", media, text, reclaim);
   expect(await original.stage()).toBe(true);
   transcriptFault.enable();
   const failure = await original.recorder.persistApproved().catch((error: unknown) => error);
@@ -192,7 +217,16 @@ it.each([
       {
         message: {
           content: "what is in this photo?",
-          __openclaw: { media: [{ path: retry.fact.path, url: retry.fact.url }, quote] },
+          __openclaw: {
+            media: [
+              {
+                path: retry.fact.path,
+                url: retry.fact.url,
+                ...(retry.fact.workspaceDir ? { workspaceDir: retry.fact.workspaceDir } : {}),
+              },
+              quote,
+            ],
+          },
         },
       },
     ]);
@@ -230,6 +264,85 @@ it("rejects changed bytes, order, metadata, quote or caption without modifying t
   await settleUserTurnPendingInput(retry.recorder);
 });
 
+const voice = async (bytes = "OggS") => {
+  const saved = await saveMediaBuffer(Buffer.from(bytes), "audio/ogg", "inbound");
+  return {
+    path: saved.path,
+    url: saved.path,
+    kind: "audio",
+    contentType: "audio/ogg",
+    transcribed: true,
+  } as const;
+};
+
+it("keeps the accepted voice transcript when redelivery transcribes the same audio differently", async () => {
+  const original = await voice();
+  const first = "Transcript:\nCheck the booking\nfor tomorrow";
+  const changed = "Transcript:\nCheck the booking.";
+  const receipt = await failFirstAppend([original], undefined, true, first);
+  await unlink(original.path);
+  const fresh = await voice();
+  const restore = vi.fn();
+  const voiceRedelivery = { transcript: "Check the booking.", restore };
+  const stageVoice = (runId: string, media: MediaFact, text = changed, senderId?: string) => {
+    const { recorder } = attempt(runId, [media], text, true, "42", senderId);
+    return recorder.stageApproved!({ runId, assertCurrent: () => {}, voiceRedelivery });
+  };
+  await expect(stageVoice("other-audio", await voice("abcd"))).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("caption", fresh, changed + "\n\nTyped caption")).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(attempt("unmarked", [fresh], changed).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("metadata", { ...fresh, fileName: "changed.ogg" })).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("different-sender", fresh, changed, "another-sender")).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(restore).not.toHaveBeenCalled();
+  expect(storedRow()).toEqual(receipt);
+  const retry = attempt("retry", [fresh], changed);
+  expect(
+    await retry.recorder.stageApproved!({
+      runId: "retry",
+      assertCurrent: () => {},
+      voiceRedelivery,
+    }),
+  ).toBe(true);
+  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking\nfor tomorrow");
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+  const events = (await loadTranscriptEvents(scope())).filter(
+    (event) => isRecord(event) && event.type === "message",
+  );
+  expect(events).toMatchObject([
+    { message: { content: first, __openclaw: { media: [{ path: fresh.path }] } } },
+  ]);
+});
+
+it.each([
+  ["a typed caption", "Transcript:\nCheck it\n\nTyped caption", undefined],
+  ["an explicit stop", "Transcript:\nCheck it", "user-stop"],
+] as const)("does not restore a voice transcript after %s", async (_label, text, endCause) => {
+  const media = [await voice()];
+  const receipt = await failFirstAppend(media, endCause, true, text);
+  const retry = attempt("retry", media, "Transcript:\nCheck it.");
+  const restore = vi.fn();
+  await expect(
+    retry.recorder.stageApproved!({
+      runId: "retry",
+      assertCurrent: () => {},
+      voiceRedelivery: { transcript: "Check it.", restore },
+    }),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(restore).not.toHaveBeenCalled();
+  expect(storedRow()).toEqual(receipt);
+});
+
 it("never reopens a stopped media source turn", async () => {
   const receipt = await failFirstAppend([(await download()).fact], "user-stop");
   await expect(attempt("ingress-attempt-2", [(await download()).fact]).stage()).rejects.toThrow(
@@ -258,6 +371,59 @@ it("refuses replaced bytes even at the accepted path", async () => {
     "idempotency key conflicts",
   );
   expect(storedRow()).toEqual(receipt);
+});
+
+it("removes the old staging root when a verified retry uses the inbound file", async () => {
+  await failFirstAppend([(await download()).fact]);
+  const retry: MediaFact = { ...(await download("jpeg", false)).fact, kind: "image" };
+  const redelivery = await answer([retry]);
+  const result = await redelivery.recorder.persistApproved();
+  expect(result).toMatchObject({ message: { __openclaw: { media: [retry] } } });
+  expect(result?.message?.["__openclaw"]?.media).not.toHaveProperty("0.workspaceDir");
+  await settleUserTurnPendingInput(redelivery.recorder);
+});
+
+it("keeps pre-upgrade workspace-staged receipt hashes valid", async () => {
+  const original = await download("jpeg", true, true);
+  const receipt = await failFirstAppend([original.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const media = message["__openclaw"]?.media;
+  assert(Array.isArray(media) && isRecord(media[0]));
+  const { path: _path, url: _url, ...metadata } = media[0];
+  expect(receipt?.request_hash).toBe(
+    sourceTurnMediaRequestHash(message, [{ metadata, sha256: sha256Hex("jpeg") }]),
+  );
+  await original.remove();
+  const retry = await answer([(await download("jpeg", true, true)).fact]);
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});
+
+it("keeps the pre-upgrade mixed digest and exact-media receipt valid", async () => {
+  const direct = await download("abcd", false);
+  const staged = await download();
+  const receipt = await failFirstAppend([direct.fact, staged.fact]);
+  const message = parseSessionPendingInputMessage(String(receipt?.message_json));
+  const media = message["__openclaw"]?.media;
+  assert(Array.isArray(media) && media.length === 2);
+  const verified = await identifyInboundMedia([media[0]]);
+  assert(verified);
+  const legacyHash = sourceTurnMediaRequestHash(message, [
+    verified.identities[0],
+    { exact: media[1] },
+  ]);
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare("UPDATE session_pending_inputs SET request_hash = ? WHERE input_id = ?")
+    .run(legacyHash, String(receipt?.input_id));
+  const legacyReceipt = storedRow();
+  await expect(
+    attempt("replacement-path", [direct.fact, (await download()).fact]).stage(),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(storedRow()).toEqual(legacyReceipt);
+  const retry = await answer([direct.fact, staged.fact]);
+  expect(storedRow()).toEqual({ ...legacyReceipt, run_id: "ingress-attempt-2", state: "queued" });
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
 });
 
 it("does not reclaim media consumed by a collected turn", async () => {
@@ -325,12 +491,152 @@ it("collects a reclaimed first photo and a second queued attachment in source or
   )!;
   try {
     const result = await aggregate.persistApproved();
+    assert(result);
     expect(result).toMatchObject({
       appended: true,
-      message: { __openclaw: { media: [{ path: first.fact.path }, { path: second.fact.path }] } },
+      message: {
+        __openclaw: {
+          media: [
+            { path: first.fact.path, url: first.fact.url },
+            { path: second.fact.path, url: second.fact.url },
+          ],
+        },
+      },
     });
     expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+    await unlink(first.fact.path!);
+    const fact = readPersistedMediaFacts(result.message)?.[0];
+    assert(fact);
+    const replay = resolveMediaFactLocalRef(fact);
+    assert(
+      replay?.type === "media-uri",
+      "collected history must retain its managed media reference",
+    );
+    const source = await resolveInboundMediaReference(replay.resolved);
+    assert(source);
+    expect(await readFile(source.physicalPath, "utf8")).toBe("jpeg");
   } finally {
     await settleUserTurnPendingInput(aggregate);
   }
+});
+
+it.each(["unchanged", "replaced bytes", "different path"])(
+  "rechecks a reclaimed attachment when queued work resumes: %s",
+  async (variant) => {
+    const original = await download();
+    const accepted = await failFirstAppend([original.fact]);
+    await original.remove();
+    const retry = await download();
+    const { recorder } = await answer([retry.fact]);
+    const message = recorder.getPendingInputMessage!()!;
+    expect(message["__openclaw"]?.media).toMatchObject([{ path: retry.fact.path }]);
+    recorder.relinquishPendingInput!();
+    await recorder.waitForPendingInputSettlement!();
+    const queued = { ...accepted, run_id: "ingress-attempt-2", state: "queued" };
+    expect(storedRow()).toEqual(queued);
+    if (variant === "replaced bytes") {
+      await writeFile(retry.fact.path!, "abcd");
+    } else if (variant === "different path") {
+      const media = message["__openclaw"]?.media;
+      assert(Array.isArray(media) && isRecord(media[0]));
+      const other = await download();
+      Object.assign(media[0], {
+        path: other.fact.path,
+        url: other.fact.url,
+        workspaceDir: other.fact.workspaceDir,
+      });
+    }
+    const resume = recorder.stageApproved!({
+      runId: "new-queue-operation",
+      assertCurrent: () => {},
+    });
+    if (variant !== "unchanged") {
+      await expect(resume).rejects.toThrow("idempotency key conflicts");
+      expect(storedRow()).toEqual(queued);
+      return;
+    }
+    expect(await resume).toBe(true);
+    expect(storedRow()).toEqual(queued);
+    try {
+      const result = await recorder.persistApproved();
+      expect(result).toMatchObject({
+        appended: true,
+        message: {
+          __openclaw: {
+            media: [
+              { path: retry.fact.path, url: retry.fact.url, workspaceDir: retry.fact.workspaceDir },
+            ],
+          },
+        },
+      });
+      expect(await readFile(retry.fact.path!, "utf8")).toBe("jpeg");
+    } finally {
+      await settleUserTurnPendingInput(recorder);
+    }
+  },
+);
+
+it("sends and saves the accepted voice wording when a restart interrupts its redelivery", async ({
+  signal,
+}) => {
+  const accepted = "Check the booking";
+  const redelivered = "Cancel the booking";
+  const original = await voice();
+  await failFirstAppend(
+    [original],
+    undefined,
+    true,
+    formatAudioTranscriptForDisplay({ transcript: accepted }),
+  );
+  await unlink(original.path);
+  const fresh = await voice();
+  const transcriptPrompt = formatAudioTranscriptForDisplay({ transcript: redelivered });
+  const { recorder } = attempt("retry", [fresh], transcriptPrompt);
+  const { sessionKey, storePath } = scope();
+  const queued: InternalFollowupRun = createQueueTestRun(
+    {
+      prompt: formatAudioTranscriptForAgent(redelivered),
+      transcriptPrompt,
+      messageId: "42",
+      userTurnTranscriptRecorder: recorder,
+    },
+    { agentId: "main", sessionKey, sessionId, config: { session: { store: storePath } } },
+  );
+  queued.voiceTranscript = redelivered;
+  const stage = recorder.stageApproved!;
+  const stageApproved = vi.spyOn(recorder, "stageApproved").mockImplementationOnce(async (opts) => {
+    const staged = await stage(opts);
+    getSessionControllerOperation(sessionKey)!.abortForRestart();
+    return staged;
+  });
+  vi.mocked(executeAgentTurn).mockImplementationOnce(async ({ followupRun }) => {
+    await followupRun.userTurnTranscriptRecorder!.persistApproved();
+    return { runId: "resumed", outcome: { kind: "rejected", payload: { text: "done" } } };
+  });
+  enqueueFollowupRun(
+    sessionKey,
+    queued,
+    { mode: "followup", debounceMs: 0 },
+    "none",
+    createFollowupRunner({ storePath, sessionKey, typingMode: "never", defaultModel: "gpt-test" }),
+  );
+  await withinTest(queued.controllerInput!.settlement.promise, signal);
+  expect(stageApproved).toHaveBeenCalledTimes(2);
+  expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      commandBody: formatAudioTranscriptForAgent(accepted),
+      transcriptCommandBody: formatAudioTranscriptForDisplay({ transcript: accepted }),
+    }),
+  );
+  const events = (await loadTranscriptEvents(scope())).filter(
+    (event) => isRecord(event) && event.type === "message",
+  );
+  expect(events).toMatchObject([
+    {
+      message: {
+        content: formatAudioTranscriptForDisplay({ transcript: accepted }),
+        __openclaw: { media: [{ path: fresh.path }] },
+      },
+    },
+  ]);
 });

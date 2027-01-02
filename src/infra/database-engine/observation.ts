@@ -5,6 +5,7 @@ import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { observeGcSamples } from "../gc-observer.js";
 import { pruneMapToMaxSize } from "../map-size.js";
 import type { SqlConnection, SqlStatement } from "../sql-connection.js";
+import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import type { DatabaseEngineId } from "./types.js";
 
 const DEFAULT_SLOW_DATABASE_STATEMENT_MS = 100;
@@ -91,11 +92,13 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("trajectory.") ||
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.actor.appendTranscriptEvent" ||
     operationLabel === "session.archive.materialize" ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||
     operationLabel === "cold transcript snapshot" ||
     operationLabel === "session transcript search" ||
+    operationLabel === "sessions.history.read" ||
     operationLabel === "session context snapshot read"
   );
 }
@@ -395,6 +398,13 @@ export function observeDatabaseOperation<T>(
   } finally {
     const durationMs = performance.now() - started;
     if (trackSlowStatement) {
+      const totals =
+        engine === "postgres" ? currentSqliteOperationTiming()?.transactions : undefined;
+      if (totals) {
+        const phase = totals.postgresPhase ?? "statementMs";
+        totals.postgresTiming ??= {};
+        totals.postgresTiming[phase] = (totals.postgresTiming[phase] ?? 0) + durationMs;
+      }
       completeStatementObservation({
         engine,
         sql,

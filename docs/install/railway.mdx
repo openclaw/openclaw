@@ -1,84 +1,102 @@
 ---
-summary: "Deploy OpenClaw on Railway with one-click template"
-read_when:
-  - Deploying OpenClaw to Railway
-  - You want a one-click cloud deploy with browser-based Control UI
-title: "Railway"
+summary: "Reconnect to and maintain an existing Railway OpenClaw deployment"
+title: "Maintain an existing Railway deployment"
+hidden: true
 ---
 
-Deploy OpenClaw on Railway with a one-click template and access it through the web Control UI. This is the easiest "no terminal on the server" path: Railway runs the Gateway for you.
+<a id="one-click-deploy" />
+<a id="deploy-the-template" />
 
-## One-click deploy
+This page is for an existing OpenClaw Railway template deployment. For a new
+self-managed installation, see [Linux server](/vps).
 
-<a href="https://railway.com/deploy/clawdbot-railway-template" target="_blank" rel="noreferrer">
-  Deploy on Railway
-</a>
+<a id="connect" />
 
-<Steps>
-  <Step title="Deploy the template">
-    Click **Deploy on Railway** above.
-  </Step>
+## Reconnect to the dashboard
 
-<Step title="Add a volume">
-  Attach a volume mounted at `/data` (required for persistent state).
-</Step>
+In Railway, open your service's **Settings → Domains** and find its public
+address. Open `https://<your-railway-domain>/openclaw`. At the template's HTTP
+Basic Auth prompt, enter any username and the `SETUP_PASSWORD` value as the
+password. Railway hides [sealed variables](https://docs.railway.com/variables#sealed-variables).
+For a sealed password or Gateway token, use your secure copy or ask the service
+owner to rotate it and update affected clients.
 
-  <Step title="Set variables">
-    Set the required **Variables** on the service:
+The Basic Auth password and the Gateway credential are separate admin secrets.
+If the Control UI asks for a token, check `OPENCLAW_GATEWAY_TOKEN`. The
+[template wrapper](https://github.com/vignesh07/clawdbot-railway-template/blob/main/src/server.js)
+first maps the legacy `CLAWDBOT_GATEWAY_TOKEN` to that variable if it is unset.
+Without either variable, the wrapper uses `gateway.token` in its state directory
+(`OPENCLAW_STATE_DIR`, formerly `CLAWDBOT_STATE_DIR`, default `~/.openclaw`).
+Use [Railway SSH](https://docs.railway.com/cli/ssh) to read the file privately.
+The stock wrapper sets Gateway token authentication when it starts; a Gateway
+password applies only if your customized wrapper preserves password mode. Do not
+share either credential or place it in public logs. See [signing in and pairing a
+browser](/web/control-ui#open-it).
 
-    - `OPENCLAW_GATEWAY_PORT=8080` (required -- must match the port in Public Networking)
-    - `OPENCLAW_GATEWAY_TOKEN` (required; treat as an admin secret)
-    - `OPENCLAW_STATE_DIR=/data/.openclaw` (required for persistent state)
-    - `OPENCLAW_WORKSPACE_DIR=/data/workspace` (required for a persistent workspace)
+<a id="what-you-get" />
+<a id="add-a-volume" />
+<a id="set-variables" />
+<a id="enable-public-networking" />
 
-  </Step>
+## State and service settings
 
-<Step title="Enable public networking">
-  Under **Public Networking**, enable **HTTP Proxy** for the service on port `8080`.
-</Step>
-
-  <Step title="Connect">
-    Find your public URL in **Railway -> your service -> Settings -> Domains** -- either a generated domain (often `https://<something>.up.railway.app`) or your attached custom domain.
-
-    Open `https://<your-railway-domain>/openclaw` and connect using the configured shared secret. The template uses `OPENCLAW_GATEWAY_TOKEN` by default; if you replace it with password auth, use that password instead.
-
-  </Step>
-</Steps>
-
-From the Railway shell, run the read-only deployment preflight:
-
-```bash
-openclaw doctor --json
-```
-
-## What you get
-
-- Hosted OpenClaw Gateway + Control UI
-- Persistent storage via the Railway Volume (`/data`), so `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, sessions, and workspace survive redeploys
+The original template stored state in `/data/.openclaw` and the workspace in
+`/data/workspace` on a Railway volume. Check your service variables and volume
+mount before replacing or redeploying the service; your deployment may differ.
+The original public networking setting forwarded to port `8080`.
 
 ## Connect a channel
 
-Use the Control UI at `/openclaw` or run `openclaw onboard` via Railway's shell for channel setup instructions:
-
-- [Discord](/channels/discord)
-- [Telegram](/channels/telegram) (fastest -- just a bot token)
-- [All channels](/channels)
+Use the dashboard or Railway shell to [configure a channel](/channels).
 
 ## Backups and migration
 
-Export your state, config, auth profiles, and workspace:
+An OpenClaw archive is not a full volume backup. Save required service variables
+securely or provision replacements, including sealed values. Inventory tools installed under
+`/data/npm` and `/data/pnpm` separately. Reinstall them and verify the tools
+and settings before retiring the original service or volume.
 
-```bash
-openclaw backup create
-openclaw backup restore <archive.tar.gz> --target <fresh-directory>
-```
+For older templates, use a consistent snapshot or stop the whole deployment and
+all other writers before copying state. A live file copy can capture SQLite
+files at different points in time, even if the archive extracts successfully.
 
-Restore verifies and extracts into a fresh staging directory; activation is a
-separate offline step. See [Restore a full archive](/install/backups#restore-a-full-archive)
-for the rollback warnings and activation sequence.
+If your archive includes PostgreSQL stores, use the [isolated restore drill](/gateway/postgresql#run-an-isolated-restore-drill)
+for testing. Point the restore at a staging database **before** running it:
+the import can write to production even if you never start the Gateway.
+
+[Back up OpenClaw](/install/backups#full-archives) and keep a copy off the
+host before changing a volume or moving the deployment. Follow the [restore
+instructions](/install/backups#restore-a-full-archive) before activating a
+replacement. The original template's OpenClaw release has no `backup restore`
+command: stage the archive with a newer OpenClaw CLI that supports it on a
+separate admin machine, and rehearse the restore before relying on it.
+
+[Railway volume backups](https://docs.railway.com/volumes/backups) do not
+restore the application image or external data. Applying an in-place restore
+**redeploys the service**, even if you stopped the previous deployment. Avoid
+an in-place restore for inspection.
+
+Inspect a [separate copy](https://docs.railway.com/volumes/backups#restore-into-a-new-service)
+with an inert start command that does not launch the wrapper. Before deploying
+the copy, isolate it from production and check for copied service variables.
+Check the copy's effective [health check](https://docs.railway.com/deployments/healthchecks),
+including `railway.toml`. If it expects the wrapper's `/setup/healthz`, remove
+or replace that check on the inspection copy only.
+
+The wrapper can run the workspace's `bootstrap.sh` before starting the Gateway.
+Review that script and the restored state offline. Keep normal startup disabled
+for tests unless live integrations are disabled and all credentials and endpoints
+point to test services. Without a public domain, a copy can still poll channels.
+
+Before taking production offline, confirm you can restore matching data and
+application versions together. [Stop the deployment](https://docs.railway.com/deployments/reference#remove),
+not just the Gateway process: the wrapper can restart it on the next request.
+
+The template bundles OpenClaw in its image. Use a replacement image for
+updates rather than relying on an in-container update. Never run two Gateways
+against the same state.
 
 ## Next steps
 
-- Set up messaging channels: [Channels](/channels)
-- Configure the Gateway: [Gateway configuration](/gateway/configuration)
-- Keep OpenClaw up to date: [Updating](/install/updating)
+- [Check Gateway health](/vps#start-the-gateway).
+- [Move OpenClaw to another host](/install/migrating#move-openclaw-to-a-new-machine).

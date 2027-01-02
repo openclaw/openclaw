@@ -56,6 +56,16 @@ async function prepareScripts() {
   writeAt(root, "node_modules/tsx/loader.mjs", "export {};\n");
   writeAt(
     root,
+    "scripts/check-source-comments.mts",
+    "export function main() { return Number(process.env.FIXTURE_COMMENTS_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
+    "scripts/check-model-profiles-lint.mts",
+    "export function main() { return Number(process.env.FIXTURE_MODEL_PROFILES_EXIT || 0); }\n",
+  );
+  writeAt(
+    root,
     "scripts/check-control-ui-controllers.mts",
     "export function main() { return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
   );
@@ -177,6 +187,8 @@ process.stderr.write = (chunk, ...args) => {
     CI: "false",
     OPENCLAW_LINT_TOOL: "oxlint",
     FIXTURE_CONTROLLER_GUARD_EXIT: phase === "controllers" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_COMMENTS_EXIT: phase === "comments" && mode === "nonzero" ? "7" : "0",
+    FIXTURE_MODEL_PROFILES_EXIT: phase === "profiles" && mode === "nonzero" ? "7" : "0",
     OPENCLAW_OXLINT_SHARDS_SERIAL: "1",
   };
   for (const key of [
@@ -228,7 +240,9 @@ async function runLintFixture(
     parallel = false,
     timeout = false,
     forwarded,
+    hostedProfiles = false,
   }: {
+    hostedProfiles?: boolean;
     entry?: Entry;
     phase?: string;
     parallel?: boolean;
@@ -256,6 +270,8 @@ async function runLintFixture(
       ],
       {
         ...env,
+        GITHUB_ACTIONS: String(hostedProfiles),
+        PROFILE_RATCHET_JOB: String(hostedProfiles),
         OPENCLAW_OXLINT_SHARDS_SERIAL: parallel ? "0" : "1",
         OPENCLAW_OXLINT_SHARD_HEARTBEAT_MS: "0",
         OPENCLAW_OXLINT_SHARD_TIMEOUT_MS: timeout ? "1500" : "0",
@@ -395,12 +411,20 @@ describe.skipIf(process.platform === "win32")("lint failure reporting boundary",
     claim?: boolean;
     stderr?: string[];
   };
+  it("leaves hosted profile scanning to the selected baseline job", ({ signal }) =>
+    fixture.run(async () => {
+      const { result, details } = await runLintFixture("nonzero", signal, {
+        phase: "profiles",
+        hostedProfiles: true,
+      });
+      expect(result.status, details).toBe(0);
+    }));
   const scenarios: Scenario[] = [
     { entry: "run-oxlint.mjs", mode: "nonzero", code: 7, claim: false },
     { entry: "run-oxlint-shards.mts", mode: "nonzero", code: 7, claim: true },
     { mode: "success", code: 0, allPhases: true, claim: true },
     { mode: "signal", code: 143, claim: true },
-    ...["controllers", "i18n", "oxlint"].map((phase): Scenario => ({
+    ...["comments", "profiles", "controllers", "i18n", "oxlint"].map((phase): Scenario => ({
       mode: "nonzero",
       code: 7,
       phase,

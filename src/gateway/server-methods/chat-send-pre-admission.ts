@@ -25,6 +25,7 @@ import {
   respondChatSessionRoutingChanged,
 } from "./chat-send-admission-errors.js";
 import type { ChatSendPreAdmissionParams } from "./chat-send-pre-admission.types.js";
+import { isSameChatSendRequest } from "./chat-send-request.js";
 import { readChatSendDedupeResponse } from "./chat-send-reservation.js";
 import {
   chatSendRequestConflictError,
@@ -42,6 +43,7 @@ type ChatSendRetryParams = Pick<
   request: Pick<
     ChatSendPreAdmissionParams["request"],
     | "requestIdentity"
+    | "unnamedRequestIdentity"
     | "rawMessage"
     | "mentions"
     | "workContext"
@@ -78,7 +80,8 @@ export function resolveChatSendRequestConflict(
   if (
     entries.some(
       (entry) =>
-        entry?.requestIdentity !== undefined && entry.requestIdentity !== request.requestIdentity,
+        entry?.requestIdentity !== undefined &&
+        !isSameChatSendRequest(request, entry.requestIdentity),
     )
   ) {
     return chatSendRequestConflictError();
@@ -104,7 +107,7 @@ export function resolveChatSendRequestConflict(
     comparison &&
     !comparison.submitted &&
     request.requestIdentity !== undefined &&
-    retryEntries.some((entry) => entry?.requestIdentity === request.requestIdentity)
+    retryEntries.some((entry) => isSameChatSendRequest(request, entry?.requestIdentity))
   ) {
     return undefined;
   }

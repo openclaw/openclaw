@@ -17,10 +17,15 @@ import {
   createTestInboundDebounceFlush,
 } from "openclaw/plugin-sdk/channel-test-helpers";
 import { createRuntimeEnv as testRuntime } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { listenOnLoopback } from "../../../test-support/hanging-loopback-server.js";
 import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import type { MattermostPost } from "./client.js";
@@ -544,6 +549,46 @@ describe("mattermost inbound user posts", () => {
     mockState.dispatchInboundMessage.mockImplementation(async () => {
       mockState.abortController?.abort();
     });
+  });
+
+  it("applies agent binding changes without reconnecting", async () => {
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const config = mattermostConfig(
+      { allowFrom: ["*"], streaming: { mode: "off" } },
+      {
+        agents: { ownership: "explicit", entries: { main: {}, helper: {} } },
+        bindings: [{ agentId: "main", match: { channel: "mattermost" } }],
+        session: { dmScope: "per-channel-peer" },
+      },
+    );
+    const core = installRuntime(config);
+    Object.assign(core.channel.routing, { resolveAgentRoute });
+    mockState.resolveChannelInfo.mockResolvedValue({ id: "chan-1", type: "D" });
+    setRuntimeConfigSnapshot(config, config);
+    const provider = await openMonitor(config);
+    try {
+      await emitMattermostChannelPost(provider.socket, {
+        id: "binding-before",
+        senderId: "alice",
+        message: "hello",
+      });
+      const rebound: OpenClawConfig = {
+        ...config,
+        bindings: [{ agentId: "helper", match: { channel: "mattermost" } }],
+      };
+      setRuntimeConfigSnapshot(rebound, rebound);
+      await emitMattermostChannelPost(provider.socket, {
+        id: "binding-after",
+        senderId: "alice",
+        message: "hello",
+      });
+      expect(
+        mockState.dispatchInboundMessage.mock.calls.map(([{ ctx }]) => ctx.SessionKey),
+      ).toEqual(["agent:main:mattermost:direct:alice", "agent:helper:mattermost:direct:alice"]);
+      expect(mockState.createWebSocket).toHaveBeenCalledTimes(1);
+    } finally {
+      await provider.stop();
+    }
   });
 
   registerMattermostIngressDebounceTests({

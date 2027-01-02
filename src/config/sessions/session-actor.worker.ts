@@ -27,7 +27,7 @@ import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-ope
 import { readStagedConversationPublications } from "./session-accessor.sqlite-conversation-publication.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import { captureSessionEntrySnapshot } from "./session-accessor.sqlite-entry-snapshot.js";
-import { projectSessionActorAuthority } from "./session-actor-command.js";
+import { projectSessionActorAuthority, sessionActorCommandKeys } from "./session-actor-command.js";
 import { initializeSessionActorContextStats } from "./session-actor-context-stats.worker.js";
 import type {
   SessionActorAuthorityFacts,
@@ -72,6 +72,7 @@ import type { SessionEntryWritePostimages } from "./session-entry-write-postimag
 import { sessionMemberAccessFacts } from "./session-member-access-facts.js";
 import type { SessionParticipantRecord } from "./session-membership-facts.types.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
 import type { SessionTurnPlan } from "./session-turn.types.js";
 import { prepareSessionTurn, prepareVoiceTranscriptCommit } from "./session-turn.worker.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
@@ -357,7 +358,7 @@ export function createSessionActorWorker(
   };
   const read = (
     database: OpenClawAgentDatabase,
-    target: SessionActorTarget,
+    { target, handoff }: SessionActorOperations["session.actor.read"]["input"],
   ): SessionActorStoredState => {
     const resident = residents.get(target.sessionKey);
     const currentToken = token(database, target, resident?.hot.dependencySessionIds);
@@ -372,12 +373,24 @@ export function createSessionActorWorker(
     const hydrated = hydrateSessionActorState(
       database,
       target,
-      { epoch: randomUUID(), sequence: 0 },
+      {
+        epoch: randomUUID(),
+        sequence: 0,
+        ...(context.postgresWriter !== undefined && { postgresWriter: context.postgresWriter }),
+      },
       currentToken,
       resident,
     );
     const hydratedToken = token(database, target, hydrated.hot.dependencySessionIds);
     hydrated.hot.writeToken = hydratedToken!;
+    if (
+      context.postgresWriter !== undefined &&
+      handoff?.version.postgresWriter === context.postgresWriter &&
+      handoff.writeToken === hydratedToken &&
+      isDeepStrictEqual(hydrated.hot.target, target)
+    ) {
+      hydrated.hot.version = handoff.version;
+    }
     residents.remember(hydrated);
     return hydrated;
   };
@@ -414,12 +427,15 @@ export function createSessionActorWorker(
       let stale: Extract<SessionActorOutcome<never>, { kind: "stale-version" }> | undefined;
       try {
         requireTarget(target);
+        if (context.postgresWriter !== undefined && !command.input.handoff) {
+          residents.drop(target.sessionKey);
+        }
         if (command.type === "session.actor.read") {
           database = context.open();
           registerSessionActorEntryPatchOwner(database, prepareEntryPatch);
           registerParticipantOwner(database);
           registerTranscriptRewriteOwner(database);
-          const before = read(database, target);
+          const before = read(database, command.input);
           context.admit("transaction", {
             kind: "session-actor-admission",
             snapshot: { target: before.hot.target, entry: before.hot.entry },
@@ -434,11 +450,7 @@ export function createSessionActorWorker(
           registerSessionActorEntryPatchOwner(opened, prepareEntryPatch);
           registerParticipantOwner(opened);
           registerTranscriptRewriteOwner(opened);
-          if (
-            !opened.db.isTransaction &&
-            (!retainedState(opened, target.sessionKey) ||
-              !residents.get(target.sessionKey)?.transcript.contextStats)
-          ) {
+          if (!opened.db.isTransaction && !retainedState(opened, target.sessionKey)) {
             return runSqliteImmediateTransactionSync(opened.db, () => apply(opened));
           }
           let phaseStarted = performance.now();
@@ -448,7 +460,7 @@ export function createSessionActorWorker(
             phaseStarted = now;
           };
           const resident = residents.get(target.sessionKey);
-          const before = read(opened, target);
+          const before = read(opened, command.input);
           const preimage = before.hot;
           const { target: preimageTarget, entry, writeToken } = preimage;
           const projectAuthority = (state: SessionActorAuthorityFacts) =>
@@ -480,21 +492,43 @@ export function createSessionActorWorker(
               preimagePending = false;
             }
           };
+          const { expected, handoff } = command.input;
           if (
-            command.input.expected !== undefined &&
-            !isDeepStrictEqual(before.hot.version, command.input.expected)
+            expected !== undefined &&
+            (!isDeepStrictEqual(before.hot.version, expected) ||
+              (handoff !== undefined &&
+                (handoff.writeToken !== writeToken ||
+                  !isDeepStrictEqual(handoff.version, expected))))
           ) {
             const error = new Error("Session actor version changed before command admission");
             error.name = "SessionActorStaleVersionError";
             stale = {
               kind: "stale-version",
-              expected: command.input.expected,
+              expected,
               postimage: structuredClone(before.hot),
               error: errorFacts(error),
             };
             throw error;
           }
+          const beforeVersion =
+            context.postgresWriter !== undefined &&
+            expected === undefined &&
+            handoff?.writeToken === writeToken &&
+            handoff.version.postgresWriter !== context.postgresWriter &&
+            isDeepStrictEqual(target, preimageTarget)
+              ? handoff.version
+              : before.hot.version;
           const working = forkSessionActorStoredState(before);
+          const seed = command.input.accountingSeed;
+          if (
+            seed &&
+            preimageSnapshot === true &&
+            !working.transcript.contextStats &&
+            seed.sessionId === entry?.sessionId &&
+            sameSessionTranscriptContextVersion(seed.version, preimage.transcript.version)
+          ) {
+            working.transcript.contextStats = seed.stats;
+          }
           let commitFacts: unknown;
           const borrowed: AgentWorkerOperationContext = {
             ...context,
@@ -548,8 +582,11 @@ export function createSessionActorWorker(
             const applied = changes.result;
             const { value } = applied;
             state.hot.version = {
-              epoch: before.hot.version.epoch,
-              sequence: before.hot.version.sequence + 1,
+              ...beforeVersion,
+              sequence: beforeVersion.sequence + 1,
+              ...(context.postgresWriter !== undefined && {
+                postgresWriter: context.postgresWriter,
+              }),
             };
             initializeSessionActorContextStats(opened, state);
             state.hot = projectSessionActorHotState(state);
@@ -566,7 +603,10 @@ export function createSessionActorWorker(
               // SAFETY: The read command returned before entering this write transaction.
               phase: phase as SessionActorPhase,
               command: command.input,
-              before: before.hot,
+              before:
+                beforeVersion === before.hot.version
+                  ? before.hot
+                  : { ...before.hot, version: beforeVersion },
               after: state.hot,
               payloads: state.transcript.payloads,
               transcriptAuthority: readStagedSessionTranscriptAuthority(opened),
@@ -602,6 +642,9 @@ export function createSessionActorWorker(
                 accepted,
                 preimage,
                 command.input.reusePreparedAppendMessage,
+                command.input.hotStateReference === true && preimageSnapshot === true
+                  ? true
+                  : undefined,
               ),
               state,
               projectAuthority,
@@ -640,6 +683,7 @@ export function createSessionActorWorker(
           apply,
           diagnosticContext,
           command.type === "session.actor.adoptRun" && !command.input.turn,
+          sessionActorCommandKeys(target.sessionKey, command.input),
         );
         observed.settled(outcome.kind);
         return outcome;

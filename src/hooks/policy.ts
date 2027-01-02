@@ -22,6 +22,10 @@ const HOOK_SOURCE_PRECEDENCE: Record<HookSource, number> = {
   "openclaw-workspace": 40,
 };
 
+export function shouldRejectHardlinkedHookFiles(source: HookSource): boolean {
+  return source !== "openclaw-bundled";
+}
+
 export function resolveHookConfig(
   config: OpenClawConfig | undefined,
   hookKey: string,
@@ -32,13 +36,14 @@ export function resolveHookConfig(
 export function resolveHookEnableState(params: {
   entry: HookPolicyEntry;
   hookConfig?: HookConfig;
+  internalEnabled?: boolean;
 }): HookEnableState {
-  const { entry, hookConfig } = params;
+  const { entry, hookConfig, internalEnabled } = params;
 
   if (entry.hook.source === "openclaw-plugin") {
     return { enabled: true };
   }
-  if (hookConfig?.enabled === false) {
+  if (internalEnabled === false || hookConfig?.enabled === false) {
     return { enabled: false, reason: "disabled in config" };
   }
 

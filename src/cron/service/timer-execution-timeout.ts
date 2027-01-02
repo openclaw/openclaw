@@ -21,11 +21,12 @@ import type {
 import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
 export type CronExecutionSettlement = Pick<
-  CronRunOutcome,
-  "hadPotentialSideEffects" | "sessionId" | "sessionKey"
->;
+  CronRunOutcome & CronRunTelemetry,
+  "hadPotentialSideEffects" | "sessionId" | "sessionKey" | "usage"
+> & { deliveryNotStarted?: boolean };
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  ifEnabledRun?: boolean;
   remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
@@ -43,6 +44,7 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
     preserveCadence: boolean;
     onExitWatcherCompletion?: boolean;
     scheduleOwnershipAtMs: number;
+    releasedRetryAtMs?: number;
     runId?: string;
     terminalTracker?: { emitted: boolean };
   };
@@ -93,6 +95,7 @@ export type ExecuteJobCoreOptions = {
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
   onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;

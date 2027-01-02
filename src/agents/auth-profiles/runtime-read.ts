@@ -608,6 +608,8 @@ export function createAuthProfileStoreRuntimeReader({
                   env,
                   options: capturedOptions,
                   sharedPath,
+                  inheritedPath: async () =>
+                    inheritedAuthDir ? resolveAgentAuthPath(inheritedAuthDir) : sharedPath(),
                   runInCapturedScope: (operation) => {
                     if (!accepting) {
                       throw new Error("Auth profile read scope is no longer active");
@@ -685,7 +687,7 @@ export function createAuthProfileStoreRuntimeReader({
     );
   }
 
-  /** @deprecated Use loadAuthProfileStoreForRuntimeAsync. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use loadAuthProfileStoreForRuntimeAsync. Removal is pending until published plugins have migrated. */
   function loadAuthProfileStoreForRuntime(
     agentDir?: string,
     options?: Omit<LoadAuthProfileStoreOptions, "onReadSource">,

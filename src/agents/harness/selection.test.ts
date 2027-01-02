@@ -48,7 +48,6 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { loadSqliteTrajectoryRuntimeEvents } from "../../trajectory/runtime-store.sqlite.js";
-import { createTrajectoryRuntimeRecorder } from "../../trajectory/runtime.js";
 import {
   createOperationalRunInstanceRef,
   prepareAgentRunAdmission,
@@ -66,6 +65,7 @@ import {
   publishCurrentModelGeneration,
   resetModelGenerationFixtureState,
 } from "../embedded-agent-runner/model.generation-scope.test-support.js";
+import { prepareEmbeddedHarnessTrajectory } from "../embedded-agent-runner/run/attempt-trajectory.js";
 import type {
   EmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
@@ -76,6 +76,7 @@ import {
   createEmbeddedRunHandle,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
+import { MemoryScribeWork } from "../knowledge-memory-scribe.js";
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
@@ -1075,15 +1076,9 @@ describe("runAgentHarnessAttempt", () => {
         { sessionKey, storePath },
         { sessionId: "session-1", updatedAt: 10 },
       );
-      const trajectoryRecorder = await createTrajectoryRuntimeRecorder({
-        sessionId: "session-1",
-        sessionKey,
-        sessionTarget: { agentId: "main", sessionId: "session-1", sessionKey, storePath },
-      });
-      if (!trajectoryRecorder) {
-        throw new Error("Expected SQLite trajectory recorder");
-      }
-      registerHarness({
+      const harnessId = "test-trajectory-harness";
+      const harness = registerHarness({
+        id: harnessId,
         runAttempt: async (attempt) => {
           const trajectory = attempt.hostCapabilities?.trajectory;
           if (!trajectory) {
@@ -1095,12 +1090,24 @@ describe("runAgentHarnessAttempt", () => {
             expect(() => trajectory.recordEvent("plugin.late")).toThrow();
           }
           await trajectory.flush();
-          return createAttemptResult("codex");
+          return createAttemptResult("session-1");
         },
       });
-      const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+      const params = createAttemptParams(providerRuntimeConfig("codex", harnessId));
       params.sessionKey = sessionKey;
-      params.trajectoryRecorder = trajectoryRecorder;
+      params.trajectoryRecorder = await prepareEmbeddedHarnessTrajectory({
+        attempt: params,
+        harness,
+        model: params.model,
+        modelId: params.modelId,
+        provider: params.provider,
+        runtimePlan: { observability: { harnessId } },
+        sessionId: "session-1",
+        sessionKey,
+        sessionFile: sessionKey,
+        sessionTarget: { agentId: "main", sessionId: "session-1", sessionKey, storePath },
+        workspaceDir: tempDir,
+      });
 
       try {
         await work.track(() => runAgentHarnessAttempt(params));
@@ -1672,6 +1679,21 @@ describe("runAgentHarnessAttempt", () => {
     expect(classifyCall?.[1]).not.toHaveProperty("operationalRunInstance");
     expect(result.agentHarnessId).toBe("codex");
     expect(result.agentHarnessResultClassification).toBe("empty");
+  });
+
+  it("uses the embedded import loop with the selected plugin for extraction", async () => {
+    registerFailingCodexHarness();
+    const work = new MemoryScribeWork(["daily-notes"]);
+    await runAgentHarnessAttempt({
+      ...createAttemptParams(),
+      completionCheck: { unfinishedPlan: false, memoryScribe: work },
+    });
+    expect(agentRunAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentHarnessRuntimeOverride: "codex",
+        completionCheck: expect.objectContaining({ memoryScribe: work }),
+      }),
+    );
   });
 
   it("surfaces an auto-selected plugin harness failure instead of replaying through OpenClaw", async () => {

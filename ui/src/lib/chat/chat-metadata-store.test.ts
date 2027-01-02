@@ -127,6 +127,63 @@ afterEach(async () => {
 });
 
 describe("chat metadata store", () => {
+  it.each([61_000, -30_000])(
+    "renews a mounted picker with %i ms clock skew and charges transit time",
+    async (skew) => {
+      const serverNow = Date.now();
+      vi.useFakeTimers({ now: serverNow + skew });
+      const stable = { provider: "xai", id: "grok-4.7", name: "Stable" };
+      const beta = { provider: "xai", id: "grok-5-beta", name: "Beta", listingValidForMs: 60_000 };
+      const first = pending({ models: [stable, beta] });
+      const renewal = pending({ models: [stable, beta] });
+      catalogRequest
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(renewal.promise)
+        .mockResolvedValue({ models: [stable] });
+      request.mockResolvedValue(empty);
+      const mounted = autoRefresh();
+      const initial = refresh().catalog;
+      await vi.advanceTimersByTimeAsync(2_000);
+      first.resolve({ models: [stable, beta] });
+      expect((await initial)?.models.map((row) => row.id)).toEqual([stable.id, beta.id]);
+      await vi.advanceTimersByTimeAsync(57_999);
+      expect(peekModelCatalog(client, retained)?.models).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(peekModelCatalog(client, retained, { allowStale: true })?.models).toEqual([stable]);
+      expect(catalogRequest).toHaveBeenCalledTimes(2);
+      renewal.resolve({ models: [stable, beta] });
+      await mounted.settled();
+      expect(peekModelCatalog(client, retained)?.models).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(60_001);
+      await mounted.settled();
+      expect(peekModelCatalog(client, retained)?.models).toEqual([stable]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(catalogRequest).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it("invalidates a mounted chat when its account listing expires", async () => {
+    vi.useFakeTimers();
+    const listener = vi.fn();
+    mount(retained, listener);
+    const listing = {
+      id: "limited",
+      name: "Limited",
+      provider: "test",
+      listingValidUntil: Date.now() + 1000,
+    };
+    publishModelCatalogResult(beginModelCatalogRead(client, retained), retained, {
+      models: [listing],
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(listener).toHaveBeenCalledWith({
+      type: "invalidated",
+      scope: "full",
+      refreshSessionFacts: false,
+    });
+    expect(peekModelCatalog(client, retained, { allowStale: true })?.models).toEqual([]);
+  });
+
   it("keeps the startup catalog when cron bindings load and refreshes on a catalog change", async () => {
     mount(retained);
     const snapshot = beginModelCatalogSnapshot(client, retained);
@@ -439,6 +496,35 @@ describe("automatic metadata admission", () => {
     expect(methods()).toEqual(["models.list"]);
     expect(peek(retained)).toEqual(empty);
     expect(peekModelCatalog(client, retained)?.sessionModelRevision).toBe(sessionModelRevision);
+  });
+
+  it("refreshes only the retrying session when its recording decision changes without a selection edit", async () => {
+    const sessionModelRevision = "unchanged";
+    let supported = true;
+    catalogRequest.mockImplementation(async () => ({
+      models,
+      sessionModelRevision,
+      recording: { supported, revision: supported ? "audio" : "unavailable" },
+    }));
+    const { settled } = autoRefresh();
+    await refresh().completed;
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(true);
+    wireRequest.mockClear();
+    supported = false;
+    const retry = (key: string) =>
+      sessionEvent({
+        reason: "model-retry",
+        catalogChanged: true,
+        sessionKey: key,
+        session: { key, sessionModelRevision },
+      });
+    retry("agent:main:other");
+    await settled();
+    expect(wireRequest).not.toHaveBeenCalled();
+    retry(retained.sessionKey);
+    await settled();
+    expect(methods()).toEqual(["models.list"]);
+    expect(peekModelCatalog(client, retained)?.recording?.supported).toBe(false);
   });
 
   it("shares a published in-flight catalog with retired and concurrent readers", async () => {

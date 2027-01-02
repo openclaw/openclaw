@@ -12,11 +12,7 @@ import {
   resolveRuntimeWorkerArgv,
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { exitedDescendantReaper } from "./exited-descendant-reaper.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
@@ -172,13 +168,7 @@ async function waitForProcessExit(pid: number, signal: AbortSignal): Promise<voi
   }
 }
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 describe("write-cli-startup-metadata", () => {
   const { createTempDir } = createScriptTestHarness();
@@ -764,7 +754,7 @@ finally:
         "fast-command.mjs",
         [
           "import { writeFileSync } from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           "process.on('SIGTERM', () => process.exit(0));",
           `writeFileSync(${JSON.stringify(fastReadyPath)}, "ready");`,
           `sendReceipt(${JSON.stringify(fastReadyPath)}, "ready");`,
@@ -777,7 +767,7 @@ finally:
         [
           "import { spawn } from 'node:child_process';",
           "import { writeFileSync } from 'node:fs';",
-          fixtureReceiptClientSource(receipts.endpoint),
+          fixtureReceiptClientSource(getReceipts().endpoint),
           `const grandchild = spawn(process.execPath, ["--eval", ${JSON.stringify(
             grandchildScript,
           )}], { stdio: ["ignore", "ignore", "ignore", "ipc"] });`,
@@ -850,8 +840,8 @@ finally:
         grandchildPid = await withinTest(
           Promise.race([
             Promise.all([
-              receipts.waitFor(grandchildPidPath, "ready"),
-              receipts.waitFor(fastReadyPath, "ready"),
+              getReceipts().waitFor(grandchildPidPath, "ready"),
+              getReceipts().waitFor(fastReadyPath, "ready"),
             ]).then(readReadyRecords),
             closed.then(readReadyRecords),
           ]),

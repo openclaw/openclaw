@@ -21,6 +21,8 @@ import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveMacosInstallationPaths } from "../daemon/launchd-gateway-ownership.js";
+import { managedGatewayStartupEntries, resolveTaskScriptPath } from "../daemon/schtasks-layout.js";
+import { resolveGatewayTerminalCliInstallationPaths } from "../daemon/terminal-cli.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -29,10 +31,16 @@ import {
   GatewayLockError,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
+import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
+import { JsonFileReadError } from "../infra/json-files.js";
+import { readPackageName } from "../infra/package-json.js";
+import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
+import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
 import {
   lstatIfExists,
   pathEntryExists as pathExists,
+  realpathOrResolve,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
 import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
@@ -735,11 +743,18 @@ function isDefaultWorkspaceName(name: string): boolean {
   );
 }
 
+function ignoreUnavailableLauncher(error: unknown): undefined {
+  if (!isMissingPathError(error) && !hasNodeErrorCode(error, "ELOOP")) {
+    throw error;
+  }
+}
+
 async function resolveStateCleanupWorkspaces(
   stateDir: string,
   cleanup: StateCleanupPaths,
   opts?: StateRemovalOptions,
 ) {
+  let selectRelease: (() => Promise<void>) | undefined;
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const configuredTargets = new Set(opts?.preservePaths?.map((target) => path.resolve(target)));
   const workspaceTargets = new Map<string, boolean>(
@@ -797,6 +812,58 @@ async function resolveStateCleanupWorkspaces(
       ? await resolveMacosInstallationPaths(cleanup.env ?? process.env, opts.preserveInstallation)
       : undefined;
   const paths = new Set([...workspaceTargets.keys(), ...(kept?.preserveInstallations ?? [])]);
+  if (opts?.preserveInstallation && ["linux", "win32"].includes(process.platform)) {
+    const env = {
+      ...(cleanup.env ?? process.env),
+      OPENCLAW_STATE_DIR: stateDir,
+    };
+    const terminal = resolveGatewayTerminalCliInstallationPaths(env);
+    const installations = await (process.platform === "linux"
+      ? terminal.catch(ignoreUnavailableLauncher)
+      : terminal);
+    for (const installation of installations ?? []) {
+      paths.add(installation);
+    }
+    if (process.platform === "linux") {
+      const { isManagedReleaseLauncher } = await import("../update/launcher.js");
+      const { readTrial, resolvePrefix, switchLink } = await import("../update/store.js");
+      const prefix = resolvePrefix(env);
+      const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+      if (await isManagedReleaseLauncher(launcher, env).catch(() => false)) {
+        const slot = servingGitReleaseSlot(prefix);
+        paths.add(launcher);
+        paths.add(slot);
+        const trial = await readTrial(prefix).catch((error: unknown) => {
+          if (error instanceof JsonFileReadError && error.reason === "parse") {
+            return null;
+          }
+          throw error;
+        });
+        if (trial?.v === 2 && (trial.phase === "restoring" || trial.phase === "trial")) {
+          const selected = await fs.realpath(slot);
+          paths.add(selected);
+          const previous = await fs.realpath(path.resolve(prefix, trial.previous));
+          paths.add(previous);
+          if (selected !== previous) {
+            selectRelease = () => switchLink(previous, prefix);
+          }
+        }
+      }
+    }
+  }
+  const launcher = path.join(stateDir, "bin", "openclaw");
+  const tools = path.join(stateDir, "tools");
+  const node = path.join(tools, "node");
+  const prefix = await realpathOrResolve(node);
+  if (
+    path.dirname(prefix) === tools &&
+    isOpenClawOwnedPackagePrefix(prefix, stateDir) &&
+    (await lstatIfExists(launcher).catch(ignoreUnavailableLauncher))?.isFile() &&
+    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) === "openclaw"
+  ) {
+    paths.add(launcher);
+    paths.add(node);
+  }
   const present = opts?.dryRun ? [...paths] : await existingPaths([...paths]);
   present.push(...(await existingPaths(kept?.preserveEntries ?? [])));
   const dependencies = await collectCleanupPathDependencies(present);
@@ -855,6 +922,7 @@ async function resolveStateCleanupWorkspaces(
       .filter(([, stateDirOnly]) => !stateDirOnly || hasLegacyStateDirectory)
       .map(([workspacePath, stateDirOnly]) => ({ path: workspacePath, stateDirOnly })),
     configuredTargets,
+    selectRelease,
     subtrees: [...new Set(subtrees)],
     requiresConfigForRetry,
     entries: [
@@ -949,6 +1017,23 @@ export async function removeStateAndLinkedPaths(
 ): Promise<boolean> {
   const requestedStateDir = path.resolve(cleanup.stateDir);
   const preserveDefaultWorkspaces = opts?.preserveDefaultWorkspaces === true;
+  const resetLoginItems = async () => {
+    if (process.platform !== "win32" || opts?.preserveInstallation !== "cli") {
+      return [];
+    }
+    const env = { ...(cleanup.env ?? process.env), OPENCLAW_STATE_DIR: requestedStateDir };
+    const scriptPath = resolveTaskScriptPath(env);
+    if (!isPathInside(requestedStateDir, scriptPath)) {
+      return [];
+    }
+    const entries = await managedGatewayStartupEntries(env, scriptPath);
+    if (!entries) {
+      throw new Error(
+        "OpenClaw couldn’t verify the Windows login item. Check the Gateway launcher in your Startup folder before resetting.",
+      );
+    }
+    return entries;
+  };
   if (opts?.dryRun) {
     const stateDir = resolveIdentityPathViaExistingAncestorSync(requestedStateDir);
     const stateEntry = await captureCleanupPath(stateDir);
@@ -989,6 +1074,9 @@ export async function removeStateAndLinkedPaths(
           terminalText`[dry-run] remove completion registration from ${shortenHomeInString(profilePath)}`,
         );
       }
+    }
+    for (const file of await resetLoginItems()) {
+      runtime.log(terminalText`[dry-run] remove Windows login item ${shortenHomeInString(file)}`);
     }
     const stateRemoval = await removePathPreserving(
       preservePaths.length > 0 || preserveEntries.length > 0 ? stateDir : cleanup.stateDir,
@@ -1108,10 +1196,15 @@ export async function removeStateAndLinkedPaths(
         );
       }
     }
+    for (const file of await resetLoginItems()) {
+      admission.assertCurrent();
+      await fs.unlink(file);
+    }
     await retireFileLogForStateRemoval(requestedStateDir, stateDir);
     await assertSelectedCleanupEntriesCurrent(selected);
     await assertWorkspaceDependencies(workspaces, removals, selected);
     admission.assertCurrent();
+    await workspaces.selectRelease?.();
     const stateRemoval = await removePathPreserving(
       stateDir,
       [...preservePaths, ...lockPaths],

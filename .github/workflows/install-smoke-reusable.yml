@@ -632,6 +632,7 @@ jobs:
           timeout --kill-after=30s 20m docker buildx build \
             --progress=plain \
             --load \
+            --target candidate-packager \
             -t openclaw-install-candidate-packager:local \
             -f ./.release-harness/scripts/docker/install-sh-smoke/Dockerfile \
             ./.release-harness/scripts/docker
@@ -718,6 +719,7 @@ jobs:
             -v "${payload_dir}:/payload" \
             openclaw-install-candidate-packager:local \
             /harness/scripts/install-smoke-candidate-payload.mts seal \
+              --archive-reader /usr/local/bin/install-smoke-archive-reader \
               --archive /input/candidate.tar.gz \
               --package-dir /package \
               --output-dir /payload \
@@ -1425,7 +1427,7 @@ jobs:
             --source-archive-sha256 "$SOURCE_ARCHIVE_SHA256"
 
       - name: Install Bun for global smoke
-        run: npm install -g bun@1.4.4
+        run: npm install -g bun@1.5.0
 
       - name: Run Bun global install candidate-payload smoke
         working-directory: .release-harness
