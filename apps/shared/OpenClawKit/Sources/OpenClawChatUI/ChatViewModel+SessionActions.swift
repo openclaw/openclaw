@@ -765,17 +765,13 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            self.replyTarget = nil
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            self.sideQuestionIDsByReplyID.removeAll()
+            self.clearPreviousTranscriptState()
             if self.composerRevision(for: initiatingSession.key) == textRevision {
                 self.input = result.editorText ?? ""
                 self.restoreEditorAttachments(
                     result.editorAttachments,
                     incomplete: result.editorAttachmentsIncomplete == true)
             }
-            self.narration = ChatNarration()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             let historyRequest = self.beginHistoryRequest(for: initiatingSession)
             _ = await self.refreshHistoryAfterRun(historyRequest: historyRequest)
@@ -1018,11 +1014,7 @@ extension OpenClawChatViewModel {
                 }
                 return
             }
-            self.replyTarget = nil
-            self.runMessageScopesByRunID.removeAll()
-            self.provisionalFinalMessagesByID.removeAll()
-            self.sideQuestionIDsByReplyID.removeAll()
-            self.narration = ChatNarration()
+            self.clearPreviousTranscriptState()
             self.invalidateHistoryCursor(replacingCanonicalHistory: true, cuttingTranscript: true)
             await self.reconcileSessionBranchChange(
                 switchActivity,
