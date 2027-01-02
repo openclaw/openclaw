@@ -16,6 +16,22 @@
   "configSchema": {
     "type": "object",
     "properties": {
+      "semanticSearch": {
+        "type": "object",
+        "patternProperties": {
+          "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$": {
+            "type": "object",
+            "properties": {
+              "provider": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+              "model": { "type": "string", "minLength": 1, "maxLength": 200, "pattern": "\\S" },
+              "minScore": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+            },
+            "required": ["provider", "model", "minScore"],
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
       "operatorRead": {
         "type": "boolean",
         "default": true

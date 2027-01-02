@@ -11,16 +11,75 @@ sidebarTitle: "Retrieval and dates"
 Keyword search, exact identity lookup, and date queries. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-Knowledge has no embeddings, query expansion, answer synthesis, or regex search.
-To list everything, use `knowledge_records`; ranked search can leave records out.
+Knowledge uses keyword search by default. You can enable semantic matching
+for individual stores. Query expansion, answer synthesis, and regex search are unavailable. Use `knowledge_records` for an exhaustive inventory.
+
+## Semantic search
+
+To find a record when the question uses different words, set
+`plugins.entries.knowledge.config.semanticSearch` for its store. Use the
+`vault` UUID from `knowledge_status` and an embedding provider already
+configured in OpenClaw. For `local`, set `model` to the embedding model
+path or Hugging Face source used by llama.cpp. OpenClaw starts configured
+local services on demand. Replace the example values below.
+
+```json5
+{
+  plugins: {
+    entries: {
+      knowledge: {
+        config: {
+          semanticSearch: {
+            "88888888-1111-4444-8888-222222222222": {
+              provider: "example-embeddings",
+              model: "example-multilingual-model",
+              minScore: 0.7,
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+**Privacy and cost.** The provider receives the query. The first eligible
+search also starts background indexing of the store's active private records,
+even after the chat closes. The provider receives each record's title, aliases
+and body, up to 2,048 UTF-16 code units in total. Remote providers may
+charge for this. The setting applies to everyone
+authorized to search the store's private partition, including conversations
+with an explicit grant. Conversation-only partitions, historical searches,
+`all` and `phrase` stay keyword-only. Remove the store entry to turn this off.
+
+Default and `any` searches consider up to 20 semantic candidates. Complete
+keyword matches rank first. Other matches use cosine similarity with a
+small bonus for keyword rank. Choose a cosine floor above 0 and at most 1.
+Calibrate it on relevant and unrelated queries for your model. A semantic
+floor does not suppress keyword hits. A semantic-only tool hit has
+`semantic: true` and an opening excerpt. Read the cited record for context.
+
+Vectors are kept in memory per store. Search uses available vectors while the
+remaining records are indexed in batches. A restart or a provider change
+can require a rebuild. Changed records remain searchable by keyword until
+their vectors refresh. Withdrawn records are excluded immediately.
+
+- `semantic: "building"` means some eligible records are still keyword-only.
+- `semantic: "enabled"` means the selected records have current vectors.
+- `semantic: "unavailable"` means query embedding failed or exceeded its
+  three-second budget. Reported waits for a managed local service to start
+  pause that budget and the 30-second batch budget. Startup waits are bounded
+  separately by the provider timeout (two minutes if unspecified). Cancellation
+  still stops the request. Keyword search remains available on timeout.
+  Failed batches retry on a later search. Access failures stop the operation.
 
 ## Query contract
 
 | Operation or input            | Meaning                                                                              |
 | ----------------------------- | ------------------------------------------------------------------------------------ |
-| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; all words first, then any non-stopword      |
+| `knowledge_grep({query})`     | FTS5/BM25 over title, aliases, and body; optional semantic matches                   |
 | `mode: "all"`                 | Every word token must match; never falls back                                        |
-| `mode: "any"`                 | Any word token may match                                                             |
+| `mode: "any"`                 | Any word token or an enabled semantic match                                          |
 | `mode: "phrase"`              | Word tokens in order and adjacent within one field                                   |
 | `knowledge_lookup({query})`   | Exact ID, full title, or alias; returns `found`, `ambiguous`, or `missing`           |
 | `kind`, `type`, `tag`         | Record kind, ontology type with alias expansion, exact case-sensitive tag            |
@@ -28,7 +87,7 @@ To list everything, use `knowledge_records`; ranked search can leave records out
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
-Without `mode`, a search that finds no record with all words retries with any
+For keyword ranking without `mode`, a search that finds no record with all words retries with any
 non-stopword. Common English words such as `where`, `is`, and `the` alone return
 nothing. Explicit modes never retry. `knowledge_grep` reports the retry as
 `queryMode: "any"`; the Gateway method `memory.search` reports it in `warning`.

@@ -34,7 +34,8 @@ provider. Switching does not need a Gateway restart and leaves your existing
   the originals. Knowledge also commits changes to a local Git repository when `git` is
   installed.
 
-Knowledge does not use embeddings. It searches by keyword, exact identity, and date.
+Knowledge searches by keyword, exact identity, and date. Each store can opt into
+[semantic search](/plugins/knowledge/retrieval#semantic-search).
 
 <a id="turn-it-on-in-one-minute" />
 
@@ -270,7 +271,6 @@ up a missed pass.
 
 Knowledge does not include:
 
-- embeddings or semantic search
 - text extraction, OCR, or transcription; original files are kept and downloadable
 - connectors or a sync service; use the `knowledge-automation` skill with OpenClaw
   automations

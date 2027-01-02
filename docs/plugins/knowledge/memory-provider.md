@@ -29,7 +29,8 @@ Sandboxed callers are denied.
 
 OpenClaw's shared memory search and read work over Knowledge records:
 
-- Search is keyword search, not embeddings. `minScore` is enforced, but scores
+- Search uses keywords by default. Stores can opt into
+  [semantic search](/plugins/knowledge/retrieval#semantic-search). `minScore` is enforced, but scores
   are only comparable within one query. Only the `memory` source is supported;
   requests for `sessions` are rejected.
 - Reads return active pages, claims, and relationships: 100 lines by default, at
