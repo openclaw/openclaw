@@ -544,7 +544,10 @@ async function runAgentDatabasePathWriteAdmission<T>(
           fn: async () => {
             const queue = admission.queues.get(storePath)!;
             const holders = (queue.holders ??= []);
-            const holder = { timing: observed, keys: queueKeys };
+            const holder = {
+              timing: observed,
+              keys: resolveChatKeys && keys && queueKeys ? [...keys, ...queueKeys] : queueKeys,
+            };
             holders.push(holder);
             try {
               const dispatch = async () => {

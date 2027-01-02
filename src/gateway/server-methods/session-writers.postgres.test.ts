@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,6 +34,11 @@ import {
   useMixedAgentPair,
 } from "../../infra/database-engine/mixed-agent.conformance.test-support.js";
 import { getPostgresPhysicalFacts } from "../../infra/database-engine/physical-facts.js";
+import {
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../../infra/diagnostic-trace-context.js";
 import { postgresLockTestEntrypoint } from "../../infra/postgres-sync/locks-runtime.test-support.js";
 import { usePostgresTestHarness } from "../../infra/postgres-sync/postgres.test-support.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
@@ -667,17 +671,50 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       { tool_id: "reused", score: 1 },
     ]);
   });
+  it("reports the original chat key held during target resolution", async () => {
+    const [alias, target] = pair();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const options = { ...dbFor(alias), admissionScope: { chatKeys: [alias.scope.sessionKey] } };
+    const held = track(
+      admission.runOpenClawAgentWriteAdmission(
+        { ...options, resolveChatKeys: async () => [target.scope.sessionKey] },
+        () => {
+          entered.resolve();
+          return release.promise;
+        },
+      ),
+    );
+    const timing = {};
+    try {
+      await entered.promise;
+      const next = track(
+        admission.runOpenClawAgentWriteAdmission(options, checkCurrent, false, timing),
+      );
+      await poll(pending(alias.scope.storePath)).toBe(1);
+      expect(timing).toMatchObject({ holderAtEnqueue: { operation: "direct" } });
+      release.resolve();
+      await Promise.all([held, next]);
+    } finally {
+      release.resolve();
+    }
+  });
   it("reports only conflicting writers while retaining same-chat FIFO", async ({ annotate }) => {
     const [a, b] = pair();
     const blocked = await hold(a);
     const events = channel("openclaw.agent-database.reservation");
-    const current = new AsyncLocalStorage<string>();
-    const commits = new Map<string, Record<string, unknown>>();
-    const append = (target: Chat, label: string) => current.run(label, () => send(target, label));
+    const spans = new Map<string, string>();
+    const reservations: { spanId: string; event: Record<string, unknown> }[] = [];
+    const append = (target: Chat, label: string) => {
+      const trace = createDiagnosticTraceContextFromActiveScope();
+      assert(trace.spanId);
+      spans.set(label, trace.spanId);
+      return runWithDiagnosticTraceContext(trace, () => send(target, label));
+    };
     const observe = (event: unknown) => {
-      const label = current.getStore();
-      if (label && isRecord(event)) {
-        commits.set(label, event);
+      const spanId = getActiveDiagnosticTraceContext()?.spanId;
+      if (spanId && isRecord(event)) {
+        reservations.push({ spanId, event });
       }
     };
     events.subscribe(observe);
@@ -694,23 +731,26 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       expect(await ids(b)).toEqual([independent]);
       expect(await blocked()).toBe(1);
       expect(await ids(a)).toHaveLength(1);
-      expect([...commits.keys()]).toEqual(["independent"]);
-      expect(commits.get("independent")).not.toHaveProperty("holderAtEnqueue");
-      expect(commits.get("independent")).not.toHaveProperty("blockingOperation");
       await gate?.query("ROLLBACK");
       expect(await Promise.all([first, second])).toEqual((await ids(a)).slice(1));
     }, "session.turn.commit");
-    expect([...commits.keys()]).toEqual(["independent", "held", "same chat"]);
-    expect(commits.get("same chat")).toMatchObject({
-      blockingOperation: "worker",
-      holderAtEnqueue: { operation: "session.turn.commit" },
+    const phases = Array.from(spans, ([write, spanId]) => {
+      const host = reservations.filter((reservation) => reservation.spanId === spanId);
+      const worker = writes.filter((request) => request.spanId === spanId);
+      expect(host).toHaveLength(1);
+      expect(worker).toHaveLength(1);
+      const { event } = host[0]!;
+      if (write === "same chat") {
+        expect(event).toMatchObject({
+          blockingOperation: "worker",
+          holderAtEnqueue: { operation: "session.turn.commit" },
+        });
+      } else {
+        expect(event).not.toHaveProperty("holderAtEnqueue");
+        expect(event).not.toHaveProperty("blockingOperation");
+      }
+      return { write, queueWaitMs: event.queueWaitMs, ...worker[0]?.owner?.postgresTiming };
     });
-    expect(writes).toHaveLength(3);
-    const phases = Array.from(commits, ([write, { queueWaitMs }], index) => ({
-      write,
-      queueWaitMs,
-      ...writes[index]?.owner?.postgresTiming,
-    }));
     for (const phase of phases) {
       expect(phase).toMatchObject({
         queueWaitMs: expect.any(Number),
