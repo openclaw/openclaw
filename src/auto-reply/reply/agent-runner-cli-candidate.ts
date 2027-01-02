@@ -77,7 +77,8 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
-  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
+  const { toolBindings } = turn.followupRun.run;
+  const scribe = toolBindings?.knowledge_scribe;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
     replyOperation: turn.replyOperation,
@@ -451,7 +452,8 @@ export async function runCliFallbackCandidate(
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
             ...((scribe === "conversations" || isMemoryScribeSelection(scribe)) && {
-              toolBindings: { knowledge_scribe: scribe },
+              toolBindings:
+                scribe === "conversations" ? toolBindings : { knowledge_scribe: scribe },
             }),
             diagnosticOwner,
             publishContext,

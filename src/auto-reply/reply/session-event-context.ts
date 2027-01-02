@@ -1,6 +1,9 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
-import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import {
+  scheduledKnowledgeScribeBindings,
+  scheduledScribe,
+} from "../../agents/knowledge-scribe-scope.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -23,6 +26,7 @@ import {
   enqueueRequiredSystemEventEntry,
 } from "../../infra/system-events.js";
 import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { CRON_EXECUTION_SOURCE_TOOL } from "../../sessions/input-provenance.js";
@@ -473,4 +477,15 @@ export function buildSessionEventContext(params: {
       options.sourceTurnId,
   );
   return ctx;
+}
+
+export function runSessionEventDispatch<T>(
+  ctx: MsgContext,
+  gateway: Parameters<typeof withPluginRuntimeGatewayContextResolver>[0],
+  dispatch: () => T,
+): T {
+  const run = gateway ? () => withPluginRuntimeGatewayContextResolver(gateway, dispatch) : dispatch;
+  return ctx.GatewayRunToolBindings?.knowledge_scribe === "conversations"
+    ? scheduledScribe.run(true, run)
+    : run();
 }

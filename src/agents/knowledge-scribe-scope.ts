@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseFenceSpans } from "../../packages/markdown-core/src/fences.js";
 import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
@@ -14,10 +15,18 @@ export class ConversationScribeScopeError extends Error {
 }
 
 export function readConversationScribeScope(prompt: string) {
+  const parts: string[] = [];
+  let offset = 0;
+  for (const fence of parseFenceSpans(prompt)) {
+    parts.push(prompt.slice(offset, fence.start));
+    offset = fence.end;
+  }
+  parts.push(prompt.slice(offset));
+  const text = parts.join("\n");
   const block = /^[ \t]*Settings:[ \t]*\r?\n((?:[ \t]*\r?\n|[ \t]*-[^\r\n]*(?:\r?\n|$))*)/m.exec(
-    prompt,
+    text,
   );
-  const lines = (block?.[1] ?? prompt)
+  const lines = (block?.[1] ?? text)
     .split(/\r?\n/)
     .filter((line) => line.trimStart().startsWith("- Conversations:"));
   const settings =

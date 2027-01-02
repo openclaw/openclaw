@@ -368,7 +368,8 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   const sessionKey = replyOperation.key;
   const remaining = "agent:main:remaining";
   const missing = "agent:main:cron:removed";
-  const previous = { key: "agent:main:already-learned", updatedAt: Date.now() };
+  const key = "agent:main:already-learned",
+    updatedAt = Date.now();
   const result = (details: Record<string, unknown>) => ({
     content: [{ type: "text" as const, text: JSON.stringify(details) }],
     details,
@@ -410,7 +411,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
           result({
             sessions: [
               { key: "agent:main:old", updatedAt: Date.now() - 90 * 86_400_000 },
-              previous,
+              { key, updatedAt },
               { key: missing, updatedAt: Date.now() },
               { key: remaining, updatedAt: Date.now() },
             ],
@@ -422,13 +423,7 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
         execute: async () =>
           result({
             pending: [missing, remaining],
-            covered: [
-              {
-                sessionKey: previous.key,
-                updatedAt: previous.updatedAt,
-                through: previous.updatedAt - 46,
-              },
-            ],
+            covered: [{ sessionKey: key, updatedAt, through: updatedAt - 46 }],
           }),
       },
       {
@@ -440,7 +435,10 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
     ],
   });
   const prompt =
-    "  - Conversations: active and archived, from any time.\n\nSettings:\n \t\n - Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
+    "```md\nSettings:\n  - Conversations: active and archived, from any time.\n```\nSettings:\n \t\n - Conversations: active only, from the last 30 days. \t\nUse knowledge_plan_conversations and finish all pending sources.";
+  expect(
+    ConversationScribeWork.fromPrompt(sessionKey, prompt, "UTC", 40 * 86_400_000).requiredAfter(),
+  ).toBe(10 * 86_400_000 - 1);
   const completionCheck = { unfinishedPlan: false };
   const prepared = prepare({
     activeSession: session,
