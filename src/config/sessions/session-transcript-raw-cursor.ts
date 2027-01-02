@@ -11,6 +11,7 @@ export type RawTranscriptCursor = {
   agentId: string;
   generation: string;
   lastSeq: number;
+  previewPending?: boolean;
   sessionId: string;
   version: typeof RAW_TRANSCRIPT_CURSOR_VERSION;
 };
@@ -19,7 +20,6 @@ export function encodeRawTranscriptCursor(cursor: RawTranscriptCursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
 }
 
-/** Mint the raw-delta cursor for a generation-consistent transcript snapshot. */
 export function createTranscriptRawDeltaCursor(params: {
   agentId: string;
   generation: string;
@@ -54,6 +54,14 @@ export function parseRawTranscriptCursor(value: string): RawTranscriptCursor | u
   }
 }
 
+export function withRawTranscriptPreviewPending(value: string, previewPending: boolean): string {
+  const cursor = parseRawTranscriptCursor(value);
+  if (!cursor || (cursor.previewPending === true) === previewPending) {
+    return value;
+  }
+  return encodeRawTranscriptCursor({ ...cursor, previewPending: previewPending || undefined });
+}
+
 export function bootstrapRawTranscriptCursor(
   scope: { agentId: string; sessionId: string },
   generation: string,
@@ -67,7 +75,6 @@ export function bootstrapRawTranscriptCursor(
   };
 }
 
-/** Host adapters validate limits before acquiring a database handle. */
 export function normalizeRawDeltaLimits(limits: SessionTranscriptRawDeltaLimits) {
   const maxEvents = normalizeVisibleMessageLimit(
     limits.maxEvents,

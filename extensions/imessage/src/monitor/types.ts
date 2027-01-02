@@ -43,7 +43,6 @@ export type IMessagePayload = {
   destination_caller_id?: string | null;
   is_from_me?: boolean | null;
   text?: string | null;
-  // Thread origin owns quote identity; direct reply GUID also links poll captions.
   thread_originator_guid?: string | null;
   reply_to_guid?: string | null;
   reply_to_text?: string | null;
@@ -72,10 +71,6 @@ export type MonitorIMessageOpts = {
   accountId?: string;
   config?: OpenClawConfig;
   requireMention?: boolean;
-  /**
-   * Surface for registering channel runtime contexts (e.g. the approval native
-   * runtime). Threaded through from the gateway via ChannelGatewayAccountContext.
-   */
   channelRuntime?: ChannelRuntimeSurface;
   statusSink?: (patch: Omit<ChannelAccountSnapshot, "accountId">) => void;
 };

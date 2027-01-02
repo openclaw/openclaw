@@ -1,15 +1,18 @@
 import path from "node:path";
 import { MessagePort } from "node:worker_threads";
-import type {
-  WorkerTaskChannel,
-  WorkerTaskControl,
-  WorkerTaskHandler,
+import {
+  createWorkerNativeSectionState,
+  createWorkerTaskControl,
+  type WorkerTaskChannel,
+  type WorkerTaskControl,
+  type WorkerTaskHandler,
 } from "@openclaw/worker-runtime/worker";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { PostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { createSqliteFamilyEngines } from "../infra/database-engine/selection-fixture.test-support.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/types.js";
+import { StateDatabaseAdmissionPendingError } from "../infra/gateway-state-owner-errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { closePostgresPool } from "../infra/postgres-sync/pool.js";
 import type { BridgeWorkerData } from "../infra/postgres-sync/protocol.js";
@@ -28,18 +31,7 @@ const mock = vi.hoisted(() => {
   vi.resetModules();
   return {
     handler:
-      vi.fn<
-        (
-          input: unknown,
-          channel?: WorkerTaskChannel,
-          control?: WorkerTaskControl,
-        ) => Promise<OpenClawStateReadReply>
-      >(),
-    control: {
-      signal: new AbortController().signal,
-      runNativeSection: async <T>(operation: () => T | Promise<T>) => operation(),
-      throwIfCancelled: () => {},
-    } satisfies WorkerTaskControl,
+      vi.fn<(input: unknown, channel?: WorkerTaskChannel) => Promise<OpenClawStateReadReply>>(),
     open: vi.fn(),
     admit: vi.fn<() => void>(),
     query: vi.fn<() => []>(),
@@ -71,9 +63,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
 vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-server.js")>()),
   serveOwnedWorkerTasks: (handler: WorkerTaskHandler<OpenClawStateReadReply>) => {
-    mock.handler.mockImplementation(async (input, channel, control) =>
-      handler(input, channel, control ?? mock.control),
-    );
+    mock.handler.mockImplementation(async (input, channel) => handler(input, channel, control));
   },
 }));
 vi.mock("./backup-run-records.kernel.js", async (importOriginal) => {
@@ -112,7 +102,9 @@ vi.mock("../infra/gateway-owner-lease.worker.js", async (importOriginal) => ({
   },
 }));
 // mock-isolation: Dispatch tests supply fixture handles without opening their synthetic source paths.
+// mock-isolation: exercise worker request handling independently of native handle lifetime.
 vi.mock("./openclaw-state-db-read-connection.js", () => ({
+  closeIdleOpenClawStateReadConnections: vi.fn(),
   closeRetainedOpenClawStateReadConnections: vi.fn(),
   openOpenClawStateReadConnection: mock.open,
   readOpenClawStateReadOnlyLocation: mock.settle,
@@ -124,6 +116,7 @@ vi.mock("./openclaw-state-db-read-connection.js", () => ({
 
 import "./openclaw-state-read.worker.js";
 
+let control: WorkerTaskControl;
 const request: OpenClawStateReadRequest = {
   context: { environment: { OPENCLAW_STATE_DIR: "/fixture" } },
   databasePath: "/fixture/state.sqlite",
@@ -141,7 +134,7 @@ afterEach(async () => {
 
 beforeEach(() => {
   readAtLocation.mockClear();
-  mock.control.signal = new AbortController().signal;
+  control = createWorkerTaskControl(createWorkerNativeSectionState(), () => true);
   mock.open.mockReset().mockImplementation(() => {
     throw new Error("Unexpected database open");
   });
@@ -319,6 +312,7 @@ it("starts its PG bridge while the first command module is still loading", async
     namespace: "state_reader_fixture",
     storeId: "state-store",
     version: 29,
+    minReader: 29,
     capabilities: { serverMajor: 17, serverEncoding: "UTF8", clientEncoding: "UTF8" },
     catalog: [],
   };
@@ -418,7 +412,6 @@ describe.each([
 ] as const)("$type owner loading", (command) => {
   const loaded = new Set<string>();
   const freshAdmission = vi.fn<() => void>();
-  const nativeSection = vi.fn();
   const restore =
     vi.fn<
       typeof import("../agents/subagents/registry/subagent-registry.store.restore.worker.js").streamSubagentRegistryInWorker
@@ -430,28 +423,29 @@ describe.each([
     notify: vi.fn(),
     request: vi.fn<WorkerTaskChannel["request"]>(),
   };
-  const control: WorkerTaskControl = {
-    signal: new AbortController().signal,
-    runNativeSection: async <T>(operation: () => T | Promise<T>) => {
-      nativeSection();
-      return operation();
-    },
-    throwIfCancelled: () => {},
-  };
   let holdImport = false;
   let importStarted: PromiseWithResolvers<void>;
   let releaseImport: PromiseWithResolvers<void>;
 
+  async function loadOwner(type: typeof command.type) {
+    loaded.add(type);
+    if (holdImport && command.type === type) {
+      importStarted.resolve();
+      await releaseImport.promise;
+    }
+  }
+
   beforeEach(async () => {
-    control.signal = new AbortController().signal;
-    // Each command must start cold, including Vitest's separate mock-module cache.
+    vi.spyOn(control, "runNativeSection");
     vi.resetModules();
+    if (command.type === "backup.runs") {
+      vi.spyOn(Date, "now");
+    }
     loaded.clear();
     holdImport = false;
     importStarted = Promise.withResolvers<void>();
     releaseImport = Promise.withResolvers<void>();
     freshAdmission.mockReset();
-    nativeSection.mockReset();
     restore.mockReset().mockImplementation(async (_input, _channel, onAdmitted) => {
       onAdmitted();
       return 2;
@@ -463,11 +457,7 @@ describe.each([
         return { ok: true };
       });
     vi.doMock("./backup-run-records.kernel.js", async (importOriginal) => {
-      loaded.add("backup.runs");
-      if (holdImport && command.type === "backup.runs") {
-        importStarted.resolve();
-        await releaseImport.promise;
-      }
+      await loadOwner("backup.runs");
       return {
         ...(await importOriginal<typeof import("./backup-run-records.kernel.js")>()),
         readBackupRunsInDatabase: mock.query,
@@ -489,11 +479,7 @@ describe.each([
     vi.doMock(
       "../agents/subagents/registry/subagent-registry.store.restore.worker.js",
       async (importOriginal) => {
-        loaded.add("subagents.restore");
-        if (holdImport && command.type === "subagents.restore") {
-          importStarted.resolve();
-          await releaseImport.promise;
-        }
+        await loadOwner("subagents.restore");
         return {
           ...(await importOriginal<
             typeof import("../agents/subagents/registry/subagent-registry.store.restore.worker.js")
@@ -503,11 +489,7 @@ describe.each([
       },
     );
     vi.doMock("../transcripts/store-export.worker.js", async (importOriginal) => {
-      loaded.add("meetingTranscripts.export");
-      if (holdImport && command.type === "meetingTranscripts.export") {
-        importStarted.resolve();
-        await releaseImport.promise;
-      }
+      await loadOwner("meetingTranscripts.export");
       return {
         ...(await importOriginal<typeof import("../transcripts/store-export.worker.js")>()),
         streamTranscriptExportInWorker: exportTranscript,
@@ -531,10 +513,96 @@ describe.each([
     vi.restoreAllMocks();
   });
 
+  if (command.type === "backup.runs") {
+    const pending = () => {
+      throw new StateDatabaseAdmissionPendingError(request.databasePath, "Schema lease pending");
+    };
+    it.each(["shared", "host"] as const)(
+      "honors an expired CLI admission budget with a %s clock even after a clock rollback",
+      async (clock) => {
+        const consumed = vi.fn();
+        if (clock === "host") {
+          vi.mocked(channel.request).mockResolvedValueOnce({ input: -1n, consumed });
+        }
+        const cliAdmissionDeadlineNs = clock === "host" ? "host" : process.hrtime.bigint() - 1n;
+        vi.mocked(Date.now).mockReturnValue(Date.now() - 10_000);
+        freshAdmission.mockImplementation(pending);
+        const reply = await mock.handler(
+          {
+            ...request,
+            command,
+            checkFreshAdmission: true,
+            cliAdmissionDeadlineNs,
+          },
+          channel,
+        );
+
+        expect(reply).toMatchObject({ ok: false, message: "Schema lease pending" });
+        expect(freshAdmission).toHaveBeenCalledTimes(clock === "host" ? 2 : 1);
+        expect(mock.open).not.toHaveBeenCalled();
+        expect(consumed).toHaveBeenCalledTimes(clock === "host" ? 1 : 0);
+      },
+    );
+
+    it("rechecks the caller's remaining time after a delayed budget reply", async () => {
+      const consumed = vi.fn();
+      let now = process.hrtime.bigint();
+      vi.spyOn(process.hrtime, "bigint").mockImplementation(() => now);
+      vi.mocked(channel.request)
+        .mockImplementationOnce(async () => {
+          now += 200_000_000n;
+          return { input: 100_000_000n, consumed };
+        })
+        .mockResolvedValueOnce({ input: 90_000_000n, consumed });
+      freshAdmission.mockImplementationOnce(pending).mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(3);
+      expect(consumed).toHaveBeenCalledTimes(2);
+    });
+
+    it("admits a lease released before the caller reports an expired deadline", async () => {
+      const consumed = vi.fn();
+      vi.mocked(channel.request).mockResolvedValueOnce({ input: 0n, consumed });
+      freshAdmission.mockImplementationOnce(pending);
+
+      const reply = await mock.handler(
+        { ...request, command, checkFreshAdmission: true, cliAdmissionDeadlineNs: "host" },
+        channel,
+      );
+
+      expect(reply).toMatchObject({ ok: true, type: command.type });
+      expect(freshAdmission).toHaveBeenCalledTimes(2);
+      expect(consumed).toHaveBeenCalledOnce();
+    });
+
+    it("checks the filesystem policy once while loading a registered handler", async () => {
+      const filesystem = await import("../infra/sqlite-wal-filesystem.js");
+      const { stateReadRegistry } = await import("./openclaw-state-read-operation-registry.js");
+      using policy = vi.spyOn(filesystem, "resolvePathJournalPolicy").mockReturnValue("wal");
+      using preparing = vi.spyOn(stateReadRegistry, "prepare");
+      mock.bootstrapRelease.resolve();
+      expect(
+        await mock.handler({
+          ...request,
+          command: { type: "stateBootstrap.inspect" },
+          checkSnapshotRequirement: true,
+        }),
+      ).toMatchObject({ ok: true, type: "stateBootstrap.inspect" });
+      expect(preparing.mock.results[0]?.value).toBeInstanceOf(Promise);
+      expect(policy).toHaveBeenCalledExactlyOnceWith(request.databasePath);
+    });
+  }
+
   if (command.type !== "backup.runs") {
     it("loads only its stream owner and preserves the reply", async () => {
       const input = { ...request, checkFreshAdmission: true, command };
-      const reply = await mock.handler(input, channel, control);
+      const reply = await mock.handler(input, channel);
       expect(reply).toEqual(
         command.type === "subagents.restore"
           ? { ok: true, type: command.type, sourceAdmitted: true, count: 2 }
@@ -553,12 +621,12 @@ describe.each([
         expect(restore).not.toHaveBeenCalled();
       }
       expect(freshAdmission).toHaveBeenCalledOnce();
-      expect(nativeSection).toHaveBeenCalledOnce();
+      expect(control.runNativeSection).toHaveBeenCalledOnce();
       expect(loaded).toEqual(new Set([command.type]));
     });
 
     it("requires a receiver before entering either stream owner", async () => {
-      const reply = await mock.handler({ ...request, command }, undefined, control);
+      const reply = await mock.handler({ ...request, command });
       const operation =
         command.type === "subagents.restore" ? "Subagent restore" : "Transcript export";
       expect(reply).toMatchObject({
@@ -574,11 +642,7 @@ describe.each([
 
   it("checks fresh admission after the pending owner import settles", async () => {
     holdImport = true;
-    const pending = mock.handler(
-      { ...request, checkFreshAdmission: true, command },
-      channel,
-      control,
-    );
+    const pending = mock.handler({ ...request, checkFreshAdmission: true, command }, channel);
     let reply: OpenClawStateReadReply | undefined;
     try {
       await Promise.race([
@@ -601,7 +665,7 @@ describe.each([
       sourceAdmitted: undefined,
     });
     expect(freshAdmission).toHaveBeenCalledOnce();
-    expect(nativeSection).not.toHaveBeenCalled();
+    expect(control.runNativeSection).not.toHaveBeenCalled();
     expect(restore).not.toHaveBeenCalled();
     expect(exportTranscript).not.toHaveBeenCalled();
     expect(mock.open).not.toHaveBeenCalled();

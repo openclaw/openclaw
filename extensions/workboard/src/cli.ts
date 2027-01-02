@@ -147,8 +147,6 @@ export function registerWorkboardCli(params: {
           includeArchived?: boolean;
         },
       ) => {
-        // Text output hides archived cards like /workboard list, while --json
-        // keeps the shipped full-card contract for existing scripts.
         let cards = (await list(options.board)).cards;
         if (!options.json && options.includeArchived !== true) {
           cards = cards.filter((card) => !card.metadata?.archivedAt);

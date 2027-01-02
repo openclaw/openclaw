@@ -15,7 +15,6 @@ const DEFAULT_CONFIG_VALUES: Record<string, boolean> = {
 
 export { hasBinary };
 
-/** Evaluate a config path with hook-specific defaults for legacy runtime requirements. */
 export function isHookConfigPathTruthy(
   config: OpenClawConfig | undefined,
   pathStr: string,
@@ -35,12 +34,16 @@ export function shouldIncludeHook(params: {
 }): boolean {
   const { entry, config } = params;
   const hookConfig = resolveHookConfig(config, entry.metadata?.hookKey ?? entry.hook.name);
-  if (!resolveHookEnableState({ entry, hookConfig }).enabled) {
+  if (
+    !resolveHookEnableState({
+      entry,
+      hookConfig,
+      internalEnabled: config?.hooks?.internal?.enabled,
+    }).enabled
+  ) {
     return false;
   }
 
-  // Hook metadata uses the same requirement language as plugins, but hook env
-  // can also come from the per-hook config block.
   return evaluateRuntimeEligibility({
     os: entry.metadata?.os,
     always: entry.metadata?.always,

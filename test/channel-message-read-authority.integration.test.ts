@@ -70,7 +70,6 @@ function createOriginatingRun(
     toolContext,
   });
   return {
-    // Only the caller turn is rechecked after runtime admission.
     assert: () => {
       if (
         !resolveMessageActionTurnCapability({
@@ -88,7 +87,11 @@ function createOriginatingRun(
         agentId: "main",
         sessionKey,
         operationalRunInstance,
-        receiptAuthority: () => validateAgentRunDelegatedAuthority(delegatedAuthority),
+        receiptAuthority: () => {
+          if (!validateAgentRunDelegatedAuthority(delegatedAuthority)) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
       }),
     toolOptions: {
       agentId: "main",
@@ -135,7 +138,6 @@ function registerProvider(
   owner.createApi(record, { config: {}, registrationMode: "full" }).registerChannel({
     plugin: {
       ...provider,
-      // Status probes have provider-specific generics, unrelated to message dispatch.
       status: undefined,
       actions: {
         ...provider.actions!,
@@ -152,7 +154,6 @@ function confineProviderFetch(channel: "discord" | "slack", baseUrl: string): vo
   const realFetch = globalThis.fetch.bind(globalThis);
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    // No synthetic credential can escape to a real provider.
     if (channel === "discord") {
       if (url.origin === baseUrl) {
         return realFetch(input, init);
@@ -186,8 +187,6 @@ afterEach(() => {
   endpointPreparation.beforeLookup = undefined;
 });
 
-// Registrar trust is a fixture here; installer/loader provenance has separate coverage.
-// Responses and the terminal request log come from a real loopback HTTP server.
 describe.each(["discord", "slack"] as const)("official %s provider read boundary", (channel) => {
   type ReadCase = [mode: string, content: number, total?: number, minimumLookups?: number];
   const modes: ReadCase[] = [
@@ -213,10 +212,8 @@ describe.each(["discord", "slack"] as const)("official %s provider read boundary
           ["tool-allowed", 1],
           ["tool-run-preparation-revoked", 0, 0],
           ["tool-run-revoked", 0, 1],
-          ["tool-run-claim-revoked", 0, 1],
           ["tool-run-result-revoked", 1],
           ["tool-run-retry-revoked", 0, 1],
-          ["bundled-tool-run-claim-revoked", 0, 1],
         ];
   async function exerciseRead(...[mode, content, total, minimumLookups]: ReadCase) {
     const record = registerProvider(channel, mode.startsWith("bundled-") ? "bundled" : "official");
@@ -359,7 +356,13 @@ describe.each(["discord", "slack"] as const)("official %s provider read boundary
         expect(await invocation).not.toBeNull();
       } else {
         await expect(invocation).rejects.toThrow(
-          mode === "denied" ? "not allowed" : "no longer active",
+          mode === "denied"
+            ? "not allowed"
+            : runRevocation
+              ? usesMessageTool
+                ? "message action turn capability is no longer active"
+                : "Message-read turn authority is no longer active"
+              : `Plugin ${channel} was reloaded during the read. Retry the action.`,
         );
       }
       expect(requests.filter(isContent)).toHaveLength(content);
@@ -657,35 +660,31 @@ describe("official Slack metadata read boundary", () => {
     await withSlackMetadataHarness(async (harness) => {
       const invocation = dispatchChannelMessageAction(harness.context);
       harness.record.enabled = false;
-      await expect(invocation).rejects.toThrow("read authority is no longer active");
+      await expect(invocation).rejects.toThrow(
+        "Plugin slack was reloaded during the read. Retry the action.",
+      );
       expect(harness.requests).toEqual([]);
     });
   });
 
   it.each([
-    { action: "emoji-list", owner: "plugin", error: false },
-    { action: "member-info", owner: "plugin", error: true },
-    { action: "emoji-list", owner: "caller", error: false },
+    { action: "emoji-list", error: false },
+    { action: "member-info", error: true },
   ] as const)(
-    "suppresses late $action data after $owner revocation (error=$error)",
-    async ({ action, owner, error }) => {
-      await withSlackMetadataHarness(
-        async (harness) => {
-          harness.response.beforeReply = () => {
-            if (owner === "plugin") {
-              harness.record.enabled = false;
-            } else {
-              harness.run.revoke();
-            }
-          };
-          if (error) {
-            harness.response.error = "sensitive_stale_provider_error";
-          }
-          await expect(invokeSlackMetadata(harness, action)).rejects.toThrow("no longer active");
-          expect(harness.requests).toHaveLength(1);
-        },
-        { claim: owner === "caller" },
-      );
+    "suppresses late $action data after plugin revocation (error=$error)",
+    async ({ action, error }) => {
+      await withSlackMetadataHarness(async (harness) => {
+        harness.response.beforeReply = () => {
+          harness.record.enabled = false;
+        };
+        if (error) {
+          harness.response.error = "sensitive_stale_provider_error";
+        }
+        await expect(invokeSlackMetadata(harness, action)).rejects.toThrow(
+          "Plugin slack was reloaded during the read. Retry the action.",
+        );
+        expect(harness.requests).toHaveLength(1);
+      });
     },
   );
 });

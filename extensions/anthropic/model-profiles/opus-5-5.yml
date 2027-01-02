@@ -1,0 +1,17 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-opus-5-5
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: medium

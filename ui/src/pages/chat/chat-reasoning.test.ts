@@ -1,4 +1,5 @@
 /* @vitest-environment jsdom */
+
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { extractThinkingCached } from "../../lib/chat/message-extract.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -11,6 +12,7 @@ import {
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { projectChatReasoning } from "./chat-reasoning.ts";
+import { openAIModel } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { renderChatInto } from "./chat-view.test-helpers.ts";
 import {
@@ -46,7 +48,13 @@ const toolCall = (id: string, args = {}) => ({
 function transcriptRow<T extends { id: string; seq: number }>(
   content: unknown,
   identity: T,
-  fields: { role?: string; timestamp?: number; stopReason?: string } = {},
+  fields: {
+    role?: string;
+    timestamp?: number;
+    stopReason?: string;
+    provider?: string;
+    model?: string;
+  } = {},
 ) {
   return { role: "assistant", timestamp: identity.seq, content, __openclaw: identity, ...fields };
 }
@@ -83,13 +91,18 @@ function thinking(text: string, seq = 1, owner = runId, itemId = "thinking-1") {
   thinkingEvent({ text, delta: text, itemId }, seq, owner);
 }
 
-function final(text = "The answer is 42.", seq = 3, sessionKey = state.sessionKey) {
+function final(
+  text = "The answer is 42.",
+  seq = 3,
+  sessionKey = state.sessionKey,
+  source?: typeof openAIModel,
+) {
   handleChatGatewayEvent(state, {
     state: "final",
     sessionKey,
     runId,
     seq,
-    message: { role: "assistant", content: [answer(text)] },
+    message: { role: "assistant", ...source, content: [answer(text)] },
   });
 }
 
@@ -195,9 +208,27 @@ it.each([
   { order: "after", appended: 2, displayed: 2 },
   { order: "before", appended: 18, displayed: 7 },
 ])("hands reasoning to history once $order final", async ({ order, appended, displayed }) => {
-  const text = "Checking the evidence carefully.";
-  thinking(text);
+  const prefix = "Checking the evidence";
+  const text = `${prefix} carefully.`;
+  thinking(prefix, 0);
   showReasoning(1);
+  const toggle = () =>
+    container.querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!;
+  toggle().click();
+  show();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
+  const paragraph = container.querySelector(".chat-thinking p")!;
+  const textNode = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT).nextNode()!;
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, 8);
+  window.getSelection()?.removeAllRanges();
+  window.getSelection()?.addRange(range);
+  thinking(text, 1);
+  show();
+  expect(container.querySelector(".chat-thinking p")).toBe(paragraph);
+  expect(window.getSelection()?.toString()).toBe("Checking");
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   if (order === "before") {
     persistReasoning(text, true, { appended, displayed });
     showReasoning(1);
@@ -206,14 +237,15 @@ it.each([
   final();
   show();
   expectAnswer();
+  expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(state.chatReasoning).toBeNull();
   if (order === "after") {
-    // An intervening older snapshot must retain the reducer-owned live final.
     await loadChatHistory(state);
     expect(state.chatMessages.map(extractThinkingCached)).toContain(text);
     persistReasoning(text, false, { appended, displayed });
     show();
     expectAnswer();
+    expect(toggle().getAttribute("aria-expanded")).toBe("true");
   }
   expect(state.chatMessages).toHaveLength(2);
 });
@@ -351,14 +383,18 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
     transcriptRow(
       [thought(text), toolCall(`read-${index}`, { path: `evidence-${index}.txt` })],
       { id: `${owner}-${index}`, seq: timestamp, runId: owner },
-      { stopReason: "toolUse" },
+      { ...openAIModel, stopReason: "toolUse" },
     );
   const history = activeHistory(runId);
   history.messages = [
     transcriptRow("Earlier question.", { id: "earlier-user", seq: 100 }, { role: "user" }),
     toolMessage(0, "earlier-run", "Earlier first thought.", 200),
     toolMessage(1, "earlier-run", "Earlier second thought.", 300),
-    transcriptRow("Earlier answer.", { id: "earlier-answer", seq: 400, runId: "earlier-run" }),
+    transcriptRow(
+      "Earlier answer.",
+      { id: "earlier-answer", seq: 400, runId: "earlier-run" },
+      openAIModel,
+    ),
     { ...user, timestamp: 1_000, __openclaw: { ...user["__openclaw"], seq: 1_000 } },
   ];
   state = createState(history);
@@ -388,12 +424,24 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
     );
   for (const index of [0, 1]) {
     agent("thinking", { itemId: `thought-${index}`, text: thoughts[index] }, 1_100 + index * 100);
+    if (index === 0) {
+      show();
+      container
+        .querySelector<HTMLButtonElement>(".chat-reasoning .chat-inline-disclosure")!
+        .click();
+      show();
+    }
     tool(index, "start", 1_150 + index * 100);
     tool(index, "result", 1_160 + index * 100);
   }
   agent("thinking", { itemId: "thought-2", text: thoughts[2] }, 1_300);
   const expectSteps = () => {
     expect(thinkingNodes()).toHaveLength(3);
+    expect(
+      [...container.querySelectorAll(".chat-reasoning .chat-inline-disclosure")].map((button) =>
+        button.getAttribute("aria-expanded"),
+      ),
+    ).toEqual(["true", "false", "false"]);
     expect(
       [...container.querySelectorAll(".chat-thinking, .chat-tool-msg-summary")].map(
         (node) => node.textContent,
@@ -406,8 +454,13 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
       expect.stringContaining(thoughts[2]),
     ]);
   };
+  const worked = () =>
+    container.querySelectorAll<HTMLButtonElement>(
+      ".chat-work-group > .chat-activity-group__summary",
+    );
   show();
   await waitForSolid(expectSteps);
+  await waitForSolid(() => expect(worked()).toHaveLength(1));
   for (const index of [0, 1]) {
     const message = toolMessage(index, runId, thoughts[index]!, 1_050 + index * 100);
     agent(
@@ -430,10 +483,6 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
   show();
   await waitForSolid(expectSteps);
 
-  const worked = () =>
-    container.querySelectorAll<HTMLButtonElement>(
-      ".chat-work-group > .chat-activity-group__summary",
-    );
   expect(worked()).toHaveLength(1);
   worked()[0]!.click();
   show();
@@ -442,7 +491,7 @@ it("keeps persisted tool-step reasoning visible until its run finishes", async (
   show();
   await waitForSolid(expectSteps);
 
-  final("The answer is 42.", ++seq);
+  final("The answer is 42.", ++seq, sessionKey, openAIModel);
   show();
   expect(worked()).toHaveLength(2);
   expect(thinkingNodes()).toHaveLength(1);

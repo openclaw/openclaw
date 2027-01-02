@@ -51,9 +51,7 @@ function killKnownProcessPids(pids: ReadonlyArray<number | undefined>) {
     if (pid !== undefined && isProcessRunning(pid)) {
       try {
         process.kill(pid, "SIGKILL");
-      } catch {
-        // process exited between liveness check and SIGKILL
-      }
+      } catch {}
     }
   }
 }
@@ -69,7 +67,6 @@ async function readPidBeforeSettled(filePath: string, label: string, settled: Pr
     const pid = Number(value);
     return Number.isInteger(pid) && pid > 0 ? pid : undefined;
   };
-  // The shell writes its PID before sending; operation settlement can overtake the socket.
   await Promise.race([
     receipts.waitFor(filePath, "ready"),
     settled.then(async (result) => {
@@ -87,8 +84,6 @@ async function readPidBeforeSettled(filePath: string, label: string, settled: Pr
   return pid;
 }
 
-// Command settlement verifies group death, but its asynchronous adopted-child reaper
-// exposes no join for these foreign shell PIDs. Preserve the stronger PID-absence assertion.
 async function waitForDead(pid: number, signal: AbortSignal) {
   try {
     while (isProcessRunning(pid)) {
@@ -135,8 +130,6 @@ function stubbornProcessTreeShellLines(params: {
 }
 
 async function writeCommandShim(shimPath: string, script: string) {
-  // Execute an immutable inode: a concurrent fork can retain a generated script's
-  // write descriptor and make direct execution fail with ETXTBSY even after close.
   await fs.writeFile(`${shimPath}.sh`, script, "utf8");
   await fs.symlink(new URL("../../test-fixtures/mantis-command.sh", import.meta.url), shimPath);
 }
@@ -459,7 +452,6 @@ process.exit(result.status ?? 1);
           options: {
             baseline: "HEAD",
             candidate: "HEAD",
-            // Keep the tested deadline after process-tree readiness under loaded CI while still short.
             commandTimeouts: { qa: qaTimeoutMs, "worktree-cleanup": 5_000 },
             outputDir: ".artifacts/qa-e2e/mantis/real-qa-timeout",
           },

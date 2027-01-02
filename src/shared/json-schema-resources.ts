@@ -14,20 +14,16 @@ function stripFragment(id: string): string {
   return splitResourceRef(id).resource;
 }
 
-/** Normalize an ID while preserving draft-07 fragment anchors. */
 export function resolveJsonSchemaResourceId(id: string, baseId: string | undefined): string {
   let resolved = id;
   if (baseId) {
     try {
       resolved = fastUri.resolve(baseId, id);
-    } catch {
-      // Relative IDs without an absolute base remain valid context keys.
-    }
+    } catch {}
   }
   return resolved.endsWith("#") ? resolved.slice(0, -1) : resolved;
 }
 
-/** Index only schema resources; IDs embedded in defaults, enums, or examples are data. */
 export function collectJsonSchemaResources(
   schema: JsonSchemaValue,
   options: { rejectDuplicateIds?: boolean } = {},
@@ -66,12 +62,10 @@ export function collectJsonSchemaResources(
 
 const validationResourceBase = "https://schemas.openclaw.invalid/";
 
-/** TypeBox requires a hierarchical base for relative resources; this URI is never fetched. */
 export function resolveJsonSchemaValidationId(id: string): string {
   return resolveJsonSchemaResourceId(id, validationResourceBase);
 }
 
-/** Keep source schemas intact while sharing one reference/format preparation policy. */
 export function prepareJsonSchemaWithResources(
   source: JsonSchemaValue,
   formats: ReadonlyMap<string, JsonSchemaRefinement>,

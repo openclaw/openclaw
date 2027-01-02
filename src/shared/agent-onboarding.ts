@@ -1,7 +1,5 @@
 import type { Locale } from "./control-ui-locale.js";
 
-// This introduction is saved by the Gateway before the first model turn. It is
-// conversation history, not browser chrome: every viewer sees the same text.
 const introductions = {
   en: ["Hi, I’m {name}. Happy to help.", "Hi! Happy to help."],
   "zh-CN": ["你好，我是{name}。很高兴为你提供帮助。", "你好！很高兴为你提供帮助。"],

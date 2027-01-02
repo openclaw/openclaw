@@ -154,7 +154,6 @@ it("round-trips the restrict-only exec target and drops foreign shapes", async (
 
   const edited = readDefinition(job.id);
   expect((edited.payload as { toolsAllow?: string[] }).toolsAllow).toEqual(["read"]);
-  // Damaged or downgraded writers cannot restore broad exec; future keys are tolerated.
   for (const [storedTarget, requirement, expectedTarget, toolsAllow] of [
     [{ version: 1, host: "node" }, required, undefined, ["read"]],
     [undefined, undefined, undefined, ["read"]],
@@ -269,7 +268,6 @@ it.each(["UTF-8", "UTF-16le", "UTF-16be"])(
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       const initial = new DatabaseSync(databasePath);
       try {
-        // SQLite fixes file encoding at the first schema write, even after that table is removed.
         initial.exec(
           `PRAGMA encoding = '${encoding}'; CREATE TABLE fixture(id); DROP TABLE fixture;`,
         );

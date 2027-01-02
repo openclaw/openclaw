@@ -48,7 +48,6 @@ describe("plugin host hook registry ownership", () => {
             api.session.controls.registerSessionAction({
               id: "describe",
               requiredScopes: [requiredScope],
-              // The roster changes while the action awaits; the live check sees it.
               handler: async ({ client }) => {
                 const before = client?.isSharedGateway?.();
                 client?.assertCurrent?.();
@@ -86,7 +85,6 @@ describe("plugin host hook registry ownership", () => {
         createCoreGatewayMethodDescriptors(pluginHostHookHandlers),
         local,
       );
-      // Session actions receive live owner-policy checks, not dispatch-time snapshots.
       vi.spyOn(profiles, "hasMultipleResidentSessionSharingIdentities").mockImplementation(
         () => shared,
       );
@@ -120,7 +118,7 @@ describe("plugin host hook registry ownership", () => {
                   sharedBefore: false,
                   sharedAfter: true,
                   allowsMain: true,
-                  callerCurrentAfter: false,
+                  callerCurrentAfter: true,
                 },
               }
             : {

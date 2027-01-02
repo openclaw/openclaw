@@ -1,6 +1,5 @@
 import type { Envelope } from "./model.js";
 
-/** Source dates retain their precision; instants must carry an explicit offset. */
 export function validSourceDate(value: string): boolean {
   const match =
     /^(\d{4}-\d{2}-\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,3})?(Z|[+-]\d{2}:\d{2}))?$/.exec(
@@ -49,7 +48,6 @@ export function temporalProblems(m: Envelope): string[] {
   }
   return issues;
 }
-/** Validity is [from, until). Expiry is exclusive. Occurrence and due dates never expire a record. */
 export function activeNow(m: Envelope, now = Date.now()): boolean {
   return (
     m.lifecycle === "active" &&
@@ -59,7 +57,6 @@ export function activeNow(m: Envelope, now = Date.now()): boolean {
   );
 }
 
-/** Date-only values are calendar dates, not UTC instants to shift into yesterday. */
 export function formatSourceDate(value: string): string {
   if (!validSourceDate(value)) {
     return value;
@@ -79,23 +76,4 @@ export function formatSourceDate(value: string): string {
         minute: "2-digit",
         timeZoneName: "short",
       }).format(new Date(value));
-}
-
-/** Explain storage-day differences without changing source precision. */
-export function sourceDateNote(value: string): string {
-  if (!validSourceDate(value)) {
-    return "";
-  }
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return "Date only · no time recorded";
-  }
-  const instant = new Date(value);
-  const local = [
-    instant.getFullYear(),
-    String(instant.getMonth() + 1).padStart(2, "0"),
-    String(instant.getDate()).padStart(2, "0"),
-  ].join("-");
-  return local !== instant.toISOString().slice(0, 10)
-    ? `Stored as ${instant.toISOString().slice(0, 16).replace("T", " ")} UTC`
-    : "";
 }

@@ -1,12 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
-import {
-  GATEWAY_CLIENT_MODES,
-  GATEWAY_CLIENT_NAMES,
-} from "../../packages/gateway-protocol/src/client-info.js";
-import { validateSecretsResolveResult } from "../../packages/gateway-protocol/src/index.js";
 import type { SecretsResolveResult } from "../../packages/gateway-protocol/src/schema/secrets.js";
-import { bindAgentToolGatewayRequest } from "../agents/tools/in-process-gateway.js";
 import {
   cloneConfigWithResolutionFacts,
   copyConfigResolutionFactsExcept,
@@ -21,6 +15,8 @@ import {
   type SupportedGatewaySecretInputPath,
 } from "../gateway/secret-input-paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { collectRequestHeaderSecretValues } from "../infra/request-header-secrets.js";
+import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { resolveManifestContractOwnerPluginId } from "../plugins/plugin-registry-contributions.js";
 import {
   analyzeCommandSecretAssignmentsFromSnapshot,
@@ -30,10 +26,10 @@ import { getPath, setPathExistingStrict } from "../secrets/path-utils.js";
 import { resolveSecretRefValue } from "../secrets/resolve.js";
 import { collectConfigAssignments } from "../secrets/runtime-config-collectors.js";
 import { createResolverContext } from "../secrets/runtime-shared.js";
-import { resolveRuntimeWebTools } from "../secrets/runtime-web-tools.js";
 import { assertExpectedResolvedSecretValue } from "../secrets/secret-value.js";
 import { discoverConfigSecretTargetsByIds } from "../secrets/target-registry.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
+import { createCommandSecretError, readCommandSecretFailure } from "./command-secret-failure.js";
 
 type ResolveCommandSecretsResult = {
   resolvedConfig: OpenClawConfig;
@@ -121,14 +117,6 @@ function inactiveSurfaceDiagnosticPath(diagnostic: string): string | undefined {
   return markerIndex > 0 ? diagnostic.slice(0, markerIndex).trim() : undefined;
 }
 
-function isAllowedPathsSecretsResolveCompatError(err: unknown): boolean {
-  const message = normalizeLowercaseStringOrEmpty(formatErrorMessage(err));
-  if (!message.includes("secrets.resolve")) {
-    return false;
-  }
-  return message.includes("invalid request") || message.includes("invalid secrets.resolve params");
-}
-
 function collectActiveGatewayExecSecretRefCredentialPaths(
   config: OpenClawConfig,
 ): SupportedGatewaySecretInputPath[] {
@@ -147,47 +135,6 @@ function collectActiveGatewayExecSecretRefCredentialPaths(
       })
     );
   });
-}
-
-async function callGatewaySecretsResolve(
-  params: CommandSecretScope & { gatewaySecretResolveTimeoutMs?: number },
-): Promise<SecretsResolveResult> {
-  const callGateway = bindAgentToolGatewayRequest({ hostedOnly: true });
-  const request = {
-    config: params.config,
-    method: "secrets.resolve",
-    requiredMethods: ["secrets.resolve"],
-    params: {
-      commandName: params.commandName,
-      targetIds: [...params.targetIds],
-      ...(params.allowedPaths ? { allowedPaths: [...params.allowedPaths] } : {}),
-      ...(params.forcedActivePaths ? { forcedActivePaths: [...params.forcedActivePaths] } : {}),
-      ...(params.optionalActivePaths
-        ? { optionalActivePaths: [...params.optionalActivePaths] }
-        : {}),
-    },
-    timeoutMs: params.gatewaySecretResolveTimeoutMs ?? 30_000,
-    clientName: GATEWAY_CLIENT_NAMES.CLI,
-    mode: GATEWAY_CLIENT_MODES.CLI,
-  };
-  try {
-    return await callGateway(request);
-  } catch (err) {
-    if (
-      (!params.allowedPaths && !params.forcedActivePaths && !params.optionalActivePaths) ||
-      Boolean(params.forcedActivePaths?.size) ||
-      !isAllowedPathsSecretsResolveCompatError(err)
-    ) {
-      throw err;
-    }
-    return callGateway({
-      ...request,
-      params: {
-        commandName: params.commandName,
-        targetIds: [...params.targetIds],
-      },
-    });
-  }
 }
 
 async function resolveCommandSecretRefsLocally(
@@ -217,6 +164,7 @@ async function resolveCommandSecretRefsLocally(
       /^plugins\.entries\.[^.]+\.config\.(webSearch|webFetch)\.apiKey$/.test(target.path),
     )
   ) {
+    const { resolveRuntimeWebTools } = await import("../secrets/runtime-web-tools.js");
     try {
       await resolveRuntimeWebTools({
         sourceConfig,
@@ -329,7 +277,7 @@ async function resolveCommandSecretRefsLocally(
     allowedPaths: params.allowedPaths,
     optionalActivePaths: params.optionalActivePaths,
   });
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_local",
   });
@@ -377,13 +325,19 @@ function analyzeCommandSecretTargets(
   return analyzeCommandSecretAssignmentsFromSnapshot(snapshot);
 }
 
-function buildTargetStatesByPath(params: {
+function recordCommandSecretTargetStates(params: {
   analyzed: ReturnType<typeof analyzeCommandSecretAssignmentsFromSnapshot>;
   resolvedState: Extract<CommandSecretTargetState, "resolved_gateway" | "resolved_local">;
 }): Record<string, CommandSecretTargetState> {
   const states: Record<string, CommandSecretTargetState> = {};
-  for (const assignment of params.analyzed.assignments) {
-    states[assignment.path] = params.resolvedState;
+  for (const { path, pathSegments, value } of params.analyzed.assignments) {
+    const header = pathSegments.at(-1);
+    if (pathSegments.at(-2) === "headers" && header && typeof value === "string") {
+      for (const secret of collectRequestHeaderSecretValues([[header, value]])) {
+        registerSecretValueForRedaction(secret);
+      }
+    }
+    states[path] = params.resolvedState;
   }
   for (const entry of params.analyzed.inactive) {
     states[entry.path] = "inactive_surface";
@@ -400,8 +354,9 @@ function handleUnresolvedAssignments(
   unresolved: UnresolvedCommandSecretAssignment[],
 ): string[] {
   if (unresolved.length > 0 && params.enforceResolved) {
-    throw new Error(
+    throw createCommandSecretError(
       `${params.commandName}: ${unresolved[0]?.path ?? "target"} is unresolved in the active runtime snapshot.`,
+      { paths: unresolved.map((entry) => entry.path) },
     );
   }
   if (params.resolutionPolicy.scrubUnresolvedSecretRefs) {
@@ -431,6 +386,7 @@ export async function resolveCommandSecretRefsViaGateway(
     allowLocalExecSecretRefs?: boolean;
     scrubUnresolvedSecretRefs?: boolean;
     gatewaySecretResolveTimeoutMs?: number;
+    localGatewayAbsent?: true;
   },
 ): Promise<ResolveCommandSecretsResult> {
   const enforceResolved =
@@ -521,6 +477,21 @@ export async function resolveCommandSecretRefsViaGateway(
       preflightDiagnostics,
       allowedPaths,
     });
+  if (
+    params.localGatewayAbsent &&
+    params.config.gateway?.mode !== "remote" &&
+    !process.env.OPENCLAW_GATEWAY_URL?.trim() &&
+    !process.env.OPENCLAW_GATEWAY_PORT?.trim()
+  ) {
+    try {
+      return await resolveLocally();
+    } catch (error) {
+      throw createCommandSecretError(
+        `${params.commandName}: failed to resolve command secrets locally. Check the configured secret sources, then retry.`,
+        { paths: readCommandSecretFailure(error)?.paths ?? [] },
+      );
+    }
+  }
   const gatewayExecSecretRefCredentialPaths = resolutionPolicy.allowExecSecretRefs
     ? []
     : collectActiveGatewayExecSecretRefCredentialPaths(params.config);
@@ -535,6 +506,8 @@ export async function resolveCommandSecretRefsViaGateway(
     };
   }
 
+  const { callGatewaySecretsResolve, isAllowedPathsSecretsResolveCompatError } =
+    await import("./command-secret-gateway-request.js");
   let payload: SecretsResolveResult;
   try {
     payload = await callGatewaySecretsResolve(params);
@@ -542,6 +515,7 @@ export async function resolveCommandSecretRefsViaGateway(
     const forcedActiveCompatFailure =
       Boolean(params.forcedActivePaths?.size) && isAllowedPathsSecretsResolveCompatError(err);
     let localFailure = "Local resolution also failed.";
+    let paths: readonly string[] = [];
     try {
       const fallback = await resolveLocally();
       const recoveredLocally = Object.values(fallback.targetStatesByPath).some(
@@ -562,11 +536,12 @@ export async function resolveCommandSecretRefsViaGateway(
       }
     } catch (error) {
       localFailure = `Local resolution also failed (${formatErrorMessage(error)}).`;
+      paths = readCommandSecretFailure(error)?.paths ?? [];
     }
     if (forcedActiveCompatFailure) {
-      throw new Error(
+      throw createCommandSecretError(
         `${params.commandName}: active gateway does not support command-scoped secret resolution (${formatErrorMessage(err)}). Update the gateway or run this command where the configured SecretRefs can be resolved locally.`,
-        { cause: err },
+        { paths, gateway: "unsupported", cause: err },
       );
     }
     const unsupportedMessage = normalizeLowercaseStringOrEmpty(formatErrorMessage(err));
@@ -577,17 +552,19 @@ export async function resolveCommandSecretRefsViaGateway(
         unsupportedMessage.includes("method not found") ||
         unsupportedMessage.includes("invalid request"))
     ) {
-      throw new Error(
+      throw createCommandSecretError(
         `${params.commandName}: active gateway does not support secrets.resolve (${formatErrorMessage(err)}). Update the gateway or run without SecretRefs.`,
-        { cause: err },
+        { paths, gateway: "unsupported", cause: err },
       );
     }
-    throw new Error(
+    throw createCommandSecretError(
       `${params.commandName}: failed to resolve secrets from the active gateway snapshot (${formatErrorMessage(err)}). ${localFailure} Check the configured secret sources and gateway access, then retry.`,
-      { cause: err },
+      { paths, gateway: "failed", cause: err },
     );
   }
 
+  const { validateSecretsResolveResult } =
+    await import("../../packages/gateway-protocol/src/index.js");
   if (!validateSecretsResolveResult(payload)) {
     throw new Error("gateway returned invalid secrets.resolve payload.");
   }
@@ -661,7 +638,7 @@ export async function resolveCommandSecretRefsViaGateway(
     optionalActivePaths: params.optionalActivePaths,
   });
   let diagnostics = normalizeUniqueStringEntries(gatewayDiagnostics);
-  const targetStatesByPath = buildTargetStatesByPath({
+  const targetStatesByPath = recordCommandSecretTargetStates({
     analyzed,
     resolvedState: "resolved_gateway",
   });
@@ -677,7 +654,6 @@ export async function resolveCommandSecretRefsViaGateway(
         if (localState !== "resolved_local" && localState !== "inactive_surface") {
           continue;
         }
-        // Inactive classification is terminal without materializing a value.
         if (localState === "resolved_local") {
           setPathExistingStrict(
             resolvedConfig,

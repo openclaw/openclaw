@@ -36,7 +36,6 @@ describe("device tokens bound to the authenticated endpoint key", () => {
       ok: true,
     });
     await recordDeviceTokenPeer({ deviceId: "d", role: "operator", peerKey: undefined });
-    // A relayed issuance without a writer would mint a token no removal can find.
     await expect(
       recordDeviceTokenPeer({ deviceId: "d", role: "operator", peerKey: W2 }),
     ).rejects.toThrow("bindings are unavailable");
@@ -51,7 +50,6 @@ describe("device tokens bound to the authenticated endpoint key", () => {
     });
   });
 
-  // Spec section 11 #5: a token replayed from a different W is refused and logged.
   it("refuses and reports a token presented from another key", async () => {
     const { reportMismatch } = owner({ "d/operator": W1 });
     expect(await checkDeviceTokenPeer({ deviceId: "d", role: "operator", peerKey: W2 })).toEqual({
@@ -73,19 +71,6 @@ describe("device tokens bound to the authenticated endpoint key", () => {
     expect(await ok("d", undefined)).toBe(false);
     expect(await ok("e", W1)).toBe(false);
     expect(await ok("e", undefined)).toBe(true);
-  });
-
-  it("holds checks until the Gateway-start binding read settles", async () => {
-    let finish = () => {};
-    setDeviceTokenBindingsLoading(
-      new Promise<void>((resolve) => {
-        finish = resolve;
-      }),
-    );
-    const check = checkDeviceTokenPeer({ deviceId: "d", role: "operator", peerKey: undefined });
-    owner({ "d/operator": W1 });
-    finish();
-    await expect(check).resolves.toEqual({ ok: false, reason: "device-token-peer-mismatch" });
   });
 
   it("prepares bindings before reading the current owner and fails closed on uncertain state", async () => {

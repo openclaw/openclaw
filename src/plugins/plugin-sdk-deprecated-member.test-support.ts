@@ -31,7 +31,6 @@ try {
   );
   const api = instance.loadModule(entry) as { read(storePath: string): string };
   assert.deepEqual(getPluginSdkDeprecationUsage(instance.pluginId), []);
-  // An explicit partition exercises the public deprecation without reading configuration or SQLite.
   const storePath = path.join(root, "jobs.json");
   assert.equal(api.read(storePath), storePath);
   assert.equal(api.read(storePath), storePath);

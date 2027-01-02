@@ -1,4 +1,3 @@
-/** Private-local SDK subpath for memory session transcript helpers. */
 import { isMainThread } from "node:worker_threads";
 import {
   buildSessionEntry as buildSessionEntryFromHost,
@@ -31,7 +30,6 @@ export type {
   MemorySessionTarget,
 } from "../config/sessions/session-memory-targets.types.js";
 
-/** Read only search-hit identities and their aliases through the canonical store owner. */
 export async function loadMemorySearchSessionStore(
   cfg: OpenClawConfig,
   options: {
@@ -55,7 +53,7 @@ export async function loadMemorySearchSessionStore(
   };
 }
 
-/** @deprecated Await loadArchivedSessionsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await loadArchivedSessionsAsync. Removal is pending until published plugins have migrated. */
 export function loadArchivedSessions(
   params: Parameters<typeof listSessionTranscriptArchivesReadOnly>[0],
 ) {
@@ -88,7 +86,6 @@ export {
   streamSessionEntry,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
 
-// Internal actor sources are not part of the released plugin call signatures.
 export const buildSessionEntry: (
   absPath: string,
   options?: Parameters<typeof buildSessionEntryFromHost>[1],
@@ -111,7 +108,7 @@ export type {
   SessionTranscriptCorpusEntry,
 } from "../../packages/memory-host-sdk/src/engine-sessions.js";
 
-/** @deprecated Await loadMemorySessionMetadataAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await loadMemorySessionMetadataAsync. Removal is pending until published plugins have migrated. */
 export function loadMemorySessionMetadata(params: {
   agentId: string;
   sessionId: string;
@@ -141,14 +138,12 @@ export function loadMemorySessionMetadata(params: {
   return instance ? projectSessionMetadata(instance) : undefined;
 }
 
-/** Read the selected transcript's recorded source metadata through its owner. */
 export async function loadMemorySessionMetadataAsync(
   params: Parameters<typeof loadMemorySessionMetadata>[0],
 ): Promise<MemorySessionTarget | undefined> {
   return (await loadMemorySessionMetadataBatchAsync({ ...params, sessions: [params] }))[0];
 }
 
-/** One history read resolves the complete ingestion batch. */
 export async function loadMemorySessionMetadataBatchAsync(params: {
   agentId: string;
   storePath?: string;
@@ -190,7 +185,7 @@ export async function loadMemorySessionMetadataBatchAsync(params: {
   );
 }
 
-/** @deprecated Await resolveMemorySessionTargetsAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await resolveMemorySessionTargetsAsync. Removal is pending until published plugins have migrated. */
 export function resolveMemorySessionTargets(params: MemorySessionSelectors): MemorySessionTarget[] {
   warnPluginSdkDeprecation({
     family: "memory-session-sync-inventory",

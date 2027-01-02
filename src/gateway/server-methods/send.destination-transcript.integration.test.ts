@@ -45,7 +45,6 @@ describe("Gateway sends preserve caller scopes and own destination persistence",
       const accepted: Record<string, unknown>[] = [];
       const receivedScopes: (readonly string[] | undefined)[] = [];
       const scopes = ["operator.write"];
-      // Fake only platform acceptance; routing and SQLite persistence stay real.
       const storePath = path.join(state.agentDir(), "openclaw-agent.sqlite");
       const cfg: OpenClawConfig = {
         agents: { defaults: { workspace: state.workspaceDir } },
@@ -137,7 +136,6 @@ describe("Gateway sends preserve caller scopes and own destination persistence",
       await send(scenario.params, "first-delivery");
       await send(scenario.params, "first-delivery");
       expect(accepted).toHaveLength(1);
-      // Undefined means trusted internal writeback to transports such as Telegram.
       expect(receivedScopes).toEqual([scopes]);
       const first = await history(destination);
       expect.soft(first).toHaveLength(1);

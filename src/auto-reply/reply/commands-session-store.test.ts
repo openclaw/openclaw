@@ -7,7 +7,7 @@ import { persistAbortTargetEntry, persistCommandSession } from "./commands-sessi
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-command-session-store-");
 
-function makeEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+function makeEntry(overrides: Partial<SessionEntry>): SessionEntry {
   return { sessionId: "command-session", updatedAt: 1, ...overrides };
 }
 
@@ -21,6 +21,7 @@ function commandFixture(entry: SessionEntry, sessionKey = "agent:main:command") 
     replace: (next: SessionEntry) => replaceSessionEntry({ storePath, sessionKey }, next),
     persist: (overrides: Partial<Parameters<typeof persistCommandSession>[0]> = {}) =>
       persistCommandSession({
+        agentId: "main",
         sessionEntry: entry,
         sessionStore,
         sessionKey,

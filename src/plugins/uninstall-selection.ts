@@ -3,7 +3,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import type { PluginRecord } from "./registry.js";
 
-/** Resolve user input to the plugin id that should be removed from config/install records. */
 export function resolvePluginUninstallId<
   TPlugin extends Pick<PluginRecord, "id" | "name">,
 >(params: {
@@ -22,7 +21,6 @@ export function resolvePluginUninstallId<
   if (exactPlugin) {
     return ok({ pluginId: exactPlugin.id, plugin: exactPlugin });
   }
-  // Config records and stale policy references are canonical ids, never display-name aliases.
   if (
     Object.hasOwn(installs, rawId) ||
     Object.hasOwn(pluginConfig?.entries ?? {}, rawId) ||

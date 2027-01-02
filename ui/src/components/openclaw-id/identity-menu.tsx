@@ -1,5 +1,6 @@
 import { createMemo, createSignal, onSettled, refresh } from "solid-js";
 import type { GatewayEventListener } from "../../api/gateway.ts";
+import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import type {
   OpenClawIdPeopleLink,
   OpenClawIdPublication,
@@ -8,6 +9,7 @@ import type {
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
+import { renderSidebarMenuAction } from "../app-sidebar-dropdown.tsx";
 import {
   renderSidebarIdentityMenu as SidebarIdentityMenu,
   type SidebarIdentityMenuParams,
@@ -18,8 +20,8 @@ import {
   openClawIdSignOutEntries,
   selectOpenClawIdMenuValue,
 } from "./account-menu.tsx";
+import { remoteSetupAction } from "./remote-setup-banner.tsx";
 
-/** The enabled-only account adapter; off renders the ordinary menu without this module. */
 export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
   const context = useApplication();
   const gateway = projectGateway(context.gateway);
@@ -39,11 +41,49 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
-  // A failed reread retains this owner's warning; retiring its scope disposes that projection.
+  const deviceCapability = createMemo(() => {
+    const owner = connection();
+    const current = status();
+    if (
+      !owner ||
+      !current?.channel ||
+      current.link.rootPub ||
+      (current.link.version === 2 && !current.link.linked) ||
+      current.status.state === "off"
+    ) {
+      return null;
+    }
+    return createMemo(
+      () =>
+        current.channel === "local_operator"
+          ? owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
+              (result) => Boolean(result.state),
+              () => false,
+            )
+          : owner.client.request<{ pending: unknown }>("openclawId.enrollment.pending", {}).then(
+              (result) => result.pending !== undefined,
+              () => false,
+            ),
+      { loadingValue: false },
+    );
+  });
+  const canManageDevices = () => deviceCapability()?.() ?? false;
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();
-    if (!owner || current?.channel !== "local_operator" || !current.owner || !current.link.linked) {
+    if (!owner || current?.channel !== "local_operator") {
+      return null;
+    }
+    if (current.link.version === 2) {
+      const refreshLink: GatewayEventListener = ({ event }) => {
+        if (event === "openclawId.people.changed") {
+          void refresh(status);
+        }
+      };
+      onSettled(() => context.gateway.subscribeEvents(refreshLink));
+      return null;
+    }
+    if (!current.owner || !current.link.linked || usesMembership(current.link)) {
       return null;
     }
     const read = createMemo<OpenClawIdPublication | null>(
@@ -69,21 +109,30 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     if (!current || current.status.state === "off") {
       return undefined;
     }
+    const setup = remoteSetupAction(context.gateway);
     return {
       identity: openClawIdMenuIdentity(current),
-      entries: openClawIdMenuEntries(current, publication()?.(), copied),
+      entries: [
+        ...(setup
+          ? [renderSidebarMenuAction("openclaw-id:remote-setup", setup.label, "radio")]
+          : []),
+        ...openClawIdMenuEntries(current, publication()?.(), copied, canManageDevices()),
+      ],
       signOut: openClawIdSignOutEntries(current),
       onSelect: (value: string) =>
-        selectOpenClawIdMenuValue(value, {
-          status: status(),
-          client: context.gateway.snapshot.client,
-          basePath: props.basePath,
-          onLinkCopied: () => {
-            setCopied(true);
-            resetCopied.schedule();
-          },
-          onKeysChanged: () => context.sidebarAttention.refreshOpenClawId(),
-        }),
+        value === "openclaw-id:remote-setup"
+          ? (void setup?.open(), true)
+          : selectOpenClawIdMenuValue(value, {
+              status: status(),
+              deviceGateway: canManageDevices() ? context.gateway : undefined,
+              client: context.gateway.snapshot.client,
+              basePath: props.basePath,
+              onLinkCopied: () => {
+                setCopied(true);
+                resetCopied.schedule();
+              },
+              onKeysChanged: () => context.sidebarAttention.refreshOpenClawId(),
+            }),
     };
   });
   return <SidebarIdentityMenu {...props} extension={extension()} />;

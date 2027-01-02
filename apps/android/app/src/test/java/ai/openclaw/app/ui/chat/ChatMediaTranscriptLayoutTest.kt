@@ -88,12 +88,15 @@ class ChatMediaTranscriptLayoutTest {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).testTag("full-chat")) {
             CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
-              ChatScreen(model, false, true, {}, {}, {}, {})
+              ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
             }
           }
         }
       }
-      composeRule.waitUntil { model.chatMessages.value.isNotEmpty() && !model.chatHistoryLoading.value }
+      // History loads on the runtime's IO scope and reaches the ViewModel through Android Main.
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        composeRule.runOnIdle { model.chatMessages.value.isNotEmpty() && !model.chatHistoryLoading.value }
+      }
       val controller =
         ChatController::class.java.cast(
           NodeRuntime::class.java
@@ -132,10 +135,11 @@ class ChatMediaTranscriptLayoutTest {
           )
       }
       composeRule.waitForIdle()
-      composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)
-      imageDecodeDispatcher.scheduler.advanceUntilIdle()
-      composeRule.waitForIdle()
-      composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(2)
+      composeRule.onAllNodesWithContentDescription("Image", useUnmergedTree = true).assertCountEquals(0)
+      composeRule.waitUntil(timeoutMillis = 5_000) {
+        imageDecodeDispatcher.scheduler.advanceUntilIdle()
+        composeRule.onAllNodesWithContentDescription("Image", useUnmergedTree = true).fetchSemanticsNodes().size == 2
+      }
       composeRule.onNodeWithText("Which garden layout works best?", useUnmergedTree = true).assertIsDisplayed()
       composeRule.onNodeWithText("The sunny bed has room for herbs. Keep a clear path between the planters.", useUnmergedTree = true).assertIsDisplayed()
       System.getenv("OPENCLAW_MEDIA_PROOF_DIR")?.let { directory ->

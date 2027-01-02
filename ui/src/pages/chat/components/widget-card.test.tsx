@@ -4,7 +4,7 @@ import { createSignal } from "solid-js";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
-import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-security.ts";
+import { WIDGET_PROMPT_EVENT } from "../../../components/mcp-app-pane-events.ts";
 import { ValueSignal } from "../../../lib/board/provider-signals.ts";
 import { mcpAppWidgetNameForViewId, type BoardProvider } from "../../../lib/board/provider.ts";
 import { bumpCanvasWidgetFrameConnectionGeneration } from "../../../lib/chat/canvas-widget-frame-generation.ts";
@@ -55,7 +55,7 @@ const widgets = new Map<
 
 function documentPreview(
   id: string,
-  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas" }>> = {},
+  overrides: Partial<Extract<PreviewState["preview"], { kind: "canvas"; render: "url" }>> = {},
 ) {
   return {
     ...canvasPreview,
@@ -149,7 +149,6 @@ async function downloadWidget(host: HTMLElement) {
 }
 
 afterEach(async () => {
-  // Rendering starts lazy element imports that must finish before this environment retires.
   await vi.dynamicImportSettled();
   for (const port of widgetPorts.splice(0)) {
     port.close();
@@ -376,7 +375,6 @@ describe("widget-card", () => {
       previewFrame: { configurable: true, get: () => previewFrame },
       documentHtml: { configurable: true, get: () => documentHtml },
     });
-    // The owner can expose a frame after adoption without placing it beneath the menu.
     document.body.append(previewFrame);
     await downloadWidget(host);
     expect(exportImage).toHaveBeenCalledExactlyOnceWith(
@@ -429,7 +427,6 @@ describe("widget-card", () => {
       showCapability(preview, host, "one");
       expect(original.getAttribute("style")).toContain("48px");
     } else {
-      // HTTP error documents dispatch load without offering a widget bridge.
       original.dispatchEvent(new Event("load"));
     }
     showCapability(preview, host, "two");
@@ -692,7 +689,6 @@ describe("widget-card", () => {
     expect(pinButton(mounts[0]!.container)?.disabled).toBe(false);
     expect(pinButton(mounts[1]!.container)?.disabled).toBe(true);
 
-    // Admission samples the replacement immediately, before Solid updates the disabled button.
     first.snapshot.set({ widgets: widgetRows(1, firstName, true) });
     pinButton(mounts[0]!.container)!.click();
     expect(pinWidget).not.toHaveBeenCalled();
@@ -718,18 +714,14 @@ describe("widget-card", () => {
     const first = boardProvider({ pinWidget: vi.fn(() => pending.promise) });
     const nextPin = vi.fn(async () => undefined);
     const next = boardProvider({ pinWidget: nextPin });
-    const host = mountWidget(documentPreview("cv_first", { viewId: "cv_first" }), {
-      boardProvider: first.provider,
-    });
+    const mountTarget = (viewId: string, provider: BoardProvider, container?: HTMLElement) =>
+      mountWidget(documentPreview(viewId, { viewId }), { boardProvider: provider }, container);
+    const host = mountTarget("cv_first", first.provider);
     const previousButton = pinButton(host)!;
     previousButton.click();
     try {
       await waitForSolid(() => expect(previousButton.ariaLabel).toBe("Pinning…"));
-      mountWidget(
-        documentPreview("cv_next", { viewId: "cv_next" }),
-        { boardProvider: next.provider },
-        host,
-      );
+      mountTarget("cv_next", next.provider, host);
       await waitForSolid(() => {
         expect(pinButton(host)).not.toBe(previousButton);
         pinState(pinButton(host), "Pin to dashboard", false);
@@ -921,4 +913,125 @@ describe("widget-card", () => {
       }
     },
   );
+});
+
+describe("Gateway canvas documents behind a remote-access loader", () => {
+  const entryUrl = "/__openclaw__/canvas/documents/cv_loader/index.html";
+  afterEach(() => {
+    document.documentElement.removeAttribute("data-openclaw-id-enabled");
+    document.documentElement.removeAttribute("data-openclaw-control-ui-base-path");
+    vi.unstubAllGlobals();
+  });
+
+  function htmlResponse(html: string) {
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  }
+
+  async function mountLoader(ui: Parameters<typeof mountSolid>[0], read: () => Response) {
+    document.documentElement.setAttribute("data-openclaw-id-enabled", "true");
+    document.documentElement.setAttribute("data-openclaw-control-ui-base-path", "");
+    vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
+    const fetch = vi.fn(async () => read());
+    vi.stubGlobal("fetch", fetch);
+    const { gateway } = createApplicationGateway();
+    // SAFETY: These leaf renderers consume only the Gateway capability.
+    const { wrapper } = createSolidApplicationContextProvider({ gateway } as ApplicationContext);
+    const { container } = mountSolid(ui, { wrapper });
+    await vi.dynamicImportSettled();
+    return { container, fetch };
+  }
+
+  it.each(["transcript", "strict transcript"] as const)(
+    "reads the %s document through the page instead of an uncarried sandboxed frame",
+    async (surface) => {
+      const { container, fetch } = await mountLoader(
+        () => (
+          <ToolPreview
+            preview={documentPreview("cv_loader", {
+              preferredHeight: 260,
+              sandbox: surface === "strict transcript" ? "strict" : "scripts",
+            })}
+            surface="chat_message"
+          />
+        ),
+        () => htmlResponse("<h1>Hosted canvas</h1>"),
+      );
+      await waitForSolid(() =>
+        expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+      );
+      const preview = container.querySelector("openclaw-chat-html-preview")!;
+      expect(preview).toMatchObject({
+        html: "<h1>Hosted canvas</h1>",
+        assetBaseUrl: entryUrl,
+        embedSandboxMode: surface === "strict transcript" ? "strict" : "scripts",
+      });
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+      expect(container.querySelector(`iframe[src="${entryUrl}"]`)).toBeNull();
+      expect(
+        container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+      ).toBe("260px");
+      const exportImage = vi.spyOn(widgetExport, "exportWidget").mockResolvedValue("html");
+      onTestFinished(() => exportImage.mockRestore());
+      await downloadWidget(container);
+      expect(exportImage).toHaveBeenCalledExactlyOnceWith("download", undefined, undefined, {
+        documentHtml: "<h1>Hosted canvas</h1>",
+      });
+    },
+  );
+  it("reads a side-panel document through the page instead of an uncarried sandboxed frame", async () => {
+    const { container, fetch } = await mountLoader(
+      () => (
+        <SidebarPanel
+          content={{ kind: "canvas", docId: "cv_loader", entryUrl, preferredHeight: 300 }}
+          showingRawText={false}
+          error={null}
+          onRetry={() => {}}
+          onClose={() => {}}
+          onViewRawText={() => {}}
+          onClick={() => {}}
+          onKeydown={() => {}}
+          attachmentRuntime={{}}
+        />
+      ),
+      () => htmlResponse("<h1>Side panel canvas</h1>"),
+    );
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).not.toBeNull(),
+    );
+    expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+      html: "<h1>Side panel canvas</h1>",
+      assetBaseUrl: entryUrl,
+      embedSandboxMode: "scripts",
+    });
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(entryUrl, { credentials: "same-origin" });
+    expect(container.querySelector("iframe.chat-tool-card__preview-frame")).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>(".chat-tool-card__loader-frame")?.style.height,
+    ).toBe("300px");
+  });
+
+  it("retries a Gateway canvas document whose first read failed", async () => {
+    let online = false;
+    const { container, fetch } = await mountLoader(
+      () => <ToolPreview preview={documentPreview("cv_loader")} surface="chat_message" />,
+      () =>
+        online
+          ? new Response("<h1>Back online</h1>", { headers: { "content-type": "text/html" } })
+          : new Response("offline", { status: 503 }),
+    );
+    const retry = () =>
+      container.querySelector<HTMLButtonElement>(".chat-html-preview__error button");
+    await waitForSolid(() => expect(retry()).not.toBeNull());
+    expect(container.textContent).toContain("Preview unavailable");
+    const failedReads = fetch.mock.calls.length;
+    online = true;
+    retry()!.click();
+    await vi.dynamicImportSettled();
+    await waitForSolid(() =>
+      expect(container.querySelector("openclaw-chat-html-preview")).toMatchObject({
+        html: "<h1>Back online</h1>",
+      }),
+    );
+    expect(fetch.mock.calls.length - failedReads).toBe(1);
+  });
 });

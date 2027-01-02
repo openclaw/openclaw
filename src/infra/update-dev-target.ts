@@ -6,8 +6,10 @@ const UPDATE_DEV_TARGET_REF_ENV = "OPENCLAW_UPDATE_DEV_TARGET_REF";
 const TRACKED_DEV_TARGET_PREFIX = "openclaw-dev-target:v1:";
 const MAX_TRACKED_DEV_TARGET_PAYLOAD_LENGTH = 4096;
 
+export type HistoricalDevCursor = { tip: string; at: string; replayFrom?: string };
+export type HistoricalDevTarget = { sha: string; cursor?: HistoricalDevCursor };
 export type DevUpdateTarget =
-  | { mode: "detached"; ref: string }
+  | { mode: "detached"; ref: string; cursor?: HistoricalDevCursor }
   | { mode: "tracked"; upstreamRef: string; upstreamSha: string };
 
 export type TrackedDevUpdateTarget = Extract<DevUpdateTarget, { mode: "tracked" }>;
@@ -104,8 +106,6 @@ export function applyDevUpdateTargetEnv(
   env: NodeJS.ProcessEnv,
   target: DevUpdateTarget,
 ): NodeJS.ProcessEnv {
-  // Preserve the one-env handoff and shipped plain-ref contract; the namespaced
-  // tracked encoding cannot be silently reinterpreted as a Git ref.
   const value =
     target.mode === "tracked"
       ? `${TRACKED_DEV_TARGET_PREFIX}${Buffer.from(

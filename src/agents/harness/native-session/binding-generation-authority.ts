@@ -18,7 +18,7 @@ import type {
 } from "./binding-generation.js";
 
 /**
- * @deprecated Use resolvePreparedNativeSessionBinding and release its capture; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31.
+ * @deprecated Use resolvePreparedNativeSessionBinding and release its capture; removal is pending until published plugins have migrated.
  */
 export async function resolveNativeSessionBindingWithAuthority<TBinding>(
   params: NativeSessionBindingResolveOptions<TBinding> & {
@@ -42,12 +42,10 @@ export async function resolveNativeSessionBindingWithAuthority<TBinding>(
   );
 }
 
-/** The caller releases its captured lineage after the binding's final use and cleanup. */
 export async function resolvePreparedNativeSessionBinding<TBinding>(
   params: Omit<NativeSessionBindingResolveOptions<TBinding>, "authority" | "generation"> & {
     authority?: PreparedNativeSessionBindingAuthority;
     generation?: PreparedNativeSessionGenerationOperations;
-    /** Transfer a prior capture for this target, including cleanup on admission failure. */
     generationAuthority?: RetainedNativeSessionGenerationAuthority;
     readBinding: (sessionId?: string) => Promise<TBinding | undefined>;
   },
@@ -179,7 +177,6 @@ async function resolveNativeSessionBindingOwner<TBinding>(
   return { binding, authority };
 }
 
-/** Let the authoritative OpenClaw generation adopt its predecessor or reclaim a stale row. */
 export async function reclaimNativeSessionGenerationWithAuthority(
   params: NativeSessionGenerationParams & {
     generation: PreparedNativeSessionGenerationOperations;
@@ -201,7 +198,6 @@ export async function reclaimNativeSessionGenerationWithAuthority(
   }
 }
 
-/** Select lineage once; the session owner publishes every in-process change until release. */
 export async function retainNativeSessionGenerationAuthority(
   params: NativeSessionGenerationParams,
 ) {
@@ -222,14 +218,12 @@ export async function retainNativeSessionGenerationAuthority(
   } catch (error) {
     captured?.release();
     params.assertCurrent?.();
-    // A failed read cannot establish supersession or authorize a native binding.
     throw error;
   }
   const entry = captured?.entry;
   const current = entry?.sessionId === params.target.sessionId;
   const state = entry === undefined ? "ephemeral" : current ? "current" : "superseded";
   const previousSessionId = current ? entry?.previousSessionId : undefined;
-  // An unpersisted target has no selected lineage; later creation does not adopt it implicitly.
   if (state !== "current") {
     captured?.release();
     captured = undefined;
@@ -264,7 +258,7 @@ export async function retainNativeSessionGenerationAuthority(
     entryChecks: entryCurrent
       ? [
           {
-            source: entryCurrent.source,
+            source: { ...entryCurrent.source, projection: "lineage" },
             assertCurrent: (facts) => {
               if (!active) {
                 refuse();
@@ -302,7 +296,7 @@ export type RetainedNativeSessionGenerationAuthority = Awaited<
   ReturnType<typeof retainNativeSessionGenerationAuthority>
 >;
 
-/** @deprecated Use retainNativeSessionGenerationAuthority and release its capture; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+/** @deprecated Use retainNativeSessionGenerationAuthority and release its capture; removal is pending until published plugins have migrated. */
 export async function prepareNativeSessionGenerationAuthority(
   params: NativeSessionGenerationParams,
 ) {
@@ -359,7 +353,6 @@ type NativeSessionGenerationAuthority = Awaited<
   ReturnType<typeof prepareNativeSessionGenerationAuthority>
 >;
 
-/** Backend storage translates these decisions into its own record schema and native policy. */
 export type NativeSessionGenerationOperationsV2<
   TAuthority extends NativeSessionBindingAuthority = NativeSessionBindingAuthority,
 > = {

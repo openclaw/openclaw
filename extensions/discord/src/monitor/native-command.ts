@@ -21,13 +21,17 @@ import {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  canonicalizeMainSessionAlias,
+  getSessionEntryAsync,
+  resolveStorePath,
+} from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveDiscordAccountDmPolicy } from "../accounts.js";
 import { Command, type CommandInteraction, type CommandOptions } from "../internal/discord.js";
 import { resolveDiscordDmCommandAccess } from "./dm-command-auth.js";
 import { handleDiscordDmCommandDecision } from "./dm-command-decision.js";
-import { readDiscordInteractionPolicy } from "./live-policy-interaction.js";
+import { readWithinInteractionWait } from "./live-policy-interaction.js";
 import { dispatchDiscordNativeAgentReply } from "./native-command-agent-reply.js";
 import {
   buildDiscordCommandArgMenu,
@@ -37,7 +41,7 @@ import {
   resolveDiscordGuildNativeCommandAuthorized,
   resolveDiscordNativeAutocompleteAuthorized,
   resolveDiscordNativeCommandAccessContext,
-  createDiscordNativeCommandAuthority,
+  resolveDiscordNativeCommandAccess,
   resolveDiscordNativeGroupDmAccess,
   resolveDiscordNativePolicyReader,
 } from "./native-command-auth.js";
@@ -117,7 +121,7 @@ export function createDiscordNativeCommand(
     cfg,
     resolveConfig: resolveCurrentConfig,
     authorizeChoiceContext: async (interaction) => {
-      const policy = await readDiscordInteractionPolicy(readPolicy);
+      const policy = await readWithinInteractionWait(readPolicy);
       if (!policy) {
         return false;
       }
@@ -413,19 +417,18 @@ async function dispatchDiscordCommandInteraction(
   if (policy?.isCurrent() === false) {
     return reject("Access policy changed. Try this interaction again.", true);
   }
-  const authority = await createDiscordNativeCommandAuthority({
+  const authority = resolveDiscordNativeCommandAccess({
     cfg,
     ctx: ctxPayload,
     commandAuthorized,
     sender,
     allowNameMatching: channelAccess.allowNameMatching,
-    isPolicyCurrent: policy?.isCurrent,
     accountId,
     guildId: interaction.guild?.id,
     commandName,
     pluginCommand: params.pluginCommandDispatch.kind === "plugin",
   });
-  if (!authority.isAllowed()) {
+  if (!authority.allowed) {
     return reject("You are not authorized to use this command.", true);
   }
 
@@ -434,13 +437,8 @@ async function dispatchDiscordCommandInteraction(
       ? await ensureConfiguredBindingRouteReady({
           cfg,
           bindingResolution: routeState.configuredBinding,
-          assertActive: authority.assertActive,
         })
       : null;
-
-  if (!authority.isAllowed()) {
-    return reject("You are not authorized to use this command.", true);
-  }
 
   const isGuild = Boolean(interaction.guild);
   const channelId = rawChannelId || "unknown";
@@ -459,7 +457,6 @@ async function dispatchDiscordCommandInteraction(
           route: effectiveRoute,
         })
       : null;
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     command.key === "think" && menuNeedsModelContext
       ? await loadCommandArgMenuModelCatalog({
@@ -467,7 +464,6 @@ async function dispatchDiscordCommandInteraction(
           ...(menuModelContext?.agentId ? { agentId: menuModelContext.agentId } : {}),
         })
       : undefined;
-  // Normal dispatch owns the unavailable-binding reply; do not offer choices it cannot apply.
   const menu =
     command.key === "verbose" && bindingReadiness?.ok === false
       ? null
@@ -475,7 +471,7 @@ async function dispatchDiscordCommandInteraction(
           command,
           args: commandArgs,
           cfg,
-          session: command.key === "verbose" ? effectiveRoute : undefined,
+          session: command.key === "verbose" || menuModelContext ? effectiveRoute : undefined,
           provider: menuModelContext?.provider,
           model: menuModelContext?.model,
           agentRuntime: menuModelContext?.agentRuntime,
@@ -522,21 +518,25 @@ async function dispatchDiscordCommandInteraction(
       (isThreadChannel ? threadBindings.getByThreadId(rawChannelId)?.agentId : undefined) ||
       routeState.configuredBinding?.statefulTarget.agentId ||
       effectiveRoute.agentId;
-    const targetSessionEntry = await getSessionEntryAsync({
+    const pluginSessionKey = canonicalizeMainSessionAlias({
+      cfg,
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
     });
-    authority.assertActive();
-    const senderIsOwner = authority.senderIsOwner();
+    const targetSessionEntry = await getSessionEntryAsync({
+      agentId: pluginCommandAgentId,
+      sessionKey: pluginSessionKey,
+      storePath: resolveStorePath(cfg.session?.store, { agentId: pluginCommandAgentId }),
+    });
     const pluginReply = await params.pluginCommandDispatch.execute({
       senderId: sender.id,
       channel: "discord",
       channelId,
       isAuthorizedSender: commandAuthorized,
-      senderIsOwner,
-      ...(senderIsOwner ? { assertOwnerCurrent: authority.assertOwnerCurrent } : {}),
+      senderIsOwner: authority.senderIsOwner,
       agentId: pluginCommandAgentId,
-      sessionKey: effectiveRoute.sessionKey,
+      sessionKey: pluginSessionKey,
+      sessionId: targetSessionEntry?.sessionId,
       authProfileId: targetSessionEntry?.authProfileOverride,
       commandBody: prompt,
       config: cfg,
@@ -550,7 +550,6 @@ async function dispatchDiscordCommandInteraction(
       messageThreadId,
       threadParentId: pluginThreadParentId,
     });
-    // A continuing command hands this turn to the agent through the normal reply path below.
     if (!pluginCommandResultContinuesAgent(pluginReply)) {
       if (pluginReply.suppressReply === true) {
         await settleDiscordInteractionWithoutVisibleReply(interaction);
@@ -560,7 +559,7 @@ async function dispatchDiscordCommandInteraction(
         await recordDeliveredCommandExchange({
           config: cfg,
           agentId: pluginCommandAgentId,
-          sessionKey: effectiveRoute.sessionKey,
+          sessionKey: pluginSessionKey,
           expectedSessionId: targetSessionEntry?.sessionId,
           commandText: prompt,
           commandId: `discord:${accountId}:${channelId}:${interaction.id}`,
@@ -610,7 +609,7 @@ async function dispatchDiscordCommandInteraction(
     }
   }
 
-  const senderIsOwner = authority.senderIsOwner();
+  const { senderIsOwner } = authority;
   if (!suppressReplies && commandName === "status") {
     const statusReply = await resolveDirectStatusReplyForSession({
       cfg,
@@ -653,7 +652,6 @@ async function dispatchDiscordCommandInteraction(
   }
 
   const { dispatched, hiddenFinalReply } = await dispatchDiscordNativeAgentReply({
-    assertAuthority: authority.assertActive,
     cfg,
     discordConfig,
     accountId,

@@ -5,15 +5,19 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { WorkerRetirementReason } from "@openclaw/worker-runtime";
 import { createRetainedOperation } from "@openclaw/worker-runtime/lifecycle";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type {
-  DiagnosticMemoryUsage,
-  WorkerGcStorm,
-  WorkerMemorySample,
-} from "./diagnostic-process-types.js";
+import type { DiagnosticMemoryUsage, WorkerMemorySample } from "./diagnostic-process-types.js";
+import { freezeOwnedDiagnosticSnapshot } from "./diagnostic-value-snapshot.js";
 import type { GcSample } from "./gc-observer.js";
 import { runWithMainThreadTask } from "./main-thread-stall.js";
+import { resolveProcessRuntimeWorkerFile } from "./runtime-worker-process-generation.js";
 import * as sqliteReaderMetrics from "./sqlite-reader-metrics.js";
-import { MAX_DIAGNOSTIC_WORKER_SLOTS, workerScriptName } from "./worker-diagnostic-script.js";
+import { buildWorkerCensus, type WorkerPoolPolicy } from "./worker-census.js";
+import type { WorkerCpuHandle, WorkerMemoryMessage } from "./worker-cpu-types.js";
+import {
+  MAX_DIAGNOSTIC_WORKER_SLOTS,
+  withWorkerRoleName,
+  workerScriptName,
+} from "./worker-diagnostic-script.js";
 import {
   canObserveWorkerMessages,
   recordWorkerMessage,
@@ -30,30 +34,16 @@ import {
 
 const gcStorm = channel("openclaw.code-mode.gc-storm");
 
-type WorkerCpuHandle = {
-  readonly threadId: number;
-  cpuUsage: Worker["cpuUsage"];
-  getHeapStatistics: Worker["getHeapStatistics"];
-  once(event: "exit", listener: () => void): unknown;
-};
-
-type WorkerMemoryMessage =
-  | WorkerMemorySample
-  | { flushed: true; heapUsed: number }
-  | { gc: GcSample[] }
-  | { gcStorm: WorkerGcStorm }
-  | { postgresBridgeCounters: PostgresBridgeCounter[] }
-  | { sqliteReaderCounter: sqliteReaderMetrics.SqliteReaderCounter }
-  | { retireWorkerId: string };
-
 type WorkerSource = {
   script: string;
   internalMessages?: true;
   requestClass?: () => string | undefined;
   lifecycleMessages?: boolean;
   poolId?: number;
+  policy?: WorkerPoolPolicy;
   taskMetrics?: NonNullable<DiagnosticMemoryUsage["workerTaskMetrics"]>[number];
   workerSlot?: number;
+  hostedEndpoints?: () => number;
   started?: boolean;
   retirementReason?: WorkerRetirementReason;
   cpuUsage: () => Promise<NodeJS.CpuUsage | undefined>;
@@ -72,10 +62,7 @@ type WorkerSource = {
 
 export type { WorkerRetirementReason } from "@openclaw/worker-runtime";
 
-// Native exit, not pool retirement or Gateway reset, ends resource-counter ownership.
-// Shared chunks must see the same workers; this registry never starts a sampler.
 const trackedWorkers = resolveGlobalSingleton(Symbol.for("openclaw.workerCpuSources"), () => {
-  // Node also reports direct plugin/dependency Workers here, without a second registry.
   process.on("worker", trackWorker);
   return {
     // SAFETY: The optional callback starts unset and only receives the typed observer below.
@@ -103,20 +90,22 @@ export function createCpuTrackedWorker(
 ): Worker {
   const worker = runWithMainThreadTask(
     `worker:${workerScriptName(filename, options?.eval)}`,
-    () => new Worker(filename, options),
+    () =>
+      new Worker(
+        options?.eval ? filename : resolveProcessRuntimeWorkerFile(filename),
+        withWorkerRoleName(filename, options),
+      ),
   );
   trackNativeWorkerForCpu(worker, filename, options?.eval);
   Object.assign(trackedWorkers.workers.get(worker)!, { internalMessages: true, requestClass });
   return worker;
 }
 
-/** Register a physical child only after its native lifetime owner confirms construction. */
 export function trackNativeWorkerForCpu(
   worker: WorkerCpuHandle,
   filename: string | URL,
   evalSource = false,
 ): void {
-  // Register explicitly on Bun; Node may already have reported the Worker during construction.
   trackWorker(worker);
   const source = trackedWorkers.workers.get(worker)!;
   const script = workerScriptName(filename, evalSource);
@@ -130,11 +119,9 @@ export function trackNativeWorkerForCpu(
     source.script = script;
   }
   if (source.script === "sqlite-store.worker.js") {
-    // Broker workers share GC totals without claiming the pool's task-reply protocol.
     attributeWorkerMetrics(source, "writer");
   }
   if (source.script === "code-mode-node.worker.js" && source.workerSlot === undefined) {
-    // Reuse slots only after native exit; overflow keeps the script-level attribution.
     const occupied = new Set([...trackedWorkers.workers.values()].map((entry) => entry.workerSlot));
     for (let slot = 1; slot <= MAX_DIAGNOSTIC_WORKER_SLOTS; slot++) {
       if (!occupied.has(slot)) {
@@ -143,7 +130,6 @@ export function trackNativeWorkerForCpu(
       }
     }
   }
-  // Heartbeat verification shares SQLite's id/ok reply shape; its owner identifies the protocol.
   source.lifecycleMessages =
     source.script === "openclaw-state-lease-heartbeat.worker.js" ||
     source.script === "gateway-state-owner-heartbeat.worker.js";
@@ -157,7 +143,6 @@ export function getTrackedPostgresBridgeCounters(): PostgresBridgeCounter[] {
   );
 }
 
-/** Count once per thread, including a pool restarted after explicit cleanup. */
 export function recordPostgresPoolSelfRoot(): boolean {
   return Atomics.compareExchange(trackedWorkers.postgresPoolSelfRootCount, 0, 0, 1) === 0;
 }
@@ -176,7 +161,6 @@ function publishPostgresBridgeCounters(): void {
 function receivePostgresBridgeCounters(source: WorkerSource, value: unknown): void {
   const next = readPostgresBridgeCounters(value);
   const previous = source.postgresBridgeCounters;
-  // Native identity owns one shared counter; cloned wrappers do not change the topology.
   if (
     next.length === (previous?.length ?? 0) &&
     next.every((counter, index) => counter.threadId === previous?.[index]?.threadId)
@@ -187,22 +171,49 @@ function receivePostgresBridgeCounters(source: WorkerSource, value: unknown): vo
   publishPostgresBridgeCounters();
 }
 
-/** Pool identity follows its live Workers without retaining the pool itself. */
-export function attributeWorkerToPool(
-  worker: WorkerCpuHandle,
-  pool: object,
-  workerClass?: WorkerPoolClass,
-): void {
+export function setTrackedWorkerHostedEndpoints(worker: WorkerCpuHandle, count: () => number) {
   const source = trackedWorkers.workers.get(worker);
-  if (!source) {
-    return;
+  if (source) {
+    source.hostedEndpoints = count;
   }
+}
+
+export function getWorkerPoolId(pool: object): number {
   let poolId = trackedWorkers.poolIds.get(pool);
   if (poolId === undefined) {
     poolId = ++trackedWorkers.nextPoolId;
     trackedWorkers.poolIds.set(pool, poolId);
   }
-  source.poolId = poolId;
+  return poolId;
+}
+
+export function forEachTrackedWorker(visit: (script: string, poolId?: number) => void): void {
+  pruneExitedWorkers();
+  trackedWorkers.workers.forEach((source) => visit(source.script, source.poolId));
+}
+
+export function findTrackedWorker(threadId: number) {
+  pruneExitedWorkers();
+  for (const [worker, source] of trackedWorkers.workers) {
+    if (worker.threadId === threadId) {
+      return { worker, script: source.script, retiring: source.retirementReason !== undefined };
+    }
+  }
+  return undefined;
+}
+
+export function attributeWorkerToPool(
+  worker: WorkerCpuHandle,
+  pool: object,
+  workerClass?: WorkerPoolClass,
+  policy?: WorkerPoolPolicy,
+): void {
+  const source = trackedWorkers.workers.get(worker);
+  if (!source) {
+    return;
+  }
+  source.poolId = getWorkerPoolId(pool);
+  source.policy = policy;
   attributeWorkerMetrics(source, workerClass, 0);
 }
 
@@ -211,7 +222,6 @@ function attributeWorkerMetrics(
   workerClass: WorkerPoolClass | undefined,
   tasksCompleted?: number,
 ): void {
-  // SDK callers can provide arbitrary runtime strings despite the typed class contract.
   const boundedClass =
     workerClass === "reader" ||
     workerClass === "file-reader" ||
@@ -235,28 +245,11 @@ function attributeWorkerMetrics(
   source.taskMetrics = metrics;
 }
 
-/** A bounded census of live pools, including Workers whose retirement is pending. */
 export function getTrackedWorkerPoolSnapshot() {
   pruneExitedWorkers();
-  const pools = new Map<number, { poolId: number; script: string; workerCount: number }>();
-  for (const source of trackedWorkers.workers.values()) {
-    if (source.poolId === undefined) {
-      continue;
-    }
-    const pool = pools.get(source.poolId);
-    if (pool) {
-      pool.workerCount++;
-    } else {
-      pools.set(source.poolId, { poolId: source.poolId, script: source.script, workerCount: 1 });
-    }
-  }
   return {
-    workerCount: trackedWorkers.workers.size,
+    ...buildWorkerCensus(trackedWorkers.workers.values()),
     ...summarizePostgresBridgeCounters(getTrackedPostgresBridgeCounters()),
-    workerPoolCount: pools.size,
-    workerPools: [...pools.values()]
-      .toSorted((a, b) => b.workerCount - a.workerCount || a.poolId - b.poolId)
-      .slice(0, 100),
   };
 }
 
@@ -296,7 +289,6 @@ function countWorkerStart(source: WorkerSource) {
   return counts;
 }
 
-/** Record the owner's reason now; only confirmed native exit increments retirement. */
 export function markWorkerRetirement(
   worker: WorkerCpuHandle,
   reason: WorkerRetirementReason,
@@ -307,7 +299,6 @@ export function markWorkerRetirement(
   }
 }
 
-/** Best effort final sample: optional telemetry must never hold native retirement open. */
 export function flushWorkerDiagnostics(worker: WorkerCpuHandle, reason: WorkerRetirementReason) {
   const source = trackedWorkers.workers.get(worker);
   if (source?.memoryFlush) {
@@ -324,14 +315,12 @@ export function flushWorkerDiagnostics(worker: WorkerCpuHandle, reason: WorkerRe
   }
   const deadline = performance.now() + 100;
   const completion = createRetainedOperation<void>(() => {
-    // Retained cleanup may run without Promise reactions or port event callbacks.
     drainWorkerMemoryPort(source);
     if (performance.now() >= deadline) {
       completion.resolve();
     }
   });
   source.memoryFlush = completion;
-  // Keep async close alive until the response or deadline, even when the worker is unref'ed.
   const timeout = setTimeout(() => completion.resolve(), 100);
   void completion.operation.result.then(() => clearTimeout(timeout));
   try {
@@ -348,15 +337,9 @@ function trackWorker(worker: WorkerCpuHandle): void {
     return;
   }
   if (isMainThread && worker instanceof Worker) {
-    // Worker construction clones startup data and inherited environment data once.
     recordWorkerMessage("lifecycle", "to_worker");
   }
-  // Foreign Workers with accessor/read-only methods keep CPU/lifecycle coverage only.
-  // Inspect descriptors once at registration; never invoke getters or setters for metrics.
   if (isMainThread && worker instanceof Worker && canObserveWorkerMessages(worker)) {
-    // Per-instance hooks also cover plugin Workers, without adding a message listener
-    // that would change native port reference semantics. Virtual retained handles
-    // already observe their native task/control ports.
     const nativePrototype = Object.getPrototypeOf(worker) === Worker.prototype;
     const postMessage =
       // oxlint-disable-next-line typescript/unbound-method -- call preserves custom own/subclass methods and the receiver.
@@ -370,7 +353,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
       } else if (source.internalMessages) {
         observeWorkerMessage(value, "to_worker", "other", bytes ?? null, source.requestClass?.());
       } else {
-        // Dependency payloads can have getters/proxies. Only native cloning may inspect them.
         recordWorkerMessage("other", "to_worker");
       }
     };
@@ -378,7 +360,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
     const emit = !nativePrototype || Object.hasOwn(worker, "emit") ? worker.emit : undefined;
     worker.emit = function (this: Worker, event: string | symbol, ...args: unknown[]) {
       if (event === "error" && source.script === "code-mode-node.worker.js") {
-        // Capture native failure before the pool's generic failure/close cleanup runs.
         const error = args[0];
         source.retirementReason ??=
           isRecord(error) && error.code === "ERR_CODE_MODE_GC_THRASH" ? "gc-thrash" : "crash";
@@ -397,7 +378,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
     };
   }
   let pending = false;
-  // Reuse reactions instead of allocating an async frame for every sample.
   const finishCpuUsage = (usage: NodeJS.CpuUsage | undefined) => {
     pending = false;
     return usage;
@@ -406,8 +386,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
   const source: WorkerSource = {
     script: "other",
     cpuUsage() {
-      // Worker.cpuUsage cannot cancel an interrupt blocked in native work. Keep
-      // at most one outstanding request even across sampler resets/restarts.
       if (pending) {
         return Promise.resolve(undefined);
       }
@@ -420,7 +398,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
     },
   };
   trackedWorkers.workers.set(worker, source);
-  // Node emits "worker" inside the constructor, before the wrapper assigns its script.
   queueMicrotask(() => countWorkerStart(source));
   trackedWorkers.revision++;
   trackedWorkers.cpuSources = undefined;
@@ -428,7 +405,6 @@ function trackWorker(worker: WorkerCpuHandle): void {
 }
 
 function pruneExitedWorkers(): void {
-  // A consumer may remove all exit listeners during its own cleanup.
   for (const worker of trackedWorkers.workers.keys()) {
     if (worker.threadId === -1) {
       forgetWorker(worker);
@@ -441,7 +417,6 @@ export function getTrackedWorkerCpuSources(): {
   readonly currentRevision: () => number;
   readonly workers: readonly { cpuUsage: () => Promise<NodeJS.CpuUsage | undefined> }[];
 } {
-  // Pruning may invalidate membership when a consumer removed its exit listener.
   const revision = getTrackedWorkerCpuRevision();
   return (trackedWorkers.cpuSources ??= {
     revision,
@@ -466,7 +441,6 @@ async function refreshWorkerHeap(worker: WorkerCpuHandle, source: WorkerSource):
   const previous = source.heap;
   try {
     const heap = await worker.getHeapStatistics();
-    // A late native interrupt must not replace a newer, complete port sample.
     if (source.heap === previous) {
       recordWorkerHeap(source, heap.used_heap_size);
       source.heap = {
@@ -487,7 +461,6 @@ async function refreshWorkerHeap(worker: WorkerCpuHandle, source: WorkerSource):
   }
 }
 
-/** Heartbeat demand also applies to workers attaching after observer activation. */
 export function setTrackedWorkerGcObserver(
   observer: ((samples: GcSample[], thread: string, workerSlot?: number) => void) | undefined,
 ): void {
@@ -512,7 +485,6 @@ function recordWorkerGc(source: WorkerSource, samples: GcSample[]): void {
   const metrics = source.taskMetrics;
   if (metrics) {
     for (const sample of samples) {
-      // The SDK can serve its own worker protocol. Keep its metric vocabulary bounded too.
       if (
         !sample ||
         !["scavenge", "mark_sweep_compact", "incremental", "weak_processing"].includes(
@@ -546,13 +518,11 @@ function drainWorkerMemoryPort({ memoryPort: port, memoryReceive: receive }: Wor
   if (!port || !receive) {
     return;
   }
-  // Short-lived workers can exit before their first registration's callback runs.
   for (let next = receiveMessageOnPort(port); next; next = receiveMessageOnPort(port)) {
     receive(next.message);
   }
 }
 
-/** The existing registry owns this channel until native exit, never the submitting task. */
 export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknown): boolean {
   if (
     isRecord(message) &&
@@ -561,7 +531,6 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
   ) {
     const source = trackedWorkers.workers.get(worker);
     if (source?.taskMetrics?.tasksCompleted !== undefined) {
-      // Host telemetry is attached by the served worker, never taken from the task result.
       source.taskMetrics.tasksCompleted++;
     }
     return false;
@@ -610,7 +579,6 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
     }
     if ("gcStorm" in record) {
       recordWorkerMessage("memory", "from_worker");
-      // Capture registry-owned identity before a native exit can free this slot.
       const workerThreadId = worker.threadId;
       const workerSlot = source.workerSlot;
       void import("../logging/diagnostic-worker-gc-profile.js").then(
@@ -623,7 +591,6 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
       );
       return;
     }
-    // Known numeric payload bytes; object envelopes and diagnostic labels are excluded.
     recordWorkerMessage(
       "memory",
       "from_worker",
@@ -646,7 +613,6 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
           : 0) +
         (record.gc?.length ?? 0) * 8,
     );
-    // This private port is handed off by our isolate telemetry owner, not task input.
     if (record.gc) {
       recordWorkerGc(source, record.gc);
     }
@@ -654,8 +620,13 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
       return;
     }
     recordWorkerHeap(source, record.heapUsed);
-    // The private producer supplies native counters; retain the cloned sample as-is.
     delete record.gc;
+    if (record.heapSpaces) {
+      freezeOwnedDiagnosticSnapshot(record.heapSpaces);
+    }
+    if (record.retainedData) {
+      freezeOwnedDiagnosticSnapshot(record.retainedData);
+    }
     source.heap = { value: record, sampledAt: performance.now() };
     source.memoryPending = false;
     source.memoryUnavailable = false;
@@ -671,7 +642,6 @@ export function receiveWorkerMemoryPort(worker: WorkerCpuHandle, message: unknow
   return true;
 }
 
-/** Read lifecycle counters without requesting native CPU or heap interrupts. */
 export function getTrackedWorkerLifecycleSnapshot() {
   pruneExitedWorkers();
   return {
@@ -693,7 +663,6 @@ export function getTrackedWorkerLifecycleSnapshot() {
   };
 }
 
-/** Read completed samples; only the heartbeat requests the next native samples. */
 export function sampleTrackedWorkerMemory(options?: { refresh?: boolean }) {
   const workerHeaps: NonNullable<DiagnosticMemoryUsage["workerHeaps"]> = [];
   const workerMemoryMissing: NonNullable<DiagnosticMemoryUsage["workerMemoryMissing"]> = [];
@@ -710,7 +679,6 @@ export function sampleTrackedWorkerMemory(options?: { refresh?: boolean }) {
     workerHeaps,
   };
   for (const [worker, source] of trackedWorkers.workers) {
-    // At most two heartbeat intervals old; exits remove both counters and samples.
     const sampleAgeMs = source.heap ? performance.now() - source.heap.sampledAt : undefined;
     if (source.heap && sampleAgeMs !== undefined && sampleAgeMs < 60_000) {
       memory.workerHeapSampledCount++;
@@ -738,7 +706,6 @@ export function sampleTrackedWorkerMemory(options?: { refresh?: boolean }) {
     if (options?.refresh === false) {
       continue;
     }
-    // Native heap interrupts cannot be canceled. Never queue another behind a stall.
     if (source.memoryPort) {
       if (!source.memoryPending) {
         source.memoryPending = true;
@@ -754,7 +721,6 @@ export function sampleTrackedWorkerMemory(options?: { refresh?: boolean }) {
         }
       }
     }
-    // V8 interrupts can still run while busy JavaScript cannot handle port events.
     if (
       !source.heapPending &&
       (!source.memoryPort ||

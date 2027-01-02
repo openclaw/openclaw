@@ -27,6 +27,9 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { projectChatDisplayMessages as project } from "./chat-display-projection.js";
 import { CHAT_HISTORY_MAX_SINGLE_MESSAGE_BYTES } from "./chat-history-budget.js";
+import { publicSessionMessageText } from "./control-ui-public-session-message.js";
+import { normalizeLiveAssistantBufferedText } from "./live-chat-projector.js";
+import { sessionFileAttachmentMessage } from "./session-file-attachment-message.js";
 import { SessionHistorySseState } from "./session-history-state.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 import { readRecentSessionMessagesWithStatsAsync } from "./session-transcript-readers.js";
@@ -131,6 +134,23 @@ it("caps commentary captions across an intervening image as one message", () => 
     }),
   );
   expect(source.content[2]).toMatchObject({ text: "B".repeat(20) });
+});
+
+it("keeps the delivered reply, not the model's tagged silent final", () => {
+  const delivered = mirror({
+    openclawDeliveryMirror: {
+      kind: "message-tool-source-reply",
+      sourceTurnId: "turn",
+      final: true,
+    },
+  });
+  const raw = "<think>Already sent.</think><final>NO_REPLY</final>";
+  const source = assistant({ content: [text(raw)], __openclaw: { runId: "turn" } });
+  expect(project([delivered, source])).toEqual([delivered]);
+  expect(payloadFor(source)).toBeUndefined();
+  expect(project([assistant({ content: "<final>NO_REPLY</final>" })])).toEqual([]);
+  expect(project([{ ...source, display: true }])).toEqual([{ ...source, display: true }]);
+  expectPrepared(assistant({ content: [text("<final>NO_REPLY\nREADY</final>")] }), [text("READY")]);
 });
 
 it("preserves nontext content beside control-looking text", () => {
@@ -284,6 +304,21 @@ it("preserves error-turn media after a later reply", () => {
 
 const managedUrl = "./attachment-catalog-tiny/demo.jpg";
 const delivery = { mediaUrls: [managedUrl] };
+it.each(["\u00a0**MEDIA:deliveries/clip.mp4", "`\u00a0MEDIA:deliveries/clip.mp4"])(
+  "holds an unfinished wrapped MEDIA path with Unicode whitespace: %s",
+  (line) => {
+    expect(normalizeLiveAssistantBufferedText(`Video\n${line}`).trimEnd()).toBe("Video");
+  },
+);
+
+it("hides a managed relative MEDIA line with emphasis before the attachment arrives", () => {
+  const source = assistant({
+    openclawDelivery: delivery,
+    content: [text(`Video\n**MEDIA:${managedUrl}**\nLearned`)],
+  });
+  expect(payloadFor(source)?.message).toMatchObject({ content: [text("Video\nLearned")] });
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",
@@ -337,6 +372,27 @@ describe("correlated channel mirrors in Gateway history", () => {
       openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteTranscriptReadScope(scope))),
       scope.sessionId,
     );
+
+  it("projects stored wrapped media without rewriting the original transcript", async () => {
+    const caption = "Playback copy";
+    const example = "```md\n**MEDIA:deliveries/example.mp4**\n```";
+    const raw = `${caption}\n**MEDIA:deliveries/clip.mp4**\n${example}`;
+    await appendAssistant("wrapped", [text(raw)], 1000);
+    const before = storedRows();
+    const history = await readRecentSessionMessagesWithStatsAsync(scope, { maxMessages: 20 });
+    expect(history.messages).toHaveLength(1);
+    const message = asOptionalRecord(history.messages[0]);
+    expect(message).toBeDefined();
+    if (!message) {
+      throw new Error("Stored attachment message missing");
+    }
+    expect(message.content).toEqual([text(raw)]);
+    expect(sessionFileAttachmentMessage(message, new Map())?.content).toEqual([
+      text("MEDIA:deliveries/clip.mp4"),
+    ]);
+    expect(publicSessionMessageText(message)).toBe(`${caption}\n${example}`);
+    expect(storedRows()).toEqual(before);
+  });
 
   it("hides new correlated mirrors while preserving old bytes and distinct identical turns", async () => {
     const oldThinking = thinking("Checking the old timetable.");
@@ -409,7 +465,7 @@ describe("channel mirror display controls", () => {
     ],
     ["mirror attachment", [assistant(), attachedMirror], [{}, withAttachment]],
     ["forwarded content", [forwarded, mirror()], [forwardedReply, { model: "delivery-mirror" }]],
-    ["legacy identity", [legacy, fieldless], [{ __openclaw: identity }]],
+    ["legacy identity", [legacy, fieldless], [{ content: reply, __openclaw: identity }]],
   ])("preserves the mirror boundary for %s", (_name, messages, expected) => {
     const displayed = project(messages);
     expect(displayed).toHaveLength(expected.length);

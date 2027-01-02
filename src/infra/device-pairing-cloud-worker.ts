@@ -25,7 +25,6 @@ export function hasCloudWorkerSetupDeviceBinding(params: {
   return environment?.node_device_id === params.deviceId;
 }
 
-/** Bind one environment-owned setup completion inside the pairing transaction. */
 export function bindCloudWorkerSetupCompletion(params: {
   db: EngineConnection;
   completion: { setupId: string; deviceId: string; completedAtMs: number };

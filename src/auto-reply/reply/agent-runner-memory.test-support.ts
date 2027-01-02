@@ -1,8 +1,8 @@
 import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import type { MemoryFlushToolRunContext } from "../../agents/agent-tools.memory-flush.types.js";
 import { createAssistantErrorTranscript } from "../../agents/assistant-error-transcript.js";
-import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import type { ensureSelectedAgentHarnessPlugin } from "../../agents/harness/runtime-plugin.js";
 import type { ModelFallbackAttemptProvenance } from "../../agents/model-fallback.types.js";
@@ -12,15 +12,16 @@ import type { InternalSessionEntry as SessionEntry } from "../../config/sessions
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../../config/sessions/types.js";
+import type { AgentDefaultsConfig } from "../../config/types.agent-defaults.js";
 import type { MemoryAudience } from "../../plugins/memory-provider-types.js";
 import type { MemoryFlushPlan } from "../../plugins/registry-contribution-types.js";
 import { requireActivePluginRegistry } from "../../plugins/runtime.js";
 
-export function createSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
+function createSessionEntry(overrides: Partial<SessionEntry> = {}): SessionEntry {
   return { sessionId: "session", updatedAt: Date.now(), ...overrides };
 }
 
-export function createFreshSessionEntry(overrides: Partial<SessionEntry>): SessionEntry {
+function createFreshSessionEntry(overrides: Partial<SessionEntry>): SessionEntry {
   return createSessionEntry({
     totalTokensFresh: true,
     totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
@@ -73,7 +74,6 @@ export async function seedMemoryAccountingTranscript(
   if (newUser) {
     transcript.appendMessage({ ...user, content: "Save my own notes", timestamp: 3 });
   }
-  // The bounded case loses the original turn marker across this tail.
   for (let index = 0; index < customTail; index += 1) {
     transcript.appendCustomEntry("fixture-tail", { index });
   }
@@ -81,7 +81,6 @@ export async function seedMemoryAccountingTranscript(
 
 type FileFlushPlan = Extract<MemoryFlushPlan, { relativePath: string }>;
 
-/** File-arm fixture shared by the runner's flush scenarios. */
 export function createMemoryFlushPlan(): FileFlushPlan {
   return {
     softThresholdTokens: 4_000,
@@ -93,7 +92,6 @@ export function createMemoryFlushPlan(): FileFlushPlan {
   };
 }
 
-/** Override a file-arm fixture without admitting incompatible tools-arm fields. */
 export function createModifiedMemoryFlushPlan(overrides: Partial<FileFlushPlan>): MemoryFlushPlan {
   return { ...createMemoryFlushPlan(), ...overrides };
 }
@@ -147,6 +145,7 @@ export async function runSelectedMemoryModel({ provider, model, run }: ModelFall
 export function createMemoryRunEntryMockImplementation(deps: {
   runWithModelFallback: (params: ModelFallbackParams) => Promise<unknown>;
   ensureSelectedAgentHarnessPlugin: typeof ensureSelectedAgentHarnessPlugin;
+  observeMeteredPhase?: (phase: string) => void;
 }) {
   return async (params: Parameters<typeof runEmbeddedAgentEntry<EmbeddedAgentRunResult>>[0]) => {
     const assistantErrorTranscript = createAssistantErrorTranscript();
@@ -179,8 +178,11 @@ export function createMemoryRunEntryMockImplementation(deps: {
       run: (provider: string, model: string, options: Parameters<ModelFallbackParams["run"]>[2]) =>
         params.runCandidate(provider, model, {
           agentHarnessRuntimeOverride: params.harness.resolveRuntimeOverride(provider, model),
+          route: { kind: "embedded" },
+          plan: {} as never,
           assistantErrorTranscript,
           classifyResult: () => undefined,
+          observeMeteredPhase: deps.observeMeteredPhase,
           allowTransientCooldownProbe: options.allowTransientCooldownProbe,
           isFinalFallbackAttempt: options.isFinalFallbackAttempt,
           isFallbackRetry: false,
@@ -208,6 +210,7 @@ export function createMemoryRunEntryMockImplementation(deps: {
 }
 
 export type EmbeddedAgentParams = {
+  onExecutionPhase?: RunEmbeddedAgentInternalParams["onExecutionPhase"];
   sessionId?: string;
   sessionKey?: string;
   sessionPersistence?: "detached";
@@ -241,38 +244,6 @@ export type EmbeddedAgentParams = {
   }) => void;
 };
 
-export type CompactEmbeddedAgentSessionParams = {
-  agentId?: string;
-  agentHarnessId?: string;
-  authProfileId?: string;
-  authProfileIdSource?: "auto" | "user";
-  contextTokenBudget?: number;
-  sessionKey?: string;
-  sandboxSessionKey?: string;
-  currentTokenCount?: number;
-  cwd?: string;
-  force?: boolean;
-  forcePreflight?: boolean;
-  modelSelectionLocked?: boolean;
-  preflightRequired?: boolean;
-  preflightCompactionTrigger?: string;
-  sessionEntry?: SessionEntry;
-  sessionFile?: string;
-  sessionId?: string;
-  skillsSnapshot?: unknown;
-  trigger?: string;
-};
-
-export function registerClaudeCliBackend(ownsNativeCompaction = false): void {
-  cliBackendsTesting.setDepsForTest({
-    resolveRuntimeCliBackends: () => [
-      {
-        id: "claude-cli",
-        modelProvider: "anthropic",
-        pluginId: "anthropic",
-        config: { command: "claude" },
-        ownsNativeCompaction,
-      },
-    ],
-  });
+export function compactionConfig(compaction: AgentDefaultsConfig["compaction"]) {
+  return { agents: { defaults: { compaction } } };
 }

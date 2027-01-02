@@ -62,7 +62,11 @@ export async function captureGroupThreadToolReply<T>(
   return { result, observed: capture.observed, text: capture.text };
 }
 
-/** Restore source attribution after modifying hooks; undefined preserves cancellation. */
+export function bindGroupThreadToolReply<T>(run: () => T): () => T {
+  const capture = toolReplies.getStore();
+  return capture ? () => toolReplies.run(capture, run) : run;
+}
+
 export function finalizeGroupThreadToolReply(
   text: string | undefined,
   event: PluginHookMessageSendingEvent,
@@ -89,6 +93,11 @@ export function withGroupThreadTurn<T>(scope: GroupThreadScope, run: () => Promi
       owned.active = false;
     }
   });
+}
+
+export function bindGroupThreadTurn(): (<T>(run: () => Promise<T>) => Promise<T>) | undefined {
+  const scope = turns.getStore();
+  return scope?.active ? (run) => turns.run(scope, run) : undefined;
 }
 
 function currentScope(): GroupThreadScope | undefined {
@@ -125,7 +134,6 @@ export function getGroupThreadDispatchContext(): GroupThreadScope["dispatch"] {
   return currentScope()?.dispatch;
 }
 
-/** Data-only delivery identity, including unlabeled single-participant groups. */
 export function getGroupThreadDeliverySession():
   | { agentId: string; sessionKey: string }
   | undefined {
@@ -139,7 +147,6 @@ export function recordGroupThreadReply(payload: ReplyPayload): void {
   currentScope()?.recordReply(payload);
 }
 
-/** Message actions use the initiating channel's encoder, without changing delivery ownership. */
 export function formatGroupThreadReply(text: string): string {
   const scope = currentScope();
   if (!scope?.participant || !scope.formatReply) {

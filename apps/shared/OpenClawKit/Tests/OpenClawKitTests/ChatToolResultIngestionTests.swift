@@ -344,12 +344,19 @@ struct ChatToolResultIngestionTests {
         #expect(OpenClawChatViewModel.latestUserTurn(in: messages)?.timestamp == 1)
         let turn = try await OpenClawChatViewModel.latestUserTurn(
             in: OpenClawChatViewModel.decodeMessages([Self.raw(Self.user)]))
-        let orderedRaw = try [Self.user, Self.parallel, Self.answer].map(Self.raw)
-        let ordered = await OpenClawChatViewModel.decodeMessages(orderedRaw)
+        let history = try JSONDecoder().decode(OpenClawChatHistoryPayload.self, from: Data("""
+        {"sessionKey":"main","messages":[\(Self.user),\(Self.parallel),
+          {"role":"assistant","timestamp":4,"content":"Both checked",
+           "openclawMessageToolMirror":{"toolName":"message"}}]}
+        """.utf8))
+        let ordered = await OpenClawChatViewModel.decodeMessages(from: history)
         let range = OpenClawChatViewModel.messageRange(after: turn, in: ordered)
         #expect(ordered[range].contains { $0.content.first?.text == "Both checked" })
         #expect(OpenClawChatHistoryPresentation.replyText(
-            from: orderedRaw, runID: "legacy-run", submittedText: "Check both", submittedAtMs: 1) == "Both checked")
+            from: history.messages ?? [],
+            runID: "legacy-run",
+            submittedText: "Check both",
+            submittedAtMs: 1) == "Both checked")
 
         let vm = Self.model()
         defer { vm.detachTransport() }
@@ -530,29 +537,5 @@ struct ChatToolResultIngestionTests {
         #expect(ChatToolActivity.items(message: yieldRow).isEmpty)
         let rows = ChatTranscriptRow.build(from: messages)
         #expect(ChatTranscriptRow.collapseCompletedWork(rows, runWorking: false) == rows)
-    }
-}
-
-private struct ToolResultIngestionTransport: OpenClawChatTransport {
-    func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-        .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-    }
-
-    func sendMessage(
-        sessionKey: String,
-        message: String,
-        thinking: String,
-        idempotencyKey: String,
-        attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        .init(runId: idempotencyKey, status: "started")
-    }
-
-    func requestHealth(timeoutMs: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }

@@ -1,5 +1,6 @@
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { createTurnTaintReader } from "../../../packages/agent-core/src/turn-taint.js";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { deriveContextPromptTokens, hasNonzeroUsage, normalizeUsage } from "../../agents/usage.js";
 import {
@@ -29,7 +30,6 @@ function deriveTranscriptUsageSnapshot(
   trailingMessages: AgentMessage[],
 ): SessionTranscriptUsageSnapshot | undefined {
   const promptTokens = deriveContextPromptTokens({ lastCallUsage: usage });
-  // Counters can cover a whole multi-call turn; the context marker keeps the latest call.
   const outputTokens = asPositiveFiniteNumber(
     usage.contextUsage?.state === "available"
       ? usage.contextUsage.totalTokens - usage.contextUsage.promptTokens
@@ -55,6 +55,7 @@ function readTranscriptAccountingSnapshot(
 } {
   let scanUsage = options.includeUsage;
   let scanTaint = options.includeTurnTaint === true;
+  const readTaint = createTurnTaintReader();
   let latestUsage: ReturnType<typeof normalizeUsage>;
   const trailingMessages: AgentMessage[] = [];
   let boundaryFound = false;
@@ -91,15 +92,11 @@ function readTranscriptAccountingSnapshot(
       }
     }
     if (scanTaint && message) {
-      if (message.role === "user") {
+      const classification = readTaint(message);
+      if (classification !== undefined) {
+        tainted = classification;
         boundaryFound = true;
         scanTaint = false;
-      } else {
-        const metadata = asOptionalRecord(messageRecord?.["__openclaw"]);
-        if (metadata?.turnTainted === true || metadata?.resultContentSource === "network") {
-          tainted = true;
-          scanTaint = false;
-        }
       }
     }
     if (!scanUsage && !scanTaint) {
@@ -115,7 +112,6 @@ function readTranscriptAccountingSnapshot(
   };
 }
 
-/** Select navigation before reading bodies: an older control can change the apparent tail. */
 export function selectSessionTranscriptAccountingTail<T>(
   entries: readonly T[],
   recordOf: (entry: T) => unknown,
@@ -126,7 +122,6 @@ export function selectSessionTranscriptAccountingTail<T>(
     : entries;
 }
 
-/** Consume only the required newest-first suffix of an already selected bounded path. */
 export function readSessionTranscriptAccountingTail(
   events: Iterable<unknown>,
   options: SessionTranscriptAccountingOptions,

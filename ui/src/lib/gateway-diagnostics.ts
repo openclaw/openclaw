@@ -16,7 +16,6 @@ export async function loadGatewayDiagnostics(
   agentId: string | null,
   signal?: AbortSignal,
 ) {
-  // Diagnostics sample the Gateway itself, independently of cached picker choices.
   const modelsRequest = agentId
     ? client.request<ModelCatalogResult>(
         "models.list",

@@ -1,4 +1,6 @@
+import fs from "node:fs/promises";
 import { deserialize } from "node:v8";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import {
   prepareSessionSourceEffect,
   type PreparedSessionSourceEffect,
@@ -8,6 +10,8 @@ import type {
   FsSafeCopyReply,
   FsSafeCopyWrite,
 } from "../../infra/fs-safe-copy-worker-contract.js";
+import { withContentGitSlot } from "../../infra/git-content-budget.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -28,6 +32,30 @@ type ReadRuntime = {
   pool?: WorkerTaskPool<FsSafeCopyRead, FsSafeCopyReply>;
   closing?: Promise<void>;
 };
+
+type ProbeCacheEntry = {
+  backend: Extract<FsSafeCopyReply, { type: "probe" }>["backend"];
+  nativeMode: Extract<FsSafeCopyReply, { type: "probe" }>["nativeMode"];
+};
+
+function nativeEnvSignature(): string {
+  return [
+    process.env.FS_SAFE_NATIVE_MODE ?? "",
+    process.env.OPENCLAW_FS_SAFE_NATIVE_MODE ?? "",
+    process.env.FS_SAFE_PYTHON_MODE ?? "",
+    process.env.OPENCLAW_FS_SAFE_PYTHON_MODE ?? "",
+  ].join("\0");
+}
+
+function probeCache(): LruCache<ProbeCacheEntry> {
+  return resolveGlobalSingleton<LruCache<ProbeCacheEntry>>(
+    Symbol.for("openclaw.worktreeFilesystemProbeCache"),
+    () => new LruCache<ProbeCacheEntry>(64),
+    (cache) => {
+      cache.clear();
+    },
+  );
+}
 
 function workerUrl(): URL {
   return resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.fsSafeCopy);
@@ -107,8 +135,6 @@ async function write(command: FsSafeCopyWrite, options: WorktreeFilesystemOption
   assertActive(options);
   const source = await prepareSessionSourceEffect(options.commitGuard);
   await using _ = { [Symbol.asyncDispose]: async () => await source.release?.() };
-  // A process owns its descriptor table. Never terminate a JS worker while
-  // fs-safe's native task still borrows descriptors opened by that worker.
   const result = await withChildProcessOperation("worktree.filesystem", () =>
     runCommandBuffersWithTimeout(
       idleIoPriorityArgv(
@@ -149,19 +175,33 @@ async function write(command: FsSafeCopyWrite, options: WorktreeFilesystemOption
 
 export const nativeWorktreeFilesystem = {
   async probe(this: void, parent: string, options: WorktreeFilesystemOptions) {
-    const reply = await read({ type: "probe", parent }, options);
-    if (reply.type !== "probe") {
-      throw new Error("Native worktree check returned an invalid reply");
+    assertActive(options);
+    const stat = await fs.stat(parent).catch(() => undefined);
+    const cacheKey = stat
+      ? `${parent}\0${stat.dev}\0${nativeEnvSignature()}\0${getFsSafeNativeConfig().mode ?? ""}`
+      : undefined;
+    const cache = probeCache();
+    let cached = cacheKey ? cache.get(cacheKey) : undefined;
+    if (!cached) {
+      const reply = await read({ type: "probe", parent }, options);
+      if (reply.type !== "probe") {
+        throw new Error("Native worktree check returned an invalid reply");
+      }
+      cached = { backend: reply.backend, nativeMode: reply.nativeMode };
+      if (cacheKey) {
+        cache.set(cacheKey, cached);
+      }
     }
+    const entry = cached;
     setWorktreePreparationTemplate("unavailable", {
-      backend: reply.backend ?? "none",
-      reason: reply.backend
+      backend: entry.backend ?? "none",
+      reason: entry.backend
         ? "filesystem-supported"
-        : reply.nativeMode === "off"
+        : entry.nativeMode === "off"
           ? "native-disabled"
           : "filesystem-unsupported-or-native-unavailable",
     });
-    return reply.backend;
+    return entry.backend;
   },
   async readAcl(this: void, path: string, options: WorktreeFilesystemOptions) {
     const reply = await read({ type: "acl", path }, options);
@@ -181,7 +221,10 @@ export const nativeWorktreeFilesystem = {
     return write({ type: "create", destination }, options);
   },
   remove(this: void, destination: string, options: WorktreeFilesystemOptions) {
-    return write({ type: "remove", destination }, options);
+    return withContentGitSlot(
+      () => write({ type: "remove", destination }, options),
+      options.signal,
+    );
   },
   copy(this: void, source: string, destination: string, options: WorktreeFilesystemOptions) {
     return write({ type: "copy", source, destination }, options);

@@ -228,7 +228,6 @@ describe("Telegram outbound history over HTTP and SQLite", () => {
   });
 
   it("refreshes authoritative edited captions without hiding later group history", async () => {
-    // Telegram marks forum topic messages; a bare supergroup message_thread_id is a reply chain.
     const original = providerMessage(-100123, "original response", {
       message_thread_id: 77,
       is_topic_message: true,

@@ -1,4 +1,3 @@
-// E2E: a Gateway host without gh rejects authorization before device-code issuance.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Value } from "typebox/value";
@@ -145,7 +144,6 @@ it("observes configured GitHub host readiness through the shipped CLI and owned 
     "github.example.test",
   ].entries()) {
     if (index > 0) {
-      // Public configuration changes require Gateway restart; preserve the same owned state.
       await instance.stopGateway();
       const configured = await instance.cli([
         "config",
@@ -168,7 +166,6 @@ it("observes configured GitHub host readiness through the shipped CLI and owned 
         custody: { kind: "qualified", source: "worktree" },
         target: { kind: expected },
       });
-      // A credential-free Gateway may leave receipts unavailable; observation must not activate publication.
       expect(observation).not.toHaveProperty("request.receipt");
       console.log(
         "GITHUB_READINESS_PUBLIC_PROOF " +

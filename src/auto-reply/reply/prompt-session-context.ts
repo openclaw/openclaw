@@ -1,6 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeChatType } from "../../channels/chat-type.js";
+import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import type { GroupKeyResolution, SessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { channelRouteTargetsMatchExact } from "../../plugin-sdk/channel-route.js";
 import {
   deliveryContextFromSession,
@@ -34,8 +36,10 @@ export type PreparedReplyConversation = {
   group: {
     channel?: string;
     groupId?: string;
+    groupParentId?: string;
     groupChannel?: string;
     groupSpace?: string;
+    policyChannel?: string;
     accountId?: string;
   };
   activation?: SessionEntry["groupActivation"];
@@ -46,7 +50,6 @@ function normalizePromptRouteChannel(raw?: string | null): string | undefined {
   return normalized && normalized !== "none" ? normalized : undefined;
 }
 
-/** Whether an explicit route names the stored conversation, before inheritance fills coordinates. */
 function isStoredConversationRoute(params: {
   channel?: string;
   to?: string;
@@ -73,10 +76,12 @@ function isStoredConversationRoute(params: {
   );
 }
 
-/** Prepares descriptive conversation facts without borrowing execution or sender authority. */
 export function prepareReplyConversation(params: {
   ctx: ReplyConversationFields &
-    Pick<TemplateContext, "From" | "InternalTurnSource" | "InputProvenance">;
+    Pick<
+      TemplateContext,
+      "From" | "InternalTurnSource" | "InputProvenance" | "GroupPolicyChannel" | "ThreadParentId"
+    >;
   sessionEntry?: SessionEntry;
   groupResolution?: GroupKeyResolution;
 }): PreparedReplyConversation {
@@ -87,7 +92,6 @@ export function prepareReplyConversation(params: {
     : undefined;
   const persisted = deliveryContextFromSession(sessionEntry);
   const hasCurrentRoute = Boolean(groupResolution || ctx.OriginatingChannel || ctx.OriginatingTo);
-  // An explicit different route must lose both stored room names and activation.
   const ownsConversation =
     !isSystemEvent ||
     !hasCurrentRoute ||
@@ -149,6 +153,21 @@ export function prepareReplyConversation(params: {
     (isSystemEvent ? fields.OriginatingChannel : undefined) ??
     fields.Provider;
   const rawGroupId = normalizeOptionalString(ctx.From);
+  const ownsSavedName =
+    inherited ??
+    (isStoredConversationRoute({
+      channel: ctx.OriginatingChannel,
+      to: ctx.OriginatingTo,
+      accountId: ctx.AccountId,
+      threadId: ctx.MessageThreadId,
+      entry: sessionEntry,
+    })
+      ? sessionEntry
+      : undefined);
+  const savedParentId =
+    origin?.threadId != null && String(origin.threadId) === String(persisted?.threadId)
+      ? origin.threadParentId
+      : undefined;
   return {
     fields,
     group: {
@@ -160,12 +179,49 @@ export function prepareReplyConversation(params: {
             fields.MessageThreadId,
           )
         : (groupResolution?.id ?? extractExplicitGroupId(rawGroupId) ?? rawGroupId),
+      groupParentId: normalizeOptionalString(ctx.ThreadParentId) ?? savedParentId,
       groupChannel:
         normalizeOptionalString(fields.GroupChannel) ??
         normalizeOptionalString(fields.GroupSubject),
       groupSpace: normalizeOptionalString(fields.GroupSpace),
+      policyChannel:
+        normalizeOptionalString(ctx.GroupPolicyChannel) ??
+        sessionDeliveryOrigin(ownsSavedName)?.policyChannel,
       accountId: fields.AccountId,
     },
     activation: conversationEntry?.groupActivation,
   };
+}
+
+export function resolveConversationSystemPrompt(params: {
+  cfg: OpenClawConfig;
+  conversation: PreparedReplyConversation;
+  recorded: boolean;
+  messagePrompt?: string;
+}): string | undefined {
+  const { fields, group } = params.conversation;
+  const channel = normalizeMessageChannel(group.channel);
+  const groups = channel ? getLoadedChannelPluginForRead(channel)?.groups : undefined;
+  if (!groups?.resolveSystemPrompt) {
+    return normalizeOptionalString(params.messagePrompt);
+  }
+  const chatType = normalizeChatType(fields.ChatType);
+  return chatType
+    ? normalizeOptionalString(
+        groups.resolveSystemPrompt({
+          cfg: params.cfg,
+          chatType,
+          recorded: params.recorded,
+          accountId: group.accountId,
+          groupId: normalizeEffectiveReplyTarget(
+            chatType === "direct" ? (fields.OriginatingTo ?? group.groupId) : group.groupId,
+            channel,
+            fields.MessageThreadId,
+          ),
+          groupParentId: group.groupParentId,
+          groupChannel: group.policyChannel ?? group.groupChannel,
+          groupSpace: group.groupSpace,
+        }),
+      )
+    : undefined;
 }

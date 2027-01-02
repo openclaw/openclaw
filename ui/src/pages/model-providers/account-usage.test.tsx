@@ -9,7 +9,7 @@ import {
 } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { AccountLimits, type AccountUsageScope } from "./account-usage.tsx";
+import { AccountLimits, createAccountUsage, type AccountUsageScope } from "./account-usage.tsx";
 
 registerSettingsEnglish();
 
@@ -31,9 +31,13 @@ function mount(request: ReturnType<typeof createGatewayRequestMock>) {
   const [scope, setScope] = createSignal<AccountUsageScope>({
     client,
     agentId: "main",
+    method: "codex.accountUsage",
     revision: 0,
   });
-  const view = mountSolid(() => <AccountLimits scope={scope()} profileId="openai:account" />);
+  const view = mountSolid(() => {
+    const read = createAccountUsage(scope, () => "openai:account");
+    return <AccountLimits read={read} />;
+  });
   return { container: view.container, scope, setScope };
 }
 
@@ -44,7 +48,6 @@ it("loads automatically, renders remaining quota and balance, and re-reads on a 
   await waitForSolid(() => expect(view.container.textContent).toContain("12 credits"));
   expect(view.container.textContent).toContain("Pro");
   expect(view.container.querySelector('[role="meter"]')?.getAttribute("aria-valuenow")).toBe("75");
-  // A rebuilt scope with the same fields is the same account read.
   view.setScope({ ...view.scope() });
   flush();
   expect(request).toHaveBeenCalledTimes(1);

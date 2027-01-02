@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
-import { createOwnedStdioProcess, OwnedStdioCleanupError } from "./owned-stdio.js";
+import {
+  createOwnedStdioProcess,
+  getOwnedStdioStartupCleanup,
+  OwnedStdioCleanupError,
+} from "./owned-stdio.js";
 
 const createChild = vi.hoisted(() => vi.fn());
 vi.mock("./supervisor/adapters/child.js", () => ({ createChildAdapter: createChild }));
@@ -47,6 +51,32 @@ describe("owned stdio startup cleanup", () => {
     await rejected;
   });
 
+  it.each([true, false])(
+    "retains late startup evidence after timeout (confirmed=%s)",
+    async (confirmed) => {
+      const cleanup = createDeferred();
+      createChild.mockImplementation(({ onSpawnCleanup }) => {
+        onSpawnCleanup(cleanup.promise);
+        throw new Error("cancelled startup");
+      });
+      const starting = createOwnedStdioProcess({ argv: ["server"] }).catch(
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      const failure = await starting;
+      if (!(failure instanceof OwnedStdioCleanupError)) {
+        throw new Error("Expected an owned cleanup failure");
+      }
+      const evidence = getOwnedStdioStartupCleanup(failure);
+      if (confirmed) {
+        cleanup.resolve();
+      } else {
+        cleanup.reject(new Error("identity lost"));
+      }
+      await expect(evidence).resolves.toBe(confirmed);
+    },
+  );
+
   it.each(["rejected", "unsettled"])(
     "reports %s constructor cleanup as uncertainty rather than an ordinary spawn error",
     async (outcome) => {
@@ -69,7 +99,6 @@ describe("owned stdio startup cleanup", () => {
         }
         const error = await starting;
         expect(error).toBeInstanceOf(OwnedStdioCleanupError);
-        // The startup failure leads; cleanup uncertainty and the next step follow it.
         expect((error as Error).message).toMatch(
           /^startup failed after admission; stdio startup cleanup also did not confirm closure, so restart the Gateway before retrying$/,
         );

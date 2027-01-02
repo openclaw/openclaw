@@ -18,11 +18,14 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
+  applySessionEntryPatch,
   cleanupSessionLifecycleArtifacts,
   deleteSessionEntry,
   getSessionEntry,
+  getSessionEntryAsync,
   listSessionEntries,
   patchSessionEntry,
+  prepareSessionEntryPatch,
   readSessionUpdatedAt,
   resolveSessionStoreBackupPaths,
   updateSessionStoreEntry,
@@ -196,6 +199,37 @@ describe("session-store-runtime", () => {
     });
   });
 
+  it("allows prepareSessionEntryPatch callbacks to await another session patch on a warm store", async () => {
+    const sessionA = "agent:main:callback-a";
+    const sessionB = "agent:main:callback-b";
+    await upsertSessionEntry({
+      sessionKey: sessionA,
+      storePath,
+      entry: { sessionId: "session-a", updatedAt: 10 },
+    });
+    await upsertSessionEntry({
+      sessionKey: sessionB,
+      storePath,
+      entry: { sessionId: "session-b", updatedAt: 10 },
+    });
+
+    const patchedA = await prepareSessionEntryPatch({
+      sessionKey: sessionA,
+      storePath,
+      prepare: async () => {
+        await applySessionEntryPatch({
+          sessionKey: sessionB,
+          storePath,
+          patch: { model: "gpt-5.6-b" },
+        });
+        return { model: "gpt-5.6-a" };
+      },
+    });
+
+    expect(patchedA?.model).toBe("gpt-5.6-a");
+    expect(getSessionEntry({ sessionKey: sessionB, storePath })?.model).toBe("gpt-5.6-b");
+  });
+
   it("hides the shutdown resume marker and preserves it across public mutations", async () => {
     const sessionKey = "agent:main:resume-owned";
     await seedMarkedSession(sessionKey, "session-resume");
@@ -323,32 +357,55 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it("guards entry deletion against a concurrent session update", async () => {
-    const sessionKey = "agent:main:delete-guarded";
-    const updatedAt = Date.now();
-    await seedSessionEntry(sessionKey, { sessionId: "session-delete-guarded", updatedAt });
-
+  it.each([
+    { sessionKey: "agent:main:Delete:Guarded" },
+    { sessionKey: "Delete:Guarded", agentId: "main" },
+  ])("guards entry deletion and removes the row written as $sessionKey", async (request) => {
+    const scope = { ...request, storePath };
+    const entry = { sessionId: "session-delete-guarded", updatedAt: Date.now() };
+    await upsertSessionEntry({ ...scope, entry });
     await expect(
       deleteSessionEntry({
+        ...scope,
         expectedSessionId: "older-session",
-        expectedUpdatedAt: updatedAt - 1,
-        sessionKey,
-        storePath,
+        expectedUpdatedAt: entry.updatedAt - 1,
       }),
     ).resolves.toBe(false);
-    expect(getSessionEntry({ sessionKey, storePath })).toMatchObject({
-      sessionId: "session-delete-guarded",
-      updatedAt,
-    });
+    expect(await getSessionEntryAsync(scope)).toMatchObject(entry);
 
     await expect(
       deleteSessionEntry({
-        expectedSessionId: "session-delete-guarded",
-        expectedUpdatedAt: updatedAt,
-        sessionKey,
-        storePath,
+        ...scope,
+        expectedSessionId: entry.sessionId,
+        expectedUpdatedAt: entry.updatedAt,
       }),
     ).resolves.toBe(true);
+    expect(await getSessionEntryAsync(scope)).toBeUndefined();
+    expect(
+      await getSessionEntryAsync({ sessionKey: "agent:main:delete:guarded", storePath }),
+    ).toBeUndefined();
+    await expect(deleteSessionEntry(scope)).resolves.toBe(false);
+  });
+
+  it("keeps the case-distinct Matrix sibling when deleting a room", async () => {
+    const sessionKey = "agent:main:matrix:channel:!MixedRoom:example.org";
+    const siblingKey = sessionKey.toLowerCase();
+    for (const [key, sessionId] of [
+      [sessionKey, "mixed-room"],
+      [siblingKey, "lower-room"],
+    ] as const) {
+      await upsertSessionEntry({
+        sessionKey: key,
+        storePath,
+        entry: { sessionId, updatedAt: Date.now() },
+      });
+    }
+
+    await expect(deleteSessionEntry({ sessionKey, storePath })).resolves.toBe(true);
+    expect(await getSessionEntryAsync({ sessionKey, storePath })).toBeUndefined();
+    expect(await getSessionEntryAsync({ sessionKey: siblingKey, storePath })).toMatchObject({
+      sessionId: "lower-room",
+    });
   });
 
   it("guards entry deletion when the earlier snapshot had no session id", async () => {
@@ -452,7 +509,6 @@ describe("plugin session store maintenance", () => {
         });
       };
       await seed(expiredKey, "expired");
-      // A live target exposes an incorrect fallback to the process environment.
       const execution = captureOpenClawAgentDatabaseExecution(scope);
       try {
         await seed(retainedKey, "retained");

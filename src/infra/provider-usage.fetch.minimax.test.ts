@@ -55,6 +55,20 @@ describe("fetchMinimaxUsage", () => {
     expect(result).toMatchObject({ error, windows: [] });
   });
 
+  it.each([
+    ["  quota exceeded  ", "quota exceeded"],
+    ["   ", "API error"],
+    [123, "API error"],
+    [true, "API error"],
+    [{}, "API error"],
+    [["err"], "API error"],
+  ])("normalizes base_resp.status_msg %j", async (statusMsg, error) => {
+    const { result } = await fetchUsage({
+      base_resp: { status_code: 1007, status_msg: statusMsg },
+    });
+    expect(result).toMatchObject({ error, windows: [] });
+  });
+
   it.each(
     Object.entries<[Record<string, unknown>, ReturnType<typeof window>[], string?, boolean?]>({
       "used/total with ordered numeric reset aliases": [

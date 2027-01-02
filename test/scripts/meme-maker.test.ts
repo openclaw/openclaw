@@ -15,7 +15,7 @@ const skillRoot = path.resolve("skills/meme-maker");
 const scriptPath = path.join(skillRoot, "scripts/meme.mjs");
 const template = templates.find((entry) => entry.id === "two-buttons")!;
 
-function renderFixture(format: "svg" | "png", isolated = false) {
+function renderFixture(format: "svg" | "png", isolated = false, text = "Fish & chips") {
   const root = createTempDir("openclaw-meme-maker-");
   const cache = path.join(root, "cache");
   const imageDir = path.join(cache, "openclaw/meme-maker");
@@ -41,7 +41,7 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
   const out = path.join(root, `meme.${format}`);
   const result = execFileAsync(
     testNodeExecPath,
-    ["--import", hook, script, "render", template.id, "--text", "Fish & chips", "--out", out],
+    ["--import", hook, script, "render", template.id, "--text", text, "--out", out],
     { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 30_000 },
   );
   return { image, out, result };
@@ -49,53 +49,86 @@ globalThis.fetch = () => { throw new Error("Unexpected network access"); };
 
 describe("meme-maker local rendering", () => {
   it.skipIf(process.platform !== "linux")(
-    "does not keep a partially written template in the cache",
+    "retries a partial template write without caching the incomplete file",
     async () => {
       const root = createTempDir("openclaw-meme-cache-write-");
       const cache = path.join(root, "cache");
+      const imageDir = path.join(cache, "openclaw/meme-maker");
       const hook = path.join(root, "template.mjs");
       fs.writeFileSync(hook, "globalThis.fetch = async () => new Response(new Uint8Array(8192));");
       const out = path.join(root, "meme.svg");
+      const args = [
+        "--import",
+        hook,
+        scriptPath,
+        "render",
+        template.id,
+        "--text",
+        "Retry",
+        "--out",
+        out,
+      ];
+      const options = { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 5_000 };
 
       await expect(
         execFileAsync(
           "bash",
-          [
-            "-c",
-            'trap "" XFSZ; ulimit -f 1; exec "$@"',
-            "meme-maker",
-            testNodeExecPath,
-            "--import",
-            hook,
-            scriptPath,
-            "render",
-            template.id,
-            "--text",
-            "Retry",
-            "--out",
-            out,
-          ],
-          { env: { ...process.env, XDG_CACHE_HOME: cache }, timeout: 5_000 },
+          ["-c", 'trap "" XFSZ; ulimit -f 1; exec "$@"', "meme-maker", testNodeExecPath, ...args],
+          options,
         ),
       ).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("EFBIG") });
       expect(fs.existsSync(out)).toBe(false);
-      expect(fs.readdirSync(path.join(cache, "openclaw/meme-maker"))).toEqual([]);
+      expect(fs.readdirSync(imageDir)).toEqual([]);
+
+      await execFileAsync(testNodeExecPath, args, options);
+      const name = `${template.id}-${template.imgflipId}.jpg`;
+      const image = Buffer.alloc(8192);
+      expect(fs.readdirSync(imageDir)).toEqual([name]);
+      expect(fs.readFileSync(path.join(imageDir, name))).toEqual(image);
+      expect(fs.readFileSync(out, "utf8")).toContain(
+        `data:image/jpeg;base64,${image.toString("base64")}`,
+      );
     },
   );
 
+  it("keeps a long caption complete without overflowing its text box height", async () => {
+    const text =
+      "First we carefully inspect every important user request before silently dropping the rest of their caption including this critical final punchline";
+    const { out, result } = renderFixture("svg", true, text);
+    await result;
+    const svg = fs.readFileSync(out, "utf8");
+    const lines = Array.from(svg.matchAll(/<tspan[^>]*>(.*?)<\/tspan>/g), (match) => match[1]);
+    expect(lines.join(" ")).toBe(text);
+    const { Resvg } = await import("@resvg/resvg-js");
+    const caption = new Resvg(svg.replace(/<image[^>]*\/>/, "").replace(/ rotate\([^)]+\)/g, ""), {
+      font: {
+        fontFiles: [path.resolve("src/gateway/assets/session-card/Lato-Regular.ttf")],
+        loadSystemFonts: false,
+      },
+    }).innerBBox()!;
+    expect(caption.height).toBeLessThanOrEqual(template.boxes[0]!.h * template.height);
+  });
+
   it("writes a self-contained SVG with escaped, box-centered text without optional rendering dependencies", async () => {
-    const { image, out, result } = renderFixture("svg", true);
+    const fish = "\u001b]8;;https://example.test/a+b\u0007Fish\u001b]8;;\u0007";
+    const chips = "\u009d8;;https://example.test/c+d\u009cchips\u009d8;;\u009c";
+    const { image, out, result } = renderFixture(
+      "svg",
+      true,
+      `\u001b7\u001b[31m\u001b[K${fish}\u0007\u001b[0m\v&\f\u001b8${chips}\uffff`,
+    );
     const { stdout } = await result;
     const svg = fs.readFileSync(out, "utf8");
     expect(stdout).toContain(out);
     expect(svg).toContain(`width="${template.width}" height="${template.height}"`);
     expect(svg).toContain(`data:image/jpeg;base64,${image.toString("base64")}`);
-    expect(svg).toContain(">Fish &amp;</tspan>");
     const { Resvg } = await import("@resvg/resvg-js");
     const fontFiles = [path.resolve("src/gateway/assets/session-card/Lato-Regular.ttf")];
     const font = { fontFiles, loadSystemFonts: false };
     const caption = new Resvg(svg.replace(/<image[^>]*\/>/, ""), { font }).innerBBox()!;
-    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10); // rotated box 0 center
+    expect(svg).toContain(">Fish &amp;</tspan>");
+    expect(svg).toContain(">chips</tspan>");
+    expect(Math.abs(caption.x + caption.width / 2 - 138)).toBeLessThan(10);
   });
 
   it("directs SVG output when PNG rendering is unavailable without inviting package installs", async () => {
@@ -122,7 +155,6 @@ describe("meme-maker local rendering", () => {
         ]);
         const pixels = rendered.get_raw_pixels();
         expect([...pixels.subarray(0, 4)]).toEqual([24, 160, 96, 255]);
-        // The cached background is solid green; black and white pixels prove text was painted.
         expect(pixels.some((value, index) => index % 4 === 0 && value === 0)).toBe(true);
         expect(pixels.some((value, index) => index % 4 === 0 && value === 255)).toBe(true);
       } finally {

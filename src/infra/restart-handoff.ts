@@ -33,8 +33,6 @@ import {
 
 export type { GatewayRestartHandoff } from "./restart-lifecycle.types.js";
 
-// Restart handoff rows let a supervisor explain a recent gateway restart after
-// the old process exits. The row is short-lived, bounded, and replaced on write.
 const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KIND = "gateway-supervisor-restart-handoff";
 const GATEWAY_SUPERVISOR_RESTART_HANDOFF_KEY = "current";
 const GATEWAY_RESTART_HANDOFF_SCHEMA_VERSION = 1;
@@ -265,7 +263,6 @@ function readGatewayRestartHandoffRowSync(env: NodeJS.ProcessEnv) {
   }
 }
 
-/** Write the bounded supervisor restart handoff atomically. */
 export async function writeGatewayRestartHandoff(
   opts: {
     env?: NodeJS.ProcessEnv;
@@ -354,7 +351,6 @@ function normalizeUnexpiredGatewayRestartHandoff(
   return payload;
 }
 
-/** Read the current unexpired restart handoff without consuming it. */
 export async function readGatewayRestartHandoff(
   env: NodeJS.ProcessEnv = process.env,
   now = Date.now(),
@@ -371,7 +367,6 @@ export async function readGatewayRestartHandoff(
   }
 }
 
-/** CLI and Doctor one-shots retain their synchronous diagnostic reader. */
 export function readGatewayRestartHandoffSync(
   env: NodeJS.ProcessEnv = process.env,
   now = Date.now(),
@@ -379,12 +374,6 @@ export function readGatewayRestartHandoffSync(
   return normalizeUnexpiredGatewayRestartHandoff(readGatewayRestartHandoffRowSync(env), now);
 }
 
-/**
- * Atomically validate and consume the current restart handoff for one exited process.
- *
- * PID mismatches are retained for the matching supervisor. Accepted, expired, and
- * malformed rows are removed while the immediate transaction still owns the write lock.
- */
 export function consumeGatewayRestartHandoffSync(opts: {
   expectedPid: number;
 }): GatewayRestartHandoffConsumeResult {

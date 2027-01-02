@@ -76,8 +76,6 @@ export async function probeMSTeams(
   try {
     const { app } = await loadMSTeamsSdkWithAuth(creds, resolveMSTeamsSdkCloudOptions(cfg));
     const tokenProvider = createMSTeamsTokenProvider(app);
-    // Token-manager calls can outlive the SDK HTTP timeout, so keep both probe
-    // phases bounded by the shared Teams request deadline.
     const botTokenValue = await withMSTeamsRequestDeadline({
       label: "MS Teams Bot Framework token check",
       work: () => tokenProvider.getAccessToken("https://api.botframework.com"),

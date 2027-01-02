@@ -1,5 +1,3 @@
-/** Gateway system.info method tests. */
-
 import os from "node:os";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
@@ -58,8 +56,6 @@ const mountedVolumeOutput = () => ({
   stderr: "",
 });
 
-// Keep every real export available: other modules in the import graph may pull
-// parse/select helpers from this module, and a partial factory would break them.
 vi.mock("../../infra/advertised-lan-host.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/advertised-lan-host.js")>()),
   resolveAdvertisedLanHostCore: mocks.resolveAdvertisedLanHostCore,
@@ -69,8 +65,13 @@ import { systemHandlers } from "./system.js";
 
 const adminClient = { connect: { scopes: ["operator.admin"] } };
 const systemInfoHandler = expectDefined(systemHandlers["system.info"], "system.info handler");
-const requestSystemInfo = (respond: Mock, context = {}, client = adminClient) =>
-  systemInfoHandler({
+const requestSystemInfo = (
+  respond: Mock,
+  context = {},
+  client = adminClient,
+  handler = systemInfoHandler,
+) =>
+  handler({
     params: {},
     respond,
     client,
@@ -149,6 +150,8 @@ describe("system.info", () => {
     if (!validateSystemInfoResult(payload)) {
       throw new Error("system.info returned an invalid payload");
     }
+    expect(payload.runtime).toBe(process.versions.bun ? "bun" : "node");
+    expect(payload.nodeVersion).toBe(process.version);
     expect(payload.cpuCount).toBeGreaterThanOrEqual(1);
     expect(payload.memoryTotalBytes).toBeGreaterThan(0);
     expect(payload.memoryFreeBytes).toBe(4096);
@@ -210,7 +213,7 @@ describe("system.info", () => {
     const respond = vi.fn();
     const handler = expectDefined(systemHandlers["system.info"], "system.info handler");
     const ambientRegistry = createEmptyPluginRegistry();
-    for (const label of ["First Owner", "Replacement Owner"]) {
+    for (const label of ["First Owner", "Replacement Owner", "Marker Owner"]) {
       const pluginRegistry = createEmptyPluginRegistry();
       pluginRegistry.agentHarnesses.push({
         pluginId: "utility-test",
@@ -230,11 +233,26 @@ describe("system.info", () => {
           client: adminClient,
           context: createModelsListTestContext({
             cfg: config,
+            metadataSnapshot: createPluginMetadataSnapshotFixture({
+              plugins: [
+                {
+                  id: "custom",
+                  nonSecretAuthMarkers: label === "Marker Owner" ? ["synthetic-key"] : [],
+                },
+              ],
+            }),
             catalog: [providerCatalogEntry("custom", "small")],
             pluginRegistry,
           }),
         } as unknown as GatewayRequestHandlerOptions),
       );
+      if (label === "Marker Owner") {
+        expect(respond.mock.lastCall?.[1].defaultAgentUtilityModel).toEqual({
+          status: "configured",
+          model: "custom/small",
+        });
+        continue;
+      }
       expect(respond.mock.lastCall?.[1].defaultAgentUtilityModel.runtime).toEqual({
         id: "utility-test",
         kind: "harness",
@@ -251,6 +269,7 @@ describe("system.info", () => {
     async ({ unavailable, wallClockStep }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", "/system-info-first");
       vi.spyOn(process, "uptime").mockReturnValue(123);
+      vi.spyOn(os, "uptime").mockReturnValue(456);
       vi.spyOn(process, "memoryUsage").mockReturnValue(process.memoryUsage());
       mocks.hostFreeMemoryBytes.mockReturnValue(1024);
       const loadavg = vi.spyOn(os, "loadavg").mockReturnValue([1, 2, 3]);
@@ -335,7 +354,6 @@ describe("system.info", () => {
       availableBytes: 1024,
     }));
     const respond = vi.fn();
-    // Unavailable native discovery exercises the state-directory fallback entry too.
     mocks.runCommandWithTimeout.mockRejectedValueOnce(new Error("unavailable"));
     for (const scopes of [["operator.read"], ["operator.read", "operator.admin"]]) {
       await requestSystemInfo(respond, {}, { connect: { scopes } });
@@ -360,4 +378,36 @@ describe("system.info", () => {
       disks: [{ path: "/home/operator/.openclaw-private", totalBytes: 4096, availableBytes: 1024 }],
     });
   });
+
+  it.each(["empty", "rejected"])(
+    "retries LAN discovery after a transient %s result",
+    async (failure) => {
+      vi.resetModules();
+      const resolver = vi.mocked(
+        (await import("../../infra/advertised-lan-host.js")).resolveAdvertisedLanHostCore,
+      );
+      const address = [192, 168, 51, 12].join(".");
+      resolver.mockReset().mockResolvedValue(address);
+      if (failure === "empty") {
+        resolver.mockResolvedValueOnce(null);
+      } else {
+        resolver.mockRejectedValueOnce(new Error("temporary interface failure"));
+      }
+      const handler = expectDefined(
+        (await import("./system.js")).systemHandlers["system.info"],
+        "system.info handler",
+      );
+      const context = (
+        await import("./models-list-result.openai-routes.test-support.js")
+      ).createModelsListTestContext({ cfg: {}, catalog: [] });
+      const respond = vi.fn();
+      await requestSystemInfo(respond, context, adminClient, handler);
+      expect(respond.mock.lastCall?.[1].lanAddress).toBeUndefined();
+      await requestSystemInfo(respond, context, adminClient, handler);
+      expect(respond.mock.lastCall?.[1].lanAddress).toBe(address);
+      await requestSystemInfo(respond, context, adminClient, handler);
+      expect(respond.mock.lastCall?.[1].lanAddress).toBe(address);
+      expect(resolver).toHaveBeenCalledTimes(2);
+    },
+  );
 });

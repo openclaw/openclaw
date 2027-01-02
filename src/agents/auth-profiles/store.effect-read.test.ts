@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
+import * as credentialAuthority from "../../state/user-model-account-authority.js";
 import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -47,6 +49,82 @@ function revokeCredential(agentDir?: string) {
     },
   });
 }
+
+it.each(["unchanged", "revoked", "unknown"] as const)(
+  "waits for credential publication before reading an account (%s)",
+  async (outcome) => {
+    await withState(async (state) => {
+      const agentDir = state.agentDir("effect");
+      seed(agentDir);
+      const publication = credentialAuthority.beginAuthProfileCredentialBatch(
+        captureOpenClawStateWorkerContext(),
+      );
+      const attempted = Promise.withResolvers<void>();
+      const capture = credentialAuthority.captureAuthProfileCredentialAuthority;
+      vi.spyOn(credentialAuthority, "captureAuthProfileCredentialAuthority").mockImplementation(
+        (...args) => {
+          const authority = capture(...args);
+          return {
+            ...authority,
+            assertCurrent() {
+              try {
+                authority.assertCurrent();
+              } finally {
+                attempted.resolve();
+              }
+            },
+          };
+        },
+      );
+      let settled = false;
+      let consumerCalls = 0;
+      let disclosed = false;
+      const reading = atEffect(agentDir, options(agentDir), async (reader) => {
+        consumerCalls++;
+        const value = await reader.read();
+        reader.assertCurrent();
+        disclosed = true;
+        return value;
+      }).then(
+        (value) => {
+          settled = true;
+          return { value };
+        },
+        (error: unknown) => {
+          settled = true;
+          return { error };
+        },
+      );
+      try {
+        await attempted.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toBe(false);
+        if (outcome === "revoked") {
+          await revokeCredential(agentDir);
+        }
+        publication.finish(outcome !== "unknown");
+        const result = await reading;
+        expect(consumerCalls).toBe(1);
+        expect(disclosed).toBe(outcome === "unchanged");
+        if (outcome === "unchanged") {
+          expect("value" in result && result.value.profiles).toEqual(store.profiles);
+        } else {
+          expect("error" in result && result.error).toMatchObject({
+            message:
+              outcome === "revoked"
+                ? "Auth profile store changed before the effect"
+                : "Auth profile credential authority is unavailable; retry after owner recovery",
+          });
+        }
+      } finally {
+        publication.finish(true);
+        await reading;
+      }
+    });
+  },
+);
 
 it.each(["agent", "shared", "agent+shared"] as const)(
   "reads the admitted %s auth owner at an effect without main-thread SQL",

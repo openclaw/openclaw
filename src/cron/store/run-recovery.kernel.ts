@@ -7,6 +7,7 @@ import { createCronExecutionId } from "../run-id.js";
 import { failureNotificationDeliveryFromJobState } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isRecurringTimeSchedule,
   recomputeJobNextRunAtMs,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -18,12 +19,14 @@ import {
   restoreFinalizedStartupRun,
 } from "../service/startup-run-repair.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "../service/state.js";
+import { resolveDeliveryState } from "../service/timer-trigger.js";
 import type { CronJob } from "../types.js";
 import { deleteCronJobRowInDatabase, updateCronRuntimeRow } from "./row-codec.js";
 import {
   recordCronRunInDatabase,
   recordSkippedCronRequestInDatabase,
 } from "./run-history.kernel.js";
+import { resolveCompletedCronDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { finishCronRunReceiptInDatabase } from "./run-receipt-store.js";
 import { isCronRunTriggerStateRetiredInDatabase } from "./run-receipt-trigger-state.js";
 import type { CronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -63,8 +66,11 @@ function recordInterruptedRun(params: {
         completionStatus: "failed",
         error: STARTUP_INTERRUPTED_ERROR,
         delivered: false,
-        deliveryStatus: "unknown",
-        deliveryError: STARTUP_INTERRUPTED_ERROR,
+        deliveryStatus: interrupted.deliveryStatus ?? "unknown",
+        deliveryError:
+          (interrupted.deliveryStatus ?? "unknown") === "unknown"
+            ? STARTUP_INTERRUPTED_ERROR
+            : undefined,
         failureNotificationDelivery: job ? failureNotificationDeliveryFromJobState(job) : undefined,
         runId: interrupted.runId,
         runAtMs: interrupted.runAtMs,
@@ -77,7 +83,6 @@ function recordInterruptedRun(params: {
   return interrupted;
 }
 
-/** Startup owns abandoned rows; there is no live foreign Cron owner to negotiate with. */
 export function recoverCronJobInDatabase(
   params: {
     state: CronJobPolicyContext;
@@ -147,6 +152,21 @@ export function recoverCronJobInDatabase(
   }
   const previousEnabled = job.enabled ?? true;
   const runningAtMs = job.state.runningAtMs;
+  const resume = job.state.restartResume;
+  if (
+    resume?.phase === "pending" &&
+    receipt?.receiptId === resume.receiptId &&
+    receipt.configRevision === resolveCronJobConfigRevision(job) &&
+    receipt.deliveryNotStarted === true &&
+    isJobEnabled(job) &&
+    (resume.remainingTimeoutMs === undefined || resume.remainingTimeoutMs > 0)
+  ) {
+    job.state.queuedAtMs = receipt.startedAtMs;
+    delete job.state.runningAtMs;
+    delete job.state.runningReceiptId;
+    updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
+    return { skipStartupCatchup: true };
+  }
   if (runningAtMs === undefined) {
     if (job.state.queuedAtMs !== undefined) {
       const timed = receipt && parseCronScheduledRunId(receipt.receiptId);
@@ -165,9 +185,12 @@ export function recoverCronJobInDatabase(
         nextRunAtMs: job.state.nextRunAtMs,
       });
       delete job.state.queuedAtMs;
+      delete job.state.restartResume;
       finishReceipt("skipped", nowMs, error);
       updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
     } else if (receipt) {
+      delete job.state.restartResume;
+      updateCronRuntimeRow(database.db, storeKey, job, previousEnabled);
       return recoverUnmarkedReceipt(receipt);
     }
     return {};
@@ -181,19 +204,34 @@ export function recoverCronJobInDatabase(
     receiptId: job.state.runningReceiptId ?? receipt?.receiptId,
   });
   const receiptId = job.state.runningReceiptId ?? receipt?.receiptId ?? task.receiptId;
-  // Only the matching manual receipt can borrow a separate authored occurrence.
   const preservedOccurrenceAtMs =
     receipt?.receiptId === pendingReceiptId &&
     receipt?.startedAtMs === runningAtMs &&
     !parseCronScheduledRunId(receipt.receiptId)
-      ? resolveForcePreservedOneShotAtMs(job)
+      ? isRecurringTimeSchedule(job.schedule) &&
+        job.state.restartRetryConsumed &&
+        receipt.configRevision === resolveCronJobConfigRevision(job)
+        ? job.state.nextRunAtMs
+        : resolveForcePreservedOneShotAtMs(job)
       : undefined;
   const finalized = task.finalized;
+  const primaryDelivery =
+    finalized?.triggerEval?.fired !== false &&
+    finalized?.entry.deliveryStatus !== "not-requested" &&
+    receiptId
+      ? resolveCompletedCronDeliveryInDatabase(
+          database.db,
+          job,
+          { receiptId, storeKey, jobId: job.id, startedAtMs: runningAtMs },
+          finalized?.entry.delivered === true,
+        )
+      : undefined;
   const restored = finalized
     ? restoreFinalizedStartupRun({
         state,
         job,
         runningAtMs,
+        primaryDelivery,
         preservedOccurrenceAtMs,
         entry: finalized.entry,
         triggerStateRetired: receiptId
@@ -209,10 +247,24 @@ export function recoverCronJobInDatabase(
     : undefined;
   let interrupted: InterruptedStartupRun | undefined;
   if (!restored) {
+    const unsent =
+      !primaryDelivery &&
+      receipt?.receiptId === receiptId &&
+      receipt?.deliveryNotStarted === true &&
+      receipt.configRevision === resolveCronJobConfigRevision(job) &&
+      (job.payload.kind === "agentTurn" || job.payload.kind === "systemEvent")
+        ? resolveDeliveryState({
+            job,
+            runStatus: "error",
+            deliveryAttempted: true,
+            deliveryNotStarted: true,
+          })
+        : undefined;
     interrupted = markInterruptedStartupRun({
       state,
       job,
       runningAtMs,
+      primaryDelivery: primaryDelivery ?? (unsent?.status === "unknown" ? undefined : unsent),
       preservedOccurrenceAtMs,
       nowMs,
       restartRetryAtMs:
@@ -233,7 +285,7 @@ export function recoverCronJobInDatabase(
       job,
       receipt,
       taskRunId: task.taskRunId,
-      interrupted,
+      interrupted: { ...interrupted, deliveryStatus: unsent?.status },
       nowMs,
     });
   }
@@ -244,6 +296,7 @@ export function recoverCronJobInDatabase(
     restored && finalized ? finalized.entry.ts : nowMs,
     restored && finalized ? finalized.entry.error : STARTUP_INTERRUPTED_ERROR,
   );
+  delete job.state.restartResume;
   if (restored?.shouldDelete) {
     deleteCronJobRowInDatabase(database.db, storeKey, job.id);
     return { removed: true, skipStartupCatchup: true };

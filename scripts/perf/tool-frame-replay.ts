@@ -14,8 +14,6 @@ import { installGatewayDeflateCodec } from "../../src/gateway/server/ws-compress
 import { createGatewayWebSocketTransport } from "../../src/gateway/server/ws-transport.js";
 import type { GatewayWsClient } from "../../src/gateway/server/ws-types.js";
 
-// Synthetic cumulative snapshots, replayed through the production delivery owner
-// and real WebSockets. This measures raw JSON bytes, not compressed network bytes.
 const { values } = parseArgs({
   options: {
     port: { type: "string", default: "41512" },

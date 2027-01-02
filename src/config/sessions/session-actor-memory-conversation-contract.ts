@@ -20,7 +20,6 @@ export type SessionActorMemoryConversationAddress = {
   firstSeenAt: number;
   lastSeenAt: number;
 };
-/** As in the durable owner, deleting a session removes its links; catalog/delivery facts live until this memory owner closes. */
 export type SessionActorMemoryConversationOwner = {
   catalog: Map<string, SessionActorMemoryConversationAddress>;
   deliveries: Map<string, ConversationDeliveryRecord>;

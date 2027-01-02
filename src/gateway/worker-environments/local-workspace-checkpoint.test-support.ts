@@ -1,12 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi, type Mock } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../agents/run-termination.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
@@ -40,7 +36,6 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   const stores = await import("./local-workspace-store.js");
   const preparePatch = worker.prepareWorkspacePatch;
   const patch = vi.spyOn(worker, "prepareWorkspacePatch");
-  // Leave a real staged host receipt for checkpoint's settle path to import.
   patch.mockRejectedValueOnce(new Error("private fixture path must not enter diagnostics"));
   await writeText(owner.worktree.path, "source.txt", "host update\n");
   await expect(
@@ -63,7 +58,7 @@ async function proveCheckpointProjectionCallerStop(owner: LocalWorkspaceOwner) {
   );
   patch.mockImplementationOnce(async (params) => {
     const prepared = await preparePatch(params);
-    caller.abort(createAgentRunDirectAbortError(true));
+    caller.abort(createAgentRunDirectAbortError("user-stop"));
     return prepared;
   });
   await projection.checkpoint();
@@ -214,8 +209,7 @@ async function proveLocalWorkspaceCaptures(
       disposed = true;
     },
   });
-  const removing = createDeferred();
-  const releaseRemoval = createDeferred();
+  const removalGate = createEnteredGate();
   const nextProbe = createDeferred();
   let removalStarted = false;
   let refuseRemoval = deferredCleanup?.failRemoval ?? false;
@@ -324,11 +318,9 @@ async function proveLocalWorkspaceCaptures(
     vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(
       async (destination, options) => {
         expect(paused).toBe(false);
-        if (deferredCleanup) {
+        if (deferredCleanup && path.basename(destination).startsWith("checkpoint-retired-")) {
           removalStarted = true;
-          removing.resolve();
-          await releaseRemoval.promise;
-          // Artifact custody survives release of the command's session owner.
+          await removalGate.hold();
           options.commitGuard();
           if (refuseRemoval) {
             throw Object.assign(new Error("Retired capture removal refused"), { code: "EACCES" });
@@ -340,13 +332,11 @@ async function proveLocalWorkspaceCaptures(
   }
   const reconciler = await import("./workspace-reconcile.js");
   const apply = reconciler.applyStagedWorkerWorkspace;
-  const accepting = createDeferred();
-  const accept = createDeferred();
+  const acceptingGate = createEnteredGate();
   let recovering = false;
   let firstAcceptance = true;
   if (resumeAfterCapture) {
     vi.spyOn(reconciler, "applyStagedWorkerWorkspace").mockImplementation(async (params) => {
-      // Canonical publication consumes captured bytes while the guest keeps running.
       expect(paused).toBe(recovering && !reconcile);
       recovering = false;
       if (firstAcceptance) {
@@ -354,8 +344,7 @@ async function proveLocalWorkspaceCaptures(
         if (!atomicCapture) {
           await writeText(projection.workspaceDir, "source.txt", "later background edit\n");
         }
-        accepting.resolve();
-        await accept.promise;
+        await acceptingGate.hold();
         if (failAcceptance) {
           return apply({
             ...params,
@@ -403,14 +392,12 @@ async function proveLocalWorkspaceCaptures(
           if (action.kind === "scan") {
             expect(paused).toBe(!action.capture && !action.prehash);
             if (atomicCapture === "nested" && action.capture) {
-              // The manifest worker reports omitted nested subvolumes before preparing CAS writes.
               throw Object.assign(new Error("Btrfs snapshot omitted a nested subvolume"), {
                 code: "WORKSPACE_SNAPSHOT_INCOMPLETE",
               });
             }
           }
           const result = await store.manifest(row, action);
-          // Exercise a large inventory without making the regression fixture expensive.
           return atomicCapture === "direct" && action.kind === "probe" && result.kind === "rescan"
             ? { ...result, entryCount: 20_000 }
             : result;
@@ -454,14 +441,13 @@ async function proveLocalWorkspaceCaptures(
           });
       if (resumeAfterCapture && command === 3) {
         try {
-          await awaitGateBeforeSettlement(
-            accepting.promise,
+          await acceptingGate.waitForEntry(
             finalized,
             "Command finished before canonical acceptance",
           );
           await expectText(owner.worktree.path, "source.txt", "original\n");
         } finally {
-          accept.resolve();
+          acceptingGate.release();
         }
         if (failAcceptance) {
           await expect(finalized).rejects.toThrow("indeterminate");
@@ -478,7 +464,7 @@ async function proveLocalWorkspaceCaptures(
         }
       }
       if (deferredCleanup && command === 3) {
-        await removing.promise;
+        await removalGate.entered;
         await withinTest(finalized, deferredCleanup.signal);
         await expectText(owner.worktree.path, "source.txt", "modified\n");
         await withOpenClawStateLeaseAsync(
@@ -491,7 +477,6 @@ async function proveLocalWorkspaceCaptures(
           captureWorktreeRunEndContext(owner.env ?? process.env),
           async () => {},
         );
-        // The next command's preparation and execution can overlap artifact cleanup.
         await projection.provision(() =>
           writeText(projection.workspaceDir, "source.txt", "next command edit\n"),
         );
@@ -513,14 +498,12 @@ async function proveLocalWorkspaceCaptures(
         expect(captures).toBe(1);
         expect(paused).toBe(false);
         expect(await retiredCaptures()).toHaveLength(1);
-        releaseRemoval.resolve();
+        removalGate.release();
         if (deferredCleanup.failRemoval) {
           await expect(next).rejects.toMatchObject({ code: "EACCES" });
           expect(captures).toBe(1);
           expect(await retiredCaptures()).toHaveLength(1);
           await expectText(owner.worktree.path, "source.txt", "modified\n");
-          // A failed job has left the in-flight registry: the next admission must
-          // discover its artifact just as it does after process restart.
           refuseRemoval = false;
           const unrelated = path.join(
             path.dirname(projection.workspaceDir),
@@ -591,8 +574,8 @@ async function proveLocalWorkspaceCaptures(
       expect(pauses).toBe(before);
     }
   } finally {
-    accept.resolve();
-    releaseRemoval.resolve();
+    acceptingGate.release();
+    removalGate.release();
     checkpointLog.mockImplementation(() => {});
     await registry.removeRegistryEntry(containerName);
   }
@@ -610,7 +593,7 @@ export function registerSandboxCheckpointTests(
   it("records closed reconcile abort reasons without replacing the original failure", async () => {
     const { withLocalWorkspaceReconciliation } = await import("./local-workspace-store.js");
     for (const [failure, reason] of [
-      [createAgentRunDirectAbortError(true), "stop"],
+      [createAgentRunDirectAbortError("user-stop"), "stop"],
       [
         new OpenClawStateLeaseError("private", { code: "OPENCLAW_STATE_LEASE_ABORTED" }),
         "OPENCLAW_STATE_LEASE_ABORTED",

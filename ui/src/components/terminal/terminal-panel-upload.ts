@@ -35,6 +35,7 @@ type TerminalUploadBatch = {
   state: "uploading" | "failed";
   error: string | null;
   retryable: boolean;
+  answered: boolean;
   abortController: AbortController;
 };
 
@@ -56,7 +57,6 @@ export function createTerminalPanelUpload(host: {
   isCurrent: (tab: TerminalUploadTab) => boolean;
   fileInput: () => HTMLInputElement | null;
   setError: (message: string | null) => void;
-  /** An embedded composer may retain editable arguments; never submit them here. */
   stagePaths?: (
     tab: TerminalUploadTab,
     paths: readonly string[],
@@ -65,9 +65,9 @@ export function createTerminalPanelUpload(host: {
 }) {
   const [dragActive, setDragActive] = createSignal(false);
   let activeBatch: TerminalUploadBatch | null = null;
+  let chosenTab: TerminalUploadTab | undefined;
   let dragDepth = 0;
   let notifyBatch = () => {};
-  // Transport admission and cancellation remain synchronous; Solid reads that owner.
   const currentBatch = projectSource(() => activeBatch, {
     read: (read) => read(),
     subscribe: (_read, notify) => {
@@ -113,12 +113,15 @@ export function createTerminalPanelUpload(host: {
     const total = batch.files.length;
     const currentIndex = Math.min(batch.nextIndex, total - 1);
     return {
+      tab: batch.tab,
       completed: batch.nextIndex,
+      completedName: batch.files[batch.nextIndex - 1]?.name ?? "",
       canInsert:
         batch.paths.length > 0 && (batch.expiresAtMs === null || Date.now() < batch.expiresAtMs),
       current: currentIndex + 1,
       error: batch.error,
       fileName: batch.files[currentIndex]?.name ?? "",
+      reason: batch.retryable && !batch.answered ? null : batch.error,
       retryable: batch.retryable,
       state: batch.state,
       total,
@@ -143,11 +146,10 @@ export function createTerminalPanelUpload(host: {
     return hasActiveTab() && !hasPendingBatch();
   }
 
-  function uploadFiles(files: File[]): void {
+  function uploadFiles(files: File[], tab = host.activeTab()): void {
     if (!admitUpload()) {
       return;
     }
-    const tab = host.activeTab();
     if (files.length === 0 || !tab || !host.client() || hasPendingBatch()) {
       return;
     }
@@ -161,6 +163,7 @@ export function createTerminalPanelUpload(host: {
       state: "uploading",
       error: null,
       retryable: false,
+      answered: false,
       abortController: new AbortController(),
     };
     activeBatch = batch;
@@ -191,6 +194,7 @@ export function createTerminalPanelUpload(host: {
     batch.state = "failed";
     batch.error = formatUiError(error);
     batch.retryable = retryable;
+    batch.answered = typeof error === "object" && error !== null && "gatewayCode" in error;
     notifyBatch();
   }
 
@@ -260,8 +264,6 @@ export function createTerminalPanelUpload(host: {
       }
 
       batch.paths.push(uploadedPath);
-      // Start conservatively before staging: a retained batch must never paste
-      // its early paths after the host's cleanup deadline may have passed.
       batch.expiresAtMs ??= uploadStartedAtMs + TERMINAL_UPLOAD_RETENTION_MS;
       batch.nextIndex += 1;
       notifyBatch();
@@ -274,11 +276,11 @@ export function createTerminalPanelUpload(host: {
     if (!host.client() || !ensureCurrent(batch) || !ensureUploadsRetained(batch)) {
       return;
     }
-    // Ghostty preserves bracketed-paste mode. This produces editable input,
-    // never Enter, so adding a file cannot execute a shell command.
     if (!host.stagePaths?.(batch.tab, batch.paths, batch.files)) {
       batch.tab.controller.terminal.paste(batch.paths.join(" "));
-      batch.tab.controller.terminal.focus();
+      if (host.activeTab()?.controller === batch.tab.controller) {
+        batch.tab.controller.terminal.focus();
+      }
     }
     activeBatch = null;
     notifyBatch();
@@ -323,18 +325,23 @@ export function createTerminalPanelUpload(host: {
     hasPendingBatch,
     chooseFiles(this: void): void {
       if (admitUpload()) {
+        chosenTab = host.activeTab();
         host.fileInput()?.click();
       }
     },
     handleFileSelection(event: Event): void {
       const input = event.currentTarget as HTMLInputElement;
-      if (!admitUpload()) {
-        input.value = "";
-        return;
-      }
       const files = Array.from(input.files ?? []);
       input.value = "";
-      uploadFiles(files);
+      const tab = chosenTab ?? host.activeTab();
+      chosenTab = undefined;
+      if (files.length > 0 && tab && !host.isCurrent(tab)) {
+        host.setError(t("terminal.uploadShellClosed"));
+      } else if (files.length > 0 && !host.client()) {
+        host.setError(t("terminal.uploadPaused"));
+      } else {
+        uploadFiles(files, tab);
+      }
     },
     handleDragEnter(event: DragEvent): void {
       if (!admitDraggedFiles(event)) {
@@ -373,6 +380,16 @@ export function createTerminalPanelUpload(host: {
         return;
       }
       uploadFiles(Array.from(event.dataTransfer?.files ?? []));
+    },
+    handlePaste(event: ClipboardEvent): void {
+      const files = Array.from(event.clipboardData?.items ?? [])
+        .filter((item) => item.type.startsWith("image/"))
+        .map((item) => item.getAsFile())
+        .filter((file): file is File => file !== null);
+      if (files.length) {
+        event.preventDefault();
+        uploadFiles(files);
+      }
     },
     insertCompleted(this: void): void {
       const batch = activeBatch;

@@ -87,7 +87,6 @@ export function parseTarget(target: string, repo: string) {
   if (!Number.isSafeInteger(id) || id <= 0 || (!url && !/^\d+$/u.test(target))) {
     throw new Error(usage);
   }
-  // GitHub run IDs exceed the PR-number range; URLs disambiguate either explicitly.
   return { kind: url ? (url[2] === "pull" ? "pr" : "run") : id < 1_000_000_000 ? "pr" : "run", id };
 }
 
@@ -109,13 +108,10 @@ export async function resolveRun(target: string, repo: string, api: Api): Promis
       );
     const runs: Run[] = inventory.workflow_runs;
     const latest = runs
-      .filter(
-        (entry) =>
-          entry.head_sha === pull.head.sha && ["completed", "in_progress"].includes(entry.status),
-      )
+      .filter((entry) => entry.head_sha === pull.head.sha)
       .toSorted((a, b) => b.run_number - a.run_number || b.id - a.id)[0];
     if (!latest) {
-      throw new Error("No completed or in-progress ci.yml run for the PR head");
+      throw new Error("No ci.yml run for the PR head");
     }
     run = latest;
   }
@@ -176,7 +172,6 @@ export function formatCommand(args: string[]) {
 }
 
 function repositoryTestFile(job: Job, file: string) {
-  // UI shards run from ui/; other shards run from the repository root.
   return job.name.startsWith("checks-ui") && file.startsWith("src/") ? `ui/${file}` : file;
 }
 
@@ -201,7 +196,6 @@ async function annotatedFailures(job: Job, api: Api) {
           const match = /^(?:\[[^\]]+\]\s+)?(\S+?)(?::\d+(?::\d+)?)?(?: > (.+))?$/u.exec(
             annotation.title,
           );
-          // Use the test title rather than a throwing helper's path.
           const file = match?.[1] ? repositoryTestFile(job, match[1]) : undefined;
           if (!file || !isNodeTestEvidencePath(file)) {
             continue;
@@ -212,9 +206,7 @@ async function annotatedFailures(job: Job, api: Api) {
           break;
         }
       }
-    } catch {
-      // Retain already discovered cases when a later annotation page is unavailable.
-    }
+    } catch {}
   }
   return files;
 }
@@ -223,7 +215,6 @@ export async function collectFailures(run: Run, repo: string, api: Api) {
   const options = { repository: repo, api };
   const jobs: Job[] = await readCiRunJobs(options, run);
   const classifier = createMainFailureClassifier(options);
-  // Shared gh transport bounds concurrent job and main-evidence reads to four.
   const failures: Failure[] = await Promise.all(
     jobs
       .filter(
@@ -287,20 +278,41 @@ export function formatFailures(run: Run, failures: Failure[], command: string | 
       );
     }
   }
-  lines.push("", command ? `Rerun: ${command}` : "No selected Vitest failures to rerun.");
+  lines.push(
+    "",
+    command
+      ? `Rerun: ${command}`
+      : run.status === "completed"
+        ? "No selected Vitest failures to rerun."
+        : `No selected Vitest failures yet; CI is ${run.status}.`,
+  );
   return lines.join("\n");
 }
 
 function ghApi(repo: string): Api {
   const reads = new Map<string, Promise<unknown>>();
   const limit = pLimit(4);
+  let logFlags: Promise<string[]> | undefined;
   return (route, text = false) => {
     const key = `${text}:${route}`;
     if (!reads.has(key)) {
       reads.set(
         key,
         limit(async () => {
-          const body = await execGhReadAsync(["api", `repos/${repo}${route}`, "--method", "GET"]);
+          const flags = text
+            ? await (logFlags ??= execGhReadAsync(["api", "--help"]).then((help) =>
+                help.includes("--allow-escape-sequences") ? ["--allow-escape-sequences"] : [],
+              ))
+            : [];
+          const body = await execGhReadAsync([
+            "api",
+            `repos/${repo}${route}`,
+            "--method",
+            "GET",
+            "-H",
+            "Cache-Control: max-age=0",
+            ...flags,
+          ]);
           return text ? body : JSON.parse(body);
         }),
       );

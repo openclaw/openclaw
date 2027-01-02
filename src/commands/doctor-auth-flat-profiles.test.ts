@@ -1,4 +1,3 @@
-// Doctor flat auth-profile tests cover legacy flat profile repair and persisted auth-profile loading.
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -89,6 +88,25 @@ function migrateAuthProfiles(
   });
 }
 
+function collectProfileIds(state: OpenClawTestState, cfg: OpenClawConfig = {}) {
+  return collectOpenAICodexAuthProfileStoreIdMap({ cfg, env: state.env });
+}
+
+function migrateMappedProfiles(
+  state: OpenClawTestState,
+  profileIdMap: ReadonlyMap<string, string>,
+  cfg: OpenClawConfig = {},
+) {
+  return migrateAuthProfiles({ cfg, env: state.env, openAICodexAuthProfileIdMap: profileIdMap });
+}
+
+function repairRoutes(
+  state: OpenClawTestState,
+  params: Partial<Parameters<typeof maybeRepairCodexSessionRoutes>[0]>,
+) {
+  return maybeRepairCodexSessionRoutes({ cfg: {}, env: state.env, shouldRepair: true, ...params });
+}
+
 async function makeTestState(): Promise<OpenClawTestState> {
   const state = await createOpenClawTestState({
     layout: "state-only",
@@ -101,11 +119,15 @@ async function makeTestState(): Promise<OpenClawTestState> {
   return state;
 }
 
+async function makeSessionState() {
+  const state = await makeTestState();
+  return { state, session: sessionFixture(state) };
+}
+
 async function expectSelectedCodexAccountStatus(params: {
   cfg: OpenClawConfig;
   state: OpenClawTestState;
-  sessionKey: string;
-  storePath: string;
+  session: ReturnType<typeof sessionFixture>;
 }): Promise<void> {
   const usageProfileIds: Array<string | undefined> = [];
   registerAgentHarness(
@@ -141,13 +163,9 @@ async function expectSelectedCodexAccountStatus(params: {
   try {
     const status = await buildStatusText({
       cfg: params.cfg,
-      sessionEntry: loadSessionEntry({
-        storePath: params.storePath,
-        sessionKey: params.sessionKey,
-        env: params.state.env,
-      }),
-      sessionKey: params.sessionKey,
-      storePath: params.storePath,
+      sessionEntry: params.session.read(),
+      sessionKey: params.session.sessionKey,
+      storePath: params.session.storePath,
       statusChannel: "telegram",
       provider: "openai",
       model: "gpt-5.5",
@@ -168,15 +186,8 @@ async function expectSelectedCodexAccountStatus(params: {
   }
 }
 
-async function writeLegacyAuthProfilesJson(
-  state: OpenClawTestState,
-  value: unknown,
-  agentId = "main",
-): Promise<string> {
-  return await state.writeText(
-    `agents/${agentId}/agent/auth-profiles.json`,
-    `${JSON.stringify(value, null, 2)}\n`,
-  );
+function writeLegacyAuthProfilesJson(state: OpenClawTestState, value: unknown, agentId = "main") {
+  return state.writeJson(`agents/${agentId}/agent/auth-profiles.json`, value);
 }
 
 function writeLegacyProfiles(
@@ -256,13 +267,13 @@ function writeJson(state: OpenClawTestState, pathname: string, value: unknown) {
   return state.writeText(pathname, `${JSON.stringify(value)}\n`);
 }
 
-function rotationState(profileId: string) {
-  return {
+function writeRotationState(state: OpenClawTestState, profileId: string) {
+  return writeJson(state, "agents/main/agent/auth-state.json", {
     version: 1,
     order: { "openai-codex": [profileId] },
     lastGood: { "openai-codex": profileId },
     usageStats: { [profileId]: { lastUsed: 123 } },
-  };
+  });
 }
 
 function listMigratedArchives(sourcePath: string): string[] {
@@ -301,7 +312,7 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
   ] as const)("completed receipt recovery: state-db / %s", async (scenario) => {
     const state = await makeTestState();
     writeConfigMachineState("auth.sharedStore", { location: "state-db" }, { env: state.env });
-    const credential = { type: "api_key", provider: "openai", key: "synthetic-archive-key" };
+    const credential = createApiKeyCredential("openai", "synthetic-archive-key");
     const profileId = scenario === "legacy-id" ? "openai-codex:default" : "openai:default";
     const authPath = await writeLegacyProfiles(state, { [profileId]: credential });
     const migrate = (repair = true) =>
@@ -369,7 +380,6 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
       );
       expect(fs.readFileSync(report.archivePath)).toEqual(archiveBytes);
       expect((await migrate()).changes).toEqual([]);
-      // Successful recovery must itself become non-replayable after deletion.
       writeTarget();
       expect((await migrate()).changes).toEqual([]);
       expect(readPersistedSharedAuthProfileStoreRaw(state.env)).toMatchObject({ profiles });
@@ -471,9 +481,6 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
       pathname: sourcePath,
       now: Date.now,
       targetDatabasePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
-      // An out-of-union target table makes resumePendingAuthProfileMigrationArchives throw
-      // "invalid pending auth profile migration receipt" — the cheapest way to reproduce one of
-      // its 5 distinct throw causes without corrupting on-disk state.
       targetTable: "bogus_table" as AuthProfileMigrationSourceReceipt["targetTable"],
       env: state.env,
     });
@@ -490,7 +497,7 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
 
   it("imports live per-agent JSON after shared relocation without existing shared rows", async () => {
     const state = await makeTestState();
-    const credential = { type: "api_key" as const, provider: "openai", key: "synthetic-shared" };
+    const credential = createApiKeyCredential("openai", "synthetic-shared");
     const localCredential = { ...credential, key: "synthetic-local" };
     const sources = await Promise.all([
       writeLegacyProfiles(state, { "openai:default": credential }),
@@ -539,11 +546,7 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
   it("canonicalizes stale openai-codex rotation state on the config-backed state-only path (#130018)", async () => {
     const state = await makeTestState();
     const profileIdMap = new Map([["openai-codex:alpha", "openai:alpha"]]);
-    const statePath = await writeJson(
-      state,
-      "agents/main/agent/auth-state.json",
-      rotationState("openai-codex:alpha"),
-    );
+    const statePath = await writeRotationState(state, "openai-codex:alpha");
 
     const result = await migrateAuthProfiles({
       env: state.env,
@@ -571,11 +574,7 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
         "openai:default": createApiKeyCredential("openai", "configured-key"),
       }),
     );
-    const statePath = await writeJson(
-      state,
-      "agents/main/agent/auth-state.json",
-      rotationState("openai-codex:alpha"),
-    );
+    const statePath = await writeRotationState(state, "openai-codex:alpha");
     const cfg = {
       auth: {
         profiles: {
@@ -621,22 +620,15 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
         },
       },
     } as OpenClawConfig;
-    const profileIdMap = collectOpenAICodexAuthProfileStoreIdMap({
-      cfg: legacyConfig,
-      env: state.env,
-    });
+    const profileIdMap = collectProfileIds(state, legacyConfig);
     expect(profileIdMap.get("openai-codex:bravo")).toBe("openai:chatgpt-bravo");
     const cfg = maybeRepairOpenAICodexAuthConfig(legacyConfig, { profileIdMap }).config;
     await writeLegacyProfiles(state, {
       "openai-codex:alpha": legacyOAuth("alpha", { expires: 1_900_000_000_000 }),
     });
-    await writeJson(
-      state,
-      "agents/main/agent/auth-state.json",
-      rotationState("openai-codex:bravo"),
-    );
+    await writeRotationState(state, "openai-codex:bravo");
 
-    await migrateAuthProfiles({ cfg, env: state.env, openAICodexAuthProfileIdMap: profileIdMap });
+    await migrateMappedProfiles(state, profileIdMap, cfg);
 
     const loaded = loadPersistedAuthProfileStore(state.agentDir());
     expect(loaded?.profiles).toMatchObject({
@@ -884,11 +876,7 @@ describe("maybeMigrateAuthProfileJsonStoresToSqlite", () => {
       },
     } as unknown as OpenClawConfig;
 
-    const result = await maybeMigrateAuthProfileJsonStoresToSqlite({
-      cfg,
-      prompter: makePrompter(true, true),
-      now: () => 475,
-    });
+    const result = await migrateAuthProfiles({ cfg, now: () => 475 });
 
     expect(result.detected).toStrictEqual([]);
     expect(result.configChanged).toBeUndefined();
@@ -1115,9 +1103,9 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       "openai-codex:default": legacyOAuth("kate", { accountId: "kate-account" }),
     });
 
-    const profileIdMap = collectOpenAICodexAuthProfileStoreIdMap({ cfg: {}, env: state.env });
+    const profileIdMap = collectProfileIds(state);
     expect(profileIdMap.get("openai-codex:default")).toBe("openai:chatgpt-default");
-    await migrateAuthProfiles({ env: state.env, openAICodexAuthProfileIdMap: profileIdMap });
+    await migrateMappedProfiles(state, profileIdMap);
     expect(loadPersistedAuthProfileStore(state.agentDir())?.profiles).toMatchObject({
       "openai:default": { accountId: "peter-account" },
       "openai:chatgpt-default": { accountId: "kate-account" },
@@ -1125,8 +1113,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
   });
 
   it("migrates config-only legacy OAuth accounts and their selected SQLite session", async () => {
-    const state = await makeTestState();
-    const session = sessionFixture(state);
+    const { state, session } = await makeSessionState();
     const legacyConfig = {
       auth: {
         profiles: {
@@ -1153,19 +1140,11 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       authProfileOverrideSource: "user",
     });
 
-    const profileIdMap = collectOpenAICodexAuthProfileStoreIdMap({
-      cfg: legacyConfig,
-      env: state.env,
-    });
+    const profileIdMap = collectProfileIds(state, legacyConfig);
     expect(profileIdMap.get("openai-codex:default")).toBe("openai:chatgpt-default");
     const cfg = maybeRepairOpenAICodexAuthConfig(legacyConfig, { profileIdMap }).config;
-    await migrateAuthProfiles({ cfg, env: state.env, openAICodexAuthProfileIdMap: profileIdMap });
-    await maybeRepairCodexSessionRoutes({
-      cfg,
-      env: state.env,
-      shouldRepair: true,
-      authProfileIdMap: profileIdMap,
-    });
+    await migrateMappedProfiles(state, profileIdMap, cfg);
+    await repairRoutes(state, { cfg, authProfileIdMap: profileIdMap });
 
     expect(loadPersistedAuthProfileStore(state.agentDir())?.profiles).toMatchObject({
       "openai:default": { type: "api_key" },
@@ -1178,9 +1157,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
   });
 
   it("repairs an already-migrated selected account from its verified auth archive", async () => {
-    const state = await makeTestState();
-    const session = sessionFixture(state);
-    const { storePath, sessionKey } = session;
+    const { state, session } = await makeSessionState();
     const authPath = await writeLegacyProfiles(state, {
       "openai:default": createApiKeyCredential("openai", "existing-api-key"),
       "openai-codex:default": legacyOAuth("kate", {
@@ -1199,8 +1176,8 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       authProfileOverrideSource: "user",
     });
 
-    const originalMap = collectOpenAICodexAuthProfileStoreIdMap({ cfg: {}, env: state.env });
-    await migrateAuthProfiles({ env: state.env, openAICodexAuthProfileIdMap: originalMap });
+    const originalMap = collectProfileIds(state);
+    await migrateMappedProfiles(state, originalMap);
     expect(fs.existsSync(authPath)).toBe(false);
     expect(session.read()).toMatchObject({
       authProfileOverride: "openai-codex:default",
@@ -1212,14 +1189,9 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     });
     await migrateSharedAuthStore({ detected, stateDir: state.stateDir, env: state.env });
 
-    const recoveredMap = collectOpenAICodexAuthProfileStoreIdMap({ cfg: {}, env: state.env });
+    const recoveredMap = collectProfileIds(state);
     expect(recoveredMap.get("openai-codex:default")).toBe("openai:chatgpt-default");
-    const repair = await maybeRepairCodexSessionRoutes({
-      cfg: {},
-      env: state.env,
-      shouldRepair: true,
-      authProfileIdMap: recoveredMap,
-    });
+    const repair = await repairRoutes(state, { authProfileIdMap: recoveredMap });
 
     expect(repair.changes[0]).toContain("in 1 session across ");
     expect(session.read()).toMatchObject({
@@ -1231,7 +1203,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       "openai:chatgpt-default": { accountId: "kate-account" },
       "openai:peter": { accountId: "peter-account" },
     });
-    await expectSelectedCodexAccountStatus({ cfg: {}, state, sessionKey, storePath });
+    await expectSelectedCodexAccountStatus({ cfg: {}, state, session });
   });
 
   it("rejects tampered auth archives instead of guessing a migrated account", async () => {
@@ -1243,7 +1215,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     const [archivePath] = listMigratedArchives(authPath);
     fs.appendFileSync(archivePath!, "\n");
 
-    expect(collectOpenAICodexAuthProfileStoreIdMap({ cfg: {}, env: state.env }).size).toBe(0);
+    expect(collectProfileIds(state).size).toBe(0);
   });
 
   it("leaves archived profile mapping unresolved when account identity is ambiguous", async () => {
@@ -1255,7 +1227,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     });
     await migrateAuthProfiles({ env: state.env });
 
-    expect(collectOpenAICodexAuthProfileStoreIdMap({ cfg: {}, env: state.env }).size).toBe(0);
+    expect(collectProfileIds(state).size).toBe(0);
   });
 
   it("keeps failed agent accounts separate while repairing verified and inherited main accounts", async () => {
@@ -1315,23 +1287,14 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     }
 
     const failedAuthBytes = fs.readFileSync(failedAuthPath);
-    const profileIdMap = collectOpenAICodexAuthProfileStoreIdMap({ cfg, env: state.env });
-    const migration = await migrateAuthProfiles({
-      cfg,
-      env: state.env,
-      openAICodexAuthProfileIdMap: profileIdMap,
-    });
+    const profileIdMap = collectProfileIds(state, cfg);
+    const migration = await migrateMappedProfiles(state, profileIdMap, cfg);
     expect(migration.warnings.length).toBeGreaterThan(0);
     expect(loadPersistedAuthProfileStore(state.agentDir("dedup"))?.profiles).not.toHaveProperty(
       "openai:shared",
     );
 
-    const repair = await maybeRepairCodexSessionRoutes({
-      cfg,
-      env: state.env,
-      shouldRepair: true,
-      authProfileIdMap: profileIdMap,
-    });
+    const repair = await repairRoutes(state, { cfg, authProfileIdMap: profileIdMap });
     expect(repair.changes[0]).toContain("in 3 sessions across ");
     for (const agentId of ["main", "inherited", "dedup"]) {
       expect(sessionFixture(state, agentId).read()).toMatchObject({
@@ -1359,9 +1322,8 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     const readFileSyncSpy = vi.spyOn(fs, "readFileSync");
     try {
       for (const shouldRepair of [false, true]) {
-        const result = await maybeRepairCodexSessionRoutes({
+        const result = await repairRoutes(state, {
           cfg: { session: { store: storePath } },
-          env: state.env,
           shouldRepair,
         });
         expect(result).toMatchObject({
@@ -1380,8 +1342,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
   });
 
   it("previews noncanonical SQLite sessions without mutating or requiring canonical migration", async () => {
-    const state = await makeTestState();
-    const session = sessionFixture(state);
+    const { state, session } = await makeSessionState();
     const { storePath, sessionKey } = session;
     await session.write({
       sessionId: "noncanonical-preview-session",
@@ -1398,7 +1359,6 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     database.db
       .prepare("UPDATE session_nodes SET entry_valid = 0 WHERE session_key = ?")
       .run(sessionKey);
-    // Offline imports revoke shared readiness through the admitted owner before releasing custody.
     markCanonicalSessionValidationPending(database, [sessionKey]);
     await closeOpenClawAgentDatabasesAsync(state.root);
     closeOpenClawAgentDatabasesForTest();
@@ -1406,11 +1366,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       listSessionEntriesReadOnly({ storePath, agentId: "main", env: state.env }),
     ).toThrow("invalid persisted session row requires repair");
 
-    const preview = await maybeRepairCodexSessionRoutes({
-      cfg: {},
-      env: state.env,
-      shouldRepair: false,
-    });
+    const preview = await repairRoutes(state, { shouldRepair: false });
 
     expect(preview).toMatchObject({
       scannedStores: 1,
@@ -1430,8 +1386,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
   });
 
   it("ignores retained Codex window metadata when preview and repair both skip its tombstone", async () => {
-    const state = await makeTestState();
-    const session = sessionFixture(state);
+    const { state, session } = await makeSessionState();
     const { sessionKey } = session;
     await session.write({ sessionId: "retained-codex-window", updatedAt: 10 });
     await closeOpenClawAgentDatabasesAsync(state.root);
@@ -1451,16 +1406,8 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       .run(sessionKey);
     database.close();
 
-    const preview = await maybeRepairCodexSessionRoutes({
-      cfg: {},
-      env: state.env,
-      shouldRepair: false,
-    });
-    const repair = await maybeRepairCodexSessionRoutes({
-      cfg: {},
-      env: state.env,
-      shouldRepair: true,
-    });
+    const preview = await repairRoutes(state, { shouldRepair: false });
+    const repair = await repairRoutes(state, { shouldRepair: true });
 
     expect(preview).toMatchObject({ warnings: [], changes: [] });
     expect(repair).toMatchObject({ warnings: [], changes: [] });
@@ -1484,8 +1431,7 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
   });
 
   it("preserves the selected Codex account across auth migration, SQLite sessions, and status", async () => {
-    const state = await makeTestState();
-    const session = sessionFixture(state);
+    const { state, session } = await makeSessionState();
     const { storePath, sessionKey } = session;
     const sessionUpdatedAt = Date.now();
     const legacyConfig: OpenClawConfigWithLegacyRoster = {
@@ -1557,18 +1503,11 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
     });
     expect(fs.existsSync(storePath)).toBe(false);
 
-    const profileIdMap = collectOpenAICodexAuthProfileStoreIdMap({
-      cfg: legacyConfig,
-      env: state.env,
-    });
+    const profileIdMap = collectProfileIds(state, legacyConfig);
     expect(profileIdMap.get("openai-codex:default")).toBe("openai:chatgpt-default");
     expect(profileIdMap.get("openai-codex:peter")).toBe("openai:peter");
     const cfg = maybeRepairOpenAICodexAuthConfig(legacyConfig, { profileIdMap }).config;
-    const migration = await migrateAuthProfiles({
-      cfg,
-      env: state.env,
-      openAICodexAuthProfileIdMap: profileIdMap,
-    });
+    const migration = await migrateMappedProfiles(state, profileIdMap, cfg);
     expect(migration.warnings).toEqual([]);
     expect(loadPersistedAuthProfileStore(state.agentDir())?.order?.openai).toEqual([
       "openai:peter",
@@ -1576,24 +1515,17 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       "openai:default",
     ]);
 
-    const repairParams = {
-      cfg,
-      env: state.env,
-      authProfileIdMap: profileIdMap,
-    };
+    const repairParams = { cfg, authProfileIdMap: profileIdMap };
     expect(
       listSessionEntriesReadOnly({ storePath, agentId: "main", env: state.env }).map(
         ({ entry }) => entry.authProfileOverride,
       ),
     ).toEqual(expect.arrayContaining(["openai-codex:default", "openai-codex:peter"]));
-    const preview = await maybeRepairCodexSessionRoutes({ ...repairParams, shouldRepair: false });
+    const preview = await repairRoutes(state, { ...repairParams, shouldRepair: false });
     expect(preview.changes).toEqual([]);
     expect(preview.warnings.join("\n")).toContain("Affected sessions: 2.");
 
-    const sessionRepair = await maybeRepairCodexSessionRoutes({
-      ...repairParams,
-      shouldRepair: true,
-    });
+    const sessionRepair = await repairRoutes(state, repairParams);
     expect(sessionRepair.changes[0]).toContain("in 2 sessions across ");
     const selectedSession = session.read();
     expect(selectedSession).toMatchObject({
@@ -1609,11 +1541,8 @@ describe("legacy OpenAI auth profiles through the canonical migration owner", ()
       authProfileOverrideSource: "user",
       updatedAt: sessionUpdatedAt + 2,
     });
-    await expect(
-      maybeRepairCodexSessionRoutes({ ...repairParams, shouldRepair: true }),
-    ).resolves.toMatchObject({ changes: [] });
+    await expect(repairRoutes(state, repairParams)).resolves.toMatchObject({ changes: [] });
 
-    await expectSelectedCodexAccountStatus({ cfg, state, sessionKey, storePath });
+    await expectSelectedCodexAccountStatus({ cfg, state, session });
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,0 +1,59 @@
+import { findMarkdownCodeRegions } from "../../../../packages/markdown-core/src/markdown-code-regions.js";
+import {
+  getSkillDisplayName,
+  resolveSkillReference,
+  SLASH_COMMANDS,
+  type SlashCommandDef,
+} from "./commands.ts";
+import { SKILL_REFERENCE_TOKEN, isEscapedReference } from "./skill-reference-token.ts";
+
+export { subscribeSlashCommands } from "./commands.ts";
+
+const lowerCase = /[a-z]/u;
+
+export type ComposerSkillReference = { start: number; end: number; name: string; label: string };
+
+export function readComposerSkillReferences(
+  value: string,
+  editingAt?: number,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
+): ComposerSkillReference[] {
+  if (!value.includes("$") || value.trimStart().startsWith("/")) {
+    return [];
+  }
+  const references: ComposerSkillReference[] = [];
+  for (const match of value.matchAll(SKILL_REFERENCE_TOKEN)) {
+    const name = match[1]!.replace(/:+$/gu, "");
+    const start = match.index;
+    const end = start + name.length + 1;
+    if (
+      !lowerCase.test(name) ||
+      isEscapedReference(value, start) ||
+      (editingAt !== undefined && start < editingAt && editingAt <= end)
+    ) {
+      continue;
+    }
+    const command = resolveSkillReference(name, commands);
+    if (command) {
+      references.push({ start, end, name: command.name, label: getSkillDisplayName(command) });
+    }
+  }
+  if (!references.length) {
+    return references;
+  }
+  const code = findMarkdownCodeRegions(value);
+  return references.filter(
+    ({ start }) => !code.some((region) => region.start <= start && start < region.end),
+  );
+}
+
+export function transcriptSkillReferences(
+  markdown: string | null,
+  commands?: readonly SlashCommandDef[],
+) {
+  return markdown && commands?.length
+    ? readComposerSkillReferences(markdown, undefined, commands).map(
+        ({ start, end, label }) => [markdown.slice(start, end), label] as const,
+      )
+    : undefined;
+}
