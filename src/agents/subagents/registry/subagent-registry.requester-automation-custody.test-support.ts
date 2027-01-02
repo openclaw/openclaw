@@ -69,18 +69,17 @@ export function watchParentTurns(duringTurn?: (turn: ParentTurn) => Promise<void
   const sleep = spyOnScaledBackoffSleep();
   const enqueue = vi
     .spyOn(handoff, "enqueueSessionEventForHost")
-    .mockImplementation((text, { expectedTarget }) => {
+    .mockImplementation((text, { expectedTarget, onAdopted }) => {
       const turn = { text, target: expectDefined(expectedTarget, "admitted parent turn") };
       turns.push(turn);
       return {
         id: `parent-turn-${turns.length}`,
         cancel: () => false,
         accepted: Promise.resolve({ ok: true }),
-        settled: Promise.resolve(duringTurn?.(turn)).then(() => ({
-          status: "cancelled" as const,
-          executionStarted: false,
-          delivered: false,
-        })),
+        settled: Promise.resolve(duringTurn?.(turn)).then(async () => {
+          await onAdopted?.();
+          return { status: "completed", executionStarted: true, delivered: true } as const;
+        }),
       };
     });
   onTestFinished(() => {
