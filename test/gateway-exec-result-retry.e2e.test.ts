@@ -18,16 +18,17 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const cases = [
-  { name: "is answered after its turn failed once", restart: false, goal: false },
-  { name: "is answered after its turn failed once and a restart", restart: true, goal: false },
+const cases: Array<{ name: string; restart: boolean; goal?: true; billing?: true }> = [
+  { name: "is answered after its turn failed once", restart: false },
+  { name: "is answered after its turn failed once and a restart", restart: true },
   { name: "reaches a goal chat once before the goal advances", restart: false, goal: true },
+  { name: "shows a billing error from its second try once", restart: false, billing: true },
 ];
 
 it.skipIf(process.platform === "win32").for(cases)(
   "a command result $name",
   { timeout: 180_000 },
-  async ({ restart, goal }, { signal }) => {
+  async ({ restart, goal = false, billing = false }, { signal }) => {
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     const sessionKey = "agent:main:main";
@@ -81,11 +82,17 @@ it.skipIf(process.platform === "win32").for(cases)(
               );
               if (!answering) {
                 refusals++;
-                answering = !restart && refusals === 2;
-                response.writeHead(400, { "content-type": "application/json" });
+                answering = !restart && !billing && refusals === 2;
+                const unpaid = billing && turns.at(-1) === "repeated";
+                response.writeHead(unpaid ? 402 : 400, { "content-type": "application/json" });
                 response.end(
                   JSON.stringify({
-                    error: { type: "invalid_request_error", message: "Model refused this once." },
+                    error: unpaid
+                      ? {
+                          type: "insufficient_quota",
+                          message: "Payment required: no credits left.",
+                        }
+                      : { type: "invalid_request_error", message: "Model refused this once." },
                   }),
                 );
               } else {
@@ -110,7 +117,7 @@ it.skipIf(process.platform === "win32").for(cases)(
       buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
     );
     const instance = await createOpenClawTestInstance({
-      name: `exec-result-retry-${restart}-${goal}`,
+      name: `exec-result-retry-${restart}-${goal}-${billing}`,
       signal,
       config: goal
         ? {
@@ -140,13 +147,31 @@ it.skipIf(process.platform === "win32").for(cases)(
           idempotencyKey: randomUUID(),
           deliver: false,
         });
-        await Promise.race([
-          failed.promise,
-          vi.waitFor(() => expect(refusals).toBeGreaterThan(goal ? -1 : restart ? 0 : 1), {
-            timeout: 60_000,
-            interval: 20,
-          }),
-        ]);
+        if (!goal) {
+          await Promise.race([
+            failed.promise,
+            vi.waitFor(() => expect(refusals).toBeGreaterThan(restart ? 0 : 1), {
+              timeout: 60_000,
+              interval: 20,
+            }),
+          ]);
+        }
+        if (billing) {
+          await setTimeout(12_000, undefined, { signal });
+          const shown = (await messages()).map((message) => JSON.stringify(message));
+          expect(turns.at(-1)).toBe("repeated");
+          const attempts = turns.length;
+          await setTimeout(4_000, undefined, { signal });
+          expect(turns).toHaveLength(attempts);
+          expect(
+            shown.filter((message) => message.includes("Model refused this once")),
+          ).toHaveLength(1);
+          expect(
+            shown.filter((message) => /billing|credits/i.test(message)),
+            shown.join("\n"),
+          ).toHaveLength(1);
+          return;
+        }
         if (restart) {
           await setTimeout(700, undefined, { signal });
           await client.stopAndWait();
@@ -155,13 +180,16 @@ it.skipIf(process.platform === "win32").for(cases)(
           await instance.startGateway();
           client = await connectRestartClient(instance, {}, signal);
         }
-        await vi.waitFor(
-          async () =>
-            expect(JSON.stringify(await messages())).toContain(
-              goal ? "GOAL_FINISHED" : "RESULT_ANSWERED",
-            ),
-          { timeout: 60_000, interval: 250 },
-        );
+        await Promise.race([
+          failed.promise,
+          vi.waitFor(
+            async () =>
+              expect(JSON.stringify(await messages())).toContain(
+                goal ? "GOAL_FINISHED" : "RESULT_ANSWERED",
+              ),
+            { timeout: 60_000, interval: 250 },
+          ),
+        ]);
         await setTimeout(4_000, undefined, { signal });
         const shown = await messages();
         expect(
