@@ -125,11 +125,13 @@ function runScheduledEvent(
   job: CronStoredJob,
   text: string,
   occurrence = TEST_SCHEDULED_TURN.occurrence,
+  onLaneWait?: Parameters<typeof runGatewayCronSessionEvent>[0]["onLaneWait"],
 ) {
   return runGatewayCronSessionEvent(
     {
       ...TEST_SCHEDULED_TURN,
       occurrence,
+      onLaneWait,
       job,
       text,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
@@ -1151,6 +1153,8 @@ it.for<{
   noId?: boolean;
   report?: "confirmed" | "unconfirmed" | "rejected" | "both rejected" | "withheld" | "reasoning";
   thinking?: boolean;
+  joinedThinking?: boolean;
+  waits?: boolean;
   alone?: boolean;
   meta: Awaited<ReturnType<typeof runEmbeddedAgent>>["meta"];
   sent: string[];
@@ -1225,6 +1229,25 @@ it.for<{
     sent: ["Checking the numbers", "Daily report", "Joined answer"],
   },
   {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "sends the job's reasoning but not the reasoning of a joined answer",
+    thinking: true,
+    joinedThinking: true,
+    report: "confirmed",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
+    text: "Joined answer",
+    meta: { durationMs: 1 },
+    label: "keeps a joined answer free of reasoning when the job waited for its turn",
+    thinking: true,
+    joinedThinking: true,
+    waits: true,
+    report: "confirmed",
+    sent: ["Checking the numbers", "Daily report", "Joined answer"],
+  },
+  {
     text: "Daily report",
     meta: { durationMs: 1 },
     label:
@@ -1263,7 +1286,22 @@ it.for<{
 ])(
   "$label",
   (
-    { text, quiet, reported, late, own, rejected, noId, report, thinking, alone, meta, sent },
+    {
+      text,
+      quiet,
+      reported,
+      late,
+      own,
+      rejected,
+      noId,
+      report,
+      thinking,
+      joinedThinking,
+      waits,
+      alone,
+      meta,
+      sent,
+    },
     { signal },
   ) =>
     withOpenClawTestState(
@@ -1299,6 +1337,7 @@ it.for<{
         }
         model.mockReset().mockImplementation(async (params) => {
           await admitModelTurn(params);
+          expect(params.reasoningLevel).toBe(thinking || report === "reasoning" ? "on" : "off");
           const route = { provider: "telegram", to: "-100001", accountId: "default" };
           const operation = expectDefined(params.replyOperation, "job operation");
           if (reported) {
@@ -1348,6 +1387,7 @@ it.for<{
                     ),
                   ]
                 : []),
+              ...(joinedThinking ? [{ text: "Thinking it over", isReasoning: true }] : []),
               { text: text ?? "Workspace conflict" },
             ],
             meta,
@@ -1372,7 +1412,34 @@ it.for<{
           }),
         });
         try {
-          const outcome = await runScheduledEvent(state, signal, job, request);
+          const active = waits
+            ? await admitReplyTurn({
+                ...scope,
+                sessionId,
+                storePath: expectDefined(
+                  (await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey))
+                    .storePath,
+                  "session store",
+                ),
+                kind: "visible",
+                resetTriggered: false,
+              })
+            : undefined;
+          const queued = createTestCheckpoint();
+          const running = runScheduledEvent(state, signal, job, request, undefined, (info) => {
+            if (info?.waiting) {
+              queued.resolve();
+            }
+          });
+          if (active) {
+            if (active.status !== "owned") {
+              throw new Error("Foreground turn was not admitted");
+            }
+            await queued.waitBefore(running, "job never waited", signal);
+            expect(model).not.toHaveBeenCalled();
+            active.operation.complete();
+          }
+          const outcome = await running;
           expect(outcome, outcome.error).toMatchObject({
             status: "ok",
             ...(quiet ? { nextCheck: { delayMs: 300_000 } } : {}),
@@ -1388,6 +1455,9 @@ it.for<{
               delivered: false,
               deliveryError: expect.stringContaining("started 240m late"),
             });
+          }
+          if (thinking) {
+            expect(outcome.summary).toContain("Daily report");
           }
           if (rejected || noId || report) {
             const delivery =

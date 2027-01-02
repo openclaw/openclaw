@@ -873,6 +873,7 @@ private struct ChatTransportRecords: Sendable {
     var commandSessionKeys: [String] = []
     var sentThinkingLevels: [String] = []
     var abortedRunIds: [String] = []
+    var abortErrors: [any Error] = []
     var historyInputRunIDs: [[String]] = []
     var waitCompletionRunIds: [String] = []
     var patchedModels: [String?] = []
@@ -906,10 +907,19 @@ private actor TestChatTransportState {
     func record(_ update: @Sendable (inout ChatTransportRecords) -> Void) {
         update(&self.records)
     }
+
+    func nextAbortError() -> (any Error)? {
+        self.records.abortErrors.isEmpty ? nil : self.records.abortErrors.removeFirst()
+    }
 }
 
 final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     private let state = TestChatTransportState()
+
+    func failAborts(with errors: [any Error]) async {
+        await self.state.record { $0.abortErrors = errors }
+    }
+
     private let historyResponses: [OpenClawChatHistoryPayload]
     private let sessionsResponses: [OpenClawChatSessionsListResponse]
     private let modelResponses: [[OpenClawChatModelChoice]]
@@ -1205,6 +1215,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
 
     func abortRun(sessionKey _: String, runId: String) async throws {
         await self.state.record { $0.abortedRunIds.append(runId) }
+        if let error = await self.state.nextAbortError() { throw error }
     }
 
     func isSwarmEnabled(sessionKey: String) async throws -> Bool {
@@ -14361,6 +14372,50 @@ struct ChatViewModelTests {
         if known == "off page" {
             #expect(await transport.calls.historyInputRunIDs.last == ["a-waiting", "z-reply"])
         }
+    }
+
+    @Test func `a stop that found no connection is sent once the chat is connected again`() async throws {
+        let history = historyPayload(sessionId: "sess-main")
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [history, history, history],
+            sendMessageStatus: "pending"), sessionId: "sess-main")
+        let send = try #require(await sendUserMessage(vm))
+        await send.value
+        let runId = try await waitForLastSentRunId(transport)
+        await transport.failAborts(with: [URLError(.notConnectedToInternet)])
+
+        await MainActor.run { vm.abort() }
+        await waitForObservedState { !vm.isAborting }
+        #expect(await transport.calls.abortedRunIds == [runId])
+
+        await MainActor.run {
+            vm.applyTransportHealth(false)
+            vm.applyTransportHealth(true)
+        }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await transport.calls.abortedRunIds.count < 2, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(await transport.calls.abortedRunIds == [runId, runId])
+        #expect(await MainActor.run { vm.errorText } == nil)
+    }
+
+    @Test func `a stop the Gateway refuses is reported and not sent again`() async throws {
+        let history = historyPayload(sessionId: "sess-main")
+        let (transport, vm) = try await bootstrapped(makeViewModel(
+            historyResponses: [history, history, history],
+            sendMessageStatus: "pending"), sessionId: "sess-main")
+        let send = try #require(await sendUserMessage(vm))
+        await send.value
+        let runId = try await waitForLastSentRunId(transport)
+        await transport.failAborts(with: [GatewayResponseError(
+            method: "chat.abort", code: "FORBIDDEN", message: "refused", details: nil)])
+
+        await MainActor.run { vm.abort() }
+        await waitForObservedState { !vm.isAborting }
+        #expect(await MainActor.run { vm.errorText } == "Couldn’t stop the reply. Try again.")
+
+        #expect(await MainActor.run { vm.unsentStops.isEmpty })
     }
 
     @Test func `abort requests do not clear pending until aborted event`() async throws {

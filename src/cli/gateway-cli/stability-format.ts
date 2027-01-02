@@ -41,6 +41,13 @@ export function formatStabilityEvent(record: DiagnosticStabilityEventRecord): st
     record.queueLength !== undefined ? `queueLength=${record.queueLength}` : "",
     record.droppedEvents !== undefined ? `dropped=${record.droppedEvents}` : "",
     record.maxQueueLength !== undefined ? `maxQueue=${record.maxQueueLength}` : "",
+    (record.type === "queue.lane.enqueue" || record.type === "queue.lane.dequeue") && record.source
+      ? `lane=${record.source}`
+      : "",
+    record.queueSize !== undefined ? `queueSize=${record.queueSize}` : "",
+    record.waitMs !== undefined ? `wait=${record.waitMs}ms` : "",
+    record.active !== undefined ? `active=${record.active}` : "",
+    record.waiting !== undefined ? `waiting=${record.waiting}` : "",
     record.queued !== undefined ? `queued=${record.queued}` : "",
     record.memory ? `rss=${formatStabilityBytes(record.memory.rssBytes)}` : "",
     record.memory ? `heap=${formatStabilityBytes(record.memory.heapUsedBytes)}` : "",

@@ -9,9 +9,12 @@ import {
 } from "../../commands/migrate.js";
 import { defaultRuntime } from "../../runtime.js";
 import { runCommandWithRuntime } from "../cli-utils.js";
+import { formatRecoveryCommand } from "../command-format.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
+import { getSelectedCliProfile } from "../profile.js";
+import { quoteCliArg } from "../quote-cli-arg.js";
 import { collectOption } from "./helpers.js";
 
 function readMigrationOption<T>(command: Command | undefined, name: string, value: T): T {
@@ -92,10 +95,15 @@ function readSharedMigrationOptions(opts: Record<string, unknown>, command?: Com
   };
 }
 
-function rejectUnsupportedApplyDryRun(command: Command): void {
+function rejectUnsupportedApplyDryRun(command: Command, provider: string): void {
   if (inheritOptionFromParent<boolean>(command, "dryRun") === true) {
+    const migrate = formatRecoveryCommand("openclaw migrate", {
+      OPENCLAW_PROFILE: getSelectedCliProfile(),
+      OPENCLAW_CONTAINER_HINT: process.env.OPENCLAW_CONTAINER_HINT,
+    });
+    const source = quoteCliArg(provider);
     throw new Error(
-      "--dry-run is not supported for `openclaw migrate apply`. Run `openclaw migrate plan <provider>` or `openclaw migrate <provider> --dry-run` instead.",
+      `--dry-run is not supported for \`openclaw migrate apply\`. Run \`${migrate} plan ${source}\` or \`${migrate} ${source} --dry-run\` instead.`,
     );
   }
 }
@@ -180,7 +188,7 @@ export function registerMigrateCommand(program: Command) {
     .option("--force", "Allow dangerous options such as --no-backup", false)
     .action(async (provider, opts, command) => {
       await runCommandWithRuntime(defaultRuntime, async () => {
-        rejectUnsupportedApplyDryRun(command);
+        rejectUnsupportedApplyDryRun(command, provider);
         await migrateApplyCommand(defaultRuntime, {
           provider: provider as string,
           ...readSharedMigrationOptions(opts, command),
