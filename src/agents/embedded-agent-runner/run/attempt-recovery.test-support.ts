@@ -55,6 +55,9 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
+  onTranscriptContinuation?: Parameters<
+    typeof recoverEmbeddedRunAttempt
+  >[0]["onTranscriptContinuation"];
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -66,6 +69,7 @@ export type TransportDropScenario = {
   providerOwner?: PreparedProviderFailoverOwner;
   assistantTexts?: string[];
   precedingMessages?: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
+  afterToolMessages?: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
   answerSegments?: EmbeddedRunAttemptWithReceiptEvidence["answerSegments"];
   toolMediaUrls?: string[];
   sourceReplyDelivered?: EmbeddedRunAttemptWithReceiptEvidence["sourceReplyDelivered"];
@@ -102,6 +106,7 @@ export type TransportDropScenario = {
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   providerRetryMaxRetries?: number;
+  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   runTimeoutMs?: number;
   replayState?: EmbeddedRunReplayState;
@@ -281,6 +286,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           ? [{ type: "text", text: scenario.toolResultText }]
           : undefined,
       })),
+    ...(scenario.afterToolMessages ?? []),
     ...(scenario.postToolAnswer
       ? [
           buildEmbeddedRunnerAssistant({
@@ -327,6 +333,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
     providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
+  rawAttempt.providerRetryMaxWindowMs = scenario.providerRetryMaxWindowMs;
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
   rawAttempt.lastAssistantMessageStartIndex = 2;
@@ -381,9 +388,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     pluginHarnessOwnsTransport: scenario.pluginHarnessOwnsTransport ?? false,
     providerRuntimeHandle: scenario.providerOwner ? { plugin: scenario.providerOwner } : undefined,
   };
+  const onTranscriptContinuation = scenario.onTranscriptContinuation ?? vi.fn();
   const recover = () =>
     recoverEmbeddedRunAttempt({
       runtime,
+      onTranscriptContinuation,
       runInput: {
         runParams: {
           config: scenario.config ?? {},
@@ -471,6 +480,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   return {
     recovery,
     recover,
+    onTranscriptContinuation,
     attempt,
     erroredAssistant,
     markOwnedTranscriptRetry,

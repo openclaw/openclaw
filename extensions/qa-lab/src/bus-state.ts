@@ -323,6 +323,7 @@ export function createQaBusState() {
       });
     },
     waitFor: waiters.waitFor.bind(waiters),
+    waitForMatch: waiters.waitForMatch,
     waitForCursorAdvance: waiters.waitForCursorAdvance.bind(waiters),
   };
 }

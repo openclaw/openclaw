@@ -1,5 +1,4 @@
 import { createMemo, Show } from "solid-js";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronJob } from "../../api/types.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
 import { Icon } from "../../components/solid/icon.tsx";
@@ -9,7 +8,7 @@ import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
 import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
-import { canExecuteCronJob } from "../../lib/cron/human-owner.ts";
+import { canExecuteCronJob, cronLostAccess } from "../../lib/cron/human-owner.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
@@ -31,6 +30,7 @@ import {
   describeScriptCopy,
   TriggerIndicator,
 } from "./view-job-status.tsx";
+import { OwnerDetails } from "./view-owner.tsx";
 import { RunHistory } from "./view-runs.tsx";
 import { CronSuggestionLists } from "./view-suggestions.tsx";
 import type { CronProps, CronPanelMode } from "./view-types.ts";
@@ -44,14 +44,13 @@ export function DetailView(
 ) {
   const phoneLayout = createMediaQuery("(max-width: 640px)");
   const selectedJob = createMemo(
-    () =>
-      props.mode === "job" ? (props.transferConflict ?? props.editingJob ?? undefined) : undefined,
+    () => (props.mode === "job" ? (props.editingJob ?? undefined) : undefined),
     { equals: false },
   );
   const editing = () => props.mode !== "job" || props.detailTab !== "history";
   const attentionJob = () => {
     const job = selectedJob();
-    return job && resolveCronJobAttention(job) ? { job } : undefined;
+    return job && !cronLostAccess(job) && resolveCronJobAttention(job) ? { job } : undefined;
   };
   const historyEmptyHint = () => {
     const job = selectedJob();
@@ -197,39 +196,7 @@ function DetailHeader(
             {editStatus()}
           </div>
         ) : undefined}
-        <Show when={props.selectedJob?.pendingOwnerProfileId}>
-          {(pending) => (
-            <div class="cron-detail-description" data-test-id="cron-transfer-pending">
-              {t(
-                props.selectedJob?.transferBlockedBySuspension
-                  ? "cron.form.transferSuspended"
-                  : pending() !== GATEWAY_OWNER_PROFILE_ID
-                    ? "cron.form.transferOffered"
-                    : props.sharedOwnerVerificationUnavailable
-                      ? "cron.form.sharedTransferUnavailable"
-                      : "cron.form.sharedTransferOffered",
-                {
-                  name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
-                },
-              )}
-              <Show when={props.gateway && props.selectedJob && props.onAcceptTransfer}>
-                <button
-                  type="button"
-                  class="btn btn--sm"
-                  data-test-id="cron-accept-transfer"
-                  disabled={props.busy || !props.connected}
-                  onClick={() => props.selectedJob && props.onAcceptTransfer?.(props.selectedJob)}
-                >
-                  {t(
-                    pending() === props.gateway?.snapshot.selfUser?.id
-                      ? "cron.form.acceptTransfer"
-                      : "cron.form.cancelTransfer",
-                  )}
-                </button>
-              </Show>
-            </div>
-          )}
-        </Show>
+        <Show when={props.selectedJob}>{(job) => <OwnerDetails {...props} job={job()} />}</Show>
         {description() ? (
           <div class="cron-detail-description" data-test-id="cron-detail-description">
             {description()}
@@ -249,7 +216,7 @@ function DetailHeader(
             {props.canManage ? <EnabledSwitch {...props} job={job} /> : undefined}
             {props.editing ? (
               <EditorActions {...props} mode="job" onCancel={() => props.onCancelEdit()} />
-            ) : props.canManage && !props.transferConflict ? (
+            ) : props.canManage ? (
               <>
                 <Show
                   when={

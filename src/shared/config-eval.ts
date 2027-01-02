@@ -13,7 +13,12 @@ export function isConfigPathTruthyWithDefaults(
   const parts = pathStr.split(".").filter(Boolean);
   let value: unknown = config;
   for (const part of parts) {
-    if (typeof value !== "object" || value === null || isBlockedObjectKey(part)) {
+    if (
+      typeof value !== "object" ||
+      value === null ||
+      isBlockedObjectKey(part) ||
+      !Object.hasOwn(value, part)
+    ) {
       value = undefined;
       break;
     }

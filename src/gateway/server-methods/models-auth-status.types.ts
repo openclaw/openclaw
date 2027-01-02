@@ -13,6 +13,7 @@ export type ModelAuthStatusProfile = Pick<
   AuthProviderHealth["profiles"][number],
   "profileId" | "type" | "status" | "reasonCode"
 > & {
+  provider?: string;
   expiry?: ModelAuthExpiry;
   refreshExpiresAt?: number;
   logoutSupported?: boolean;
@@ -65,7 +66,14 @@ export type ModelAuthStatusProvider = {
   voiceApiKeyRequired?: true;
   usage?: Pick<
     ProviderUsageSnapshot,
-    "windows" | "summary" | "plan" | "billing" | "accountEmail" | "authProfileId" | "usageSource"
+    | "windows"
+    | "summary"
+    | "plan"
+    | "billing"
+    | "accountEmail"
+    | "authProfileId"
+    | "usageSource"
+    | "updatedAt"
   > & {
     providerId: ProviderUsageSnapshot["provider"];
   };

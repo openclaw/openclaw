@@ -42,13 +42,26 @@ an unknown key is rejected.
 | `agentProcessEnvAllow` / `agentProcessEnvBlock` | environment-variable name lists                                                                                    | unset                                         |
 | `piSessionCatalog.enabled`                      | boolean                                                                                                            | `true`                                        |
 | `mcpServers`                                    | map of MCP server configs                                                                                          | unset                                         |
-| `agents.<id>`                                   | `{ command, args? }` for a custom ACP adapter                                                                      | unset                                         |
+| `agents.<id>`                                   | `{ command, args?, passRefreshLaunchId? }` for a custom ACP adapter                                                | unset                                         |
 
 `permissionMode` and `nonInteractivePermissions` control how ACP permission
 requests are approved and what happens when no reviewer is available;
 `timeoutSeconds` is the runtime-operation timeout. The
 [acpx setup guide](/tools/acp-agents-setup#permission-configuration) explains
 these behaviors and shows `openclaw config set` examples.
+
+### Native refresh launch ID
+
+For a trusted custom launcher, set `agents.<id>.passRefreshLaunchId` to
+`true` under `plugins.entries.acpx.config`. The owner sees a generated launch
+ID when reserving a [native session refresh](/tools/acp-agents-setup) or
+reading its pending status. Configure the launcher for that ID before sending
+the next message. OpenClaw sets `ACPX_REFRESH_LAUNCH_ID` in the candidate ACP
+process environment while preparing that refresh. Command arguments and ACP
+messages stay the same.
+
+The setting defaults to off, and `agentProcessEnvBlock` takes precedence. The
+launcher uses the launch ID for correlation and owns its authorization checks.
 
 ## Pi native sessions
 

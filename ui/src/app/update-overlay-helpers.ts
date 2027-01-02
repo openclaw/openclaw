@@ -1,5 +1,4 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "../../../src/infra/update-run-legacy-expiry.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
   type UpdateRunRecord,
@@ -302,29 +301,8 @@ export async function projectUpdateRunFailure(
   ) {
     return null;
   }
-  const { describeUpdateFailure } = await import("./update-run-report.ts");
-  const failure = describeUpdateFailure(run);
-  const step = run.steps.findLast((entry) => entry.status === "failed");
-  return {
-    id: run.runId,
-    reconciledRecord: { id: run.runId, timestampMs: run.finishedAtMs ?? run.updatedAtMs },
-    outcome: "failed",
-    banner: {
-      tone: run.reason === LEGACY_UPDATE_RUN_EXPIRED_REASON ? "warn" : "danger",
-      text: [failure.summary, failure.next].filter(Boolean).join(" "),
-    },
-    attempt: {
-      timestampMs: run.finishedAtMs ?? run.updatedAtMs,
-      status: run.status,
-      reason: run.reason ?? "unexpected-error",
-      installKind: run.target.kind ?? null,
-      beforeVersion: run.before.version ?? null,
-      beforeSha: run.before.sha ?? null,
-      afterVersion: run.after.version ?? null,
-      afterSha: run.after.sha ?? null,
-      failure: step ? { step: step.step, detail: step.detail ?? "" } : null,
-    },
-  };
+  const { projectRunFailure } = await import("./update-run-report.ts");
+  return projectRunFailure(run);
 }
 
 export function resolveUpdateStatusCheckBanner(error: unknown): ApplicationStatusBanner {

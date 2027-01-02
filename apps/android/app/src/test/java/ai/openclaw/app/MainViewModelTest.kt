@@ -1,8 +1,10 @@
 package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatComposerOwner
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.ui.chat.ChatAttachmentSource
 import ai.openclaw.app.ui.chat.ChatComposerStateStore
 import ai.openclaw.app.ui.chat.PendingAttachment
 import android.content.Context
@@ -199,6 +201,28 @@ class MainViewModelTest {
   }
 
   @Test
+  fun assistantEntryKeepsWaitingShareAndQuestions() {
+    val (viewModel, _) = createViewModel(resolveShareMimeType = { "application/pdf" })
+    val uri = Uri.parse("content://share/waiting")
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "First question", autoSend = false))
+    assertTrue(viewModel.handleShareLaunchIntent(shareIntent(uri, "Shared caption")))
+    assertTrue(waitUntil { viewModel.chatShareDrafts.value.size == 1 })
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "app_action", prompt = "Second question", autoSend = false))
+
+    viewModel.handleAssistantLaunch(AssistantLaunchRequest(source = "assist", prompt = null, autoSend = false))
+
+    assertEquals("First question\n\nSecond question", viewModel.chatDraft.value?.text)
+    assertEquals(
+      uri,
+      viewModel.chatShareDrafts.value
+        .single()
+        .attachments
+        .single()
+        .uri,
+    )
+  }
+
+  @Test
   fun assistantAutoSendCapturesAndMigratesItsProvisionalComposerOwner() {
     val (viewModel, _) = createViewModel()
 
@@ -382,10 +406,12 @@ class MainViewModelTest {
           candidates = listOf(PendingAttachment("late", "late.txt", "text/plain", "YQ==")),
         ),
       )
-      viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", uris = listOf(Uri.EMPTY)) {
-        imageLoaderCalled = true
-        PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
-      }
+      val source =
+        ChatAttachmentSource {
+          imageLoaderCalled = true
+          PendingAttachment("late-image", "late.jpg", "image/jpeg", "YQ==")
+        }
+      assertNull(viewModel.importChatComposerAttachments(owner, authorizationId, mainSessionKey = "main", sources = listOf(source)))
       assertFalse(imageLoaderCalled)
       assertNull(viewModel.chatComposerState.attachments.value[owner])
     }
@@ -464,12 +490,27 @@ class MainViewModelTest {
       ),
     )
     val owner = requireNotNull(viewModel.chatDraft.value?.owner)
+    val target = ChatReplyTarget("OpenClaw", "An answer", "entry")
 
-    viewModel.setChatReplyDraft("quoted", owner)
-    assertEquals("quoted", viewModel.chatDraft.value?.text)
+    assertTrue(viewModel.setChatReply(target, owner))
+    assertFalse(viewModel.setChatReply(target, owner.copy(sessionKey = "agent:main:another")))
+    assertEquals(mapOf(owner to target), viewModel.chatComposerState.replies.targets.value)
+    assertEquals("initial", viewModel.chatDraft.value?.text)
+  }
 
-    viewModel.setChatReplyDraft("stale", owner.copy(sessionKey = "agent:main:another"))
-    assertEquals("quoted", viewModel.chatDraft.value?.text)
+  @Test
+  fun rejectedNotificationReplyJoinsOnlyItsOwnChatDraft() {
+    val (viewModel, _) = createViewModel()
+    val target = ConversationNotificationTarget("gateway", "main", "agent:main:launch", "run")
+    val otherChat = target.toComposerOwner().copy(sessionKey = "agent:main:other")
+    val drafts = viewModel.chatComposerState.textDrafts
+    drafts[target.toComposerOwner()] = "Already typed"
+    drafts[otherChat] = "Other chat"
+
+    viewModel.openConversationNotification(target, "Put the checklist first.")
+
+    assertEquals("Already typed\n\nPut the checklist first.", drafts[target.toComposerOwner()])
+    assertEquals("Other chat", drafts[otherChat])
   }
 
   private fun assertNodeServiceStopRequested() {
@@ -544,7 +585,7 @@ class MainViewModelTest {
         description = "",
         enabled = true,
         deleteAfterRun = false,
-        schedule = GatewayCronScheduleEdit.At("2026-07-10T09:00:00Z"),
+        schedule = GatewayCronScheduleEdit.At(CronClock.from(sourceMs = 0L, fallbackMs = 0L)),
         sessionTarget = "isolated",
         wakeMode = "now",
         payload = GatewayCronPayloadEdit.SystemEvent("Wake up"),

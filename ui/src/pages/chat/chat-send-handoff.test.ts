@@ -11,6 +11,7 @@ import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import * as chat from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import "./chat-outbox-readiness.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import { sendQueuedChatMessage } from "./chat-send-delivery.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
@@ -31,14 +32,34 @@ afterEach(() => vi.useRealTimers());
 
 function startWithCachedHistory(
   chatMessage: string,
-  followUpMode: "steer" | "interrupt",
+  followUpMode: "steer" | "interrupt" | "followup" | "collect",
   reply: { status: string; messageSeq: number; runId?: string },
+  yieldWaitReasons?: ["background-command"],
+  listed: "waiting" | "idle" | "resumed since" | "absent" = yieldWaitReasons ? "waiting" : "absent",
 ) {
   const sessionKey = "agent:main:main";
   const history = createDeferred<ChatHistoryResult>();
   const host = chat.makeChatHost({
     sessionKey,
     chatMessage,
+    chatFollowUpMode: followUpMode,
+    ...(listed !== "absent"
+      ? {
+          sessionsResult: sessionsResult(
+            [
+              {
+                key: sessionKey,
+                kind: "direct",
+                updatedAt: listed === "resumed since" ? 3 : 1,
+                hasActiveRun: false,
+                status: "done",
+                yieldWaitReasons: listed === "waiting" ? yieldWaitReasons : undefined,
+              },
+            ],
+            1,
+          ),
+        }
+      : {}),
     requestHandlers: {
       "chat.startup": () => history.promise,
       "chat.send": reply,
@@ -51,7 +72,11 @@ function startWithCachedHistory(
     pagination: { hasMore: false, completeSnapshot: true },
   });
   const loading = loadChatHistory(host, { startup: true, deferBranches: true });
-  const sending = handleSendChat(host, undefined, { followUpMode });
+  const sending = handleSendChat(
+    host,
+    undefined,
+    followUpMode === "steer" || followUpMode === "interrupt" ? { followUpMode } : undefined,
+  );
   const resolveHistory = () =>
     history.resolve({
       messages: [],
@@ -63,6 +88,7 @@ function startWithCachedHistory(
         status: "done",
         kind: "direct",
         updatedAt: 2,
+        yieldWaitReasons,
       },
     });
   return { host, loading, sending, resolveHistory };
@@ -87,6 +113,36 @@ it.each(["steer", "interrupt"] as const)(
     expect(chat.findChatSendPayload(host)).not.toHaveProperty("queueMode");
     expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it.each([
+  { followUpMode: "followup", listed: "waiting" },
+  { followUpMode: "followup", listed: "idle" },
+  { followUpMode: "followup", listed: "absent" },
+  { followUpMode: "followup", listed: "resumed since" },
+  { followUpMode: "collect", listed: "waiting" },
+  { followUpMode: "steer", listed: "waiting" },
+  { followUpMode: "steer", listed: "idle" },
+] as const)(
+  "sends $followUpMode to the Gateway while the agent waits for a command (listed: $listed)",
+  async ({ followUpMode, listed }) => {
+    const { host, loading, sending, resolveHistory } = startWithCachedHistory(
+      "Start the next task",
+      followUpMode,
+      { status: "started", messageSeq: 1 },
+      ["background-command"],
+      listed,
+    );
+    await vi.waitFor(() => expect(host.chatQueue).toHaveLength(1));
+    resolveHistory();
+    await loading;
+    await sending;
+    expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(host.chatQueue).toEqual([]);
+    if (listed !== "resumed since") {
+      expect(chat.findChatSendPayload(host)).toMatchObject({ queueMode: followUpMode });
+    }
   },
 );
 

@@ -28,10 +28,12 @@ import {
   runWithSessionTranscriptReadFence,
 } from "./session-transcript-read-fence.js";
 import { transcriptEventJsonSql, transcriptEventResetNavigationSql } from "./transcript-payload.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 type TranscriptExportOptions = {
   projection?: "reset-boundary";
   projectEvent?: (event: TranscriptEvent) => TranscriptEvent;
+  allowAppends?: boolean;
   previous?: {
     events: TranscriptEvent[];
     generation: string | null;
@@ -118,6 +120,7 @@ export function readTranscriptExportSnapshotsFromDatabase(
   const snapshots = requests.map((request, index) =>
     runWithSessionTranscriptReadFence(request.admission, () => {
       const { resolved, scope, options } = request;
+      assertTranscriptV2Coverage(database.db, resolved.sessionId);
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
       const { generation, cold, sessionKey, ...stats } = exportStats[index]!;
       if (cold) {

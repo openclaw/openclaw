@@ -64,6 +64,7 @@ export class EventHub<T> {
         let queue: (T | undefined)[] = options.replay ? this.snapshot(filter) : [];
         let queueHead = 0;
         let stopped = false;
+        let returned = false;
         let streamError: unknown;
         let hasStreamError = false;
         type PendingRead = {
@@ -95,6 +96,9 @@ export class EventHub<T> {
           try {
             matches = !filter || filter(event);
           } catch (error) {
+            if (returned) {
+              return;
+            }
             streamError = error;
             hasStreamError = true;
             cleanup();
@@ -116,6 +120,9 @@ export class EventHub<T> {
 
         return {
           next: async (): Promise<IteratorResult<T>> => {
+            if (returned) {
+              return { done: true, value: undefined };
+            }
             if (!stopped && queueHead < queue.length) {
               const value = queue[queueHead] as T;
               queue[queueHead++] = undefined;
@@ -146,6 +153,9 @@ export class EventHub<T> {
             return { done: true, value: undefined };
           },
           return: async (): Promise<IteratorResult<T>> => {
+            returned = true;
+            streamError = undefined;
+            hasStreamError = false;
             cleanup();
             return { done: true, value: undefined };
           },

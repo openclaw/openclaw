@@ -29,6 +29,7 @@ import type { EmbeddedRunAttemptResult } from "../embedded-agent-runner/run/type
 import { copyCoreTtsAttemptResultProvenance } from "../tools/tts-tool-result-provenance.js";
 import { subscribeAgentCommentaryDiagnostics } from "./commentary-diagnostics.js";
 import { recordAgentHarnessPreflightOwner } from "./errors.js";
+import { emitHarnessRunStarted } from "./run-diagnostics.js";
 import {
   EmptySettledTurnFinalizationError,
   type PreparedSettledTurnFinalizationResult,
@@ -295,17 +296,9 @@ function createAgentHarnessLifecycleDiagnostics(
     contentPolicy.inputMessages && params.prompt
       ? { userPrompt: truncateDiagnosticContent(params.prompt) }
       : undefined;
-  emitTrustedDiagnosticEventWithPrivateData(
-    {
-      type: "harness.run.started",
-      ...agentHarnessDiagnosticBase(harness, params, trace),
-    },
-    harnessContent ? { harnessContent } : undefined,
-  );
-  const unsubscribe = subscribeAgentCommentaryDiagnostics(
-    params.config,
-    agentHarnessDiagnosticBase(harness, params, trace),
-  );
+  const harnessBase = agentHarnessDiagnosticBase(harness, params, trace);
+  emitHarnessRunStarted(harnessBase, harnessContent);
+  const unsubscribe = subscribeAgentCommentaryDiagnostics(params.config, harnessBase);
   const complete = (completion: AgentRunCompletion, classifyMissingError = false) =>
     emitAgentRunCompleted(
       params,

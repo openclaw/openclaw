@@ -12,6 +12,8 @@ OpenClaw reads usage and quota directly from each provider's usage endpoint: pla
 
 Quota windows show as `X% left`. Providers without resettable windows show a summary instead, such as a balance. Provider usage is cached for 60 seconds; set `models.usage.cacheTtlMs` to change this (`0` disables reuse).
 
+When the current pace would use up a Claude or Codex quota window before it resets, the context ring and the provider cards also show roughly when it runs out, such as **Runs out ~1:10 PM**. The estimate is the average pace since the window opened, so heavy early use followed by a pause gives an earlier time than you'll actually reach. It appears once a tenth of the window, and at least an hour, has passed. It disappears when that time passes.
+
 ## Where it shows up
 
 | Surface                             | Shows                                                                                                                                                                              |
@@ -39,6 +41,10 @@ automatically. Use **Refresh** to update the readings. You don't need to run
 Organization costs cover the organization. Multiple saved keys can share the
 same billing account, so don't add their balances together.
 
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
+
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
 account unknown**. Token-cost estimates stay hidden when the session provider has a
@@ -57,7 +63,7 @@ the saved credential behind a measurement. `usage.status` omits it.
 
 - **Partial totals.** A report that takes longer than 15 seconds is marked partial, and its totals are incomplete. Narrow the date range or select one session, then select **Refresh**. `usage.cost` returns an unavailable error when no summary is ready in time.
 - **Empty values.** **—** means a session has no usage summary yet. **Unpriced** means the usage has no known price; a recorded zero cost still shows as zero.
-- **Started by** groups usage by session creator, not by turn participant or provider account. Sessions without a recorded creator appear as **Unattributed**.
+- **Started by** groups usage by session creator, not by turn participant or provider account. Sessions without a recorded creator appear as **Unattributed**. To compare recorded tokens for a model or provider, select it in **Started by**. If you select both, only tokens for that exact combination count. This changes the table only. If saved usage cannot establish the selected comparison, it is unavailable. Select a model across all providers to see each provider’s token count and share when at least two providers served it. If some tokens lack a recorded provider, the creator ranking stays visible without the provider breakdown. With **All models and providers** selected, expand a creator’s token total to see each recorded model’s count and share without filtering the report. This works on complete date ranges, not individual chart-day or session selections. If the model counts don’t add up to the total, no shares are shown. The page filters still match whole sessions, including sessions that switched models.
 - **Mixed-provider sessions.** The `modelProvider` and `model` on a `sessions.usage` row name only one of the models used. Use the provider breakdown for attribution.
 
 What counts toward totals depends on the agent database:

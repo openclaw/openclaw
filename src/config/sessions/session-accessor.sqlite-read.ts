@@ -65,6 +65,7 @@ import {
   transcriptEventResetNavigationSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
+import { assertTranscriptV2Coverage } from "./transcript-v2-read.js";
 
 export {
   createTranscriptIdentityReader,
@@ -197,7 +198,7 @@ export function readTranscriptEventAtSeqSync(
 export function prepareTranscriptEventReadQuery(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
-  options: Omit<TranscriptEventReadOptions, "projection"> = {},
+  options: TranscriptEventReadOptions = {},
 ) {
   assertTranscriptEventReadBudget(database, sessionId, options);
   return getSessionKysely(database.db)
@@ -226,6 +227,7 @@ function readTranscriptEventsFromDatabase<T>(
   options: TranscriptEventReadOptions = {},
 ): T {
   return readHotSessionTranscriptSnapshot(database, sessionId, "events", () => {
+    assertTranscriptV2Coverage(database.db, sessionId);
     const rows = iterateSqliteQuerySync(
       database.db,
       prepareTranscriptEventReadQuery(database, sessionId, options)
@@ -305,6 +307,7 @@ function visitTranscriptEventRows(
   afterSeq?: number,
 ): void {
   readHotSessionTranscriptSnapshot(database, sessionId, "raw rows", () => {
+    assertTranscriptV2Coverage(database.db, sessionId);
     let query = getSessionKysely(database.db)
       .selectFrom("transcript_events")
       .select(["event_json", "event_zstd", "event_utf8_bytes", "seq"])

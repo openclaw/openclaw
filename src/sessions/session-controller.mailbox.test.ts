@@ -1,17 +1,29 @@
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
-import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
+import {
+  createAgentRunDirectAbortError,
+  createAgentRunRestartAbortError,
+} from "../agents/run-termination.js";
 import {
   createQueueTestRun,
   rejectQueuePreparation,
 } from "../auto-reply/reply/queue.test-helpers.js";
 import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { reserveSteerCandidate, enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
-import { admitFollowupRunLifecycle } from "../auto-reply/reply/queue/lifecycle.js";
+import {
+  admitFollowupRunLifecycle,
+  completeFollowupRunLifecycle,
+} from "../auto-reply/reply/queue/lifecycle.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { FollowupRunDeferredError, type FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
+import {
+  createDiagnosticTraceContext,
+  createDiagnosticTraceContextFromActiveScope,
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { beginGatewayRestartSignalAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -26,6 +38,7 @@ import {
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
 import {
   reserveSessionControllerSource,
+  attachSessionControllerInputOperation,
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
@@ -39,6 +52,8 @@ import {
   beginSessionControllerSourceInjection,
   claimSessionControllerTask,
   tryClaimSessionControllerTask,
+  wakeSessionControllerMailboxes,
+  reorderSessionControllerInputs,
 } from "./session-controller.mailbox.js";
 import { createReplyOperation } from "./session-controller.operation.js";
 import {
@@ -146,6 +161,45 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("publishes changed waiting order for observing clients", () => {
+    const target = captureSessionTarget({
+      storeScope: "store",
+      sessionKey: key,
+      agentId: "mailbox",
+      incarnation: "queue-order",
+    });
+    const first = reserveSource({ target, protocolRunId: "first" });
+    reserveSource({ target, protocolRunId: "second" });
+    const changes: unknown[] = [];
+    const stop = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === key && event.reason === "agent.input.queue-status") {
+        changes.push(event);
+      }
+    });
+    try {
+      reorderSessionControllerInputs(target, ["first", "second"]);
+      expect(changes).toEqual([]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      expect(first.mailbox.entries.map((input) => input.protocolRunId)).toEqual([
+        "second",
+        "first",
+      ]);
+      expect(changes).toEqual([
+        {
+          sessionKey: key,
+          agentId: "mailbox",
+          reason: "agent.input.queue-status",
+          scope: "runtime",
+        },
+      ]);
+      reorderSessionControllerInputs(target, ["second", "first"]);
+      reorderSessionControllerInputs(target, []);
+      expect(changes).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  });
+
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");
     const target = captureSessionTarget({
@@ -177,6 +231,87 @@ describe("controller mailbox scheduling", () => {
       stop();
     }
   });
+
+  it.each(["idle", "busy"])(
+    "keeps the completion trace when the requester is %s",
+    async (state) => {
+      const active = state === "busy" ? activeOperation("busy") : undefined;
+      const completion = createDiagnosticTraceContext();
+      const started = vi.fn();
+      const pending = runWithDiagnosticTraceContext(completion, () =>
+        claimSessionControllerTask(
+          reserveSource({ protocolRunId: "announce:requester-settle:main:yield-1" }),
+          () => {
+            started(createDiagnosticTraceContextFromActiveScope());
+          },
+        ),
+      );
+      if (active) {
+        expect(started).not.toHaveBeenCalled();
+        active.complete();
+      }
+      await releaseClaim(await pending);
+      expect(started).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          traceId: completion.traceId,
+          parentSpanId: completion.spanId,
+          parentKind: "local",
+        }),
+      );
+      expect(getActiveDiagnosticTraceContext()).toBeUndefined();
+    },
+  );
+
+  it.each(["idle", "busy"])(
+    "keeps the reserved completion as parent when the Gateway is %s",
+    async (state) => {
+      const active = state === "busy" ? activeOperation("requester") : undefined;
+      const completion = createDiagnosticTraceContext();
+      const input = runWithDiagnosticTraceContext(completion, () => reserveSource());
+      const turn = withSessionTurn(
+        { sessionKey: key, sessionId: "requester", controllerInput: input },
+        async () => createDiagnosticTraceContextFromActiveScope(),
+      );
+      if (active) {
+        expect(input.phase).toBe("waiting");
+        active.complete();
+      }
+      expect(await turn).toMatchObject({
+        traceId: completion.traceId,
+        parentSpanId: completion.spanId,
+        parentKind: "local",
+      });
+    },
+  );
+
+  it.each(["followup", "steer"] as const)(
+    "drains %s under its own trace, not the finishing turn's",
+    async (mode) => {
+      const active = activeOperation("draining");
+      const queued = source("follow-up");
+      const trace = mode === "steer" ? createDiagnosticTraceContext() : undefined;
+      const dispatched = vi.fn();
+      const dispatch = async () => {
+        dispatched(getActiveDiagnosticTraceContext());
+      };
+      const settings = { mode, debounceMs: 0 };
+      if (mode === "steer") {
+        const steer = runWithDiagnosticTraceContext(trace, () =>
+          reserveSteerCandidate(key, queued, settings, dispatch),
+        );
+        assert(steer);
+        expect(await steer.admit()).toBe("steer");
+        steer.fallback();
+      } else {
+        enqueueFollowupRun(key, queued, settings, "none", dispatch);
+      }
+      ownedInputs.push(queued.controllerInput!);
+      expect(dispatched).not.toHaveBeenCalled();
+      runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () => active.complete());
+      await queued.controllerInput!.settlement.promise;
+      expect(dispatched).toHaveBeenCalledExactlyOnceWith(trace);
+    },
+  );
 
   it("does not pass a yielding turn's transcript writer to its queued follow-up", async () => {
     const active = activeOperation("publishing");
@@ -367,6 +502,52 @@ describe("controller mailbox scheduling", () => {
       release();
       await person.done;
       expect(order).toEqual(["result", "person"]);
+    });
+
+    it("holds a queued message until the chat has its awaited result", async () => {
+      const active = activeOperation("running-turn");
+      let awaiting = true;
+      const ran: string[] = [];
+      const queued = source("queued message");
+      const settings = { mode: "followup" as const, debounceMs: 0 };
+      enqueueFollowupRun(key, queued, settings, "none", async (run) => {
+        ran.push(run.prompt);
+      });
+      const person = queued.controllerInput!;
+      person.fromPerson = true;
+      person.chatAwaitsResult = () => awaiting;
+      ownedInputs.push(person);
+      const result = queueTask(ran, "result");
+      active.complete();
+      await result.done;
+      person.mailbox.wake();
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      expect(ran).toEqual(["result"]);
+      awaiting = false;
+      person.mailbox.wake();
+      await vi.waitFor(() => expect(ran).toEqual(["result", "queued message"]));
+    });
+
+    it("wakes every agent's chat that shares a name", () => {
+      const wakes = ["main", "work"].map((agentId) => {
+        const input = reserveSessionControllerSource("global", {
+          policy: { mode: "followup" },
+          target: captureSessionTarget({
+            storeScope: `store-${agentId}`,
+            sessionKey: "global",
+            incarnation: `session-${agentId}`,
+            agentId,
+          }),
+        });
+        ownedInputs.push(input);
+        return vi.spyOn(input.mailbox, "wake");
+      });
+      wakeSessionControllerMailboxes("global");
+      for (const wake of wakes) {
+        expect(wake).toHaveBeenCalled();
+      }
     });
 
     it("lets results behind a held one run while people keep writing", async () => {
@@ -823,6 +1004,23 @@ describe("controller mailbox scheduling", () => {
     }
   });
 
+  it("lets a newer message pass a paused interrupt until that one is resumed", async () => {
+    const running = activeOperation("running");
+    const paused = interruptSource();
+    const pausedClaim = claimSessionControllerTask(paused, () => {});
+    paused.paused = true;
+    const newer = reserveSource();
+    const newerClaim = claimSessionControllerTask(newer, () => {});
+    running.complete();
+    await vi.waitFor(() => expect(newer.claim).toBeDefined());
+    expect(paused.claim).toBeUndefined();
+    await releaseClaim(await newerClaim);
+    expect(paused.claim).toBeUndefined();
+    paused.paused = undefined;
+    paused.mailbox.wake();
+    await releaseClaim(await pausedClaim);
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];
@@ -874,18 +1072,24 @@ describe("controller mailbox scheduling", () => {
   it("collects followups across a pending cost reply that yielded its turn", async () => {
     const active = activeOperation("collect-cost-predecessor");
     const settings = { mode: "collect" as const, debounceMs: 0 };
-    const prompts: string[] = [];
+    const trace = createDiagnosticTraceContext();
+    const dispatched = vi.fn();
     const dispatch = async (run: ReturnType<typeof source>) => {
-      prompts.push(run.prompt);
+      dispatched(run.prompt, getActiveDiagnosticTraceContext());
     };
     const after = source("after cost");
     enqueueFollowupRun(key, source("before cost"), settings, "none", dispatch);
     releaseSessionControllerSourceTurn(reserveSource({ policy: settings }));
-    enqueueFollowupRun(key, after, settings, "none", dispatch);
+    runWithDiagnosticTraceContext(trace, () =>
+      enqueueFollowupRun(key, after, settings, "none", dispatch),
+    );
     active.complete();
     await after.controllerInput!.settlement.promise;
     await after.controllerInput!.claim?.settlement.promise;
-    expect(prompts).toEqual([expect.stringMatching(/before cost.*after cost/s)]);
+    expect(dispatched).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/before cost.*after cost/s),
+      trace,
+    );
   });
   it("runs an explicit source task between collect-mode followups instead of collecting its payload", async () => {
     const active = activeOperation("collect-task-predecessor");
@@ -1146,6 +1350,8 @@ describe("committed source withdrawal", () => {
     expect(input.withdrawalHolds).toBe(0);
     expect(hold.commit(reason)).toBe(false);
     expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+    const bind = () => bindSessionControllerSource(input, source("late preparation"));
+    await expect(Promise.resolve().then(bind)).rejects.toBe(reason);
   });
 
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
@@ -1244,6 +1450,61 @@ it("releases a settled mailbox claim and tool authority while the reply operatio
 });
 
 describe("exact source cancellation authority", () => {
+  it.for(["owner", "joining owner", "different reset", "failure", "cleanup", "stop"] as const)(
+    "only treats the adopting operation’s own reset as expected cleanup (%s)",
+    async (kind) => {
+      const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+      const run = source("waiting result");
+      const reason = createAgentRunDirectAbortError(kind === "stop" ? "user-stop" : "reset");
+      const expected = kind === "owner" || kind === "joining owner";
+      const separate =
+        kind === "stop"
+          ? reason
+          : kind === "different reset"
+            ? createAgentRunDirectAbortError("reset")
+            : new Error("independent failure");
+      const failure = expected || kind === "cleanup" ? reason : separate;
+      const claim = await claimSessionControllerTask(input, () => {});
+      const operation = activeOperation("reset-adoption", {
+        mailboxClaim: claim,
+        upstreamAbortSignal: claim.abortController.signal,
+      });
+      const settled = vi.fn(() => {
+        if (kind === "cleanup") {
+          throw separate;
+        }
+      });
+      run.turnAdoptionLifecycle = {
+        async onAdopted() {
+          operation.abort(reason);
+          if (kind !== "owner") {
+            completeFollowupRunLifecycle(run);
+          }
+          expect(settled).not.toHaveBeenCalled();
+          throw failure;
+        },
+        onSettled: settled,
+      };
+      bindSessionControllerSource(input, run);
+      attachSessionControllerInputOperation(run, operation);
+      try {
+        await expect(admitFollowupRunLifecycle(run)).rejects.toBe(failure);
+        expect(operation.abortSignal.reason).toBe(reason);
+      } finally {
+        operation.complete();
+        releaseSessionControllerClaim(claim);
+      }
+      const final = captureSessionControllerSourceSettlement(input);
+      if (expected) {
+        await expect(final).resolves.toBeUndefined();
+        await expect(claim.settlement.promise).resolves.toBeUndefined();
+      } else {
+        await expect(final).rejects.toBe(separate);
+        await expect(claim.settlement.promise).rejects.toMatchObject({ errors: [separate] });
+      }
+      expect(settled).toHaveBeenCalledOnce();
+    },
+  );
   it.each([
     ["restart", () => createAgentRunRestartAbortError()],
     ["timeout", () => new DOMException("execution deadline", "TimeoutError")],

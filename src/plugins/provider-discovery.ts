@@ -146,6 +146,7 @@ export function normalizePluginDiscoveryResult(params: {
 
 export async function runProviderCatalog(params: {
   provider: ProviderPlugin;
+  deferCleanup?: ProviderCatalogContext["deferCleanup"];
   providerIds?: readonly string[];
   normalizeProviderForScope?: (provider: string) => string;
   config: OpenClawConfig;
@@ -163,6 +164,7 @@ export async function runProviderCatalog(params: {
   }
   const manifestModelDefaults = readProviderManifestModelDefaults(params.provider);
   const result = await hook.run({
+    ...(params.deferCleanup ? { deferCleanup: params.deferCleanup } : {}),
     ...(manifestModelDefaults ? { manifestModelDefaults } : {}),
     config: params.config,
     agentDir: params.agentDir,

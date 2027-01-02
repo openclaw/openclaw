@@ -4,6 +4,7 @@ import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import type { AssistantDockOwner } from "../app/assistant-dock.ts";
 import { chatInputOwnerForContext } from "../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../app/context.ts";
+import { isNativeMobileHost } from "../app/native-web-chrome.ts";
 import { listSelectableAgents } from "../lib/agents/display.ts";
 import { focusComposerInput } from "../lib/composer-input.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../lib/presentation.ts";
@@ -389,6 +390,9 @@ export function createAssistantPanel(
           showingTargetSession("home") &&
           !homeLeftScreen())
       );
+    }
+    if (props.pageRouteId === "dashboard" && isNativeMobileHost() && !getContext()?.routeOutlet) {
+      return false;
     }
     return isSessionRouteId(props.pageRouteId) && showingTargetSession(destination);
   }

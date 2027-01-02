@@ -37,7 +37,10 @@ import type {
   ControlUiSessionPrRead,
   ControlUiSessionPrTarget,
 } from "./control-ui-session-pr-read.js";
-import { withControlUiSessionPrSource } from "./control-ui-session-pr-source.js";
+import {
+  withControlUiSessionPrSource,
+  withControlUiSessionPrSourceBatch,
+} from "./control-ui-session-pr-source.js";
 import type { ControlUiSessionPullRequestsParams } from "./control-ui-session-prs.js";
 import type { GatewayBroadcastToConnIdsFn } from "./server-broadcast-types.js";
 import { yieldSessionListWork } from "./session-projection-work.js";
@@ -467,12 +470,15 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
       return Promise.resolve();
     }
     return scope.track(async () => {
-      const loads = [];
-      for (const [sessionKey, state] of keyStates) {
-        if (state.connIds.size > 0 && !state.target.taskReceiptsOnly) {
-          loads.push(loadSnapshot(sessionKey));
+      const loads = withControlUiSessionPrSourceBatch(() => {
+        const nextLoads = [];
+        for (const [sessionKey, state] of keyStates) {
+          if (state.connIds.size > 0 && !state.target.taskReceiptsOnly) {
+            nextLoads.push(loadSnapshot(sessionKey));
+          }
         }
-      }
+        return nextLoads;
+      });
       await Promise.all([Promise.allSettled(replacements), prepared.settle(), ...loads]);
       await Promise.allSettled(replacements);
     });
@@ -684,46 +690,48 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
         }
       }
 
-      await Promise.all(
-        Array.from(subscription, async ([sessionKey, watched]) => {
-          const cacheKey = watched.target.identity;
-          const targetState = keyStates.get(cacheKey);
-          if (!targetState) {
-            return;
-          }
-          return withSource(targetState.target, async (assertSourceCurrent, sourceIdentity) => {
-            const state = stateForTarget(targetState.target, sourceIdentity);
-            const isCurrent = () =>
-              subscriptions.get(normalizedConnId)?.get(sessionKey) === watched;
-            const refresh = refreshSessionKeys.has(sessionKey);
-            const cached = refresh ? undefined : state.snapshot;
-            if (cached) {
-              if (!watched.deliveredHash) {
+      await withControlUiSessionPrSourceBatch(() =>
+        Promise.all(
+          Array.from(subscription, async ([sessionKey, watched]) => {
+            const cacheKey = watched.target.identity;
+            const targetState = keyStates.get(cacheKey);
+            if (!targetState) {
+              return;
+            }
+            return withSource(targetState.target, async (assertSourceCurrent, sourceIdentity) => {
+              const state = stateForTarget(targetState.target, sourceIdentity);
+              const isCurrent = () =>
+                subscriptions.get(normalizedConnId)?.get(sessionKey) === watched;
+              const refresh = refreshSessionKeys.has(sessionKey);
+              const cached = refresh ? undefined : state.snapshot;
+              if (cached) {
+                if (!watched.deliveredHash) {
+                  await push(
+                    new Set([normalizedConnId]),
+                    state,
+                    cached,
+                    assertSourceCurrent,
+                    false,
+                    sessionKey,
+                  );
+                }
+                return;
+              }
+              const snapshot = await loadSnapshot(cacheKey, refresh);
+              assertSourceCurrent();
+              if (isCurrent() && (refresh ? watched.refreshPending : !watched.deliveredHash)) {
                 await push(
                   new Set([normalizedConnId]),
                   state,
-                  cached,
+                  snapshot,
                   assertSourceCurrent,
-                  false,
+                  refresh,
                   sessionKey,
                 );
               }
-              return;
-            }
-            const snapshot = await loadSnapshot(cacheKey, refresh);
-            assertSourceCurrent();
-            if (isCurrent() && (refresh ? watched.refreshPending : !watched.deliveredHash)) {
-              await push(
-                new Set([normalizedConnId]),
-                state,
-                snapshot,
-                assertSourceCurrent,
-                refresh,
-                sessionKey,
-              );
-            }
-          }).catch(() => {});
-        }),
+            }).catch(() => {});
+          }),
+        ),
       );
     });
     replacements.add(replacement);

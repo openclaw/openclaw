@@ -21,6 +21,12 @@ import {
 import { scanCliRootOptions } from "./root-option-scan.js";
 import { takeCliRootOptionValue } from "./root-option-value.js";
 
+let selectedCliProfile: string | undefined;
+
+export function getSelectedCliProfile(): string | undefined {
+  return selectedCliProfile;
+}
+
 export function parseCliProfileArgs(
   argv: string[],
   containerTarget?: string | null,
@@ -125,6 +131,10 @@ export function applyCliProfileEnv(params: {
   const profile = params.profile.trim();
   if (!profile) {
     return;
+  }
+
+  if (env === process.env) {
+    selectedCliProfile = profile;
   }
 
   const inheritedProfile = normalizeOptionalString(env.OPENCLAW_PROFILE) ?? "default";
