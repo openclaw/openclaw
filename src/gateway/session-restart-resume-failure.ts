@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { SUBAGENT_ENDED_REASON_ERROR } from "../agents/subagents/registry/subagent-lifecycle-events.js";
 import { completeSubagentRunWithRecovery } from "../agents/subagents/registry/subagent-registry.js";
 import type { SessionEventReceipt } from "../auto-reply/reply/session-event-contract.js";
@@ -20,7 +21,10 @@ import {
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { resolveUserChannelAuthorizationPolicy } from "../state/user-channel-identities.js";
 import { prepareUserChannelIdentityAuthority } from "../state/user-channel-identity-operations.js";
-import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import {
+  deliveryContextFromSession,
+  type DeliveryContext,
+} from "../utils/delivery-context.read.js";
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import { isChannelOwner } from "./operator-admission.js";
 import { OperatorRefusalError, operatorRefusalText } from "./operator-refusal.js";
@@ -75,6 +79,27 @@ export async function recordUnreachableYieldFailure(params: {
     agentId: params.agentId,
     reason: "run-settled",
   });
+}
+
+function readRestartTurnRoute(
+  marker: InternalSessionEntry["resumeAfterRestart"],
+): DeliveryContext | undefined {
+  if (!marker || !("route" in marker) || marker.route === undefined) {
+    return undefined;
+  }
+  if (!isRecord(marker.route)) {
+    return {};
+  }
+  const { channel, to, accountId, threadId } = marker.route;
+  if (
+    typeof channel !== "string" ||
+    typeof to !== "string" ||
+    typeof accountId !== "string" ||
+    (threadId !== undefined && typeof threadId !== "string" && typeof threadId !== "number")
+  ) {
+    return {};
+  }
+  return { channel, to, accountId, threadId };
 }
 
 export async function recordRestartResumeFailure(params: {
@@ -156,7 +181,7 @@ export async function recordRestartResumeFailure(params: {
       : source.kind === "channel-owner" && isChannelOwner(cfg, source.sender)
         ? source.sender
         : undefined;
-  const turnRoute = entry.resumeAfterRestart?.route ?? saved?.route;
+  const turnRoute = readRestartTurnRoute(entry.resumeAfterRestart) ?? readRestartTurnRoute(saved);
   const sessionRoute = deliveryContextFromSession(entry);
   const routes = turnRoute
     ? [turnRoute, turnRoute.to && turnRoute.channel === sessionRoute?.channel && sessionRoute]

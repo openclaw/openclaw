@@ -450,6 +450,13 @@ it.for([
     saved: { route: { channel: "discord", accountId: "default" } },
     notices: [],
   },
+  {
+    name: "a malformed saved thread that must not fall back to the session chat",
+    sessionKey: MAIN,
+    source: owner,
+    saved: { route: { ...chat, threadId: false } },
+    notices: [],
+  },
   { name: "no outside chat", sessionKey: MAIN, source: owner, external: false, notices: [] },
   {
     name: "a chat with sending turned off",
