@@ -984,6 +984,27 @@ describe("createOpenClawCodingTools read behavior", () => {
     expect(fsHelpers.getTextContent(result)).toContain("sandbox match");
   });
 
+  it.each(["sandbox", "workspace-only"])("reads only listed offline docs (%s)", async (runtime) => {
+    const workspaceDir = tempDirs.make("openclaw-offline-docs-");
+    const read =
+      runtime === "sandbox"
+        ? sandboxReadTool(workspaceDir)
+        : fsHelpers.expectReadWriteEditTools(
+            createOpenClawCodingTools({
+              workspaceDir,
+              config: { tools: { fs: { workspaceOnly: true } } },
+            }),
+          ).readTool;
+    const page = "openclaw-docs://gateway/sandboxing/docker-backend";
+    const index = await read.execute("index", { path: "openclaw-docs://index" });
+    expect(JSON.parse(fsHelpers.getTextContent(index))).toContainEqual({ path: page });
+    const first = await read.execute("page", { path: page, limit: 1 });
+    expect(first.details).toMatchObject({ content: "---", continuation: { offset: 2 } });
+    await expect(read.execute("unlisted", { path: "openclaw-docs://AGENTS" })).rejects.toThrow();
+    const installed = path.resolve("docs/gateway/sandboxing.md");
+    await expect(read.execute("host", { path: installed })).rejects.toThrow();
+  });
+
   it("maps inbound media refs to sandbox-staged media for reads", async () => {
     const { read } = await sandboxReadFixture("media/inbound/upload.txt", "sandbox media");
     const result = await read.execute("read-media-sbx", { path: "media://inbound/upload.txt" });

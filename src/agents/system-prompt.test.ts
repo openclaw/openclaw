@@ -248,8 +248,14 @@ describe("buildAgentSystemPrompt", () => {
       ["llms.txt"],
     ],
     [
-      "acknowledges unavailable capability and docs routes in a sandbox without web tools",
+      "points an offline sandbox at the read tool's documentation index",
       { toolNames: ["read"], sandboxInfo: { enabled: true } },
+      ["`read` on openclaw-docs://index"],
+      ["say the docs could not be checked"],
+    ],
+    [
+      "acknowledges unavailable docs in a sandbox without read or web tools",
+      { toolNames: ["ls"], sandboxInfo: { enabled: true } },
       [
         "this session's limit, not OpenClaw's",
         "what could not be checked",
@@ -258,6 +264,7 @@ describe("buildAgentSystemPrompt", () => {
       ],
       [
         "capabilities=true",
+        "openclaw-docs://",
         "llms.txt",
         "read the docs mirror first when a web tool exists",
         "inspect GitHub source",

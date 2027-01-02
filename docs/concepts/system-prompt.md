@@ -148,7 +148,16 @@ is told to use these docs for questions about OpenClaw, and to check
 `capabilities: true` before it says that something is not possible.
 
 A sandboxed agent sees local docs only when they are already mounted. If it has neither
-local docs nor a web tool, it is told to say that it could not check.
+local docs nor a web tool, it can use `read` on `openclaw-docs://index` and then on a
+listed page. The Gateway serves eight public pages without copying or mounting files.
+If the agent can't check a topic, the prompt tells it to mark its answer as unverified.
+
+The same fallback applies to an unsandboxed agent with `tools.fs.workspaceOnly: true`
+and no `exec`: when the local docs sit outside its effective read root (the session or
+participation root when bound, otherwise the working directory) or are not installed, the
+prompt gives the public URL instead of a path `read` would refuse. If the agent has no web
+tool but can call OpenClaw's `read`, directly or inside `exec` in Code Mode, the prompt names
+`openclaw-docs://index`. Filesystem access is not widened for documentation.
 
 ## Related
 

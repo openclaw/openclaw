@@ -1,4 +1,5 @@
 import path from "node:path";
+import { SANDBOX_DOC_PAGES } from "../src/agents/sandbox-docs.ts";
 import {
   BUNDLED_PLUGIN_PATH_PREFIX,
   BUNDLED_PLUGIN_ROOT_DIR,
@@ -28,7 +29,12 @@ export const runNodeSourceRoots = [
   ...RUN_NODE_PACKAGE_SOURCE_ROOTS,
   BUNDLED_PLUGIN_ROOT_DIR,
 ];
-export const runNodeConfigFiles = ["tsconfig.json", "package.json", "tsdown.config.ts"];
+export const runNodeConfigFiles = [
+  "tsconfig.json",
+  "package.json",
+  "tsdown.config.ts",
+  ...SANDBOX_DOC_PAGES.map(({ file }) => file),
+];
 export const runNodeWatchedPaths = [...runNodeSourceRoots, ...runNodeConfigFiles];
 export const extensionRestartMetadataFiles = new Set(["openclaw.plugin.json", "package.json"]);
 

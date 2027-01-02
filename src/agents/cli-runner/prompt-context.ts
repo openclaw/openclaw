@@ -338,6 +338,8 @@ export async function prepareCliSystemPrompt({
     ] as const);
   return buildCliAgentSystemPrompt({
     ...params,
+    participationCeiling:
+      params.participationCeiling ?? requester?.operatorAuthority?.participationCeiling,
     requesterProfileId,
     prepareSessionProjectGuidance: sessionProjectGuidanceSource({
       workspaceDir: runtimeCwd,

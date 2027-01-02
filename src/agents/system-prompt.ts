@@ -19,6 +19,8 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { resolveIdentityPathViaExistingAncestorSync as canonicalPath } from "../infra/path-existence.js";
+import { isPathInside } from "../infra/path-guards.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -95,6 +97,7 @@ import type {
   SilentReplyPromptMode,
   SystemPromptRuntimeInfo,
 } from "./system-prompt.types.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "./tool-catalog.js";
 import { listToolPromptGuidance } from "./tool-prompt-guidance.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { buildUiPresentationPrompt } from "./ui-presentation-prompt.js";
@@ -103,6 +106,7 @@ import {
   buildWatchedSessionsPromptLines,
   type PreparedWatchedSessionsPrompt,
 } from "./watched-sessions-prompt.js";
+import { resolveHostWorkspaceRoot } from "./workspace-write-scope.js";
 
 type PromptLine = string | false | undefined | PromptLine[];
 
@@ -206,6 +210,9 @@ export type AgentSystemPromptParams = {
   messageTool?: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
   sandboxInfo?: EmbeddedSandboxInfo;
   fsWorkspaceOnly?: boolean;
+  fsReadRoot?: string;
+  fsSessionRoot?: string;
+  fsStrictWorkspaceRoot?: boolean;
   sessionProjectGuidance?: string;
   reactionGuidance?: {
     level: "minimal" | "extensive";
@@ -370,9 +377,16 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     params.sandboxInfo?.enabled && sanitizedSandboxContainerWorkspace
       ? `File tools use host workspace ${sanitizedWorkspaceDir}.${hasExec ? ` exec uses container ${sanitizedSandboxContainerWorkspace} or relative workdir paths, never host paths. Prefer relative paths for both.` : ""} In replies, relative file paths resolve from the working directory; write other paths as absolute.`
       : "File tools share one workspace unless told otherwise. In replies, relative file paths resolve from the working directory; write other paths as absolute.";
+  const sessionRoot = params.fsSessionRoot?.trim();
+  const narrowerSessionRoot =
+    !sandboxedRuntime &&
+    sessionRoot &&
+    !isPathInside(canonicalPath(sessionRoot), canonicalPath(runtimeCwd))
+      ? sanitizeForPromptLiteral(sessionRoot)
+      : undefined;
   const workspaceOnlyGuidance =
     params.fsWorkspaceOnly === true
-      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${hasSeparateRuntimeCwd ? "working directory" : "workspace"}, preferably \`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
+      ? `tools.fs.workspaceOnly ON: outputs that file tools need to read or write later stay in ${narrowerSessionRoot ?? (hasSeparateRuntimeCwd ? "working directory" : "workspace")}, preferably ${narrowerSessionRoot ? "its " : ""}\`.openclaw/tmp/\`. Keep the provided TMPDIR, TMP, and TEMP values so temporary files stay in owned scratch; avoid explicit /tmp paths.`
       : "";
   const directorySection = hasSeparateRuntimeCwd
     ? [
@@ -410,15 +424,44 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
       : []),
     ...buildWorkspaceMemoryPromptSection(memoryParams),
   ];
+  const confinedRead = params.fsWorkspaceOnly || params.fsStrictWorkspaceRoot;
+  const reachableReferencePath = (referencePath?: string) => {
+    const trimmed = referencePath?.trim();
+    if (!trimmed || isMinimal || sandboxedRuntime || !confinedRead || hasExec) {
+      return referencePath;
+    }
+    const root = params.fsReadRoot?.trim() || runtimeCwd;
+    try {
+      const selected = resolveHostWorkspaceRoot(root, trimmed, params.fsStrictWorkspaceRoot);
+      return isPathInside(canonicalPath(selected), canonicalPath(trimmed))
+        ? referencePath
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  const docsPath = reachableReferencePath(params.docsPath);
+  const sourcePath = reachableReferencePath(params.sourcePath);
+  const deferredRead = !params.codeModeActive && availableTools.has("read");
+  const bundledDocsRead =
+    visibleTools.has("read") || (deferredRead && params.deferredToolsDirectlyCallable)
+      ? `use \`${readToolName}\` on openclaw-docs://index`
+      : params.codeModeActive && visibleTools.has("exec") && availableTools.has("read")
+        ? 'call `read({ path: "openclaw-docs://index" })` inside `exec`'
+        : deferredRead && visibleTools.has(TOOL_CALL_RAW_TOOL_NAME)
+          ? `call \`${TOOL_CALL_RAW_TOOL_NAME}\` with \`{"id":"read","args":{"path":"openclaw-docs://index"}}\``
+          : undefined;
   const docsSection = isMinimal
     ? []
     : buildDocumentationSection({
-        docsPath: params.docsPath,
-        sourcePath: params.sourcePath,
+        docsPath,
+        sourcePath,
         readToolName:
           visibleTools.has("read") || promptSurface === "cli_backend" ? readToolName : undefined,
         availableTools,
-        sandboxed: sandboxedRuntime,
+        bundledDocsRead,
+        localDocsUnavailable:
+          sandboxedRuntime || (Boolean(confinedRead) && !hasExec && !docsPath?.trim()),
       });
   const workspaceNotes = normalizeStringEntries(params.workspaceNotes);
 
