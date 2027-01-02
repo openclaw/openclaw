@@ -122,6 +122,24 @@ export function createSessionTranscriptTurnKernel(
       const commit = () => {
         let result: SqliteExpectedSessionTranscriptTurnResult;
         validateSelected?.(fresh, resolved);
+        const expected = options.expectedRequestedRow;
+        if (expected) {
+          const source =
+            expected.sessionKey === resolved.sessionKey
+              ? fresh
+              : readQualifiedSessionEntryRow(transactionDb, requested.agentId, expected.sessionKey);
+          if (
+            source?.entry?.sessionId !== options.expectedSessionId ||
+            (expected.lifecycleRevision !== undefined &&
+              (source.entry.lifecycleRevision ?? null) !== expected.lifecycleRevision)
+          ) {
+            return {
+              result: resultForTarget(
+                sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile),
+              ),
+            };
+          }
+        }
         const currentEntry = resolveExpectedEntry(fresh);
         if (!currentEntry) {
           result = sqliteSessionTranscriptTurnRebound(fresh, options.sessionFile);

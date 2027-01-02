@@ -6,7 +6,12 @@ import {
   type ErrorShape,
   type HumanMention,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { isAgentRunResetAbortReason } from "../../agents/run-termination.js";
 import { resolveSessionWorkStartError } from "../../config/sessions.js";
+import {
+  SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
+  SessionWorkStartChangedError,
+} from "../../config/sessions/lifecycle.js";
 import type { SessionTranscriptTurnPersistOptions } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { captureSessionEntryView } from "../../config/sessions/session-entry-view.js";
@@ -36,6 +41,8 @@ import type { GatewayRequestContext } from "./types.js";
 export type GatewayAssistantInjection = {
   sessionKey: string;
   agentId?: string;
+  sessionId?: string;
+  expectedLifecycleRevision?: string | null;
   expectedTarget?: {
     agentId: string;
     storePath: string;
@@ -57,12 +64,25 @@ export type GatewayAssistantInjectionContext = Pick<
   "getRuntimeConfig" | "broadcast" | "nodeSendToSession"
 >;
 
+export const hasChatInjectFence = (
+  params: Pick<GatewayAssistantInjection, "sessionId" | "expectedLifecycleRevision">,
+) => params.sessionId !== undefined || params.expectedLifecycleRevision !== undefined;
+
+export const chatInjectSessionChangedError = (sessionKey: string) =>
+  errorShape(
+    ErrorCodes.INVALID_REQUEST,
+    `Session "${sessionKey}" changed. Re-read the session before choosing where to inject.`,
+    { details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON } },
+  );
+
 export async function injectGatewayAssistantMessage(
   context: GatewayAssistantInjectionContext,
   params: GatewayAssistantInjection,
   sessionMutationCommitGuard?: () => void,
 ): Promise<Result<{ messageId: string; replayed?: true }, ErrorShape>> {
   const rawSessionKey = params.sessionKey;
+  const hasFence = hasChatInjectFence(params);
+  const changedError = () => chatInjectSessionChangedError(rawSessionKey);
   const agentIdOverride = normalizeOptionalString(params.agentId);
   const cfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedSessionAgentId(cfg, rawSessionKey, agentIdOverride);
@@ -92,7 +112,10 @@ export async function injectGatewayAssistantMessage(
               databaseIdentity: `file:${target.capturedReadSource.databaseIdentity}`,
               sessionKey: target.canonicalKey,
               entry: selected,
-              matches: (_before, after) => after?.sessionId === selected?.sessionId,
+              matches: (_before, after) =>
+                after?.sessionId === selected?.sessionId &&
+                (params.expectedLifecycleRevision === undefined ||
+                  after?.lifecycleRevision === selected?.lifecycleRevision),
             });
           }
         },
@@ -110,6 +133,14 @@ export async function injectGatewayAssistantMessage(
   ) {
     retained?.release();
     return err(errorShape(ErrorCodes.INVALID_REQUEST, "session changed"));
+  }
+  if (
+    (params.sessionId !== undefined && params.sessionId !== sessionId) ||
+    (params.expectedLifecycleRevision !== undefined &&
+      params.expectedLifecycleRevision !== (entry?.lifecycleRevision ?? null))
+  ) {
+    retained?.release();
+    return err(changedError());
   }
   if (!sessionId || !storePath) {
     retained?.release();
@@ -133,12 +164,22 @@ export async function injectGatewayAssistantMessage(
         sessionMutationCommitGuard?.();
         const current = retained?.readCurrent();
         if (retained && !current) {
+          if (hasFence) {
+            throw new SessionWorkStartChangedError();
+          }
           throw new Error(formatSessionWorkStartChange(sessionKey, "session replaced or removed"));
         }
         const latestEntry = isIncognitoSessionKey(sessionKey)
           ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions).entry
           : (current?.entry ?? entry);
-        if (latestEntry?.sessionId !== sessionId) {
+        if (
+          latestEntry?.sessionId !== sessionId ||
+          (params.expectedLifecycleRevision !== undefined &&
+            (latestEntry?.lifecycleRevision ?? null) !== params.expectedLifecycleRevision)
+        ) {
+          if (hasFence) {
+            throw new SessionWorkStartChangedError();
+          }
           throw new Error(
             formatSessionWorkStartChange(
               sessionKey,
@@ -167,6 +208,15 @@ export async function injectGatewayAssistantMessage(
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
+          ...(hasFence
+            ? {
+                expectedSessionId: sessionId,
+                expectedRequestedRow: {
+                  sessionKey,
+                  lifecycleRevision: params.expectedLifecycleRevision,
+                },
+              }
+            : {}),
           storePath,
           agentId,
           config: cfg,
@@ -176,11 +226,20 @@ export async function injectGatewayAssistantMessage(
       admission.release();
     }
   } catch (error) {
+    if (
+      hasFence &&
+      (error instanceof SessionWorkStartChangedError || isAgentRunResetAbortReason(error))
+    ) {
+      return err(changedError());
+    }
     return err(errorShape(ErrorCodes.INVALID_REQUEST, formatForLog(error)));
   } finally {
     retained?.release();
   }
   if (!appended.ok || !appended.messageId || !appended.message) {
+    if (hasFence && appended.error === "session-rebound") {
+      return err(changedError());
+    }
     return err(
       errorShape(
         ErrorCodes.UNAVAILABLE,

@@ -398,8 +398,14 @@ have succeeded: check the branch and pull request before retrying. See
 `chat.history` returns display-ready messages without control tokens, text tool calls, or
 `NO_REPLY`-only answers. User text is never hidden.
 
-`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation;
-without model details, load `models.list`.
+`chat.inject` (`operator.admin`) adds a message to the transcript. To target the session you
+selected, pass `sessionId` and `expectedLifecycleRevision` from `chat.history.sessionInfo`. Use
+`null` if the revision was absent. A reset can keep the same ID and change the revision.
+If either value has changed, the request fails with `details.reason: "session-changed"`. Read
+the session again and confirm the destination before retrying. Omitting both fields keeps
+the existing unconditional behavior.
+
+`chat.startup` opens a conversation; without model details, load `models.list`.
 
 Pages hold up to 512 KiB of messages by default; `maxBytes` sets 1 KiB to 6 MiB. Empty
 thinking steps can exceed `limit`. Send one as `cursor` instead of `offset` or `messageId`:

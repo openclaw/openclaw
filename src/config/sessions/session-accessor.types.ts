@@ -329,6 +329,10 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionId?: string;
   initialSessionEntry?: SessionEntry;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
+  expectedRequestedRow?: {
+    sessionKey: string;
+    lifecycleRevision?: SessionLifecycleRevisionExpectation;
+  };
   expectedWriterRunId?: SessionTranscriptTurnExpectedState["expectedWriterRunId"];
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;

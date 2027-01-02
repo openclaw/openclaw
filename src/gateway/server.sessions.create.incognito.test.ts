@@ -229,6 +229,38 @@ test("createGatewaySession rechecks admin scope after incognito inheritance reso
   }
 });
 
+test("chat.inject reports a reset incognito session to callers that name its version", async () => {
+  await createSessionStoreDir();
+  const { ws } = await openClient({ scopes: ["operator.admin"] });
+  try {
+    const { key: sessionKey } = await createSession({ incognito: true }, ws);
+    const history = await rpcReq<{
+      sessionInfo?: { sessionId?: string; lifecycleRevision?: string };
+    }>(ws, "chat.history", { sessionKey });
+    const selected = {
+      sessionId: requireNonEmptyString(history.payload?.sessionInfo?.sessionId, "session id"),
+      expectedLifecycleRevision: history.payload?.sessionInfo?.lifecycleRevision ?? null,
+    };
+    const inject = (fence: Record<string, unknown>) =>
+      rpcReq(ws, "chat.inject", { sessionKey, message: "late note", ...fence });
+    expect(await inject(selected)).toMatchObject({ ok: true });
+
+    expect(await rpcReq(ws, "sessions.reset", { key: sessionKey })).toMatchObject({ ok: true });
+    for (const fence of [selected, { sessionId: selected.sessionId }]) {
+      expect(await inject(fence)).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", details: { reason: "session-changed" } },
+      });
+    }
+    const keyOnly = await inject({});
+    expect(keyOnly).toMatchObject({ ok: false, error: { message: "session not found" } });
+    expect(keyOnly.error).not.toHaveProperty("details");
+  } finally {
+    ws.close();
+    closeIncognitoSessions();
+  }
+});
+
 test("incognito operator RPCs treat identityless connections as owner-equivalent", async () => {
   testState.agentsConfig = { entries: { main: {} } };
   const { dir } = await createSessionStoreDir();
