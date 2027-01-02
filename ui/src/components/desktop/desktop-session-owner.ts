@@ -72,14 +72,19 @@ function attachedEnvironment(status: SessionStatus): EnvironmentSummary | undefi
   return status.attachment !== null && !status.closed ? status.environment : undefined;
 }
 
+function sandboxEnvironment(
+  { sandboxBrowser }: SessionStatus,
+  sessionId: string,
+): EnvironmentSummary | undefined {
+  return sandboxBrowser?.sessionId === sessionId ? sandboxBrowser.environment : undefined;
+}
+
 async function findSandboxBrowser(
   client: GatewayBrowserClient,
   session: Extract<DesktopTarget, object>,
 ): Promise<EnvironmentSummary | undefined> {
-  const { sandboxBrowser } = await readSessionStatus(client, session, {
-    includeSandboxBrowser: true,
-  });
-  return sandboxBrowser?.sessionId === session.sessionId ? sandboxBrowser.environment : undefined;
+  const status = await readSessionStatus(client, session, { includeSandboxBrowser: true });
+  return sandboxEnvironment(status, session.sessionId);
 }
 
 export class DesktopSessionOwner {
@@ -397,11 +402,20 @@ export class DesktopSessionOwner {
           return { target: attached };
         }
         const [primary] = await requestDesktopEnvironments(client, "gateway");
-        const findOtherSource = () => findSandboxBrowser(client, selected);
         if (primary?.desktop) {
-          return { target: primary, findOtherSource };
+          return { target: primary, findOtherSource: () => findSandboxBrowser(client, selected) };
         }
-        return { target: (await findOtherSource()) ?? primary ?? "gateway" };
+        const latest = await readSessionStatus(client, selected, { includeSandboxBrowser: true });
+        if (latest.attachment !== null && latest.attachment.sessionId !== selected.sessionId) {
+          return { target: null };
+        }
+        return {
+          target:
+            attachedEnvironment(latest) ??
+            sandboxEnvironment(latest, selected.sessionId) ??
+            primary ??
+            "gateway",
+        };
       },
       isCurrent,
     };

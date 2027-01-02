@@ -89,6 +89,23 @@ describe("Docker source namespace", () => {
     expect(execContainer).toHaveBeenCalledTimes(4);
   });
 
+  it.each([
+    [undefined, 5_000],
+    [0, 5_000],
+    [45_000, 45_000],
+  ])("gives Docker the configured mount check limit (%s ms)", async (configured, expected) => {
+    vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "sandbox.mount-inspect": configured }));
+    const deadline = new AbortController().signal;
+    using timeout = vi.spyOn(AbortSignal, "timeout");
+    timeout.mockReturnValueOnce(deadline);
+    await resolveNamespace();
+    expect(timeout.mock.calls).toEqual([[expected]]);
+    expect(vi.mocked(execContainer).mock.calls.map((call) => call[2]?.signal)).toEqual([
+      deadline,
+      deadline,
+    ]);
+  });
+
   it("sets standalone script mode inside docker exec", async () => {
     vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
     await resolveNamespace();

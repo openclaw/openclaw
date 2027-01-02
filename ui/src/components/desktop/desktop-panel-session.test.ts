@@ -171,12 +171,14 @@ describe("session desktop connection", () => {
   );
 
   it.each([
-    { status: "starting", shown: "Starting your device" },
-    { status: "error", shown: "Worker failed to start" },
-    { status: "available", shown: "This desktop is unavailable" },
+    { status: "starting", shown: "Starting your device", attachesLate: false },
+    { status: "error", shown: "Worker failed to start", attachesLate: false },
+    { status: "available", shown: "This desktop is unavailable", attachesLate: false },
+    { status: "starting", shown: "Starting your device", attachesLate: true },
+    { status: "error", shown: "Worker failed to start", attachesLate: true },
   ] as const)(
-    "keeps an open $status worker without a desktop as the source",
-    async ({ status, shown }) => {
+    "keeps an open $status worker without a desktop as the source (attaches late: $attachesLate)",
+    async ({ status, shown, attachesLate }) => {
       const worker = {
         ...desktopEnvironment,
         status,
@@ -195,18 +197,18 @@ describe("session desktop connection", () => {
           : {}),
       } satisfies EnvironmentSummary;
       const request = requests({
-        "environments.session.status": () => ({
-          attachment: { sessionId: "current-session" },
-          closed: false,
-          environment: worker,
-        }),
+        "environments.session.status": (params) =>
+          attachesLate && !params?.includeSandboxBrowser
+            ? { attachment: null }
+            : { attachment: { sessionId: "current-session" }, closed: false, environment: worker },
+        "environments.status": () => ({ id: "gateway", type: "local", status: "available" }),
       });
       const { panel, connect } = await mount(request, {
         requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
       });
       await waitForSolid(() => expect(panel.textContent).toContain(shown));
-      expect(rpcCalls(request, "environments.session.status")).toHaveLength(1);
-      expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+      expect(rpcCalls(request, "environments.session.status")).toHaveLength(attachesLate ? 2 : 1);
+      expect(rpcCalls(request, "environments.status")).toHaveLength(attachesLate ? 1 : 0);
       expect(connect).not.toHaveBeenCalled();
     },
   );
