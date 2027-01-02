@@ -95,7 +95,7 @@ defineDiscordVoiceTests((h) => {
         await h.startTranscripts(manager, vi.fn(), sessionId, "1001", "primary"),
       ).toMatchObject({ ok: true, session: { title: "Planning room" } });
       if (sessionId === "first") {
-        expect(client.fetchChannel).toHaveBeenCalledExactlyOnceWith("1001");
+        expect(client.fetchChannel.mock.calls).toEqual([["1001"], ["1001"]]);
       }
       await h.stopTranscripts(sessionId, "1001", "primary");
     }

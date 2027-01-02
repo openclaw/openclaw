@@ -36,9 +36,9 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESTART_NOTICE = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
-  "OpenClaw did not resume this run after the Gateway restarted. " +
-  "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
-  "Send a new message to start the task with your current permissions.";
+  "OpenClaw did not resume this run after the Gateway restarted, because " +
+  "the permissions it ran with were not saved. " +
+  "Send your message again to run it with your current permissions.";
 
 async function readCohortHistory(
   client: Pick<GatewayClient, "request">,

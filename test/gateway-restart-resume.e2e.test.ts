@@ -49,9 +49,9 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const RESUME = "The Gateway restarted while you were working.";
 const MISSING_REQUESTER_NOTICE =
-  "OpenClaw did not resume this run after the Gateway restarted. " +
-  "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
-  "Send a new message to start the task with your current permissions.";
+  "OpenClaw did not resume this run after the Gateway restarted, because " +
+  "the permissions it ran with were not saved. " +
+  "Send your message again to run it with your current permissions.";
 const SHELL_CHECKPOINT = "no saved terminal result";
 const shellCases = [
   { cycle: 30, effect: "committed", expected: "Verified the file; no repeat." },
