@@ -256,12 +256,12 @@ function readStoredDeviceIdentity(storage: Storage | null): StoredIdentity | nul
   return null;
 }
 
-export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
+export async function loadOrCreateDeviceIdentity(signal?: AbortSignal): Promise<DeviceIdentity> {
   let started = false;
   try {
     const locks = globalThis.navigator?.locks;
     if (locks) {
-      return await locks.request(DEVICE_IDENTITY_STORAGE_KEY, () => {
+      return await locks.request(DEVICE_IDENTITY_STORAGE_KEY, signal ? { signal } : {}, () => {
         started = true;
         return loadOrCreateDeviceIdentityUnlocked();
       });
@@ -271,6 +271,7 @@ export async function loadOrCreateDeviceIdentity(): Promise<DeviceIdentity> {
       throw error;
     }
   }
+  signal?.throwIfAborted();
   return loadOrCreateDeviceIdentityUnlocked();
 }
 
