@@ -517,24 +517,32 @@ describe("capacity withdrawals", () => {
     await h.run();
     assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
   });
-  it("distinguishes a prior unmerged attempt from merged work", async () => {
-    const h = withdrawal();
-    for (const n of [1, 2]) {
-      h.rows.get(n).timeline.push({
-        event: "cross-referenced",
-        source: {
-          issue: {
-            node_id: "prior",
-            state: "closed",
-            closed_at: at(1),
-            pull_request: { merged_at: n === 1 ? null : at(1) },
+  for (const [name, merged, updated] of [
+    ["merged work", at(1), at(1)],
+    ["a recent reference", null, at(5)],
+    ["missing timing", null, null],
+  ]) {
+    it("distinguishes a prior unmerged attempt from " + name, async () => {
+      const h = withdrawal();
+      for (const n of [1, 2]) {
+        h.rows.get(n).timeline.push({
+          event: "cross-referenced",
+          created_at: at(1),
+          updated_at: n === 1 ? at(1) : updated,
+          source: {
+            issue: {
+              node_id: "prior",
+              state: "closed",
+              closed_at: at(2),
+              pull_request: { merged_at: n === 1 ? null : merged },
+            },
           },
-        },
-      });
-    }
-    await h.run();
-    assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
-  });
+        });
+      }
+      await h.run();
+      assert.deepEqual(h.writes, [{ kind: "comment", number: 1 }]);
+    });
+  }
   it("recovers a lost response without repeating the first write", async () => {
     const h = withdrawal();
     h.onComment = () => {

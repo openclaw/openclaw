@@ -462,12 +462,13 @@ function otherProposal(timeline, pr) {
     if (!source.pull_request || source.node_id === pr.node_id) {
       return false;
     }
-    const closed = time(source.closed_at);
+    const earlier = (value) => time(value) > 0 && time(value) < time(pr.created_at);
     return (
       source.state !== "closed" ||
       source.pull_request.merged_at !== null ||
-      !closed ||
-      closed >= time(pr.created_at)
+      !earlier(source.closed_at) ||
+      !earlier(entry.created_at) ||
+      !earlier(entry.updated_at)
     );
   });
 }
