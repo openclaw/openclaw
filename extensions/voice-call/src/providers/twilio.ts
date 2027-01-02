@@ -249,7 +249,10 @@ export class TwilioProvider implements VoiceCallProvider {
         turnToken: turnTokenFromQuery,
         amdCallback: normalizeOptionalString(ctx.query?.type) === "amd",
       });
-      if (ctx.query?.flow === "listen" && event?.type === "call.answered") {
+      if (
+        (ctx.query?.flow === "listen" || ctx.query?.dtmfToken) &&
+        event?.type === "call.answered"
+      ) {
         event = null;
       }
 
@@ -603,9 +606,11 @@ export class TwilioProvider implements VoiceCallProvider {
   }
 
   async sendDtmf(input: SendDtmfInput): Promise<void> {
+    const redirectUrl = new URL(this.requireCallWebhookUrl(input.providerCallId));
+    redirectUrl.searchParams.set("dtmfToken", crypto.randomUUID());
     await this.updateLiveCallTwiml(
       input.providerCallId,
-      generateDtmfRedirectTwiml(input.digits, this.requireCallWebhookUrl(input.providerCallId)),
+      generateDtmfRedirectTwiml(input.digits, redirectUrl.toString()),
       "sendDtmf",
     );
   }
