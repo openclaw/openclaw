@@ -1,5 +1,6 @@
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
+import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { createChannelIngressDrainOwner } from "./ingress-drain.js";
 import { appendIngressWithRetry } from "./ingress-monitor-tasks.js";
@@ -139,13 +140,14 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
           const ackSettled = createDeferredCore();
           try {
             const freshClaim = admitted.freshClaim;
-            options.runIdleDispatch(() =>
+            const rootWork = captureGatewayRootWorkAdmissionContinuationScope();
+            const dispatch = () =>
               idleDrain.dispatchClaimed(
                 freshClaim,
                 ackSettled.promise,
                 options.reuseAdmissionFactsForFreshClaims ? facts.laneKey : undefined,
-              ),
-            );
+              );
+            options.runIdleDispatch(() => (rootWork ? rootWork.runSync(dispatch) : dispatch()));
             releaseDispatch = () => {
               ackSettled.resolve();
               options.scheduleDrainIdleWake(idleDrain);

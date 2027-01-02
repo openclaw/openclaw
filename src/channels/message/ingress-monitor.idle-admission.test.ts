@@ -10,7 +10,13 @@ import {
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
-import { tryBeginGatewaySuspendAdmission } from "../../process/gateway-work-admission.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getActiveGatewayRootWorkHolders,
+  resetGatewayWorkAdmission,
+  tryBeginGatewayRootWorkAdmission,
+  tryBeginGatewaySuspendAdmission,
+} from "../../process/gateway-work-admission.js";
 import { INGRESS_CLAIM_LEASE_MS } from "./ingress-claim-owner.js";
 import { createChannelIngressMonitor } from "./ingress-monitor.js";
 import {
@@ -140,6 +146,77 @@ describe("idle ingress admission", () => {
           await admission;
         }
       });
+    },
+  );
+
+  it.each([false, true])(
+    "retains admitted webhook root work across detached fresh-claim dispatch (plugin=%s)",
+    async (plugin) => {
+      resetGatewayWorkAdmission();
+      try {
+        await withQueue(async ({ queue, deliver, track }) => {
+          const instance = plugin ? createOwnedTestInstance("webhook-ingress-owner") : undefined;
+          const turn = new AsyncLocalStorage<string>();
+          const targetA = {
+            agentId: "main",
+            sessionId: "A",
+            sessionKey: "agent:main:a",
+            storePath: "/tmp/webhook-ingress-sessions.json",
+          };
+          const targetB = { ...targetA, sessionId: "B", sessionKey: "agent:main:b" };
+          const deliverStarted = createDeferred();
+          const releaseDelivery = createDeferred();
+          let trackedInsideDelivery = false;
+          deliver.mockImplementation(async (_event, lifecycle, claim) => {
+            expect(turn.getStore()).toBeUndefined();
+            expect(ownedTranscriptWriteContext.getStore()).toBeUndefined();
+            expect(getPluginRuntimeGatewayRequestScope()?.pluginId).toBe(instance?.pluginId);
+            expect(claim.attempts).toBe(0);
+            assertOwnedTranscriptWriteCommit(targetB);
+            trackedInsideDelivery =
+              getActiveGatewayRootWorkCount({ excludeCurrent: true }) <
+              getActiveGatewayRootWorkCount();
+            deliverStarted.resolve();
+            await releaseDelivery.promise;
+            await lifecycle.onAdopted();
+          });
+          const makeMonitor = () => createMonitor(queue, deliver, { pollIntervalMs: 60_000 });
+          const monitor = await track(instance ? instance.run(makeMonitor) : makeMonitor());
+          const webhook = tryBeginGatewayRootWorkAdmission("http:webhook");
+          expect(webhook).not.toBeNull();
+          try {
+            await webhook!.run(() =>
+              turn.run("webhook-request", () =>
+                withOwnedSessionTranscriptWrites(
+                  {
+                    sessionTarget: targetA,
+                    assertCommitAllowed: () => {},
+                    withTranscriptWrite: async (write) => await write(),
+                  },
+                  async () => {
+                    await monitor.admit(raw);
+                  },
+                ),
+              ),
+            );
+            webhook!.release();
+            await deliverStarted.promise;
+            expect(trackedInsideDelivery).toBe(true);
+            expect(getActiveGatewayRootWorkCount()).toBe(1);
+            expect(getActiveGatewayRootWorkHolders()).toEqual(["http:webhook"]);
+            releaseDelivery.resolve();
+            await monitor.waitForIdle();
+            expect(deliver).toHaveBeenCalledOnce();
+            expect(getActiveGatewayRootWorkCount()).toBe(0);
+            expect(await queue.enqueue(raw.id, payload)).toMatchObject({ kind: "completed" });
+          } finally {
+            releaseDelivery.resolve();
+            webhook?.release();
+          }
+        });
+      } finally {
+        resetGatewayWorkAdmission();
+      }
     },
   );
 
