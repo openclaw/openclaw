@@ -33,6 +33,7 @@ import {
 import { formatUpdateFailureFact } from "../infra/update-failure-facts-format.js";
 import { createUpdateErrorFact, createUpdateFailureFact } from "../infra/update-failure-facts.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
+import { withUninspectedPluginWarningScope } from "../plugins/discovery-availability.js";
 import { withPluginLoadDiagnostics } from "../plugins/load-diagnostics.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
 import { resolveCommandProcessSignal, withCommandProcessScope } from "../process/exec-spawn.js";
@@ -109,25 +110,27 @@ export async function runDoctorHealthFlow(
         }
       }
       const resultPath = process.env[UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]?.trim();
-      return withPluginLoadDiagnostics((diagnostics) => {
-        const runDoctor = (capture = getUpdateDoctorConfigCapture()) =>
-          runDoctorHealthFlowWithResult(
-            (selectedRuntime, code) => {
-              requestedExit = () => startup.exitDoctorHealthFlow(selectedRuntime, code);
-            },
-            runtime,
-            options,
-            preparedPreflight,
-            diagnostics,
-            capture ? { resultPath, capture } : undefined,
-            writeAuthority,
-            resumeCapture,
-            preCaptureRehearsalRoot,
-          );
-        return resultPath
-          ? captureUpdateDoctorConfigWrites(resolveConfigPath(), runDoctor, writeAuthority)
-          : runDoctor();
-      });
+      return withUninspectedPluginWarningScope(() =>
+        withPluginLoadDiagnostics((diagnostics) => {
+          const runDoctor = (capture = getUpdateDoctorConfigCapture()) =>
+            runDoctorHealthFlowWithResult(
+              (selectedRuntime, code) => {
+                requestedExit = () => startup.exitDoctorHealthFlow(selectedRuntime, code);
+              },
+              runtime,
+              options,
+              preparedPreflight,
+              diagnostics,
+              capture ? { resultPath, capture } : undefined,
+              writeAuthority,
+              resumeCapture,
+              preCaptureRehearsalRoot,
+            );
+          return resultPath
+            ? captureUpdateDoctorConfigWrites(resolveConfigPath(), runDoctor, writeAuthority)
+            : runDoctor();
+        }),
+      );
     });
   const { withPluginGenerationSourceCustody } =
     await import("../plugins/plugin-generation-source-lookup.js");

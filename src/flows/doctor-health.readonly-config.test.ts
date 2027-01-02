@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import { readWorkspaceStateSnapshot } from "../agents/workspace-state-store.js";
 import * as configFlow from "../commands/doctor-config-flow.js";
 import { loadGatewayStartupConfigSnapshot } from "../gateway/server-startup-config-helpers.js";
+import { captureDoctorContractWarningsAsync } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   runInitialConfigWriteHealth,
@@ -89,3 +90,66 @@ it.each([false, true])(
     );
   },
 );
+
+it("keeps the unavailable plugin load path warning scope open through doctor config writes", async () => {
+  await withOpenClawTestState(
+    {
+      scenario: "minimal",
+      env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+    },
+    async (state) => {
+      mocks.emulateNativeInstall = false;
+      fs.writeFileSync(state.path("package.json"), '{"name":"openclaw"}');
+      mocks.packageRoot.mockReturnValue(state.root);
+      const missingFirst = state.path("missing-plugin-a");
+      const missingSecond = state.path("missing-plugin-b");
+      await state.writeConfig({
+        gateway: { mode: "local", auth: { mode: "none" } },
+        plugins: {
+          load: { paths: [missingFirst, missingSecond] },
+          entries: { "fixture-missing": { enabled: true, config: { authored: "preserve me" } } },
+        },
+        tools: { exec: { safeBins: ["synthetic-filter"] } },
+      });
+      fs.mkdirSync(state.workspaceDir, { recursive: true });
+      const configSpy = vi
+        .spyOn(configFlow, "loadAndMaybeMigrateDoctorConfig")
+        .mockImplementation(actualConfigFlow.loadAndMaybeMigrateDoctorConfig);
+      mocks.runContributions.mockImplementation(async (ctx) => {
+        await runInitialConfigWriteHealth(ctx);
+        await runWriteConfigHealth(ctx);
+      });
+      const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+      try {
+        const { warnings } = await captureDoctorContractWarningsAsync(() =>
+          runDoctorHealthFlow(runtime, { repair: true, nonInteractive: true }),
+        );
+        expect(warnings).toEqual([
+          `Configured plugin load path is unavailable: ${missingFirst}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+          `Configured plugin load path is unavailable: ${missingSecond}. Uninspected plugin configuration is preserved. Restore access to the path, then run \`openclaw doctor --fix\`.`,
+        ]);
+        const updated: unknown = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
+        expect(updated).toMatchObject({
+          plugins: {
+            load: { paths: [missingFirst, missingSecond] },
+            entries: {
+              "fixture-missing": {
+                enabled: true,
+                config: { authored: "preserve me" },
+              },
+            },
+          },
+          tools: {
+            exec: {
+              safeBinProfiles: {
+                "synthetic-filter": { maxPositional: 0 },
+              },
+            },
+          },
+        });
+      } finally {
+        configSpy.mockRestore();
+      }
+    },
+  );
+});

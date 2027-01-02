@@ -3,10 +3,12 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import "../../../test-utils/prepare-compiled-subprocesses.js";
 import type { OpenClawConfig } from "../../../config/types.js";
-import { resetLogger, setLoggerOverride } from "../../../logging/logger.js";
-import { loggingState } from "../../../logging/state.js";
+import type * as PluginDiscovery from "../../../plugins/discovery.js";
 import type { PluginDoctorConfigContracts } from "../../../plugins/doctor-contract-registry.js";
-import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
+import {
+  captureDoctorContractWarnings,
+  createPluginDoctorConfigContractsFixture,
+} from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 import type * as ChannelLegacyMigrate from "./channel-legacy-config-migrate.js";
 
 const applyPreparedCompatibility = vi.hoisted(() =>
@@ -27,46 +29,12 @@ vi.mock("../../../channels/plugins/doctor-contract-api.js", () => ({
 vi.mock("../../../channels/plugins/bootstrap-registry.js", () => ({ getBootstrapChannelPlugin }));
 
 let applyChannelDoctorCompatibilityMigrations: typeof ChannelLegacyMigrate.applyChannelDoctorCompatibilityMigrations;
+let pluginDiscovery: typeof PluginDiscovery;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-function captureDoctorContractWarnings<T>(run: () => T): { result: T; warnings: string[] } {
-  setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
-  const consoleSink = loggingState.rawConsole ?? console;
-  const warnSpy = vi.spyOn(consoleSink, "warn").mockImplementation(() => undefined);
-  try {
-    const result = run();
-    const warnings = warnSpy.mock.calls.flatMap(([value]) => {
-      const text = String(value).trim();
-      if (!text) {
-        return [];
-      }
-      try {
-        const record: unknown = JSON.parse(text);
-        if (
-          typeof record === "object" &&
-          record !== null &&
-          "level" in record &&
-          "subsystem" in record &&
-          "message" in record &&
-          record.level === "warn" &&
-          record.subsystem === "plugins/doctor-contracts" &&
-          typeof record.message === "string"
-        ) {
-          return [record.message];
-        }
-      } catch {}
-      return [];
-    });
-    return { result, warnings };
-  } finally {
-    warnSpy.mockRestore();
-    setLoggerOverride(null);
-    resetLogger();
-  }
-}
 
 beforeAll(async () => {
   vi.resetModules();
+  pluginDiscovery = await import("../../../plugins/discovery.js");
   ({ applyChannelDoctorCompatibilityMigrations } =
     await import("./channel-legacy-config-migrate.js"));
 });
@@ -208,14 +176,20 @@ describe("bundled channel legacy config migrations", () => {
       channels: { slack: { heartbeat: { showOk: true } } },
     };
 
-    const { result, warnings } = captureDoctorContractWarnings(() =>
-      applyChannelDoctorCompatibilityMigrations(config, {
-        pluginCompatibility: skippedContracts,
-      }),
-    );
+    const discoverSpy = vi.spyOn(pluginDiscovery, "discoverConfiguredPluginLoadPaths");
+    try {
+      const { result, warnings } = captureDoctorContractWarnings(() =>
+        applyChannelDoctorCompatibilityMigrations(config, {
+          pluginCompatibility: skippedContracts,
+        }),
+      );
 
-    expect(warnings).toEqual([]);
-    expect(result).toEqual({ next: config, changes: [] });
+      expect(discoverSpy).not.toHaveBeenCalled();
+      expect(warnings).toEqual([]);
+      expect(result).toEqual({ next: config, changes: [] });
+    } finally {
+      discoverSpy.mockRestore();
+    }
   });
 
   it("warns once per distinct missing load path when pluginContracts is disabled", () => {

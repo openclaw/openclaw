@@ -185,6 +185,18 @@ export function findUninspectedPluginDiagnostic(diagnostics: readonly PluginDiag
   return diagnostics.find((diagnostic) => diagnostic.configDisposition === "preserve");
 }
 
+function uninspectedPluginDiagnosticKey(diagnostic: PluginDiagnostic): string {
+  return `${diagnostic.code ?? ""}\0${diagnostic.source ?? ""}\0${diagnostic.message}`;
+}
+
+function formatUninspectedPluginDiagnosticWarning(diagnostic: PluginDiagnostic): string {
+  const source = diagnostic.source?.trim();
+  if (!source || diagnostic.message.includes(source)) {
+    return diagnostic.message;
+  }
+  return `${diagnostic.message} (${source})`;
+}
+
 function findUninspectedPluginDiagnostics(
   diagnostics: readonly PluginDiagnostic[],
 ): PluginDiagnostic[] {
@@ -194,7 +206,7 @@ function findUninspectedPluginDiagnostics(
     if (diagnostic.configDisposition !== "preserve") {
       continue;
     }
-    const key = `${diagnostic.code ?? ""}\0${diagnostic.source ?? ""}\0${diagnostic.message}`;
+    const key = uninspectedPluginDiagnosticKey(diagnostic);
     if (seen.has(key)) {
       continue;
     }
@@ -215,12 +227,12 @@ export function warnUninspectedPluginDiagnostics(
   }
   const warned = warnedUninspectedPluginMessages.getStore() ?? new Set<string>();
   for (const diagnostic of matches) {
-    const key = `${subsystem}\0${diagnostic.message}`;
+    const key = `${subsystem}\0${uninspectedPluginDiagnosticKey(diagnostic)}`;
     if (warned.has(key)) {
       continue;
     }
     warned.add(key);
-    warn(diagnostic.message);
+    warn(formatUninspectedPluginDiagnosticWarning(diagnostic));
   }
   return matches[0];
 }

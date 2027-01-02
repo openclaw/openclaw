@@ -11,8 +11,7 @@ import {
   recordStartupMigrationWarnings,
 } from "../infra/state-migrations.messages.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
-import { resetLogger, setLoggerOverride } from "../logging/logger.js";
-import { loggingState } from "../logging/state.js";
+import { captureDoctorContractWarningsAsync } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { resolvePluginNpmProjectDir } from "../plugins/install-paths.js";
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../plugins/installed-plugin-index-records.js";
 import {
@@ -42,44 +41,6 @@ async function withStartupHome(run: (home: string) => Promise<void>) {
   return withDoctorConfigPreflightHome((home) =>
     withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () => run(home)),
   );
-}
-
-async function captureDoctorContractWarnings<T>(
-  run: () => Promise<T>,
-): Promise<{ result: T; warnings: string[] }> {
-  setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "json" });
-  const consoleSink = loggingState.rawConsole ?? console;
-  const warnSpy = vi.spyOn(consoleSink, "warn").mockImplementation(() => undefined);
-  try {
-    const result = await run();
-    const warnings = warnSpy.mock.calls.flatMap(([value]) => {
-      const text = String(value).trim();
-      if (!text) {
-        return [];
-      }
-      try {
-        const record: unknown = JSON.parse(text);
-        if (
-          typeof record === "object" &&
-          record !== null &&
-          "level" in record &&
-          "subsystem" in record &&
-          "message" in record &&
-          record.level === "warn" &&
-          record.subsystem === "plugins/doctor-contracts" &&
-          typeof record.message === "string"
-        ) {
-          return [record.message];
-        }
-      } catch {}
-      return [];
-    });
-    return { result, warnings };
-  } finally {
-    warnSpy.mockRestore();
-    setLoggerOverride(null);
-    resetLogger();
-  }
 }
 
 function expectedUnavailableLoadPathWarning(loadPath: string): string {
@@ -376,7 +337,7 @@ it.each([
       };
       const configBytes = await writeJson(configPath, config);
 
-      const { result: ready, warnings } = await captureDoctorContractWarnings(() =>
+      const { result: ready, warnings } = await captureDoctorContractWarningsAsync(() =>
         runStartupConfigPreflight({ gateway: true, observe: false }),
       );
       try {
@@ -402,7 +363,7 @@ it("warns again on consecutive independent gateway startup preflights for same a
           plugins: { load: { paths: [targetPath] } },
         };
         const configBytes = await writeJson(configPath, config);
-        const { result: ready, warnings } = await captureDoctorContractWarnings(() =>
+        const { result: ready, warnings } = await captureDoctorContractWarningsAsync(() =>
           runStartupConfigPreflight({ gateway: true, observe: false }),
         );
         try {
