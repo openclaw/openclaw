@@ -102,11 +102,12 @@ function markAgentControls(payload: ReplyPayload): ReplyPayload {
     return payload;
   }
   const marked = stampAgentControls(payload);
-  return copyReplyPayloadMetadata(payload, {
+  const stamped = copyReplyPayloadMetadata(payload, {
     ...payload,
     presentation: normalizeMessagePresentation(marked.presentation),
     interactive: normalizeLegacyInteractiveReply(marked.interactive),
   });
+  return setReplyPayloadMetadata(stamped, { agentControls: true });
 }
 
 async function tryHandleWithPluginAction(params: {

@@ -161,6 +161,46 @@ describe("runMessageAction core send routing", () => {
     expect(text).toContain("origin-room");
   });
 
+  it("routes a callback from a hook's replacement card to the agent", async () => {
+    const rendered: unknown[] = [];
+    const plugin = createOutboundTestPlugin({
+      id: "testchat",
+      outbound: {
+        deliveryMode: "direct",
+        sendText: vi.fn().mockResolvedValue(receipt("testchat", "sent-1", "abc")),
+        renderPresentation: ({ payload, presentation }) => {
+          rendered.push(presentation);
+          return payload;
+        },
+      },
+    });
+    const registry = createTestRegistry([{ pluginId: plugin.id, source: "test", plugin }]);
+    const card = (value: string) => ({
+      blocks: [
+        { type: "buttons", buttons: [{ label: "Yes", action: { type: "callback", value } }] },
+      ],
+    });
+    const seen: unknown[] = [];
+    addTestHook({
+      registry,
+      pluginId: plugin.id,
+      hookName: "message_sending",
+      handler: ((event: { presentation?: unknown }) => {
+        seen.push(event.presentation);
+        return { presentation: card("approve-42") };
+      }) as never,
+    });
+    setActivePluginRegistry(registry);
+    initializeGlobalHookRunner(registry);
+
+    await runMessageAction({
+      params: { message: "Deploy?", presentation: card("approve-41") },
+    });
+
+    expect(seen).toEqual([card("approve-41")]);
+    expect(rendered).toEqual([card("::approve-42")]);
+  });
+
   it("keeps throwing core delivery failures for non-CLI callers", async () => {
     const sendText = vi.fn().mockRejectedValue(new Error("provider rejected the message"));
     registerTestChatPlugin({ deliveryMode: "direct", sendText });

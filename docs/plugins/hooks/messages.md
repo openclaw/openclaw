@@ -170,12 +170,14 @@ broadcast differently for each target.
 - To remove the card, return one with no title and no blocks: `{ blocks: [] }`. The message
   text is still sent. To keep the card, leave `presentation` out of the result.
 - When the payload has `presentationTextMode: "fallback"`, its text stands in for the card, so it
-  changes with the card. A new card gets new fallback text. Lines that say more than the old
-  card did, such as the reference time in a status reply, stay below it, without the values you
-  took out of the card. Other wording in those lines is not changed: check `event.content`, and
-  return `content` to set the text yourself. Text returned with a card is sent in addition to it,
+  changes with the card. A new card gets new fallback text, made from the new card alone. OpenClaw
+  keeps its own lines that were never in the card below it: the reference time and channel feature
+  line in a status reply, and the reply instructions under a question. To keep other text, read
+  `event.content` and return `content`. Text returned with a card is sent in addition to it,
   including on channels that show only the card for fallback text. Removing the card removes the
   fallback text too, and if nothing else is left, the message is not sent.
+- Callback buttons and menus on a card from the `message` tool go to the agent, including those
+  you add. The event and your card use the plain callback values.
 - You cannot add a card: a returned `presentation` is ignored when the event had none.
 - If the host adds a "From ..." origin marker to a cross-context message, the event
   leaves it out and the host keeps it on the new card. When a channel words the origin

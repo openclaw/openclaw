@@ -18,14 +18,15 @@ import {
   resolveInboundReplyHookTarget,
   toPluginMessageContext,
 } from "../../hooks/message-hook-mappers.js";
+import { stampAgentControls, unstampAgentControls } from "../../interactive/agent-control.js";
 import {
   hasMessagePresentationBlocks,
   normalizeMessagePresentation,
+  renderMessagePresentationFallbackText,
   type MessagePresentation,
 } from "../../interactive/payload.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { rebuildFallbackText } from "./deliver-fallback-text.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
@@ -140,6 +141,13 @@ export function buildProjectedInboundMessageSendingBeforeDeliver(
   });
 }
 
+function mapCard(
+  presentation: MessagePresentation,
+  map: typeof stampAgentControls,
+): MessagePresentation {
+  return normalizeMessagePresentation(map({ presentation }).presentation) ?? presentation;
+}
+
 /**
  * Splits off the host's "From ..." block so a hook sees and replaces only the rest of the card.
  * Only an exact copy of that block is split off; anything else in the card stays editable.
@@ -187,7 +195,11 @@ export async function applyMessageSendingHook(params: {
   }
   try {
     const group = getGroupThreadDispatchContext();
-    const { editable, originBlocks, originIndex } = splitCrossContextOrigin(params.payload);
+    const payloadMetadata = getReplyPayloadMetadata(params.payload);
+    const { editable: card, originBlocks, originIndex } = splitCrossContextOrigin(params.payload);
+    // A hook sees the agent's own callback values; the host marks them again on the card it returns.
+    const editable =
+      card && payloadMetadata?.agentControls ? mapCard(card, unstampAgentControls) : card;
     const content = params.payloadSummary.hookContent ?? params.payloadSummary.text;
     const sendingResult = await params.hookRunner!.runMessageSending(
       {
@@ -236,9 +248,12 @@ export async function applyMessageSendingHook(params: {
         : { [spokenOnly ? "spokenText" : "text"]: sendingResult.content }),
     });
     if (replacement) {
+      const ownedCard = payloadMetadata?.agentControls
+        ? mapCard(replacement, stampAgentControls)
+        : replacement;
       const presentation = {
-        ...replacement,
-        blocks: replacement.blocks.toSpliced(originIndex, 0, ...originBlocks),
+        ...ownedCard,
+        blocks: ownedCard.blocks.toSpliced(originIndex, 0, ...originBlocks),
       };
       const cardChanged = !isDeepStrictEqual(replacement, normalizeMessagePresentation(editable));
       const hookSetText = sendingResult?.content != null;
@@ -262,11 +277,12 @@ export async function applyMessageSendingHook(params: {
           payload.presentationTextMode = params.payload.presentationTextMode;
         }
         if (staleFallback) {
-          payload.text = rebuildFallbackText({
-            text: params.payload.text,
-            before: params.payload.presentation,
-            after: presentation,
-          });
+          payload.text = [
+            renderMessagePresentationFallbackText({ presentation }),
+            payloadMetadata?.presentationTextDetails,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
         }
       }
     }

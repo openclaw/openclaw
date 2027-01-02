@@ -292,6 +292,10 @@ export type ReplyPayloadMetadata = {
   replyDelivery?: ReplyDeliveryContext;
   /** Host-owned "From ..." card block that a card replaced by a message_sending hook must keep. */
   crossContextOriginBlock?: MessagePresentationBlock;
+  /** The card's callback controls belong to the agent, including those a hook puts in its place. */
+  agentControls?: true;
+  /** Lines of fallback text that the card does not have. They stay when a hook replaces the card. */
+  presentationTextDetails?: string;
   replyDeliverySource?: {
     channel: string;
     accountId?: string;

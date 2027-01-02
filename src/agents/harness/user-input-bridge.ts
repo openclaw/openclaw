@@ -1,4 +1,7 @@
-import { markReplyPayloadForSourceSuppressionDelivery } from "../../auto-reply/reply-payload.js";
+import {
+  markReplyPayloadForSourceSuppressionDelivery,
+  setReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { runWithQuestionChannelDeliveries } from "../../infra/question-channel-runtime.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
@@ -201,13 +204,15 @@ export function buildAgentHarnessQuestionPromptPayload(params: {
     new Set(normalizedOptionValues).size === candidateOptionValues.length
       ? candidateOptionValues
       : undefined;
-  return markReplyPayloadForSourceSuppressionDelivery({
-    text: `${prompt}\n\n${questionReplyGuidance(params.questions)}`,
+  const guidance = questionReplyGuidance(params.questions);
+  const payload = markReplyPayloadForSourceSuppressionDelivery({
+    text: `${prompt}\n\n${guidance}`,
     ...(presentation ? { presentation, presentationTextMode: "fallback" as const } : {}),
     channelData: {
       askUser: { questionId: params.questionId, ...(optionValues ? { optionValues } : {}) },
     },
   });
+  return setReplyPayloadMetadata(payload, { presentationTextDetails: guidance });
 }
 
 function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion[]): string {

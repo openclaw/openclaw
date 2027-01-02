@@ -1,5 +1,6 @@
 import { expect } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
+import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { buildStatusReply } from "./commands-status.js";
 import { baseCommandTestConfig, buildCommandTestParams } from "./commands.test-harness.js";
 
@@ -53,6 +54,10 @@ export async function buildKiraStatusReply(cfg: OpenClawConfig) {
       defaultGroupActivation: () => "mention",
     });
     expect(reply).toMatchObject({ presentationTextMode: "fallback" });
+    // A hook that replaces the card keeps only these lines of the text.
+    expect(getReplyPayloadMetadata(reply!)?.presentationTextDetails).toMatch(
+      /^Reference UTC: [-\d]+ [\d:]+ UTC$/m,
+    );
     return reply;
   }
 }

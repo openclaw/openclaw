@@ -280,49 +280,95 @@ describe("message_sending presentation", () => {
       });
     });
 
-    it("keeps status details that the card leaves out when a hook renames the card", async () => {
-      const { text, presentation } = buildStatusMessageParts({
+    const statusReply = () => {
+      const { text, presentation, textDetails } = buildStatusMessageParts({
         modelRefs: statusModelRefs({ provider: "openai", model: "gpt-test" }),
         config: { agents: { defaults: { userTimezone: "UTC" } } },
         agent: { model: "openai/gpt-test" },
         channelFeatureLine: "Rich messages: on",
+        uptimeValue: "3h 12m",
       });
-      const reference = text.split("\n").find((line) => line.startsWith("Reference UTC:"));
+      return setReplyPayloadMetadata<ReplyPayload>(
+        { text, presentation, presentationTextMode: "fallback" },
+        { presentationTextDetails: textDetails },
+      );
+    };
+
+    it("keeps status details that the card leaves out when a hook renames the card", async () => {
+      const input = statusReply();
+      const reference = input.text!.split("\n").find((line) => line.startsWith("Reference UTC:"));
       assert(reference, "Expected a reference time in the status text");
       const entry = await prepareFor(
         "anyone",
         ((event: CardEvent) => ({
           presentation: { ...event.presentation, title: "Renamed status" },
         })) as never,
-        { text, presentation, presentationTextMode: "fallback" },
+        input,
       );
       const lines = entry.payload.text!.split("\n");
       expect(lines[0]).toBe("Renamed status");
-      expect(lines).toContain(reference);
-      expect(lines).toContain("Rich messages: on");
-      expect(entry.payload.text).not.toContain(presentation.title);
+      expect(lines.slice(-2)).toEqual([reference, "Rich messages: on"]);
+      expect(entry.payload.text).not.toContain(input.presentation!.title);
       // Lines the card already covers are not repeated.
       expect(entry.payload.text!.match(/openai\/gpt-test/g)).toHaveLength(1);
       // A channel that can't show the card's table sends this text.
       expect(await renderNatively(entry.payload)).toEqual({ text: entry.payload.text });
     });
 
+    it("drops the local time and uptime with their block and keeps the reference time", async () => {
+      const input = statusReply();
+      expect(input.text).toMatch(/^Current time: /m);
+      expect(input.text).toContain("Uptime: 3h 12m");
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: {
+            ...event.presentation,
+            blocks: event.presentation!.blocks.filter(
+              (block) => block.type !== "context" || !block.text.includes("3h 12m"),
+            ),
+          },
+        })) as never,
+        input,
+      );
+      expect(entry.payload.text).toMatch(/^Reference UTC: /m);
+      expect(entry.payload.text).not.toMatch(/Current time|Uptime|3h 12m/);
+      expect(entry.payload.text).toContain("openai/gpt-test");
+    });
+
     it.each([
-      ["keeps a line the card does not have", "Runner: ci-7", "Runner: ci-7"],
-      [
-        "cuts a replaced link out of a kept line",
-        "Runner ci-7, see https://tracker.example/issue/42.",
-        "Runner ci-7, see .",
-      ],
-      [
-        "keeps a longer link the card does not have",
-        "Log: https://tracker.example/issue/42/log",
-        "Log: https://tracker.example/issue/42/log",
-      ],
-      ["drops a line that only repeats the card", "- **Step 3**", undefined],
-    ])("%s", async (_name, line, kept) => {
+      {
+        name: "number",
+        details: "Reference UTC: 2026-12-27 19:46",
+        before: { title: "Queue", blocks: [{ type: "text" as const, text: "27" }] },
+        after: { title: "Queue", blocks: [{ type: "text" as const, text: "28" }] },
+        text: "Queue\n\n28\n\nReference UTC: 2026-12-27 19:46",
+      },
+      {
+        name: "word",
+        details: "Build host: ci-7",
+        before: { title: "Build", blocks: [] },
+        after: { title: "Release", blocks: [] },
+        text: "Release\n\nBuild host: ci-7",
+      },
+    ])(
+      "keeps a detail that contains a replaced $name",
+      async ({ details, before, after, text }) => {
+        const entry = await prepareFor(
+          "anyone",
+          replaceWith({ presentation: after }),
+          setReplyPayloadMetadata<ReplyPayload>(
+            { text: `old\n${details}`, presentation: before, presentationTextMode: "fallback" },
+            { presentationTextDetails: details },
+          ),
+        );
+        expect(entry.payload.text).toBe(text);
+      },
+    );
+
+    it("does not bring a replaced link back through text that no producer marked", async () => {
       const input = structuredClone(fallback);
-      input.text += `\n${line}`;
+      input.text += "\nRunner ci-7, see https://tracker.example/issue/42.";
       const entry = await prepareFor(
         "anyone",
         ((event: CardEvent) => ({
@@ -330,11 +376,7 @@ describe("message_sending presentation", () => {
         })) as never,
         input,
       );
-      expect(entry.payload.text).toBe(
-        ["Build failed", "Step 3", "https://console.example/42", ...(kept ? [kept] : [])].join(
-          "\n\n",
-        ),
-      );
+      expect(entry.payload.text).toBe("Build failed\n\nStep 3\n\nhttps://console.example/42");
     });
 
     it("does not repeat rebuilt text next to a native card", async () => {
@@ -482,6 +524,58 @@ describe("message_sending presentation", () => {
       expect(seen).toEqual([undefined]);
       expect(entry.messageHookChanged).toBe(false);
       expect(entry.payload.presentation).toEqual({ blocks: [origin] });
+    });
+  });
+
+  describe("with agent-owned controls", () => {
+    const callbackCard = (value: string): MessagePresentation => ({
+      title: "Deploy?",
+      blocks: [
+        { type: "buttons", buttons: [{ label: "Yes", action: { type: "callback", value } }] },
+        { type: "select", options: [{ label: "Later", action: { type: "callback", value } }] },
+      ],
+    });
+    const agentPayload = (): ReplyPayload =>
+      setReplyPayloadMetadata(
+        { text: "Deploy?", presentation: callbackCard("::approve-41") },
+        { agentControls: true },
+      );
+
+    it("routes callbacks on a hook's new card to the agent", async () => {
+      const seen: unknown[] = [];
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => {
+          seen.push(event.presentation);
+          return { presentation: callbackCard("approve-42") };
+        }) as never,
+        agentPayload(),
+      );
+      expect(seen).toEqual([callbackCard("approve-41")]);
+      expect(entry.payload.presentation).toEqual(callbackCard("::approve-42"));
+    });
+
+    it("marks a control that a hook keeps only once", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        ((event: CardEvent) => ({
+          presentation: { ...event.presentation, title: "Ship?" },
+        })) as never,
+        agentPayload(),
+      );
+      expect(entry.payload.presentation).toEqual({
+        ...callbackCard("::approve-41"),
+        title: "Ship?",
+      });
+    });
+
+    it("leaves callbacks alone when the agent does not own the card", async () => {
+      const entry = await prepareFor(
+        "anyone",
+        (() => ({ presentation: callbackCard("approve-42") })) as never,
+        { text: "Deploy?", presentation: callbackCard("approve-41") },
+      );
+      expect(entry.payload.presentation).toEqual(callbackCard("approve-42"));
     });
   });
 
