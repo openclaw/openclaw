@@ -104,9 +104,17 @@ function withSpeech(
 describe("speech with a saved ElevenLabs key", () => {
   afterEach(clearRuntimeConfigSnapshot);
 
-  it.each(["elevenlabs", "openai", "google", "xiaomi", "openrouter", "deepinfra", "vydra"])(
-    "%s owns recovery of its API key for its speech service",
-    async (id) => {
+  it.each([
+    ["elevenlabs", "https://api.elevenlabs.io"],
+    ["openai", "https://api.openai.com/v1"],
+    ["google", "https://generativelanguage.googleapis.com/v1beta"],
+    ["xiaomi", "https://api.xiaomimimo.com/v1"],
+    ["openrouter", "https://openrouter.ai/api/v1"],
+    ["deepinfra", "https://api.deepinfra.com/v1/openai"],
+    ["vydra", "https://www.vydra.ai/api/v1"],
+  ])(
+    "%s recovers only its bound Models API-key account when auth order excludes it",
+    async (id, baseUrl) => {
       await withOpenClawTestState(
         {
           env: {
@@ -122,11 +130,16 @@ describe("speech with a saved ElevenLabs key", () => {
           const cfg: OpenClawConfig = {
             agents: { entries: { main: {} } },
             plugins: { allow: [id] },
-            auth: { order: { [id]: [id + ":token", id + ":speech"] } },
+            auth: { order: { [id]: [id + ":other"] } },
+            models: {
+              providers: { [id]: { baseUrl, models: [], apiKey: id + ":speech" } },
+            },
           };
           await state.writeConfig(cfg);
           setRuntimeConfigSnapshot(cfg, cfg);
           const profiles = {
+            [id + ":speech"]: { type: "api_key" as const, provider: id, key: "speech-key" },
+            [id + ":other"]: { type: "api_key" as const, provider: id, key: "other-key" },
             [id + ":token"]: { type: "token" as const, provider: id, token: "model-token" },
             "foreign:api": { type: "api_key" as const, provider: "foreign", key: "foreign-key" },
           };
@@ -140,15 +153,16 @@ describe("speech with a saved ElevenLabs key", () => {
             timeoutMs: 1000,
             selectedExplicitly: false,
           };
-          expect(await provider?.resolveSavedApiKey?.(ctx)).toBeUndefined();
-          await state.writeAuthProfiles({
-            version: 1,
-            profiles: {
-              ...profiles,
-              [id + ":speech"]: { type: "api_key", provider: id, key: "speech-key" },
-            },
-          });
           expect(await provider?.resolveSavedApiKey?.(ctx)).toBe("speech-key");
+          const connection = cfg.models!.providers![id]!;
+          for (const binding of [id + ":token", "foreign:api", "missing:profile", undefined]) {
+            connection.apiKey = binding;
+            expect(await provider?.resolveSavedApiKey?.(ctx), binding).toBeUndefined();
+          }
+          connection.apiKey = id + ":speech";
+          connection.auth = "none";
+          expect(await provider?.resolveSavedApiKey?.(ctx)).toBeUndefined();
+          delete connection.auth;
           expect(
             await provider?.resolveSavedApiKey?.({
               ...ctx,

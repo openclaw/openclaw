@@ -1,4 +1,5 @@
 import {
+  resolveBoundSpeechApiKey,
   createOpenAiCompatibleSpeechProvider,
   type SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -23,16 +24,8 @@ export function buildDeepInfraSpeechProvider(options?: {
   const defaultVoice = DEEPINFRA_SPEECH_DEFAULTS.voice;
   return createOpenAiCompatibleSpeechProvider({
     id: "deepinfra",
-    resolveSavedApiKey: async ({ cfg, agentDir }) => {
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
-        provider: "deepinfra",
-        cfg,
-        agentDir,
-        profileTypes: ["api_key"],
-      });
-    },
+    resolveSavedApiKey: ({ cfg, agentDir }) =>
+      resolveBoundSpeechApiKey({ provider: "deepinfra", cfg, agentDir }),
     label: "DeepInfra",
     autoSelectOrder: 45,
     models: ids,

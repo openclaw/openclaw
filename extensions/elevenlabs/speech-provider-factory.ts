@@ -9,6 +9,7 @@ import type {
   SpeechVoiceOption,
 } from "openclaw/plugin-sdk/speech";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   MAX_AUDIO_BYTES,
   normalizeApplyTextNormalization,
@@ -553,11 +554,15 @@ export function buildElevenLabsSpeechProvider({
         }
       }
     },
-    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig, selectedExplicitly }) =>
-      selectedExplicitly !== true &&
-      readElevenLabsProviderConfig(providerConfig).baseUrl === DEFAULT_ELEVENLABS_BASE_URL
-        ? resolveSavedElevenLabsApiKey(cfg, agentDir)
-        : undefined,
+    resolveSavedApiKey: async ({ cfg, agentDir, providerConfig, selectedExplicitly }) => {
+      if (
+        selectedExplicitly === true ||
+        readElevenLabsProviderConfig(providerConfig).baseUrl !== DEFAULT_ELEVENLABS_BASE_URL
+      ) {
+        return undefined;
+      }
+      return resolveBoundSpeechApiKey({ provider: "elevenlabs", cfg, agentDir });
+    },
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||

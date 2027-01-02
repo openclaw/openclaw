@@ -59,7 +59,10 @@ Register each capability inside `register(api)` alongside your existing
     permits reuse of a saved API key. Shared preparation calls it only after native readiness fails,
     for a chosen provider or a supported configured voice-model reference, and only when no
     explicit `providerConfig.apiKey` is present. Return a key valid for the actual speech service
-    and destination, or `undefined`. There is no host-side Models-key lookup or account inference.
+    and destination, or `undefined`. Use `resolveBoundSpeechApiKey({ cfg, provider, agentDir })`
+    from `openclaw/plugin-sdk/speech-provider` to recover only the API-key profile bound to that
+    Models connection. It never chooses from auth order or falls back to another profile, a literal
+    Models key or an environment key. Keep service and destination checks in the speech provider.
     The host supplies the returned key through `providerConfig.apiKey` and rechecks readiness once;
     native-ready providers bypass recovery. `selectedExplicitly` keeps its existing meaning.
     The OpenAI-compatible factory forwards this optional callback only for its canonical service

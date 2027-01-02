@@ -277,24 +277,33 @@ describe("TTS runtime native voice-note routing", () => {
     },
   );
 
-  it.each([
-    { owner: "missing", model: "voice", expected: undefined },
-    { owner: "missing", model: undefined, native: "native-key", expected: "native-key" },
-    { owner: "declines", model: "voice", expected: undefined },
-    { owner: "approves", model: "voice", expected: "speech-key" },
-    { owner: "approves", model: "voice", native: "native-key", expected: "native-key" },
-    { owner: "approves", model: "unsupported", expected: undefined },
-    { owner: "approves", model: undefined, expected: undefined },
-  ] as const)(
-    "uses only the speech owner's approved recovery ($owner, $model)",
-    async ({ owner, model, expected, ...options }) => {
-      await withOpenClawTestState({}, async (state) => {
-        await state.writeAuthProfiles({
-          version: 1,
-          profiles: {
-            "mock:models": { type: "api_key", provider: "mock", key: "models-key" },
-          },
-        });
+  it("uses only the speech owner's approved recovery for configured references", async () => {
+    await withOpenClawTestState({}, async (state) => {
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "mock:models": { type: "api_key", provider: "mock", key: "models-key" },
+        },
+      });
+      const { resolveProviderAuthProfileApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth");
+      expect(
+        await resolveProviderAuthProfileApiKey({
+          provider: "mock",
+          agentDir: state.agentDir("main"),
+          profileTypes: ["api_key"],
+        }),
+      ).toBe("models-key");
+      for (const { owner, model, expected, ...options } of [
+        { owner: "missing", model: "voice", expected: undefined },
+        { owner: "missing", model: undefined, native: "native-key", expected: "native-key" },
+        { owner: "declines", model: "voice", expected: undefined },
+        { owner: "approves", model: "voice", expected: "speech-key" },
+        { owner: "approves", model: "voice", native: "native-key", expected: "native-key" },
+        { owner: "approves", model: "unsupported", expected: undefined },
+        { owner: "approves", model: undefined, expected: undefined },
+      ] as const) {
+        synthesizeMock.mockClear();
         const recover = vi.fn(async () => (owner === "approves" ? "speech-key" : undefined));
         const native = "native" in options ? options.native : undefined;
         installSpeechProviders([
@@ -309,20 +318,14 @@ describe("TTS runtime native voice-note routing", () => {
             entries: { main: {} },
             defaults: { voiceModel: { fallbacks: model ? ["mock/" + model] : [] } },
           },
+          models: {
+            providers: {
+              mock: { baseUrl: "https://models.example.test", models: [], apiKey: "mock:models" },
+            },
+          },
           tts: { provider: "unavailable", providers: { mock: native ? { apiKey: native } : {} } },
         };
-        await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg, cfg);
-        const { resolveProviderAuthProfileApiKey } =
-          await import("openclaw/plugin-sdk/provider-auth");
-        expect(
-          await resolveProviderAuthProfileApiKey({
-            provider: "mock",
-            cfg,
-            agentDir: state.agentDir("main"),
-            profileTypes: ["api_key"],
-          }),
-        ).toBe("models-key");
         await expect(synthesizeSpeech({ text: "Hello", cfg })).resolves.toMatchObject({
           success: expected !== undefined,
         });
@@ -337,9 +340,9 @@ describe("TTS runtime native voice-note routing", () => {
         if (native || model !== "voice" || owner === "missing") {
           expect(recover).not.toHaveBeenCalled();
         }
-      });
-    },
-  );
+      }
+    });
+  });
 
   it("masks an owner-recovered key before reporting the native error", async () => {
     await withOpenClawTestState({}, async (state) => {

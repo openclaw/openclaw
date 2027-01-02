@@ -1,6 +1,9 @@
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderConfig, SpeechProviderPlugin } from "openclaw/plugin-sdk/speech-core";
-import { resolveSpeechProviderApiKey } from "openclaw/plugin-sdk/speech-provider";
+import {
+  resolveBoundSpeechApiKey,
+  resolveSpeechProviderApiKey,
+} from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -69,13 +72,10 @@ export function buildVydraSpeechProvider(): SpeechProviderPlugin {
       if (readVydraSpeechConfig(providerConfig).baseUrl !== DEFAULT_VYDRA_BASE_URL) {
         return undefined;
       }
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
+      return resolveBoundSpeechApiKey({
         provider: "vydra",
         cfg,
         agentDir,
-        profileTypes: ["api_key"],
       });
     },
     isConfigured,

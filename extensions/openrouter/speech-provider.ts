@@ -1,4 +1,5 @@
 import {
+  resolveBoundSpeechApiKey,
   createOpenAiCompatibleSpeechProvider,
   type SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -19,16 +20,8 @@ export function buildOpenRouterSpeechProvider(): SpeechProviderPlugin {
   const defaultVoice = OPENROUTER_SPEECH_DEFAULTS.voice;
   return createOpenAiCompatibleSpeechProvider({
     id: "openrouter",
-    resolveSavedApiKey: async ({ cfg, agentDir }) => {
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
-        provider: "openrouter",
-        cfg,
-        agentDir,
-        profileTypes: ["api_key"],
-      });
-    },
+    resolveSavedApiKey: ({ cfg, agentDir }) =>
+      resolveBoundSpeechApiKey({ provider: "openrouter", cfg, agentDir }),
     label: "OpenRouter",
     autoSelectOrder: 35,
     models: OPENROUTER_TTS_MODELS,

@@ -1,6 +1,7 @@
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type { SpeechProviderPlugin, SpeechSynthesisRequest } from "openclaw/plugin-sdk/speech-core";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   buildOpenAiSpeechRequestBody,
   OPENAI_TTS_MODELS,
@@ -413,13 +414,10 @@ export function buildOpenAISpeechProvider(): SpeechProviderPlugin {
       ) {
         return undefined;
       }
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
+      return resolveBoundSpeechApiKey({
         provider: "openai",
         cfg,
         agentDir,
-        profileTypes: ["api_key"],
       });
     },
     isConfigured,

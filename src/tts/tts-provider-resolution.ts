@@ -662,9 +662,7 @@ function resolveSpeechProviderConfiguration(
   return {
     provider: resolvedProvider,
     allowSavedKey:
-      allowSavedKey &&
-      (persona?.fallbackPolicy !== "fail" ||
-        resolvePersonaProviderConfig(persona, resolvedProvider) !== undefined),
+      allowSavedKey && (persona?.fallbackPolicy !== "fail" || merged.personaBinding !== "missing"),
     context: {
       cfg: effectiveCfg,
       agentDir: selection?.agentDir,

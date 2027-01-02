@@ -205,9 +205,6 @@ export async function acquireTtsRequest(
         : await resolveConfiguredSpeechProviders(cfg, providers, (providerId) =>
             queries.resolveProvider({ providerId, cfg }),
           );
-      for (const fallback of providers) {
-        lookups.set(fallback.id, fallback);
-      }
       return {
         chosenProvider,
         agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,

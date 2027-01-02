@@ -31,8 +31,11 @@ Volcengine needs its separate speech credential, and MiniMax keeps its existing
 native account selection. Automatic fallbacks and transcription-only references
 do not gain saved-key access.
 
-The speaking agent's API-key profiles and auth order apply; personal accounts,
-OAuth and token profiles are not converted into API keys. Custom endpoints need
+For this recovery, bind a saved API-key account in
+`models.providers.<provider>.apiKey`. Only that account is used, even when auth
+order prefers another account. An absent or unusable binding does not fall back
+to auth order. Personal accounts, OAuth and token profiles are not converted into
+API keys. Existing native authentication is unchanged. Custom endpoints need
 explicit credentials unless native speech auth already supports them. Gateway
 readiness uses the same recovery path as synthesis.
 

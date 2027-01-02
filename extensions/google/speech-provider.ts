@@ -7,6 +7,7 @@ import type {
   SpeechSynthesisRequest,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   resolveSpeechModelApiKey,
   retryAsync,
@@ -599,13 +600,10 @@ export function buildGoogleSpeechProvider(): SpeechProviderPlugin {
       ) {
         return undefined;
       }
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
+      return resolveBoundSpeechApiKey({
         provider: "google",
         cfg,
         agentDir,
-        profileTypes: ["api_key"],
       });
     },
     isConfigured,

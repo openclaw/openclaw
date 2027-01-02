@@ -6,6 +6,7 @@ import type {
   SpeechProviderPlugin,
 } from "openclaw/plugin-sdk/speech-core";
 import {
+  resolveBoundSpeechApiKey,
   createSpeechDirectiveParser,
   resolveSpeechProviderApiKey,
 } from "openclaw/plugin-sdk/speech-provider";
@@ -127,13 +128,10 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
       if (resolveXiaomiTtsProviderConfig(providerConfig).baseUrl !== DEFAULT_XIAOMI_TTS_BASE_URL) {
         return undefined;
       }
-      const { resolveProviderAuthProfileApiKey } =
-        await import("openclaw/plugin-sdk/provider-auth");
-      return resolveProviderAuthProfileApiKey({
+      return resolveBoundSpeechApiKey({
         provider: "xiaomi",
         cfg,
         agentDir,
-        profileTypes: ["api_key"],
       });
     },
     isConfigured,
