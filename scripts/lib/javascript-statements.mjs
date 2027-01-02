@@ -57,3 +57,34 @@ export function visitJavaScriptStatements(source, options, visit) {
   };
   ArtifactParser.parse(source, { ecmaVersion: "latest", ...options, program });
 }
+
+class ImportParser extends ArtifactParser {
+  finishNode(node, type) {
+    const completed = super.finishNode(node, type);
+    if (
+      type === "ImportDeclaration" ||
+      type === "ExportNamedDeclaration" ||
+      type === "ExportAllDeclaration" ||
+      type === "ImportExpression" ||
+      type === "CallExpression"
+    ) {
+      this.visitImport(completed);
+    }
+    return completed;
+  }
+}
+
+/**
+ * @param {string} source
+ * @param {(node: import("acorn").ImportDeclaration | import("acorn").ExportNamedDeclaration | import("acorn").ExportAllDeclaration | import("acorn").ImportExpression | import("acorn").CallExpression) => void} visit
+ */
+export function visitJavaScriptImports(source, visit) {
+  const program = { type: "Program", start: 0, end: 0, sourceType: "module", body: [] };
+  program.body.push = () => 0;
+  const parser = new ImportParser(
+    { ecmaVersion: "latest", sourceType: "module", allowHashBang: true, program },
+    source,
+  );
+  parser.visitImport = visit;
+  parser.parse();
+}

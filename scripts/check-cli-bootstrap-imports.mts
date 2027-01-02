@@ -3,7 +3,6 @@
 import fs from "node:fs";
 import module from "node:module";
 import path from "node:path";
-import type { Node as AcornNode } from "acorn";
 import {
   WORKER_BUNDLE_ARTIFACT_PATHS,
   WORKER_BUNDLE_CHUNK_PATH_PATTERN,
@@ -13,7 +12,7 @@ import { checkWorkerModuleBudget } from "./check-worker-module-budget.mjs";
 import { reportLimitViolations, type LimitViolation } from "./lib/check-limits.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { readGatewayRunChunks } from "./lib/gateway-run-chunk-metadata.mts";
-import { visitJavaScriptStatements } from "./lib/javascript-statements.mjs";
+import { visitJavaScriptImports } from "./lib/javascript-statements.mjs";
 import { isUnstagedWorkerDeployRuntimeArtifact } from "./lib/worker-deploy-build-plugin.mts";
 
 const DEFAULT_ENTRYPOINTS = ["dist/entry.js", "dist/cli/run-main.js"];
@@ -143,54 +142,15 @@ function isRequireLikeCallee(value: unknown): boolean {
 
 function listRuntimeImportSpecifiers(source: string): string[] {
   const specifiers: string[] = [];
-  visitJavaScriptStatements(source, { sourceType: "module", allowHashBang: true }, (statements) => {
-    const stack: unknown[] = statements;
-    while (stack.length > 0) {
-      const value = stack.pop();
-      if (!value || typeof value !== "object") {
-        continue;
-      }
-      if (Array.isArray(value)) {
-        stack.push(...value);
-        continue;
-      }
-      const node = value as AcornNode & Record<string, unknown>;
-      if (
-        node.type === "Identifier" ||
-        node.type === "Literal" ||
-        node.type === "TemplateElement"
-      ) {
-        continue;
-      }
-      if (
-        node.type === "ImportDeclaration" ||
-        node.type === "ExportNamedDeclaration" ||
-        node.type === "ExportAllDeclaration" ||
-        node.type === "ImportExpression"
-      ) {
-        const specifier = literalString(node.source);
-        if (specifier) {
-          specifiers.push(specifier);
-        }
-      } else if (node.type === "CallExpression") {
-        const callee = node.callee;
-        const args = node.arguments;
-        if (isRequireLikeCallee(callee) && Array.isArray(args)) {
-          const specifier = literalString(args[0]);
-          if (specifier) {
-            specifiers.push(specifier);
-          }
-        }
-      }
-      for (const key of Object.keys(node)) {
-        const child = node[key];
-        if (key === "start" || key === "end" || key === "loc" || key === "range") {
-          continue;
-        }
-        if (child && typeof child === "object") {
-          stack.push(child);
-        }
-      }
+  visitJavaScriptImports(source, (node) => {
+    if (node.type === "CallExpression" && !isRequireLikeCallee(node.callee)) {
+      return;
+    }
+    const specifier = literalString(
+      node.type === "CallExpression" ? node.arguments[0] : node.source,
+    );
+    if (specifier) {
+      specifiers.push(specifier);
     }
   });
   return [...new Set(specifiers)].toSorted((left, right) => left.localeCompare(right));
