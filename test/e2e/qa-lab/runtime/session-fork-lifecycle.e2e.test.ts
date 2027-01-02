@@ -70,6 +70,16 @@ async function moveToTopLevel(gateway: QaGatewayChild, key: string) {
   await gateway.call("sessions.patch", { key, expectedSessionId, sidebarRoot: true });
 }
 
+async function waitForArchived(gateway: QaGatewayChild, key: string, archived: boolean) {
+  await vi.waitFor(
+    async () =>
+      expect(await gateway.call("sessions.describe", { key })).toMatchObject({
+        session: { archived },
+      }),
+    { timeout: 10_000 },
+  );
+}
+
 async function turn(gateway: QaGatewayChild, sessionKey: string, message: string) {
   const sent = await sendChat(gateway, sessionKey, message);
   const result = await waitForRun(gateway, sent.runId);
@@ -299,12 +309,14 @@ it(
         expectedSessionId: original.sessionId,
         archived: true,
       });
+      await waitForArchived(gateway, nested, true);
       expect(texts(await page(gateway, side))).toEqual(extended);
       await gateway.call("sessions.patch", {
         key: parent,
         expectedSessionId: original.sessionId,
         archived: false,
       });
+      await waitForArchived(gateway, nested, false);
       expect(texts(await page(gateway, parent))).toEqual(source);
       expect(await gateway.call("sessions.compact", { key: parent, maxLines: 2 })).toMatchObject({
         compacted: true,
