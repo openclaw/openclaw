@@ -201,6 +201,11 @@ describe("command explainer tree-sitter runtime", () => {
     ['sh -c true""', ["true"], "true"],
     ["sh -c \"true\"''", ["true"], "true"],
     ["sh -c 'printf'' %s ok'", ["printf", "%s", "ok"], "printf'' %s ok"],
+    [
+      String.raw`bash -c 'printf '\''[%s]\n'\'' "part*?"'`,
+      ["printf", "[%s]\\n", "part*?"],
+      String.raw`printf '\''[%s]\n'\'' "part*?"`,
+    ],
     ["sh -c 'printf %s '\\$", ["printf", "%s", "$"], "printf %s '\\$"],
     ["sh -c 'printf %s '\"value\"", ["printf", "%s", "value"], "printf %s '\"value"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
@@ -243,6 +248,7 @@ describe("command explainer tree-sitter runtime", () => {
       ["true $ tail$ == =~ input", ["true", "$", "tail$", "==", "=~", "input"]],
       ["true 'left'\\$right", ["true", "left$right"]],
       ["cat 'v{1..3}'x \"v{a..z}\"x", ["cat", "v{1..3}x", "v{a..z}x"]],
+      [`printf 'part'"*"$'?'`, ["printf", "part*?"]],
       ["[ a == a ]", ["[", "a", "==", "a", "]"]],
       ["e'c'ho a\\ b \"c d\"", ["echo", "a b", "c d"]],
       ["$'ec\\x68o' hi", ["echo", "hi"]],
@@ -273,9 +279,11 @@ describe("command explainer tree-sitter runtime", () => {
     await expectDynamicExecutable("./ec* hi", "./ec*");
     await expectDynamicExecutable("./{echo,printf} hi", "./{echo,printf}");
 
-    const dynamicArgument = await explainShellCommand("echo ./ec*");
-    expectCommand(dynamicArgument.topLevelCommands, ["echo", "./ec*"]);
-    expectRisk(dynamicArgument.risks, { kind: "dynamic-argument", command: "echo", text: "./ec*" });
+    for (const text of ["./ec*", "'part'*", "['ab']", "{a,'b'}"]) {
+      const dynamicArgument = await explainShellCommand(`echo ${text}`);
+      expectCommand(dynamicArgument.topLevelCommands, ["echo", text]);
+      expectRisk(dynamicArgument.risks, { kind: "dynamic-argument", command: "echo", text });
+    }
 
     await expectSourceRisk("bash $FLAGS id", {
       kind: "dynamic-argument",

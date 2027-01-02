@@ -24,14 +24,10 @@ function hasUnescapedDynamicPattern(text: string): boolean {
   return false;
 }
 
-function hasDynamicConcatenationPattern(node: TreeSitterNode, parts: TreeSitterNode[]): boolean {
-  const text = node.text;
-  if (!text.includes("{")) {
-    return hasUnescapedDynamicPattern(text);
-  }
+function hasDynamicConcatenationPattern(parts: TreeSitterNode[]): boolean {
   const pattern = parts.map((part) =>
     part.type === "raw_string" || part.type === "string" || part.type === "ansi_c_string"
-      ? part.text.replaceAll(/[{}]/gu, "x")
+      ? "x"
       : part.text,
   );
   return hasUnescapedDynamicPattern(pattern.join(""));
@@ -169,7 +165,7 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
     case "command_name":
     case "concatenation": {
       const parts = node.children;
-      if (node.type === "concatenation" && hasDynamicConcatenationPattern(node, parts)) {
+      if (node.type === "concatenation" && hasDynamicConcatenationPattern(parts)) {
         return { kind: "dynamic", value: decodeShellText(node.text) };
       }
       if (parts.length === 0) {
