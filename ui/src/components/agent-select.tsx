@@ -1,18 +1,13 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, onSettled, Show, type Accessor } from "solid-js";
 import type { AgentIdentityResult } from "../api/types.ts";
-import { resolveAgentTextAvatar } from "../lib/agents/display.ts";
-import { resolveAgentAvatarUrl } from "../lib/avatar.ts";
-import { createIdentityAvatars } from "../lib/identity-avatar-loader.ts";
 import { t } from "../lib/reactive/i18n.ts";
-import { projectOwner } from "../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { AgentSelectOption } from "./agent-select-types.ts";
 import type { PickerInteractionHandle } from "./select-picker-types.ts";
 import { PickerContent } from "./select-picker-view.tsx";
+import { AgentAvatarContent } from "./solid/agent-avatar.tsx";
 import { Icon } from "./solid/icon.tsx";
-import { useAvatarGatewayContext } from "./solid/identity-avatar-view.ts";
-import { AgentOptionAvatar } from "./solid/identity-avatar.tsx";
 import "../styles/select-picker.css";
 import { MenuHeading } from "./solid/menu-heading.tsx";
 
@@ -77,24 +72,6 @@ defineSolidBridge<AgentSelectProps>(
     });
     const label = () => triggerOption()?.label ?? (props.placeholder || t("agents.noAgents"));
     const accessibleLabel = () => [label(), selected()?.badge].filter(Boolean).join(", ");
-    const gateway = useAvatarGatewayContext();
-    function Avatar(avatarProps: { option: AgentSelectOption }) {
-      const loader = createIdentityAvatars();
-      onSettled(() => loader.connect());
-      const source = projectOwner(loader, (owner) => owner);
-      const avatar = createMemo(() => {
-        gateway();
-        const option = avatarProps.option;
-        const identity = option.agent ? (props.identityById[option.agent.id] ?? null) : null;
-        const url = option.agent ? resolveAgentAvatarUrl(option.agent, identity) : null;
-        return source.read().withActiveRoutes(() => ({
-          textAvatar: option.agent ? resolveAgentTextAvatar(option.agent, identity) : null,
-          image: url ? loader.resolve(url) : null,
-          onError: url ? loader.imageErrorHandler(url) : undefined,
-        }));
-      });
-      return <AgentOptionAvatar option={avatarProps.option} avatar={avatar()} />;
-    }
     function OptionRow(row: {
       option: Accessor<AgentSelectOption>;
       attributes: Accessor<JSX.HTMLAttributes<HTMLDivElement>>;
@@ -120,7 +97,7 @@ defineSolidBridge<AgentSelectProps>(
             .join(", ")}
         >
           <span class="oc-menu-item__icon">
-            <Avatar option={row.option()} />
+            <AgentAvatarContent option={row.option()} identityById={props.identityById} />
           </span>
           <span class="oc-menu-item__label">
             <span class="agent-select__option-copy">
@@ -168,7 +145,9 @@ defineSolidBridge<AgentSelectProps>(
               : accessibleLabel()
           }
         >
-          <Show when={triggerOption()}>{(option) => <Avatar option={option()} />}</Show>
+          <Show when={triggerOption()}>
+            {(option) => <AgentAvatarContent option={option()} identityById={props.identityById} />}
+          </Show>
           <span class="agent-select__label">{label()}</span>
           <Show when={selected()?.badge}>
             <span class="agent-select__badge">{selected()?.badge}</span>

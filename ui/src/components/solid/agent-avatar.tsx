@@ -14,27 +14,44 @@ export type AgentAvatarProps = {
   identity: AgentIdentityResult | null;
 };
 
-export const AgentAvatar = defineSolidBridge<AgentAvatarProps>(
-  "openclaw-agent-avatar",
-  (props) => {
-    const gateway = useAvatarGatewayContext();
-    const loader = createIdentityAvatars();
-    onSettled(() => loader.connect());
-    const avatarSource = projectOwner(loader, (owner) => owner);
-    const avatar = createMemo(() => {
+type AgentAvatarContentProps =
+  | AgentAvatarProps
+  | { option: AgentSelectOption; identityById: Record<string, AgentIdentityResult> };
+
+export function AgentAvatarContent(props: AgentAvatarContentProps) {
+  const gateway = useAvatarGatewayContext();
+  const loader = createIdentityAvatars();
+  onSettled(() => loader.connect());
+  const avatarSource = projectOwner(loader, (owner) => owner);
+  const avatar = createMemo(
+    () => {
       gateway();
-      const option = props.option;
-      const identity = props.identity;
-      const url = option.agent ? resolveAgentAvatarUrl(option.agent, identity) : null;
-      return avatarSource.read().withActiveRoutes(() => ({
+      const agent = props.option.agent;
+      const identity = "identity" in props ? props.identity : agent && props.identityById[agent.id];
+      const url = agent ? resolveAgentAvatarUrl(agent, identity) : null;
+      if (url) {
+        avatarSource.revision();
+      }
+      return loader.withActiveRoutes(() => ({
         image: url ? loader.resolve(url) : null,
-        textAvatar: option.agent ? resolveAgentTextAvatar(option.agent, identity) : null,
+        textAvatar: agent ? resolveAgentTextAvatar(agent, identity) : null,
         onError: url ? loader.imageErrorHandler(url) : undefined,
       }));
-    });
+    },
+    {
+      equals: (previous, next) =>
+        previous.image === next.image &&
+        previous.textAvatar === next.textAvatar &&
+        previous.onError === next.onError,
+    },
+  );
 
-    return <AgentOptionAvatar option={props.option} avatar={avatar()} />;
-  },
+  return <AgentOptionAvatar option={props.option} avatar={avatar()} />;
+}
+
+export const AgentAvatar = defineSolidBridge<AgentAvatarProps>(
+  "openclaw-agent-avatar",
+  AgentAvatarContent,
   {
     properties: {
       option: { default: { value: "", label: "" }, attribute: false },
