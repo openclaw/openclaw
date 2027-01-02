@@ -18,3 +18,5 @@ spec:
             retention: short
           generation:
             maxOutputTokens: 128000
+          reasoning:
+            level: high
