@@ -54,6 +54,25 @@ it.each([
     bound: true,
   },
   {
+    name: "disabled Signal default fallback",
+    source: "telegram",
+    sourceAccount: "dnd",
+    requested: "signal",
+    channel: "signal",
+    expected: "default",
+    fallbackDisabled: true,
+  },
+  {
+    name: "disabled Signal bound fallback",
+    source: "telegram",
+    sourceAccount: "dnd",
+    requested: "signal",
+    channel: "signal",
+    expected: "office",
+    bound: true,
+    fallbackDisabled: true,
+  },
+  {
     name: "matching enabled Signal sender",
     source: "telegram",
     sourceAccount: "ops",
@@ -115,6 +134,7 @@ it.each([
     expected,
     bound = false,
     disabled = false,
+    fallbackDisabled = false,
     required = false,
     omitTarget = false,
   }) => {
@@ -151,7 +171,8 @@ it.each([
         signal: {
           account: "+15555550101",
           accounts: {
-            office: { account: "+15555550102" },
+            default: { enabled: !(fallbackDisabled && !bound) },
+            office: { account: "+15555550102", enabled: !(fallbackDisabled && bound) },
             ops: { account: "+15555550103", enabled: !disabled },
           },
         },
@@ -182,7 +203,12 @@ it.each([
       bestEffort: required ? false : undefined,
       message: "account routing proof",
     });
-    if (required) {
+    if (fallbackDisabled) {
+      await expect(sending).rejects.toThrow(
+        `Account "${expected}" for channel signal is disabled.`,
+      );
+      expect(sent).toEqual([]);
+    } else if (required) {
       await expect(sending).rejects.toThrow("missing reconcileUnknownSend");
       expect(sent).toEqual([]);
     } else {
