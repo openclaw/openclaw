@@ -349,6 +349,14 @@ function deferActiveReplyHistory(
   if (event.reason !== "send" && event.reason !== "agent.run.started") {
     return false;
   }
+  const placement = selectedChatSessionRow(state)?.placement;
+  if (
+    placement &&
+    (["requested", "provisioning", "syncing", "starting"].includes(placement.state) ||
+      ("workspaceResultReconciling" in placement && placement.workspaceResultReconciling))
+  ) {
+    return false;
+  }
   const history = getAcceptedPaneHistory(state);
   const runId =
     state.chatRunId ??

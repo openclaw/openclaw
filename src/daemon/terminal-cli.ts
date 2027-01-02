@@ -67,6 +67,8 @@ async function snapshot(file: string): Promise<Snapshot> {
 export async function resolveGatewayTerminalCliInstallationPaths(
   env: NodeJS.ProcessEnv,
 ): Promise<string[]> {
+  const { packageRoot } = resolveDurableLayout(env);
+  const paths = (await readPackageName(packageRoot)) === "openclaw" ? [packageRoot] : [];
   const launcher = terminalCliPath(resolveStateDir(env));
   const source = await fs.realpath(launcher).catch(ignoreMissingPath);
   const sourceStat = source ? await lstatIfExists(source) : undefined;
@@ -75,18 +77,18 @@ export async function resolveGatewayTerminalCliInstallationPaths(
       ? await readRegularFile({ filePath: source, maxBytes: 1024 * 1024 })
       : undefined;
   if (!previous) {
-    return [];
+    return paths;
   }
   const windows = process.platform === "win32";
   const text = windows ? decodeWindowsLauncherScript(previous) : previous.buffer.toString("utf8");
   if (!text.startsWith(signature) && !(windows && text.startsWith(forwardingSignature))) {
-    return [];
+    return paths;
   }
   const command = text.trimEnd().split(/\r?\n/u).at(-1) ?? "";
   const words = windows
     ? parseCmdScriptCommandLine(command, { delayedExpansion: false })
     : (splitShellArgs(command) ?? []);
-  const paths = [launcher, ...words.filter((word) => path.isAbsolute(word))];
+  paths.push(launcher, ...words.filter((word) => path.isAbsolute(word)));
   const { isManagedReleaseLauncher } = await import("../update/launcher.js");
   for (const argument of paths.slice()) {
     const entrypoint =
@@ -99,10 +101,6 @@ export async function resolveGatewayTerminalCliInstallationPaths(
         paths.push(releaseLauncher, releaseRoot);
       }
     }
-  }
-  const { packageRoot } = resolveDurableLayout(env);
-  if ((await readPackageName(packageRoot)) === "openclaw") {
-    paths.push(packageRoot);
   }
   return paths;
 }

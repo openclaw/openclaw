@@ -11,9 +11,18 @@ import {
   lastSeenAt,
   systemAbilities,
 } from "./systems-fleet.ts";
-import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
+import {
+  countLabel,
+  formatBytes,
+  formatLoad,
+  isSshMachine,
+  rangeMs,
+  sortMachines,
+  systemName,
+  systemPlatform,
+  systemStatus,
+} from "./systems-format.ts";
 import { HistoryError } from "./systems-machine.tsx";
-import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
   fleetSeries,

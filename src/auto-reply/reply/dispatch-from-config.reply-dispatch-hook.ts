@@ -1,5 +1,7 @@
 import { withClaimingHookAdmission } from "../../plugins/hook-claim-admission.js";
+import type { PluginHookReplyDispatchResult } from "../../plugins/hook-types.js";
 import { bindReplyDispatchChatOperatorAuthority } from "./acp-same-chat-authority.js";
+import { acpMediaTitleSources } from "./dispatch-acp-media-title.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   admittedSessionSettingsRestrictRuntime,
@@ -27,12 +29,17 @@ export function runReplyDispatchHook(
   }
   const run = () =>
     state.runWithDispatchLifecycleAdmission(async () => {
+      const signal = options.isTailDispatch
+        ? state.getDispatchAbortSignal()
+        : state.getPreDispatchAbortSignal();
       return await runWithDispatchAbortSignal(
-        options.isTailDispatch ? state.getDispatchAbortSignal() : state.getPreDispatchAbortSignal(),
+        signal,
         async () => {
           const shouldSendFullToolDetails = await state.shouldEmitFullVerboseProgressAsync();
           state.assertProgressCurrent();
-          return hookRunner.runReplyDispatch(
+          const publish = params.replyOptions?.onMediaTitleSource;
+          let sources: WeakMap<PluginHookReplyDispatchResult, string> | undefined;
+          const result = await hookRunner.runReplyDispatch(
             createReplyDispatchEvent({
               ctx: state.ctx,
               runId: params.replyOptions?.runId,
@@ -84,8 +91,21 @@ export function runReplyDispatchHook(
               state.ctx,
               params.replyOptions?.operatorAuthority,
             ),
-            (invoke) => runWithReplyNativeSubagents(state, invoke),
+            (invoke) => {
+              if (!publish) {
+                return runWithReplyNativeSubagents(state, invoke);
+              }
+              sources = new WeakMap();
+              return acpMediaTitleSources.run(sources, () =>
+                runWithReplyNativeSubagents(state, invoke),
+              );
+            },
           );
+          const source = result?.handled && sources?.get(result);
+          if (source && !signal?.aborted && !params.replyOptions?.abortSignal?.aborted) {
+            publish?.(source);
+          }
+          return result;
         },
         state.trackDispatchLifecycleWork,
       );

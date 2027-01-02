@@ -9,6 +9,10 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 const singleOwnerCases: [string, string][] = [
+  [
+    "test/scripts/checkout-diff-index-measure.test.ts",
+    "scripts/perf/checkout-diff-index-measure.mjs",
+  ],
   ["test/scripts/projection-write-cost.test.ts", "scripts/perf/projection-write-cost/campaign.mjs"],
   [
     "test/scripts/projection-write-cost.test.ts",
@@ -42,6 +46,13 @@ it.each([
       "test/scripts/ci-workflow-guards.test.ts",
     ],
     input: ".pre-commit-config.yaml",
+  },
+  {
+    owners: [
+      "test/scripts/checkout-diff-index-measure.test.ts",
+      "test/scripts/transcript-facts-fixture.test.ts",
+    ],
+    input: "scripts/perf/fixture-random.mts",
   },
   {
     owners: [

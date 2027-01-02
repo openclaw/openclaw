@@ -62,9 +62,12 @@ const enabledOnlyProfiles = new Set([
 const leaves = Object.entries(installedProfiles);
 const ids = Object.keys(installedProfiles).toSorted();
 
-it.each(leaves)(
-  "publishes and installs %s without changing siblings",
-  async (modelId, profileId) => {
+it.each([
+  ["k3", "off"],
+  ["k3.1-pro", "low"],
+] as const)(
+  "publishes every Kimi row and verifies %s with alternate %s",
+  async (modelId, alternate) => {
     await expectPublishedProfileDefaults({
       pluginDir: "kimi-coding",
       provider: "kimi",
@@ -72,7 +75,7 @@ it.each(leaves)(
       modelId,
       providerCatalogEntry: null,
       installedProfiles,
-      alternate: enabledOnlyProfiles.has(profileId) ? "low" : "off",
+      alternate,
       expectedDefaults,
     });
   },

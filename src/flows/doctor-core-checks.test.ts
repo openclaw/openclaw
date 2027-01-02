@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { skill } from "../cli/skills-cli.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretProviderConfig } from "../config/types.secrets.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
@@ -160,6 +161,19 @@ describe("CORE_HEALTH_CHECKS", () => {
     });
   });
 
+  it.each([
+    { bins: ["convert"], anyBins: [], env: [] },
+    { bins: [], anyBins: ["ffmpeg", "avconv"], env: [] },
+    { bins: ["convert"], anyBins: [], env: ["IMAGE_HOST"] },
+  ])("does not suggest automatic repair for missing skill tools: %j", async (requirements) => {
+    const missing = { ...requirements, os: [], config: [] };
+    mocks.detectUnavailableSkills.mockResolvedValue([skill("media", { eligible: false, missing })]);
+    const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
+    const [finding] = await check.detect({ ...context({}), cwd: process.cwd() });
+    expect(finding?.fixHint).toContain("locally");
+    expect(finding?.fixHint).not.toContain("doctor --fix");
+  });
+
   it("does not discover unavailable skills without an unambiguous workspace", async () => {
     const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
     expect(check).toMatchObject({ defaultEnabled: false, repair: expect.any(Function) });
@@ -187,28 +201,10 @@ describe("CORE_HEALTH_CHECKS", () => {
     "scopes the unavailable-skills hint to the active CLI context for %j",
     async (env, doctorCommand) => {
       mocks.detectUnavailableSkills.mockResolvedValue([
-        {
-          name: "demo-skill",
-          description: "Demo skill",
-          source: "test",
-          bundled: false,
-          filePath: "/tmp/demo-skill/SKILL.md",
-          baseDir: "/tmp/demo-skill",
-          skillKey: "demo-skill",
-          always: false,
-          disabled: false,
-          blockedByAllowlist: false,
-          blockedByAgentFilter: false,
+        skill("demo-skill", {
           eligible: false,
-          platformIncompatible: false,
-          modelVisible: true,
-          userInvocable: true,
-          commandVisible: true,
-          requirements: { bins: [], anyBins: [], env: [], config: [], os: [] },
-          missing: { bins: ["missing-bin"], anyBins: [], env: [], config: [], os: [] },
-          configChecks: [],
-          install: [],
-        },
+          missing: { bins: [], anyBins: [], env: ["IMAGE_HOST"], config: [], os: [] },
+        }),
       ]);
       const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
       const findings = await withEnvAsync(

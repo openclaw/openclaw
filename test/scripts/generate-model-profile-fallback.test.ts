@@ -9,6 +9,7 @@ import {
   type ProfileSource,
 } from "../../scripts/generate-model-profile-base.mjs";
 import { intersectProfileScopes } from "../../scripts/lib/model-profile-scope.mjs";
+import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../../src/plugins/provider-manifest-defaults.generated.js";
 
 const files = vi.hoisted(() => new Map<string, string>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -830,6 +831,79 @@ it.each(["padded model ID", "shadow provider key"] as const)(
   },
 );
 
+const mimoFlashFallback = [
+  "XIAOMI_MIMO_2_6_FLASH",
+  {
+    profileFile: "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
+    profileName: "xiaomi-mimo-2-6-flash",
+    outputBasename: "mimo-2-6-flash",
+  },
+  {
+    provider: ["xiaomi", "xiaomi-token-plan"],
+    canonicalModelId: "mimo-v2.6-flash",
+    defaultThinkingLevels: ["high"],
+    fallback: "defaultThinkingLevel",
+  },
+] as const satisfies ProfileRegistration;
+
+it.each([
+  ["missing a provider", ["xiaomi"]],
+  ["reordered providers", ["xiaomi-token-plan", "xiaomi"]],
+  ["duplicate provider", ["xiaomi", "xiaomi", "xiaomi-token-plan"]],
+  ["foreign provider", ["xiaomi", "other"]],
+] as const)("rejects a named fallback with %s", async (_reason, providerIds) => {
+  const [stem, source, binding] = mimoFlashFallback;
+  await expect(
+    generateModelProfileModules([[stem, source, { ...binding, provider: providerIds }]]),
+  ).rejects.toThrow("Invalid named host profile binding");
+});
+
+it("keeps provider arrays exclusive to named by-model fallbacks", async () => {
+  const [stem, input, binding] = mimoFlashFallback;
+  const source = { profileFile: input.profileFile, profileName: input.profileName };
+  const namedHost = {
+    provider: binding.provider,
+    canonicalModelId: binding.canonicalModelId,
+    defaultThinkingLevels: binding.defaultThinkingLevels,
+  };
+  await expect(
+    Reflect.apply(generateModelProfileModules, undefined, [[[stem, source, namedHost]]]),
+  ).rejects.toThrow("Invalid named host profile binding");
+});
+
+it.each([
+  ["missing declaration", "Invalid plugin profile fallback owner"],
+  ["shadow declaration", "Invalid plugin profile fallback owner"],
+  ["missing exact row", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+  ["padded duplicate row", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+  ["shadow catalog key", "must match one catalog row: xiaomi-token-plan/mimo-v2.6-flash"],
+] as const)("checks the secondary named fallback provider for a %s", async (variant, message) => {
+  const source = "extensions/xiaomi/openclaw.plugin.json";
+  const xiaomiManifest = JSON.parse(readFileSync(new URL(source, root), "utf8"));
+  const catalogs = xiaomiManifest.modelCatalog.providers;
+  const tokenPlan = catalogs["xiaomi-token-plan"];
+  const id = mimoFlashFallback[2].canonicalModelId;
+  switch (variant) {
+    case "missing declaration":
+      xiaomiManifest.providers = ["xiaomi"];
+      break;
+    case "shadow declaration":
+      xiaomiManifest.providers.push(" XIAOMI-TOKEN-PLAN ");
+      break;
+    case "missing exact row":
+      tokenPlan.models = tokenPlan.models.filter((row: { id: string }) => row.id !== id);
+      break;
+    case "padded duplicate row":
+      tokenPlan.models.push({ id: " " + id + " " });
+      break;
+    case "shadow catalog key":
+      catalogs[" XIAOMI-TOKEN-PLAN "] = tokenPlan;
+      break;
+  }
+  put(source, xiaomiManifest);
+  await expect(generateModelProfileModules([mimoFlashFallback])).rejects.toThrow(message);
+});
+
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
   const outputs = await generateModelProfileModules();
@@ -920,6 +994,56 @@ it.each([
   );
 });
 
+it.each([
+  ["large-4", "low", ["mistral-large-4", "mistral-5", "mistral-zai-glm-5-3"], 13],
+  ["medium-3-5", "high", ["mistral-medium-3-5", "mistral-small-4"], 3],
+] as const)(
+  "updates the ordered catalog aliases when the Mistral %s recipe changes",
+  async (slug, level, profileNames, rowCount) => {
+    files.clear();
+    const updated = setBuiltinLevel("mistral", slug, level);
+    const outputs = await generateModelProfileModules();
+    const hostPath = "src/agents/model-profiles/plugin-bindings.generated.ts";
+    for (const name of profileNames) {
+      expect(outputs.get(hostPath)).toContain(
+        runtimeJson({ ...updated, metadata: { ...updated.metadata, name } }),
+      );
+    }
+
+    const profileIds = new Set<string>(profileNames.map((name) => `openclaw/${name}`));
+    const affected = new Set<string>();
+    const expectedDefaults = structuredClone(PROVIDER_MANIFEST_MODEL_DEFAULTS);
+    for (const entry of expectedDefaults) {
+      if (entry.provider !== "mistral" || !profileIds.has(entry.profileId)) {
+        continue;
+      }
+      affected.add(entry.model);
+      Object.assign(entry, { defaultThinkingLevel: level });
+    }
+    expect(affected.size).toBe(rowCount);
+
+    const tablePath = "src/plugins/provider-manifest-defaults.generated.ts";
+    const { code } = await transform(expectDefined(outputs.get(tablePath), tablePath), {
+      loader: "ts",
+      format: "esm",
+    });
+    const specifier = "data:text/javascript;base64," + Buffer.from(code).toString("base64");
+    const compiled = (await import(/* @vite-ignore */ specifier)) as Record<string, unknown>;
+    expect(compiled.PROVIDER_MANIFEST_MODEL_DEFAULTS).toStrictEqual(expectedDefaults);
+
+    const manifestPath = "extensions/mistral/openclaw.plugin.json";
+    const expectedManifest = JSON.parse(readFileSync(new URL(manifestPath, root), "utf8"));
+    for (const row of expectedManifest.modelCatalog.providers.mistral.models) {
+      if (affected.has(row.id)) {
+        row.compat = { ...row.compat, defaultThinkingLevel: level };
+      }
+    }
+    expect(JSON.parse(expectDefined(outputs.get(manifestPath), manifestPath))).toStrictEqual(
+      expectedManifest,
+    );
+  },
+);
+
 it("keeps alternate supported levels and defaults normalized by the provider", async () => {
   files.clear();
   const binary = setBuiltinLevel("vllm", "nemotron-3-super", "low");
@@ -990,11 +1114,17 @@ it.each([
   },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
-  { providerId: "xiaomi", slug: "mimo-2-6-pro", ids: ["mimo-v2.6-pro"] },
+  {
+    providerId: "xiaomi",
+    slug: "mimo-2-6-pro",
+    ids: ["mimo-v2.6-pro"],
+    derived: [
+      { slug: "mimo-2-6-flash", profileName: "xiaomi-mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
+      { slug: "mimo-2-5", profileName: "xiaomi-mimo-2-5", ids: ["mimo-v2.5"] },
+      { slug: "mimo-2-5-pro", profileName: "xiaomi-mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
+    ],
+  },
   { providerId: "xiaomi", slug: "mimo-2-6-pro-ultraspeed", ids: ["mimo-v2.6-pro-ultraspeed"] },
-  { providerId: "xiaomi", slug: "mimo-2-6-flash", ids: ["mimo-v2.6-flash"] },
-  { providerId: "xiaomi", slug: "mimo-2-5", ids: ["mimo-v2.5"] },
-  { providerId: "xiaomi", slug: "mimo-2-5-pro", ids: ["mimo-v2.5-pro"] },
   {
     providerId: "zai",
     slug: "glm-binary",

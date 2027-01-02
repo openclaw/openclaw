@@ -993,7 +993,7 @@ function buildFailureAlertPayload(params: {
             "Start the provider or check its configured endpoint in automation history.",
             isJobEnabled(params.job) && params.job.state.nextRunAtMs !== undefined
               ? "OpenClaw will check again on a later scheduled run."
-              : "After restoring the provider, use Run Now or reschedule this automation.",
+              : "After restoring the provider, use Run Now or reschedule and re-enable this automation.",
           ]
         : refusalDetail &&
             params.failureNotificationDetail?.kind !== "missing-creator-channel" &&

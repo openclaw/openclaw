@@ -59,6 +59,7 @@ import {
   normalizeNextcloudTalkAllowEntry,
   normalizeNextcloudTalkAllowlist,
   resolveNextcloudTalkGroupRequireMention,
+  resolveNextcloudTalkGroupSystemPrompt,
   resolveNextcloudTalkGroupToolPolicy,
 } from "./policy.js";
 import { getNextcloudTalkRuntime } from "./runtime.js";
@@ -260,6 +261,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
       groups: {
         resolveRequireMention: resolveNextcloudTalkGroupRequireMention,
         resolveToolPolicy: resolveNextcloudTalkGroupToolPolicy,
+        resolveSystemPrompt: resolveNextcloudTalkGroupSystemPrompt,
       },
       messaging: {
         targetPrefixes: ["nextcloud-talk", "nc-talk", "nc"],

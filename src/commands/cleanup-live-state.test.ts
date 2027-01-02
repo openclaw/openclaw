@@ -558,9 +558,16 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
-it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
-  "keeps managed terminal installations for retained cleanup scopes (%s)",
-  async (scope) => {
+it.for([
+  ["reset", true],
+  ["state-only uninstall", true],
+  ["full uninstall", true],
+  ["reset", false],
+  ["state-only uninstall", false],
+  ["full uninstall", false],
+] as const)(
+  "keeps managed installations for retained cleanup scopes (%s, terminal shim: %s)",
+  async ([scope, hasShim]) => {
     const state = await makeState();
     const windows = process.platform === "win32";
     const directory = windows ? "terminal-cli" : "bin";
@@ -569,7 +576,7 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
     await state.writeJson(`${pkg}/package.json`, { name: "openclaw" });
     const entry = await state.writeText(`${pkg}/dist/index.js`, "cli");
     const node = await state.writeText(`tools/Node^!/node${windows ? ".exe" : ""}`, "runtime");
-    const launcher = await state.writeText(`${directory}/${executable}`, "");
+    const launcher = state.statePath(`${directory}/${executable}`);
     const script = windows
       ? "@echo off\r\n@rem OpenClaw managed terminal CLI\r\nsetlocal DisableDelayedExpansion\r\n" +
         `${[node, entry].map((arg) => quoteCmdScriptArg(arg, { delayedExpansion: false })).join(" ")} %*\r\n`
@@ -577,14 +584,17 @@ it.each(["reset", "state-only uninstall", "full uninstall"] as const)(
     const content = windows
       ? encodeWindowsLauncherScript({ format: "cmd", content: script })
       : Buffer.from(script);
-    await fs.writeFile(launcher, content);
+    if (hasShim) {
+      await state.writeText(`${directory}/${executable}`, "");
+      await fs.writeFile(launcher, content);
+    }
     const other = await state.writeText(`${directory}/unrelated`, "remove");
     const otherRuntime = await state.writeText("tools/Node^!/unrelated", "remove");
 
     await runCleanup(scope !== "reset", quietRuntime(), scope === "full uninstall");
 
     const keepsTerminal = windows || (process.platform === "linux" && scope !== "full uninstall");
-    if (!keepsTerminal) {
+    if (!hasShim || !keepsTerminal) {
       for (const file of [launcher, node]) {
         await expect(fs.stat(file)).rejects.toMatchObject({ code: "ENOENT" });
       }

@@ -762,6 +762,9 @@ export function createProcessTool(
               (warnings.length ? `\nWarnings:\n- ${warnings.join("\n- ")}` : "");
             return runningSessionResult(scopedSession, text);
           }
+          if (inputAction === "write" && params.text !== undefined) {
+            throw new ToolInputError('process write does not accept "text"; use "data" instead');
+          }
           let payload = params.data ?? "";
           if (inputAction === "submit") {
             payload = stdin.terminalName === undefined ? "\n" : "\r";
