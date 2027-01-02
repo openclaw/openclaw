@@ -308,7 +308,7 @@ describe("memory forget", () => {
       return vi.spyOn(StatementSync.prototype, method).mockImplementation(
         new Proxy(original, {
           apply(target, statement: StatementSync, args) {
-            if (statement.sourceSQL.includes('left join "memory_index_chunk_provenance"')) {
+            if (statement.sourceSQL.includes('from "memory_index_chunks" as "chunk"')) {
               hostPlannerReads++;
             }
             return Reflect.apply(target, statement, args);
@@ -322,7 +322,7 @@ describe("memory forget", () => {
       }
       expect([Atomics.load(counters, 0), Atomics.load(counters, 1)]).toEqual([1, 1]);
       const calibration = db.prepare(
-        'select chunk.id from memory_index_chunks as chunk left join "memory_index_chunk_provenance" as provenance on provenance.chunk_id = chunk.id where 0',
+        'select "chunk"."id" from "memory_index_chunks" as "chunk" where 0',
       );
       hostPlannerReads = 0;
       expect(calibration.all()).toEqual([]);

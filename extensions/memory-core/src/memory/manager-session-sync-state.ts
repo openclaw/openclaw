@@ -16,6 +16,17 @@ export type MemorySessionStartupFileState =
   | SessionFileState
   | Pick<SessionFileState, "absPath" | "path">;
 
+export function isMemorySessionDerived(
+  entry: Pick<SessionTranscriptCorpusEntry, "generatedByDreamingNarrative"> &
+    Partial<Pick<SessionTranscriptCorpusEntry, "sessionId" | "sessionKey" | "pluginOwnerId">>,
+): boolean {
+  return (
+    entry.generatedByDreamingNarrative === true ||
+    (entry.sessionKey !== undefined && isDreamingNarrativeSessionStoreKey(entry.sessionKey)) ||
+    isActiveMemoryRecallSession(entry)
+  );
+}
+
 export function isMemorySessionIndexable(
   entry: Pick<
     SessionTranscriptCorpusEntry,

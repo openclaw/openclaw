@@ -6,7 +6,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type Observation = { taskId: number; counters: Int32Array };
 let active: Observation | undefined;
-const matches = (sql: string) => sql.includes('left join "memory_index_chunk_provenance"');
+const matches = (sql: string) => sql.includes('from "memory_index_chunks" as "chunk"');
 const observeRow = (row: Record<string, unknown>) => {
   if (!active) {
     return;
@@ -52,11 +52,10 @@ StatementSync.prototype.iterate = function (this: StatementSync, ...args) {
 function calibrate(counters: Int32Array) {
   const db = new DatabaseSync(":memory:");
   try {
-    db.exec("CREATE TABLE memory_index_chunk_provenance (id INTEGER)");
+    db.exec("CREATE TABLE memory_index_chunks (id INTEGER)");
+    db.exec("INSERT INTO memory_index_chunks VALUES (1)");
     const text = "native calibration 🧠";
-    const query = db.prepare(
-      'select ? as text from (select 1) as chunk left join "memory_index_chunk_provenance" as provenance on 0',
-    );
+    const query = db.prepare('select ? as text from "memory_index_chunks" as "chunk"');
     const beforeRows = Atomics.load(counters, 2);
     const beforeBytes = Atomics.load(counters, 3);
     assert.deepEqual(

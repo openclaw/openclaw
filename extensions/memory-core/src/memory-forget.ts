@@ -52,7 +52,10 @@ import {
   readWorkspaceText,
 } from "./memory-workspace-files.js";
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
-import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
+import {
+  isMemorySessionDerived,
+  isMemorySessionIndexable,
+} from "./memory/manager-session-sync-state.js";
 import { readSessionImportReceipts } from "./session-backfill-lifecycle.js";
 import { readSessionIngestionState, writeSessionIngestionState } from "./session-backfill-state.js";
 import {
@@ -346,11 +349,12 @@ async function forgetWorkspaceMemory(
   const excludedSessionIds = new Set<string>();
   for (const entry of sessionCorpusEntries) {
     const selectedSession = sessionIds.has(entry.sessionId);
-    if (!isMemorySessionIndexable(entry)) {
+    if (!selectedSession && isMemorySessionDerived(entry)) {
       excludedSessionIds.add(entry.sessionId);
-      if (!selectedSession) {
-        continue;
-      }
+      continue;
+    }
+    if (!selectedSession && !isMemorySessionIndexable(entry)) {
+      continue;
     }
     if (
       selectedSession ||
@@ -377,7 +381,7 @@ async function forgetWorkspaceMemory(
             }
           : {}),
       });
-      if (parsed && !isMemorySessionIndexable(parsed)) {
+      if (!selectedSession && parsed && isMemorySessionDerived(parsed)) {
         excludedSessionIds.add(entry.sessionId);
       }
     }

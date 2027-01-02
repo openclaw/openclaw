@@ -8,11 +8,6 @@ export type ForgetDatabase = {
     text: string;
   };
   memory_index_sources: { path: string; source: string };
-  memory_index_chunk_provenance: {
-    chunk_id: string;
-    origin_class: "owner" | "agent" | "untrusted" | "system";
-    session_kind: "interactive" | "cron" | "heartbeat" | "subagent" | "unknown";
-  };
   memory_index_chunks_fts: { rowid: number; id: string; path: string; source: string };
   memory_index_chunks_vec: { id: string };
   memory_embedding_cache: { hash: string };
