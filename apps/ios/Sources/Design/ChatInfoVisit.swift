@@ -11,6 +11,8 @@ final class ChatInfoCatalog {
         let isProfile: Bool
         let sessionID: String?
         let lifecycleRevision: String?
+        let accessRevision: UInt64
+        let borrowed: Bool
         let profileID: String?
         let gatewayID: String?
     }
@@ -19,6 +21,27 @@ final class ChatInfoCatalog {
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
     var thumbnails: ChatInfoThumbnailStore?
+    private(set) var previewID = UUID()
+    private(set) var missing = Set<String>()
+
+    func clearPreviews() {
+        self.previewID = UUID()
+        self.thumbnails = nil
+        self.missing.removeAll()
+    }
+
+    func removePreview(_ item: ArtifactSummary) async {
+        self.missing.insert(item.id)
+        ChatInfoThumbnails.remove(self.previewKey(item))
+        if let thumbnails, let key = thumbnails.key(for: item.id) {
+            try? await thumbnails.cache.removeImages(for: key)
+        }
+    }
+
+    func previewKey(_ item: ArtifactSummary) -> String {
+        "\(self.previewID):\(item.id):\(item.sizebytes ?? -1):\(IOSMediaArtifactLoader.tilePreviewWidth)"
+    }
+
     var automations: ChatInfoRead<ChatInfoAutomationPage> = .loading
     var usage: OpenClawChatContextUsage?
 
@@ -27,7 +50,7 @@ final class ChatInfoCatalog {
               response.deniesChatHistory || response.details["type"]?.stringValue == "artifact_scope_not_found"
         else { return }
         self.media = .failed
-        self.thumbnails = nil
+        self.clearPreviews()
     }
 
     init(scope: Scope) {
@@ -44,7 +67,8 @@ struct ChatInfoThumbnailStore {
     let authority: UInt64
 
     static func open(for visit: ChatInfoVisit, scope: ChatInfoCatalog.Scope, in app: NodeAppModel) async -> Self? {
-        guard !app.isLocalChatFixtureEnabled, visit.model.activeSessionEntry()?.isIncognitoSession == false,
+        guard !scope.borrowed, !app.isLocalChatFixtureEnabled,
+              visit.model.activeSessionEntry()?.isIncognitoSession == false,
               let gatewayID = scope.gatewayID, let profileID = scope.profileID, let sessionID = scope.sessionID,
               let databases = await app.prepareClientDatabases(), let cache = databases.mediaCache,
               !databases.hasPendingGatewayRemoval(gatewayID: gatewayID),
@@ -63,6 +87,7 @@ struct ChatInfoThumbnailStore {
     func isCurrent(in app: NodeAppModel) -> Bool {
         self.generation == app.chatPresentation.mediaGeneration &&
             self.authority == app.operatorAuthorityGeneration &&
+            self.scope.accessRevision == app.chatPresentation.viewModel?.sessionAccessRevision &&
             self.scope.profileID == app.sidebarProfileID && self.scope.gatewayID == app.chatTranscriptCacheGatewayID
     }
 

@@ -76,7 +76,7 @@ final class IOSChatViewModelOwner {
     func clearInfoMedia() {
         self.mediaGeneration &+= 1
         for catalog in self.infoCatalogs {
-            catalog.thumbnails = nil
+            catalog.clearPreviews()
         }
         ChatInfoThumbnails.clear()
     }
@@ -88,6 +88,8 @@ final class IOSChatViewModelOwner {
             isProfile: visit.isProfile,
             sessionID: visit.model.sessionId ?? row?.sessionId,
             lifecycleRevision: row?.lifecycleRevision,
+            accessRevision: visit.model.sessionAccessRevision,
+            borrowed: row?.sharingRole == .viewer || row?.sharingRole == .member || row?.invitedAccess != nil,
             profileID: profileID,
             gatewayID: visit.catalogGatewayID)
         if let existing = self.infoCatalogs.first(where: { $0.scope == scope }) { return existing }

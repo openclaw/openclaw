@@ -199,6 +199,7 @@ public final class OpenClawChatViewModel {
     /// refetch; catalog-only changes (e.g. creating an empty group) alter no
     /// session rows and would otherwise stay stale until reconnect.
     public internal(set) var sessionGroupsRevision = 0
+    public internal(set) var sessionAccessRevision: UInt64 = 0
     public internal(set) var sessionBranches: [OpenClawChatSessionBranch] = []
     public internal(set) var isLoadingSessionBranches = false
     @ObservationIgnored

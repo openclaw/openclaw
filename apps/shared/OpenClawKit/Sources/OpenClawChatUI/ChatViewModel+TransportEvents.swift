@@ -129,6 +129,7 @@ extension OpenClawChatViewModel {
         self.pullRequestWatch.key = nil
         self.modelAvailabilityIsSessionScoped = false
         if case .seqGap = evt {
+            self.sessionAccessRevision &+= 1
             self.invalidateComposerCapabilities(keepingCatalog: true)
         } else {
             self.invalidateComposerCapabilities()
@@ -326,6 +327,7 @@ extension OpenClawChatViewModel {
     }
 
     private func handleSessionsChangedEvent(_ change: OpenClawChatSessionsChangedEvent) -> Task<Void, Never>? {
+        if change.reason == "sharing" { self.sessionAccessRevision &+= 1 }
         // Broad subscribers see every agent's canonical global row. Gate
         // ownership before the shared-key projection can replace local state.
         let eventSessionKey = change.sessionKey ?? change.session?.key

@@ -158,6 +158,7 @@ struct ChatInfoMedia: View {
                 let store = await ChatInfoThumbnailStore.open(for: self.visit, scope: self.catalog.scope, in: self.app)
                 guard !Task.isCancelled, authority == self.app.operatorAuthorityGeneration,
                       generation == self.app.chatPresentation.mediaGeneration,
+                      self.catalog.scope.accessRevision == self.visit.model.sessionAccessRevision,
                       self.catalog.scope.lifecycleRevision == self.visit.model.activeSessionEntry()?.lifecycleRevision
                 else { return }
                 self.catalog.thumbnails = store
@@ -262,33 +263,42 @@ struct ChatInfoMediaButton: View {
 
     var body: some View {
         let supported = self.item.download["mode"]?.value as? String != "unsupported"
-        // The catalog identity includes the viewer and physical session (artifact IDs can repeat after Reset).
-        let width = IOSMediaArtifactLoader.tilePreviewWidth
-        let key = "\(self.catalog.id):\(self.item.id):\(self.item.sizebytes ?? -1):\(width)"
+        let key = self.catalog.previewKey(self.item)
+        let available = !self.catalog.missing.contains(self.item.id)
+        let current = { @MainActor in
+            self.catalog.previewKey(self.item) == key && !self.catalog.missing.contains(self.item.id) &&
+                self.catalog.scope.accessRevision == self.visit.model.sessionAccessRevision
+        }
         Button(action: self.open) {
             ChatInfoMediaTile(
                 symbol: ChatInfoMedia.symbol(for: self.item),
                 name: self.item.type == "image" ? nil : self.item.title,
-                isImage: supported && self.item.type == "image",
+                isImage: supported && available && self.item.type == "image",
                 stripVisible: self.stripVisible,
-                cached: ChatInfoThumbnails.image(for: key))
+                cached: available && !self.catalog.scope.borrowed ? ChatInfoThumbnails.image(for: key) : nil)
             {
+                guard current() else { throw CancellationError() }
                 let store = self.catalog.thumbnails
                 let diskKey = store?.isCurrent(in: self.app) == true ? store?.key(for: self.item.id) : nil
                 if let store, let diskKey, let saved = try? await store.cache.cachedMedia(diskKey),
-                   store.isCurrent(in: self.app), let image = try? await ChatInfoThumbnails.store(saved.data, for: key)
+                   store.isCurrent(in: self.app),
+                   let image = try? await ChatInfoThumbnails.store(saved.data, for: key, isCurrent: {
+                       current() && store.isCurrent(in: self.app)
+                   })
                 {
                     guard store.isCurrent(in: self.app) else { throw CancellationError() }
                     return image
                 }
                 try Task.checkCancellation()
                 let media = try await self.visit.readArtifact(self.item, thumbnail: true, in: self.app)
-                let image = try await ChatInfoThumbnails.store(media.data, for: key)
+                let image = try await ChatInfoThumbnails.store(media.data, for: key, isCurrent: current)
                 if let store, let diskKey, store.isCurrent(in: self.app) {
                     try? await store.cache.storeMedia(media, for: diskKey)
                 }
+                guard current() else { throw CancellationError() }
                 return image
             }
+            .id(available ? key : nil)
         }.buttonStyle(.plain).accessibilityLabel(Text(verbatim: self.item.title))
             .accessibilityIdentifier("chat-info-media-" + self.item.id)
             .disabled(!supported || self.isOpening)
@@ -300,6 +310,7 @@ struct ChatInfoArtifactViewer: ViewModifier {
     let visit: ChatInfoVisit
     let items: [ArtifactSummary]
     @Binding var requestedID: String?
+    @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var app
     @State private var sharedFile: ChatDownloadedFile?
     @State private var imageFile: ChatDownloadedFile?
@@ -321,6 +332,11 @@ struct ChatInfoArtifactViewer: ViewModifier {
                     } else { self.sharedFile = file }
                 } catch {
                     guard !Task.isCancelled else { return }
+                    if (error as? GatewayResponseError)?.details["type"]?.stringValue == "artifact_not_found" ||
+                        (error as? IOSMediaArtifactLoader.LoadError) == .requestFailed(statusCode: 404)
+                    {
+                        await self.catalog.removePreview(item)
+                    }
                     self.app.toasts.post(.failure(String(localized: "Couldn’t open this file")))
                 }
             }
@@ -348,7 +364,15 @@ enum ChatInfoThumbnails {
         self.images.object(forKey: key as NSString)
     }
 
-    static func store(_ data: Data, for key: String) async throws -> UIImage {
+    static func remove(_ key: String) {
+        self.images.removeObject(forKey: key as NSString)
+    }
+
+    static func store(
+        _ data: Data,
+        for key: String,
+        isCurrent: @MainActor () -> Bool = { true }) async throws -> UIImage
+    {
         let width = IOSMediaArtifactLoader.tilePreviewWidth
         let image = try await Task.detached(priority: .userInitiated) {
             try autoreleasepool {
@@ -364,6 +388,7 @@ enum ChatInfoThumbnails {
             }
         }.value
         try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
         let pixels = image.size.width * image.scale * image.size.height * image.scale
         self.images.setObject(image, forKey: key as NSString, cost: Int(pixels) * 4)
         return image
