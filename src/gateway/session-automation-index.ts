@@ -37,14 +37,11 @@ export function expectSessionAutomationSource(): void {
   awaitingSource = true;
 }
 
-export function createSessionAutomationSource(
-  cron: {
-    getLoadedJobs: () => readonly CronStoredJob[] | undefined;
-    getDefaultAgentId: () => string | undefined;
-  },
-  loadsJobs: boolean,
-): SessionAutomationSource {
-  awaitingSource = loadsJobs;
+export function createSessionAutomationSource(cron: {
+  getLoadedJobs: () => readonly CronStoredJob[] | undefined;
+  getDefaultAgentId: () => string | undefined;
+}): SessionAutomationSource {
+  awaitingSource = true;
   return { getJobs: () => cron.getLoadedJobs(), getDefaultAgentId: () => cron.getDefaultAgentId() };
 }
 

@@ -5,6 +5,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
+import { collectSessionMaintenancePreserveKeysForStore } from "../config/sessions/store-maintenance-preserve.js";
 import { createMockCronStateForJobs } from "../cron/service.test-harness.js";
 import { listPage } from "../cron/service/ops-read.js";
 import type { CronJob } from "../cron/types.js";
@@ -21,6 +22,7 @@ import { useSpawnBrokerTestFixture } from "../process/spawn-broker/host.test-sup
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { GatewayCronServiceContract, GatewayCronState } from "./server-cron-contract.js";
+import { registerSessionAutomationSource } from "./session-automation-index.js";
 
 const { buildGatewayCronService } = vi.hoisted(() => ({ buildGatewayCronService: vi.fn() }));
 // mock-isolation: Keep the heavy cron runtime unloaded to prove lazy service creation.
@@ -47,6 +49,31 @@ describe("createLazyGatewayCronState", () => {
     buildGatewayCronService.mockReset().mockImplementation(() => state);
     lazy = createLazyGatewayCronState(createParams());
   });
+
+  it.each([
+    ["cron.enabled is false", { cfg: { cron: { enabled: false } } }],
+    ["OPENCLAW_SKIP_CRON is set", { env: { OPENCLAW_SKIP_CRON: "1" } }],
+  ])(
+    "defers session archiving until automations load when %s",
+    async (_label, overrides) => {
+      const resetAutomationSource = () => {
+        registerSessionAutomationSource({ getJobs: () => [], getDefaultAgentId: () => "main" });
+        registerSessionAutomationSource(null);
+      };
+      resetAutomationSource();
+      try {
+        createLazyGatewayCronState({ ...createParams(), ...overrides });
+        const { deferArchiving } = await collectSessionMaintenancePreserveKeysForStore({
+          storePath: "/tmp/openclaw-sessions/automation-parent-maintenance.json",
+          store: {},
+        });
+        expect(deferArchiving).toBe(true);
+        expect(buildGatewayCronService).not.toHaveBeenCalled();
+      } finally {
+        resetAutomationSource();
+      }
+    },
+  );
 
   it("does not build the heavy cron service until an async cron operation needs it", async () => {
     const broker = await createBroker();

@@ -27,9 +27,7 @@ export function createLazyGatewayCronState(
   const storePath = params.storePath;
   const cronEnabled =
     env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
-  if (cronEnabled) {
-    expectSessionAutomationSource();
-  }
+  expectSessionAutomationSource();
   let loaded: GatewayCronState | null = null;
   let stopped = false;
   let closed = false;

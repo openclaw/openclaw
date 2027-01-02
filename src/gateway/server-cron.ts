@@ -832,7 +832,7 @@ export function buildGatewayCronService(params: {
     });
     return stopPromise;
   };
-  const automationSource = createSessionAutomationSource(cron, cronEnabled);
+  const automationSource = createSessionAutomationSource(cron);
   const stopCron = cron.stop.bind(cron);
   let stopped = false;
   let started = false;

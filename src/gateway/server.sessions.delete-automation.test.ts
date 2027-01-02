@@ -39,7 +39,7 @@ test("deleting a conversation does not disable its linked command automation", a
     admitScheduledOccurrence: ({ job }) =>
       admitGatewayCronOccurrence(job, () => ({ cfg, agentId: "main" })),
   });
-  const source = createSessionAutomationSource(cron, true);
+  const source = createSessionAutomationSource(cron);
   try {
     const job = await cron.add(
       {
