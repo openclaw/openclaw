@@ -98,7 +98,8 @@ proxy, and TLS policy. Use `rows` for the original listing and `catalogRows` to 
 
 ### Custom provider configs
 
-Use `buildLiveModelProviderConfig` when the plugin builds the provider config itself. Static `models` rows only
+Bundled plugins that build their own provider config can use `buildLiveModelProviderConfig`
+from the private `provider-catalog-live-runtime` subpath. Static `models` rows only
 enrich matching IDs. To restrict the list, return `undefined` from `readModelId(row)`; the returned string is
 also the model ID. Pass `projectRows` when the API publishes richer metadata:
 
@@ -230,8 +231,9 @@ A `ready` outcome may include:
 
 ### Separate metadata feeds
 
-For a separate authoritative metadata feed, `openclaw/plugin-sdk/provider-catalog-live-runtime` exports
-`ProviderCatalogSnapshot`, which pairs each model with its lifecycle status.
+Bundled plugins with a separate authoritative metadata feed can use the private
+`openclaw/plugin-sdk/provider-catalog-live-runtime` subpath. Its `ProviderCatalogSnapshot`
+pairs each model with its lifecycle status.
 
 | Helper                                   | Use                                                                                                                                                                                                                                                                                                                                                                          |
 | ---------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

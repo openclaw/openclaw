@@ -314,12 +314,12 @@ If you omit `timeoutMs`, both readers use the fixed profile default: 5,000 ms fo
 `"pre-auth"` or 30,000 ms for `"post-auth"` or no profile. Gateway settings and
 `OPENCLAW_TIMEOUTS` do not change those defaults.
 
-Use `profile: "pre-auth"` before verification. To opt in to the host's
-[operation timeouts](/gateway/configuration-reference#operation-timeouts), pass
-`timeoutMs: resolveWebhookPreAuthTimeoutMs()` from `openclaw/plugin-sdk/time-runtime`.
-It caps `webhook.body.pre-auth` at 5,000 ms. After verification, you can pass
-`timeoutMs: resolveTimeoutMs("webhook.body.post-auth", 30_000)` instead.
-An explicit positive, finite `timeoutMs` overrides the profile default.
+Use `profile: "pre-auth"` before verification. To override a default, pass a positive,
+finite [`timeoutMs`](/plugins/sdk-runtime/config-and-utilities#bounded-waits) in milliseconds.
+
+Bundled plugins can opt in through the private `openclaw/plugin-sdk/time-runtime` helpers.
+Pass `timeoutMs: resolveWebhookPreAuthTimeoutMs()` to cap `webhook.body.pre-auth` at
+5,000 ms. After verification, use `timeoutMs: resolveTimeoutMs("webhook.body.post-auth", 30_000)`.
 
 For custom errors, await `sendHttpRequestRejection(req, res, statusCode, body, contentType?)`
 instead of calling `res.end()` and destroying the request. Rejections emit `close`
