@@ -253,6 +253,7 @@ export async function prepareEmbeddedAttemptTranscriptLifecycle({
         { runId, sessionKey, replyOperation, onAgentEvent, messageChannel, messageProvider },
         [abortSignal, runAbortController?.signal],
       );
+      onAgentEvent = undefined;
     }
     externalAbortController.arm();
     await externalAbortController.throwIfFiredAfterPrepCleanup();

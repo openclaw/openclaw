@@ -125,9 +125,7 @@ it("lets go of a finished turn's conversation while its writer and signals live 
       return { prepared, binding, conversation: new WeakRef(conversation) };
     }
     const finished = await finishTurn();
-    if (!process.versions.bun) {
-      await expect(expectCollected(finished.conversation)).resolves.toBeUndefined();
-    }
+    await expect(expectCollected(finished.conversation)).resolves.toBeUndefined();
     expect(finished.binding.storageWait).toBeUndefined();
     await expect(finished.prepared.withOwnedTranscriptWrite(async () => {})).rejects.toThrow(
       "attempt disposed",

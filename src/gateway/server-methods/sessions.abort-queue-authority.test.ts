@@ -406,7 +406,9 @@ it("Stop with pauseQueued succeeds without the pause when the disk is full", asy
   } finally {
     save.mockRestore();
   }
-  expect(fixture.respond.mock.calls[0]).toMatchObject([true, { ok: true, queuePaused: false }]);
+  const [ok, payload] = fixture.respond.mock.calls[0] ?? [];
+  expect(ok).toBe(true);
+  expect(payload).toMatchObject({ ok: true, queuePaused: false });
   expect(aborted(fixture.active)).toBe(true);
   expect(fixture.queued.input.paused).toBeUndefined();
   expect(readPausedAt()).toBeUndefined();
