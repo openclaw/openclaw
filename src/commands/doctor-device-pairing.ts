@@ -431,10 +431,11 @@ async function collectLocalDeviceAuthFindings(
 }
 
 function formatOfflineRepairCommand(env: NodeJS.ProcessEnv = process.env): string {
-  const format = getSelectedCliProfile() ? formatRecoveryCommand : formatNonDevRecoveryCommand;
-  const command = format("openclaw doctor --fix", { OPENCLAW_PROFILE: env.OPENCLAW_PROFILE });
+  const command = formatRecoveryCommand("openclaw doctor --fix", {
+    OPENCLAW_PROFILE: getSelectedCliProfile(),
+  });
   return env.OPENCLAW_CONTAINER_HINT?.trim()
-    ? `${command} in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)`
+    ? `${command} in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)`
     : command;
 }
 

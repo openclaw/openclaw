@@ -215,22 +215,27 @@ describe("collectDevicePairingHealthFindings", () => {
   );
 
   it.each([
-    { profile: undefined, command: "openclaw doctor --fix" },
-    { profile: "work", command: "openclaw --profile work doctor --fix" },
-    { profile: "default", command: "openclaw --profile default doctor --fix" },
-    { profile: "dev", command: "openclaw doctor --fix" },
-    { profile: "dev", selected: "dev", command: "openclaw --profile dev doctor --fix" },
+    { command: "openclaw doctor --fix" },
+    { profile: "work", selected: "work", command: "openclaw --profile work doctor --fix" },
     {
-      profile: undefined,
+      profile: "default",
+      selected: "default",
+      command: "openclaw --profile default doctor --fix",
+    },
+    { profile: "dev", selected: "dev", command: "openclaw --profile dev doctor --fix" },
+    { profile: "work", command: "openclaw doctor --fix" },
+    { profile: "dev", command: "openclaw doctor --fix" },
+    {
       container: "gateway",
       command:
-        "openclaw doctor --fix in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
+        "openclaw doctor --fix in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
     },
     {
       profile: "work",
+      selected: "work",
       container: "gateway",
       command:
-        "openclaw --profile work doctor --fix in a one-off container with the same image and mounts (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
+        "openclaw --profile work doctor --fix in a one-off container with the same image, mounts, and environment (https://docs.openclaw.ai/install/docker#upgrading-container-images)",
     },
   ])(
     "repairs legacy pairing and device-auth files with the checked setup (%o)",
