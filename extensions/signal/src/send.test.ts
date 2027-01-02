@@ -107,6 +107,11 @@ describe("sendMessageSignal receipts", () => {
       "work",
     ],
     [
+      "another host on the same port",
+      { account: number, transport: local("http://localhost:8080") },
+      "default",
+    ],
+    [
       "another path on the same port",
       { account: number, transport: local("http://127.0.0.1:8080/signal") },
       "default",
@@ -139,16 +144,11 @@ describe("sendMessageSignal receipts", () => {
   });
 
   it.each([
-    ["the default local daemon", { account: number }, "http://127.0.0.1:8080"],
+    ["the default local daemon", { account: number }],
+    ["a renamed local account", { accounts: { work: { account: number } } }],
     [
-      "a renamed local account",
-      { accounts: { work: { account: number } } },
-      "http://127.0.0.1:8080",
-    ],
-    [
-      "a localhost URL",
-      { account: number, transport: local("http://localhost:8080") },
-      "http://localhost:8080",
+      "the same number with spaces",
+      { account: ` ${number} `, accounts: { default: { account: number } } },
     ],
     [
       "a default beside a conflicting account",
@@ -162,12 +162,19 @@ describe("sendMessageSignal receipts", () => {
           },
         },
       },
-      "http://127.0.0.1:8080",
     ],
-  ])("sends for an unlisted account through %s", async (_name, signal, baseUrl) => {
+  ])("sends for an unlisted account through %s", async (_name, signal) => {
     signalRpcRequestMock.mockResolvedValue({ timestamp: 1234567890 });
     await send("hello", { cfg: { channels: { signal } }, accountId: "dnd" });
-    expectSend({ message: "hello", account: number }, { baseUrl });
+    expectSend({ message: "hello", account: number }, { baseUrl: "http://127.0.0.1:8080" });
+  });
+
+  it("refuses default when only a named account is configured", async () => {
+    const cfg = accountConfig("external-native", "http://signal.test", "work");
+    await expect(send("hello", { cfg, accountId: "default" })).rejects.toThrow(
+      'Unknown Signal account "default". Use a configured account: work.',
+    );
+    expect(signalRpcRequestMock).not.toHaveBeenCalled();
   });
 
   it("keeps an explicit base URL for an unlisted account", async () => {

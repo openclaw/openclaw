@@ -4,26 +4,21 @@ import {
   resolveSignalAccount,
   type ResolvedSignalAccount,
 } from "./accounts.js";
-import { normalizeSignalTransportUrl } from "./transport-url.js";
 
 function resolveUnlistedSignalAccount(
   cfg: OpenClawConfig,
   requested: ResolvedSignalAccount,
 ): ResolvedSignalAccount {
   const fallback = resolveSignalAccount({ cfg });
-  const { transport } = fallback;
-  const isEligible = fallback.enabled && fallback.configured && transport.kind !== "container";
-  const usesSocket = transport.kind === "managed-native" && transport.socketPath !== undefined;
-  const sameSender =
-    !requested.config.account || requested.config.account === fallback.config.account;
-  if (isEligible && !usesSocket && sameSender) {
-    const reachableUrl = normalizeSignalTransportUrl(fallback.baseUrl).replace(
-      /^http:\/\/(?:localhost|0\.0\.0\.0|\[::\]):/,
-      "http://127.0.0.1:",
-    );
-    if (reachableUrl === requested.baseUrl) {
-      return fallback;
-    }
+  const sender = requested.config.account?.trim();
+  if (
+    fallback.enabled &&
+    fallback.configured &&
+    fallback.transport.kind !== "container" &&
+    (!sender || sender === fallback.config.account?.trim()) &&
+    new URL(fallback.baseUrl).href === new URL(requested.baseUrl).href
+  ) {
+    return fallback;
   }
   throw new Error(
     `Unknown Signal account "${requested.accountId}". Use a configured account: ${listSignalAccountIds(cfg).join(", ")}.`,
