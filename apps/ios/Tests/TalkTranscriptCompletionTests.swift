@@ -17,8 +17,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.disconnect)
     }
 
+    func testAStreamedReplyIsSpokenWhileItIsStillBeingWritten() async throws {
+        try await self.checkTranscriptCompletion(.streamed)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
+        case streamed
         case stop
         case disconnect
     }
@@ -31,7 +36,8 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         let player = TranscriptAudioPlayer()
         let manager = TalkModeManager(
             allowSimulatorCapture: true,
-            gatewaySpeechSynthesizer: synthesizer)
+            gatewaySpeechSynthesizer: synthesizer,
+            chimePlaybackOverride: { _ in })
         manager.bufferedPlayer = player
         manager.setPushToTalkAudioOwnershipEndHandler { _ in released.fulfill() }
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -93,6 +99,31 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             switch outcome {
             case .finalBeforeAcknowledgement:
                 break
+            case .streamed:
+                let runID = try await requests.runID()
+                player.holdsPlayback = true
+                var sequence = 0
+                func stream(_ text: String, until reached: () -> Bool) async throws {
+                    let deadline = ContinuousClock.now + .seconds(5)
+                    while !reached(), ContinuousClock.now < deadline {
+                        sequence += 1
+                        try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                            runID: runID, state: "delta", text: text, sequence: sequence)))
+                        try await Task.sleep(for: .milliseconds(20))
+                    }
+                }
+                let first = "The list is fixed."
+                let second = "\(first) I also sorted it."
+                let full = "\(second) Nothing is missing. All done."
+                try await stream("\(first) I also") { !player.payloads.isEmpty }
+                XCTAssertEqual(synthesizer.texts, [first], "The first sentence must not wait for the whole reply")
+                try await stream("\(second) Nothing") { synthesizer.texts.count > 1 }
+                try socket.emitReceiveSuccess(.data(Self.chatEvent(
+                    runID: runID, state: "delta", text: "\(second) Nothing is missing. All", sequence: sequence + 1)))
+                try socket.emitReceiveSuccess(.data(Self.finalEvent(
+                    runID: runID, text: full, sequence: sequence + 2)))
+                XCTAssertEqual(player.payloads.count, 1)
+                player.releasePlayback()
             case .stop:
                 XCTAssertEqual(manager._test_finishingPushToTalkCaptureId(), capture.captureId)
                 manager.stop()
@@ -117,6 +148,11 @@ final class TalkTranscriptCompletionTests: XCTestCase {
             if outcome == .finalBeforeAcknowledgement {
                 XCTAssertEqual(synthesizer.texts, ["The list is fixed."])
                 XCTAssertEqual(player.payloads, [Data([1, 2, 3])])
+            } else if outcome == .streamed {
+                XCTAssertEqual(
+                    synthesizer.texts,
+                    ["The list is fixed.", "I also sorted it.", "Nothing is missing. All done."])
+                XCTAssertEqual(player.payloads.count, 3)
             } else {
                 XCTAssertTrue(synthesizer.texts.isEmpty)
                 XCTAssertTrue(player.payloads.isEmpty)
@@ -139,9 +175,15 @@ final class TalkTranscriptCompletionTests: XCTestCase {
     }
 
     private nonisolated static func finalEvent(runID: String, text: String, sequence: Int) throws -> Data {
+        try self.chatEvent(runID: runID, state: "final", text: text, sequence: sequence)
+    }
+
+    private nonisolated static func chatEvent(
+        runID: String, state: String, text: String, sequence: Int) throws -> Data
+    {
         try JSONSerialization.data(withJSONObject: [
             "type": "event", "event": "chat", "seq": sequence,
-            "payload": ["runId": runID, "sessionKey": "main", "state": "final", "message": text],
+            "payload": ["runId": runID, "sessionKey": "main", "state": state, "message": text],
         ])
     }
 }
@@ -155,6 +197,12 @@ private actor TranscriptRequestCapture {
 
     func snapshot() -> [Data] {
         self.requests
+    }
+
+    func runID() throws -> String {
+        let request = try XCTUnwrap(self.requests.first)
+        let frame = try XCTUnwrap(JSONSerialization.jsonObject(with: request) as? [String: Any])
+        return try XCTUnwrap((frame["params"] as? [String: Any])?["idempotencyKey"] as? String)
     }
 }
 
@@ -171,15 +219,25 @@ private final class TranscriptSpeechSynthesizer: TalkGatewaySpeechSynthesizing {
 @MainActor
 private final class TranscriptAudioPlayer: TalkBufferedAudioPlaying {
     private(set) var payloads: [Data] = []
+    var holdsPlayback = false
+    private var held: CheckedContinuation<Void, Never>?
 
     func setLevelHandler(_: (@MainActor (Double?) -> Void)?) {}
 
     func play(data: Data) async -> StreamingPlaybackResult {
         self.payloads.append(data)
+        if self.holdsPlayback { await withCheckedContinuation { self.held = $0 } }
         return StreamingPlaybackResult(finished: true, interruptedAt: nil)
     }
 
+    func releasePlayback() {
+        self.holdsPlayback = false
+        self.held?.resume()
+        self.held = nil
+    }
+
     func stop() -> Double? {
-        nil
+        self.releasePlayback()
+        return nil
     }
 }
