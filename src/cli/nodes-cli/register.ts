@@ -547,6 +547,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
     { timeoutMs: 180_000 },
   );
   const location = nodes.command("location").description("Fetch location from a paired node");
+  applyParentDefaultHelpAction(location.helpCommand(true));
 
   nodesCallOpts(
     location
