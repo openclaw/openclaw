@@ -1,12 +1,16 @@
 import path from "node:path";
 import { beforeEach, expect, it, vi } from "vitest";
-import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
+import {
+  loseFirstCronMutationReply,
+  observeCronJobCommits,
+} from "../../test/helpers/cron/runtime-mutation.js";
 import { createDueIsolatedJob } from "../../test/helpers/cron/service-regression-fixtures.js";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { fireStreamJob } from "../gateway/server-cron-event-dispatch.js";
 import {
   createAgentDatabaseInspectionRefusal,
   readAgentDatabaseAdmissionRefusal,
@@ -25,6 +29,7 @@ import {
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
+import { holdStateDatabaseWriteTransaction } from "../test-utils/state-database-contention.js";
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { cronTestDeps } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
@@ -738,6 +743,244 @@ it("shares capacity across sibling services for timer, manual, stream, and consu
     stopObserving();
     await Promise.allSettled(pending);
     await stopServices(cron, sibling);
+  }
+});
+
+it("shares capped drain retries until committed runs activate", async ({ signal }) => {
+  const jobs = [commandJob("locked-drain"), commandJob("also-locked")];
+  const storePath = await storeJobs(jobs);
+  const clock = createGatewaySchedulerClock(NOW);
+  const finished = createFinishedBarrier();
+  const completed = Promise.all(jobs.map((job) => finished.waitForOk(job.id)));
+  const runCommandJob = successfulCommand();
+  const { cron } = service(storePath, {
+    scheduler: createTestGatewayScheduler(clock.clock),
+    onEvent: finished.onEvent,
+    runCommandJob,
+  });
+  const runOperation = stateWorker.runOpenClawStateWorkerOperation;
+  let attempts = 0;
+  const drains = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockImplementation((context, operation, options) =>
+      runOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: (command, executeOptions) =>
+              command.type === "cron.drainQueue" && ++attempts <= 8
+                ? Promise.reject(
+                    Object.assign(new Error("locked"), { errcode: attempts % 2 ? 5 : 6 }),
+                  )
+                : scope.execute(command, executeOptions),
+          }),
+        options,
+      ),
+    );
+  try {
+    for (const job of jobs) {
+      await expect(cron.enqueueRun(job.id, "force")).resolves.toMatchObject({ enqueued: true });
+    }
+    for (const delay of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]) {
+      expect(runCommandJob).not.toHaveBeenCalled();
+      expect(clock.armedAtMs).toBe(clock.clock.now() + delay);
+      await clock.advanceBy(delay);
+    }
+    await withinTest(completed, signal);
+    expect(attempts).toBe(9);
+    expect(runCommandJob).toHaveBeenCalledTimes(2);
+    expect(clock.armedAtMs).toBeNull();
+  } finally {
+    drains.mockRestore();
+    await stopServices(cron);
+  }
+});
+
+it.for([1, 2])(
+  "settles a committed stream fire when cron stops during drain attempt %i",
+  async (stopAt, { signal }) => {
+    const job = commandJob("stopped-drain");
+    const clock = createGatewaySchedulerClock(NOW);
+    const armed = createDeferred();
+    const scheduler = createTestGatewayScheduler({
+      ...clock.clock,
+      arm: (run, delay) => {
+        armed.resolve();
+        return clock.clock.arm(run, delay);
+      },
+    });
+    const runCommandJob = successfulCommand();
+    const { cron } = service(await storeJobs([job]), { scheduler, runCommandJob });
+    const entered = createDeferred();
+    const blocked = createDeferred<never>();
+    const locked = Object.assign(new Error("locked"), { errcode: 5 });
+    const runOperation = stateWorker.runOpenClawStateWorkerOperation;
+    let submissions = 0;
+    let attempts = 0;
+    const drains = vi
+      .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+      .mockImplementation((context, operation, options) =>
+        runOperation(
+          context,
+          (scope) =>
+            operation({
+              ...scope,
+              execute: (command, executeOptions) => {
+                if (command.type === "cron.requestRuns") {
+                  submissions++;
+                }
+                if (command.type !== "cron.drainQueue") {
+                  return scope.execute(command, executeOptions);
+                }
+                if (++attempts === stopAt) {
+                  entered.resolve();
+                  return blocked.promise;
+                }
+                return Promise.reject(locked);
+              },
+            }),
+          options,
+        ),
+      );
+    try {
+      const fired = fireStreamJob(job, {
+        run: (id, onTriggerDisposition) => cron.run(id, "force", { onTriggerDisposition }),
+      });
+      if (stopAt === 2) {
+        await withinTest(awaitGateBeforeSettlement(armed.promise, fired, "missing retry"), signal);
+        void clock.advanceBy(5_000);
+      }
+      await withinTest(awaitGateBeforeSettlement(entered.promise, fired, "missing drain"), signal);
+      cron.stop();
+      blocked.reject(locked);
+      await expect(withinTest(fired, signal)).resolves.toBe("not-run");
+      await cron.waitForIdle();
+      expect(submissions).toBe(1);
+      expect(attempts).toBe(stopAt);
+      expect(runCommandJob).not.toHaveBeenCalled();
+      expect(clock.armedAtMs).toBeNull();
+    } finally {
+      drains.mockRestore();
+      await scheduler.stop();
+    }
+  },
+);
+
+it("retries a committed drain on the scope installed while resuming suspension", async ({
+  signal,
+}) => {
+  const job = commandJob("resumed-locked-drain");
+  const storePath = await storeJobs([job]);
+  const clock = createGatewaySchedulerClock(NOW);
+  const scheduler = createTestGatewayScheduler(clock.clock);
+  const finished = createFinishedBarrier();
+  const completed = finished.waitForOk(job.id);
+  const runCommandJob = successfulCommand();
+  const { cron, state } = service(storePath, {
+    scheduler,
+    onEvent: finished.onEvent,
+    runCommandJob,
+    resumeOpenClawIdSuspension: async () => {
+      await state.schedulerScope.stop();
+      state.schedulerScope = scheduler.scope();
+    },
+  });
+  const runOperation = stateWorker.runOpenClawStateWorkerOperation;
+  let attempts = 0;
+  const drains = vi
+    .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+    .mockImplementation((context, operation, options) =>
+      runOperation(
+        context,
+        (scope) =>
+          operation({
+            ...scope,
+            execute: (command, executeOptions) =>
+              command.type === "cron.drainQueue" && ++attempts === 1
+                ? Promise.reject(Object.assign(new Error("locked"), { errcode: 5 }))
+                : scope.execute(command, executeOptions),
+          }),
+        options,
+      ),
+    );
+  try {
+    await expect(cron.enqueueRun(job.id, "force")).resolves.toMatchObject({ enqueued: true });
+    expect(runCommandJob).not.toHaveBeenCalled();
+    expect(clock.armedAtMs).toBe(NOW + 5_000);
+    await clock.advanceBy(5_000);
+    await withinTest(completed, signal);
+    expect(attempts).toBe(2);
+    expect(runCommandJob).toHaveBeenCalledOnce();
+    expect(clock.armedAtMs).toBeNull();
+  } finally {
+    drains.mockRestore();
+    await stopServices(cron);
+    await scheduler.stop();
+  }
+});
+
+it("rejects enqueue when the committed activation reply is lost", async () => {
+  const job = commandJob("lost-activation");
+  const runCommandJob = successfulCommand();
+  const { cron } = service(await storeJobs([job]), { runCommandJob });
+  const lost = loseFirstCronMutationReply("cron.drainQueue");
+  try {
+    await expect(cron.enqueueRun(job.id, "force")).rejects.toThrow();
+    expect(lost.wasDropped()).toBe(true);
+    expect(runCommandJob).not.toHaveBeenCalled();
+  } finally {
+    await lost.close();
+    await stopServices(cron);
+  }
+});
+
+it("keeps the reported stream disposition when completion rejects", async () => {
+  await expect(
+    fireStreamJob(commandJob("failed-write"), {
+      run: async (_id, report) => {
+        report("fired");
+        throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      },
+    }),
+  ).resolves.toBe("fired");
+});
+
+it("finalizes a stream batch once after transient write contention", async ({ signal }) => {
+  const job = commandJob("locked-finalize");
+  const storePath = await storeJobs([job]);
+  const runCommandJob = successfulCommand();
+  const { cron } = service(storePath, { runCommandJob });
+  const execute = stateWorker.executeOpenClawStateWorker;
+  const writing = createDeferred();
+  let holder: ReturnType<typeof holdStateDatabaseWriteTransaction> | undefined;
+  const finalization = vi
+    .spyOn(stateWorker, "executeOpenClawStateWorker")
+    .mockImplementation(async (context, command) => {
+      if (command.type !== "cron.finalizeRuns" || holder) {
+        return execute(context, command);
+      }
+      holder = holdStateDatabaseWriteTransaction(context.admission.databasePath);
+      await holder.ready;
+      const write = execute(context, command);
+      writing.resolve();
+      return write;
+    });
+  try {
+    const fired = fireStreamJob(job, {
+      run: (jobId, onDisposition) =>
+        cron.run(jobId, "force", { onTriggerDisposition: onDisposition }),
+    });
+    await withinTest(awaitGateBeforeSettlement(writing.promise, fired, "missing write"), signal);
+    holder?.release();
+    await expect(withinTest(fired, signal)).resolves.toBe("fired");
+    expect((await loadCronStore(storePath)).jobs[0]?.state.lastRunStatus).toBe("ok");
+    expect(runCommandJob).toHaveBeenCalledOnce();
+  } finally {
+    holder?.release();
+    await holder?.joined;
+    finalization.mockRestore();
+    await stopServices(cron);
   }
 });
 

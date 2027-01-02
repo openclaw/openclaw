@@ -162,9 +162,17 @@ export async function fireStreamJob(
   },
 ): Promise<CronStreamFireDisposition> {
   let disposition: Exclude<CronStreamFireDisposition, "not-run"> | undefined;
-  const result = await deps.run(job.id, (value) => {
-    disposition = value;
-  });
+  let result: Awaited<ReturnType<typeof deps.run>>;
+  try {
+    result = await deps.run(job.id, (value) => {
+      disposition = value;
+    });
+  } catch (error) {
+    if (disposition) {
+      return disposition;
+    }
+    throw error;
+  }
   if (!disposition && result.ok && result.ran === false && result.reason === "already-running") {
     return "busy";
   }
