@@ -12,6 +12,7 @@ import { parseArgs } from "node:util";
 import { buildDeviceAuthPayloadV3 } from "../../packages/gateway-client/src/device-auth.ts";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { applyMergePatch } from "../../src/config/merge-patch.ts";
 import {
   resolveGatewayLaunchAgentLabel,
   resolveGatewaySystemdServiceName,
@@ -69,6 +70,8 @@ const { values } = parseArgs({
     "rtt-ms": { type: "string", default: "0" },
     "remote-ingress": { type: "boolean", default: false },
     "no-counters": { type: "boolean", default: false },
+    "probe-ms": { type: "string" },
+    config: { type: "string", default: "{}" },
     "cron-pages": { type: "boolean", default: false },
     "cron-publication": { type: "boolean", default: false },
     providers: { type: "string", default: "10" },
@@ -98,6 +101,8 @@ if (values.help) {
   --samples 10 --warmup 2           Serial requests; cold first, warmup and measured kept separate.
   --rtt-ms 0|100                    TCP proxy delays each direction by half the RTT.
   --remote-ingress                 Paired token auth through trusted loopback proxy attribution; asserts compression.
+  --probe-ms 10                    Also call /healthz and health this often; report their longest waits.
+  --config <json>                 Merge patch for the isolated config, such as a local provider.
   --no-counters                    Count JSON/socket operations only in separate first/counts samples.
   --cron-pages                     Measure 50-job Cron pages across 1,000 seeded jobs; defaults to and requires >=20 samples.
   --cron-publication               Four publication cases; requires 1,000 --cron-announce-last jobs, 20 samples and --no-counters.
@@ -250,6 +255,7 @@ if (providerCount) {
     },
   };
 }
+const { auth } = Object.assign(cfg, applyMergePatch(cfg, JSON.parse(values.config))).gateway;
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify(cfg), { mode: 0o600 });
 const timeoutMs = 120000;
@@ -281,6 +287,7 @@ type Sample = {
   roundTripMs: number;
   ok: boolean;
   payloadBytes: number;
+  longestWaitsMs?: { healthz: number; health: number };
   payloadSha256?: string;
   arrayCounts?: Record<string, number>;
   syntheticModelCount?: number;
@@ -871,6 +878,21 @@ async function connectPeer(
     },
   };
 }
+async function probeWaits(peer: Peer, request: Promise<unknown>) {
+  const waits = { healthz: 0, health: 0 };
+  const probes: Promise<void>[] = [];
+  const probe = async (name: keyof typeof waits, due: number, reply: Promise<{ ok: boolean }>) => {
+    assert((await reply).ok, `${name} probe failed`);
+    waits[name] = Math.max(waits[name], performance.now() - due);
+  };
+  let due = performance.now();
+  do {
+    probes.push(probe("healthz", due, fetch(`http://127.0.0.1:${port}/healthz`)));
+    probes.push(probe("health", due, peer.request("health", {}, timeoutMs)));
+    due += parsePositiveInt(values["probe-ms"], 10, "--probe-ms");
+  } while (!(await Promise.race([request, delay(Math.max(0, due - performance.now()))])));
+  return Promise.all(probes).then(() => waits);
+}
 async function measure(id: string, method: string, params: unknown, peer: Peer, phase: string) {
   const picker = id === "worktrees.branches" || id === "projects.checkoutOptions";
   const completed = Promise.withResolvers<void>();
@@ -896,6 +918,7 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
   });
   const started = performance.now();
   let response: Awaited<ReturnType<Peer["request"]>>;
+  let waits: ReturnType<typeof probeWaits> | undefined;
   const pickerReplyMs: number[] = [];
   try {
     if (picker) {
@@ -916,7 +939,9 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
         }
       }
     } else {
-      response = await peer.request(method, params, timeoutMs);
+      const request = peer.request(method, params, timeoutMs);
+      waits = values["probe-ms"] ? probeWaits(peer, request) : undefined;
+      response = await request;
     }
   } catch (error) {
     records.push({
@@ -987,6 +1012,7 @@ async function measure(id: string, method: string, params: unknown, peer: Peer, 
     roundTripMs,
     ok: response.ok,
     payloadBytes: Buffer.byteLength(serializedPayload),
+    longestWaitsMs: await waits,
     ...(syntheticModels ? { syntheticModelCount } : {}),
     payloadSha256: createHash("sha256").update(serializedPayload).digest("hex"),
     requestParams: method === "cron.list" ? params : undefined,
@@ -1203,6 +1229,8 @@ function summaries() {
             : {}),
           failures: rows.filter((row) => !row.ok).length,
           roundTripMs: metric((s) => s.roundTripMs),
+          longestHealthzWaitMs: metric((s) => s.longestWaitsMs?.healthz),
+          longestHealthWaitMs: metric((s) => s.longestWaitsMs?.health),
           receiveToResponseMs: rpcMetric("response", "durationMs"),
           handlerMs: rpcMetric("handler", "durationMs"),
           admissionMs: rpcMetric("handler", "admissionMs"),
@@ -1282,7 +1310,7 @@ try {
     nodeArgs.push("--import", sourcePreload.href);
   }
   const log = createWriteStream(path.join(output, "gateway.log"));
-  child = spawn(process.execPath, buildGatewayBenchChildArgs(entry, port, nodeArgs, "token"), {
+  child = spawn(process.execPath, buildGatewayBenchChildArgs(entry, port, nodeArgs, auth.mode), {
     detached: true,
     cwd: checkout,
     stdio: ["ignore", "pipe", "pipe", "ipc"],
