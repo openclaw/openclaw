@@ -25,12 +25,11 @@ import {
   readChatHistoryMessageSeq,
 } from "../../gateway/session-history-tail.js";
 import { boundedJsonUtf8Bytes, jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
-import { getCommandLaneSnapshot } from "../../process/command-queue.js";
-import { CommandLane } from "../../process/lanes.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
+import { conversationReadConcurrency } from "../knowledge-conversation-lanes.js";
 import { conversationReadActivity } from "../knowledge-scribe-scope.js";
 import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
@@ -838,12 +837,7 @@ export function createSessionsHistoryTool(opts?: {
             if (!reads) {
               return fetchPage(size, position);
             }
-            const main = getCommandLaneSnapshot();
-            const cron = getCommandLaneSnapshot(CommandLane.CronNested);
-            reads.concurrency =
-              main.activeCount || main.queuedCount || cron.queuedCount || cron.activeCount > 1
-                ? 1
-                : 2;
+            reads.concurrency = conversationReadConcurrency();
             return reads(fetchPage, size, position);
           };
           const projection: Parameters<typeof projectActivityHistory>[1] | undefined = view

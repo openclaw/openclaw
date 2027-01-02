@@ -5,6 +5,7 @@ import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-run
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
+import { validateConversationLessons } from "./conversation-drafts.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
@@ -97,6 +98,15 @@ async function fixture() {
     retainedChunks,
   };
 }
+
+it("rejects a draft that quotes another conversation", () => {
+  const lesson = { kind: "decision", text: "Meet on Tuesday", excerpt: "Let's meet Tuesday" };
+  const draft = JSON.stringify([lesson]);
+  expect(validateConversationLessons([{ content: "Let's meet Friday" }], draft)).toBeUndefined();
+  expect(
+    validateConversationLessons([{ content: [{ type: "text", text: lesson.excerpt }] }], draft),
+  ).toEqual([lesson]);
+});
 
 it("offers untouched chats before interrupted selections including refills", async () => {
   const { service, owner } = await fixture();
