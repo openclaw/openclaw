@@ -29,7 +29,7 @@ import {
   stageZizmor,
   withStockHook,
   withPreCommitStage,
-  withPrekUmask,
+  withPrivateHookUmask,
   workflowHookEnv,
   cachedPrekConfig,
   preparePrekConfig,
@@ -317,11 +317,10 @@ async function runPlan(plan: WorkflowPlan, inputs: ReturnType<typeof workflowInp
   }
 }
 
-function zizmorGroupLimit(env = process.env) {
+function zizmorGroupLimit(env = process.env, cap = 128 * 1024) {
   if (process.platform === "win32") {
     return 30 * 1024;
   }
-  const cap = 128 * 1024;
   let available = hostArgumentLimit() - 2048;
   for (const [key, value] of Object.entries(env)) {
     available -= Buffer.byteLength(key) + Buffer.byteLength(value ?? "") + 10;
@@ -352,6 +351,7 @@ function runHookBatches(
   args: string[],
   groups: string[][],
   env?: NodeJS.ProcessEnv,
+  serialPreCommit = false,
 ) {
   if (!groups.length || !groups[0]?.length) {
     return runChecked(command, args, undefined, env);
@@ -360,7 +360,11 @@ function runHookBatches(
   let highestStatus = 0;
   for (const group of groups) {
     let hasInputs = false;
-    const batches = chunkFormatFilesForCommand(group, prefix);
+    const batches = serialPreCommit
+      ? chunkFormatFilesForCommand(group, prefix, zizmorGroupLimit(env, Infinity), (arg) =>
+          process.platform === "win32" ? arg.length + 3 : Buffer.byteLength(arg) + 9,
+        )
+      : chunkFormatFilesForCommand(group, prefix);
     let emptyDiagnostic: string | undefined;
     const deferEmpty =
       tool === "zizmor" && batches.length > 1
@@ -608,7 +612,16 @@ function runStockHook(
       ({ home, file }) => {
         const hookEnv = inherited ? env : { ...env, PRE_COMMIT_HOME: home };
         const args = [...runner.args, "run", "--config", file, tool, "--files"];
-        const failure = runHookBatches("pre-commit", runner.command, args, [selected], hookEnv);
+        const scan = () =>
+          runHookBatches(
+            "pre-commit",
+            runner.command,
+            args,
+            [selected],
+            hookEnv,
+            tool === "zizmor",
+          );
+        const failure = inherited ? scan() : withPrivateHookUmask(process.platform, scan);
         if (failure) {
           throw new WorkflowFailure(failure);
         }
@@ -616,7 +629,7 @@ function runStockHook(
       cached,
     );
   };
-  if (installed && (!temporaryPrek || inherited || cached)) {
+  if (installed) {
     return invoke(installed.runner);
   }
   const local = tool === "actionlint" ? temporaryPrek : installedPrek(env);
@@ -700,10 +713,14 @@ function runManagedHook(plan: StockPlan, files: string[]) {
       config = cached() ?? (rejected.has(config.home) ? prepare() : config);
     }
     if (!config) {
+      const installed = installedStockRunner(plan, env);
+      if (config === undefined && !installed) {
+        throw new Error(
+          "Cannot prepare the pinned Go hook. Set PREK_HOME to a private writable directory.",
+        );
+      }
       console.warn("[check-workflows] No writable prek cache. Trying the pinned hook.");
-      return runStockHook(plan, selected, env, installedStockRunner(plan, env), {
-        temporaryPrek: runner,
-      });
+      return runStockHook(plan, selected, env, installed, { temporaryPrek: runner });
     }
     const args = ["run", "--config", config.file, tool, "--files0-from", "-"];
     runPrek(runner, args, { ...env, PREK_HOME: config.home }, selected, tool);
@@ -725,7 +742,7 @@ function runPrek(
   tool: HookCache["tool"],
 ) {
   const spec = prekSpawnSpec(env, args, local);
-  return withPrekUmask(process.platform, () => {
+  return withPrivateHookUmask(process.platform, () => {
     const listing = args[0] === "list";
     const result = spawnSync(spec.command, spec.args, {
       ...spec.options,

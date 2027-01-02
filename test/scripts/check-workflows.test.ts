@@ -459,9 +459,9 @@ describe("check-workflows", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32" || !hasPrekPackage())(
-    "bounds pre-commit argv without dropping a stock workflow",
-    () => {
+  it.skipIf(process.platform === "win32" || !hasPrekPackage()).each(["actionlint", "zizmor"])(
+    "preserves pre-commit input groups without dropping a stock %s workflow",
+    (tool) => {
       const { temp, workflowDir } = workflowFixture();
       const bin = path.join(temp, "bin");
       mkdirSync(bin);
@@ -474,22 +474,40 @@ describe("check-workflows", () => {
       writeCommand(bin, "node", ["exit 0"]);
       writeCommand(bin, "pre-commit", [
         'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
-        'test "$1 $2 $4 $5" = "run --config actionlint --files" || exit 21',
+        `test "$1 $2 $4 $5" = "run --config ${tool} --files" || exit 21`,
         'test "$#" -gt 5 || exit 22',
         'line="$*"',
-        'test "${#line}" -lt 24576 || exit 23',
+        tool === "actionlint"
+          ? 'test "${#line}" -lt 24576 || exit 23'
+          : 'case "$line" in *".github/workflows/a.yaml") ;; *) exit 1;; esac',
         'echo "$3" >> batches',
         "shift 5",
         'printf "%s\\n" "$@" >> selected',
       ]);
-      const result = spawnSync(testNodeExecPath, [scriptPath], {
-        cwd: temp,
-        encoding: "utf8",
-        env: { PATH: bin, HOME: temp, SKIP: "zizmor" },
-      });
+      const result = spawnSync(
+        testNodeExecPath,
+        [
+          ...(tool === "zizmor"
+            ? [
+                "--import",
+                "data:text/javascript,Object.defineProperty(process,'arch',{value:'s390x'})",
+              ]
+            : []),
+          scriptPath,
+        ],
+        {
+          cwd: temp,
+          encoding: "utf8",
+          env: { PATH: bin, HOME: temp, SKIP: tool === "zizmor" ? "actionlint" : "zizmor" },
+        },
+      );
       expect(result.status, result.stderr).toBe(0);
       const batches = readFileSync(path.join(temp, "batches"), "utf8").trimEnd().split("\n");
-      expect(batches.length).toBeGreaterThan(1);
+      if (tool === "zizmor") {
+        expect(batches).toHaveLength(1);
+      } else {
+        expect(batches.length).toBeGreaterThan(1);
+      }
       expect(new Set(batches).size).toBe(1);
       const names = readFileSync(path.join(temp, "selected"), "utf8").trimEnd().split("\n");
       expect(names.toSorted()).toEqual(expected.toSorted());
@@ -642,47 +660,73 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32" || !hasPrekPackage()).each([
-    { command: "pre-commit", status: 0 },
-    { command: "python3", status: 13 },
-  ])("runs stock actionlint once via installed $command before npm", ({ command, status }) => {
-    const { temp, workflowDir } = workflowFixture();
-    const bin = path.join(temp, "bin");
-    mkdirSync(bin);
-    mkdirSync(path.join(workflowDir, "directory.yml"));
-    symlinkSync("a.yaml", path.join(workflowDir, "symlink.yml"));
-    writeFileSync(path.join(workflowDir, "b c.yml"), "");
-    writeCommand(bin, "pnpm", ["echo npm >> commands", "exit 41"]);
-    writeCommand(bin, "node", ["echo check >> commands"]);
-    writeCommand(bin, command, [
-      ...(command === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
-      'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 23',
-      'if [ "$1" = --version ]; then echo probe >> commands; echo "pre-commit 3.0.0"; exit 0; fi',
-      'test "$1 $2" = "run --config" && test -f "$3" && test -d "$PRE_COMMIT_HOME" || exit 24',
-      "shift 3",
-      'printf "%s\\n" "$@" >> commands',
-      `exit ${status}`,
-    ]);
-    const result = spawnSync(testNodeExecPath, [scriptPath], {
-      cwd: temp,
-      encoding: "utf8",
-      env: {
-        PATH: bin,
-        HOME: temp,
-        SKIP: "zizmor",
-        PREK_SKIP: "actionlint",
-        PREK_BINARY: "ignored",
-      },
-    });
-    expect(result.status, result.stderr).toBe(status);
-    expect(readFileSync(path.join(temp, "commands"), "utf8").trimEnd().split("\n")).toEqual([
-      "probe",
-      "actionlint",
-      "--files",
-      ".github/workflows/a.yaml",
-      ".github/workflows/b c.yml",
-      ...(status ? [] : ["check", "check", "check"]),
-    ]);
-  });
+    { command: "pre-commit", status: 0, blocked: false },
+    { command: "pre-commit", status: 0, blocked: true },
+    { command: "python3", status: 13, blocked: false },
+  ])(
+    "runs stock actionlint once via installed $command before npm (unsafe prek store: $blocked)",
+    ({ command, status, blocked }) => {
+      const { temp, workflowDir } = workflowFixture();
+      const bin = path.join(temp, "bin");
+      mkdirSync(bin);
+      mkdirSync(path.join(workflowDir, "directory.yml"));
+      symlinkSync("a.yaml", path.join(workflowDir, "symlink.yml"));
+      writeFileSync(path.join(workflowDir, "b c.yml"), "");
+      writeCommand(bin, "pnpm", ["echo npm >> commands", "exit 41"]);
+      if (blocked) {
+        const cache = path.join(temp, ".cache");
+        mkdirSync(cache);
+        chmodSync(cache, 0o775);
+        writeCommand(bin, "prek", [
+          'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+          "exit 43",
+        ]);
+      }
+      writeCommand(bin, "node", ["umask > post.mask", "echo check >> commands"]);
+      writeCommand(bin, command, [
+        ...(command === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
+        'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 23',
+        'if [ "$1" = --version ]; then echo probe >> commands; echo "pre-commit 3.0.0"; exit 0; fi',
+        'test "$1 $2" = "run --config" && test -f "$3" && test -d "$PRE_COMMIT_HOME" || exit 24',
+        "umask > hook.mask",
+        '/bin/mkdir "$PRE_COMMIT_HOME/checkout" || exit 25',
+        'test -d "$PRE_COMMIT_HOME/checkout" || exit 26',
+        "shift 3",
+        'printf "%s\\n" "$@" >> commands',
+        `exit ${status}`,
+      ]);
+      const result = spawnSync(
+        "/bin/sh",
+        ["-c", 'umask 0002; exec "$@"', "sh", testNodeExecPath, scriptPath],
+        {
+          cwd: temp,
+          encoding: "utf8",
+          env: {
+            PATH: bin,
+            HOME: temp,
+            TMPDIR: temp,
+            PRE_COMMIT_HOME: path.join(temp, "cold"),
+            SKIP: "zizmor",
+            PREK_SKIP: "actionlint",
+            PREK_BINARY: "ignored",
+          },
+        },
+      );
+      expect(result.status, result.stderr).toBe(status);
+      const mask = (name: string) =>
+        Number.parseInt(readFileSync(path.join(temp, name + ".mask"), "utf8"), 8);
+      expect(mask("hook")).toBe(0o077);
+      if (!status) expect(mask("post")).toBe(0o002);
+      expect(readFileSync(path.join(temp, "commands"), "utf8").trimEnd().split("\n")).toEqual([
+        "probe",
+        "actionlint",
+        "--files",
+        ".github/workflows/a.yaml",
+        ".github/workflows/b c.yml",
+        ...(status ? [] : ["check", "check", "check"]),
+      ]);
+    },
+  );
 
   it
     .skipIf(process.platform === "win32")

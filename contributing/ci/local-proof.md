@@ -425,12 +425,14 @@ Both prek and completed Go hooks put the hook's bin directory first on PATH,
 then the managed toolchain if present. The checker verifies the default
 ShellCheck and Pyflakes commands before using those directories.
 
-A moved cache with stale paths falls back to a private store. On Unix the checker runs
-prek with a private file creation mask so the next run can reuse those
-files. If a check fails or prek cannot write its log, locks or config
-tracking file, the checker tries a private workflow cache. If no cache is
-writable, an installed pre-commit runner or a temporary installation can
-still use a separate writable `PRE_COMMIT_HOME`. A failed verification or
+A moved cache with stale paths falls back to a private store. On Unix the checker
+uses a private file creation mask for prek and for pre-commit when populating
+a checker-managed store. Pre-commit keeps the caller's mask for an existing
+installation in its own store. If prek cannot write its log, locks or config
+tracking file, the checker tries a private workflow cache. If no prek store
+passes the permission checks, a compatible installed pre-commit can still
+run the hook. It groups zizmor inputs itself when the workflow list fits
+on one command line. A failed verification or
 lint error stops the check. The checker keeps each hook config at a stable
 path so `prek cache gc` can preserve the hook for offline checks. If it cannot
 restore a missing config in place, it can write the config to a separate

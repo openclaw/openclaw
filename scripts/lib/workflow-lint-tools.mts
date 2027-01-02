@@ -529,7 +529,7 @@ export function prekSpawnSpec(
   });
 }
 
-export function withPrekUmask<T>(platform: NodeJS.Platform, run: () => T): T {
+export function withPrivateHookUmask<T>(platform: NodeJS.Platform, run: () => T): T {
   const mask = platform === "win32" ? undefined : process.umask(0o077);
   try {
     return run();
@@ -553,7 +553,7 @@ function probePrek(
   } catch {
     return undefined;
   }
-  return withPrekUmask(platform, () =>
+  return withPrivateHookUmask(platform, () =>
     spawnSync(spec.command, spec.args, {
       ...spec.options,
       stdio: "pipe",
@@ -1686,12 +1686,13 @@ function selectPrekConfig(
   accept?: (config: PrekConfig) => boolean,
 ) {
   const bytes = Buffer.from(contents);
+  let storeRejected = false;
   let verificationFailed = false;
   let warmHome: string | undefined;
   for (const dir of new Set(prekHomes(Boolean(accept)))) {
     const store = tryToolInstall(() => protectedPrekHome(dir, hook, Boolean(accept && !warmHome)));
     if (!store) {
-      verificationFailed ||= store === undefined;
+      storeRejected ||= store === undefined;
       continue;
     }
     if (rejected?.has(store.home)) {
@@ -1711,7 +1712,10 @@ function selectPrekConfig(
     }
     verificationFailed ||= file === undefined;
   }
-  return verificationFailed ? undefined : null;
+  if (!accept && verificationFailed) {
+    throw new Error("Cannot verify the pinned Go hook configuration in the prek cache.");
+  }
+  return storeRejected ? undefined : null;
 }
 
 export function cachedPrekConfig(
@@ -1732,13 +1736,7 @@ export function cachedPrekConfig(
 
 /** Keep the normalized hook config registered so prek GC preserves its offline environment. */
 export function preparePrekConfig(contents: string, hook: GoHook, rejected?: ReadonlySet<string>) {
-  const config = selectPrekConfig(contents, hook, rejected);
-  if (config !== undefined) {
-    return config;
-  }
-  throw new Error(
-    "Cannot prepare the pinned Go hook. Set PREK_HOME to a private writable directory.",
-  );
+  return selectPrekConfig(contents, hook, rejected);
 }
 
 function unreadableCacheEntry(error: unknown) {
