@@ -28,7 +28,10 @@ vi.mock("../../infra/outbound/channel-resolution.js", async (importOriginal) => 
     ...actual,
     resolveOutboundChannelPlugin: (
       params: Parameters<typeof actual.resolveOutboundChannelPlugin>[0],
-    ) => (params.channel === "slack" ? undefined : actual.resolveOutboundChannelPlugin(params)),
+    ) =>
+      params.channel === "slack" && !params.cfg?.plugins?.allow?.includes("slack")
+        ? undefined
+        : actual.resolveOutboundChannelPlugin(params),
   };
 });
 
@@ -47,6 +50,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_GATEWAY_URL", undefined);
   vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
   vi.stubEnv("ACCOUNT_ROUTE_MISSING_TOKEN", undefined);
+  vi.stubEnv("ACCOUNT_ROUTE_OPS_TOKEN", "synthetic-ops-token");
 });
 
 afterEach(() => {
@@ -116,9 +120,18 @@ it.each([
     omitTarget: true,
   },
   {
+    name: "source-less Slack binding",
+    source: undefined,
+    sourceAccount: undefined,
+    requested: "slack",
+    channel: "slack",
+    expected: "ops",
+    bound: true,
+  },
+  {
     name: "destination binding with an unresolved sibling",
     source: "telegram",
-    sourceAccount: "ops",
+    sourceAccount: "dnd",
     requested: "discord",
     channel: "discord",
     expected: "ops",
@@ -127,7 +140,7 @@ it.each([
   {
     name: "destination default with an unresolved sibling",
     source: "telegram",
-    sourceAccount: "ops",
+    sourceAccount: "dnd",
     requested: "discord",
     channel: "discord",
     expected: "ops",
@@ -152,15 +165,26 @@ it.each([
         id: channel,
         config: {
           listAccountIds: () =>
-            channel === "signal" ? ["default", "office", "ops"] : ["ops", "broken"],
-          defaultAccountId: () => (channel === "signal" || bound ? "default" : "ops"),
+            channel === "signal"
+              ? ["default", "office", "ops"]
+              : channel === "slack"
+                ? ["ops", "alerts"]
+                : ["ops", "broken"],
+          defaultAccountId: () =>
+            channel === "slack" ? "alerts" : channel === "signal" || bound ? "default" : "ops",
           resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
           isConfigured: () => true,
         },
       }),
       outbound: {
         deliveryMode: "direct",
-        sendText: async ({ accountId }) => {
+        sendText: async ({ accountId, cfg }) => {
+          if (
+            channel === "slack" &&
+            typeof cfg.channels?.slack?.accounts?.[accountId ?? "default"]?.botToken !== "string"
+          ) {
+            throw new Error("Selected Slack account token is unresolved");
+          }
           sent.push(accountId ?? undefined);
           return { channel, messageId: "sent" };
         },
@@ -172,9 +196,25 @@ it.each([
     };
     const config: OpenClawConfig = {
       plugins: { allow: [channel] },
-      bindings: bound ? [{ agentId: "main", match: { channel: "discord", accountId: "ops" } }] : [],
+      bindings: bound
+        ? [
+            {
+              agentId: "main",
+              match: { channel: channel === "slack" ? "slack" : "discord", accountId: "ops" },
+            },
+          ]
+        : [],
       channels: {
-        slack: { enabled: true },
+        slack: {
+          enabled: true,
+          defaultAccount: "alerts",
+          accounts: {
+            ops: {
+              botToken: { source: "env", provider: "default", id: "ACCOUNT_ROUTE_OPS_TOKEN" },
+            },
+            alerts: { botToken: "synthetic-alerts-token" },
+          },
+        },
         signal: {
           account: "+15555550101",
           accounts: {
@@ -222,7 +262,10 @@ it.each([
   },
 );
 
-it("gateway credential scope keeps an unavailable sibling out of a default send", async () => {
+it.each([
+  { name: "omitted Gateway account", sourceAccount: "source", defaultAccount: "ops" },
+  { name: "matching Gateway sender", sourceAccount: "ops", defaultAccount: "alerts" },
+])("gateway credential scope preserves $name", async ({ sourceAccount, defaultAccount }) => {
   const state = await createOpenClawTestState({
     env: {
       OPENCLAW_GATEWAY_URL: undefined,
@@ -232,13 +275,13 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
   });
   const operationalRunInstance = createOperationalRunInstanceRef("gateway-account-route");
   const authority = runs.claimAgentRunDelegatedAuthority(operationalRunInstance);
-  const sessionKey = "agent:main:signal:ops:direct:+15555550199";
+  const sessionKey = `agent:main:signal:${sourceAccount}:direct:+15555550199`;
   const delivered: string[] = [];
   const capability = mintMessageActionTurnCapability({
     agentId: "main",
     runId: operationalRunInstance.runId,
     sessionKey,
-    requesterAccountId: "ops",
+    requesterAccountId: sourceAccount,
     toolContext: { currentChannelProvider: "signal", currentChannelId: "+15555550199" },
   });
   try {
@@ -248,9 +291,10 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
       channels: {
         telegram: {
           enabled: true,
-          defaultAccount: "ops",
+          defaultAccount,
           accounts: {
             ops: { botToken: "123456:synthetic-ops-token" },
+            alerts: { botToken: "654321:synthetic-alerts-token" },
             broken: {
               botToken: { source: "env", provider: "default", id: "ACCOUNT_ROUTE_MISSING_TOKEN" },
             },
@@ -262,8 +306,8 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
       ...createChannelTestPluginBase({
         id: "telegram",
         config: {
-          listAccountIds: () => ["ops", "broken"],
-          defaultAccountId: () => "ops",
+          listAccountIds: () => ["ops", "alerts", "broken"],
+          defaultAccountId: () => defaultAccount,
           resolveAccount: (_cfg, accountId) => ({ accountId, enabled: true, configured: true }),
           isConfigured: () => true,
         },
@@ -289,8 +333,10 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
     );
     const handler: GatewayRequestHandler = async ({ params, respond }) => {
       const args = asOptionalRecord(params.params) ?? {};
-      expect(params.accountId).toBeUndefined();
-      expect(args.accountId).toBeUndefined();
+      if (sourceAccount === "source") {
+        expect(params.accountId).toBeUndefined();
+        expect(args.accountId).toBeUndefined();
+      }
       const route = await resolveMessageOperationAccountRoute({
         cfg: config,
         channel: "telegram",
@@ -328,7 +374,7 @@ it("gateway credential scope keeps an unavailable sibling out of a default send"
           messageActionTurnCapability: capability,
           currentChannelProvider: "signal",
           currentChannelId: "+15555550199",
-          agentAccountId: "ops",
+          agentAccountId: sourceAccount,
         }).execute("gateway-send", {
           action: "send",
           channel: "telegram",

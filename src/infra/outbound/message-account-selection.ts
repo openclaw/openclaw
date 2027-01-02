@@ -49,7 +49,7 @@ export function resolveMessageActionAccountSelection(params: {
   const inheritedAccountId = normalizeOptionalAccountId(params.inheritedAccountId);
   if (
     !accountId &&
-    selectsLocalSendAccount &&
+    action === "send" &&
     inheritedAccountId &&
     plugin.config
       .listAccountIds(cfg)
