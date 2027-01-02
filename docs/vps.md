@@ -51,6 +51,7 @@ For OpenClaw tasks, start here:
   <Card title="DigitalOcean" href="/install/digitalocean">Simple paid VPS</Card>
   <Card title="Fly.io" href="/install/fly">Fly Machines</Card>
   <Card title="GCP" href="/install/gcp">Compute Engine</Card>
+  <Card title="Hanoo" href="/install/hanoo">Control panel for your own Ubuntu server</Card>
   <Card title="Hetzner" href="/install/hetzner">Docker on Hetzner VPS</Card>
   <Card title="Hostinger" href="/install/hostinger">Self-managed VPS with Docker</Card>
   <Card title="Oracle Cloud" href="/install/oracle">Always Free ARM tier</Card>
