@@ -137,7 +137,7 @@ export function ApplicationShell(props: {
   );
   const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
-  const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
+  const mobileDrawerOpen = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
   const sessionOwner = createMemo(() => view().context.sessions);
   const sessionRows = createMemo(() =>
     projectOwner(sessionOwner(), (sessions) => sessions.state.result?.sessions),
@@ -414,7 +414,7 @@ export function ApplicationShell(props: {
             class={["shell-nav", { "nav-drawer": view().mobileNavLayout }]}
             onMouseDown={beginNativeWindowDragFromTopInset}
             role={view().mobileNavLayout ? "dialog" : undefined}
-            aria-modal={view().mobileNavLayout && view().navDrawerOpen ? "true" : undefined}
+            aria-modal={mobileDrawerOpen() ? "true" : undefined}
             aria-label={view().mobileNavLayout ? t("palette.categories.navigation") : undefined}
             aria-hidden={
               view().mobileNavLayout && view().navigationSurfaceHidden ? "true" : undefined
@@ -450,7 +450,7 @@ export function ApplicationShell(props: {
             <InlineAlert
               tone="info"
               class="shell-config-read-only"
-              inert={view().mobileNavLayout && view().navDrawerOpen}
+              inert={mobileDrawerOpen()}
               onDismiss={() =>
                 patchSettings({
                   gatewayUrl: view().context.gateway.connection.gatewayUrl,
@@ -497,7 +497,7 @@ export function ApplicationShell(props: {
           }}
           tabindex={-1}
           onMouseDown={beginNativeWindowDragFromTopInset}
-          inert={view().mobileNavLayout && view().navDrawerOpen}
+          inert={mobileDrawerOpen()}
         >
           <Show
             when={
@@ -547,7 +547,7 @@ export function ApplicationShell(props: {
           </ShellLayoutProvider>
         </main>
         <Show when={view().settingsTakeover}>
-          <div class="settings-save-status" inert={settingsSaveStatusInert()}>
+          <div class="settings-save-status" inert={mobileDrawerOpen()}>
             <LazySettingsFeedback host={props.host} />
           </div>
         </Show>

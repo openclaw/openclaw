@@ -84,16 +84,7 @@ defineSolidBridge<Props>(
             <Show
               when={!props.floating}
               fallback={
-                <Show
-                  when={props.navigationLocked}
-                  fallback={
-                    props.pageTitle && (
-                      <span class="topbar-page-title" data-page-actions={props.pageActionsLabel}>
-                        {props.pageTitle}
-                      </span>
-                    )
-                  }
-                >
+                props.navigationLocked ? (
                   <span class="topbar-connection-brand">
                     <GatewayWordmarkText
                       class="topbar-connection-brand__light"
@@ -106,7 +97,15 @@ defineSolidBridge<Props>(
                       label={t("connection.workspace.header")}
                     />
                   </span>
-                </Show>
+                ) : (
+                  <Show when={props.pageTitle} keyed>
+                    {(title) => (
+                      <span class="topbar-page-title" data-page-actions={props.pageActionsLabel}>
+                        {title}
+                      </span>
+                    )}
+                  </Show>
+                )
               }
             >
               <Show when={props.gatewayStatus?.kind && props.gatewayStatus.kind !== "connected"}>
