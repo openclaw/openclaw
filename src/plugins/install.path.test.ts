@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import JSZip from "jszip";
 import { afterAll, expect, it } from "vitest";
 import {
   requestDeferredPluginInstall,
@@ -233,6 +234,25 @@ it.each([
     }
   },
 );
+
+it("installs a wrapped plugin ZIP that macOS saved with a __MACOSX folder", async () => {
+  const caseDir = suiteTempRootTracker.makeTempDir();
+  const archivePath = path.join(caseDir, "review-kit.zip");
+  const zip = new JSZip();
+  zip.file("review-kit/.claude-plugin/plugin.json", '{"name":"review-kit","version":"1.0.0"}');
+  zip.file("review-kit/commands/triage.md", "Triage the issue.");
+  zip.file("__MACOSX/review-kit/commands/._triage.md", "resource fork");
+  fs.writeFileSync(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+
+  const result = await installPluginFromPath({
+    path: archivePath,
+    extensionsDir: path.join(caseDir, "state", "extensions"),
+  });
+
+  assert(result.ok, JSON.stringify(result));
+  expect(result.pluginId).toBe("review-kit");
+  expect(fs.readdirSync(result.targetDir).toSorted()).toEqual([".claude-plugin", "commands"]);
+});
 
 it("installs a native plugin wrapped in a folder named like a Claude component", async () => {
   const { caseDir, pluginDir: sourceDir, extensionsDir } = setupNativePluginInstallFixture();

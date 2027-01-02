@@ -218,6 +218,72 @@ it("aggregates all supplied rows before selecting the page", () => {
   });
 });
 
+it("counts the recorded model and provider for each creator before paging", () => {
+  const day1 = "2026-02-01";
+  const day2 = "2026-02-02";
+  function session(key: string, ...entries: Array<[string, string, string, number]>) {
+    return {
+      key,
+      creatorKey: key,
+      updatedAt: 1,
+      usage: usage({
+        totalTokens: entries.reduce((sum, entry) => sum + entry[3], 0),
+        activityDates: entries.map(([date]) => date),
+        modelUsage: entries.map(([, model, provider, tokens]) => ({
+          model,
+          provider,
+          count: 1,
+          totals: usage({ totalTokens: tokens }),
+        })),
+        dailyModelUsage: entries.map(([date, model, provider, tokens]) => ({
+          date,
+          model,
+          provider,
+          tokens,
+          cost: 0,
+          count: 1,
+        })),
+      }),
+    };
+  }
+  const rows = [
+    session("A", [day1, "Alpha", "P", 10], [day2, "Beta", "Q", 90]),
+    session("B", [day2, "Alpha", "Q", 20]),
+    session("C", [day1, "Beta", "Q", 30]),
+    ...Array.from({ length: 50 }, (_, i) => ({
+      key: `pending-${i}`,
+      modelProvider: "Q",
+      model: "Alpha",
+      updatedAt: 2,
+      usage: null,
+    })),
+  ];
+  const creatorModel = { provider: "Q", model: "Alpha" };
+  const result = overview(rows, { creatorModel, query: "model:Alpha provider:Q" });
+  expect(result.sessions).toHaveLength(50);
+  expect(result.sessions.some((row) => row.key === "B")).toBe(false);
+  expect(result.totals.totalTokens).toBe(120);
+  expect(result.overview.creatorModelUsage).toEqual({
+    ...creatorModel,
+    rows: [{ key: "B", tokens: 20 }],
+  });
+  const scopedRows = (options: UsageOverviewOptions) =>
+    overview(rows, options).overview.creatorModelUsage?.rows;
+  expect(scopedRows({ creatorModel, selectedSessions: ["A"] })).toEqual([]);
+  expect(scopedRows({ creatorModel: { model: "Alpha" } })).toEqual([
+    { key: "A", tokens: 10 },
+    { key: "B", tokens: 20 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" } })).toEqual([
+    { key: "A", tokens: 90 },
+    { key: "B", tokens: 20 },
+    { key: "C", tokens: 30 },
+  ]);
+  expect(scopedRows({ creatorModel: { provider: "Q" }, selectedDays: [day1] })).toEqual([
+    { key: "C", tokens: 30 },
+  ]);
+});
+
 it("keeps excluded days' costs and providers in the calendar while summaries follow selection", () => {
   const result = overview(sources("2026-02-03"), {
     selectedDays: ["2026-02-01"],

@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { listGitTrackedFiles, toRepoPath } from "../../test-utils/repo-files.js";
+import { findMissingSkillFiles } from "../discovery/missing-files.js";
+import { loadSkills } from "../loading/session.js";
 import { scanSkillContent } from "./scanner.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -76,5 +78,13 @@ describe("repository skill content", () => {
     }
 
     expect(findings).toEqual([]);
+  });
+
+  it("keeps every shipped SKILL.md free of missing file references", async () => {
+    const files = (await collectSkillFiles()).map((file) => path.join(repoRoot, file));
+    const { skills } = loadSkills({ cwd: repoRoot, agentDir: repoRoot, skillPaths: files });
+    expect(skills).toHaveLength(files.length);
+
+    expect(findMissingSkillFiles(skills, [repoRoot])).toEqual([]);
   });
 });

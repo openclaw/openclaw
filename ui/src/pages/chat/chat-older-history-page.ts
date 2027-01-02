@@ -25,6 +25,7 @@ import {
   type StagedOlderHistory,
   readOlderHistoryWindow,
   type OlderHistoryPage,
+  type OlderHistoryRead,
 } from "./chat-history-request.ts";
 import {
   commitCurrentChatHistorySnapshot,
@@ -85,12 +86,12 @@ export async function prependNativeHistoryPage(
   first: OlderHistoryPage | undefined,
   {
     readerIntent,
-    compactFill,
+    olderRead,
     isCurrent,
     clearStaged,
   }: {
     readerIntent: boolean;
-    compactFill: boolean;
+    olderRead: () => OlderHistoryRead;
     isCurrent: () => boolean;
     clearStaged: () => void;
   },
@@ -130,7 +131,7 @@ export async function prependNativeHistoryPage(
     staged.page = null;
     const page =
       (index === 0 ? first : undefined) ??
-      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, compactFill));
+      (ready?.isCurrent() ? ready : await readOlderHistoryWindow(window, signal, olderRead()));
     if (!isCurrent()) {
       return false;
     }
@@ -158,7 +159,7 @@ export async function prependNativeHistoryPage(
       return false;
     }
     if (applied.stage && !staged.controller.signal.aborted) {
-      stageNextOlderPage(state, staged);
+      stageNextOlderPage(state, staged, olderRead());
     }
     if (!applied.prepended || applied.visible || index + 1 === limit) {
       return applied.prepended;
@@ -209,17 +210,6 @@ async function applyOlderHistoryPage({
   const projector = preparation ? await preparation : undefined;
   if (!isCurrent()) {
     return undefined;
-  }
-  const latestTotal = state.chatHistoryPagination.totalMessages;
-  if (
-    latestTotal !== undefined &&
-    nextPagination.totalMessages !== undefined &&
-    latestTotal > nextPagination.totalMessages
-  ) {
-    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
-      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
-    }
-    nextPagination.totalMessages = latestTotal;
   }
   const projection = getChatSessionProjection(state);
   const pendingRunIds = projection.entries.flatMap((entry) =>
@@ -298,6 +288,17 @@ async function applyOlderHistoryPage({
     ) {
       page = prepare();
     }
+  }
+  const latestTotal = state.chatHistoryPagination.totalMessages;
+  if (
+    latestTotal !== undefined &&
+    nextPagination.totalMessages !== undefined &&
+    latestTotal > nextPagination.totalMessages
+  ) {
+    if (nextPagination.hasMore && nextPagination.nextOffset !== undefined) {
+      nextPagination.nextOffset += latestTotal - nextPagination.totalMessages;
+    }
+    nextPagination.totalMessages = latestTotal;
   }
   const { next, visible } = page;
   const previousCount = state.chatMessages.length;

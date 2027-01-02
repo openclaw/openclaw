@@ -11,6 +11,7 @@ import {
   type FollowupRun,
 } from "../auto-reply/reply/queue/types.js";
 import { captureGatewayScopeMatcher } from "../gateway/session-runtime-scope.js";
+import { createAbortError } from "../infra/abort-signal.js";
 import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import {
@@ -177,7 +178,7 @@ function selectSessionControllerMailbox(
   const eligible = mailbox.entries.filter(
     (input) => input.phase !== "consumed" && holdsSessionControllerTurnOrder(input),
   );
-  let priority = mailbox.priority;
+  let priority = mailbox.priority?.paused ? undefined : mailbox.priority;
   if (!priority) {
     for (const input of eligible) {
       const order = input.steer?.requestedAtSequence;
@@ -254,12 +255,27 @@ function selectSessionControllerMailbox(
   return { first, priority, sources, isSummary, prepareDelivery };
 }
 
+function yieldOptionalMaintenance({ claim, entries }: SessionControllerMailbox): void {
+  const isOptional = (input: SessionControllerInput) =>
+    input.sourceAdapter?.optionalMaintenance === true;
+  if (
+    claim?.inputs.every(isOptional) &&
+    entries.some(
+      (input) =>
+        input.phase === "waiting" && !isOptional(input) && holdsSessionControllerTurnOrder(input),
+    )
+  ) {
+    claim.abortController.abort(createAbortError("Session maintenance yielded to the next turn"));
+  }
+}
+
 export function pumpSessionControllerMailbox(mailbox: SessionControllerMailbox): void {
   if (mailbox.preparing) {
     return;
   }
   const selection = selectSessionControllerMailbox(mailbox);
   if (!selection) {
+    yieldOptionalMaintenance(mailbox);
     disposeSessionControllerMailbox(mailbox);
     return;
   }

@@ -36,7 +36,7 @@ extension ChatTranscriptRow {
         activeRunIDs: Set<String> = []) -> [Self]
     {
         rows.compactMap { row in
-            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyProgressUpdates
+            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyHiddenCalls
             else { return row }
             // A row that ended its run or resumed the turn still bounds the work on each side of it.
             if !message.endsRunInFailure, !message.resumesProjectedTurn,
@@ -68,7 +68,7 @@ extension ChatTranscriptRow {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
             #if os(iOS)
-            case .pluginViews: false
+            case .pluginViews, .sentMessages: false
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: false
             }
@@ -360,8 +360,8 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
-            // started, is blocked or was reviewed.
+            // Launches, permission refusals and refused reviews stay beside the answers: a reader must see what
+            // started or was blocked.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
@@ -409,7 +409,7 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             #if os(iOS)
-            case .pluginViews: []
+            case .pluginViews, .sentMessages: []
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
@@ -636,7 +636,7 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             #if os(iOS)
-            case .pluginViews: []
+            case .pluginViews, .sentMessages: []
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }

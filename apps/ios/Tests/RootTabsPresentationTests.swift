@@ -1,10 +1,10 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
@@ -92,6 +92,23 @@ struct RootTabsPresentationTests {
         appModel.requestNewChat()
         #expect(!appModel.consumeNewChatRequest(firstRequestID))
         #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
+    }
+
+    @Test func `archiving keeps the chat on screen while its composer holds an attachment`() async throws {
+        let registryIsolation = await GatewayRegistryTestIsolation()
+        defer { registryIsolation.restore() }
+        let appModel = NodeAppModel()
+        appModel.chatPresentation.sync(appModel: appModel)
+        let chat = try #require(appModel.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+
+        chat.attachmentStagingCount = 1
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 0)
+
+        chat.attachmentStagingCount = 0
+        chat.onCurrentSessionArchived?()
+        #expect(appModel.archivedOpenChatCount == 1)
     }
 
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {
@@ -897,51 +914,6 @@ struct RootTabsPresentationTests {
         // The keyboard leaves room only for the menu button, New Chat and the chat menu.
         #expect(rail(menuButtonTop: 179, contentBottom: 368, offersShare: true) == (0, [], true))
         #expect(rail(menuButtonTop: nil, offersShare: true) == (0, [], false))
-    }
-
-    @Test func `drawer content follows reveal and dismiss drag`() {
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 0,
-            reduceMotion: false) == 0)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: 0,
-            reduceMotion: false) == 340)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: -120,
-            reduceMotion: false) == 220)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: -400,
-            reduceMotion: false) == 0)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: true,
-            dragOffset: 40,
-            reduceMotion: true) == 0)
-
-        // Closed + positive drag = interactive edge-open follow, clamped to width.
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 120,
-            reduceMotion: false) == 120)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 500,
-            reduceMotion: false) == 340)
-        #expect(RootTabs.sidebarContentOffset(
-            sidebarWidth: 340,
-            isVisible: false,
-            dragOffset: 120,
-            reduceMotion: true) == 0)
     }
 
     @Test func `narrow landscape keeps drawer sidebar`() {

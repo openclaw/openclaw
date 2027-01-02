@@ -33,7 +33,12 @@ export type CronAddOptions = {
   checkDeclarationMatch?: (job: CronStoredJob) => void;
   keepDeclarationFor?: { agentId: string; sessionKey: string; accountId: string };
   enabledExplicit?: boolean;
-  validateJob?: (job: CronStoredJob) => void;
+  validateJob?: (
+    job: CronStoredJob,
+    configuredChannels?: readonly string[],
+    retainedFrom?: CronStoredJob,
+    replayedFailureChannel?: string,
+  ) => void | Promise<void>;
   onPlanRejected?: () => void;
   systemOwned?: boolean;
   createdActor?: SessionCreatedActor;

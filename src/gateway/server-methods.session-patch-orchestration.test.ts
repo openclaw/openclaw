@@ -6,6 +6,7 @@ import { applySessionEntryCanonicalReplacements } from "../config/sessions/sessi
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { captureSelfSnooze } from "../sessions/session-self-snooze.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { gatewayHandlerRequest } from "./request-frame.test-support.js";
 import { sessionMutationHandlers } from "./server-methods/sessions-mutations.js";
@@ -147,6 +148,7 @@ const patchContext = (overrides: Record<string, unknown> = {}) =>
     broadcastToConnIds: vi.fn(),
     getSessionEventSubscriberConnIds: () => new Set(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
     ...overrides,
   }) as never;
 

@@ -1,9 +1,10 @@
 import path from "node:path";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
+import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, beforeAll, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import type { RawData } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../agents/embedded-agent-runner/runs.js";
@@ -17,13 +18,30 @@ import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import * as queueCleanup from "../auto-reply/reply/queue/cleanup.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { getExistingFollowupQueue } from "../auto-reply/reply/queue/state.js";
+import {
+  loadExactSessionEntryReadOnly,
+  patchSessionEntryCore,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { readSessionPendingInputReceiptsInWorker } from "../config/sessions/session-pending-input-receipts.js";
+import {
+  historyLane,
+  sessionStoreLane,
+} from "../config/sessions/session-transcript-worker-resources.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import {
+  DEFAULT_WORKER_PENDING_BYTES,
+  DEFAULT_WORKER_PENDING_TASKS,
+} from "../infra/worker-task-capacity.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { getRpcSourceIdentity } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { observeGatewayRunExecution } from "./agent-command.test-helpers.js";
 import { callGatewayCli } from "./call.js";
 import * as chatAbort from "./chat-abort.js";
 import { flushPendingSessionsChangedEvents } from "./server-methods/session-change-event.js";
+import { fillSessionStoreQueue } from "./session-read-capacity.test-support.js";
 import {
   agentCommandMock,
   connectOk,
@@ -280,6 +298,75 @@ test("rejects a foreign write-only device without cancellation effects", async (
   }
 });
 
+async function fillAfterSetup(signal: AbortSignal, lane = sessionStoreLane) {
+  const { pool } = lane;
+  while (pool.getSnapshot().pendingTasks > 0) {
+    try {
+      await pool.run(
+        () => {
+          throw new Error("Expected setup reads to hold the pool byte budget");
+        },
+        { inputBytes: DEFAULT_WORKER_PENDING_BYTES },
+      );
+    } catch (error) {
+      if (
+        !(error instanceof WorkerTaskError) ||
+        error.code !== "overloaded" ||
+        !error.capacityAvailable
+      ) {
+        throw error;
+      }
+      await withinTest(error.capacityAvailable, signal);
+    }
+  }
+  return fillSessionStoreQueue(lane);
+}
+
+test("confirms Stop while ordinary session reads are still pending", async ({ signal }) => {
+  const owner = await openOperator("busy-owner");
+  const foreign = await openOperator("busy-foreign");
+  const run = await startNativeRun(owner, "busy");
+  try {
+    const scope = { sessionKey: run.sessionKey, agentId: "main" };
+    await patchSessionEntryCore(scope, () => ({ queueOrder: [run.runId] }));
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([run.runId]);
+    await flushPendingSessionsChangedEvents();
+    await using store = await fillAfterSetup(signal);
+    await using history = await fillAfterSetup(signal, historyLane);
+    const pools = [store.pool, history.pool];
+    for (const pool of pools) {
+      expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+    }
+    expect(await run.abort(foreign.ws, "chat.abort")).toMatchObject({
+      ok: false,
+      error: { message: "unauthorized" },
+    });
+    expect(run.nativeAbort).not.toHaveBeenCalled();
+    expect(await run.abort(owner.ws, "chat.abort")).toMatchObject({
+      ok: true,
+      payload: { aborted: true, runIds: [run.runId] },
+    });
+    const saved = loadExactSessionEntryReadOnly(scope)?.entry;
+    expect(saved).toMatchObject({
+      sessionId: getRpcSourceIdentity(run.entry).sessionId,
+      lastRunId: run.runId,
+      status: "killed",
+      abortedLastRun: true,
+    });
+    expect(saved?.queueOrder).toBeUndefined();
+    expect(await rpcReq(owner.ws, "sessions.abort", { key: run.sessionKey })).toMatchObject({
+      ok: true,
+      payload: { status: "no-active-run" },
+    });
+    expect(run.nativeAbort).toHaveBeenCalledOnce();
+    for (const pool of pools) {
+      expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+    }
+  } finally {
+    await finishRun(run, owner, foreign);
+  }
+});
+
 test.each(["same-device", "admin"])("preserves Stop by %s", async (requester) => {
   const owner = await openOperator(`owner-${requester}`);
   const stopper = await openOperator(
@@ -333,6 +420,116 @@ test.each(["chat.abort", "sessions.abort"])(
     }
   },
 );
+
+test("keeps a tracked automatic timeout waiting for ordinary read capacity", async ({ signal }) => {
+  const owner = await openOperator("timeout-owner");
+  const run = await startNativeRun(owner, "automatic-timeout");
+  try {
+    const scope = { sessionKey: run.sessionKey, agentId: "main" };
+    const sessionId = getRpcSourceIdentity(run.entry).sessionId!;
+    const queueOrder = ["previously-settled", run.runId];
+    await patchSessionEntryCore(scope, () => ({ queueOrder }));
+    expect(
+      await readSessionPendingInputReceiptsInWorker(
+        { ...scope, sessionId },
+        { runIds: queueOrder },
+      ),
+    ).toEqual([{ runId: run.runId, state: "pending" }]);
+    await flushPendingSessionsChangedEvents();
+    await using queue = await fillAfterSetup(signal);
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId: run.runId,
+      stream: "lifecycle",
+      data: { phase: "end", aborted: true, stopReason: "timeout", endedAt: Date.now() },
+    });
+    const saved = run.entry.adapter.projectSessionTerminalPersistence;
+    expect(saved).toBeDefined();
+    expect(
+      await withinTest(
+        Promise.race([queue.blocked.then(() => "waiting"), saved?.then(() => "saved")]),
+        signal,
+      ),
+    ).toBe("waiting");
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.lastRunId).not.toBe(run.runId);
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([
+      "previously-settled",
+      run.runId,
+    ]);
+    queue.release();
+    await saved;
+    expect(loadExactSessionEntryReadOnly(scope)?.entry).toMatchObject({
+      lastRunId: run.runId,
+      status: "timeout",
+      queueOrder: [run.runId],
+    });
+    expect(run.nativeAbort).not.toHaveBeenCalled();
+  } finally {
+    await finishRun(run, owner);
+  }
+});
+
+test("confirms embedded Stop after a blocked predecessor and start have committed", async ({
+  signal,
+}) => {
+  const owner = await openOperator("embedded-owner", ["operator.admin"]);
+  const scope = { sessionKey: "agent:main:busy-embedded", agentId: "main" };
+  const sessionId = "busy-embedded-session";
+  const runId = "busy-embedded-run";
+  const previous = "earlier-embedded-run";
+  const handle = createEmbeddedRunHandle({
+    runId,
+    abort: () => clearActiveEmbeddedRun(sessionId, handle, scope.sessionKey),
+  });
+  try {
+    await upsertSessionEntryCore(scope, {
+      sessionId,
+      updatedAt: 1,
+      startedAt: 1,
+      lifecycleRunId: previous,
+    });
+    await flushPendingSessionsChangedEvents();
+    await using queue = await fillAfterSetup(signal);
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId: previous,
+      stream: "lifecycle",
+      data: { phase: "end", startedAt: 1, endedAt: 2 },
+    });
+    await withinTest(queue.blocked, signal);
+    setActiveEmbeddedRun(sessionId, handle, scope.sessionKey, undefined, scope.agentId);
+    emitAgentEvent({
+      ...scope,
+      sessionId,
+      runId,
+      stream: "lifecycle",
+      data: { phase: "start", startedAt: 3 },
+    });
+    expect(loadExactSessionEntryReadOnly(scope)?.entry.lifecycleRunId).toBe(previous);
+    expect(
+      await rpcReq(owner.ws, "sessions.abort", { key: scope.sessionKey, runId }),
+    ).toMatchObject({
+      ok: true,
+      payload: { status: "aborted", abortedRunId: runId },
+    });
+    const saved = loadExactSessionEntryReadOnly(scope)?.entry;
+    expect(saved).toMatchObject({
+      sessionId,
+      lastRunId: runId,
+      status: "killed",
+      abortedLastRun: true,
+      startedAt: 3,
+      endedAt: expect.any(Number),
+    });
+    expect(saved?.runtimeMs).toBe(expectDefined(saved?.endedAt, "embedded Stop completion") - 3);
+    expect(queue.pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
+  } finally {
+    clearActiveEmbeddedRun(sessionId, handle, scope.sessionKey);
+    owner.ws.close();
+  }
+});
 
 test("preserves controller-less native Stop", async () => {
   const owner = await openOperator("recovered-owner");

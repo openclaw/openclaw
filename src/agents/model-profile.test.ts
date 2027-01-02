@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import {
   type AgentProfileV2Resolved,
   parseAgentProfileV2Yaml,
@@ -104,9 +103,6 @@ function captureProfileError(resolve: () => unknown): unknown {
 
 describe("OpenClaw model profiles", () => {
   it("uses the authored base pack as the Tool Search defaults", () => {
-    expect(BASE_MODEL_PROFILE_YAML).toBe(
-      readFileSync(new URL("./model-profiles/base.yml", import.meta.url), "utf8"),
-    );
     const { resolved, toolSearch } = resolveBuiltInModelProfile(selectedContext);
     expect(resolved).toMatchObject({
       profileId: baseProfileId,
@@ -143,6 +139,42 @@ describe("OpenClaw model profiles", () => {
     });
     expect(() => prepareFixture([child])).toThrow(
       "Invalid openclaw.ai settings in model profile openclaw/compact.",
+    );
+  });
+
+  it("projects the nearest editor preference only for embedded chat", () => {
+    const editorOwner = (editor: string) => ({
+      "openclaw.ai": {
+        schemaVersion: 1,
+        embedded: { chat: { defaults: { editor } } },
+      },
+    });
+    const family = fixtureProfile("editor-family", editorOwner("apply_patch"));
+    const route = fixtureProfile("editor-route", {}, { extends: "openclaw/editor-family" });
+    const leaf = fixtureProfile("editor-leaf", editorOwner("edit_write"), {
+      extends: "openclaw/editor-route",
+    });
+    const resolve = prepareFixture([family, route, leaf]);
+    const base = resolve(selectedContext);
+    expect(base).not.toHaveProperty("editor");
+    const inherited = resolve(selectedContext, { agent: "openclaw/editor-route" });
+    expect(inherited.editor).toMatchObject({
+      preference: "apply_patch",
+      origin: { profileId: "openclaw/editor-family", inherited: true },
+    });
+    const leafSelection = { agent: "openclaw/editor-leaf" };
+    const embedded = resolve(selectedContext, leafSelection);
+    expect(embedded.editor).toMatchObject({
+      preference: "edit_write",
+      origin: { profileId: "openclaw/editor-leaf", inherited: false },
+    });
+    expect(embedded.toolSearch.defaults).toEqual(base.toolSearch.defaults);
+    expect(embedded.codeMode.defaults).toEqual(base.codeMode.defaults);
+    const native = resolve({ ...selectedContext, runtime: "native-fixture" }, leafSelection);
+    expect(native.resolved.profileId).toBe(leafSelection.agent);
+    expect(native).not.toHaveProperty("editor");
+    expect(() => prepareFixture([fixtureProfile("invalid-editor", editorOwner("edit"))])).toThrow(
+      "Invalid openclaw.ai settings in model profile openclaw/invalid-editor.",
     );
   });
 

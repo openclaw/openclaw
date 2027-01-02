@@ -24,7 +24,7 @@ const slackSetupWizard = createSlackSetupWizardBase({
       resolved: false,
       id: null,
     })),
-  resolveGroupAllowlist: async ({ entries }) => entries,
+  resolveGroupAllowlist: async ({ entries }) => ({ entries, preserveRules: false }),
 });
 
 const credentialOnlySlackSetupWizard = {

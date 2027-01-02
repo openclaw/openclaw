@@ -151,7 +151,6 @@ function expectBounded(params: Record<string, unknown>) {
 
 function mirrorReceipt(assistant: EmbeddedRunAttemptResult["messagesSnapshot"][number]) {
   return {
-    assistantMirrorIdentitiesOwned: ["settled-finalizer:run-1"],
     messagesPresent: [
       attachCodexMirrorAttestation(
         assistant,
