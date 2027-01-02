@@ -173,8 +173,12 @@ const PINNED_OPERATION_CHECK_OPTIONS = {
 
 export function buildPinnedMutationPlan(operation: CheckedPinnedOperation): SandboxFsCommandPlan {
   const options: PathSafetyCheck["options"] = { ...PINNED_OPERATION_CHECK_OPTIONS[operation.kind] };
-  if (operation.kind === "remove" && operation.recursive) {
-    options.requireWritable = "subtree";
+  if (operation.kind === "remove") {
+    if (operation.recursive) {
+      options.requireWritable = "subtree";
+    } else {
+      options.unlinkOnly = true;
+    }
   }
   const checks: PathSafetyCheck[] =
     operation.kind === "copy" || operation.kind === "rename"

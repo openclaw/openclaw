@@ -778,6 +778,9 @@ class OpenShellSandboxBackendImpl {
       createFileExclusive: (params) =>
         this.runWorkspaceOperation(() => bridge.createFileExclusive(params), params.signal),
       mkdirp: (params) => this.runWorkspaceOperation(() => bridge.mkdirp(params), params.signal),
+      [Symbol.for("openclaw.sandboxRemoveTargetExists")]: (
+        params: Parameters<SandboxFsBridge["remove"]>[0],
+      ) => this.runWorkspaceOperation(() => bridge.removeTargetExists(params), params.signal),
       remove: (params) => this.runWorkspaceOperation(() => bridge.remove(params), params.signal),
       rename: (params) => this.runWorkspaceOperation(() => bridge.rename(params), params.signal),
       stat: (params) => this.runWorkspaceOperation(() => bridge.stat(params), params.signal),

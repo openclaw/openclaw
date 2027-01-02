@@ -1155,7 +1155,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
   }
 
-  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+  private async resolveRemovalTarget(
+    params: Parameters<SandboxFsBridge["remove"]>[0],
+  ): Promise<ResolvedMountPath> {
     const target = this.resolveTarget(params);
     this.ensureWritable(target, "remove files", params.recursive);
     await this.assertNotMirrorExcluded(
@@ -1174,6 +1176,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       throw toSandboxMutationError(err, "remove files", target.containerPath);
     }
     params.signal?.throwIfAborted();
+    return target;
+  }
+
+  async removeTargetExists(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<boolean> {
+    const target = await this.resolveRemovalTarget(params);
+    return (await lstatIfExists(target.hostPath)) !== undefined;
+  }
+
+  async remove(params: Parameters<SandboxFsBridge["remove"]>[0]): Promise<void> {
+    const target = await this.resolveRemovalTarget(params);
     await this.backend.removeRemotePath(target.containerPath, {
       recursive: params.recursive ?? false,
       signal: params.signal,

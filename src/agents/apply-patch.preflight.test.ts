@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createApplyPatchTool } from "./apply-patch.js";
 import { applyPatch, createMemoryPatchSandbox } from "./apply-patch.test-support.js";
@@ -189,17 +189,17 @@ describe("applyPatch preflight", () => {
   it("checks a new sandbox subdirectory through the bridge's resolved policy path", async () => {
     const memory = createMemoryPatchSandbox({ "work.md": "original\n" });
     const { bridge } = memory;
-    const stat = bridge.stat;
+    const stat = vi.spyOn(bridge, "stat");
     bridge.resolveReadPolicyPath = ({ filePath }) => filePath.replace("/sandbox/", "/mount/");
-    bridge.stat = async (params) => {
-      if (params.expectedPolicyPath !== "/mount/new/guide.md") {
-        throw new Error("Unresolved destination");
-      }
-      return stat(params);
-    };
     await applyPatch(
       patch("*** Delete File: work.md", "*** Add File: new/guide.md\n+created"),
       memory.options,
+    );
+    expect(stat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        filePath: "/sandbox/new/guide.md",
+        expectedPolicyPath: "/mount/new/guide.md",
+      }),
     );
     expect(memory.files).toEqual(new Map([["/sandbox/new/guide.md", "created\n"]]));
   });
