@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
+import * as paths from "../../agents/utils/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerPluginCommand } from "../../plugins/commands.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
@@ -71,6 +72,21 @@ function skillCommands(result: { ok: boolean; payload?: unknown; error?: unknown
     .filter((command) => command.source === "skill")
     .map((command) => ({ name: command.name, description: command.description }));
 }
+
+test("commands.list resolves workspace skill files without synchronous canonicalization", async () => {
+  await withSkillState(async (root) => {
+    const workspace = path.join(root, "workspace");
+    await putSkill(path.join(workspace, "skills"), "local-guide");
+    const cfg = agentConfig(workspace);
+    using sync = vi.spyOn(paths, "canonicalizePath");
+    for (const scope of [undefined, "text", "native"]) {
+      expect(skillCommands(await listCommands(cfg, { agentId: undefined, scope }))).toEqual([
+        { name: "local_guide", description: "local-guide" },
+      ]);
+    }
+    expect(sync).not.toHaveBeenCalledWith(path.join(workspace, "skills/local-guide/SKILL.md"));
+  });
+});
 
 test("draft catalogs keep enabled library defaults private through publication", async () => {
   await withSkillState(async (root) => {
