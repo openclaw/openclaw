@@ -63,6 +63,32 @@ any other required CI or security control. If any such control still
 requires action, stop and report it. This policy grants no release,
 deployment, or access rights.
 
+## Scoped validation for governance-only changes
+
+The fork may use targeted validation only for a **governance-only** PR. The
+complete diff must be limited to this policy, its checker and checker tests,
+the downstream governance documentation, or workflow metadata that invokes
+those checks. Any application, database, release, deployment, security-boundary,
+or mixed/uncertain change is not governance-only and requires full CI.
+
+Governance-only PRs still require the independent review above, exact
+base/head verification, and all applicable security controls. They must pass
+the checker unit/regression tests, workflow syntax/static validation, the
+downstream guard, and any security scan that covers a changed file. The lead
+records the classification and the evidence with the review; a label or author
+assertion is not evidence.
+
+An unrelated test or infrastructure failure is not silently ignored. It may be
+excluded from the targeted result only when the failing job is outside the
+changed scope, its logs and failure artifact show an independently diagnosed
+environment/test-harness fault, and every applicable governance and security
+check passes. A code, workflow, security, compatibility, or otherwise uncertain
+failure blocks landing.
+
+The first adoption of this section is a separate governance decision under
+Scope and authority. After adoption, apply it only to governance-only PRs;
+the integrated Life upgrade still requires full CI before landing.
+
 ## One independent AI review
 
 For every PR, including security, dependency, workflow and release changes:
