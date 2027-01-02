@@ -421,7 +421,19 @@ async function tapInThread(params: {
         groupSpace: payload.GroupSpace,
         senderId: payload.SenderId,
       }));
-  return { ...result, payload, policy };
+  const prompt =
+    payload &&
+    discordPlugin.groups?.resolveSystemPrompt?.({
+      cfg,
+      chatType: "channel",
+      recorded: false,
+      accountId: payload.AccountId,
+      groupId: "357",
+      groupParentId: payload.ThreadParentId,
+      groupChannel: payload.GroupPolicyChannel,
+      groupSpace: payload.GroupSpace,
+    });
+  return { ...result, payload, policy, prompt };
 }
 
 const missing = async () => {
@@ -685,7 +697,7 @@ it.each([
 it.each([undefined, { name: "lobby" }])(
   "uses the parent entry's prompt and command rights for an accepted button: %o",
   async (parent) => {
-    const { payload } = await tapInThread({
+    const { payload, prompt } = await tapInThread({
       parentId: "9001",
       parent,
       allowFrom: ["1"],
@@ -698,7 +710,9 @@ it.each([undefined, { name: "lobby" }])(
       fetchChannel: lobby,
     });
 
-    expect(payload).toMatchObject({ GroupSystemPrompt: "Parent", CommandAuthorized: true });
+    expect(payload).toMatchObject({ CommandAuthorized: true });
+    expect(payload?.GroupSystemPrompt).toBeUndefined();
+    expect(prompt).toBe("Parent");
   },
 );
 

@@ -6,6 +6,7 @@ import path from "node:path";
 import type { SpawnedStdioRuntimeConnection } from "@microsoft/copilot-sdk";
 import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withoutReportNetwork } from "./report-network.js";
 import { fingerprintCopilotPackage, loadCopilotSdkWithIdentity } from "./sdk-loader.js";
 
 function runtimePlatform(): string {
@@ -13,7 +14,7 @@ function runtimePlatform(): string {
     throw new Error(`Copilot runtime artifacts do not support architecture ${process.arch}.`);
   }
   if (process.platform === "linux") {
-    const report = process.report?.getReport();
+    const report = withoutReportNetwork(() => process.report.getReport());
     const header = isRecord(report) && isRecord(report.header) ? report.header : undefined;
     return `${header?.glibcVersionRuntime ? "linux" : "linuxmusl"}-${process.arch}`;
   }
