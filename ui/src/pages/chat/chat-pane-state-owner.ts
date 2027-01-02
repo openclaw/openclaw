@@ -150,8 +150,11 @@ export abstract class ChatPaneStateOwner {
     this.composerActivityLayout = detached ? null : layout;
     this.syncComposerGeometry();
   };
+  private get hasFloatingComposer(): boolean {
+    return this.inputRegion === "dock" || this.usesMobileHost;
+  }
   private syncComposerGeometry(): void {
-    if (this.usesMobileHost) {
+    if (this.hasFloatingComposer) {
       this.transcript.syncViewportGeometry();
     }
   }
@@ -526,8 +529,9 @@ export abstract class ChatPaneStateOwner {
   }
   readonly transcript = createChatTranscript(() => this.paneId, {
     geometryEventTarget: this.element,
-    getComposerFloat: () => (this.usesMobileHost ? this.composerFloat : null),
-    getComposerActivityLayout: () => (this.usesMobileHost ? this.composerActivityLayout : null),
+    getComposerFloat: () => (this.hasFloatingComposer ? this.composerFloat : null),
+    getComposerActivityLayout: () =>
+      this.inputRegion === "dock" ? "stack" : this.composerActivityLayout,
     onViewportResize: () => this.chatState.handleTranscriptResize(),
     deferInitialReveal: () => this.evaluateHistoryEdge(true),
     onRequestStart: () => this.requestHistoryStart(),

@@ -189,6 +189,8 @@ suite.define(() => {
         const strip = (await pills.boundingBox())!;
         const input = (await dock.locator(".agent-chat__input").boundingBox())!;
         const row = (await queued.boundingBox())!;
+        const thread = (await dock.locator(".chat-thread").boundingBox())!;
+        expect(thread.y + thread.height).toBeGreaterThanOrEqual(input.y);
         expect(strip.y + strip.height).toBeLessThanOrEqual(row.y);
         expect(row.y + row.height).toBeLessThanOrEqual(input.y);
         await queued.locator(".chat-queue__remove").click();
