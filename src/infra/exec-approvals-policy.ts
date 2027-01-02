@@ -6,6 +6,7 @@ import {
   normalizeExecAsk,
   type ExecApprovalsFile,
   type ExecApprovalDecision,
+  type ExecApprovalRequestPayload,
   type ExecApprovalUnavailableDecision,
   type ExecAsk,
   type ExecSecurity,
@@ -78,6 +79,7 @@ export function resolveExecApprovalUnavailableDecisions(params?: {
 }
 
 export function resolveExecApprovalRequestAllowedDecisions(params?: {
+  cronExecutionSource?: ExecApprovalRequestPayload["cronExecutionSource"];
   loginOperation?: string | null;
   cwd?: string | null;
   warningText?: string | null;
@@ -91,6 +93,9 @@ export function resolveExecApprovalRequestAllowedDecisions(params?: {
   const unavailableDecisions = new Set<string>(
     normalizeExecApprovalUnavailableDecisions(params?.unavailableDecisions),
   );
+  if (params?.cronExecutionSource?.renewal) {
+    unavailableDecisions.add("allow-once");
+  }
   if (unavailableDecisions.size === 0) {
     return policyDecisions;
   }

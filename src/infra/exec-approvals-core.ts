@@ -18,6 +18,8 @@ export const LOGIN_STARTUP_WARNING =
 export const LOGIN_APPROVAL_WARNING =
   LOGIN_STARTUP_WARNING +
   "\n\nAlways allow lets this agent repeat the exact command on this host without asking again, even if what runs at startup changes.";
+export const LOGIN_AUTOMATION_RENEWAL_WARNING =
+  "This renews only this automation at its current revision. Before each unattended run, OpenClaw checks the shell, script path and contents, directory and explicit environment. Startup files the agent can edit can still change what runs. Revoke in Control UI under Settings → Approvals.";
 export const LOGIN_REVIEW_REQUIRED =
   "This request is still pending. Review the full warning about live login startup. Then use a supported approval view or add --reviewed-login to approvals resolve.";
 
@@ -173,6 +175,7 @@ export type ExecApprovalCommandSpan = NonNullable<
 type ExecApprovalCronExecutionSource = {
   jobId: string;
   jobConfigRevision: string;
+  renewal?: { grantId: string; mintedByApprovalId: string; operationBinding: string };
 };
 
 export type ExecApprovalRequestPayload = {

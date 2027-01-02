@@ -421,6 +421,41 @@ function readPendingApprovalEntry(value: unknown, kind: ApprovalKind) {
   };
 }
 
+function printPendingApproval(entry: PendingApprovalCliEntry) {
+  defaultRuntime.log(
+    `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
+  );
+  if (entry.metadata) {
+    for (const { label, value } of entry.metadata) {
+      const text = label === "CWD" ? displayLoginDirectory(value) : value;
+      defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(text)}`);
+    }
+    const recovery = "Review the full request in OpenClaw to approve.";
+    const warning = entry.warningText;
+    if (warning) {
+      const notice = hasLoginApprovalWarning(warning)
+        ? LOGIN_APPROVAL_WARNING
+        : LOGIN_STARTUP_WARNING;
+      if (warning === notice || warning.startsWith(notice + "\n")) {
+        defaultRuntime.log(notice.replace("Always allow", (label) => theme.heading(label)));
+        const extra = warning.slice(notice.length + 1);
+        if (extra) {
+          defaultRuntime.log(escapeApprovalTextForTerminal(extra));
+        }
+      } else {
+        defaultRuntime.log(escapeApprovalTextForTerminal(warning));
+      }
+    }
+    if (entry.reviewedLogin) {
+      defaultRuntime.log(
+        "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
+      );
+    } else if (!warning?.endsWith(recovery)) {
+      defaultRuntime.log(recovery);
+    }
+  }
+}
+
 function readPendingApprovalList(value: unknown, kind: ApprovalKind): PendingApprovalCliEntry[] {
   if (!Array.isArray(value)) {
     throw new Error(`Invalid ${kind} approval list response.`);
@@ -823,38 +858,7 @@ export function registerExecApprovalsCli(program: Command) {
         );
         defaultRuntime.log(theme.heading("Full request text"));
         for (const entry of entries) {
-          defaultRuntime.log(
-            `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
-          );
-          if (entry.metadata) {
-            for (const { label, value } of entry.metadata) {
-              const text = label === "CWD" ? displayLoginDirectory(value) : value;
-              defaultRuntime.log(`${label}: ${escapeApprovalTextForTerminal(text)}`);
-            }
-            const recovery = "Review the full request in OpenClaw to approve.";
-            const warning = entry.warningText;
-            if (warning) {
-              const notice = hasLoginApprovalWarning(warning)
-                ? LOGIN_APPROVAL_WARNING
-                : LOGIN_STARTUP_WARNING;
-              if (warning === notice || warning.startsWith(notice + "\n")) {
-                defaultRuntime.log(notice.replace("Always allow", (label) => theme.heading(label)));
-                const extra = warning.slice(notice.length + 1);
-                if (extra) {
-                  defaultRuntime.log(escapeApprovalTextForTerminal(extra));
-                }
-              } else {
-                defaultRuntime.log(escapeApprovalTextForTerminal(warning));
-              }
-            }
-            if (entry.reviewedLogin) {
-              defaultRuntime.log(
-                "After reviewing, include --reviewed-login with approvals resolve to allow this request.",
-              );
-            } else if (!warning?.endsWith(recovery)) {
-              defaultRuntime.log(recovery);
-            }
-          }
+          printPendingApproval(entry);
         }
       });
     });
@@ -1071,6 +1075,29 @@ export function registerExecApprovalsCli(program: Command) {
       });
     });
   nodesCallOpts(grantsListCmd);
+  const renew = grants
+    .command("renew <grantId>")
+    .description("Request a login startup review without running the automation")
+    .action(async (grantId: string, opts: ExecApprovalsCliOpts) => {
+      await runApprovalsAction(opts, async () => {
+        const result = await callGatewayFromCli("exec.approval.grants.renew", opts, { grantId });
+        const entry = readPendingApprovalEntry(result, "exec");
+        if (!entry?.reviewedLogin) {
+          throw new Error("Check pending approvals before requesting another review.");
+        }
+        if (opts.json) {
+          defaultRuntime.writeJson(entry, 0);
+          return;
+        }
+        printPendingApproval(entry);
+        const id = formatApprovalIdForTerminal(entry.id);
+        defaultRuntime.log(
+          `To renew after reviewing, run openclaw approvals resolve ${id} allow-always --reviewed-login\n` +
+            `To decline, run openclaw approvals resolve ${id} deny`,
+        );
+      });
+    });
+  nodesCallOpts(renew);
   const grantsRevokeCmd = grants
     .command("revoke <grantId>")
     .description("Revoke a standing grant; the next occurrence prompts again")

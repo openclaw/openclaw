@@ -538,30 +538,29 @@ grant in its native config; remove that separately.
 ## Standing grants for automations
 
 <Steps>
-  <Step title="Pause schedules before upgrading">
-    `openclaw approvals grants list --limit 500` can omit grants or truncate commands.
+  <Step title="Before upgrading">
+    `openclaw approvals grants list --limit 500` can omit grants or shorten commands.
     Cross-check `openclaw automations list --all` and `openclaw automations show <id>`.
-    Run `openclaw automations disable <id>`.
+    `cron.enabled: false` pauses **all** automatic runs. Leave jobs enabled.
+    [Manual runs](/cli/cron#manual-runs) have real effects.
   </Step>
-  <Step title="After upgrading, connect a reviewer">
-    Use Control UI, Android, iOS, macOS or an API client with `approvals` or `exec-approvals`.
-    Chat and TUI can't review automations.
+  <Step title="Review after upgrading">
+    `openclaw approvals grants renew <grant-id>` shows the job, command, directory
+    and startup effects without executing. To authorize this revision, run
+    `openclaw approvals resolve <review-id> allow-always --reviewed-login`.
   </Step>
-  <Step title="Resume and review">
-    Run `openclaw automations enable <id>` when safe.
-    Review login startup next run. **Always allow** saves this automation's exact command.
-    Writable login scripts need a matching, valid older grant to renew.
-    Otherwise approve each run. Review executable rules separately for variations.
+  <Step title="Restore scheduling">
+    If renewal is unavailable (disabled jobs, environment overrides), connect a Control UI
+    reviewer before resuming. Restore `cron.enabled`. Review next run if prompted.
+    Chat and TUI can't review automations. Unanswered requests fail.
+    Writable login scripts need matching grants for **Always allow**. Otherwise approve each run.
   </Step>
 </Steps>
-
-[Manual runs](/cli/cron#manual-runs) have real effects. Triggers can skip them.
-Pausing preserves grants. Enabling drops grants saved while disabled.
 
 ### Scope
 
 Schedules reuse grants silently. Forced noninteractive mode can block saved direct commands.
-Devices can't prompt. Unanswered requests fail.
+Devices can't prompt.
 Heredocs, writable direct scripts and strict inline evaluation need fresh approval.
 
 Deleting or redefining automations invalidates grants.

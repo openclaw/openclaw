@@ -86,11 +86,13 @@ export class ExecApprovalManager<
   async register(
     record: ExecApprovalRecord<TPayload>,
     _timeoutMs: number,
+    assertAuthority?: () => void,
   ): Promise<{ decision: Promise<ExecApprovalDecision | null> }> {
     this.assertNotRetired();
     return this.trackMutation(async () => {
       const requestSignal = getAsyncWorkSignal();
       const assertCurrent = () => {
+        assertAuthority?.();
         requestSignal?.throwIfAborted();
         this.assertNotRetired();
       };

@@ -4,6 +4,7 @@ import { segmentsForInspection } from "../infra/command-analysis/risks.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import { matchLoginApproval, hasWholeLoginRule } from "../infra/exec-approvals-allow-always.js";
+import { LOGIN_AUTOMATION_RENEWAL_WARNING } from "../infra/exec-approvals-core.js";
 import {
   type AllowAlwaysPersistenceDecision,
   commitExecAuthorizationLocked,
@@ -876,9 +877,7 @@ export async function processGatewayAllowlist(
 
     if (login) {
       if (checkLegacyGrant) {
-        params.warnings.unshift(
-          "This renews only this automation at its current revision. Before each unattended run, OpenClaw checks the shell, script path and contents, directory and explicit environment. Startup files the agent can edit can still change what runs. Revoke in Control UI under Settings → Approvals.",
-        );
+        params.warnings.unshift(LOGIN_AUTOMATION_RENEWAL_WARNING);
       }
       params.warnings.unshift(LOGIN_APPROVAL_WARNING);
       if (login.oneShotDirectory) {
