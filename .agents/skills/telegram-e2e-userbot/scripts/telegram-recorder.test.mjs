@@ -1157,9 +1157,12 @@ test("respects parent restart and patch barriers without losing observations or 
   const { options, add, invoke, requests } = nativeFixture(t);
   const barrier = (n) => join(options.root, String(n));
   invoke((request, n) => message(baseId + n, ""));
+  // Test barrier order independently of fsync and watcher delivery latency.
+  // A separate case advances past the deadline before the last marker.
+  let now = startedAt;
   const result = recordSelectedChat({
     ...options,
-    clock: Date.now,
+    clock: () => now,
     seconds: 0.18,
     actions: [
       { type: "patchConfig", patch: {}, atMs: 0 },
@@ -1174,6 +1177,7 @@ test("respects parent restart and patch barriers without losing observations or 
   writeFileSync(barrier(1), "");
   await setImmediate();
   assert.equal(requests.length, 0);
+  now += 1;
   writeFileSync(barrier(0), "");
   const summary = await result;
   assert.deepEqual(
@@ -1185,6 +1189,24 @@ test("respects parent restart and patch barriers without losing observations or 
     [4, 2],
   );
   assert.deepEqual(summary.sutRevisionTexts, ["during restart"]);
+});
+
+test("does not dispatch when the last parent barrier arrives after the recording deadline", async (t) => {
+  const { options, requests, invoke } = nativeFixture(t);
+  let now = startedAt;
+  invoke(() => message(6, "late"));
+  const result = recordSelectedChat({
+    ...options,
+    clock: () => now,
+    actions: [{ type: "restartGateway" }, { type: "send", text: "blocked" }],
+  });
+  await setImmediate();
+  now += options.seconds * 1000 + 1;
+  writeFileSync(join(options.root, "0"), "");
+  const summary = await result;
+  assert.equal(requests.length, 0);
+  assert.deepEqual(summary.sentMessageIds, []);
+  assert.equal(existsSync(join(options.root, "1")), false);
 });
 
 test("cancelling a parent wait releases the recorder without a late send", async (t) => {

@@ -1,0 +1,228 @@
+import { untilAborted } from "./telegram-client.mjs";
+import { messageRequest, normalizeMessage } from "./telegram-message.mjs";
+
+export async function confirmedMessages({
+  client,
+  chatId,
+  count,
+  submissionMs,
+  forumTopicId,
+  knownIds,
+  send,
+  clock,
+  deadline,
+  signal,
+}) {
+  // tdl gives each iterator its own queue. Subscribe before dispatch so an
+  // early confirmation cannot be missed or consume a normal recorder update.
+  const updates = client.iterUpdates();
+  const timeout = new AbortController();
+  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  const expired = new Error("Timed out waiting for Telegram message send confirmation");
+  let timer;
+  function arm(expires) {
+    clearTimeout(timer);
+    stop.throwIfAborted();
+    const remaining = expires - clock();
+    if (remaining <= 0) {
+      throw expired;
+    }
+    timer = setTimeout(() => timeout.abort(expired), remaining);
+  }
+  try {
+    arm(Math.min(deadline, clock() + submissionMs));
+    const response = await untilAborted(send(stop), stop);
+    const messages = response?._ === "messages" ? response.messages : [response];
+    if (
+      !Array.isArray(messages) ||
+      messages.length !== count ||
+      messages.some(
+        (m) =>
+          m?._ !== "message" || m.chat_id !== chatId || !Number.isSafeInteger(m.id) || m.id <= 0,
+      ) ||
+      new Set(messages.map((m) => m.id)).size !== count
+    ) {
+      throw new Error("Telegram did not return every requested message");
+    }
+
+    const pending = new Set(messages.filter((m) => m.sending_state).map((m) => m.id));
+    const received = new Map();
+    const confirmed = [];
+    // Keep the submitted order even if later album members settle first.
+    for (const message of messages) {
+      let final = message;
+      if (message.sending_state?._ === "messageSendingStateFailed") {
+        throw new Error(sendFailure(message.sending_state.error));
+      }
+      if (message.sending_state) {
+        const expires = Math.min(deadline, clock() + 30_000);
+        arm(expires);
+        while (!received.has(message.id)) {
+          if (clock() >= expires) {
+            throw expired;
+          }
+          const { done, value } = await untilAborted(updates.next(), stop);
+          if (clock() >= expires) {
+            throw expired;
+          }
+          if (done) {
+            throw new Error("TDLib closed before confirming the send");
+          }
+          // TDLib can delete an in-flight message instead of reporting sendFailed.
+          if (
+            value._ === "updateDeleteMessages" &&
+            value.chat_id === chatId &&
+            !value.from_cache &&
+            value.message_ids.some((id) => pending.has(id))
+          ) {
+            throw new Error("Telegram deleted a message before confirming its send");
+          }
+          if (
+            (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
+            value.message.chat_id === chatId &&
+            pending.delete(value.old_message_id)
+          ) {
+            received.set(value.old_message_id, value);
+          }
+        }
+        const update = received.get(message.id);
+        if (update._ === "updateMessageSendFailed") {
+          throw new Error(sendFailure(update.error));
+        }
+        final = update.message;
+      }
+      if (
+        final?._ !== "message" ||
+        final.chat_id !== chatId ||
+        !Number.isSafeInteger(final.id) ||
+        final.id <= 0 ||
+        final.sending_state ||
+        knownIds.has(final.id) ||
+        (forumTopicId != null &&
+          (final.topic_id?._ !== "messageTopicForum" ||
+            final.topic_id.forum_topic_id !== forumTopicId))
+      ) {
+        throw new Error("Cannot bind visible reply to an invalid native send receipt");
+      }
+      knownIds.add(final.id);
+      confirmed.push(final);
+    }
+    stop.throwIfAborted();
+    if (clock() >= deadline) {
+      throw expired;
+    }
+    return confirmed;
+  } finally {
+    clearTimeout(timer);
+    await updates.return();
+  }
+}
+
+export function sendFailure(error) {
+  // TDLib forbids displaying the message for error 406.
+  return (error?.code !== 406 && error?.message) || "Telegram message send failed";
+}
+
+export function expandText(text, username, clock) {
+  const run = "USER-E2E-" + Math.trunc(clock() / 1000);
+  return { text: text?.replaceAll("{run}", run).replaceAll("{sut}", () => username), run };
+}
+
+export function sendDirect({ client, chatId, username, text, files = [], clock, signal }) {
+  const request = messageRequest({ chatId, username, action: { text }, files });
+  return confirmedMessages({
+    client,
+    chatId,
+    count: files.length || 1,
+    knownIds: new Set(),
+    send: () => client.invoke(request),
+    submissionMs: files.length > 1 ? 60_000 : 30_000,
+    clock,
+    deadline: Infinity,
+    signal,
+  });
+}
+
+export async function sendAndObserve({
+  client,
+  chatId,
+  username,
+  sutUserId,
+  text,
+  probe,
+  clock,
+  signal,
+}) {
+  const payload = expandText(text, username, clock);
+  // A reply can arrive while TDLib is still settling the outgoing ID. Keep
+  // a separate subscription before the send and match against its final ID.
+  const updates = probe ? client.iterUpdates() : undefined;
+  try {
+    const [outgoing] = await sendDirect({
+      client,
+      chatId,
+      username,
+      text: payload.text,
+      clock,
+      signal,
+    });
+    const sent = normalizeMessage(outgoing);
+    if (!probe) {
+      return { ok: true, sent };
+    }
+    const users = new Map();
+    const observed = [];
+    let observedCount = 0;
+    let reply = null;
+    const deadline = performance.now() + probe.timeoutMs;
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(), probe.timeoutMs);
+    const stop = AbortSignal.any([timeout.signal, signal]);
+    try {
+      while (performance.now() < deadline) {
+        const { done, value } = await untilAborted(updates.next(), stop);
+        // A queued update can resolve after a paused process resumes, before its timer runs.
+        if (performance.now() >= deadline) break;
+        if (done) {
+          throw new Error("TDLib closed before a reply arrived");
+        }
+        if (value._ === "updateUser") {
+          users.set(value.user.id, value.user.usernames?.active_usernames?.[0] ?? "");
+        }
+        if (value._ !== "updateNewMessage" || value.message.chat_id !== chatId) continue;
+        const message = normalizeMessage(value.message, users);
+        observedCount++;
+        observed.push(message);
+        if (observed.length > 10) observed.shift();
+        if (
+          message.messageId > sent.messageId &&
+          value.message.sender_id?.user_id === sutUserId &&
+          (probe.anySutReply ||
+            (message.replyToMessageId === sent.messageId &&
+              (!value.message.reply_to?.chat_id || value.message.reply_to.chat_id === chatId))) &&
+          probe.expect.every((part) => message.text.includes(part))
+        ) {
+          reply = message;
+          break;
+        }
+      }
+    } catch (error) {
+      if (!timeout.signal.aborted || error !== timeout.signal.reason) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    signal.throwIfAborted();
+    return {
+      ok: reply !== null,
+      chatId,
+      run: payload.run,
+      sent,
+      sentMessages: [sent],
+      reply,
+      observedCount,
+      observed: reply ? [] : observed,
+    };
+  } finally {
+    await updates?.return();
+  }
+}

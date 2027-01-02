@@ -13,7 +13,16 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseScenario } from "./scenario.mjs";
 import { duringWindow, untilAborted } from "./telegram-client.mjs";
-import { forwardRequest, inputQuote, messageRequest, photoFile } from "./telegram-message.mjs";
+import { confirmedMessages, expandText, sendDirect, sendFailure } from "./telegram-delivery.mjs";
+import {
+  contentFields,
+  forwardRequest,
+  inputQuote,
+  messageRequest,
+  photoFile,
+  replyFields,
+  toTdJson,
+} from "./telegram-message.mjs";
 
 const timelineFields = [
   "elapsedMs",
@@ -40,81 +49,6 @@ const timelineFields = [
   "sentMessageId",
   "replyToChatId",
 ];
-
-// tdl exposes TDLib's JSON type discriminator as "_". Raw recorder artifacts
-// keep the wire representation, including nested rich text and reaction types.
-function toTdJson(value) {
-  if (Array.isArray(value)) {
-    return value.map(toTdJson);
-  }
-  if (value === null || typeof value !== "object") {
-    return value;
-  }
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key === "_" ? "@type" : key, toTdJson(item)]),
-  );
-}
-
-function richText(node) {
-  switch (node?.["@type"]) {
-    case "richTextPlain":
-      return node.text;
-    case "richTextCustomEmoji":
-      return node.alternative_text;
-    case "richTextMathematicalExpression":
-      return node.expression;
-    case "richTexts":
-      return node.texts.map(richText).join("");
-    default:
-      return node && typeof node === "object" ? richText(node.text) : "";
-  }
-}
-
-function collectRichText(node, parts) {
-  if (!node || typeof node !== "object") {
-    return;
-  }
-  if (node["@type"]?.startsWith("richText")) {
-    const text = richText(node);
-    if (text) {
-      parts.push(text);
-    }
-    return;
-  }
-  for (const child of Object.values(node)) {
-    collectRichText(child, parts);
-  }
-}
-
-function contentFields(content) {
-  const contentType = content?.["@type"] ?? "";
-  const rich = contentType === "messageRichMessage" ? content.message : null;
-  const parts = [];
-  if (rich) {
-    collectRichText(rich.blocks, parts);
-  }
-  const text = content?.text?.text ?? content?.caption?.text ?? parts.join("\n");
-  // The existing artifact measures Unicode code points, including astral characters.
-  return { contentType, textLen: [...text].length, text, richMessageIsFull: rich?.is_full ?? null };
-}
-
-function replyFields(message) {
-  const reply = message.reply_to;
-  const topic = message.topic_id;
-  return {
-    replyToMessageId: reply?.message_id || message.reply_to_message_id || null,
-    replyToChatId: reply?.chat_id ?? null,
-    quoteText: reply?.quote?.text?.text ?? "",
-    topicType: topic?.["@type"] ?? "",
-    topicId:
-      topic?.message_thread_id ||
-      topic?.forum_topic_id ||
-      topic?.direct_messages_chat_topic_id ||
-      topic?.saved_messages_topic_id ||
-      message.message_thread_id ||
-      null,
-  };
-}
 
 function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) {
   if (actions == null || (Array.isArray(actions) && !actions.length)) {
@@ -150,128 +84,6 @@ function schedule(actions, barrierDir, send, postForwardSources, requireDmPeer) 
 }
 
 class ScenarioError extends Error {}
-
-async function confirmedMessages({
-  client,
-  chatId,
-  count,
-  submissionMs,
-  forumTopicId,
-  knownIds,
-  send,
-  clock,
-  deadline,
-  signal,
-}) {
-  // tdl gives each iterator its own queue. Subscribe before dispatch so an
-  // early confirmation cannot be missed or consume a normal recorder update.
-  const updates = client.iterUpdates();
-  const timeout = new AbortController();
-  const stop = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
-  const expired = new Error("Timed out waiting for Telegram message send confirmation");
-  let timer;
-  function arm(expires) {
-    clearTimeout(timer);
-    stop.throwIfAborted();
-    const remaining = expires - clock();
-    if (remaining <= 0) {
-      throw expired;
-    }
-    timer = setTimeout(() => timeout.abort(expired), remaining);
-  }
-  try {
-    arm(Math.min(deadline, clock() + submissionMs));
-    const response = await untilAborted(send(stop), stop);
-    const messages = response?._ === "messages" ? response.messages : [response];
-    if (
-      !Array.isArray(messages) ||
-      messages.length !== count ||
-      messages.some(
-        (m) =>
-          m?._ !== "message" || m.chat_id !== chatId || !Number.isSafeInteger(m.id) || m.id <= 0,
-      ) ||
-      new Set(messages.map((m) => m.id)).size !== count
-    ) {
-      throw new Error("Telegram did not return every requested message");
-    }
-
-    const pending = new Set(messages.filter((m) => m.sending_state).map((m) => m.id));
-    const received = new Map();
-    const confirmed = [];
-    // Keep the submitted order even if later album members settle first.
-    for (const message of messages) {
-      let final = message;
-      if (message.sending_state?._ === "messageSendingStateFailed") {
-        throw new Error(sendFailure(message.sending_state.error));
-      }
-      if (message.sending_state) {
-        const expires = Math.min(deadline, clock() + 30_000);
-        arm(expires);
-        while (!received.has(message.id)) {
-          if (clock() >= expires) {
-            throw expired;
-          }
-          const { done, value } = await untilAborted(updates.next(), stop);
-          if (clock() >= expires) {
-            throw expired;
-          }
-          if (done) {
-            throw new Error("TDLib closed before confirming the send");
-          }
-          // TDLib can delete an in-flight message instead of reporting sendFailed.
-          if (
-            value._ === "updateDeleteMessages" &&
-            value.chat_id === chatId &&
-            !value.from_cache &&
-            value.message_ids.some((id) => pending.has(id))
-          ) {
-            throw new Error("Telegram deleted a message before confirming its send");
-          }
-          if (
-            (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
-            value.message.chat_id === chatId &&
-            pending.delete(value.old_message_id)
-          ) {
-            received.set(value.old_message_id, value);
-          }
-        }
-        const update = received.get(message.id);
-        if (update._ === "updateMessageSendFailed") {
-          throw new Error(sendFailure(update.error));
-        }
-        final = update.message;
-      }
-      if (
-        final?._ !== "message" ||
-        final.chat_id !== chatId ||
-        !Number.isSafeInteger(final.id) ||
-        final.id <= 0 ||
-        final.sending_state ||
-        knownIds.has(final.id) ||
-        (forumTopicId != null &&
-          (final.topic_id?._ !== "messageTopicForum" ||
-            final.topic_id.forum_topic_id !== forumTopicId))
-      ) {
-        throw new Error("Cannot bind visible reply to an invalid native send receipt");
-      }
-      knownIds.add(final.id);
-      confirmed.push(final);
-    }
-    stop.throwIfAborted();
-    if (clock() >= deadline) {
-      throw expired;
-    }
-    return confirmed;
-  } finally {
-    clearTimeout(timer);
-    await updates.return();
-  }
-}
-
-function sendFailure(error) {
-  // TDLib forbids displaying the message for error 406.
-  return (error?.code !== 406 && error?.message) || "Telegram message send failed";
-}
 
 class TelegramRecorder {
   #client;
@@ -877,7 +689,7 @@ class TelegramRecorder {
   }
 }
 
-function publishState(path, data) {
+export function publishState(path, data) {
   mkdirSync(dirname(path), { recursive: true });
   const pending = join(dirname(path), "." + basename(path) + "." + process.pid + ".tmp");
   const fd = openSync(pending, "wx", 0o600);
@@ -908,6 +720,7 @@ export async function recordSelectedChat({
   clock = Date.now,
   barrierDir,
   actions,
+  initial,
   send,
   postForwardSources,
 }) {
@@ -921,7 +734,7 @@ export async function recordSelectedChat({
   const sentIds = [];
   let actionError;
   let admitted = false;
-  const deadline = recorder.startedAt + seconds * 1000;
+  let deadline = recorder.startedAt + seconds * 1000;
   try {
     if (readyPath) {
       const data = { schemaVersion: 1, startedAtUnixMs: recorder.startedAt, chatId };
@@ -945,6 +758,21 @@ export async function recordSelectedChat({
       publishState(readyPath, data);
     }
     admitted = true;
+    if (initial) {
+      const messages = await sendDirect({
+        client,
+        chatId,
+        username,
+        clock,
+        signal,
+        text: expandText(initial.text, username, clock).text,
+        files: initial.files,
+      });
+      sentIds.push(...messages.map((message) => message.id));
+      // Standalone recording starts its observation window after delivery.
+      // Scenario times instead stay relative to the ready receipt.
+      deadline = clock() + seconds * 1000;
+    }
     // Artifact indexes refer to the original scenario even when due times differ.
     for (const item of scheduled) {
       const { index, action: scheduledAction, files, barriers } = item;
@@ -982,9 +810,7 @@ export async function recordSelectedChat({
         await recorder.observeClick(scheduledAction, deadline, signal);
         continue;
       }
-      const text = scheduledAction.text
-        ?.replaceAll("{run}", "USER-E2E-" + Math.trunc(clock() / 1000))
-        .replaceAll("{sut}", () => username);
+      const { text } = expandText(scheduledAction.text, username, clock);
       const action = text === scheduledAction.text ? scheduledAction : { ...scheduledAction, text };
       try {
         await recorder.observeSend({
@@ -1019,7 +845,12 @@ export async function recordSelectedChat({
     chatId: String(chatId),
     sentMessageId: sentIds[0] ?? null,
     sentMessageIds: sentIds,
-    sentAction: actions ? { type: "scenario", count: sentIds.length, messageIds: sentIds } : null,
+    sentAction:
+      actions || initial?.files?.length
+        ? { type: actions ? "scenario" : "photoAlbum", count: sentIds.length, messageIds: sentIds }
+        : initial
+          ? { type: "text", messageId: sentIds[0] }
+          : null,
     recordPath,
     ...(actionError ? { actionError } : {}),
   };

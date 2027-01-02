@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { duringWindow, openTelegramClient, proofAuthority } from "./telegram-client.mjs";
-import { recordSelectedChat } from "./telegram-recorder.mjs";
+import { sendAndObserve } from "./telegram-delivery.mjs";
+import { photoFile } from "./telegram-message.mjs";
+import { publishState, recordSelectedChat } from "./telegram-recorder.mjs";
 import {
   authorizeTelegramUser,
   resolveTelegramChat,
@@ -23,13 +25,20 @@ function positive(value, name) {
 
 function argumentsFor(command, args) {
   const common = { json: flag, "timeout-ms": string };
+  const multiple = { ...string, multiple: true };
+  const delivery = { ...common, chat: string, text: string, output: string };
   const options = {
+    send: delivery,
+    probe: { ...delivery, expect: multiple, "any-sut-reply": flag },
     status: { ...common, "require-chat": string, "check-chat": string },
     "resolve-chat": { ...common, chat: string },
     record: {
       ...common,
       chat: string,
       scenario: string,
+      send: string,
+      "send-photo": multiple,
+      "send-caption": string,
       seconds: string,
       record: string,
       output: string,
@@ -42,7 +51,7 @@ function argumentsFor(command, args) {
     },
   };
   if (!Object.hasOwn(options, command)) {
-    throw new Error("Expected status, resolve-chat or record");
+    throw new Error("Expected status, resolve-chat, send, probe or record");
   }
   // The doctor passes negative group ids as separate arguments. parseArgs
   // treats a leading minus as an option unless the value follows '='.
@@ -78,23 +87,39 @@ export async function runTelegramUserCommand(
     throw new Error("Invalid timeout");
   }
   const seconds = Number(values.seconds ?? 30);
+  if ((command === "send" || command === "probe") && !values.text?.trim()) {
+    throw new Error("Expected a text message");
+  }
   let actions;
+  let initial;
   if (command === "record") {
+    const photos = values["send-photo"] ?? [];
+    const modes = [values.scenario !== undefined, values.send !== undefined, photos.length > 0];
     if (
-      !values.scenario ||
+      modes.filter(Boolean).length !== 1 ||
+      (values.send !== undefined && !values.send.trim()) ||
+      (values.scenario !== undefined && !values.scenario.trim()) ||
+      (values["send-caption"] !== undefined && !photos.length) ||
+      photos.length > 10 ||
       !values.record ||
       !Number.isFinite(seconds) ||
       seconds <= 0 ||
       seconds * 1000 > 2_147_483_647
     ) {
-      throw new Error("Recording requires a scenario, a record path and a positive duration");
+      throw new Error(
+        "Recording requires one scenario, text or 1-10 photos with optional caption, a record path and a positive duration",
+      );
     }
-    if (values["proof-dm-peer"] && !values["ready-file"]) {
-      throw new Error("Private peer proof requires a ready file");
+    if (values["proof-dm-peer"] && (!values.scenario || !values["ready-file"])) {
+      throw new Error("Private peer proof requires a scenario and ready file");
     }
-    actions = JSON.parse(readFileSync(values.scenario, "utf8")).actions;
-    if (!Array.isArray(actions) || !actions.length) {
-      throw new Error("Expected a nonempty scenario");
+    if (values.scenario) {
+      actions = JSON.parse(readFileSync(values.scenario, "utf8")).actions;
+      if (!Array.isArray(actions) || !actions.length) {
+        throw new Error("Expected a nonempty scenario");
+      }
+    } else {
+      initial = { text: values.send ?? values["send-caption"] ?? "", files: photos.map(photoFile) };
     }
   }
   const user = restoredTelegramUser(env);
@@ -124,6 +149,7 @@ export async function runTelegramUserCommand(
     if (
       !Number.isSafeInteger(me.id) ||
       me.id <= 0 ||
+      me.type?._ === "userTypeBot" ||
       String(me.id) !== String(user.config.testerUserId)
     ) {
       throw new Error("The leased QA user does not match the saved identity");
@@ -144,6 +170,24 @@ export async function runTelegramUserCommand(
       };
     }
     check();
+    const sutUserId = positive(values["sut-user-id"] ?? user.sutUserId, "SUT user id");
+    if (command === "send" || command === "probe") {
+      const result = await sendAndObserve({
+        client,
+        chatId,
+        sutUserId,
+        username: user.sutUsername,
+        clock,
+        signal: stop,
+        text: values.text,
+        probe:
+          command === "probe"
+            ? { timeoutMs, expect: values.expect ?? [], anySutReply: values["any-sut-reply"] }
+            : undefined,
+      });
+      if (values.output) publishState(values.output, result);
+      return result;
+    }
     return await recordSelectedChat({
       client,
       chatId,
@@ -157,7 +201,8 @@ export async function runTelegramUserCommand(
       barrierDir: values["barrier-dir"],
       requireDmPeer: values["proof-dm-peer"] === true,
       sutUsername: user.sutUsername,
-      sutUserId: positive(values["sut-user-id"] ?? user.sutUserId, "SUT user id"),
+      sutUserId,
+      initial,
     });
   } finally {
     await client.close();

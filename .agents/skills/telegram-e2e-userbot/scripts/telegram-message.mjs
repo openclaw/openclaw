@@ -162,3 +162,99 @@ export function forwardRequest(chatId, ids) {
     remove_caption: false,
   };
 }
+
+// tdl exposes TDLib's JSON type discriminator as "_". Raw recorder artifacts
+// keep the wire representation, including nested rich text and reaction types.
+export function toTdJson(value) {
+  if (Array.isArray(value)) {
+    return value.map(toTdJson);
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key === "_" ? "@type" : key, toTdJson(item)]),
+  );
+}
+
+function richText(node) {
+  switch (node?.["@type"]) {
+    case "richTextPlain":
+      return node.text;
+    case "richTextCustomEmoji":
+      return node.alternative_text;
+    case "richTextMathematicalExpression":
+      return node.expression;
+    case "richTexts":
+      return node.texts.map(richText).join("");
+    default:
+      return node && typeof node === "object" ? richText(node.text) : "";
+  }
+}
+
+function collectRichText(node, parts) {
+  if (!node || typeof node !== "object") {
+    return;
+  }
+  if (node["@type"]?.startsWith("richText")) {
+    const text = richText(node);
+    if (text) {
+      parts.push(text);
+    }
+    return;
+  }
+  for (const child of Object.values(node)) {
+    collectRichText(child, parts);
+  }
+}
+
+export function contentFields(content) {
+  const contentType = content?.["@type"] ?? "";
+  const rich = contentType === "messageRichMessage" ? content.message : null;
+  const parts = [];
+  if (rich) {
+    collectRichText(rich.blocks, parts);
+  }
+  const text = content?.text?.text ?? content?.caption?.text ?? parts.join("\n");
+  // The existing artifact measures Unicode code points, including astral characters.
+  return { contentType, textLen: [...text].length, text, richMessageIsFull: rich?.is_full ?? null };
+}
+
+export function replyFields(message) {
+  const reply = message.reply_to;
+  const topic = message.topic_id;
+  return {
+    replyToMessageId: reply?.message_id || message.reply_to_message_id || null,
+    replyToChatId: reply?.chat_id ?? null,
+    quoteText: reply?.quote?.text?.text ?? "",
+    topicType: topic?.["@type"] ?? "",
+    topicId:
+      topic?.message_thread_id ||
+      topic?.forum_topic_id ||
+      topic?.direct_messages_chat_topic_id ||
+      topic?.saved_messages_topic_id ||
+      message.message_thread_id ||
+      null,
+  };
+}
+
+export function normalizeMessage(input, users) {
+  const raw = toTdJson(input);
+  const { content } = raw;
+  const { text, contentType } = contentFields(content);
+  const senderId = raw.sender_id?.user_id ?? raw.sender_id?.chat_id ?? null;
+  return {
+    messageId: raw.id,
+    chatId: raw.chat_id,
+    senderId,
+    senderUsername: users?.get(senderId) ?? "",
+    date: raw.date ?? null,
+    replyToMessageId: replyFields(raw).replyToMessageId,
+    threadId: raw.message_thread_id ?? null,
+    contentType,
+    text,
+    entities: (contentType === "messageText" ? content?.text : content?.caption)?.entities ?? [],
+    richMessage: contentType === "messageRichMessage" ? content.message : null,
+    raw,
+  };
+}
