@@ -12,6 +12,8 @@ import {
   type ApprovalGetResult,
   type ApprovalKind,
   type ApprovalResolveResult,
+  validateApprovalGetResult,
+  validateApprovalResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import type {
   ExecApprovalGrantsListResult,
@@ -272,30 +274,6 @@ const INVALID_APPROVAL_GET_REPLY =
   "Gateway approval.get reply did not include a valid approval. Try again, or contact the Gateway admin if the problem persists.";
 const INVALID_APPROVAL_RESOLVE_REPLY =
   "Gateway approval.resolve reply did not include a valid outcome. Try again, or contact the Gateway admin if the problem persists.";
-
-function isApprovalGetReply(value: unknown): value is ApprovalGetResult {
-  if (!isRecord(value) || !isRecord(value.approval)) {
-    return false;
-  }
-  const approval = value.approval;
-  if (typeof approval.status !== "string" || !isRecord(approval.presentation)) {
-    return false;
-  }
-  if (typeof approval.presentation.kind !== "string") {
-    return false;
-  }
-  return approval.status !== "pending" || Array.isArray(approval.presentation.allowedDecisions);
-}
-
-function isApprovalResolveReply(value: unknown): value is ApprovalResolveResult {
-  return (
-    isRecord(value) &&
-    typeof value.applied === "boolean" &&
-    isRecord(value.approval) &&
-    typeof value.approval.id === "string" &&
-    typeof value.approval.status === "string"
-  );
-}
 
 function shortenPendingApprovalSummary(value: string): string {
   if (value.length <= PENDING_APPROVAL_SUMMARY_MAX_LENGTH) {
@@ -831,7 +809,7 @@ export function registerExecApprovalsCli(program: Command) {
               { id },
               approvalCallOptions,
             );
-            if (!isApprovalGetReply(reply)) {
+            if (!validateApprovalGetResult(reply)) {
               throwExpectedCliError(INVALID_APPROVAL_GET_REPLY);
             }
             return reply;
@@ -903,7 +881,7 @@ export function registerExecApprovalsCli(program: Command) {
           },
           approvalCallOptions,
         );
-        if (!isApprovalResolveReply(result)) {
+        if (!validateApprovalResolveResult(result)) {
           throwExpectedCliError(INVALID_APPROVAL_RESOLVE_REPLY);
         }
         const recordedDecision =
