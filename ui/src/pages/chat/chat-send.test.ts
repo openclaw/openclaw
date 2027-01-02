@@ -2442,26 +2442,25 @@ describe("handleSendChat", () => {
       "/resetsoft",
       "/reset soft",
       "/reset softest",
-      "/reset:soft",
-      "/reset :soft",
-      "/reset\n:soft",
-      "/reset soft:note",
-      "/reset\r\nsoft Keep this note",
-      ...Array.from(" \t\r\n\v\f\u0001\b\u001f\u007f\u00a0\u2028\u2029\ufeff").flatMap(
+      ...Array.from("\f \t\r\n\v\u0001\b\u001f\u007f\u0085\u00a0\u2028\u2029\ufeff").flatMap(
         (separator) => [
           `/RESET${separator}soft Keep this note`,
           `/reset soft${separator}Review this`,
           `/reset so${separator}ft Keep this note`,
         ],
       ),
+      "/reset:soft",
+      "/reset :soft",
+      "/reset\n:soft",
+      "/reset soft:note",
+      "/reset\r\nsoft Keep this note",
+      "/reset soft\0",
+      "/reset\0 soft",
+      "/reset soft\0Review this",
     ];
     for (const input of inputs) {
       const sanitized = sanitizeChatSendMessageInput(input);
-      expect(sanitized.ok).toBe(true);
-      if (!sanitized.ok) {
-        throw new Error(sanitized.error);
-      }
-      const normalized = normalizeCommandBody(sanitized.message);
+      const normalized = sanitized.ok ? normalizeCommandBody(sanitized.message) : "";
       const hardReset =
         /^\/(?:new|reset)(?:\s|$)/i.test(normalized) && !parseSoftResetCommand(normalized).matched;
       expect(isChatResetCommand(input), JSON.stringify(input)).toBe(hardReset);

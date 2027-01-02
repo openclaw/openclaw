@@ -80,8 +80,9 @@ export function formatChatQueueAdmissionError(
 }
 
 export function isChatResetCommand(text: string) {
-  const normalized = text.replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim();
+  const normalized = text.replace(/[^\P{Cc}\P{ASCII}\t\n\r]/gu, "").trim();
   return (
+    !text.includes("\0") &&
     /^\/(?:new|reset)(?=[\s:]|$)/i.test(normalized) &&
     !/^\/reset[^\S\n]*:?\s*soft(?:\s|$)/i.test(normalized)
   );
