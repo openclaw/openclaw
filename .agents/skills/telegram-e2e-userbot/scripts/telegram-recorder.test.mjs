@@ -1213,6 +1213,29 @@ test("does not dispatch when the last parent barrier arrives after the recording
   assert.equal(existsSync(join(options.root, "1")), false);
 });
 
+test("a late restart keeps the failed click in an observation-only recording", async (t) => {
+  const { options, requests, add } = nativeFixture(t);
+  let now = startedAt;
+  const run = recordSelectedChat({
+    ...options,
+    clock: () => now,
+    actions: [{ type: "restartGateway" }, click],
+  });
+  await setImmediate();
+  add(message(baseId, "pick", { reply_markup: keyboard("bmV3") }));
+  now += options.seconds * 1000 + 1;
+  writeFileSync(join(options.root, "0"), "");
+  const summary = await run;
+  assert.deepEqual(requests, []);
+  assert.equal(summary.recordingComplete, true);
+  assert.equal(summary.actionError, undefined);
+  assert.deepEqual(
+    summary.actions.map(({ actionType, status }) => [actionType, status]),
+    [["click", "failed"]],
+  );
+  assert.equal(existsSync(join(options.root, "action-failure.json")), false);
+});
+
 test("a late restart cannot complete a reply-gated scenario with a pending click", async (t) => {
   const { options, requests, invoke, add } = nativeFixture(t);
   let now = startedAt;

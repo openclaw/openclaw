@@ -879,12 +879,13 @@ export async function recordSelectedChat({
       // Scenario times instead stay relative to the ready receipt.
       deadline = clock() + seconds * 1000;
     }
+    const replyGated = scheduled.some(({ action }) => action.awaitReply);
     // Artifact indexes refer to the original scenario even when due times differ.
     for (const item of scheduled) {
       const { index, action: scheduledAction, files, barriers } = item;
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
-      let windowEnded;
+      let endScenario = due === deadline;
       try {
         await recorder.waitForBarriers(barriers, deadline, signal);
         signal?.throwIfAborted();
@@ -892,9 +893,12 @@ export async function recordSelectedChat({
         if (closed) {
           throw closed;
         }
-        windowEnded = due === deadline || clock() >= deadline;
-        if (windowEnded && due < deadline && scheduledAction.type !== "click") {
-          throw new Error("Recording deadline passed before the scheduled send");
+        if (!endScenario && clock() >= deadline) {
+          if (scheduledAction.type !== "click") {
+            throw new Error("Recording deadline passed before the scheduled send");
+          }
+          // Observation-only runs keep the failed click in the timeline.
+          endScenario = replyGated;
         }
       } catch (error) {
         signal?.throwIfAborted();
@@ -906,8 +910,8 @@ export async function recordSelectedChat({
         ).message;
         break;
       }
-      if (windowEnded) {
-        if (actions.some((a) => a.awaitReply)) {
+      if (endScenario) {
+        if (replyGated) {
           actionError = recorder.actionFailure(
             index,
             barrierDir,
