@@ -227,6 +227,7 @@ type OutboundSessionEntryParams = {
   mirrorSessionKey?: string;
   creation?: MsgContext["SessionCreation"];
   sourceSessionKey?: string;
+  policySessionKey?: string;
   workerGuard?: SessionEntryPatchGuard;
 };
 
@@ -300,8 +301,11 @@ async function persistOutboundSessionEntry(
       agentId: resolveAgentIdFromSessionKey(params.route.sessionKey),
     });
   let creation = params.creation;
-  if (!creation && params.sourceSessionKey) {
-    const sourceScope = prepared?.source;
+  for (const sessionKey of new Set([params.sourceSessionKey, params.policySessionKey])) {
+    if (creation || !sessionKey) {
+      continue;
+    }
+    const sourceScope = sessionKey === params.sourceSessionKey ? prepared?.source : undefined;
     const source =
       sourceScope && !isNativeSessionEntryRead(sourceScope, sourceScope.agentId)
         ? await withSessionHistoryWorkerDatabase(
@@ -322,9 +326,9 @@ async function persistOutboundSessionEntry(
           )
         : await readSessionEntryReadOnlyInWorker(
             sourceScope ?? {
-              sessionKey: params.sourceSessionKey,
+              sessionKey,
               storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
-                agentId: resolveAgentIdFromSessionKey(params.sourceSessionKey),
+                agentId: resolveAgentIdFromSessionKey(sessionKey),
               }),
             },
           );
@@ -397,7 +401,11 @@ export async function ensureOutboundSessionEntry(
   try {
     await persistOutboundSessionEntry(params);
   } catch (error) {
-    if (params.creation?.sandbox === "required" || params.sourceSessionKey) {
+    if (
+      params.creation?.sandbox === "required" ||
+      params.sourceSessionKey ||
+      params.policySessionKey
+    ) {
       createSubsystemLogger("outbound/session").warn(
         `Failed to preserve outbound session creation policy for ${params.route.sessionKey}: ${String(error)}`,
       );
