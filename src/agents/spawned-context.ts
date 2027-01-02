@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { resolveUserPath } from "../utils.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import type { DelegatedToolPolicyContext } from "./delegated-tool-policy.js";
 import type { ModelRef } from "./model-ref-shared.js";
@@ -57,6 +58,13 @@ export function mapToolContextToSpawnedRunMetadata(
     groupSpace: normalizeOptionalString(value?.agentGroupSpace),
     workspaceDir: normalizeOptionalString(value?.workspaceDir),
   };
+}
+
+export function resolveExplicitSpawnedCwd(
+  requestedCwd: string | null | undefined,
+): string | undefined {
+  const requested = normalizeOptionalString(requestedCwd);
+  return requested ? resolveUserPath(requested) : undefined;
 }
 
 export function resolveSpawnedWorkspaceInheritance(params: {

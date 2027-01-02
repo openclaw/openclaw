@@ -39,6 +39,31 @@ your main agent on a stronger one.
 
 **Panels** → **Subagents** in the parent chat lists working and finished helpers. Select one to read its transcript beside the parent chat. The transcript is view-only, with **Stop** when you may stop the run. **Back to Subagents** returns to the list. The list first shows up to 100 working and ten finished helpers; use **Show more working agents** or **Show more finished agents** for the rest.
 
+## Shared working directory advisory
+
+If two live children are working in the same directory, check what each is
+editing before you write. Move one to a separate checkout if their edits
+could overlap. The advisory never blocks a spawn.
+
+`subagents` with `action: "list"` reports the number of shared directories
+in `sharedCwdGroupTotal`. Each entry in `sharedCwdGroups` has an `id`, a
+`path`, the exact `runCount`, and a sample of up to three `runIds`. Only
+sampled runs carry a `sharedCwdGroupId`. The text view and `/subagents list`
+show each reported path once, with a group number on sampled rows.
+
+The list shows up to eight groups, ordered by descending run count and then
+by directory. Run IDs within a sample are sorted. Paths longer than 72
+characters show only the end, prefixed by `...`. Grouping uses the full
+canonical path, so symlinks to the same directory match. If a directory
+is no longer accessible, aliases may appear separate.
+
+Only live runs in the list with a recorded working directory count.
+An inherited workspace alone does not trigger the advisory. For an explicit
+[`cwd`](/tools/subagents/tool-reference#param-cwd), the advisory uses the
+effective directory reported by the runtime when available, including
+for ACP records. Helpers confined to the sender's root count as writers,
+but a group of only those helpers is omitted.
+
 ## Pages
 
 | Page                                                                         | Read it when                                                                            |
