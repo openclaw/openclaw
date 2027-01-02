@@ -1,153 +1,137 @@
+import { isAnthropicOAuthApiKey } from "@openclaw/ai/internal/anthropic";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { getProviderRateLimitState } from "../llm/provider-rate-limit.js";
-import type { AssistantMessage, Model } from "../llm/types.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
-import { advanceAuthProfileCandidate } from "./auth-profiles/advance.js";
-import { resolveAuthProfileOrderWithMetadata } from "./auth-profiles/order.js";
-import { isProfileInCooldown } from "./auth-profiles/usage-state.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { classifyAssistantFailoverReason } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { resolveAuthProfileFailureReason } from "./embedded-agent-runner/run/auth-profile-failure-policy.js";
+import { isFailoverError } from "./failover/error.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
-import { IsolatedCompletionError } from "./isolated-completion-error.js";
-import { prepareIsolatedHarnessAuth } from "./isolated-completion-harness-auth.js";
-import {
-  isRetryableIsolatedFailure,
-  requireIsolatedAssistantText,
-} from "./isolated-completion-output.js";
-import { ensureAuthProfileStoreAsync, type ResolvedProviderAuth } from "./model-auth.js";
-import {
-  completeWithAuthProfileFailover,
-  type SimpleCompletionAuthProfiles,
-} from "./simple-completion-profile-failover.js";
-import type { PreparedSimpleCompletionModel } from "./simple-completion.types.js";
+import type {
+  AgentHarnessIsolatedCompletionAuthorization,
+  AgentHarnessIsolatedCompletionResult,
+} from "./harness/types.js";
+import { isRetryableIsolatedFailure } from "./isolated-completion-output.js";
+import { ensureAuthProfileStoreAsync } from "./model-auth.js";
+import { isRecordedModelFallbackStop } from "./model-fallback-stop.js";
+import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
-const log = createSubsystemLogger("agents/isolated-completion");
+type HostAccount = Extract<AgentHarnessIsolatedCompletionAuthorization, { owner: "host" }>;
 
-type PreparedModel = Extract<PreparedSimpleCompletionModel, { model: Model }>;
+export function isUsageLimitError(error: unknown): boolean {
+  return isFailoverError(error) && (error.reason === "rate_limit" || error.reason === "billing");
+}
 
-type AccountRecoveryParams = Parameters<typeof prepareIsolatedHarnessAuth>[0] & {
-  failedAuth: Pick<ResolvedProviderAuth, "profileId" | "mode">;
+function usesApiKey({ auth, model }: HostAccount): boolean {
+  return (
+    auth.mode === "api-key" &&
+    !(model.api === "anthropic-messages" && isAnthropicOAuthApiKey(auth.apiKey))
+  );
+}
+
+function skipUnavailable(error: unknown) {
+  if (error instanceof AgentHarnessModelRequestPolicyError || isRecordedModelFallbackStop(error)) {
+    throw error;
+  }
+  return undefined;
+}
+
+export async function completeWithOtherAccounts(params: {
+  context: Pick<
+    Parameters<typeof prepareAgentRuntimeAuth>[0],
+    "config" | "agentId" | "agentDir" | "workspaceDir" | "metadataSnapshot"
+  >;
+  failed: HostAccount;
+  abortSignal?: AbortSignal;
+  assertCurrent: () => void;
   remainingTimeoutMs: () => number;
-  prepareAccount: (profileId: string) => Promise<PreparedModel>;
-  complete: (prepared: PreparedModel, signal: AbortSignal) => Promise<AssistantMessage>;
-};
-
-export async function completeWithOtherAccounts(
-  params: AccountRecoveryParams,
-): Promise<AssistantMessage | undefined> {
+  prepareAccount: (
+    profileId: string,
+    store: AuthProfileStore,
+    signal: AbortSignal,
+  ) => Promise<HostAccount>;
+  complete: (
+    account: HostAccount,
+    signal: AbortSignal,
+  ) => Promise<AgentHarnessIsolatedCompletionResult>;
+}) {
+  const { context, failed } = params;
+  const { provider, id: modelId, api: modelApi, baseUrl: modelBaseUrl } = failed.model;
   const budget = AbortSignal.timeout(Math.floor(params.remainingTimeoutMs() / 2));
-  const { abortSignal } = params.request;
-  const signal = abortSignal ? AbortSignal.any([abortSignal, budget]) : budget;
+  const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, budget]) : budget;
   const assertCurrent = () => {
     params.assertCurrent();
     signal.throwIfAborted();
   };
-  let rejected: { error: unknown } | undefined;
-  const complete: AccountRecoveryParams["complete"] = async (prepared) => {
-    try {
-      const assistant = await params.complete(prepared, signal);
-      if (assistant.stopReason === "error" && !isRetryableIsolatedFailure(assistant)) {
-        requireIsolatedAssistantText(assistant);
+  const retry = async () => {
+    const tried = new Set([failed.auth.profileId]);
+    let allowKeys = usesApiKey(failed);
+    for (;;) {
+      const store = await ensureAuthProfileStoreAsync(context.agentDir, {
+        readOnly: true,
+        allowKeychainPrompt: false,
+        config: context.config,
+      });
+      assertCurrent();
+      const { attempts } = prepareAgentRuntimeAuth({
+        ...context,
+        provider,
+        modelId,
+        modelApi,
+        modelBaseUrl,
+        authProfileStore: store,
+      });
+      const attempt = attempts.find(
+        ({ profileId }) =>
+          profileId &&
+          !tried.has(profileId) &&
+          store.profiles[profileId] &&
+          (allowKeys || store.profiles[profileId].type !== "api_key"),
+      );
+      if (!attempt?.profileId) {
+        return undefined;
       }
-      return assistant;
-    } catch (error) {
-      rejected = { error };
-      throw error;
+      const { profileId } = attempt;
+      tried.add(profileId);
+      const next = await params.prepareAccount(profileId, store, signal).catch(skipUnavailable);
+      assertCurrent();
+      if (
+        !next ||
+        next.auth.profileId !== profileId ||
+        (!allowKeys && next.auth.mode === "api-key")
+      ) {
+        continue;
+      }
+      allowKeys &&= usesApiKey(next);
+      try {
+        const result = await params.complete(next, signal);
+        assertCurrent();
+        if (!isRetryableIsolatedFailure(result.assistant)) {
+          return result;
+        }
+        if (
+          !resolveAuthProfileFailureReason({
+            failoverReason: classifyAssistantFailoverReason(result.assistant),
+            providerStarted: true,
+          })
+        ) {
+          return undefined;
+        }
+      } catch (error) {
+        assertCurrent();
+        if (!isUsageLimitError(error) || isRecordedModelFallbackStop(error)) {
+          throw error;
+        }
+      }
     }
   };
   try {
-    const assistant = await racePromiseWithAbortSignal(
-      () => trackAsyncWork(() => tryAccounts({ ...params, assertCurrent, complete }, signal)),
+    return await racePromiseWithAbortSignal(
+      () => trackAsyncWork(retry),
       signal,
       (aborted) => aborted.reason,
     );
-    return assistant?.stopReason === "error" || assistant?.stopReason === "aborted"
-      ? undefined
-      : assistant;
   } catch (error) {
     params.assertCurrent();
-    if (
-      error instanceof AgentHarnessModelRequestPolicyError ||
-      (rejected?.error === error && error instanceof IsolatedCompletionError)
-    ) {
-      throw error;
-    }
-    log.warn("Could not finish with another account after a usage limit.", { error });
-    return undefined;
+    return skipUnavailable(error);
   }
-}
-
-async function tryAccounts(
-  params: AccountRecoveryParams,
-  signal: AbortSignal,
-): Promise<AssistantMessage | undefined> {
-  const { context, failedAuth, assertCurrent } = params;
-  const { config, agentDir } = context;
-  const { model, store, attempts } = await prepareIsolatedHarnessAuth(params);
-  assertCurrent();
-  const { hasExplicitOrder } = resolveAuthProfileOrderWithMetadata({
-    cfg: config,
-    authAliasLookupParams: context,
-    store,
-    provider: model.provider,
-    forModel: model.id,
-    readinessMode: "read-only",
-  });
-  const profileIds = attempts.flatMap((attempt) =>
-    attempt.kind === "profile" &&
-    attempt.profileId !== failedAuth.profileId &&
-    (hasExplicitOrder ||
-      failedAuth.mode === "api-key" ||
-      store.profiles[attempt.profileId]?.type !== "api_key")
-      ? [attempt.profileId]
-      : [],
-  );
-
-  const prepare: SimpleCompletionAuthProfiles["prepare"] = async (profileId) => {
-    try {
-      const current = await ensureAuthProfileStoreAsync(agentDir, {
-        readOnly: true,
-        allowKeychainPrompt: false,
-        config,
-      });
-      if (
-        !current.profiles[profileId] ||
-        isProfileInCooldown(current, profileId, undefined, model.id)
-      ) {
-        return { error: "The account is not available." };
-      }
-      const prepared = await params.prepareAccount(profileId);
-      const held = getProviderRateLimitState(prepared.model, { apiKey: prepared.auth.apiKey });
-      return held && held.retryAt > Date.now() ? { error: "The account is limited." } : prepared;
-    } catch (cause) {
-      assertCurrent();
-      log.warn("Could not prepare another account after a usage limit.", { error: cause });
-      return { error: "The account could not be prepared.", cause };
-    }
-  };
-
-  let first: PreparedModel | undefined;
-  await advanceAuthProfileCandidate({
-    candidates: profileIds,
-    state: { profileIndex: -1 },
-    isAvailable: () => true,
-    tryPrepare: async (profileId) => {
-      const next = await prepare(profileId, assertCurrent);
-      assertCurrent();
-      first = "error" in next ? undefined : next;
-      return first !== undefined;
-    },
-  });
-  if (!first) {
-    return undefined;
-  }
-  return await completeWithAuthProfileFailover({
-    prepared: { ...first, authProfiles: { store, profileIds, prepare } },
-    cfg: config,
-    agentDir,
-    signal,
-    assertCurrent,
-    recordHealth: false,
-    complete: (prepared) => params.complete(prepared, signal),
-    warn: (message) => log.warn(message),
-  });
 }

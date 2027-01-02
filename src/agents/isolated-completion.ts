@@ -19,14 +19,17 @@ import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from
 import { resolveCliBackendConfig } from "./cli-backends.js";
 import { normalizeCliModel } from "./cli-runner/helpers.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
-import { FailoverError, isFailoverError } from "./failover/error.js";
+import { FailoverError } from "./failover/error.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type {
   AgentHarnessIsolatedCompletionAuthorization,
   AgentHarnessIsolatedCompletionResult,
 } from "./harness/types.js";
-import { completeWithOtherAccounts } from "./isolated-completion-account-recovery.js";
+import {
+  completeWithOtherAccounts,
+  isUsageLimitError,
+} from "./isolated-completion-account-recovery.js";
 import {
   createIsolatedCompletionDiagnostics,
   observeIsolatedCompletionUsage,
@@ -52,7 +55,6 @@ import {
   resolveIsolatedCompletionRoute,
 } from "./isolated-completion-route.js";
 import type { RunIsolatedCompletionParams } from "./isolated-completion-types.js";
-import type { ResolvedProviderAuth } from "./model-auth.js";
 import type { ModelRef } from "./model-ref-shared.js";
 import {
   acquireAgentRunPreparedModelRuntime,
@@ -453,6 +455,8 @@ async function runIsolatedCompletionOwned(
       };
       const prepareHostAuthorization = async (
         authProfileId: string | undefined,
+        authStore = accountProbe?.authStore,
+        signal = request.abortSignal,
       ): Promise<Extract<AgentHarnessIsolatedCompletionAuthorization, { owner: "host" }>> => {
         const prepared = await prepareSimpleCompletionModel(
           {
@@ -462,7 +466,7 @@ async function runIsolatedCompletionOwned(
             modelId: request.model,
             agentDir,
             profileId: authProfileId,
-            authStore: accountProbe?.authStore,
+            authStore,
             modelIdSource: accountProbe ? "selected" : undefined,
             allowMissingApiKeyModes: ["aws-sdk"],
             allowBundledStaticCatalogFallback: true,
@@ -470,7 +474,7 @@ async function runIsolatedCompletionOwned(
             bindAuthOwner: true,
             workspaceDir,
             preparedModelRuntime: lease.snapshot,
-            signal: request.abortSignal,
+            signal,
             modelResolver: resolveAuthorizedModel,
             selectedModelStores: true,
           },
@@ -545,13 +549,10 @@ async function runIsolatedCompletionOwned(
                 harness.runIsolatedCompletionV2!({
                   ...commonParams,
                   ...execution,
-                  ...(recoverySignal
-                    ? {
-                        abortSignal: execution.abortSignal
-                          ? AbortSignal.any([execution.abortSignal, recoverySignal])
-                          : recoverySignal,
-                      }
-                    : {}),
+                  abortSignal:
+                    recoverySignal && execution.abortSignal
+                      ? AbortSignal.any([execution.abortSignal, recoverySignal])
+                      : (recoverySignal ?? execution.abortSignal ?? request.abortSignal),
                   purpose: request.purpose,
                   allowProcessReuse: request.operatorAuthority === undefined,
                   onResult,
@@ -567,10 +568,13 @@ async function runIsolatedCompletionOwned(
               (completion) => completion.assistant,
             );
           const pending = diagnostics ? diagnostics.dispatch("harness", dispatch) : dispatch();
-          return { execution, pending };
+          return pending.then((candidate) => {
+            execution.assertCurrent();
+            return candidate;
+          });
         };
         let firstError: unknown;
-        let hostAuth: ResolvedProviderAuth | undefined;
+        let hostAccount: Awaited<ReturnType<typeof prepareHostAuthorization>> | undefined;
         let usageLimited = false;
         let priorProfileAttempted = false;
         for (const preparedAttempt of harnessAuth?.attempts ?? [undefined]) {
@@ -636,16 +640,15 @@ async function runIsolatedCompletionOwned(
                 attempt?.kind === "profile" ? attempt.profileId : request.authProfileId,
               );
               completionModel = authorization.model;
-              hostAuth = authorization.auth;
+              hostAccount = authorization;
             }
             if (!hasAuthCandidate(attempt)) {
               throw cooldownError();
             }
             assertCurrent();
-            const { execution, pending } = startHarness(authorization, completionModel);
+            const pending = startHarness(authorization, completionModel);
             priorProfileAttempted ||= attempt?.kind === "profile";
             const candidate = await pending;
-            execution.assertCurrent();
             assertCurrent();
             if (isRetryableIsolatedQuotaFailure(candidate.assistant)) {
               usageLimited = true;
@@ -658,9 +661,7 @@ async function runIsolatedCompletionOwned(
             if (error instanceof AgentHarnessModelRequestPolicyError) {
               throw error;
             }
-            usageLimited ||=
-              isFailoverError(error) &&
-              (error.reason === "rate_limit" || error.reason === "billing");
+            usageLimited ||= isUsageLimitError(error);
             firstError ??= error;
           }
         }
@@ -670,29 +671,18 @@ async function runIsolatedCompletionOwned(
           request.tryOtherAccounts &&
           selection.builtIn &&
           !request.authProfileId &&
-          hostAuth?.profileId
+          hostAccount?.auth.profileId
         ) {
-          const assistant = await completeWithOtherAccounts({
-            harness,
-            provider,
-            request,
-            context,
-            snapshot: lease.snapshot,
-            resolveAuthorizedModel,
+          result = await completeWithOtherAccounts({
+            context: { ...context, metadataSnapshot: lease.snapshot.metadataSnapshot },
+            failed: hostAccount,
+            abortSignal: request.abortSignal,
             assertCurrent,
-            failedAuth: hostAuth,
             remainingTimeoutMs,
             prepareAccount: prepareHostAuthorization,
-            complete: async (prepared, signal) => {
-              const authorization = { owner: "host" as const, ...prepared };
-              const { execution, pending } = startHarness(authorization, prepared.model, signal);
-              const completion = await pending;
-              execution.assertCurrent();
-              return completion.assistant;
-            },
+            complete: (account, signal) => startHarness(account, account.model, signal),
           });
           assertCurrent();
-          result = assistant && { assistant };
         }
         if (!result) {
           throw firstError instanceof Error

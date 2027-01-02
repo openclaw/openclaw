@@ -70,7 +70,7 @@ export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): bo
 
 export function isRetryableIsolatedFailure(assistant: AssistantMessage): boolean {
   return (
-    assistant.stopReason === "error" &&
+    (assistant.stopReason === "error" || assistant.stopReason === "aborted") &&
     !isTerminalAssistantError(assistant) &&
     assistant.content.every((block) => block.type === "text" || block.type === "thinking")
   );
