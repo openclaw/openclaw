@@ -74,7 +74,6 @@ suite.define(() => {
       {
         methodResponses: {
           "config.get": themeConfigResponse("knot", "dark"),
-          "config.patch": { ok: true },
           "themes.list": {
             current,
             theme: BUILTIN_THEMES.find((theme) => theme.id === "knot"),

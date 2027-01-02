@@ -220,7 +220,13 @@ export function readOperatorRefusalCause(
 }
 
 export function isOwnerAccessMissing(error: unknown): error is Error {
-  const causes: string[] = ["requester-access-ended", "role-denies", "agent-not-in-role"];
+  const causes: string[] = [
+    "channel-access-ended",
+    "requester-access-ended",
+    "sign-in-ended",
+    "role-denies",
+    "agent-not-in-role",
+  ];
   return error instanceof Error && causes.includes(readOperatorRefusalCause(error.message) ?? "");
 }
 

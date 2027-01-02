@@ -15,6 +15,7 @@ export type SessionTranscriptAnchorEntry = Pick<
 export type SessionTranscriptAnchorFacts = {
   anchors: TranscriptEntryAnchor[];
   onActivePath?: boolean;
+  clearedAfter?: boolean;
   session?: { sessionId: string; lifecycleRevision?: string };
   header?: unknown;
   watermark?: SessionTranscriptWatermark;

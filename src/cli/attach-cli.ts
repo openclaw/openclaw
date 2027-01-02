@@ -11,6 +11,7 @@ import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { defaultRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
+import { setCommandJsonMode } from "./program/json-mode.js";
 import {
   callSessionTargetGateway,
   resolveSessionTarget,
@@ -37,18 +38,33 @@ export function writeClaudeMcpConfig(mcpConfig: AttachGrant["mcpConfig"]) {
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
+function nonBlank(name: string) {
+  return (value: string) => {
+    if (!value.trim()) {
+      throwExpectedCliError(`${name} must not be blank`);
+    }
+    return value;
+  };
+}
+
 export async function registerAttachCli(program: Command) {
-  program
-    .command("attach")
+  setCommandJsonMode(
+    program.command("attach"),
+    "output",
+    ({ command }) => command.getOptionValue("printConfig") === true,
+  )
     .description("Attach Claude Code to a gateway session with scoped MCP tools")
-    .argument("[target]", "Control UI URL, host/agent/ref, short ref, or agent:... key")
-    .option("--session <key>", "Gateway session key to bind (default: main session)", (value) => {
-      if (!value.trim()) {
-        throwExpectedCliError("--session must not be blank");
-      }
-      return value;
-    })
-    .option("--url <url>", "Gateway WebSocket URL")
+    .argument(
+      "[target]",
+      "Control UI URL, host/agent/ref, short ref, or agent:... key",
+      nonBlank("target"),
+    )
+    .option(
+      "--session <key>",
+      "Gateway session key to bind (default: main session)",
+      nonBlank("--session"),
+    )
+    .option("--url <url>", "Gateway WebSocket URL", nonBlank("--url"))
     .option("--token <token>", "Gateway token (if required)")
     .option("--password <password>", "Gateway password (if required)")
     .option("--tls-fingerprint <sha256>", "Expected Gateway TLS certificate fingerprint")
@@ -56,7 +72,7 @@ export async function registerAttachCli(program: Command) {
       "--ttl <ms>",
       "Grant TTL in positive base-10 integer milliseconds (default: gateway policy)",
     )
-    .option("--bin <path>", "Claude Code binary to spawn", "claude")
+    .option("--bin <path>", "Claude Code binary to spawn", nonBlank("--bin"), "claude")
     .option(
       "--print-config",
       "Mint the grant + write the .mcp.json, print how to launch it, and exit without spawning",
@@ -154,8 +170,8 @@ export async function registerAttachCli(program: Command) {
               configPath: config.path,
               launch: [opts.bin, ...claudeArgs],
             });
-            defaultRuntime.writeStdout(
-              `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.`,
+            process.stderr.write(
+              `Grant is live until ${expiresAt} and auto-expires; it is not revoked here. Launch with the env above, then delete ${config.path} when done.\n`,
             );
             keepGrant = true;
             return;

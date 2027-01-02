@@ -66,16 +66,17 @@ async function openForm(page: Page, current: Record<string, unknown> = snapshot)
   await page.goto(`${suite.server.baseUrl}settings/advanced?section=logging`);
   const token = page.getByRole("textbox", { name: "API token", exact: true });
   await token.waitFor();
-  return { gateway, token };
+  const row = page.locator(".settings-row").filter({ has: token }).last();
+  const saved = row.getByRole("status").filter({ hasText: /^Saved$/ });
+  return { gateway, token, row, saved };
 }
 
 suite.define(() => {
   it("holds a secret field while the field beside it keeps autosaving", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      const { gateway, token } = await openForm(page);
+      const { gateway, token, row, saved } = await openForm(page);
       const save = page.getByRole("button", { name: "Save: API token", exact: true });
       const cancel = page.getByRole("button", { name: "Cancel: API token", exact: true });
-      const row = page.locator(".settings-row").filter({ has: token }).last();
       const rowBefore = await row.boundingBox();
       const fieldBefore = await token.boundingBox();
       expect(await token.evaluate((input: HTMLInputElement) => input.autocomplete)).toBe("off");
@@ -119,12 +120,13 @@ suite.define(() => {
       expect(await save.getAttribute("aria-busy")).toBe("true");
       expect(await save.boundingBox()).toEqual(idleSave);
       const savingField = await token.boundingBox();
+      expect(await saved.count()).toBe(0);
       await gateway.resolveDeferred("config.patch", {
         ok: true,
         config: { logging: { level: "debug", apiToken: PARTIAL } },
         hash: "next",
       });
-      await page.getByRole("status").filter({ hasText: "Saved" }).first().waitFor();
+      await saved.waitFor();
       expect(await save.count()).toBe(0);
       expect(await token.boundingBox()).toEqual(savingField);
       expect(await row.boundingBox()).toEqual(rowBefore);
@@ -133,7 +135,7 @@ suite.define(() => {
 
   it("replaces a stored secret on Save, and leaves it alone on Cancel", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
-      const { gateway, token } = await openForm(page, storedSnapshot);
+      const { gateway, token, saved } = await openForm(page, storedSnapshot);
       const save = page.getByRole("button", { name: "Save: API token", exact: true });
       expect(await token.inputValue()).toBe("");
       expect(await token.getAttribute("readonly")).toBeNull();
@@ -170,12 +172,13 @@ suite.define(() => {
       expect(JSON.parse((request.params as { raw: string }).raw)).toEqual({
         logging: { apiToken: PARTIAL },
       });
+      expect(await saved.count()).toBe(0);
       await gateway.resolveDeferred("config.patch", {
         ok: true,
         config: storedConfig,
         hash: "next",
       });
-      await page.getByRole("status").filter({ hasText: "Saved" }).first().waitFor();
+      await saved.waitFor();
       expect(await token.inputValue()).toBe("");
       expect(await token.getAttribute("readonly")).toBeNull();
     });
