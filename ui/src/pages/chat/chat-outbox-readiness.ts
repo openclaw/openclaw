@@ -204,7 +204,7 @@ export async function retryChatDelivery(
   const reviewed = manualRetry && !recording && !arrived && item.queueMode !== "steer";
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
     const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
-    if (!ready || ready === "storage-failed") {
+    if (typeof ready !== "object") {
       return;
     }
   }

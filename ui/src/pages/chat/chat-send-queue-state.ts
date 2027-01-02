@@ -129,7 +129,7 @@ export function waitForQueuedChatHistory(
   | Promise<
       | { item: ChatQueueItem; expectedLeafEntryId: string | null | undefined }
       | "storage-failed"
-      | null
+      | "pending"
     >
   | undefined {
   const sessionKey = item.sessionKey ?? queuedSessionKey;
@@ -152,7 +152,7 @@ export function waitForQueuedChatHistory(
   const connectionIsCurrent = captureChatConnectionOwner(host);
   const sessions = host.sessions;
   if (!branchChange && !historyReady && history.phase === "failed") {
-    return Promise.resolve(null);
+    return Promise.resolve("pending");
   }
   const loading =
     branchChange ??
@@ -174,7 +174,7 @@ export function waitForQueuedChatHistory(
       !sameQueuedDeliveryVersion(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
     ) {
-      return null;
+      return "pending" as const;
     }
     if (!loaded) {
       if (branchChange) {
@@ -183,7 +183,7 @@ export function waitForQueuedChatHistory(
           return "storage-failed" as const;
         }
       }
-      return null;
+      return "pending" as const;
     }
     const settled = getChatHistoryLoadState(host);
     const session =
@@ -206,7 +206,7 @@ export function waitForQueuedChatHistory(
         setChatError(host, chatOfflineQueueStorageError());
         return "storage-failed" as const;
       }
-      return null;
+      return "pending" as const;
     }
     return { item: ready, expectedLeafEntryId: resolveQueuedChatLeaf(host, ready, options) };
   });

@@ -166,11 +166,8 @@ export async function sendQueuedChatMessage(
     if (!retryOwnerIsCurrent()) {
       return preparationFailure ?? "failed";
     }
-    if (ready === "storage-failed") {
+    if (typeof ready === "string") {
       return ready;
-    }
-    if (!ready) {
-      return "pending";
     }
     ({ item: queued, expectedLeafEntryId } = ready);
   }
@@ -253,11 +250,8 @@ export async function deliverChatQueueItem(
         outbox.queue.some((entry) => entry.offlineTarget)
       ) {
         const ready = await waitForQueuedChatHistory(host, admittedItem, sessionKey, sendOptions);
-        if (ready === "storage-failed") {
-          return ready;
-        }
-        if (!ready) {
-          return "pending";
+        if (typeof ready !== "object") {
+          return ready ?? "pending";
         }
         admittedItem = ready.item;
         sendOptions.queueModePendingHistory = false;

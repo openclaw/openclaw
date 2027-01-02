@@ -2018,7 +2018,7 @@ it("retires an owned history wait when its recorded route leaves the pane", asyn
   host.sessionKey = second;
   host.chatDisplayedLeafEntryId = "second-leaf";
   history.resolve(idleChatHistory(first));
-  expect(await waiting).toBeNull();
+  expect(await waiting).toBe("pending");
   expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", routingSessionKey: first });
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
 });

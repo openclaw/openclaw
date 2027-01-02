@@ -143,14 +143,11 @@ export async function sendPreparedChatQueueItem(
           resolveChatRefreshSendLeaf(host, refreshTarget) === undefined)
       ) {
         const ready = await waitForQueuedChatHistory(host, settledItem, queueSessionKey, options);
-        if (ready === "storage-failed") {
-          return ready;
-        }
-        if (!retryOwnerIsCurrent()) {
+        if (ready !== "storage-failed" && !retryOwnerIsCurrent()) {
           return "failed";
         }
-        if (!ready) {
-          return "pending";
+        if (typeof ready !== "object") {
+          return ready ?? "pending";
         }
         return settleDeliverySettings(host, ready.item, queueSessionKey, options, deliver);
       }
