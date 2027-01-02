@@ -26,7 +26,7 @@ import {
   defineInstallerNpmFreshnessContract,
   defineInstallerNpmRetryContract,
   defineInstallerPnpmContract,
-  runInstallerFixtureShell as runShell,
+  runInstallerFixtureShell,
   defineInstallerShellIsolationContract,
 } from "./install-test-contract.js";
 
@@ -37,6 +37,10 @@ const fixturePlatform = `
 uname() { case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; esac; }
 is_musl_linux() { return 1; }
 `;
+
+function runShell(script: string, env: NodeJS.ProcessEnv = {}) {
+  return runInstallerFixtureShell(script, { OPENCLAW_NODE_VERSION: undefined, ...env });
+}
 
 function runInstallCliShell(script: string, env: NodeJS.ProcessEnv = {}) {
   return runShell(`source "${join(process.cwd(), SCRIPT_PATH)}"${fixturePlatform}${script}`, env);
@@ -649,6 +653,7 @@ sys.exit(child.returncode)
             HOME: f.root,
             INSTALLER: join(process.cwd(), SCRIPT_PATH),
             OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+            OPENCLAW_NODE_VERSION: undefined,
             BASH_ENV: "",
             ENV: "",
           },

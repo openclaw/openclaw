@@ -901,7 +901,7 @@ NODE
         OS=linux
         PATH=${JSON.stringify(`${fakeBin}:/usr/bin:/bin`)}
         export HOME SHELL OS PATH
-        unset TMPDIR
+        unset TMPDIR OPENCLAW_NODE_VERSION
     `;
     const overrides = `
         mktempfile() { printf -v "$1" '%s' ${JSON.stringify(join(cliDir, "install-cli.sh"))}; }
@@ -2688,6 +2688,7 @@ EOF
           REAL_NODE: nodeExecutable,
           FAKE_SQLITE_JS: fakeSqlite,
           OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+          OPENCLAW_NODE_VERSION: undefined,
         },
       );
       expect(result.stdout, `${installer}: ${result.stderr}`).toContain(`verdict=${expected}`);
