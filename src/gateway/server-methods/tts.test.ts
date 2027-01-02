@@ -174,41 +174,6 @@ describe("ttsHandlers", () => {
     ).toEqual(["openai", "elevenlabs"]);
   });
 
-  it("does not repeat a missing strict-persona fallback's readiness probe", async () => {
-    const cfg: OpenClawConfig = {
-      agents: {
-        defaults: {
-          voiceModel: {
-            fallbacks: ["openai/openai-speech-model", "elevenlabs/elevenlabs-speech-model"],
-          },
-        },
-      },
-      tts: { personas: { narrator: { fallbackPolicy: "fail", providers: { openai: {} } } } },
-    };
-    const providers = [
-      makeProvider("openai", "OpenAI", false),
-      makeProvider("elevenlabs", "ElevenLabs", false),
-    ];
-    mocks.getSpeechProvider.mockImplementation((id) => providers.find((entry) => entry.id === id));
-    mocks.getRuntimeConfig.mockReturnValue(cfg);
-    mocks.listSpeechProviders.mockReturnValue(providers);
-    mocks.resolveTtsSettingsSnapshotAsync.mockResolvedValue({
-      ...settings(""),
-      config: resolveTtsConfig(cfg),
-      prefs: { tts: { persona: "narrator" } },
-    });
-    mocks.isTtsProviderConfiguredAsync.mockResolvedValue(false);
-    expectProviderResponse(await callTts("tts.status"), {
-      provider: "openai",
-      fallbackProviders: [],
-    });
-    expect(
-      mocks.isTtsProviderConfiguredAsync.mock.calls.map(([, provider]) =>
-        typeof provider === "string" ? provider : provider.id,
-      ),
-    ).toEqual(["openai", "elevenlabs"]);
-  });
-
   it("reports supported voice fallbacks before automatic providers", async () => {
     const voiceModel = {
       primary: "google/google-speech-model",

@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -110,6 +110,8 @@ describe("speech with a saved ElevenLabs key", () => {
       await withOpenClawTestState(
         {
           env: {
+            ELEVENLABS_API_KEY: undefined,
+            XI_API_KEY: undefined,
             OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
             OPENAI_TTS_BASE_URL: undefined,
             XIAOMI_BASE_URL: undefined,
@@ -139,6 +141,18 @@ describe("speech with a saved ElevenLabs key", () => {
             selectedExplicitly: false,
           };
           expect(await provider?.resolveSavedApiKey?.(ctx)).toBeUndefined();
+          if (id === "elevenlabs") {
+            const auth = await import("openclaw/plugin-sdk/provider-auth");
+            const probe = vi.spyOn(auth, "isProviderAuthProfileConfiguredAsync");
+            const chosen = { ...ctx, selectedExplicitly: true };
+            try {
+              await expect(provider?.isConfiguredAsync?.(chosen)).resolves.toBe(false);
+              expect(await provider?.resolveSavedApiKey?.(chosen)).toBeUndefined();
+              expect(probe).toHaveBeenCalledOnce();
+            } finally {
+              probe.mockRestore();
+            }
+          }
           await state.writeAuthProfiles({
             version: 1,
             profiles: {

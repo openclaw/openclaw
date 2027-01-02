@@ -60,44 +60,6 @@ describe("elevenlabs speech provider", () => {
 
   afterEach(() => vi.unstubAllEnvs());
 
-  it("checks a missing chosen ElevenLabs key once during readiness", async () => {
-    const { withOpenClawTestState } = await import("openclaw/plugin-sdk/test-state");
-    await withOpenClawTestState(
-      {
-        env: {
-          ELEVENLABS_API_KEY: undefined,
-          XI_API_KEY: undefined,
-          OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-        },
-      },
-      async (state) => {
-        const cfg = {
-          agents: { entries: { main: {} } },
-          plugins: { allow: ["elevenlabs"] },
-          tts: { provider: "elevenlabs" },
-        };
-        await state.writeConfig(cfg);
-        await state.writeAuthProfiles({ version: 1, profiles: {} });
-        const auth = await import("openclaw/plugin-sdk/provider-auth");
-        const probe = vi.spyOn(auth, "isProviderAuthProfileConfiguredAsync");
-        const context = {
-          cfg,
-          agentDir: state.agentDir("main"),
-          selectedExplicitly: true,
-          providerConfig: {},
-          timeoutMs: 1_000,
-        };
-        try {
-          await expect(provider.isConfiguredAsync?.(context)).resolves.toBe(false);
-          expect(await provider.resolveSavedApiKey?.(context)).toBeUndefined();
-          expect(probe).toHaveBeenCalledOnce();
-        } finally {
-          probe.mockRestore();
-        }
-      },
-    );
-  });
-
   it.each([
     ["stability", "0", true, { overrides: { voiceSettings: { style: 0.25, stability: 0 } } }],
     ["similarity", "Infinity", true, { warnings: ["invalid similarityBoost value"] }],

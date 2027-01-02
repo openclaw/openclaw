@@ -26,7 +26,6 @@ import {
   mergeProviderConfigWithPersona,
   resolveChosenTtsProvider,
   resolveConfiguredSpeechProviders,
-  resolveConfiguredTtsProviderIds,
   prepareTtsProviderConfiguration,
   resolvePersonaProviderConfig,
   resolvePrimaryTtsProviderCandidate,
@@ -114,7 +113,6 @@ type TtsRequestSetupParams = {
 
 type TtsRequestSetup = {
   chosenProvider?: TtsProvider;
-  configuredProviderIds: ReadonlySet<TtsProvider>;
   agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
@@ -212,12 +210,6 @@ export async function acquireTtsRequest(
       }
       return {
         chosenProvider,
-        configuredProviderIds: resolveConfiguredTtsProviderIds(
-          config,
-          chosenProvider,
-          providers,
-          providerRegistry,
-        ),
         agentDir: params.agentId ? resolveAgentDir(cfg, params.agentId) : undefined,
         cfg,
         config,
@@ -277,7 +269,6 @@ type TtsProviderSuccess<TSynthesis> = {
 
 export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   chosenProvider?: TtsProvider;
-  configuredProviderIds: ReadonlySet<TtsProvider>;
   agentDir?: string;
   cfg: OpenClawConfig;
   config: ResolvedTtsConfig;
@@ -398,7 +389,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         const prepared = await prepareTtsProviderConfiguration({
           provider: candidateProvider,
           context,
-          allowSavedKey: params.configuredProviderIds.has(candidateProvider.id),
+          allowSavedKey: context.selectedExplicitly || Boolean(voiceModel),
         });
         if (!prepared.configured) {
           return {

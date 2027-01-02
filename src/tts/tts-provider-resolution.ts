@@ -460,21 +460,6 @@ export function resolveChosenTtsProvider(
     : undefined;
 }
 
-export function resolveConfiguredTtsProviderIds(
-  config: ResolvedTtsConfig,
-  chosenProvider: TtsProvider | undefined,
-  providers?: readonly SpeechProviderPlugin[],
-  registry: TtsProviderRegistry = defaultProviderRegistry,
-): ReadonlySet<TtsProvider> {
-  const configured = config.sourceConfig?.agents?.defaults?.voiceModel
-    ? resolveConfiguredSpeechVoiceModelRefs(config.sourceConfig, providers, registry)
-    : [];
-  return new Set([
-    ...(chosenProvider ? [chosenProvider] : []),
-    ...configured.map((ref) => ref.provider),
-  ]);
-}
-
 export async function resolveConfiguredSpeechProviders(
   cfg: OpenClawConfig,
   providers: readonly SpeechProviderPlugin[],
