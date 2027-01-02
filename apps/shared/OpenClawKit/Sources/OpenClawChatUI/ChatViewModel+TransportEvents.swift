@@ -1714,7 +1714,7 @@ extension OpenClawChatViewModel {
                             let decoded = if payload.kind == "delta" {
                                 await Self.decodeHistoryDelta(payload)
                             } else {
-                                await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                                await Self.decodeMessages(from: payload)
                             }
                             guard let incoming = decoded else { return (payload, nil) }
                             try Task.checkCancellation()
@@ -1731,7 +1731,7 @@ extension OpenClawChatViewModel {
                         sessionKey: target.deliverySessionKey,
                         agentID: target.agentID,
                         inputRunIDs: inputRunIDs)
-                    let incoming = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+                    let incoming = await Self.decodeMessages(from: payload)
                     try Task.checkCancellation()
                     self.noteGatewayHeldInputs(payload, asked: inputRunIDs, connection: connection)
                     await confirmOutboxCommandsNow(
