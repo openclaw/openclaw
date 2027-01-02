@@ -34,7 +34,10 @@ import {
   GOOGLE_CHAT_FORMAT_PROFILE,
   sanitizeGoogleChatText,
 } from "./format.js";
-import { resolveGoogleChatGroupRequireMention } from "./group-policy.js";
+import {
+  resolveGoogleChatGroupRequireMention,
+  resolveGoogleChatGroupSystemPrompt,
+} from "./group-policy.js";
 import { googleChatIngressIdentity } from "./ingress-identity.js";
 import {
   isGoogleChatUserTarget,
@@ -79,6 +82,7 @@ const collectGoogleChatSecurityWarnings = (params: {
 
 export const googlechatGroupsAdapter = {
   resolveRequireMention: resolveGoogleChatGroupRequireMention,
+  resolveSystemPrompt: resolveGoogleChatGroupSystemPrompt,
 };
 
 export const googlechatDirectoryAdapter = createChannelDirectoryAdapter({

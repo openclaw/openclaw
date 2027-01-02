@@ -939,7 +939,7 @@ describe("CronService failure alerts", () => {
           expect(saved?.state.nextRunAtMs).toBe(mode === "force" ? atMs : undefined);
           const guidance = alertCallArg(sendCronFailureAlert).text;
           if (mode === "due") {
-            expect(guidance).toContain("use Run Now or reschedule");
+            expect(guidance).toContain("use Run Now or reschedule and re-enable this automation");
             expect(guidance).not.toContain("will check again on a later scheduled run");
           } else {
             expect(guidance).toContain("will check again on a later scheduled run");

@@ -84,7 +84,7 @@ it.each<[string, boolean]>([
   const method = startup ? "chat.startup" : "chat.history";
   if (retry) {
     await vi.advanceTimersByTimeAsync(0);
-    expect(calls("sessions.messages.unsubscribe")).toHaveLength(0);
+    expect(calls("sessions.messages.unsubscribe")).toHaveLength(change === "timeout" ? 1 : 0);
     expect(state.chatMessages).toEqual(cached);
     expect(state).toMatchObject({ chatError: null, lastError: null });
   }

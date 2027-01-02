@@ -420,7 +420,11 @@ export async function resolveFollowupDeliveryDecision(params: {
     }
   }
   if (execution.outcome.automation) {
-    payloads = retainAutomationReasoningWithFinal(payloads);
+    payloads = retainAutomationReasoningWithFinal(
+      payloads,
+      turn.queued.run.reasoningForJobOnly,
+      turn.operation,
+    );
   }
   return payloads.length > 0
     ? { kind: "deliver" as const, payloads, resolved: runtimeResolved }

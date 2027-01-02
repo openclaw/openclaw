@@ -606,6 +606,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 reserveTokens,
                 clientHistoryTokens: estimateStringTokenPressure(clientHistory),
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
+                promptCacheTtl: effectiveExtraParams.promptCacheTtl,
                 resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,

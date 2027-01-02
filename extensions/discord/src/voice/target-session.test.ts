@@ -34,6 +34,7 @@ defineDiscordVoiceTests((h) => {
     overwrites?: ReturnType<typeof overwrite>[];
     threadType?: number;
     threadMembers?: string[];
+    separateAgents?: boolean;
   }) {
     const unavailable = new Set<string>();
     const roles = new Map<string, string[]>();
@@ -77,7 +78,7 @@ defineDiscordVoiceTests((h) => {
     h.resolveAgentRouteMock.mockImplementation(((route: {
       peer: { kind: string; id: string };
     }) => ({
-      agentId: "agent-1",
+      agentId: params.separateAgents ? `agent-${route.peer.id}` : "agent-1",
       sessionKey: `discord:${route.peer.kind}:${route.peer.id}`,
     })) as never);
     const target = params.target ?? `channel:${TARGET}`;
@@ -538,6 +539,104 @@ defineDiscordVoiceTests((h) => {
     await h.vi.waitFor(() => h.expectUserMessageIncludes("Please try again."));
     expect(h.controlRealtimeVoiceAgentRunMock).not.toHaveBeenCalled();
     expect(h.agentCommandMock).not.toHaveBeenCalled();
+  });
+
+  async function joinAgents(separateAgents = true) {
+    h.resolveRealtimeVoiceAgentContextInstructionsMock.mockImplementation(
+      async ({ agentId }) => `Files of ${agentId}.`,
+    );
+    h.resolveConfiguredRealtimeVoiceProviderMock.mockImplementation((params) => ({
+      provider: { id: "openai" },
+      capabilities: { supportsActivationNameGating: true, voices: ["marin", "cedar"] },
+      providerConfig: {
+        model: "gpt-realtime-2.1",
+        voice: "marin",
+        ...params?.providerConfigOverrides,
+      },
+    }));
+    h.createRealtimeVoiceBridgeSessionMock.mockImplementation(() => h.createRealtimeSessionMock());
+    const voice = await join({
+      mode: "bidi",
+      channels: { projects: { roles: [ROLE] } },
+      separateAgents,
+    });
+    voice.roles.set(ALICE, [ROLE]);
+    const lifecycle = voice.entry.realtimeLifecycle;
+    if (lifecycle.status !== "active") {
+      throw new Error(`expected active realtime, got ${lifecycle.status}`);
+    }
+    const bridges = h.createRealtimeVoiceBridgeSessionMock.mock;
+    const agentAt = (index: number) =>
+      /Files of (\S+)\./.exec(h.realtimeBridgeAt(index).bridgeParams.instructions ?? "")?.[1];
+    return {
+      ...voice,
+      connections: () => bridges.calls.map((_call, index) => agentAt(index)),
+      hear: async (userId: string) => {
+        bridges.results.forEach(({ value }) => value.sendAudio.mockClear());
+        const turn = lifecycle.instance.beginSpeakerTurn((await voice.resolve(userId))!, userId);
+        turn.sendInputAudio(Buffer.alloc(3840));
+        turn.close();
+        return bridges.results.flatMap(({ value }, index) =>
+          value.sendAudio.mock.calls.length > 0 ? [agentAt(index)] : [],
+        );
+      },
+    };
+  }
+  const targetAgent = `agent-${TARGET}`;
+  const ownAgent = "agent-1001";
+
+  it.each([
+    { name: "an allowed speaker", order: [ALICE], connections: [targetAgent] },
+    { name: "another speaker", order: [BOB], connections: [targetAgent, ownAgent] },
+    {
+      name: "an allowed speaker first",
+      order: [ALICE, BOB, ALICE, BOB],
+      connections: [targetAgent, ownAgent],
+    },
+    {
+      name: "another speaker first",
+      order: [BOB, ALICE, BOB, ALICE],
+      connections: [targetAgent, ownAgent, targetAgent],
+    },
+  ])("uses the files of each realtime speaker's agent with $name", async (row) => {
+    const voice = await joinAgents();
+    for (const userId of row.order) {
+      expect(await voice.hear(userId)).toEqual([userId === ALICE ? targetAgent : ownAgent]);
+    }
+    expect(voice.connections()).toEqual(row.connections);
+  });
+
+  it("changes a realtime speaker's files with their chat", async () => {
+    const voice = await joinAgents();
+    expect(await voice.hear(ALICE)).toEqual([targetAgent]);
+    voice.roles.delete(ALICE);
+    expect(await voice.hear(ALICE)).toEqual([ownAgent]);
+    voice.roles.set(ALICE, [ROLE]);
+    expect(await voice.hear(ALICE)).toEqual([targetAgent]);
+  });
+
+  it("closes the prepared realtime connection when the first speaker can't use it", async () => {
+    const voice = await joinAgents();
+    await voice.hear(BOB);
+    expect(h.realtimeBridgeAt(0).session.close).toHaveBeenCalledOnce();
+  });
+
+  it("keeps each realtime speaker's files when the voice changes", async () => {
+    const voice = await joinAgents();
+    await voice.hear(BOB);
+    await voice.hear(ALICE);
+    const [selection] = h.registerRealtimeVoiceSelectionMock.mock.calls[0]!;
+    const before = voice.connections().length;
+    await selection.changeVoice("cedar", { assertCurrent: () => {} });
+    expect(voice.connections().slice(before)).toEqual([ownAgent, targetAgent]);
+    expect(await voice.hear(BOB)).toEqual([ownAgent]);
+    expect(await voice.hear(ALICE)).toEqual([targetAgent]);
+  });
+
+  it("uses the prepared realtime connection for everyone with one agent", async () => {
+    const voice = await joinAgents(false);
+    expect(await voice.hear(BOB)).toEqual(["agent-1"]);
+    expect(voice.connections()).toEqual(["agent-1"]);
   });
 
   it("does not need a channel name for a direct message target", async () => {

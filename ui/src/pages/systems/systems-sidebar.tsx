@@ -3,13 +3,13 @@ import { Icon } from "../../components/solid/icon.tsx";
 import { MenuHeading } from "../../components/solid/menu-heading.tsx";
 import { Menu, type MenuEntry, type MenuItem } from "../../components/solid/menu.tsx";
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
-import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { SystemsInventoryRow } from "./systems-data.ts";
 import { busyPercent, formatFleetCores, isMachine, workerHostId } from "./systems-fleet.ts";
+import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-format.ts";
 import { createSystemsRead } from "./systems-read.ts";
 import "../../styles/systems.css";
 import {
@@ -32,69 +32,8 @@ const statusOptions = [
   { value: "offline", labelKey: "systems.offline" },
 ] as const satisfies ReadonlyArray<{ value: SystemsStatusFilter; labelKey: string }>;
 
-export function systemName(row: SystemsInventoryRow): string {
-  const named =
-    row.gatewaySystemInfo?.machineName ?? row.environment.label ?? row.node?.displayName;
-  if (named) {
-    return named;
-  }
-  if (row.environment.id === "gateway") {
-    return t("systems.host");
-  }
-  const worker = row.environment.worker;
-  if (worker?.profileId) {
-    return `${worker.providerId} · ${worker.profileId}`;
-  }
-  return row.environment.id;
-}
-
 function shortId(id: string): string {
   return id.slice(id.lastIndexOf(":") + 1, id.lastIndexOf(":") + 7);
-}
-
-function systemKind(row: SystemsInventoryRow): "host" | "worker" | "node" | "device" {
-  if (row.environment.id === "gateway") {
-    return "host";
-  }
-  if (row.environment.type === "node") {
-    return "node";
-  }
-  return row.environment.worker && row.environment.worker.providerId !== "device"
-    ? "worker"
-    : "device";
-}
-
-export function systemKindLabel(row: SystemsInventoryRow): string {
-  const kind = systemKind(row);
-  const profile = row.environment.worker?.profileId;
-  return kind === "worker" && profile
-    ? t("systems.cloudProfile", { profile })
-    : t("systems." + kind);
-}
-
-export function isSshMachine(row: SystemsInventoryRow): boolean {
-  return row.environment.id.startsWith("node:ssh:");
-}
-
-export function systemStatus(row: SystemsInventoryRow): string {
-  if (isSshMachine(row)) {
-    return t("systems.onDemand");
-  }
-  return t(
-    row.environment.status === "available"
-      ? "systems.online"
-      : row.environment.status === "unavailable"
-        ? "systems.offline"
-        : "systems.statuses." + row.environment.status,
-  );
-}
-
-export function systemPlatform(row: SystemsInventoryRow): string | undefined {
-  if (isSshMachine(row)) {
-    return t("systems.onDemand");
-  }
-  const platform = row.gatewaySystemInfo?.osLabel ?? row.environment.platform ?? row.node?.platform;
-  return platform ? prettifyPlatform(platform, row.node?.deviceFamily) : undefined;
 }
 
 type SystemsSidebarProps = { controller?: Systems };

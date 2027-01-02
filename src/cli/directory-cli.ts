@@ -79,10 +79,8 @@ export function registerDirectoryCli(program: Command) {
             "List members for a specific group.",
           ],
         ])}\n${formatDocsHelp("/cli/directory")}`,
-    )
-    .action(() => {
-      directory.help({ error: true });
-    });
+    );
+  applyParentDefaultHelpAction(directory);
 
   const withChannel = (cmd: Command) =>
     cmd

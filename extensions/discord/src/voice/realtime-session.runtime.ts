@@ -57,7 +57,8 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private readonly candidates = new Set<DiscordRealtimeSpeakerSession>();
 
   constructor(
-    private readonly params: DiscordRealtimeSessionParams & {
+    private readonly params: Omit<DiscordRealtimeSessionParams, "bootstrapContextInstructions"> & {
+      agentContexts: ReadonlyMap<SpeakerSession["chat"], string | undefined>;
       signal: AbortSignal;
       deliverText: (
         turn: VoiceRealtimeAgentTurnParams,
@@ -78,7 +79,8 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       return;
     }
     this.preparedProvider = preparedProvider;
-    const session = this.createSession(preparedProvider);
+    const agentContext = this.params.agentContexts.get(this.params.entry);
+    const session = this.createSession(preparedProvider, agentContext);
     this.warmSession = session;
     await session.connect();
     if (this.closed) {
@@ -173,12 +175,17 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
         this.notify(message);
         throw new Error(message);
       }
-      const warm = this.warmSession;
+      const agentContext = this.params.agentContexts.get(context.session);
+      const prepared = this.warmSession;
       this.warmSession = undefined;
+      const warm = prepared?.agentContext === agentContext ? prepared : undefined;
+      if (prepared && !warm) {
+        void this.closeSpeaker(prepared);
+      }
       if (!this.preparedProvider) {
         throw new Error("Discord realtime voice session is not ready");
       }
-      const session = warm ?? this.createSession(this.preparedProvider);
+      const session = warm ?? this.createSession(this.preparedProvider, agentContext);
       speaker = {
         userId,
         senderIsOwner: context.senderIsOwner,
@@ -213,6 +220,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
 
   private createSession(
     preparedProvider: ResolvedRealtimeVoiceProvider,
+    bootstrapContextInstructions: string | undefined,
     previous?: DiscordRealtimeSpeakerSession,
   ): DiscordRealtimeSpeakerSession {
     const session = new DiscordRealtimeSpeakerSession({
@@ -220,6 +228,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       player: this.player,
       sessionId: `discord:${this.params.entry.voiceSessionKey}:realtime:${++this.nextSessionId}`,
       preparedProvider,
+      bootstrapContextInstructions,
       standby: previous !== undefined,
       conversationHistory: previous?.snapshotConversation(),
       runAgentTurn: async (turn) => {
@@ -279,7 +288,8 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private notify(text: string): void {
     let session = this.warmSession ?? this.sessions.values().next().value?.session;
     if (!session && this.preparedProvider) {
-      const warm = this.createSession(this.preparedProvider);
+      const agentContext = this.params.agentContexts.get(this.params.entry);
+      const warm = this.createSession(this.preparedProvider, agentContext);
       this.warmSession = session = warm;
       void warm.connect().catch((error: unknown) => this.handleSpeakerFailure(warm, error));
     }
@@ -373,7 +383,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
           assertCurrent();
         }
         checkpoints.set(original, original.conversationCheckpoint());
-        const candidate = this.createSession(preparedProvider, original);
+        const candidate = this.createSession(preparedProvider, original.agentContext, original);
         this.candidates.add(candidate);
         replacements.set(original, candidate);
         await this.connectCandidate(candidate, preparationSignal);

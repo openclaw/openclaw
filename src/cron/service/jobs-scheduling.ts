@@ -286,14 +286,6 @@ function computeStaggeredCronPreviousRunAtOrBeforeMs(job: CronJob, nowMs: number
   return previous;
 }
 
-function isStaggeredCronRunAtMs(job: CronJob, runAtMs: number): boolean {
-  if (job.schedule.kind !== "cron" || !isFiniteTimestamp(runAtMs)) {
-    return false;
-  }
-  const previous = computeStaggeredCronPreviousRunAtOrBeforeMs(job, runAtMs);
-  return previous === runAtMs;
-}
-
 function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   const nextRun = job.state.nextRunAtMs;
   if (
@@ -301,6 +293,9 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
     job.state.restartRetryConsumed ||
     !hasScheduledNextRunAtMs(nextRun) ||
     nowMs >= nextRun ||
+    job.state.startupCatchupAtMs === nextRun ||
+    job.state.pacedNextRunAtMs === nextRun ||
+    job.state.forcePreservedNextRunAtMs === nextRun ||
     typeof job.state.queuedAtMs === "number" ||
     typeof job.state.runningAtMs === "number"
   ) {
@@ -323,14 +318,33 @@ function isStaleFutureCronSlot(job: CronJob, nowMs: number): boolean {
   if (!isFiniteTimestamp(naturalNext) || nextRun === naturalNext) {
     return false;
   }
-  let isScheduledSlot;
+  let previousSlot;
   try {
-    isScheduledSlot = isStaggeredCronRunAtMs(job, nextRun);
+    previousSlot = computeStaggeredCronPreviousRunAtOrBeforeMs(job, nextRun);
   } catch {
     return false;
   }
-  if (isScheduledSlot) {
+  if (previousSlot === nextRun) {
     return false;
+  }
+  if (
+    !job.schedule.tz &&
+    !job.state.admissionDeferred &&
+    resolveJobLastRunStatus(job) !== "error"
+  ) {
+    const lastEnd = resolveJobLastRunEndedAtMs(job);
+    if (lastEnd === undefined) {
+      return true;
+    }
+    const impliedEnd = nextRun - MIN_REFIRE_GAP_MS;
+    if (
+      job.state.lastDurationMs === 0 &&
+      impliedEnd < lastEnd &&
+      (impliedEnd === job.updatedAtMs || (previousSlot !== undefined && previousSlot > impliedEnd))
+    ) {
+      return false;
+    }
+    return nextRun !== lastEnd + MIN_REFIRE_GAP_MS;
   }
   if (nextRun < naturalNext) {
     return job.payload.kind !== "agentTurn";
@@ -740,10 +754,6 @@ export function recomputeSingleJobForMaintenance(
   const startupCatchupAtMs = job.state.startupCatchupAtMs;
   const pacedNextRunAtMs = job.state.pacedNextRunAtMs;
   const nextRunAtMs = job.state.nextRunAtMs;
-  const hasForcePreservedNextRun =
-    isFiniteTimestamp(job.state.forcePreservedNextRunAtMs) &&
-    hasScheduledNextRunAtMs(nextRunAtMs) &&
-    job.state.forcePreservedNextRunAtMs === nextRunAtMs;
   const hasPendingStartupCatchup =
     isFiniteTimestamp(startupCatchupAtMs) &&
     hasScheduledNextRunAtMs(nextRunAtMs) &&
@@ -763,13 +773,7 @@ export function recomputeSingleJobForMaintenance(
 
   if (!hasScheduledNextRunAtMs(job.state.nextRunAtMs)) {
     changed = recomputeJob() || changed;
-  } else if (
-    repairFutureCronNextRunAtMs &&
-    !hasPendingStartupCatchup &&
-    !hasPendingPacedNextRun &&
-    !hasForcePreservedNextRun &&
-    isStaleFutureCronSlot(job, now)
-  ) {
+  } else if (repairFutureCronNextRunAtMs && isStaleFutureCronSlot(job, now)) {
     changed = recomputeJob() || changed;
   } else if (
     recomputeExpired &&

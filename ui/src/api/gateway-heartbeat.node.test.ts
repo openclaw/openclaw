@@ -88,8 +88,7 @@ async function expectReplyTimeout(ws: MockWebSocket, rpc: Promise<unknown>, time
   await vi.advanceTimersByTimeAsync(0);
   expect(settled).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
-  const error = { ...sentTimeout, timeoutMs };
-  expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(error));
+  expect(settled.mock.calls).toEqual([[expect.objectContaining({ ...sentTimeout, timeoutMs })]]);
   expect(ws.lastClose).toBeNull();
 }
 
@@ -165,9 +164,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     if (send || link === "warm") {
       await vi.advanceTimersByTimeAsync(27_280 - (Date.now() - started));
       expect(ws.lastClose).toBeNull();
-      if (admission === "measured") {
-        ws.emitMessage({ type: "event", event: "tick" });
-      }
+      void (admission === "measured" && ws.emitMessage({ type: "event", event: "tick" }));
       await vi.advanceTimersByTimeAsync(admission === "measured" ? 8_720 : send ? 5_719 : 6_720);
       const initialHistory = { ok: true, payload: { messages: [] } };
       const reply = send ? { status: "started" } : { key: "main", agentId: null, initialHistory };
@@ -901,8 +898,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     ...["sessions.list", "plain"].map((m) => [m, 2_400, 0, 20_000] as const),
     ...["chat.send", subscribeMethod].map((m) => [m, 2_400, 0, 33_000] as const),
     ["chat.send", 30, 8_000, 33_999, "timeout"],
-    ["active send", 30, 0, 33_000],
-    ["active send", 30, 8_000, 33_000],
+    ...[0, 8_000].map((ping) => ["active send", 30, ping, 33_000] as const),
     [subscribeMethod, 30, 8_000, 33_000, "timeout12"],
     [subscribeMethod, 30, 8_000, 33_999, "abort"],
   ] as const)(
@@ -1368,9 +1364,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await advanceWithTicks(ws, 4_000);
     const second = mode === "superseded" && startChat(client);
     await advanceWithTicks(ws, 54_000);
-    if (mode === "wake") {
-      client.checkInboundSilence(true);
-    }
+    void (mode === "wake" && client.checkInboundSilence(true));
     await vi.advanceTimersByTimeAsync(1_999);
     await expectReplyTimeout(ws, first);
     if (second) {
@@ -1415,9 +1409,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(ws.lastClose).toBeNull();
       expect(probes(ws)).toEqual([]);
       await vi.advanceTimersByTimeAsync(1);
-      const [ping] = probes(ws);
-      assert(ping);
-      ws.emitMessage(gatewaySuccessFrame(ping.id, {}));
+      ws.emitMessage(gatewaySuccessFrame(probes(ws)[0]!.id, {}));
       await advanceWithTicks(ws, 16_000);
       expect(ws.lastClose).toBeNull();
     },

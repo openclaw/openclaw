@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, beforeAll, describe, expect, it } from "vitest";
 import type { ModelCatalogEntry } from "../../src/agents/model-catalog.types.js";
+import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareOpenClawModelProfiles } from "../../src/agents/model-profile.js";
 import type { PreparedCandidateModelProfile } from "../../src/agents/model-profile.types.js";
 import { BASE_MODEL_PROFILE_YAML } from "../../src/agents/model-profiles/base.generated.js";
@@ -115,21 +116,13 @@ function select(
 }
 
 describe("Qwen Token Plan Qwen4 Max profile", () => {
-  it("owns only the existing high default on the exact embedded chat route", () => {
-    expect(authored.metadata).toMatchObject({
-      namespace: "openclaw",
-      name: "qwen-token-plan-qwen-4-max",
+  it("selects the compiled high default and inherits base tool settings", () => {
+    const prepared = prepareCandidateModelProfile({
+      provider: providerId,
+      modelId,
+      wireModelId: modelId,
+      runtime: "openclaw",
     });
-    expect(authored.extends).toBe("openclaw/base");
-    expect(authored.appliesTo).toEqual({
-      providers: [providerId],
-      runtimes: ["embedded"],
-      tasks: ["chat"],
-    });
-    expect(authored.spec.common).toEqual({
-      behavior: { chat: { defaults: { reasoning: { level: "high" } } } },
-    });
-    const prepared = prepare();
     expect(prepared.modelProfile.resolved).toMatchObject({
       profileId,
       selection: { source: "model" },

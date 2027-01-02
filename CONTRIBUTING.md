@@ -59,7 +59,11 @@ Do not guess who to tag. Let issue forms, labels/automation, and `.github/CODEOW
 
 ## PR Limits
 
-We cap at **20 open PRs per author**. If you exceed this, the `r: too-many-prs` label is added and your PR is auto-closed. This is a hard limit.
+We cap at **20 active PRs per author**, with up to **10 oldest verified maintainer-ready handoffs** protected from that count. For example, 20 open PRs with eight verified handoffs count as 12 active, leaving eight slots; 30 open PRs with 15 verified handoffs count as 20 active, leaving none.
+
+A protected handoff must match the latest commit, carry ClawSweeper’s authenticated passing review and proof decision, have passing current checks, and have no outstanding contributor work. A label alone is not enough. Drafts and work awaiting CI authorisation or a maintainer proof decision do not qualify. Existing exemptions, overrides and manual holds remain in place.
+
+Barnacle checks current capacity before acting on a new submission or reopening. It does not close existing work just because protection is lost or an old event is replayed. Incomplete evidence is left for reconciliation rather than guessed allowance or closure. The quota label is advisory, not closure authority. Notices show counts and next steps: keep finished fixes open and ask a maintainer about an unverified handoff instead of closing useful work to free a slot.
 
 For coordinated change sets that genuinely need more than 20 PRs, join the **#clawtributors** channel in Discord and talk to maintainers first.
 

@@ -545,11 +545,15 @@ export class DiscordVoiceSessions {
     voiceMode: Exclude<DiscordVoiceMode, "stt-tts">,
     options?: { requireLiveEntry?: boolean; isCurrent?: () => boolean },
   ): Promise<string | undefined> {
-    const bootstrapContextInstructions = await resolveDiscordVoiceRealtimeAgentContext({
-      ...this.params,
-      cfg: this.params.readConfig(),
-      entry,
-    });
+    const cfg = this.params.readConfig();
+    const agentContexts = new Map(
+      await Promise.all(
+        [...new Set([entry, entry.voiceSession ?? entry])].map(async (chat) => {
+          const params = { ...this.params, cfg, entry: chat };
+          return [chat, await resolveDiscordVoiceRealtimeAgentContext(params)] as const;
+        }),
+      ),
+    );
     const isCurrent = () =>
       !isVoiceSessionStopped(entry) &&
       options?.isCurrent?.() !== false &&
@@ -561,7 +565,7 @@ export class DiscordVoiceSessions {
     const realtime = new DiscordRealtimeVoiceSession({
       ...this.params,
       cfg: this.params.readConfig(),
-      bootstrapContextInstructions,
+      agentContexts,
       entry,
       getHumanParticipantCount: () =>
         this.params.membership.countHumanParticipants(entry, this.params.botUserId),
