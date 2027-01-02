@@ -7,11 +7,13 @@ import {
   adoptConfigWriteAck,
   applyConfigSnapshot,
   comparableSnapshotRaw,
+  configFormForSubmit,
   rebaseConfigDraft,
   resetConfigPendingChanges,
   resetStaleAutoSaveStatus,
   serializeFormForSubmit,
 } from "./config-draft-model.ts";
+import { configContentConflicts, configIncludesDraftEdits } from "./config-draft-replay.ts";
 import {
   teardownFlushConfigDraft,
   type ConfigSubmission,
@@ -27,7 +29,11 @@ import {
 
 registerSettingsSidebarEnglish();
 
-type ConfigWriteReceipt = ConfigSubmission & { gatewayUrl: string };
+type ConfigWriteReceipt = ConfigSubmission & {
+  client: GatewayBrowserClient;
+  gatewayUrl: string;
+  recoveryScope: string;
+};
 
 export type ConfigWriteFlight = {
   promise: Promise<unknown>;
@@ -42,8 +48,10 @@ export function createConfigWriteReconciliation({
   refreshConnectionState,
   refreshSnapshot,
   isDisposed,
+  canSave,
   pauseAutoSaveDraftConnection,
   clearAutoSaveDraftConnection,
+  resendDraft,
   publish,
   reconcileAppliedRefresh,
 }: {
@@ -53,8 +61,10 @@ export function createConfigWriteReconciliation({
   refreshConnectionState: ConfigWriteCoordinatorContext["refreshConnectionState"];
   refreshSnapshot: () => Promise<unknown>;
   isDisposed: () => boolean;
+  canSave: () => boolean;
   pauseAutoSaveDraftConnection: () => void;
   clearAutoSaveDraftConnection: () => void;
+  resendDraft: () => void;
   publish: () => void;
   reconcileAppliedRefresh: () => void;
 }) {
@@ -107,6 +117,7 @@ export function createConfigWriteReconciliation({
     }
     const config = resolveEditableSnapshotConfig(snapshot);
     const revision = snapshot.configRevisionHash ?? snapshot.hash;
+    const currentForm = submitted ? configFormForSubmit(state) : null;
     const snapshotRaw =
       submitted?.form && submitted.raw === state.configRawOriginal
         ? comparableSnapshotRaw(snapshot)
@@ -115,9 +126,18 @@ export function createConfigWriteReconciliation({
       submitted &&
       matchesGateway(submitted, state.client) &&
       getFlight()?.submission !== submitted &&
-      snapshotRaw === submitted.raw &&
       snapshot.hash &&
-      config
+      config &&
+      (snapshotRaw === submitted.raw ||
+        (submitted.operation === "save" &&
+          canSave() &&
+          snapshot.valid !== false &&
+          snapshot.hash !== state.configDraftBaseHash &&
+          (serializeFormForSubmit(state) === submitted.raw ||
+            (submitted.form &&
+              currentForm &&
+              !configContentConflicts(submitted.form, currentForm, config, "form"))) &&
+          configIncludesDraftEdits(state.configFormOriginal, submitted.form, config)))
     ) {
       const ack = { config, hash: snapshot.hash };
       const confirmed =
@@ -166,7 +186,8 @@ export function createConfigWriteReconciliation({
         if (!client) {
           return;
         }
-        const receipt = { ...submission, gatewayUrl: client.gatewayUrl };
+        const { gatewayUrl, recoveryScope } = client;
+        const receipt = { ...submission, client, gatewayUrl, recoveryScope };
         if (!submission.ack && !submission.rejected) {
           flight.snapshotAtDispatch = state.configSnapshot;
         }
@@ -261,9 +282,35 @@ export function createConfigWriteReconciliation({
         }
         if (canWriteDraft()) {
           clearInterruptedWrite();
-          if (interruptedRaw !== null && state.configSnapshot?.raw !== interruptedRaw) {
-            const snapshotRaw = state.configSnapshot?.raw;
-            const unchanged = draftBefore && snapshotRaw === draftBefore.originalRaw;
+          const snapshotRaw = state.configSnapshot?.raw;
+          const unchanged =
+            draftBefore && comparableSnapshotRaw(state.configSnapshot) === draftBefore.originalRaw;
+          if (interrupted && snapshotRaw !== interruptedRaw && lastSubmission?.ack) {
+            if (state.configFormDirty) {
+              pauseAutoSaveDraftConnection();
+            } else {
+              clearAutoSaveDraftConnection();
+            }
+          } else if (
+            unchanged &&
+            interrupted?.operation === "save" &&
+            interrupted.form &&
+            (interrupted.client === state.client ||
+              (matchesGateway(interrupted, state.client) &&
+                interrupted.recoveryScope &&
+                interrupted.recoveryScope === state.client?.recoveryScope)) &&
+            state.configFormDirty &&
+            state.configFormMode === "form" &&
+            state.configSnapshot?.hash === state.configDraftBaseHash
+          ) {
+            state.lastError = null;
+            if (serializeFormForSubmit(state) === interruptedRaw) {
+              state.configAutoSaveStatus = "idle";
+              resendDraft();
+            } else {
+              pauseAutoSaveDraftConnection();
+            }
+          } else if (interruptedRaw !== null && snapshotRaw !== interruptedRaw) {
             if (draftBefore && unchanged && !draftBefore.dirty) {
               resetConfigPendingChanges(state);
             }

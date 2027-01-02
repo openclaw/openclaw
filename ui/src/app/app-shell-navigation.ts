@@ -10,6 +10,7 @@ import { pathForSession } from "../app-session-path-builder.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { enterCommunityInviteVisit } from "../components/community-invite-state.ts";
 import type { BoardFace } from "../lib/board/settings.ts";
+import { isMobileBrowserPlatform } from "../lib/browser-platform.ts";
 import { prepareSessionNavigationHandoff } from "../lib/sessions/navigation-handoff.ts";
 import {
   findUiSessionRow,
@@ -122,6 +123,12 @@ export class ShellNavigationOwner {
       return;
     }
     this.closeAssistantSheet();
+    // The synchronous history write retires the previous drawer focus request.
+    // Close afterward so this destination's focus return remains pending.
+    context.navigate(
+      routeId,
+      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
+    );
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -129,12 +136,16 @@ export class ShellNavigationOwner {
       isNativeMobileHost() ||
       isNativeEmbedHost()
     ) {
-      this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
+      // The destination can retire its opener; return to the stable content surface.
+      this.host.closeNavDrawer({
+        restoreFocus:
+          routeId === "new-session" &&
+          (typeof context.newSessionFocus === "object" || !isMobileBrowserPlatform())
+            ? false
+            : "content",
+        finishMotion: true,
+      });
     }
-    context.navigate(
-      routeId,
-      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
-    );
   };
 
   recoverNotFoundRoute(): boolean {
@@ -313,6 +324,9 @@ export class ShellNavigationOwner {
         }
       }
       if (!pendingDiffers) {
+        if (!isSessionRouteId(committedRouteId)) {
+          routeContext.sessions?.reconcileOpeningLayout?.(() => false);
+        }
         const committedSessionDeleted =
           committedSessionKey !== undefined &&
           routeContext.sessions.deletionState(committedSessionKey);

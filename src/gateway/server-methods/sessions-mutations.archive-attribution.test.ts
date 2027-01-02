@@ -25,6 +25,7 @@ import { setTranscriptActivity } from "../../config/sessions/session-cold-storag
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   closeOpenClawAgentDatabasesForTest,
   openOpenClawAgentDatabase,
@@ -106,6 +107,7 @@ async function invokePatchSession(
       broadcastToConnIds: vi.fn(),
       getSessionEventSubscriberConnIds: () => new Set(),
       dedupe: new Map(),
+      trackExecution: trackAsyncWork,
     } as unknown as GatewayRequestContext,
     respond: (...response: Parameters<RespondFn>) => responses.push(response),
   } as never);

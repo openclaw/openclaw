@@ -11,7 +11,11 @@ export function aggregateAgentsApiUsage(
   model: AgentHarnessAttemptParamsV2["model"],
   turns: readonly Turn[],
   streamed?: ReadonlyMap<string, NormalizedUsage>,
-): { usage: NormalizedUsage; assistantUsage: AssistantMessage["usage"] } {
+): {
+  usage: NormalizedUsage;
+  assistantUsage: AssistantMessage["usage"];
+  contributions: Map<string, NormalizedUsage>;
+} {
   // Reconnects may replay a turn. Prefer its latest saved counters, but
   // keep a streamed receipt until a saved measurement actually arrives.
   const contributions = new Map(streamed);
@@ -60,6 +64,7 @@ export function aggregateAgentsApiUsage(
       ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
     },
     assistantUsage: usage,
+    contributions,
   };
 }
 

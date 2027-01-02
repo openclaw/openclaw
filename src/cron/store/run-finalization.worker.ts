@@ -17,11 +17,13 @@ import {
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
 import {
+  failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
   resolveFailureAlert,
 } from "../service/failure-alerts.js";
 import {
   isJobEnabled,
+  isTimeScheduledJob,
   recomputeSingleJobForMaintenance,
   resolveCronRestartRetryAtMs,
 } from "../service/jobs-scheduling.js";
@@ -46,6 +48,7 @@ import { cronRunResultHistory } from "./run-result.js";
 import { createCronMutationLogger } from "./runtime-mutation.worker.js";
 import { mutateCronRuntimeRowsInDatabase } from "./runtime-rows.kernel.js";
 import type {
+  CronRunEventPlan,
   CronRuntimeMutationContracts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
@@ -110,6 +113,7 @@ export function finalizeCronRunsInWorker(
               resolveUserTimezone: () => policy.userTimezone,
               log: createCronMutationLogger(outcome.logs),
             },
+            failureAlertTargetMatches: policy.failureAlertTargetMatches,
           };
           for (const [outcomeIndex, completed] of policy.outcomes.entries()) {
             const receipt = completed.runReceipt;
@@ -249,8 +253,7 @@ export function finalizeCronRunsInWorker(
                   alertConfig: resolveFailureAlert(state, storedJob, completed.delivery?.resolved),
                   result: { ...completed, hadPotentialSideEffects: true },
                   completionStatus: completed.completionStatus,
-                  previousAlertNotDelivered:
-                    storedJob.state.lastFailureNotificationDeliveryStatus === "not-delivered",
+                  previousAlert: failureNotificationDeliveryFromJobState(storedJob),
                   deferredNotifications: outcome.notifications,
                 });
                 outcome.upsertedJobs.push(storedJob);
@@ -273,8 +276,16 @@ export function finalizeCronRunsInWorker(
                 ) {
                   const previous = currentJob.state.admissionDeferred;
                   const attempts = (previous?.attempts ?? 0) + 1;
-                  const backoffDeadline =
-                    completed.endedAt + Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));
+                  const jitterBusyRetry =
+                    attempts > 5 &&
+                    !completed.request &&
+                    currentJob.idleOnly &&
+                    completed.admissionDeferredReason === "busy" &&
+                    isTimeScheduledJob(currentJob);
+                  const delayMs = jitterBusyRetry
+                    ? 240_000 + Math.floor(Math.random() * 60_000)
+                    : Math.min(300_000, 30_000 * 2 ** Math.min(attempts - 1, 4));
+                  const backoffDeadline = completed.endedAt + delayMs;
                   const windowOpening =
                     currentJob.schedule.kind === "at" &&
                     completed.admissionDeferredReason === "active-hours"
@@ -305,6 +316,16 @@ export function finalizeCronRunsInWorker(
                       "cron: admission remains deferred",
                     );
                   }
+                }
+                const releasedRetryAtMs = completed.request?.releasedRetryAtMs;
+                if (
+                  releasedRetryAtMs !== undefined &&
+                  !isJobEnabled(currentJob) &&
+                  currentJob.state.nextRunAtMs === undefined &&
+                  currentJob.state.forcePreservedNextRunAtMs === undefined &&
+                  receipt?.configRevision === resolveCronJobConfigRevision(currentJob)
+                ) {
+                  currentJob.state.forcePreservedNextRunAtMs = releasedRetryAtMs;
                 }
                 delete currentJob.state.queuedAtMs;
                 delete currentJob.state.runningAtMs;
@@ -337,7 +358,7 @@ export function finalizeCronRunsInWorker(
                   completed.deliveryState?.delivered === true,
                 )
               : undefined;
-            const eventPlan = { outcomeIndex, job };
+            const eventPlan: CronRunEventPlan = { outcomeIndex, job };
             const checkAt = job.state.nextRunAtMs;
             let triggeredCronRetryAfterMs: number | undefined;
             if (
@@ -453,6 +474,8 @@ export function finalizeCronRunsInWorker(
                 }
                 outcome.upsertedJobs.push(job);
               }
+            } else {
+              delete eventPlan.renewalOutcomeId;
             }
             const skippedOutsideActiveHours =
               !completed.request &&

@@ -1,8 +1,11 @@
-import { For, Show, createSignal, createUniqueId, onSettled } from "solid-js";
+import { For, Show, createMemo, createSignal, createUniqueId, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { Popover, type PopoverHandle } from "../../../components/solid/popover.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
-import type { ChatSourcePreview } from "../../../lib/chat/source-previews.ts";
+import {
+  extractChatSourcePreviews,
+  type ChatSourcePreview,
+} from "../../../lib/chat/source-previews.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { createLinkFaviconReader, type LinkFaviconFetcher } from "../link-favicon-cache.ts";
 
@@ -115,6 +118,13 @@ function SourceCard(props: { source: ChatSourcePreview; fetchFavicon?: LinkFavic
       </Popover>
     </div>
   );
+}
+
+export function AnswerSourcePreviews(
+  props: Parameters<typeof extractChatSourcePreviews>[0] & { fetchFavicon?: LinkFaviconFetcher },
+) {
+  const sources = createMemo(() => extractChatSourcePreviews(props));
+  return <ChatSourcePreviews sources={sources()} fetchFavicon={props.fetchFavicon} />;
 }
 
 export function ChatSourcePreviews(props: SourcePreviewsProps) {

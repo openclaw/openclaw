@@ -100,6 +100,7 @@ const IMAGE_MODEL_DEFAULTS = {
 
 describe("media-understanding runtime", () => {
   afterEach(() => {
+    vi.unstubAllEnvs();
     mocks.buildProviderRegistry.mockReset();
     mocks.createMediaAttachmentCache.mockReset();
     mocks.createMediaAttachmentCache.mockReturnValue({
@@ -253,9 +254,18 @@ describe("media-understanding runtime", () => {
     mocks.buildProviderRegistry.mockReturnValue(providerRegistry);
     mocks.createMediaAttachmentCache.mockReturnValue(cache);
     mocks.normalizeMediaAttachments.mockReturnValue(media);
-    mocks.runCapability.mockResolvedValue({
-      outputs: [output],
-    });
+    mocks.runCapability.mockImplementation(
+      async ({
+        providerRegistry: resolve,
+      }: {
+        providerRegistry: () => typeof providerRegistry;
+      }) => {
+        expect(mocks.buildProviderRegistry).not.toHaveBeenCalled();
+        expect(resolve()).toBe(providerRegistry);
+        expect(resolve()).toBe(providerRegistry);
+        return { outputs: [output] };
+      },
+    );
 
     const cfg = {
       agents: { entries: { worker: { agentDir: "/tmp/worker-agent" } } },
@@ -279,6 +289,7 @@ describe("media-understanding runtime", () => {
     });
 
     expect(mocks.runCapability).toHaveBeenCalledOnce();
+    expect(mocks.buildProviderRegistry).toHaveBeenCalledExactlyOnceWith(undefined, cfg);
     expect(mocks.normalizeMediaAttachments).toHaveBeenCalledWith({
       media: [{ url: "https://example.com/photo.png", contentType: "image/png" }],
     });
@@ -293,7 +304,6 @@ describe("media-understanding runtime", () => {
       media,
       agentId: "worker",
       agentDir: "/tmp/worker-agent",
-      providerRegistry,
       config: {
         prompt: "Count visible buttons",
       },
@@ -527,7 +537,8 @@ describe("media-understanding runtime", () => {
     expect(result).toEqual({ text: prefix, model: "vision" });
   });
 
-  it("checks each image candidate against the source size after one shared read", async () => {
+  it("checks image candidate limits without requiring an unavailable fallback", async () => {
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     const source = Buffer.alloc(24);
     mocks.getBuffer.mockResolvedValue({
       buffer: source,
@@ -537,12 +548,15 @@ describe("media-understanding runtime", () => {
     });
     const pinned = { provider: "zai", model: "glm-4.6v" };
     const fallback = { provider: "zai", model: "other" };
+    const unavailable = { provider: "ollama", model: "gemma4:latest" };
     const cfg = {
       tools: {
         media: {
+          image: { maxBytes: 8 },
           models: [
             { ...pinned, capabilities: ["image" as const], maxBytes: 16 },
             { ...fallback, capabilities: ["image" as const], maxBytes: 32 },
+            { ...unavailable, model: "gemma4", capabilities: ["image" as const] },
           ],
         },
       },
@@ -550,7 +564,7 @@ describe("media-understanding runtime", () => {
     const image = await prepareImageDescriptionInput({
       filePath: "/tmp/photo.heic",
       cfg,
-      modelCandidates: [pinned, fallback],
+      modelCandidates: [pinned, fallback, unavailable],
     });
 
     expect(mocks.getBuffer).toHaveBeenCalledExactlyOnceWith(

@@ -24,6 +24,7 @@ function reservedPluginInstances(
 export function captureTurnHandoverRequest(
   registries: Iterable<PluginRegistry>,
   instances?: () => Iterable<PluginInstanceHandle>,
+  canYield?: (instance: PluginInstanceHandle) => boolean,
 ): (pluginId: string, yieldHold: () => void) => void {
   const refresh = captureAgentPluginRuntimeRefresh();
   const held = [...registries];
@@ -55,10 +56,23 @@ export function captureTurnHandoverRequest(
       pendingYields.forEach((yieldHold) => yieldHold());
       return;
     }
-    const requested = refresh.request("reload", handoverReady);
+    const yieldNow = canYield && reserved.every(canYield);
+    const requested = refresh.request(
+      "reload",
+      yieldNow
+        ? () =>
+            reserved.some(
+              (instance) =>
+                instance.replacementPending || instance.disposing || instance.owner?.revoked,
+            )
+        : handoverReady,
+    );
+    if (requested && yieldNow) {
+      pendingYields.forEach((yieldHold) => yieldHold());
+    }
     log.info(
       requested
-        ? `plugin ${plugins} reload requested; turn will continue on the new generation at its next step boundary`
+        ? `plugin ${plugins} reload requested; waiting for the next safe step to hand over the turn`
         : `plugin ${plugins} reload requested; turn has no step that can hand over, so the reload waits for it`,
     );
   };

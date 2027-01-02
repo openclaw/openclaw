@@ -12,12 +12,16 @@ read_when:
 
 Attributes marked "optional" are missing when unknown. Content attributes appear only with `diagnostics.otel.captureContent: true`; see [Privacy and content capture](/gateway/opentelemetry/privacy-and-trace-context#privacy-and-content-capture). With that setting, run-scoped spans also carry the [session ID](/gateway/opentelemetry/privacy-and-trace-context#session-identity).
 
-When a span references a local parent the exporter cannot find, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
+When a span references a local parent and the exporter cannot find that parent or an eligible exported ancestor, it starts a new trace with `openclaw.parent_missing=true`. Search for that attribute to distinguish broken links from intentional roots. It does not tell you whether a remote parent reached your collector.
 
 ### Gateway spans
 
-- HTTP server spans use the request method as their name, such as `GET` or `POST`. Unknown methods use `HTTP` and `http.request.method=_OTHER`. Attributes include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. The span does not include the URL, headers or body.
+- HTTP server spans include `http.request.method`, `url.scheme` and, when available, `http.response.status_code`. They omit raw paths, query strings, headers and bodies.
+  - For hooks, OpenAI-compatible endpoints and plain plugin paths, the Gateway sets `http.route` only after a successful 2xx response finishes. The span name combines the method and template, for example `POST /hooks/wake` or `GET /v1/models/{id}`. Rejected, unmatched and interrupted requests keep the method alone, even when a handler returns a 404 for a missing resource.
+  - Channel webhooks can share a normalized routing key or a legacy port. The plugin decides which callback matches, so even a successful callback can have a method-only span with no `http.route`. WebSocket handshakes and other requests without a stable template also omit it. Unknown methods use `HTTP` and `http.request.method=_OTHER`.
+  - To include all POST requests in a dashboard or alert, filter on `http.request.method=POST` instead of the exact span name `POST`. Filter on `http.route` to narrow the results by template. Plugin templates group exact matches under `/{pluginRoute}` and prefix matches under `/{pluginRoute}/{path}`. They cannot identify individual plugins or endpoints because registered paths can contain secrets.
 - `openclaw.gateway.rpc.dispatch`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.response`
+  - `node.event`, `health`, `connect` and `system-event` emit these spans only when the request has a caller trace. [RPC metrics](/gateway/opentelemetry/model-calls-and-metrics#gateway-rpc) still count these requests.
   - `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, `openclaw.gateway.rpc.outcome`
   - Handler spans add `openclaw.gateway.rpc.admission_ms`. Dispatch spans add `openclaw.gateway.rpc.response`.
   - `chat.history` handler spans add optional `openclaw.gateway.rpc.reply_type` (`page`, `delta`, `reset` or `error`) and `openclaw.gateway.rpc.reply_bytes`
@@ -28,20 +32,28 @@ When a span references a local parent the exporter cannot find, it starts a new 
   - `session.history.wait_before`, `session.history.read` and `session.history.wait_after` split a traced history read into the wait for the worker, the worker's own time and the wait for the Gateway to pick up the result. `openclaw.phase.detail.read` identifies the read, for example `rpc` (a page), `delta` (changes since the last read) or `transcript-binding` (the ownership check before an older page). `openclaw.phase.detail.outcome` is `ok`, `error` or `unanswered`; an unanswered read has only the `wait_before` span.
   - For a persisted `progressCard.get` read, `openclaw.phase.detail.read` is `session-progress-card`. For `chat.history`, `pending-input` identifies the pending list and `pending-input-receipts` identifies the separate receipt lookup when the client sends `inputRunIds`.
   - `openclaw.phase.detail.intervalsTruncated=true` marks one total span for a phase that ran too many times to export each
-  - `gateway.startup`: one per Gateway start, with `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`), `previousExit` and `restartReason` (same prefix). The Gateway log has the same facts in `gateway boot: kind=… previousExit=… reason=…`.
+  - `gateway.startup`: one root per traced Gateway start. Startup phases such as `sidecars.total` appear as children. The root reports `openclaw.phase.detail.restartKind` (`first_start`, `crash`, `update`, `config` or `manual`) when boot history is available. `previousExit` and `restartReason` use the same prefix and appear only when known. The Gateway log shows the same facts in `gateway boot: kind=… previousExit=… reason=…`.
+  - The Gateway buffers up to 512 completed phases before sidecars are ready or the Gateway shuts down. If more finish, `openclaw.phase.detail.phasesDropped` on the root counts the omitted phases. Local stability reports still show completed phases immediately. Reloading the tracing exporter, even at the same URL, discards pending phases and the saved startup parent. If tracing starts or reloads after readiness, later phases start their own traces.
   - `gateway.plugin_reload`: one per plugin hot reload, with `trigger`, `outcome`, `pluginIds`, `generation` and `interruptedCalls` under the same prefix. `gateway.plugin_reload.interrupted_call` marks a plugin call that the reload stopped.
+  - Only phases measured as part of startup belong to `gateway.startup`. A phase without an owning operation starts a separate trace, even if it overlaps startup.
+- `openclaw.liveness.warning`
+  - A warning samples the whole Gateway process, not a startup phase or a run. With tracing on, a warning outside an active trace starts its own trace with `ERROR` status. Filter on `openclaw.liveness.reason` to find the cause. The [liveness metrics](/gateway/opentelemetry/model-calls-and-metrics#session-liveness-telemetry) are separate.
 - `openclaw.sqlite.request`
   - `db.system.name` (`sqlite`), `openclaw.sqlite.kind` (`read` or `writer`), `openclaw.sqlite.request_class`
   - Times in milliseconds: `openclaw.sqlite.queue_wait_ms`, `delivery_ms`, `admission_wait_ms`, `lock_wait_ms`, `execute_ms`, `commit_ms`, `native_commit_ms`, `wal_checkpoint_ms`, `wal_checkpoint_overlap_ms`
   - `openclaw.sqlite.lock_holder_operation` names the operation this request waited for
   - Requests shorter than 1 ms are omitted unless the request carries PostgreSQL trace context. For example, a SQLite agent store can update PostgreSQL shared state. The request stays labeled SQLite, and its PostgreSQL statements appear as child spans. SQL text is never exported.
 - `openclaw.postgresql.request`
+  - On `history-page` and `state-read` requests, `openclaw.postgresql.round_trips` counts matching query replies from the local bridge, including errors. It does not count network trips to PostgreSQL. One bridge call can run several statements or extra validation queries.
+  - `openclaw.postgresql.bridge_ms` sums the time from posting each query to receiving its reply. It includes `openclaw.postgresql.statement_ms`, the total client time for traced statements, even those over the span limit. Subtract statement time from bridge time to see the rest of the round-trip cost.
+  - Subtract bridge time from request duration to see time outside completed calls, such as decoding rows. A timeout without a reply adds to request duration but not to bridge time or the reply count. Neither difference measures CPU time alone.
   - `db.system.name` is `postgresql`. The same `openclaw.sqlite.*` attributes describe the shared store worker. Requests with traced queries include sub-millisecond calls. A failed request has error status even if the connection failed before the first query. A successful retry keeps the failed attempt on its own statement span. Session database reads use the `history-page` request class. To identify the operation, find the `openclaw.diagnostic.phase` span with `openclaw.phase=session.history.read` in the same trace. That span carries `openclaw.phase.detail.read`, not the PostgreSQL request span. When callers share a queued read, only the first sampled caller gets its query spans. Shared-state reads, such as `voicewake.get`, use the `state-read` request class and `state.read` phase.
   - `openclaw.postgresql.store` identifies the store family on each statement, even under a SQLite request. A PostgreSQL request also reports it when the captured statements share one. The request class stays on the parent.
+  - `openclaw.postgresql.backend_pid` is the server process ID on each statement and on PostgreSQL requests whose captured statements share one backend. Match it to `pid` in the same server's logs within the span's time window. Use the log entry's `query_id`, when available, to look up aggregate statistics in `pg_stat_statements`.
   - Each query has a client span with `db.system.name=postgresql` and `db.operation.name`. The span name matches `db.query.summary`, for example `SELECT session_nodes`. Recognized agent and state tables appear in `db.collection.name`. Transaction control, unknown targets and ambiguous batches use the operation alone, such as `BEGIN` or `SELECT`. `db.namespace` identifies the store schema when available. It can include your configured schema prefix and store identifier, but neither appears in the span name.
-  - For a batch, durations measure the intervals between command completions reaching the client, not server execution time. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 queries. The diagnostics queue and open RPCs share a limit of 8,192 pending queries so the exporter can send the RPC span first. A request with no queries uses one slot. If a batch does not fit, the queue keeps only its counts and failure status for the RPC. `openclaw.postgresql.statements_dropped` on a database request counts queries omitted by the worker. On the RPC, it counts queries from entire batches that did not fit, including their worker omissions. The RPC also counts omitted requests in `openclaw.postgresql.requests_dropped` and the failed subset in `openclaw.postgresql.failed_requests_dropped`, even if no query ran. These counts exclude losses inside the OpenTelemetry SDK.
+  - For a batch, durations measure the intervals between command completions reaching the client, not server execution time. Neither SQL text nor parameter values are exported, even with content capture on. A worker request keeps up to 1,024 queries. The diagnostics queue and open RPCs share a limit of 8,192 pending queries so the exporter can send the RPC span first. A request with no queries uses one slot. If a batch does not fit, an open RPC counts the omitted request instead of exporting it. A read request span exported outside that RPC keeps its timing totals without the statement details. `openclaw.postgresql.statements_dropped` on a database request counts queries omitted by the worker or queue. On the RPC, it counts queries from entire batches that did not fit, including their worker omissions. The RPC also counts omitted requests in `openclaw.postgresql.requests_dropped` and the failed subset in `openclaw.postgresql.failed_requests_dropped`, even if no query ran. These counts exclude losses inside the OpenTelemetry SDK.
 
-To match a slow query to a trace, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse.
+To include trace IDs in SQL, set `diagnostics.otel.postgresTraceComment: true`. Sampled store queries then start with a `traceparent` comment identifying the enclosing RPC or run span. The comment exposes trace identifiers to database readers and bypasses prepared statement reuse for these queries. Leave it off (the default) to keep reuse.
 
 While a query is running, read the [store session name](/gateway/postgresql#observe-database-work) and trace ID together without returning the SQL text:
 
@@ -56,14 +68,23 @@ WHERE state = 'active' AND query LIKE '/*traceparent=%';
 
 ### Agent and model spans
 
-For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.run` by `openclaw.cron.job_id`. If the job has an explicit `displayName`, you can also filter by `openclaw.cron.job_name`. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+To find an automation attempt, filter `openclaw.cron.run` by `openclaw.cron.job_id`. Follow its trace to the command, script tools, or scheduled turn. For isolated, main, and named sessions, you can also filter `openclaw.message.processed` and `openclaw.harness.run` by job ID. If the job has an explicit `displayName`, filter by `openclaw.cron.job_name` too. OpenClaw omits the fallback name because it can contain text from a current or previous prompt. Neither attribute appears on metrics.
+
+When a failed automation starts a notice or repair turn, follow its `openclaw.message.processed` span back to the failed attempt. If no message or harness span is available, filter by `openclaw.cron.job_id` on `openclaw.cron.run` for a failed attempt or `openclaw.cron.check` for a check requesting repair. A schedule warning does not mark a previous run as failed. The connection lasts for the current Gateway process.
 
 - `openclaw.session_observer.run`
   - A separate trace for each background completion. `openclaw.purpose` distinguishes `session-observer` from `session-activity-summary`. Its `openclaw.model.usage` spans report usage per attempt.
+- `openclaw.conversation_label.run`
+  - Conversation label attempts appear under the requesting turn when its span is available. If naming starts before the turn, this span groups the attempts under the `chat.send` dispatch. Without an exported turn or dispatch it starts a separate trace.
+- `openclaw.skill_diet.run`
+  - One trace for planning, auditing and repairing a skill. Filter by `openclaw.trigger=skill-diet` to see each run and its `openclaw.model.usage` spans.
+- `openclaw.skill_workshop_review.run`
+  - A background experience review and its `openclaw.harness.run` child carry `openclaw.trigger=skill-workshop-review`.
 - `openclaw.message.processed`
   - `openclaw.channel`, `openclaw.outcome`, `openclaw.reason`, optional `openclaw.agent`
   - Content: `input.value`, `output.value`
 - `openclaw.harness.run`
+  - When the Gateway resumes an interrupted run, follow the span link to the previous harness run. The Gateway must save the context of a sampled, recording span before shutdown. This works with the built-in exporter or a preloaded OpenTelemetry SDK. The previous span is visible only if your exporter sent it to the collector.
   - `openclaw.harness.id`, `openclaw.harness.plugin`, `openclaw.outcome`, `openclaw.provider`, `openclaw.model`, `openclaw.channel`, optional `openclaw.agent`
   - On completion: `openclaw.harness.result_classification`, `openclaw.harness.yield_detected`, `openclaw.harness.items.started`, `openclaw.harness.items.completed`, `openclaw.harness.items.active`
   - On error: `openclaw.harness.phase`, `openclaw.errorCategory`, optional `openclaw.harness.cleanup_failed`
@@ -81,6 +102,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `gen_ai.system` by default, or `gen_ai.provider.name` when the latest GenAI semantic conventions are opted in
   - `gen_ai.request.model`, `gen_ai.operation.name`, `openclaw.provider`, `openclaw.model`, `openclaw.api`, `openclaw.transport`, `openclaw.model_call.observation_unit` (`request` or `turn`), optional `openclaw.agent`
   - `gen_ai.response.model`: the model that actually answered, when the provider reports it. Useful for routed models such as `openrouter/auto`.
+  - Request-only client timing, optional endpoint address and retry/backoff events: see [Request timing](/gateway/opentelemetry/model-calls-and-metrics#request-timing).
   - `openclaw.errorCategory`, `error.type`, and optional `openclaw.failureKind` on errors
   - `openclaw.model_call.request_bytes`, `openclaw.model_call.response_bytes`, `openclaw.model_call.time_to_first_byte_ms`
   - `openclaw.model_call.prompt.input_messages_count`, `openclaw.model_call.prompt.input_messages_chars`, `openclaw.model_call.prompt.system_prompt_chars`, `openclaw.model_call.prompt.tool_definitions_count`, `openclaw.model_call.prompt.tool_definitions_chars`, `openclaw.model_call.prompt.total_chars` (safe component sizes only, no prompt text)
@@ -96,13 +118,15 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
 
 - `openclaw.tool.execution`
   - `gen_ai.tool.name`, `gen_ai.operation.name` (`execute_tool`), `openclaw.toolName`, `openclaw.tool.source`, optional `gen_ai.tool.call.id`, `openclaw.tool.owner`, `openclaw.tool.params.*`, optional `openclaw.agent`
-  - On error: optional `openclaw.errorCategory` and `openclaw.errorCode`. When blocked by policy or sandbox: `openclaw.deniedReason` and `openclaw.outcome=blocked`.
+  - On error: `error.type`, optional `openclaw.errorCategory` and `openclaw.errorCode`. When blocked by policy or sandbox: `openclaw.deniedReason` and `openclaw.outcome=blocked`.
 - `openclaw.tool.loop`
   - `openclaw.toolName`, `openclaw.loop.level`, `openclaw.loop.action`, `openclaw.loop.detector`, `openclaw.loop.count`, optional `openclaw.loop.paired_tool`, optional `openclaw.agent`
 - `openclaw.skill.used`
   - `openclaw.skill.name`, `openclaw.skill.source`, `openclaw.skill.activation`, optional `openclaw.agent` and `openclaw.toolName`
   - Optional `openclaw.skill.fingerprint`: SHA-256 of the skill instructions the agent read
 - `openclaw.exec`
+  - Host and sandbox processes follow the trace active at launch, even if they finish in the background. If the launch span is unavailable, an exported ancestor may be used. Filter for `openclaw.exec.root=true` to find standalone processes. If no local parent or ancestor is available, the span is marked `openclaw.parent_missing=true` instead.
+  - When a background command wakes the agent, look for the follow-up run under the tool that launched it. A result recovered after a Gateway restart can start a new trace, including when a durable command survives the restart. If the Gateway stopped the command and saved the sampled launch context, follow the link on `openclaw.harness.run` back to the tool.
   - `openclaw.exec.target`, `openclaw.exec.mode`, `openclaw.outcome`, `openclaw.failureKind`, `openclaw.exec.command_length`, `openclaw.exec.exit_code`, `openclaw.exec.exit_signal`, `openclaw.exec.timed_out`
 
 ### Channel and health spans
@@ -113,6 +137,7 @@ For scheduled turns, filter `openclaw.message.processed` and `openclaw.harness.r
   - `openclaw.channel`, `openclaw.webhook`, `openclaw.error`
 - `openclaw.message.delivery`
   - `openclaw.channel`, `openclaw.delivery.kind`, `openclaw.outcome`, `openclaw.errorCategory`, `openclaw.delivery.result_count`
+  - Channel replies use the exported turn or run as their parent. Group participants share the upstream trace or an `openclaw.message.group` parent when no upstream span exists. Delivery status is `ERROR` on send failure, `OK` on reported success, and unset when the outcome is unknown.
 - `openclaw.session.stuck`
   - `openclaw.state`, `openclaw.ageMs`, `openclaw.queueDepth`
 - `openclaw.memory.pressure`

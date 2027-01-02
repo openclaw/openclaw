@@ -87,7 +87,7 @@ The Qwen video plugin makes one video of up to 10 seconds from up to 1 image or 
 
 ### Utility model
 
-`utilityModel` handles short tasks: chat and thread titles, [Activity recaps](/web/control-ui/settings#activity-tab), [detailed notifications](/web/notifications#choose-what-reaches-each-device), [progress narration](/concepts/progress-drafts#status-headline), and transcript summaries.
+`utilityModel` handles short tasks: chat and thread titles, [Activity recaps](/web/control-ui/settings#activity-tab), [detailed notifications](/web/notifications#choose-what-reaches-each-device), [progress narration](/concepts/progress-drafts#status-headline), and transcript summaries. It also [summarizes a long chat](/reference/prompt-caching#idle-summary) when you return after its cache expired and no summary is ready, but only if the utility model or one of its fallbacks uses the chat's own provider and account.
 
 <Warning>
 These tasks send content to the utility model's provider: up to the first 1,000 characters of your message for titles, your request and tool summaries for narration, recent messages for recaps, and the final reply for notifications. Secrets in narration are not masked. Choose a provider that meets your privacy and cost needs.
@@ -102,10 +102,18 @@ These tasks send content to the utility model's provider: up to the first 1,000 
 
 If a slow utility model needs more time, set `activityRecapTimeoutSeconds: 60` next to `utilityModel`. The limit includes model preparation and streaming. A longer limit can delay queued recaps but does not change chat or other utility timeouts.
 
-| Key                                               | Type             | Default   | Effect                              |
-| ------------------------------------------------- | ---------------- | --------- | ----------------------------------- |
-| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt. |
-| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.             |
+| Key                                               | Type             | Default   | Effect                                                                                                     |
+| ------------------------------------------------- | ---------------- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| `timeouts.session-title`                          | Positive integer | `15000`   | Milliseconds per Gateway title attempt when unset; one shared deadline when configured.                    |
+| `timeouts.conversation-label`                     | Positive integer | `15000`   | Milliseconds per channel label attempt, such as Telegram DM topic naming. An explicit caller timeout wins. |
+| `agents.defaults.activityRecapTimeoutSeconds`     | Positive integer | `20`      | Seconds per Activity recap attempt.                                                                        |
+| `agents.entries.<id>.activityRecapTimeoutSeconds` | Positive integer | Inherited | Override for one agent.                                                                                    |
+
+By default, a failed title request can retry after the opening reply finishes. Setting `timeouts.session-title` gives setup, model attempts and any wait for the opening reply one shared deadline. If a chat starts with only a link and the reply arrives too late, the Dashboard keeps the opening excerpt instead of generating a title.
+
+Worktree creation waits up to 30 seconds by default, or the configured `session-title` budget plus 5 seconds, up to the platform timer limit. If that wait ends first, the session can still receive its title later. Waiting for a busy project checkout has a [separate limit](/gateway/configuration-reference#operation-timeouts).
+
+Opening a discussion and naming an unnamed automation have [independent waits](/gateway/configuration-reference#operation-timeouts) of 10 and 5 seconds by default. Raising either does not extend the visible browser’s 60-second first-reply limit.
 
 ### Defaults for each run
 
@@ -172,16 +180,18 @@ Without `--merge`, a change that would remove entries is refused unless you pass
 | `preserveThinking`                 | Z.AI only. Keeps earlier reasoning. See [Z.AI](/providers/zai#advanced-configuration).                                                                                                                                |
 
 For direct requests to the [Xiaomi MiMo](/providers/xiaomi#reasoning-models)
-V2.5 and V2.6 text models in the catalog, three settings can override a saved
-`extra_body.reasoning_effort` of `"max"` on both native and custom URLs.
+V2.5 and V2.6 text models in the catalog, the resolved model capabilities
+can limit a saved `extra_body.reasoning_effort` of `"max"` on both native and
+custom URLs.
 
-- With `compat.supportedReasoningEfforts: ["high"]`, OpenClaw keeps `high`
-  if the request would already include it. Otherwise it omits the field.
+- When the declared list excludes `max`, OpenClaw keeps `high` if the
+  list permits it and the request already selected it. Otherwise it omits
+  the field.
 - With an empty list or `compat.supportsReasoningEffort: false`, OpenClaw
   omits the field.
 
-OpenClaw keeps the saved `max`. It applies again when the resolved model's
-`compat` settings no longer declare any of these restrictions.
+OpenClaw keeps the saved `max`. It applies again when the resolved model
+permits it or declares no effort restriction.
 
 Google does not receive `presencePenalty` or `frequencyPenalty`.
 
@@ -216,7 +226,7 @@ A model profile supplies behavior defaults, such as prompt parts and runtime set
 }
 ```
 
-An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error. Changes apply on the next run.
+An agent's own `modelProfile` overrides the default, and `"auto"` restores automatic selection for that agent. Your message, session, and parameter settings still win over the profile. An unknown or incompatible profile is an error, with one exception: when the default names a profile that the run's runtime doesn't support, such as `openclaw/small` for a Codex subagent, that run uses automatic selection instead. Changes apply on the next run.
 
 With automatic selection, models that report at most 20 billion parameters can get `openclaw/small`, a [shorter prompt](/gateway/local-models#small-model-profile). If your model does not report its size, select that profile yourself.
 

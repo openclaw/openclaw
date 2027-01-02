@@ -6,6 +6,7 @@ import { runOutsidePluginRuntimeGenerationScope } from "../plugins/runtime/gener
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { getPreparedSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { PreparedModelRuntimePluginGenerationSupersededError } from "./prepared-model-runtime-admission-errors.js";
 import { assertPreparedModelRuntimeAdmissionCanWait } from "./prepared-model-runtime-admission.js";
 import { getPreparedModelRuntimePolicyConfigReader } from "./prepared-model-runtime-auth.js";
 import {
@@ -364,8 +365,13 @@ async function acquirePreparedModelRuntimeLeaseAttempt(
         (generationAuthorityOwner &&
           (generationAuthorityOwner.needsRefresh || !requestedGenerationIsCurrent)))
     ) {
-      throw new PreparedModelRuntimePublicationSupersededError(
-        `prepared model runtime plugin generation was superseded for ${input.agentDir}`,
+      throw new PreparedModelRuntimePluginGenerationSupersededError(
+        input.agentDir,
+        !generationAuthorityOwner
+          ? "owner_missing"
+          : generationAuthorityOwner.needsRefresh
+            ? "refresh_required"
+            : "generation_mismatch",
       );
     }
 

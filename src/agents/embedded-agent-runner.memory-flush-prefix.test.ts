@@ -29,6 +29,7 @@ it.each([
   "scheduled-personal-plugin",
   "scheduled-unprofiled-write-only",
   "scheduled-different-profile",
+  "before-compaction",
   "overflow",
   "different-model",
   "rate-limited",
@@ -197,7 +198,10 @@ it.each([
         model,
         operatorProfileId: "wire-operator",
         sessionUserProfileId:
-          pluginPlan || arm === "scheduled-different-profile" || arm === "overflow"
+          pluginPlan ||
+          arm === "scheduled-different-profile" ||
+          arm === "before-compaction" ||
+          arm === "overflow"
             ? "wire-session-user"
             : undefined,
         thinkLevel: "off" as const,
@@ -256,7 +260,10 @@ it.each([
         } else {
           const result = await runMemoryFlushIfNeeded({
             cfg: config,
-            ...(arm === "overflow" ? { recoveryContextTokenBudget: 64_000 } : {}),
+            ...(arm === "overflow" || arm === "before-compaction"
+              ? { recoveryContextTokenBudget: 64_000 }
+              : {}),
+            ...(arm === "before-compaction" ? { reuseChatPrompt: true } : {}),
             defaultModel: provider + "/" + model,
             sessionEntry: entry,
             sessionStore: { [sessionKey]: entry },

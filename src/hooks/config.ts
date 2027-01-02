@@ -34,7 +34,13 @@ export function shouldIncludeHook(params: {
 }): boolean {
   const { entry, config } = params;
   const hookConfig = resolveHookConfig(config, entry.metadata?.hookKey ?? entry.hook.name);
-  if (!resolveHookEnableState({ entry, hookConfig }).enabled) {
+  if (
+    !resolveHookEnableState({
+      entry,
+      hookConfig,
+      internalEnabled: config?.hooks?.internal?.enabled,
+    }).enabled
+  ) {
     return false;
   }
 

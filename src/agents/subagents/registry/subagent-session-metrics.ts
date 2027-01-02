@@ -1,7 +1,11 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
+import {
+  subagentStoppedWithGateway,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
+import { isSameSubagentTask } from "./subagent-run-generation.js";
 
 type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt">;
@@ -9,7 +13,11 @@ type SubagentSessionStartRecord = Pick<SubagentRunRecord, "sessionStartedAt"> & 
 type SubagentSessionRuntimeRecord = Pick<SubagentRunRecord, "accumulatedRuntimeMs"> & {
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
-type SubagentSessionStatusRecord = Pick<SubagentRunRecord, "endedReason" | "pauseReason"> & {
+type SubagentSessionStatusRecord = Pick<
+  SubagentRunRecord,
+  "endedReason" | "pauseReason" | "taskRunId" | "swarmRunId"
+> & {
+  collectorCompletion?: Pick<NonNullable<SubagentRunRecord["collectorCompletion"]>, "status">;
   delivery?: Pick<NonNullable<SubagentRunRecord["delivery"]>, "status" | "disposition">;
   execution: Pick<SubagentRunRecord["execution"], "status" | "endedAt" | "outcome">;
 };
@@ -59,6 +67,15 @@ export function resolveSubagentSessionStatus(
       : "done";
 }
 
+export function resolveSubagentVisibleStatus(
+  entry: SubagentSessionStatusRecord | null | undefined,
+) {
+  const status = resolveSubagentSessionStatus(entry);
+  return status === "failed" && subagentStoppedWithGateway(entry?.execution.outcome)
+    ? "interrupted"
+    : status;
+}
+
 export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusRecord): boolean {
   if (!isSubagentPausedByYield(entry)) {
     return false;
@@ -69,11 +86,24 @@ export function isSubagentRunPausedForContinuation(entry: SubagentSessionStatusR
   );
 }
 
+export function resolveSubagentCollectorCompletion(
+  entry: Pick<SubagentRunRecord, "taskRunId" | "swarmRunId" | "collectorCompletion">,
+) {
+  return entry.taskRunId &&
+    entry.swarmRunId &&
+    !isSameSubagentTask({ runId: entry.taskRunId }, { runId: entry.swarmRunId })
+    ? undefined
+    : entry.collectorCompletion;
+}
+
 export function resolveSubagentDisplayStatus(
   entry: SubagentSessionStatusRecord,
   pendingDescendants = 0,
 ): string {
-  const status = resolveSubagentSessionStatus(entry) ?? "done";
+  const status =
+    (entry.execution.endedAt ? resolveSubagentCollectorCompletion(entry)?.status : undefined) ??
+    resolveSubagentVisibleStatus(entry) ??
+    "done";
   const pending = Math.max(0, pendingDescendants);
   const waiting = `waiting on ${pending} ${pending === 1 ? "child" : "children"}`;
   if (isSubagentRunPausedForContinuation(entry)) {

@@ -1,0 +1,18 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: anthropic-modern-output-limit
+extends: openclaw/base
+appliesTo:
+  providers: [anthropic]
+  runtimes: [embedded]
+  tasks: [chat]
+  classes: ["openclaw:anthropic-modern-output-limit"]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          generation:
+            maxOutputTokens: 128000
