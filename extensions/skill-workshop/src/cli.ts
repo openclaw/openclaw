@@ -279,7 +279,7 @@ function registerSkillsWorkshopCommands(skills: Command): void {
   for (const command of workshop.commands) {
     command.option("--agent <id>", AGENT_OPTION_HELP);
   }
-  applyParentDefaultHelpAction(workshop);
+  applyParentDefaultHelpAction(workshop.helpCommand(true));
 }
 
 export function registerSkillWorkshopCli(api: OpenClawPluginApi): void {

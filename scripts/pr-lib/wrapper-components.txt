@@ -405,6 +405,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-effect-receipt.ts
 src/agents/tool-error-summary.ts
 src/agents/tool-input-error.ts
 src/agents/tool-operation-identity.ts
@@ -527,6 +528,7 @@ src/infra/database-engine/sqlite-memory-search-fragments.ts
 src/infra/database-engine/sqlite-memory-vector-schema.ts
 src/infra/database-engine/sqlite-search-schema.ts
 src/infra/database-engine/sqlite-store-inspection.ts
+src/infra/database-engine/sqlite-vector-query.ts
 src/infra/database-engine/sqlite-vector-subprocess.ts
 src/infra/database-engine/sqlite-vector-types.ts
 src/infra/database-engine/sqlite-vector.ts
@@ -535,6 +537,7 @@ src/infra/database-engine/vector-contract.ts
 src/infra/doctor-progress.ts
 src/infra/format-time/format-duration.ts
 src/infra/gateway-shutdown-budget.ts
+src/infra/postgres-application-name.ts
 src/infra/postgres-sync/bridge-prestart.ts
 src/infra/postgres-sync/connection.ts
 src/infra/postgres-sync/idle-bridges.ts
@@ -1124,6 +1127,7 @@ src/infra/agent-run-usage.ts
 src/infra/approval-resolution-ref.ts
 src/infra/backoff.ts
 src/infra/backup-audit-paths.ts
+src/infra/backup-scratch-listing.ts
 src/infra/backup-scratch.ts
 src/infra/backup-volatile-filter.ts
 src/infra/boundary-file-read.ts
@@ -1689,6 +1693,7 @@ src/infra/wsl.ts
 src/infra/zstd-codec.ts
 src/logger.ts
 src/logging/config.ts
+src/logging/console-stdio-transport.ts
 src/logging/console.ts
 src/logging/diagnostic-cpu-profile.ts
 src/logging/diagnostic-heap-profile.ts
@@ -2249,6 +2254,7 @@ src/shared/dot-path.ts
 src/shared/effect-authority.ts
 src/shared/env-var-candidates.ts
 src/shared/fast-mode.ts
+src/shared/fnv1a.ts
 src/shared/freebsd-process-identity-native.ts
 src/shared/freebsd-process-identity.ts
 src/shared/gateway-edge-auth-headers.ts

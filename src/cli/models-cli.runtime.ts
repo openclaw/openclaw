@@ -21,6 +21,8 @@ type GlobalOnlyModelCommandName =
   | "aliases add"
   | "aliases remove"
   | "refresh"
+  | "fallbacks"
+  | "image-fallbacks"
   | `${"fallbacks" | "image-fallbacks"} ${"add" | "remove" | "clear" | "list"}`;
 
 export function rejectAgentScopedModelCommand(

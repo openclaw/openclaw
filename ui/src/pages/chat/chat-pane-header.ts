@@ -469,7 +469,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const branchQuery = this.state ? getChatBranchesQueryState(this.state) : undefined;
     const hasVersions =
       branchQuery?.status === "ready"
-        ? displayedChatSessionBranches(this.state!).length > 1
+        ? displayedChatSessionBranches(this.state!).some((tip) => !tip.active)
         : cachedChrome?.hasVersions || undefined;
     if (!catalog && row && !cachedPending && this.state?.client?.recoveryScopeReady) {
       this.cacheSessionState({

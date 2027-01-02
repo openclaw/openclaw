@@ -24,6 +24,7 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { invalidateLoggingConfigCache, readLoggingConfig } from "./config.js";
+import { flushConsoleStdioTransport } from "./console-stdio-transport.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { type LogLevel, isLogLevelEnabled, levelToMinLevel, normalizeLogLevel } from "./levels.js";
 import {
@@ -662,6 +663,7 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
 
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
+  await flushConsoleStdioTransport();
 }
 
 export async function retireFileLogForStateRemoval(

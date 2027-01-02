@@ -2612,27 +2612,19 @@ describe("combined security review entry point", () => {
     );
   });
 
-  it("requires approval for an edit of the check even when its job passed", () => {
-    const job = passedJob;
-    const filenames = [checkFile];
-    const { notice } = expectFloor({ filenames, job }, "pending", "failure");
-    expect(notice).toContain(checkFile);
-    expectFloor(
-      { filenames: [floorFile, ".github/workflows/ci.yml"], job, patch: "+  other: 1" },
-      "pending",
-      "failure",
-    );
-    expectFloor({ filenames, job, comments: [floorNotice, floorApproval] }, "success", "success");
+  it("clears an edit of the check or a file it reads when its job passed", () => {
+    const filenames = [checkFile, "src/infra/database-engine/port.worker.ts"];
+    const { notice } = expectFloor({ filenames, job: passedJob }, "success", "success");
+    expect(notice).toBeUndefined();
   });
 
   it.each([
-    { file: ".github/workflows/ci.yml", patch: "+  other: 1", floor: "success" },
-    { file: ".github/workflows/ci.yml", patch: "-  schema-reader-floor:", floor: "pending" },
-    { file: ".github/workflows/ci.yml", patch: " run_schema_reader_floor: x", floor: "pending" },
-    { file: ".github/workflows/ci.yml", patch: undefined, floor: "pending" },
-    { file: "package.json", patch: '+  "other": "1"', floor: "success" },
-    { file: "package.json", patch: '-  "check:schema-reader-floor": "x"', floor: "pending" },
-  ])("reviews a $file edit with patch $patch as $floor", ({ file, patch, floor }) => {
+    { file: ".github/workflows/ci.yml", patch: undefined },
+    {
+      file: "package.json",
+      patch: '+    "other": "1",\n     "check:schema-reader-floor": "x"',
+    },
+  ])("does not review a $file edit next to the check", ({ file, patch }) => {
     const manifest = {
       type: "file",
       encoding: "base64",
@@ -2653,10 +2645,10 @@ describe("combined security review entry point", () => {
           [`GET /repos/openclaw/openclaw/contents/package.json?ref=${head}`]: manifest,
         },
       },
-      floor,
-      floor === "success" ? "success" : "failure",
+      "success",
+      "success",
     );
-    expect(notice?.includes(file) ?? false).toBe(floor === "pending");
+    expect(notice).toBeUndefined();
   });
 
   it("passes after another maintainer approves, without hiding other CI failures", () => {

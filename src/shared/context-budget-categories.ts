@@ -84,7 +84,7 @@ function toolGroups(
 
 export function buildContextBudgetCategories(
   report: SessionSystemPromptReport,
-  used: number,
+  used: number | undefined,
 ): ContextCategory[] {
   const groups = new Map<string, ContextGroup>();
   for (const file of report.injectedWorkspaceFiles) {
@@ -127,7 +127,7 @@ export function buildContextBudgetCategories(
   return [
     {
       id: "messages",
-      tokens: fileChars === null || fixed > used ? null : used - fixed,
+      tokens: used === undefined || fileChars === null || fixed > used ? null : used - fixed,
       entries: [],
     },
     {

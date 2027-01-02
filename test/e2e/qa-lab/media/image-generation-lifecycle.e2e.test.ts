@@ -113,7 +113,7 @@ function configureImageProvider(
   return config;
 }
 
-async function startSilentModel(silentCompletion: boolean) {
+async function startSilentModel(silentCompletions: number) {
   const held = new Set<ServerResponse>();
   let completions = 0;
   const server = createServer((request, response) => {
@@ -131,7 +131,7 @@ async function startSilentModel(silentCompletion: boolean) {
       }
       if (!body.includes('"tools"')) {
         say("Lighthouse");
-      } else if (completion && !silentCompletion) {
+      } else if (completion && completions > silentCompletions) {
         say(COMPLETION_TEXT);
       } else if (completion || body.includes("function_call_output")) {
         held.add(response);
@@ -293,14 +293,14 @@ describe("image generation task lifecycle through QA-channel", () => {
   }, 180_000);
 
   it.each([
-    { name: "the picture and the reply to it", refuse: false, silentCompletion: false },
-    { name: "one failure when nothing worked", refuse: true, silentCompletion: true },
+    { name: "the picture and the reply to it", refuse: false, silentCompletions: 0 },
+    { name: "one reply about a failed picture", refuse: true, silentCompletions: 2 },
   ])(
     "sends $name after the model goes silent",
-    async ({ refuse, silentCompletion }) => {
+    async ({ refuse, silentCompletions }) => {
       const imageProvider = await startControlledImageProvider();
       fixture.track(() => imageProvider.stop());
-      const model = await startSilentModel(silentCompletion);
+      const model = await startSilentModel(silentCompletions);
       fixture.track(() => model.stop());
       const { state, transport, gateway } = await fixture.start({
         primaryModel: MODEL_REF,
@@ -324,8 +324,7 @@ describe("image generation task lifecycle through QA-channel", () => {
             (message) => message.direction === "outbound" && message.conversation.id === group.id,
           );
         return {
-          failures: messages.filter((message) => message.text.includes("stopped responding"))
-            .length,
+          failures: messages.filter((message) => message.text.includes("AI service")).length,
           pictures: messages.flatMap((message) => message.attachments ?? []).length,
           replies: messages.filter((message) => message.text.includes(COMPLETION_TEXT)).length,
         };
@@ -353,14 +352,10 @@ describe("image generation task lifecycle through QA-channel", () => {
       await waitFor(() => expect(model.completions()).toBeGreaterThan(0), 60_000);
       expect(readChat().failures).toBe(0);
       await waitFor(
-        () =>
-          expect(readChat()).toEqual(
-            refuse
-              ? { failures: 1, pictures: 0, replies: 0 }
-              : { failures: 0, pictures: 1, replies: 1 },
-          ),
+        () => expect(readChat()).toEqual({ failures: 0, pictures: refuse ? 0 : 1, replies: 1 }),
         60_000,
       );
+      expect(model.completions()).toBe(silentCompletions + 1);
     },
     180_000,
   );

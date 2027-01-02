@@ -33,66 +33,79 @@ const qaLabFiles = [
   "extensions/qa-lab/src/session-host-command-state.real-gateway.e2e.test.ts",
   "extensions/qa-lab/src/control-ui-openclaw-delegation.real-gateway.e2e.test.ts",
 ] as const;
-const serialGatewayFiles =
-  `automation-session-queue browser-dictation-recovery browser-pair-code browser-talk-end-detach chat-fork-seq chat-github-tool-surface chat-provider-failure-cause chat-send-again chat-send-leaf-ancestor chat-session-file-names chat-steer-deferred-custody chat-stop-external-run chat-steer-send-now chat-video-original chat-yield-pending-reply deepseek-search desktop-resize gateway-fresh-visit guest-owner-filter hidden-home-landing labs-graduation new-session-personal-recents plugin-inline-view session-management.new-nested theme-startup template-upload`
-    .split(/\s+/u)
-    .concat(
-      "chat-attachment-reconnect",
-      "control-ui-plugin-cookie",
-      "control-ui-tracing",
-      "required-human-action",
-      "model-provider-remove-offline",
-      "model-setup-agent",
-      "provider-browser-login-first-model",
-      "provider-browser-login-leave",
-      "subagent-recovery",
-    )
-    .map((name) => `ui/src/e2e/${name}.real-gateway.e2e.test.ts`)
-    .concat("ui/src/e2e/mcp-app-conformance.e2e.test.ts");
-const sharedSerialGatewayFiles = [
+const sharedSerialGatewayFiles = new Set([
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
   "ui/src/e2e/slack-inline-identity.e2e.test.ts",
-];
-const realGatewayFiles = `activity-run-inspector.real-gateway agent-file-lifecycle.real-gateway
-  background-work.real-gateway chat-collaborator-scroll.real-gateway chat-html-publication.real-gateway
-  chat-completed-assistant.real-gateway chat-daybreak.real-gateway chat-html-csp.real-gateway
-  chat-session-companion-private.real-gateway config-form.real-gateway quiet-automations.real-gateway
-  chat-agent-avatar.real-gateway chat-composer-websearch-kill-switch.real-gateway
-  chat-context-ring.real-gateway
-  chat-flow.catalog-bootstrap chat-loading-performance.real-gateway chat-project-media.real-gateway
-  chat-managed-media-order.real-gateway chat-session-diff-folding.real-gateway
-  chat-tts-supplement.real-gateway
-  chat-reconnect-continuity.real-gateway chat-stop-finished-run.real-gateway
-  chat-stop-long-turn.real-gateway chat-stop-compaction.real-gateway
-  chat-thinking-metadata.real-gateway chat-widget-sandbox.real-gateway
-  chat-file-citations.real-gateway
-  chat-incognito-send.real-gateway chat-new-command-text.real-gateway
-  chat-new-session-readers.real-gateway
-  chat-stop-owned-exec.real-gateway chat-wait-clock.real-gateway
-  command-palette-catalog.real-gateway command-palette-search.real-gateway
-  control-ui-auth-transports cron-duration-save.real-gateway cron-human-owner.real-gateway
-  device-alias-rename.real-gateway device-platform-family.real-gateway logs-lifecycle model-api-keys.real-gateway
-  model-catalog-partial-refresh.real-gateway model-connection-check.real-gateway
-  model-add-provider-to-chat.real-gateway
-  model-key-save-check.real-gateway
-  model-provider-auth-order.real-gateway
-  model-provider-disconnect.real-gateway
-  model-provider-remove-in-use.real-gateway
-  model-picker-search.real-gateway
-  model-setup-provider-errors.real-gateway profile-page.real-gateway
-  provider-browser-login.real-gateway quota-reset-status.real-gateway
-  session-progress-hovercard.real-gateway session-roster-request-rate.real-gateway
-  session-pr-reader-lifetime.real-gateway sidebar-running-counts.real-gateway task-pull-requests.real-gateway
-  skill-workshop-plugin-enable.real-gateway
-  stale-build-recovery.production
-  unknown-route.real-gateway usage-sessions-owner-attribution worker-initial-setup.real-gateway`
-  .split(/\s+/u)
-  .map((name) => `ui/src/e2e/${name}.e2e.test.ts`)
-  .concat(qaLabFiles, serialGatewayFiles, sharedSerialGatewayFiles, workboardFile);
+]);
 const mcpFile = "ui/src/e2e/mcp-app-conformance.e2e.test.ts";
+const serialGatewayFiles = [
+  "ui/src/e2e/agent-create-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/automation-notes.real-gateway.e2e.test.ts",
+  "ui/src/e2e/automation-session-queue.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-dictation-recovery.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-pair-code.real-gateway.e2e.test.ts",
+  "ui/src/e2e/browser-talk-end-detach.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-attachment-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-fork-seq.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-github-tool-surface.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-provider-failure-cause.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-queue-control.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-send-again.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-send-leaf-ancestor.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-session-file-names.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-steer-deferred-custody.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-steer-send-now.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-stop-external-run.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-video-original.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-yield-pending-reply.real-gateway.e2e.test.ts",
+  "ui/src/e2e/config-patch-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/control-ui-plugin-cookie.real-gateway.e2e.test.ts",
+  "ui/src/e2e/control-ui-tracing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/deepseek-search.real-gateway.e2e.test.ts",
+  "ui/src/e2e/desktop-resize.real-gateway.e2e.test.ts",
+  "ui/src/e2e/dm-access-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/gateway-fresh-visit.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-owner-filter.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
+  "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/hidden-home-landing.real-gateway.e2e.test.ts",
+  "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
+  "ui/src/e2e/labs-graduation.real-gateway.e2e.test.ts",
+  "ui/src/e2e/mcp-app-conformance.e2e.test.ts",
+  "ui/src/e2e/model-provider-remove-offline.real-gateway.e2e.test.ts",
+  "ui/src/e2e/model-setup-agent.real-gateway.e2e.test.ts",
+  "ui/src/e2e/new-session-personal-recents.real-gateway.e2e.test.ts",
+  "ui/src/e2e/new-session-worker-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/organize-reconnect.real-gateway.e2e.test.ts",
+  "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",
+  "ui/src/e2e/provider-browser-login-first-model.real-gateway.e2e.test.ts",
+  "ui/src/e2e/provider-browser-login-leave.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
+  "ui/src/e2e/session-management.new-nested.real-gateway.e2e.test.ts",
+  "ui/src/e2e/slack-inline-identity.e2e.test.ts",
+  "ui/src/e2e/subagent-recovery.real-gateway.e2e.test.ts",
+  "ui/src/e2e/template-upload.real-gateway.e2e.test.ts",
+  "ui/src/e2e/theme-startup.real-gateway.e2e.test.ts",
+];
+const realGatewayFiles = fs
+  .globSync("ui/src/**/*.real-gateway.e2e.test.{ts,tsx}", { cwd: repoRoot })
+  .map((file) => file.replaceAll("\\", "/"))
+  .concat(
+    qaLabFiles,
+    mcpFile,
+    workboardFile,
+    "ui/src/e2e/chat-flow.catalog-bootstrap.e2e.test.ts",
+    "ui/src/e2e/control-ui-auth-transports.e2e.test.ts",
+    "ui/src/e2e/logs-lifecycle.e2e.test.ts",
+    "ui/src/e2e/slack-inline-identity.e2e.test.ts",
+    "ui/src/e2e/stale-build-recovery.production.e2e.test.ts",
+    "ui/src/e2e/usage-sessions-owner-attribution.e2e.test.ts",
+  );
+const parallelGatewayFiles = realGatewayFiles.filter((file) => !serialGatewayFiles.includes(file));
 const builtGatewayFile = "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts";
 const prebuiltBuildInfo = { buildId: "prepared-ui-build", version: "2026.9.23" };
 const lease = (removed: boolean, closed = true) => [
@@ -539,25 +552,22 @@ describe("Control UI E2E resource ownership", () => {
         expect(result.rootWorkers).toBe(workers);
       }
       expect(result.files.filter((entry) => entry.phase === 1)).toEqual(
-        [
-          ...serialGatewayFiles.map((file) => ({
+        serialGatewayFiles
+          .map((file) => ({
             file,
-            project: "ui-e2e-serial-standalone",
+            project: sharedSerialGatewayFiles.has(file)
+              ? "ui-e2e-serial"
+              : "ui-e2e-serial-standalone",
             phase: 1,
             workers: 1,
             fileParallelism: false,
-          })),
-          ...sharedSerialGatewayFiles.map((file) => ({
-            file,
-            project: "ui-e2e-serial",
-            phase: 1,
-            workers: 1,
-            fileParallelism: false,
-          })),
-        ].toSorted((left, right) => left.file.localeCompare(right.file)),
+          }))
+          .toSorted((left, right) => left.file.localeCompare(right.file)),
       );
       const parallel = result.files.filter((entry) => entry.phase === 2);
-      expect(parallel).toHaveLength(68);
+      expect(parallel.map((entry) => entry.file).toSorted()).toEqual(
+        parallelGatewayFiles.toSorted(),
+      );
       expect(parallel.every((entry) => entry.fileParallelism)).toBe(true);
       expect(parallel.every((entry) => entry.workers === result.rootWorkers)).toBe(true);
       for (const entry of parallel) {

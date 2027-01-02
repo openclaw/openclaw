@@ -114,6 +114,56 @@ function mixedMatrixCandidate(workflow = matrixWorkflow) {
 }
 
 describePosix("explicit prior-CI admin landing", () => {
+  it.each([
+    "valid",
+    "status-not-required",
+    "status-node",
+    "status-creator",
+    "status-repository",
+    "status-head",
+    "status-pr",
+    "status-context",
+    "status-state",
+    "guard-actor",
+    "wrong-status-id",
+    "duplicate-status",
+    "wrong-app-check",
+    "failed-check",
+  ])("binds an app-required protected status: %s", (fault) => {
+    const f = preExistingCandidate();
+    const state = f.state();
+    const context = "openclaw/schema-floor-review";
+    state.restContexts.push(context);
+    state.priorCi.missingCheck = context;
+    state.priorCi.security.fault = fault;
+    if (fault === "wrong-app-check" || fault === "failed-check") {
+      state.priorCi.nativeResultApp = fault === "wrong-app-check" ? 99 : 15368;
+      state.priorCi.nativeChecks = [
+        {
+          name: context,
+          kind: "check",
+          required: true,
+          state: fault === "failed-check" ? "failure" : "success",
+        },
+      ];
+    }
+    f.save(state);
+    if (fault === "valid") {
+      expectResult(f, f.adminPriorCi(f.path), undefined, 1);
+      expect(f.record().priorCiAdmin.securityReview.requiredStatuses).toEqual([
+        { context, appId: 15368, statusId: 805, nodeId: "SC_805" },
+      ]);
+    } else {
+      const message =
+        fault === "duplicate-status"
+          ? "duplicate"
+          : fault.endsWith("-check")
+            ? "other required checks"
+            : "required status";
+      expectResult(f, f.verifyPriorCi(f.path), message);
+      expectNoIntent(f);
+    }
+  });
   it.each(["success", "failure", "cancelled", "skipped", null])(
     "keeps the independent push gate enforced when its conclusion is %s",
     (conclusion) => {

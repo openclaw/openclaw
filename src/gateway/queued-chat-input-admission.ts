@@ -5,6 +5,7 @@ import type { SessionPendingInputRow } from "../config/sessions/session-pending-
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { GatewayClient } from "./server-methods/client-types.js";
 
 type QueuedChatInputTarget = {
   agentId: string;
@@ -24,6 +25,7 @@ type QueuedChatInputAdmission = {
   requestFingerprint: string;
   onAdmitted?: () => void;
   stopQueuedInput?: (assertCurrent: () => void) => Promise<boolean>;
+  isInputPaused?: () => boolean;
   requesterProfile?: PreparedRequesterProfile;
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
@@ -38,16 +40,27 @@ export function readQueuedChatInputAdmission(runId: string): QueuedChatInputAdmi
   return current?.target.runId === runId ? current : undefined;
 }
 
+export function isReplayedUserInput(runId: string, client: GatewayClient | null | undefined) {
+  const waiting = readQueuedChatInputAdmission(runId);
+  return (
+    waiting?.recoverQueuedInput !== undefined &&
+    waiting.operatorAuthority !== undefined &&
+    waiting.operatorAuthority === client?.internal?.operatorRunAuthority &&
+    client.internal.agentToolCaller === undefined
+  );
+}
+
 type QueuePause = Pick<SessionEntry, "queuePausedAt" | "queuePausedFor">;
+
+export const SENDER_WITHOUT_PROFILE = "";
 
 export function isInputPaused(
   pause: QueuePause | undefined,
   acceptedAt: number | undefined,
-  profileId: string | undefined,
+  profileId = SENDER_WITHOUT_PROFILE,
 ): boolean {
-  const personal = pause?.queuePausedFor ?? {};
-  const pausedAt = profileId ? [personal[profileId] ?? 0] : Object.values(personal);
-  return acceptedAt !== undefined && acceptedAt <= Math.max(pause?.queuePausedAt ?? 0, ...pausedAt);
+  const pausedAt = Math.max(pause?.queuePausedAt ?? 0, pause?.queuePausedFor?.[profileId] ?? 0);
+  return acceptedAt !== undefined && acceptedAt <= pausedAt;
 }
 
 export function isRestoredInputPaused(runId: string, pause: QueuePause | undefined): boolean {

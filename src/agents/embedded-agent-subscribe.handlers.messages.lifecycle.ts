@@ -124,6 +124,7 @@ export function handleMessageEnd(
     ctx.state.deterministicApprovalPromptPending = false;
     ctx.state.deterministicApprovalPromptSent = false;
     ctx.state.currentSourceMessagingToolSentTexts.length = 0;
+    ctx.state.currentSourceSentMedia.length = 0;
     ctx.state.lastAssistant = undefined;
     return;
   }
