@@ -2166,6 +2166,13 @@ describe("check-workflows", () => {
           symlinkSync(path.join(caller, "removed"), path.join(stale, "python"));
           expect(overrides({ language_version: "python3.14" })).toBe(warmed);
           expect(overrides({ language_version: "python3.13" })).toMatch(/^private /u);
+          const inactiveAlias = path.join(stale, "python3");
+          symlinkSync("python3.13", inactiveAlias);
+          expect(overrides({ language_version: "python3.14" })).toBe(warmed);
+          rmSync(inactiveAlias);
+          symlinkSync("missing-tool", inactiveAlias);
+          expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);
+          rmSync(inactiveAlias);
           const unknownBin = path.join(stale, "other");
           symlinkSync("gone", unknownBin);
           expect(overrides({ language_version: "python3.14" })).toMatch(/^private /u);

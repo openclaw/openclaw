@@ -1118,7 +1118,7 @@ function protectedVenvLink(checkout: string, file: string, interrupted: boolean)
   const link = readlinkSync(file);
   if (
     interrupted &&
-    (isAbsolute(link) || link === basename(link)) &&
+    (isAbsolute(link) || pythonLauncher.test(link)) &&
     !statSync(file, { throwIfNoEntry: false })
   ) {
     return true;
