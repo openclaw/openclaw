@@ -645,7 +645,7 @@ describe("registered harness input attachment preparation", () => {
   );
 
   it.each([true, false])(
-    "settles attribution before builtin transcript hooks only when registered (%s)",
+    "starts a builtin attempt without waiting for attribution (transcript hook registered: %s)",
     async (registered) => {
       const enteredGate = createEnteredGate();
       const { beforeWrite, recorder } = createAttributionRecorder(registered);
@@ -666,17 +666,8 @@ describe("registered harness input attachment preparation", () => {
         awaitSessionDiffBaseline: capture,
       });
       try {
-        if (registered) {
-          await enteredGate.waitForEntry(
-            pending,
-            "Builtin transcript hook ran before workspace attribution",
-          );
-          expect(beforeWrite).not.toHaveBeenCalled();
-          expect(runAttempt).not.toHaveBeenCalled();
-          enteredGate.release();
-        }
         await expect(pending).resolves.toMatchObject({ terminal: { kind: "ok" } });
-        expect(capture).toHaveBeenCalledTimes(registered ? 1 : 0);
+        expect(capture).not.toHaveBeenCalled();
         expect(beforeWrite).toHaveBeenCalledTimes(registered ? 1 : 0);
         expect(recorder.getAdmissionReceipt()).toBeDefined();
         expect(runAttempt).toHaveBeenCalledOnce();
