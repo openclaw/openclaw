@@ -860,6 +860,9 @@ class MainViewModel internal constructor(
   val chatGoalChanges: StateFlow<Map<String, ChatGoalChange>> = runtimeState(initial = emptyMap()) { it.chat.goalChanges.bySession }
   internal val chatTaskProgress = ChatTaskProgressVisibility(prefs.chatTaskProgressVisible, prefs::setChatTaskProgressVisible)
   val chatSessions: StateFlow<List<ChatSessionEntry>> = runtimeState(initial = emptyList()) { it.chat.sessions }
+
+  internal fun localChatKeys(candidates: Set<String>): Flow<Set<String>> = ensureRuntime().chat.localChatKeys(candidates)
+
   internal val chatSubagents: StateFlow<ChatSubagentRoster?> = runtimeState(initial = null) { it.chat.subagents }
   val chatSwarmGroups: StateFlow<List<ChatSwarmGroup>> = runtimeState(initial = emptyList()) { it.chat.swarmGroups }
   val chatSessionBranches: StateFlow<List<SessionBranch>> = runtimeState(initial = emptyList()) { it.chat.sessionBranches }

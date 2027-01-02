@@ -575,6 +575,7 @@ class ChatControllerOutboxTest {
       assertTrue(chat.openLocalChat("scout"))
       advanceUntilIdle()
       assertTrue(chat.sessionKey.value.startsWith("agent:scout:"))
+      assertEquals("", outbox.chatOrigin(chat.sessionKey.value))
       assertTrue(chat.openLocalChat("main"))
       advanceUntilIdle()
       assertTrue(gateway.createdChats.isEmpty())
@@ -585,6 +586,7 @@ class ChatControllerOutboxTest {
       assertEquals(listOf(key), gateway.sentSessionKeys)
       val created = gateway.createdChats.single()
       assertEquals(listOf(key, "main"), listOf("key", "parentSessionKey").map { (created[it] as JsonPrimitive).content })
+      assertNull(outbox.chatOrigin(key))
     }
 
   @Test

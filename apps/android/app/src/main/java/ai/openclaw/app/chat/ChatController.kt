@@ -2925,6 +2925,9 @@ class ChatController internal constructor(
   )
 
   private var newChatOrigin: NewChatOrigin? = null
+  private var newChatOriginWrite: Job? = null
+
+  internal fun localChatKeys(candidates: Set<String>) = commandOutbox.localChatKeys(candidates)
 
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
@@ -2962,9 +2965,15 @@ class ChatController internal constructor(
       val gateway = currentCacheScope()
       if (gateway == null || _isCreatingSession.value) return false
       val key = newLocalChatKey(agentId)
-      newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }?.let { origin ->
-        scope.launch { runCatchingCancellable { commandOutbox.rememberChatOrigin(key, commandOutbox.chatOrigin(origin.sessionKey) ?: origin.sessionKey) } }
-      }
+      val origin = newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }
+      val previous = newChatOriginWrite
+      newChatOriginWrite =
+        scope.launch {
+          previous?.join()
+          runCatchingCancellable {
+            commandOutbox.rememberChatOrigin(key, origin?.let { commandOutbox.chatOrigin(it.sessionKey) ?: it.sessionKey }.orEmpty())
+          }
+        }
       val connected = captureRequestLease(gateway) != null
       val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
       newChatFocusGeneration = chatSelectionGeneration.value
@@ -2983,7 +2992,9 @@ class ChatController internal constructor(
   ): Boolean {
     if (!isLocalChatKey(sessionKey)) return true
     return runCatchingCancellable {
+      newChatOriginWrite?.join()
       val parent = commandOutbox.chatOrigin(sessionKey) ?: return true
+      if (parent.isEmpty()) return true
       val lease = captureRequestLease(gatewayScope) ?: return false
       if (!isSessionModelSelectionLocked(sessionSettingsKey(parent, gatewayScope, agentId))) {
         val params =
@@ -3477,6 +3488,7 @@ class ChatController internal constructor(
           }
         }
       val resolution = parseSessionSettingsPatchResolution(response, settingsKey.sessionKey)
+      if (isLocalChatKey(settingsKey.sessionKey)) runCatchingCancellable { commandOutbox.forgetChatOrigin(settingsKey.sessionKey) }
       succeeded = true
       if (change is SessionSettingsChange.Model) change.ref?.let(recordModelRecent)
       var acknowledgedEntry: ChatSessionEntry? = null
@@ -7897,6 +7909,7 @@ class ChatController internal constructor(
 
           else -> renameLease.request("chat.send", params)
         }
+      if (isLocalChatKey(sessionKey)) runCatchingCancellable { commandOutbox.forgetChatOrigin(sessionKey) }
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 

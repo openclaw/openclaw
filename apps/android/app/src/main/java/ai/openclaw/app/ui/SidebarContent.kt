@@ -42,6 +42,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -147,7 +148,7 @@ internal fun OpenClawSidebar(
   val pinnedSessions = recentPresentation.pinned
   val attachmentDrafts by viewModel.chatComposerState.attachments.collectAsState()
   val textDrafts = viewModel.chatComposerState.textDrafts
-  val localDrafts =
+  val draftOwners =
     if (visible && gatewayStableId != null) {
       (textDrafts.ownersNewestFirst() + attachmentDrafts.keys)
         .distinct()
@@ -155,17 +156,23 @@ internal fun OpenClawSidebar(
           owner.routingVerified && owner.gatewayStableId == gatewayStableId && owner.agentId == (selectedAgentId ?: defaultAgentId) &&
             isLocalChatKey(owner.sessionKey) && owner.sessionKey !in liveSessionsByKey && owner.sessionKey !in catalogSessionKeys &&
             (textDrafts[owner].isNotEmpty() || attachmentDrafts[owner].orEmpty().isNotEmpty())
-        }.map { owner ->
-          val title = textDrafts[owner].trim().ifEmpty { attachmentDrafts[owner]?.firstOrNull()?.fileName.orEmpty() }
-          ChatSessionEntry(
-            key = owner.sessionKey,
-            ownerAgentId = owner.agentId,
-            updatedAtMs = null,
-            localFallbackTitle = title.substringBefore('\n').takeUtf16Safe(96).ifEmpty { nativeString("New chat") },
-          )
         }
     } else {
       emptyList()
+    }
+  val candidateKeys = draftOwners.mapTo(mutableSetOf()) { it.sessionKey }
+  val localChatKeys by produceState(emptySet<String>(), candidateKeys) {
+    if (candidateKeys.isEmpty()) value = emptySet() else viewModel.localChatKeys(candidateKeys).collect { value = it }
+  }
+  val localDrafts =
+    draftOwners.filter { it.sessionKey in localChatKeys }.map { owner ->
+      val title = textDrafts[owner].trim().ifEmpty { attachmentDrafts[owner]?.firstOrNull()?.fileName.orEmpty() }
+      ChatSessionEntry(
+        key = owner.sessionKey,
+        ownerAgentId = owner.agentId,
+        updatedAtMs = null,
+        localFallbackTitle = title.substringBefore('\n').takeUtf16Safe(96).ifEmpty { nativeString("New chat") },
+      )
     }
   val recentRows = localDrafts + recentPresentation.recent
   val groupsByName = recentPresentation.groups.associateBy { it.name }
@@ -198,7 +205,7 @@ internal fun OpenClawSidebar(
       needsDecision = request != null || session.declaresAttention(sessionNowMs),
       selected = session.key == activeSessionKey,
       onClick = { onSelectSession(session) },
-      onOpenActions = { onOpenSessionActions(session) },
+      onOpenActions = if (session.key in liveSessionsByKey) ({ onOpenSessionActions(session) }) else null,
       depth = depth,
       children =
         SidebarSessionChildren(
