@@ -106,6 +106,7 @@ export type TransportDropScenario = {
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
   providerRetryMaxRetries?: number;
+  providerRetryMaxWindowMs?: number;
   providerRequestTimeoutExplicit?: boolean;
   runTimeoutMs?: number;
   replayState?: EmbeddedRunReplayState;
@@ -328,6 +329,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
+    providerRetryMaxWindowMs: scenario.providerRetryMaxWindowMs,
     providerRetryMaxRetries:
       scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
     providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,

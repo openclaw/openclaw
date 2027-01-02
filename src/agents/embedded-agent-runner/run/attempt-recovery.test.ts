@@ -1390,6 +1390,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       expect((await countRequests({ ...scenario, providerRetryMaxRetries: 4 })).requests).toBe(5);
     });
 
+    it("keeps the ordinary retries after a request timeout when only the retry window is set", async () => {
+      const scenario = { ...requestTimedOut, providerRetryMaxWindowMs: 60_000 };
+      expect((await countRequests(scenario)).requests).toBe(9);
+    });
+
     it.each<[string, TransportDropScenario]>([
       ...unsettledBatches,
       [

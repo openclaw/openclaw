@@ -767,7 +767,9 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
-      idleTimedOut: didModelStaySilent(attempt),
+      idleTimedOut:
+        idleTimedOut ||
+        (attempt.providerRetryMaxWindowMs === undefined && didModelStaySilent(attempt)),
       providerAnswered,
       failoverEligible:
         !(modelWentSilent && commandStillRunning) &&
