@@ -5105,6 +5105,10 @@ extension TalkModeManager {
             speechGeneration: speechGeneration)
     }
 
+    func _test_queuedSpeechSegmentCount() -> Int {
+        self.incrementalSpeechQueue.count
+    }
+
     func _test_hasIncrementalSpeechOwnership() -> Bool {
         self.incrementalSpeechActive || self.incrementalSpeechTask != nil
     }

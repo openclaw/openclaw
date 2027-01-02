@@ -103,25 +103,25 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 let runID = try await requests.runID()
                 player.holdsPlayback = true
                 var sequence = 0
-                func stream(_ text: String, until reached: () -> Bool) async throws {
+                func stream(_ text: String, state: String = "delta", until reached: () -> Bool) async throws {
                     let deadline = ContinuousClock.now + .seconds(5)
                     while !reached(), ContinuousClock.now < deadline {
                         sequence += 1
                         try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                            runID: runID, state: "delta", text: text, sequence: sequence)))
+                            runID: runID, state: state, text: text, sequence: sequence)))
                         try await Task.sleep(for: .milliseconds(20))
                     }
                 }
                 let first = "The list is fixed."
                 let second = "\(first) I also sorted it."
-                let full = "\(second) Nothing is missing. All done."
+                let third = "\(second) Nothing is missing."
                 try await stream("\(first) I also") { !player.payloads.isEmpty }
                 XCTAssertEqual(synthesizer.texts, [first], "The first sentence must not wait for the whole reply")
-                try await stream("\(second) Nothing") { synthesizer.texts.count > 1 }
-                try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                    runID: runID, state: "delta", text: "\(second) Nothing is missing. All", sequence: sequence + 1)))
-                try socket.emitReceiveSuccess(.data(Self.finalEvent(
-                    runID: runID, text: full, sequence: sequence + 2)))
+                try await stream("\(second) Nothing") { synthesizer.texts.count == 2 }
+                try await stream("\(third) All") { manager._test_queuedSpeechSegmentCount() == 2 }
+                try await stream("\(third) All done.", state: "final") {
+                    manager._test_queuedSpeechSegmentCount() == 3
+                }
                 XCTAssertEqual(player.payloads.count, 1)
                 player.releasePlayback()
             case .stop:
