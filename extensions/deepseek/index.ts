@@ -36,6 +36,10 @@ export default defineSingleProviderPluginEntry({
           ctx,
           providerId: PROVIDER_ID,
           discoveryMode: "strict",
+          // The provider docs tell a proxy user to set models.providers.deepseek.baseUrl, so live
+          // discovery has to read it; otherwise the manifest URL silently wins and the configured
+          // proxy is bypassed.
+          allowExplicitBaseUrl: true,
           buildProvider: buildDeepSeekProvider,
           manifestModelDefaults: ctx.manifestModelDefaults,
         });
