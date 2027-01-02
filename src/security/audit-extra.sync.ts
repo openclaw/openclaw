@@ -39,13 +39,14 @@ import {
 import { listEffectiveGroupRouteBindings } from "../routing/resolve-route.js";
 import { DEFAULT_AGENT_ID } from "../routing/session-key.js";
 import { levenshteinDistance } from "../shared/levenshtein-distance.js";
-import { isAuditGatewayRemotelyExposed } from "./audit-gateway-bind.js";
+import { classifyAuditGatewayBind, type AuditGatewayBind } from "./audit-gateway-bind.js";
 import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
 import type { SecurityAuditFinding } from "./audit.types.js";
 import { GATEWAY_CONTROL_PLANE_TOOLS } from "./dangerous-tools.js";
 
 type GatewayAuthAuditOptions = {
   gatewayAuthOverride?: Pick<GatewayAuthConfig, "mode" | "token" | "password">;
+  gatewayBind?: AuditGatewayBind;
 };
 
 type GatewayAuthSharedSecretLabel = "gateway auth token" | "gateway auth password";
@@ -434,15 +435,18 @@ export function collectHooksHardeningFindings(
         .map((prefix) => prefix.trim())
         .filter((prefix) => prefix.length > 0)
     : [];
-  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
+  const { configuredRemoteExposure, inference } =
+    options.gatewayBind ?? classifyAuditGatewayBind(cfg.gateway);
+  const bindContext = inference ? ` ${inference}` : "";
 
   if (allowedAgentIds === undefined) {
     findings.push({
       checkId: "hooks.allowed_agent_ids_unrestricted",
-      severity: remoteExposure ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "Hook agent routing allows any configured agent",
       detail:
-        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted.",
+        "hooks.allowedAgentIds is unset or includes '*', so authenticated hook callers may route to any configured agent id, including the default agent when agentId is omitted." +
+        bindContext,
       remediation:
         'Set hooks.allowedAgentIds to an explicit allowlist (for example, ["hooks", "main"]) or [] to deny hook agent routing.',
     });
@@ -451,10 +455,11 @@ export function collectHooksHardeningFindings(
   if (allowRequestSessionKey) {
     findings.push({
       checkId: "hooks.request_session_key_enabled",
-      severity: remoteExposure ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "External hook payloads may override sessionKey",
       detail:
-        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes.",
+        "hooks.allowRequestSessionKey=true allows `/hooks/agent` callers to choose the session key. Treat hook token holders as full-trust unless you also restrict prefixes." +
+        bindContext,
       remediation:
         "Set hooks.allowRequestSessionKey=false (recommended) or constrain hooks.allowedSessionKeyPrefixes.",
     });
@@ -463,10 +468,11 @@ export function collectHooksHardeningFindings(
   if (allowRequestSessionKey && allowedPrefixes.length === 0) {
     findings.push({
       checkId: "hooks.request_session_key_prefixes_missing",
-      severity: remoteExposure ? "critical" : "warn",
+      severity: configuredRemoteExposure ? "critical" : "warn",
       title: "Request sessionKey override is enabled without prefix restrictions",
       detail:
-        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes.",
+        "hooks.allowRequestSessionKey=true and hooks.allowedSessionKeyPrefixes is unset/empty, so request payloads can target arbitrary session key shapes." +
+        bindContext,
       remediation:
         'Set hooks.allowedSessionKeyPrefixes (for example, ["hook:"]) or disable request overrides.',
     });
@@ -529,14 +535,19 @@ export function collectGatewayHttpNoAuthFindings(
     adminHttpRpcEnabled ? "/api/v1/admin/rpc" : null,
   ].filter((entry): entry is string => Boolean(entry));
 
-  const remoteExposure = isAuditGatewayRemotelyExposed(cfg.gateway);
+  const { configuredRemoteExposure, inference } =
+    options.gatewayBind ?? classifyAuditGatewayBind(cfg.gateway);
+  const bindContext = inference ? ` ${inference}` : "";
   findings.push({
     checkId: "gateway.http.no_auth",
-    severity: remoteExposure ? "critical" : "warn",
-    title: "Gateway HTTP APIs are reachable without auth",
+    severity: configuredRemoteExposure ? "critical" : "warn",
+    title: inference
+      ? "Gateway HTTP APIs have no authentication"
+      : "Gateway HTTP APIs are reachable without auth",
     detail:
       `gateway.auth.mode="none" leaves ${enabledEndpoints.join(", ")} callable without a shared secret. ` +
-      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback.",
+      "Treat this as trusted-local only and avoid exposing the gateway beyond loopback." +
+      bindContext,
     remediation:
       "Set gateway.auth.mode to token/password (recommended). If you intentionally keep mode=none, keep gateway.bind=loopback and disable optional HTTP endpoints/plugins.",
   });
@@ -829,6 +840,7 @@ export function collectNodeDenyCommandPatternFindings(cfg: OpenClawConfig): Secu
 
 export function collectNodeDangerousAllowCommandFindings(
   cfg: OpenClawConfig,
+  gatewayBind = classifyAuditGatewayBind(cfg.gateway),
 ): SecurityAuditFinding[] {
   const findings: SecurityAuditFinding[] = [];
   const allowRaw = cfg.gateway?.nodes?.commands?.allow;
@@ -852,11 +864,12 @@ export function collectNodeDangerousAllowCommandFindings(
 
   findings.push({
     checkId: "gateway.nodes.allow_commands_dangerous",
-    severity: isAuditGatewayRemotelyExposed(cfg.gateway) ? "critical" : "warn",
+    severity: gatewayBind.configuredRemoteExposure ? "critical" : "warn",
     title: "Dangerous node commands explicitly enabled",
     detail:
       `gateway.nodes.commands.allow includes: ${dangerousAllowed.join(", ")}. ` +
-      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file).",
+      "These commands can trigger high-impact device actions or read sensitive data (desktop input/camera/screen/contacts/calendar/reminders/health/SMS/file)." +
+      (gatewayBind.inference ? ` ${gatewayBind.inference}` : ""),
     remediation:
       "Remove these entries from gateway.nodes.commands.allow (recommended). " +
       "If you keep them, treat gateway auth as full operator access and keep gateway exposure local/tailnet-only.",
