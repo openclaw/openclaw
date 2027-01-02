@@ -4,6 +4,11 @@ import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { BrowserContextOptions, CDPSession, Page } from "playwright-core";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
 import type { PageState } from "./pw-session-contracts.js";
+import {
+  getFenceHttpCredentials,
+  setFenceHttpCredentials,
+  usesExtensionRelay,
+} from "./pw-session-http-auth.js";
 import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 import {
   assertInteractionCurrent,
@@ -137,8 +142,21 @@ export async function setHttpCredentialsViaPlaywright(
   },
 ): Promise<void> {
   await changePageState(opts, async (page) => {
+    const context = page.context();
+    const playwrightAuth = !usesExtensionRelay(context);
     if (opts.clear) {
-      await page.context().setHTTPCredentials(null);
+      let fenceError: Error | undefined;
+      try {
+        await setFenceHttpCredentials(context, null);
+      } catch (error) {
+        fenceError = toErrorObject(error, "Failed to clear browser HTTP auth credentials");
+      }
+      if (playwrightAuth) {
+        await context.setHTTPCredentials(null);
+      }
+      if (fenceError) {
+        throw fenceError;
+      }
       return;
     }
     const username = opts.username ?? "";
@@ -146,7 +164,19 @@ export async function setHttpCredentialsViaPlaywright(
     if (!username) {
       throw new Error("username is required (or set clear=true)");
     }
-    await page.context().setHTTPCredentials({ username, password });
+    const credentials = { username, password };
+    const previous = getFenceHttpCredentials(context);
+    if (playwrightAuth) {
+      await context.setHTTPCredentials(credentials);
+    }
+    try {
+      await setFenceHttpCredentials(context, credentials);
+    } catch (error) {
+      if (playwrightAuth) {
+        await context.setHTTPCredentials(previous ?? null).catch(() => {});
+      }
+      throw error;
+    }
   });
 }
 

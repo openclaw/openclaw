@@ -16,6 +16,7 @@ import { isLoopbackHost, isWebSocketUrl, openCdpWebSocket } from "./cdp.helpers.
 import { resolveBrowserEngine } from "./engines/registry.js";
 import type { BrowserEngineId } from "./engines/types.js";
 import { getPlaywrightCore } from "./playwright-core.runtime.js";
+import { markRelayBrowser } from "./pw-session-http-auth.js";
 type CdpSocketLookup = typeof dnsLookupCb;
 const FIRST_INTERNAL_COMMAND_ID = -10_000;
 const MAX_DIAGNOSTIC_TARGETS = 3;
@@ -142,6 +143,7 @@ export async function connectOverCdpTransport(
   const wire = opts.preparedTransport ?? (await openCdpTransportSocket(connectionUrl, opts));
   let versionCommandId: number | undefined;
   let windowsBrowser = false;
+  let isExtensionRelay = false;
   const pageTargetIdsBySession = new Map<string, string>();
   const pendingTargetCommands = new Map<number, string>();
   let trackInitializationCommands = true;
@@ -234,7 +236,7 @@ export async function connectOverCdpTransport(
           pendingTargetCommands.set(id, sessionId);
         }
         const method = readStringField(command, "method");
-        if (translateLocalDownloads && method === "Browser.getVersion" && typeof id === "number") {
+        if (method === "Browser.getVersion" && typeof id === "number") {
           versionCommandId = id;
         }
         let outgoing = message;
@@ -324,8 +326,12 @@ export async function connectOverCdpTransport(
             }
             if (versionCommandId !== undefined && id === versionCommandId) {
               versionCommandId = undefined;
-              const userAgent = readStringField(asOptionalRecord(parsed.result), "userAgent");
-              windowsBrowser = userAgent?.includes("Windows NT") ?? false;
+              const result = asOptionalRecord(parsed.result);
+              if (translateLocalDownloads) {
+                const userAgent = readStringField(result, "userAgent");
+                windowsBrowser = userAgent?.includes("Windows NT") ?? false;
+              }
+              isExtensionRelay = readStringField(result, "revision") === "openclaw-extension-relay";
             }
             if (typeof id === "number") {
               pendingTargetCommands.delete(id);
@@ -375,6 +381,9 @@ export async function connectOverCdpTransport(
       timeout: opts.timeout,
       noDefaults: opts.noDefaults,
     });
+    if (isExtensionRelay || opts.noDefaults) {
+      markRelayBrowser(browser);
+    }
     cdpNetworkLogs.set(browser, networkLog);
     if (opts.downloadDir) {
       remoteDownloadDirs.set(browser, opts.downloadDir);

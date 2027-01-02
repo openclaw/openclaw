@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { isWSL2Sync } from "openclaw/plugin-sdk/runtime-env";
-import { chromium, type ConnectOverCDPTransport } from "playwright-core";
+import { chromium, type BrowserContext, type ConnectOverCDPTransport } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openCdpWebSocket } from "./cdp.helpers.js";
 import { connectOverCdpTransport } from "./pw-session-cdp-transport.js";
+import { usesExtensionRelay } from "./pw-session-http-auth.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/runtime-env", { spy: true });
@@ -137,4 +138,50 @@ it("gives Windows Chrome a Windows download path from WSL2", async () => {
   await connectOverCdpTransport("ws://127.0.0.1:18799", { timeout: 1000, headers: {} });
   expect(JSON.parse(send.mock.lastCall![0]).params.downloadPath).toBe(windowsPath);
   expect(params.downloadPath).toBe(localPath);
+});
+
+it.each([
+  {
+    label: "marks extension relay browsers identified by Browser.getVersion revision",
+    revision: "openclaw-extension-relay",
+    noDefaults: false,
+    expectedRelay: true,
+  },
+  {
+    label: "marks noDefaults connections as extension relay browsers",
+    revision: "chromium-123",
+    noDefaults: true,
+    expectedRelay: true,
+  },
+  {
+    label: "leaves direct CDP browsers unmarked",
+    revision: "chromium-123",
+    noDefaults: false,
+    expectedRelay: false,
+  },
+])("$label", async ({ revision, noDefaults, expectedRelay }) => {
+  const wire: ConnectOverCDPTransport = {
+    send: (message) => {
+      const { id, method } = message as { id: number; method: string };
+      const result = method === "Browser.getVersion" ? { revision } : {};
+      wire.onmessage?.({ id, result });
+    },
+    close: vi.fn(),
+  };
+  connectOverCdpSpy.mockImplementationOnce((async (transport: ConnectOverCDPTransport) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    Object.assign(transport, { onmessage: () => resolve() });
+    transport.send({ id: 1, method: "Browser.getVersion" });
+    await promise;
+    return {};
+  }) as never);
+
+  const browser = await connectOverCdpTransport("http://127.0.0.1:18799", {
+    timeout: 1000,
+    headers: {},
+    preparedTransport: wire,
+    noDefaults,
+  });
+  const context = { browser: () => browser } as unknown as BrowserContext;
+  expect(usesExtensionRelay(context)).toBe(expectedRelay);
 });
