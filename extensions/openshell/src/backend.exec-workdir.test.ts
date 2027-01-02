@@ -1079,13 +1079,76 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       }),
     ).rejects.toThrow("host checkpoint failed");
     expect(await fs.readdir(root)).toEqual(["ordinary"]);
-    for (const destination of ["lost", "before", "replaced", "occupied", "retry"]) {
+    for (const destination of ["dropped", "aborted", "repeat", "edited", "substituted"]) {
+      const request = { destination, files, signal };
+      let reservation = "";
+      const checkpoint = async (receipt: string) => {
+        expect(receipt.split("-")).toHaveLength(2);
+        reservation = receipt;
+        sdkMocks.runSshSandboxCommand.mockImplementationOnce(async (params) => {
+          if (destination !== "aborted") {
+            await ssh(params);
+          }
+          throw new Error("lost staging reply");
+        });
+      };
+      await expect(first.transport.publish!({ ...request, checkpoint })).rejects.toThrow(
+        /could not stage/,
+      );
+      await expect(fs.lstat(path.join(root, destination))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const staged = path.join(root, ".publishing-" + reservation.split("-")[0]);
+      if (destination === "aborted") {
+        expect(await fs.readdir(staged)).toEqual([]);
+      } else {
+        expect(await fs.readFile(path.join(staged, "SKILL.md"), "utf8")).toBe("approved");
+      }
+      if (destination === "repeat") {
+        const retried = await second.transport.publish!({
+          ...request,
+          knownReceipt: reservation,
+          checkpoint: async () => {},
+        });
+        expect(retried).toHaveProperty("created");
+        if (typeof retried === "object") {
+          await second.transport.retire!({ ...request, receipt: retried.created });
+        }
+      } else {
+        const cleanup = () => second.transport.retire!({ ...request, receipt: reservation });
+        if (destination === "edited") {
+          const file = path.join(staged, "SKILL.md");
+          await fs.writeFile(file, "operator");
+          await expect(cleanup()).rejects.toThrow(/changed during cleanup/);
+          expect(await fs.readFile(file, "utf8")).toBe("operator");
+          await fs.writeFile(file, "approved");
+        }
+        if (destination === "substituted") {
+          await fs.rename(staged, staged + "-old");
+          await fs.cp(staged + "-old", staged, { recursive: true });
+          await expect(cleanup()).rejects.toThrow(/changed during cleanup/);
+          await fs.access(path.join(staged, "SKILL.md"));
+          await fs.rm(staged, { recursive: true });
+          await fs.rename(staged + "-old", staged);
+        }
+        await cleanup();
+      }
+      await expect(fs.lstat(staged)).rejects.toMatchObject({ code: "ENOENT" });
+    }
+    for (const destination of ["lost", "before", "replaced", "occupied", "retry", "dangling"]) {
       const target = path.join(root, destination);
       const request = { destination, files, signal };
       let pending = "";
       const checkpoint = async (receipt: string) => {
         await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+        if (receipt.split("-").length === 2) {
+          return;
+        }
         pending = receipt;
+        if (destination === "dangling") {
+          await fs.symlink("missing", target);
+          return;
+        }
         if (destination === "occupied") {
           await fs.mkdir(target);
           return;
@@ -1098,6 +1161,12 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         });
       };
       const publication = first.transport.publish!({ ...request, checkpoint });
+      if (destination === "dangling") {
+        await expect(publication).resolves.toBe("occupied");
+        expect(await fs.readlink(target)).toBe("missing");
+        await fs.unlink(target);
+        continue;
+      }
       if (destination === "occupied") {
         await expect(publication).resolves.toBe("occupied");
         expect(await fs.readdir(target)).toEqual([]);
@@ -1445,13 +1514,24 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         winner === "changed" ? "guest copy" : "approved",
       );
     }
-    const interrupted = { ...request, destination: "interrupted" };
-    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
-      ssh({
-        ...params,
-        stdin: 'mkdir() { test "$1" != ./scripts && command mkdir "$@"; }\n' + String(params.stdin),
-      }),
-    );
+    let interruptedReceipt = "";
+    const interrupted = {
+      ...request,
+      destination: "interrupted",
+      checkpoint: async (receipt: string) => {
+        interruptedReceipt = receipt;
+      },
+    };
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin:
+            'mkdir() { test "$1" != ./scripts && command mkdir "$@"; }\n' + String(params.stdin),
+        }),
+      );
     await expect(g.publish!(interrupted)).rejects.toThrow();
     await expect(
       fs.lstat(path.join(guest, "skills", interrupted.destination, "SKILL.md")),
@@ -1465,8 +1545,10 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(unpublished).toHaveLength(1);
     const partial = path.join(guest, "skills", unpublished[0]!);
     expect(await fs.readdir(partial)).toEqual([]);
-    await fs.rmdir(partial);
-    await expect(g.publish!(interrupted)).resolves.toHaveProperty("created");
+    await expect(
+      g.publish!({ ...interrupted, knownReceipt: interruptedReceipt }),
+    ).resolves.toHaveProperty("created");
+    await expect(fs.lstat(partial)).rejects.toMatchObject({ code: "ENOENT" });
     const replaced = { ...request, destination: "replaced" };
     const replaceAfterEntering = (name: string) =>
       [
@@ -1478,12 +1560,15 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
         "}",
         "",
       ].join("\n");
-    sdkMocks.runSshSandboxCommand.mockImplementationOnce(ssh).mockImplementationOnce((params) =>
-      ssh({
-        ...params,
-        stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
-      }),
-    );
+    sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce(ssh)
+      .mockImplementationOnce((params) =>
+        ssh({
+          ...params,
+          stdin: replaceAfterEntering(replaced.destination) + String(params.stdin),
+        }),
+      );
     await expect(g.publish!(replaced)).rejects.toThrow(/could not stage/);
     expect(await fs.readdir(path.join(guest, "skills", "replaced"))).toEqual([]);
     expect(await fs.readdir(path.join(guest, "skills", "detached-replaced"))).toEqual([]);
@@ -1543,6 +1628,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
       "",
     ].join("\n");
     sdkMocks.runSshSandboxCommand
+      .mockImplementationOnce(ssh)
       .mockImplementationOnce(ssh)
       .mockImplementationOnce((params) =>
         ssh({ ...params, stdin: replaceSkills + String(params.stdin) }),

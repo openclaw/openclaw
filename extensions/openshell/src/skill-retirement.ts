@@ -43,7 +43,7 @@ export function prepareOpenShellSkillPublication({
     'at_target "$@" || exit 1',
     'if [ -z "${4:-}" ]; then stat -c %z . || exit 1; fi',
     "stat -c %d:%i .. || exit 1",
-    "stat -c '%d:%i:%f:%u:%g|%h:%s:%y' . || exit 1",
+    "stat -c '%d:%i:%f:%u:%g:%w|%h:%s:%y' . || exit 1",
     "(",
     `set -- ${paths.join(" ")}`,
     'while [ "$#" -gt 0 ] && ! test -e "$1" && ! test -L "$1"; do shift; done',
@@ -100,13 +100,15 @@ export function prepareOpenShellSkillPublication({
   };
   const pendingId = (value: string) => {
     const parts = value.split("-");
-    return parts.length === paths.length + 4 && /^[a-f0-9]{64}$/u.test(parts[0]!)
+    return (parts.length === 2 || parts.length === paths.length + 4) &&
+      /^[a-f0-9]{64}$/u.test(parts[0]!)
       ? parts[0]
       : undefined;
   };
   const retire = async (supplied: string, stagedOnly = false): Promise<"verified" | "occupied"> => {
     const id = pendingId(supplied);
     const receipt = id ? supplied.slice(id.length + 1) : supplied;
+    const reserved = id && !receipt.includes("-");
     const held = id ? `.publishing-${id}` : `.retiring-${fingerprint(receipt)}`;
     const deleting = held + "-d";
     const snapshot = await run([
@@ -124,8 +126,10 @@ export function prepareOpenShellSkillPublication({
       "  exit 0",
       "fi",
       'if test -e "$held" || test -L "$held"; then set -- "$held" "$2" "$3"; printf moved:; fi',
-      ...(stagedOnly ? ['if [ "$1" != "$held" ]; then printf occupied; exit 0; fi'] : []),
-      'if ! verify "$@"; then printf occupied; exit 0; fi',
+      ...(stagedOnly || reserved
+        ? ['if [ "$1" != "$held" ]; then printf occupied; exit 0; fi']
+        : []),
+      ...(reserved ? [] : ['if ! verify "$@"; then printf occupied; exit 0; fi']),
       'stamp "$@"',
     ]);
     const resuming = snapshot.startsWith("deleting:");
@@ -146,10 +150,12 @@ export function prepareOpenShellSkillPublication({
       const current = evidence(movedState);
       removed = current.removed;
       if (
-        entries.length !== paths.length ||
-        current.root !== root ||
-        current.entries.some((entry, index) => entry !== entries[removed + index]) ||
-        ((!resuming || removed === 0) && fingerprint(movedState) !== detached)
+        reserved
+          ? current.root !== receipt
+          : entries.length !== paths.length ||
+            current.root !== root ||
+            current.entries.some((entry, index) => entry !== entries[removed + index]) ||
+            ((!resuming || removed === 0) && fingerprint(movedState) !== detached)
       ) {
         throw retained();
       }
@@ -229,7 +235,7 @@ export function prepareOpenShellSkillPublication({
       'check_root "$@" || exit 1',
       "exit 0",
     ];
-    const staged = await run([
+    const reserved = await run([
       ...verify(0),
       ...stamp,
       'if test -e "$1" || test -L "$1"; then',
@@ -240,6 +246,33 @@ export function prepareOpenShellSkillPublication({
       "umask 077",
       `set -- ${stage} "$2" "$3"`,
       'mkdir "$1"',
+      'stamp "$@"',
+    ]);
+    if (reserved === "verified" || reserved === "occupied") {
+      return reserved;
+    }
+    const reservation = evidence(withoutDirectoryCtime(reserved));
+    if (reservation.removed !== paths.length) {
+      throw new Error("OpenShell could not reserve an empty directory for a skill");
+    }
+    const save = async (inventory: string) => {
+      const pending = id + "-" + inventory;
+      try {
+        await checkpoint(pending);
+      } catch (error) {
+        await retire(pending, true);
+        throw error;
+      }
+      return pending;
+    };
+    await save(reservation.root);
+    const staged = await run([
+      ...verify(0),
+      ...stamp,
+      "umask 077",
+      `set -- ${stage} "$2" "$3"`,
+      'actual=$(stamp "$@") || exit 1',
+      `test "$actual" = ${shellEscape(reserved.trimEnd())} || exit 1`,
       'owner=$(stat -c %d:%i "$1")',
       "(",
       'test ! -L "$1"',
@@ -256,16 +289,10 @@ export function prepareOpenShellSkillPublication({
         { cause },
       );
     });
-    if (staged === "verified" || staged === "occupied") {
-      return staged;
+    if (evidence(withoutDirectoryCtime(staged)).root !== reservation.root) {
+      throw new Error("OpenShell skill directory changed during staging");
     }
-    const pending = id + "-" + retirementReceipt(staged);
-    try {
-      await checkpoint(pending);
-    } catch (error) {
-      await retire(pending, true);
-      throw error;
-    }
+    const pending = await save(retirementReceipt(staged));
     const published = await run([
       ...verify(0),
       ...stamp,
@@ -274,7 +301,9 @@ export function prepareOpenShellSkillPublication({
       'actual=$(stamp "$stage" "$2" "$3") || exit 1',
       `test "$actual" = ${shellEscape(staged.trimEnd())} || exit 1`,
       'check_root "$@" || exit 1',
-      'mv -nT "$stage" "$1" || test -e "$1" || test -L "$1" || exit 1',
+      'if ! test -e "$1" && ! test -L "$1"; then',
+      '  mv -nT "$stage" "$1" || test -e "$1" || test -L "$1" || exit 1',
+      "fi",
       'if test -e "$stage" || test -L "$stage"; then',
       ...destinationStatus,
       "fi",
