@@ -9,6 +9,7 @@ import {
 } from "./attempt-client-cleanup.js";
 import { retainCodexInstructionSources } from "./attempt-context.js";
 import { resolveCodexStartupTimeoutMs } from "./attempt-timeouts.js";
+import { resolveCodexAppServerVerifiedLocalHomeDir } from "./auth-start-options.js";
 import {
   isCodexAppServerLiveThreadProtected,
   protectCodexAppServerLiveThread,
@@ -321,6 +322,11 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         const registration = await codexNativeSubagentMonitorRuntime.register({
           client,
           parentThreadId,
+          localCodexHome: resolveCodexAppServerVerifiedLocalHomeDir(
+            appServer,
+            connection.agentDir,
+            client.getRuntimeIdentity()?.codexHome,
+          ),
           ...(retainModelSource ? { modelSource } : {}),
           configurationQualification,
           unqualifiedModelExecution: modelSource && !configurationQualification ? true : undefined,
