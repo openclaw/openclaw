@@ -7,7 +7,7 @@ import {
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
-import { captureRequesterOrigin } from "../../agents/requester-origin.js";
+import { appMessageSender, captureRequesterOrigin } from "../../agents/requester-origin.js";
 import {
   getCommandSenderAuthority,
   withCommandSenderAuthority,
@@ -118,6 +118,19 @@ export function gatewayClientSenderFields(client: GatewayClient | null): {
   return !client?.authenticatedGitHubIdentitySync && client?.authenticatedUserId
     ? { sender: { id: client.authenticatedUserId } }
     : {};
+}
+
+export function captureGatewayClientRequesterOrigin(
+  client: GatewayClient | null,
+  sessionKey: string,
+) {
+  const caller = client?.internal?.agentToolCaller;
+  return captureRequesterOrigin({
+    requesterOrigin: caller?.requesterOrigin,
+    sessionKey,
+    operatorProfileId: caller ? undefined : client?.authenticatedUserProfile?.profileId,
+    ...appMessageSender(caller ? undefined : gatewayClientSenderFields(client).sender),
+  });
 }
 
 export function gatewayClientSessionCreator(client: GatewayClient | null) {

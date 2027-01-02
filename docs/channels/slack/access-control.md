@@ -145,7 +145,7 @@ briefly reconnect Slack; the Gateway keeps running.
     Enterprise Grid org installs require `team:<team-id>:channel:<channel-id>` keys.
 
     <Warning>
-    Name keys (`#channel-name` or `channel-name`) work only when Slack lookup resolves them to an ID. Under `groupPolicy: "allowlist"`, unresolved names are denied. `channels.slack.dangerouslyAllowNameMatching: true` enables direct username and slug matching.
+    Name keys (`#channel-name` or `channel-name`) work only when Slack lookup resolves them to an ID, at startup or when a message or command arrives from the channel. That needs `channels:read` (`groups:read` for private channels). Until then their settings, tool limits included, don't apply, and the Gateway log names them. Under `groupPolicy: "allowlist"`, unresolved names are denied. `channels.slack.dangerouslyAllowNameMatching: true` enables direct username and slug matching.
     </Warning>
 
     Resolved names bind to channel IDs, so a renamed channel does not inherit another channel's entry. When an ID entry and a name entry resolve to the same channel, the ID entry's fields win. The same rules cover per-channel tool settings and `message` tool channel actions.

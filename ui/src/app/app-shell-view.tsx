@@ -8,7 +8,7 @@ import { GatewayStatus, gatewayStatusLabel } from "../components/solid/gateway-s
 import { Icon } from "../components/solid/icon.tsx";
 import { InlineAlert } from "../components/solid/inline-alert.tsx";
 import { ShortcutHint } from "../components/solid/kbd.tsx";
-import { ConnectingSplash } from "../components/solid/loading-skeleton.tsx";
+import { ConnectingSplash, LoadingSidebar } from "../components/solid/loading-skeleton.tsx";
 import {
   ContextNewSessionAction,
   renderNewSessionLink as NewSessionLink,
@@ -198,7 +198,7 @@ export function ApplicationShell(props: {
   );
   function NavigationFallback() {
     return (
-      <Show when={footerStatus()}>
+      <Show when={!view().settingsTakeover && footerStatus()} fallback={<LoadingSidebar />}>
         <aside class="sidebar">
           <div class="sidebar-shell">
             <div class="sidebar-shell__content" />
@@ -484,6 +484,7 @@ export function ApplicationShell(props: {
               "content--new-session": view().activeRoute === "new-session",
               "content--connecting": view().initialGatewayConnection,
               "content--systems": view().activeRoute === "systems",
+              "content--cron": view().activeRoute === "cron",
               "content--custodian": view().activeRoute === "custodian",
               "content--workboard": view().workboardLayout,
               "content--refresh-notice": view().floatingUpdateCard.refreshRequired,

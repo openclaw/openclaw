@@ -52,6 +52,11 @@ export type PromptCacheRequestObservation = {
   };
 };
 
+export function formatPromptCacheDropReason(observation: PromptCacheRequestObservation) {
+  const changes = observation.changes?.map(({ code, detail }) => `${code}(${detail})`).join(", ");
+  return [observation.dropCause, changes].filter(Boolean).join("; ");
+}
+
 export function shouldWarnPromptCacheDrop(observation: PromptCacheRequestObservation): boolean {
   return (
     !observation.dropCause?.startsWith("unattributed:") ||
@@ -127,12 +132,12 @@ export function createPromptCacheRequestObserver(
         ? undefined
         : cacheBreak.changes?.some(({ code }) => code === "compaction")
           ? "compaction"
-          : cacheBreak.changes?.length
-            ? "tracked-input-change"
-            : !providerPrefix || providerPrefix === "unavailable"
-              ? "unattributed:provider-prompt-unavailable"
-              : providerPrefix === "prefix-match"
-                ? "provider-cache-reuse-lost:unchanged-prefix"
+          : providerPrefix === "prefix-match"
+            ? "provider-cache-reuse-lost:unchanged-prefix"
+            : cacheBreak.changes?.length
+              ? "tracked-input-change"
+              : !providerPrefix || providerPrefix === "unavailable"
+                ? "unattributed:provider-prompt-unavailable"
                 : providerPrefix.startsWith("continuation:")
                   ? "unattributed:continuation-wire-input"
                   : providerPrefix.startsWith("unverified-after:")

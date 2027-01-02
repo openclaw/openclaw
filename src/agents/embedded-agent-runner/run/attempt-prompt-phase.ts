@@ -21,6 +21,7 @@ import {
   noteServedRoute,
   promptCacheKeepWarmCandidateKey,
 } from "../../prompt-cache-keep-warm-candidates.js";
+import { scheduleOwedNotes } from "../../session-maintenance/owed-notes.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import {
@@ -399,6 +400,8 @@ export async function runEmbeddedAttemptPromptPhase(
           authStorage: attempt.authStorage,
         }),
         extraParams: effectiveExtraParams,
+        resolveCachePreference: (target) =>
+          attempt.runtimePlan?.transport?.resolveCachePreference?.(target),
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,
@@ -614,8 +617,16 @@ export async function runEmbeddedAttemptPromptPhase(
                   preparedStreamRuntime.history.windowedHistory === true ||
                   preparedStreamRuntime.history.historyShortened === true,
                 discardsHistory: attempt.sessionForkRequest !== undefined,
+                savesNotesAfterTurn: !attempt.sessionForkRequest && !attempt.oneShotCliRun,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 turnSignal: attempt.abortSignal,
+                savesNotes: () =>
+                  savesMemoryNotes({
+                    cfg: attempt.config,
+                    contextWindowTokens: promptContext.contextTokenBudget,
+                    sessionKey: attempt.sessionKey,
+                    writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
+                  }),
                 createLateSummaryWriter: () =>
                   createUtilityCheckpointWriter({
                     config: attempt.config,
@@ -626,12 +637,6 @@ export async function runEmbeddedAttemptPromptPhase(
                       authProfileId: attempt.authProfileId,
                     },
                     timeoutMs: input.sessionLock.compactionTimeoutMs,
-                    lastingFacts: savesMemoryNotes({
-                      cfg: attempt.config,
-                      contextWindowTokens: promptContext.contextTokenBudget,
-                      sessionKey: attempt.sessionKey,
-                      writable: !sandbox?.enabled || sandbox.workspaceAccess === "rw",
-                    }),
                     operatorAuthority: readRunOperatorAuthority(attempt),
                     assertCurrent: promptAssembly.assertHostActive,
                   }),
@@ -679,6 +684,18 @@ export async function runEmbeddedAttemptPromptPhase(
                 withTranscriptWrite,
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
+                },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
                 },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
                 rejectedPrompt: attempt.rejectedPrompt,
@@ -815,6 +832,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
   } finally {
     stopAcceptingSteerMessages();
+    if (useRequestBoundary && !attempt.sessionForkRequest) {
+      void scheduleOwedNotes({ agentId: sessionAgentId, agentDir: input.agentDir }, attempt);
+    }
   }
 
   if (requestBoundaryCompacted) {

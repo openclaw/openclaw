@@ -9,6 +9,11 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 
 const singleOwnerCases: [string, string][] = [
+  ["test/scripts/projection-write-cost.test.ts", "scripts/perf/projection-write-cost/campaign.mjs"],
+  [
+    "test/scripts/projection-write-cost.test.ts",
+    "scripts/perf/projection-write-cost/wait-for-deletions.c",
+  ],
   ["test/scripts/ios-lifecycle-workflow.test.ts", "test/scripts/fixtures/ios-access-restart.mjs"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],

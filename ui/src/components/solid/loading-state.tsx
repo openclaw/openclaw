@@ -1,5 +1,5 @@
 import { t } from "../../lib/reactive/i18n.ts";
-import { LoadingSkeleton } from "./loading-skeleton.tsx";
+import { loadingRoute, LoadingSkeleton } from "./loading-skeleton.tsx";
 
 export function LoadingState(
   props: { route?: boolean; messagesOnly?: boolean; composer?: boolean } = {},
@@ -10,6 +10,7 @@ export function LoadingState(
         "lazy-view-state lazy-view-state--loading",
         { "lazy-view-state--route": props.route },
       ]}
+      data-route={props.route ? loadingRoute() : undefined}
       data-chat={props.composer ? "" : undefined}
       role="status"
       aria-live="polite"

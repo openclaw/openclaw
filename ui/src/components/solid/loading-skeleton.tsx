@@ -86,24 +86,39 @@ export function LoadingSkeleton(
   );
 }
 
+export function LoadingSidebar() {
+  const sidebar = document.getElementById("openclaw-status-sidebar");
+  return (
+    <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
+      {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
+    </aside>
+  );
+}
+
+export function loadingRoute() {
+  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
+  const pathname = location.pathname.slice(basePath.length) || "/";
+  return /^\/new\/?$/.test(pathname)
+    ? "new"
+    : /^\/(?:(?:settings\/)?(?:sessions|worktrees)|systems|projects)\/?$/.test(pathname)
+      ? "sessions"
+      : /^\/activity\/?$/.test(pathname)
+        ? "activity"
+        : /^\/(?:automations|cron)\/?$/.test(pathname)
+          ? "cron"
+          : /^\/settings(?:\/|$)/.test(pathname)
+            ? "settings"
+            : /^\/chat(?:\/|$)/.test(pathname) &&
+                !new URLSearchParams(location.search).has("catalog")
+              ? "chat"
+              : "other";
+}
+
 export function ConnectingSplash(props: {
   status?: string;
   renderContent?: () => SolidJSX.Element;
 }) {
-  const basePath = document.documentElement.dataset.openclawControlUiBasePath ?? "";
-  const pathname = location.pathname.slice(basePath.length) || "/";
-  const route = /^\/new\/?$/.test(pathname)
-    ? "new"
-    : /^\/(?:settings\/)?sessions\/?$/.test(pathname)
-      ? "sessions"
-      : /^\/(?:automations|cron)\/?$/.test(pathname)
-        ? "cron"
-        : /^\/settings(?:\/|$)/.test(pathname)
-          ? "settings"
-          : /^\/chat(?:\/|$)/.test(pathname) && !new URLSearchParams(location.search).has("catalog")
-            ? "chat"
-            : "other";
-  const sidebar = document.getElementById("openclaw-status-sidebar");
+  const route = loadingRoute();
   return (
     <main
       class="connect-splash connect-splash--skeleton"
@@ -114,9 +129,7 @@ export function ConnectingSplash(props: {
       aria-label={props.status ?? t("common.loading")}
     >
       <div class="connect-splash__layout" onMouseDown={beginNativeWindowDrag}>
-        <aside class="connect-splash__sidebar status-sidebar" aria-hidden="true">
-          {sidebar && Array.from(sidebar.children, (node) => node.cloneNode(true))}
-        </aside>
+        <LoadingSidebar />
         <div class="connect-splash__main">
           <LoadingSkeleton composer={route === "chat"} renderContent={props.renderContent} />
           {props.status && !props.renderContent ? (

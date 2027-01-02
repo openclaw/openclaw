@@ -1,3 +1,4 @@
+import { keepOwedNotes } from "../../agents/prompt-cache-idle-summary-store.js";
 import type { SessionLifecycleTimestamps } from "../../config/sessions/lifecycle.types.js";
 import { resolveResetPreservedSelection } from "../../config/sessions/reset-preserved-selection.js";
 import {
@@ -50,6 +51,7 @@ export function resolveReplySessionRolloverState(
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
     $sidebarParentKey: entry.$sidebarParentKey,
+    $reportsToParent: entry.$reportsToParent,
     deviceFolder: entry.deviceFolder ? { ...entry.deviceFolder } : undefined,
     ...(preserveSpawnLineage
       ? {
@@ -84,6 +86,7 @@ export function resolveReplySessionRolloverState(
     ...preserveCreationStamp({}, entry),
     permissionMode: entry.permissionMode,
     sandboxMode: entry.sandboxMode,
+    idleSummary: keepOwedNotes(entry),
   };
 }
 

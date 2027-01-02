@@ -3,19 +3,19 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.imageLoadKey
 import ai.openclaw.app.gateway.GatewayLoadedImage
-import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.isInboundMediaSource
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.ui.design.ClawSpinner
 import ai.openclaw.app.ui.design.ClawTheme
+import ai.openclaw.app.ui.shareExportedFiles
+import ai.openclaw.app.ui.stageExport
 import android.content.Context
 import android.util.Base64
-import android.webkit.MimeTypeMap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,7 +91,7 @@ internal data class ChatPhoto(
 internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
   ChatPhoto(
     alt = alt?.takeIf(String::isNotBlank),
-    fileName = fileName?.takeIf(String::isNotBlank),
+    fileName = attachmentName(),
     mimeType = mimeType,
     artifactId = imageLoadKey().takeIf { base64.isNullOrBlank() },
     base64 = base64?.takeIf(String::isNotBlank),
@@ -102,9 +102,13 @@ internal fun ChatMessageContent.toChatPhoto(): ChatPhoto =
 internal class ChatPhotoLoad(
   private val photo: ChatPhoto,
   private val slots: Semaphore = Semaphore(CHAT_PHOTO_LOAD_LIMIT),
+  initialImage: ImageBitmap? = null,
+  initialLoadedPath: String? = null,
+  private val preserveInitialImage: Boolean = false,
 ) {
-  private var loadedPath: String? = null
-  var image by mutableStateOf<ImageBitmap?>(null)
+  internal var loadedPath: String? = initialLoadedPath
+    private set
+  var image by mutableStateOf<ImageBitmap?>(initialImage)
     private set
   var original by mutableStateOf<GatewayLoadedImage?>(null)
     private set
@@ -127,11 +131,15 @@ internal class ChatPhotoLoad(
     reloadPath: String?,
     decodeDispatcher: CoroutineDispatcher,
     loadImage: suspend (String) -> GatewayLoadedImage?,
+    waitingForHealth: Boolean = false,
   ) {
-    if (image != null && (reloadPath == null || reloadPath == loadedPath)) return
+    if (image != null && (preserveInitialImage || reloadPath == null || reloadPath == loadedPath)) return
     image = null
-    failed = photo.base64 == null && !resolverReady
-    if (failed) return
+    if (photo.base64 == null && !resolverReady) {
+      failed = !waitingForHealth
+      return
+    }
+    failed = false
     val decoded = slots.withPermit { fetch(decodeDispatcher, loadImage)?.let { decode(it, PHOTO_TILE_MAX_DIMENSION, decodeDispatcher) } }
     currentCoroutineContext().ensureActive()
     image = decoded
@@ -181,16 +189,73 @@ private fun decodeInlinePhoto(photo: ChatPhoto): GatewayLoadedImage? {
   return GatewayLoadedImage(Base64.decode(base64, Base64.DEFAULT), photo.mimeType ?: "image/jpeg")
 }
 
+private fun reconcileChatPhotoLoad(
+  prior: List<Pair<ChatPhoto, ChatPhotoLoad>>,
+  totalCount: Int,
+  index: Int,
+  photo: ChatPhoto,
+  slots: Semaphore,
+  inboundMediaBasePath: String?,
+): ChatPhotoLoad {
+  prior.firstOrNull { (old, _) -> old == photo }?.let { return it.second }
+  val sameSource =
+    prior.firstOrNull { (old, _) ->
+      (photo.artifactId != null && old.artifactId == photo.artifactId) ||
+        (photo.base64 != null && old.base64 == photo.base64)
+    }
+  if (sameSource != null) {
+    val load = sameSource.second
+    return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = load.loadedPath)
+  }
+  if (photo.base64 == null && photo.artifactId != null) {
+    val matched =
+      if (photo.fileName != null) {
+        val named =
+          prior.filter { (old, _) ->
+            old.base64 != null && old.artifactId == null && old.fileName == photo.fileName &&
+              (old.mimeType == null || photo.mimeType == null || old.mimeType.equals(photo.mimeType, ignoreCase = true))
+          }
+        named.singleOrNull()
+          ?: prior.getOrNull(index)?.takeIf { (old, _) ->
+            prior.size == totalCount && old.base64 != null && old.artifactId == null && old.fileName == photo.fileName
+          }
+      } else {
+        prior.getOrNull(index)?.takeIf { (old, _) ->
+          prior.size == totalCount &&
+            old.base64 != null &&
+            old.artifactId == null &&
+            old.fileName == null &&
+            old.alt == photo.alt &&
+            (old.mimeType == null || photo.mimeType == null || old.mimeType.equals(photo.mimeType, ignoreCase = true))
+        }
+      }
+    if (matched != null) {
+      val load = matched.second
+      val path = inboundMediaBasePath.takeIf { isInboundMediaSource(photo.artifactId) }
+      return ChatPhotoLoad(photo, slots, initialImage = load.image, initialLoadedPath = path, preserveInitialImage = load.image != null)
+    }
+  }
+  return ChatPhotoLoad(photo, slots)
+}
+
 @Composable
 internal fun ChatPhotoGroup(
   photos: List<ChatPhoto>,
   user: Boolean,
   resolverReady: Boolean,
+  waitingForHealth: Boolean = false,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   slots: Semaphore = remember { Semaphore(CHAT_PHOTO_LOAD_LIMIT) },
 ) {
-  val loads = remember(photos, slots) { photos.map { ChatPhotoLoad(it, slots) } }
+  val previous = remember(slots) { arrayOfNulls<List<Pair<ChatPhoto, ChatPhotoLoad>>>(1) }
+  val loads =
+    remember(photos, slots) {
+      val prior = previous[0].orEmpty()
+      val next = photos.mapIndexed { index, photo -> reconcileChatPhotoLoad(prior, photos.size, index, photo, slots, inboundMediaBasePath) }
+      previous[0] = photos.zip(next)
+      next
+    }
   var openedIndex by rememberSaveable(photos.size) { mutableIntStateOf(-1) }
 
   @Composable
@@ -203,6 +268,7 @@ internal fun ChatPhotoGroup(
     load = loads[index],
     modifier = modifier,
     resolverReady = resolverReady,
+    waitingForHealth = waitingForHealth,
     inboundMediaBasePath = inboundMediaBasePath,
     loadImage = loadImage,
     imageModifier = rememberChatReaderAnchor(photos[index].artifactId ?: photos[index].base64)?.modifier ?: Modifier,
@@ -214,16 +280,16 @@ internal fun ChatPhotoGroup(
     when {
       photos.size == 1 -> {
         val load = loads.single()
-        var knownWidth by rememberSaveable(photos) { mutableIntStateOf(photos.single().width) }
-        var knownHeight by rememberSaveable(photos) { mutableIntStateOf(photos.single().height) }
+        var knownWidth by rememberSaveable(photos.size) { mutableIntStateOf(photos.single().width) }
+        var knownHeight by rememberSaveable(photos.size) { mutableIntStateOf(photos.single().height) }
         LaunchedEffect(load.image) {
           load.image?.let {
             knownWidth = it.width
             knownHeight = it.height
           }
         }
-        val width = load.image?.width ?: knownWidth
-        val height = load.image?.height ?: knownHeight
+        val width = load.image?.width ?: knownWidth.takeIf { it > 0 } ?: photos.single().width
+        val height = load.image?.height ?: knownHeight.takeIf { it > 0 } ?: photos.single().height
         Tile(0, Modifier.chatPhotoSize(width, height, minOf(maxWidth * PHOTO_WIDTH_FRACTION, if (user) 320.dp else 360.dp)))
       }
 
@@ -264,6 +330,7 @@ internal fun ChatPhotoTile(
   load: ChatPhotoLoad,
   modifier: Modifier,
   resolverReady: Boolean,
+  waitingForHealth: Boolean = false,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
   shape: Shape = RoundedCornerShape(16.dp),
@@ -275,9 +342,13 @@ internal fun ChatPhotoTile(
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
   val reloadPath = inboundMediaBasePath.takeIf { isInboundMediaSource(photo.artifactId) }
   if (photo.available) {
-    LaunchedEffect(load, resolverReady, reloadPath, load.attempt, decodeDispatcher) { load.loadTile(resolverReady, reloadPath, decodeDispatcher, loadImage) }
+    LaunchedEffect(load, resolverReady, waitingForHealth, reloadPath, load.attempt, decodeDispatcher) {
+      load.loadTile(resolverReady, reloadPath, decodeDispatcher, loadImage, waitingForHealth)
+    }
   }
   val image = load.image
+  val onHold = LocalChatHoldMessage.current
+  val holdLabel = if (onHold == null) null else nativeString("Message actions")
   Box(
     modifier =
       modifier
@@ -285,8 +356,8 @@ internal fun ChatPhotoTile(
         .background(ClawTheme.colors.surface)
         .then(
           when {
-            image != null -> Modifier.clickable(role = Role.Button, onClickLabel = openLabel, onClick = onOpen)
-            load.failed -> Modifier.clickable(role = Role.Button, onClick = load::retry)
+            image != null -> Modifier.combinedClickable(role = Role.Button, onClickLabel = openLabel, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = onOpen)
+            load.failed -> Modifier.combinedClickable(role = Role.Button, onLongClickLabel = holdLabel, onLongClick = onHold, onClick = { load.retry() })
             else -> Modifier
           },
         ),
@@ -343,7 +414,6 @@ internal suspend fun shareChatPhoto(
   original: GatewayLoadedImage,
 ) {
   val mimeType = original.mimeType.substringBefore(';').trim()
-  val extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "jpg"
-  val name = photo.fileName ?: "Image.$extension"
-  shareChatFile(context, stageChatFile(context, name, GatewayLoadedMedia.Buffered(bytes = original.bytes, mimeType = mimeType)), name)
+  val name = chatAttachmentFileName(photo.fileName, mimeType, "Image")
+  context.shareExportedFiles(listOf(context.stageExport(original.bytes, name, mimeType)), name)
 }

@@ -38,6 +38,8 @@ import {
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   abstract focusComposerInput(): boolean;
   protected abstract observedParentSessionRow(): GatewaySessionRow | null;
+  abstract canArchiveHeaderSession(row: GatewaySessionRow): boolean;
+  protected abstract archiveSideChat(row: GatewaySessionRow, parentSessionKey: string): void;
 
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
@@ -584,18 +586,25 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected sideChatSwitcher(row: GatewaySessionRow | undefined): SideChatSwitcher | undefined {
-    if (row?.createdSurface !== "side-chat" || !row.parentSessionKey) {
+    const parentSessionKey = row?.parentSessionKey;
+    if (row?.createdSurface !== "side-chat" || !parentSessionKey) {
       return undefined;
     }
+    const sideChats = switchableSideChats(
+      this.state?.client,
+      this.state?.sessionsResult?.sessions,
+      parentSessionKey,
+    ).filter((candidate) => !this.context.sessions.archiveVisibility(candidate.key));
     return {
-      items: sideChatItems(
-        switchableSideChats(
-          this.state?.client,
-          this.state?.sessionsResult?.sessions,
-          row.parentSessionKey,
-        ),
-        t("chat.sessionHeader.sideChat"),
+      items: sideChatItems(sideChats, t("chat.sessionHeader.sideChat"), (candidate) =>
+        this.canArchiveHeaderSession(candidate),
       ),
+      onArchive: (key) => {
+        const target = sideChats.find((candidate) => candidate.key === key);
+        if (target) {
+          this.archiveSideChat(target, parentSessionKey);
+        }
+      },
       currentKey: row.key,
       onSelect: (key) => this.onPaneSessionChange?.(this.paneId, key),
       onNew: () => void this.openNewSideChat(row),

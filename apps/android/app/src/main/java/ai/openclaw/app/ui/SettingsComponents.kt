@@ -10,6 +10,7 @@ import ai.openclaw.app.ui.design.ClawSwitch
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.ClawTopBar
 import ai.openclaw.app.ui.design.ClawTopBarNavigation
+import ai.openclaw.app.ui.design.TABULAR_TEXT_FEATURES
 import ai.openclaw.app.ui.design.clawFocusRing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.LocalIndication
@@ -85,6 +86,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
@@ -342,7 +344,7 @@ private fun SettingsRows(
   }
 }
 
-/** One setting. Give it a [value] or a [trailing] mark, and [onClick] when it opens or changes something. */
+/** One setting. Give it a [value], the name of its [action] or a [trailing] mark, and [onClick] when it opens or changes something. */
 @Composable
 internal fun SettingsRow(
   title: String,
@@ -350,7 +352,9 @@ internal fun SettingsRow(
   icon: ImageVector? = null,
   detail: String? = null,
   value: String? = null,
+  action: String? = null,
   enabled: Boolean = true,
+  titleFontFamily: FontFamily? = null,
   onClick: (() -> Unit)? = null,
   leading: (@Composable () -> Unit)? = null,
   trailing: (@Composable () -> Unit)? = null,
@@ -358,6 +362,7 @@ internal fun SettingsRow(
   val interactionSource = remember { MutableInteractionSource() }
   SettingsRowLayout(
     title = title,
+    titleFontFamily = titleFontFamily,
     detail = detail,
     icon = icon,
     leading = leading,
@@ -372,8 +377,15 @@ internal fun SettingsRow(
           .clickable(interactionSource, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
       },
     trailing =
-      trailing ?: value?.takeIf(String::isNotEmpty)?.let { text ->
-        { Text(text, style = settingsValueStyle(), color = ClawTheme.colors.textMuted, textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End) }
+      trailing ?: (action ?: value)?.takeIf(String::isNotEmpty)?.let { text ->
+        {
+          Text(
+            text,
+            style = if (action == null) settingsValueStyle() else settingsValueStyle().copy(fontWeight = FontWeight.Bold),
+            color = if (action == null) ClawTheme.colors.textMuted else ClawTheme.colors.text,
+            textAlign = if (LocalSettingsDensity.current.large) TextAlign.Start else TextAlign.End,
+          )
+        }
       },
   )
 }
@@ -500,6 +512,7 @@ private fun SettingsRowLayout(
   enabled: Boolean,
   modifier: Modifier,
   selected: Boolean = false,
+  titleFontFamily: FontFamily? = null,
   leading: (@Composable () -> Unit)? = null,
   endInset: Dp? = null,
   leadingIsIcon: Boolean = leading != null,
@@ -528,6 +541,7 @@ private fun SettingsRowLayout(
         text = title,
         modifier = Modifier.layoutId(SettingsRowPart.Title),
         style = ClawTheme.type.body.copy(fontWeight = FontWeight.SemiBold),
+        fontFamily = titleFontFamily,
         color = if (selected) colors.selectedText else colors.text,
       )
       detail?.takeIf(String::isNotEmpty)?.let {
@@ -753,7 +767,7 @@ internal fun SettingsPrompt(
 @Composable
 internal fun SettingsMetrics(items: List<Pair<String, String>>) {
   val density = LocalSettingsDensity.current
-  val number = ClawTheme.type.section.copy(fontSize = 26.sp, lineHeight = 33.3.sp, fontFeatureSettings = "tnum")
+  val number = ClawTheme.type.section.copy(fontSize = 26.sp, lineHeight = 33.3.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES)
   if (density.hideIcons) {
     Column(SettingsMargin(top = 4.dp, bottom = 12.dp).then(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 4.dp)), verticalArrangement = Arrangement.spacedBy(4.dp)) {
       items.forEach { (label, value) ->
@@ -895,7 +909,7 @@ internal fun SettingsClosingLine(text: String) {
   Text(
     text = text,
     modifier = SettingsMargin(top = 20.dp, bottom = 4.dp).then(Modifier.fillMaxWidth()),
-    style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp, fontFeatureSettings = "tnum"),
+    style = ClawTheme.type.label.copy(fontWeight = FontWeight.Normal, lineHeight = 20.3.sp, fontFeatureSettings = TABULAR_TEXT_FEATURES),
     color = ClawTheme.colors.textMuted,
     textAlign = TextAlign.Center,
   )

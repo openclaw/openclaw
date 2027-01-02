@@ -13,12 +13,14 @@ import {
 } from "../agents/subagents/registry/subagent-registry.js";
 import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isVisibleSpawnedSession } from "../agents/subagents/spawn/subagent-capabilities.js";
+import { completionRequiresMessageToolDelivery } from "../auto-reply/reply/completion-delivery-policy.js";
 import {
   captureSessionEventTargetForHost,
   enqueueSessionEventForHost,
 } from "../auto-reply/reply/session-event-handoff.js";
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
+import { readHandoverSupervisor } from "../config/sessions/session-entry-lineage.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
 import {
   readQueuedWriterInputForYieldedSession,
@@ -689,6 +691,11 @@ async function resumeRestartStore(
         stop?.throwIfAborted();
       };
       const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? target.agentId;
+      const assignedRunId =
+        readHandoverSupervisor(snapshotEntry) ||
+        restartResumeSkipReason(sessionKey, snapshotEntry) !== "subagent"
+          ? snapshotEntry.lifecycleRunId
+          : undefined;
       let authority: Awaited<ReturnType<typeof prepareSessionSystemTurnAuthority>> | undefined;
       let requesterSignal: AbortSignal | undefined;
       let skipReason = "session-missing";
@@ -721,6 +728,7 @@ async function resumeRestartStore(
           | {
               entry: InternalSessionEntry;
               marker: NonNullable<InternalSessionEntry["resumeAfterRestart"]>;
+              savedMarker: InternalSessionEntry["resumeAfterRestart"];
               parked: ReturnType<typeof resolveSessionYieldWait>;
               skip: ReturnType<typeof restartResumeSkipReason>;
               childResume: boolean;
@@ -779,8 +787,8 @@ async function resumeRestartStore(
             }
             const sameRun = selected.lifecycleRunId === snapshotEntry.lifecycleRunId;
             const retained =
-              skip === "subagent" || selected.createdIndependently
-                ? findRestartRetainedSubagentRun(sessionKey)
+              skip === "subagent" || selected.createdIndependently || assignedRunId
+                ? findRestartRetainedSubagentRun(sessionKey, assignedRunId)
                 : undefined;
             const resolved = resolveStartupRestartMarker(selected, sameRun, {
               parked,
@@ -824,7 +832,16 @@ async function resumeRestartStore(
                   : {}),
             };
             return {
-              result: marker ? { entry, marker, parked, skip, childResume } : undefined,
+              result: marker
+                ? {
+                    entry,
+                    marker,
+                    savedMarker: selected.resumeAfterRestart,
+                    parked,
+                    skip,
+                    childResume,
+                  }
+                : undefined,
               replacements:
                 orphanedRun ||
                 selected.mainRestartRecovery ||
@@ -840,11 +857,11 @@ async function resumeRestartStore(
           }
           summary.record(agentId, sessionKey, skipReason);
           if (skipReason === "scope-changed" || skipReason === "orphaned-run-interrupted") {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
           return undefined;
         }
-        const { entry, marker, parked, skip, childResume } = resumed;
+        const { entry, marker, savedMarker, parked, skip, childResume } = resumed;
         const pendingShell = selectPendingRestartShellCalls(entry, marker);
         let admissionStage = "principal";
         if (skip && !childResume) {
@@ -958,8 +975,13 @@ async function resumeRestartStore(
               }));
             const unresolved = checked?.pendingShellCalls;
             pendingShellCalls = unresolved?.calls.length;
+            const shellRoute = unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
             const originalRoute =
-              unresolved && resolveInterruptedShellNoticeRoute(unresolved, marker);
+              shellRoute ?? (marker.route?.channel && marker.route.to ? marker.route : undefined);
+            const local =
+              browser ||
+              marker.route?.channel === INTERNAL_MESSAGE_CHANNEL ||
+              Boolean(marker.route && !originalRoute);
             const showProgress =
               !childResume &&
               !memoryImport &&
@@ -972,6 +994,13 @@ async function resumeRestartStore(
                 channel: originalRoute?.channel ?? captured.deliveryContext?.channel,
                 chatType: entry.chatType,
               }) === "allow";
+            const progress = completionRequiresMessageToolDelivery({
+              cfg: context.getRuntimeConfig(),
+              requesterEntry: entry,
+              requesterSessionKey: sessionKey,
+            })
+              ? { startTyping: context.lifecycleRuntime?.startTyping }
+              : context.lifecycleRuntime;
             admissionStage = "session-event";
             const savedImport =
               memoryImport &&
@@ -1003,15 +1032,14 @@ async function resumeRestartStore(
                     sessionKey,
                     source: "restart",
                     restartTraceparent: marker.traceparent,
-                    restartProgress: showProgress ? context.lifecycleRuntime : undefined,
+                    restartProgress: showProgress ? progress : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
                     recoverQueuedInput: unreadTask?.row,
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: stop ? AbortSignal.any([signal, stop]) : signal,
-                    ...(unresolved &&
-                      !browser &&
+                    ...(!local &&
                       !memoryImport &&
                       (originalRoute
                         ? {
@@ -1023,8 +1051,8 @@ async function resumeRestartStore(
                               threadId: originalRoute.threadId,
                             },
                           }
-                        : { deliver: false })),
-                    ...((memoryImport || browser) && {
+                        : unresolved && { deliver: false })),
+                    ...((memoryImport || local) && {
                       deliver: false as const,
                       deliveryContext: { channel: INTERNAL_MESSAGE_CHANNEL, to: sessionKey },
                     }),
@@ -1070,6 +1098,7 @@ async function resumeRestartStore(
               await recordRestartResumeFailure({
                 target: { ...target, agentId, sessionKey },
                 entry,
+                savedMarker,
                 runId:
                   snapshotEntry.activeWriterRunId ??
                   snapshotEntry.lifecycleRunId ??
@@ -1107,7 +1136,7 @@ async function resumeRestartStore(
             await acknowledge();
           }
           if (failed) {
-            await settleRestartRetainedSubagentRun(sessionKey);
+            await settleRestartRetainedSubagentRun(sessionKey, assignedRunId);
           }
         }
       } catch (error) {

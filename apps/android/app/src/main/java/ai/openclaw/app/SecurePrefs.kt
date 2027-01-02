@@ -4,6 +4,7 @@ package ai.openclaw.app
 
 import ai.openclaw.app.chat.ChatDisplayOptions
 import ai.openclaw.app.chat.ChatEndPullDestination
+import ai.openclaw.app.chat.ChatFollowUpMode
 import ai.openclaw.app.gateway.GatewayBasicProxyAuthorization
 import ai.openclaw.app.gateway.GatewayBootstrapHandoff
 import ai.openclaw.app.gateway.GatewayCustomHeaders
@@ -20,6 +21,7 @@ import ai.openclaw.app.gateway.hasGatewayDeviceTokens
 import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.voice.TalkChime
 import ai.openclaw.app.voice.VoiceWakePreferences
+import android.app.UiModeManager
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -72,24 +74,9 @@ data class GatewayCredentials(
     )
 }
 
-internal val defaultSidebarVisiblePages = listOf("home", "threads", "skills", "work")
-internal val defaultSidebarPageOrder =
-  defaultSidebarVisiblePages + listOf("agents", "automations", "usage", "terminal", "desktop")
-
-internal fun sanitizeSidebarPageOrder(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied =
-    pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  return supplied + defaultSidebarPageOrder.filterNot(supplied::contains)
-}
-
-internal fun sanitizeSidebarVisiblePages(pageIds: List<String>): List<String> {
-  val knownIds = defaultSidebarPageOrder.toSet()
-  val supplied = pageIds.map(String::trim).filter { it in knownIds }.distinct()
-  // The sidebar UI refuses to unpin its final page. An empty persisted set can
-  // therefore only come from corrupt or external state and recovers to defaults.
-  return supplied.ifEmpty { defaultSidebarVisiblePages }
-}
+internal val defaultSidebarPages = listOf("threads", "automations", "usage")
+private val previousSidebarPages = listOf("threads", "skills", "work")
+private val previousSidebarOrder = previousSidebarPages + listOf("agents", "automations", "usage", "terminal", "desktop")
 
 class SecurePrefs(
   context: Context,
@@ -138,7 +125,9 @@ class SecurePrefs(
     private const val currentAppearanceSyncMigrationVersion = 1
     private const val chatModelFavoritesKey = "chat.modelFavorites"
     private const val chatModelRecentsKey = "chat.modelRecents"
+    private const val hiddenChatPluginResultsKey = "chat.hiddenPluginResults"
     private const val sessionCustomGroupsKey = "sessions.customGroups"
+    private const val hiddenChatPullRequestsKey = "chat.hiddenPullRequests"
     private const val sidebarPageOrderKey = "sidebar.pageOrder"
     private const val sidebarVisiblePagesKey = "sidebar.visiblePages"
     private val appearanceSyncKeys = setOf("ui.theme", "ui.themeMode", "ui.accent")
@@ -274,6 +263,9 @@ class SecurePrefs(
   private val _voiceWakeWords = MutableStateFlow(loadVoiceWakeWords())
   val voiceWakeWords: StateFlow<List<String>> = _voiceWakeWords
 
+  private val _chatTaskProgressVisible = MutableStateFlow(plainPrefs.getBoolean("chat.taskProgress.visible", true))
+  val chatTaskProgressVisible: StateFlow<Boolean> = _chatTaskProgressVisible
+
   private val _speakerEnabled = MutableStateFlow(plainPrefs.getBoolean("voice.speakerEnabled", true))
 
   private val mutableChatDisplayOptions =
@@ -293,6 +285,9 @@ class SecurePrefs(
 
   private val _chatEndPullDestination = MutableStateFlow(ChatEndPullDestination.fromRawValue(plainPrefs.getString("chat.endPull.destination", null)))
   val chatEndPullDestination: StateFlow<ChatEndPullDestination> = _chatEndPullDestination
+
+  private val _chatFollowUpMode = MutableStateFlow(ChatFollowUpMode.fromRawValue(plainPrefs.getString("chat.followUpMode", null)))
+  val chatFollowUpMode: StateFlow<ChatFollowUpMode> = _chatFollowUpMode
   val speakerEnabled: StateFlow<Boolean> = _speakerEnabled
   private val talkChimes = TalkChime.entries.associateWith { MutableStateFlow(plainPrefs.getBoolean(it.key, true)) }
 
@@ -336,6 +331,7 @@ class SecurePrefs(
 
   init {
     migrateAppearancePreferenceSyncState()
+    syncApplicationNightMode(_appearanceThemeMode.value)
   }
 
   private val mutableAppearanceSyncRecord = MutableStateFlow(appearanceSyncRecord(fromGateway = false))
@@ -347,16 +343,19 @@ class SecurePrefs(
   private val _modelRecents = MutableStateFlow(loadStringList(chatModelRecentsKey))
   val modelRecents: StateFlow<List<String>> = _modelRecents
 
+  private val _hiddenChatPluginResults = MutableStateFlow(loadStringList(hiddenChatPluginResultsKey))
+  val hiddenChatPluginResults: StateFlow<List<String>> = _hiddenChatPluginResults
+
   // Custom session group names the user created locally; assigned groups also
   // persist server-side via the session category field (mirrors web localStorage).
   private val _sessionCustomGroups = MutableStateFlow(loadStringList(sessionCustomGroupsKey))
   val sessionCustomGroups: StateFlow<List<String>> = _sessionCustomGroups
 
-  private val _sidebarPageOrder = MutableStateFlow(sanitizeSidebarPageOrder(loadStringList(sidebarPageOrderKey)))
-  val sidebarPageOrder: StateFlow<List<String>> = _sidebarPageOrder
+  private val hiddenChatPullRequestState = MutableStateFlow(loadStringList(hiddenChatPullRequestsKey))
+  internal val hiddenChatPullRequests: StateFlow<List<String>> = hiddenChatPullRequestState
 
-  private val _sidebarVisiblePages = MutableStateFlow(sanitizeSidebarVisiblePages(loadStringList(sidebarVisiblePagesKey)))
-  val sidebarVisiblePages: StateFlow<List<String>> = _sidebarVisiblePages
+  private val _sidebarPages = MutableStateFlow(loadSidebarPages())
+  val sidebarPages: StateFlow<List<String>> = _sidebarPages
 
   fun setLastDiscoveredStableId(value: String) = _lastDiscoveredStableId.persistString("gateway.lastDiscoveredStableID", value.trim())
 
@@ -844,6 +843,16 @@ class SecurePrefs(
     plainPrefs.edit { remove("gateway.tls.$stableId") }
   }
 
+  /** Who this device last signed in as, so its own messages stay recognizable without a connection. */
+  internal fun loadGatewayProfileId(stableId: String): String? = plainPrefs.getString("gateway.profile.$stableId", null)
+
+  internal fun saveGatewayProfileId(
+    stableId: String,
+    profileId: String?,
+  ) {
+    plainPrefs.edit { putString("gateway.profile.$stableId", profileId) }
+  }
+
   fun clearNotificationForwardingSessionKey(stableId: String) {
     plainPrefs.edit { remove(notificationForwardingSessionKeyKey(stableId)) }
   }
@@ -978,6 +987,11 @@ class SecurePrefs(
 
   fun setChatEndPullDestination(value: ChatEndPullDestination) = _chatEndPullDestination.persist(value) { putString("chat.endPull.destination", value.rawValue) }
 
+  internal fun setChatFollowUpMode(value: ChatFollowUpMode) {
+    plainPrefs.edit { putString("chat.followUpMode", value.rawValue) }
+    _chatFollowUpMode.value = value
+  }
+
   private fun chatDisplayKey(preference: ChatDisplayPreference) = "chat.display.${preference.key}"
 
   // A choice not yet confirmed by the Gateway it was made for outranks the shared one, across restarts and read-only access.
@@ -1029,6 +1043,8 @@ class SecurePrefs(
       putString(chatDisplayOwedKey(preference), owedTo)
     }
   }
+
+  fun setChatTaskProgressVisible(value: Boolean) = _chatTaskProgressVisible.persistBoolean("chat.taskProgress.visible", value)
 
   fun setSpeakerEnabled(value: Boolean) = _speakerEnabled.persistBoolean("voice.speakerEnabled", value)
 
@@ -1111,6 +1127,7 @@ class SecurePrefs(
       putString(appearanceThemeModeKey, mode.rawValue)
     }
     _appearanceThemeMode.value = mode
+    syncApplicationNightMode(mode)
   }
 
   @Synchronized
@@ -1290,6 +1307,7 @@ class SecurePrefs(
           AppearanceThemeMode.entries.firstOrNull { it.rawValue == expectedValue }
             ?: return false
         complete(mode, _appearanceThemeMode) { putString(appearanceThemeModeKey, mode.rawValue) }
+        if (applyLocally) syncApplicationNightMode(mode)
       }
 
       "ui.accent" -> {
@@ -1351,6 +1369,10 @@ class SecurePrefs(
       .getStringSet(appearanceLocalOnlyKeysKey, emptySet())
       .orEmpty()
       .filterTo(mutableSetOf(), appearanceSyncKeys::contains)
+
+  private fun syncApplicationNightMode(mode: AppearanceThemeMode) {
+    appContext.getSystemService(UiModeManager::class.java)?.setApplicationNightMode(applicationNightModeFor(mode))
+  }
 
   private fun migrateAppearancePreferenceSyncState() {
     val storedVersion = plainPrefs.getInt(appearanceSyncMigrationVersionKey, 0)
@@ -1429,11 +1451,41 @@ class SecurePrefs(
     _modelRecents.persistStringList(chatModelRecentsKey, (listOf(trimmed) + _modelRecents.value.filterNot { it == trimmed }).take(maxChatModelRecents))
   }
 
+  fun setChatPluginResultHidden(
+    resultKey: String,
+    hidden: Boolean,
+  ) {
+    val others = _hiddenChatPluginResults.value - resultKey
+    _hiddenChatPluginResults.persistStringList(hiddenChatPluginResultsKey, if (hidden) others + resultKey else others)
+  }
+
   fun setSessionCustomGroups(groups: List<String>) = _sessionCustomGroups.persistStringList(sessionCustomGroupsKey, groups.map(String::trim).filter { it.isNotEmpty() }.distinct())
 
-  fun setSidebarPageOrder(pageIds: List<String>) = _sidebarPageOrder.persistStringList(sidebarPageOrderKey, sanitizeSidebarPageOrder(pageIds))
+  internal fun setChatPullRequestHidden(
+    id: String,
+    hidden: Boolean,
+  ) {
+    val ids = hiddenChatPullRequestState.value.filterNot { it == id } + listOfNotNull(id.takeIf { hidden })
+    persistStringList(hiddenChatPullRequestsKey, ids)
+    hiddenChatPullRequestState.value = ids
+  }
 
-  fun setSidebarVisiblePages(pageIds: List<String>) = _sidebarVisiblePages.persistStringList(sidebarVisiblePagesKey, sanitizeSidebarVisiblePages(pageIds))
+  fun setSidebarPages(pageIds: List<String>) {
+    val pages = pageIds.distinct()
+    val stored = listOf("home") + pages
+    val order = loadStringList(sidebarPageOrderKey).distinct()
+    val visible = pages.iterator()
+    val reordered = order.map { if (it in pages) visible.next() else it }
+    persistStringList(sidebarPageOrderKey, (reordered + visible.asSequence().toList() + "home").distinct())
+    persistStringList(sidebarVisiblePagesKey, stored)
+    _sidebarPages.value = pages
+  }
+
+  private fun loadSidebarPages(): List<String> {
+    if (!plainPrefs.contains(sidebarPageOrderKey) && !plainPrefs.contains(sidebarVisiblePagesKey)) return defaultSidebarPages
+    val visible = (loadStringList(sidebarVisiblePagesKey) - "settings").ifEmpty { previousSidebarPages }
+    return (loadStringList(sidebarPageOrderKey) + previousSidebarOrder + visible).distinct().filter { it in visible && it != "home" }
+  }
 
   private fun MutableStateFlow<Boolean>.persistBoolean(
     key: String,
@@ -1507,3 +1559,10 @@ class SecurePrefs(
     }
   }
 }
+
+internal fun applicationNightModeFor(themeMode: AppearanceThemeMode): Int =
+  when (themeMode) {
+    AppearanceThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+    AppearanceThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+    AppearanceThemeMode.Light -> UiModeManager.MODE_NIGHT_NO
+  }

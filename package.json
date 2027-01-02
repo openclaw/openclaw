@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.26",
+  "version": "2026.12.27",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -1912,6 +1912,7 @@
     "check:browser-inspect-script:swift": "node --import ./scripts/tsx.mjs scripts/generate-browser-inspect-script-swift.mts --check",
     "check:host-env-policy:swift": "node --import ./scripts/tsx.mjs scripts/generate-host-env-security-policy-swift.mts --check",
     "check:import-cycles": "node --import ./scripts/tsx.mjs scripts/check-import-cycles.ts",
+    "check:ios-theme-palettes:swift": "node --import ./scripts/tsx.mjs scripts/generate-ios-theme-palettes-swift.mts --check",
     "check:madge-import-cycles": "node --import ./scripts/tsx.mjs scripts/check-madge-import-cycles.ts",
     "check:lint-disables": "node --import ./scripts/tsx.mjs scripts/check-lint-disables.mts",
     "check:media-download-helpers": "node --import ./scripts/tsx.mjs scripts/check-media-download-helper-roundtrip.mts",
@@ -2024,6 +2025,7 @@
     "gateway:watch:raw": "node scripts/watch-node.mjs gateway --force",
     "gen:browser-inspect-script:swift": "node --import ./scripts/tsx.mjs scripts/generate-browser-inspect-script-swift.mts --write",
     "gen:host-env-policy:swift": "node --import ./scripts/tsx.mjs scripts/generate-host-env-security-policy-swift.mts --write",
+    "gen:ios-theme-palettes:swift": "node --import ./scripts/tsx.mjs scripts/generate-ios-theme-palettes-swift.mts --write",
     "ghsa:patch": "node --import ./scripts/tsx.mjs scripts/ghsa-patch.mts",
     "ios:app-review-notes:pdf": "xcrun swift scripts/ios-app-review-notes-pdf.swift apps/ios/APP-REVIEW-NOTES-APPLE.md apps/ios/build/app-review/APP-REVIEW-NOTES.pdf",
     "ios:behavior": "node --import ./scripts/tsx.mjs scripts/ios-behavior.mts",

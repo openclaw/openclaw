@@ -118,27 +118,10 @@ function parseUserbotUpdate(value: unknown): TelegramUserbotUpdate {
   };
 }
 
-function waitForChildExit(child: ChildProcessWithoutNullStreams, timeoutMs: number) {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve(true);
-  }
-  return new Promise<boolean>((resolve) => {
-    const timer = setTimeout(() => {
-      child.off("exit", onExit);
-      resolve(false);
-    }, timeoutMs);
-    timer.unref?.();
-    const onExit = () => {
-      clearTimeout(timer);
-      resolve(true);
-    };
-    child.once("exit", onExit);
-  });
-}
-
 export class TelegramUserbotDriver {
   private activeUserId: number | undefined;
-  private closing = false;
+  private closing: Promise<void> | undefined;
+  private childClosed = false;
   private commandId = 0;
   private readonly pending = new Map<string, PendingUserbotCommand>();
   private readyReject: (error: Error) => void = () => undefined;
@@ -167,11 +150,13 @@ export class TelegramUserbotDriver {
       this.stderr = `${this.stderr}${chunk}`.slice(-4_096);
     });
     child.once("error", (error) => this.fail(error));
+    child.stdin.on("error", (error) => this.fail(error));
     void leaseHealth.whenUnhealthy.then((error) => {
       this.fail(error);
       child.kill("SIGTERM");
     });
-    child.once("exit", (code, signal) => {
+    child.once("close", (code, signal) => {
+      this.childClosed = true;
       if (this.terminalError || this.closing) {
         return;
       }
@@ -196,7 +181,7 @@ export class TelegramUserbotDriver {
   }): Promise<TelegramUserbotDriver> {
     params.leaseHealth.assertHealthy();
     const child = spawn(
-      "python3",
+      process.execPath,
       [
         params.userDriverPath,
         "serve",
@@ -205,7 +190,7 @@ export class TelegramUserbotDriver {
         ...(params.observeChatIds ?? []).flatMap((chatId) => ["--observe-chat", chatId]),
       ],
       {
-        env: { ...process.env, ...params.driverEnv },
+        env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...params.driverEnv },
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
@@ -337,18 +322,39 @@ export class TelegramUserbotDriver {
     return await result;
   }
 
-  async close() {
-    if (this.closing) {
-      return;
+  close(): Promise<void> {
+    this.closing ??= this.shutdown();
+    return this.closing;
+  }
+
+  private waitForClose(timeoutMs: number) {
+    if (this.childClosed) {
+      return Promise.resolve(true);
     }
-    this.closing = true;
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        this.child.off("close", onClose);
+        resolve(false);
+      }, timeoutMs);
+      timer.unref?.();
+      const onClose = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      this.child.once("close", onClose);
+    });
+  }
+
+  private async shutdown() {
     this.child.stdin.end();
-    if (!(await waitForChildExit(this.child, 5_000))) {
+    const drained = await this.waitForClose(5_000);
+    this.fail(new Error("Telegram userbot is closed."));
+    if (!drained) {
       this.child.kill("SIGTERM");
     }
-    if (!(await waitForChildExit(this.child, 2_000))) {
+    if (!(await this.waitForClose(2_000))) {
       this.child.kill("SIGKILL");
-      if (!(await waitForChildExit(this.child, 2_000))) {
+      if (!(await this.waitForClose(2_000))) {
         throw new Error("Telegram userbot process exit is unconfirmed.");
       }
     }

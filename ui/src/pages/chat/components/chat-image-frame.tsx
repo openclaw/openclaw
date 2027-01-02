@@ -37,6 +37,7 @@ export type ImagePresentation = {
   previewUrl?: string;
   previewBlob?: Blob;
   previewSize?: ReturnType<typeof resolveChatImagePreviewSize>;
+  awaitingSize?: boolean;
   state?: "loading" | "unavailable";
   actions?: Pick<AssistantAttachmentStatusCardProps, "path" | "onAllow" | "onRetry" | "onOpen">;
   reason?: string;
@@ -107,10 +108,16 @@ export function ImageFrame(props: {
           "chat-image-frame--compact-actions": compact() && hasFileActions(),
         },
       ]}
-      style={{
-        "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
-        "--chat-image-ratio": compact() ? "auto" : `${dimensions().width} / ${dimensions().height}`,
-      }}
+      style={
+        props.model.awaitingSize
+          ? undefined
+          : {
+              "--chat-image-width": `${compact() ? Math.max(MIN_CHAT_IMAGE_PREVIEW_WIDTH, dimensions().width) : dimensions().width}px`,
+              "--chat-image-ratio": compact()
+                ? "auto"
+                : `${dimensions().width} / ${dimensions().height}`,
+            }
+      }
       aria-busy={pending() ? "true" : "false"}
       role={pending() ? "status" : undefined}
       aria-label={pending() ? t("common.loading") : undefined}

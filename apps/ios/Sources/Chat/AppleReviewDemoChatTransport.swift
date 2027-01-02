@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawChatUI
 import OpenClawProtocol
+import Synchronization
 
 enum AppleReviewDemoMode {
     static let setupCode = "APPLE-REVIEW-DEMO"
@@ -405,8 +406,13 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
                 return entry
             }
         }
-        if archived {
-            sessions = []
+        let archivedIDs = LocalFixtureChatStore.archivedSessionIDs.withLock { $0 }
+        sessions = sessions.compactMap { entry in
+            let isArchived = entry.archived == true || entry.sessionId.map(archivedIDs.contains) == true
+            guard isArchived == archived else { return nil }
+            var entry = entry
+            entry.archived = isArchived
+            return entry
         }
         if let search {
             sessions = OpenClawChatSessionListOrganizer.filter(sessions, search: search)
@@ -417,6 +423,26 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
             count: sessions.count,
             defaults: response.defaults,
             sessions: sessions)
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    func patchSession(
+        key: String,
+        expectedSessionID: String?,
+        label: String??,
+        category: String??,
+        color: String??,
+        pinned: Bool?,
+        archived: Bool?,
+        unread: Bool?) async throws
+    {
+        guard let archived, label == nil, category == nil, color == nil, pinned == nil, unread == nil else {
+            throw OpenClawChatTransportSendError.notDispatched
+        }
+        try await self.store.setSessionArchived(
+            key: key,
+            expectedSessionID: expectedSessionID,
+            archived: archived)
     }
 
     func loadAgents(onUpdate: @escaping OpenClawChatAgentCatalogUpdate) async throws {
@@ -567,6 +593,7 @@ struct LocalFixtureChatTransport: OpenClawChatGoalTransport, OpenClawChildStopTr
 
 actor LocalFixtureChatStore {
     private let fixture: LocalChatFixture
+    static let archivedSessionIDs = Mutex<Set<String>>([])
     var messages: [OpenClawChatMessage]
     private var modelID: String
     private var thinkingLevel: String?
@@ -1059,6 +1086,19 @@ actor LocalFixtureChatStore {
                 mainSessionKey: self.fixture.sessionKey,
                 modelSelectionTarget: self.fixtureModelSelectionTarget),
             sessions: sessions)
+    }
+
+    func setSessionArchived(key: String, expectedSessionID: String?, archived: Bool) throws {
+        guard let expectedSessionID,
+              let entry = try self.sessions().sessions.first(where: { $0.key == key }),
+              entry.sessionId == expectedSessionID else { throw OpenClawChatTransportSendError.notDispatched }
+        Self.archivedSessionIDs.withLock {
+            if archived {
+                $0.insert(expectedSessionID)
+            } else {
+                $0.remove(expectedSessionID)
+            }
+        }
     }
 
     private var fixtureModelSelectionTarget: String {

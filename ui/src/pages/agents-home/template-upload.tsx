@@ -1,3 +1,4 @@
+import { isGatewayProtocolResponseError } from "@openclaw/gateway-client/browser";
 import { createSignal, For, Show } from "solid-js";
 import { MAX_TEMPLATE_UPLOAD_ARCHIVE_BYTES } from "../../../../packages/gateway-protocol/src/template-source-limits.js";
 import { selectApplicationSession } from "../../app/agent-selection.ts";
@@ -47,7 +48,9 @@ export function TemplateUpload() {
   const applying = () => (busy() && Boolean(review())) || opening() || confirming();
   let source: TemplateUploadSource | undefined;
   let generation = 0;
+  let submitted: boolean | undefined;
   function reset() {
+    submitted = undefined;
     generation += 1;
     confirmation?.abort();
     confirmation = undefined;
@@ -61,10 +64,27 @@ export function TemplateUpload() {
     setCanChooseAgain(false);
     setOpening(false);
   }
+  function failImport(error?: unknown) {
+    const uncertain = submitted && !isGatewayProtocolResponseError(error);
+    generation += 1;
+    source = undefined;
+    setReview(null);
+    setBusy(false);
+    setCanChooseAgain(!submitted);
+    setMessage(uncertain ? t("templatesCatalog.importUnconfirmed") : formatUiError(error));
+    if (submitted && !uncertain) {
+      submitted = undefined;
+    }
+  }
   const gateway = useGatewayPage({
     getGateway: () => context.gateway,
-    onIdentityChange: reset,
-    invalidateRequests: reset,
+    invalidateRequests: ({ identityChanged }) => {
+      if (identityChanged || submitted === undefined) {
+        reset();
+      } else if (submitted && source) {
+        failImport();
+      }
+    },
     ensureInitialData: () => {},
   });
   const canUpload = () =>
@@ -172,7 +192,6 @@ export function TemplateUpload() {
       return;
     }
     setMessage("");
-    let submitted = false;
     try {
       const consents = templatePackageConsents(plan);
       if (consents.length || plan.riskAcknowledgementRequired) {
@@ -219,9 +238,14 @@ export function TemplateUpload() {
         return;
       }
       setBusy(true);
-      submitted = true;
-      const result = await applyTemplateUpload(scope.client, upload, plan);
+      submitted = false;
+      const result = await applyTemplateUpload(scope.client, upload, plan, () => {
+        if (current === generation) {
+          submitted = true;
+        }
+      });
       if (gateway.isCurrent(scope) && current === generation) {
+        submitted = undefined;
         source = undefined;
         if (result.status === "complete" && result.sessionKey) {
           const chat = { agentId: result.agentId, sessionKey: result.sessionKey };
@@ -238,11 +262,8 @@ export function TemplateUpload() {
         }
       }
     } catch (error) {
-      if (gateway.isCurrent(scope) && current === generation) {
-        source = undefined;
-        setReview(null);
-        setCanChooseAgain(!submitted);
-        setMessage(formatUiError(error));
+      if (current === generation) {
+        failImport(error);
       }
     } finally {
       if (gateway.isCurrent(scope) && current === generation) {

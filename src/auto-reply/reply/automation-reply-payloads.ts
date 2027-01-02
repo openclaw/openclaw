@@ -8,6 +8,7 @@ import {
   type ReplyExpectation,
 } from "../../agents/reply-completion.js";
 import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
+import { owesJoinedChannelReply } from "../../sessions/reply-operation-steered-input.js";
 import { isHostNoticePayload, isReplyPayloadTerminalContent } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
@@ -18,6 +19,7 @@ export function resolveAutomationReplyState(
   params: {
     opts?: InternalGetReplyOptions;
     terminalFailurePayload?: ReplyPayload;
+    replyOperation?: object;
   } = {},
 ) {
   const { opts, terminalFailurePayload = execution.terminalFailurePayload } = params;
@@ -36,10 +38,12 @@ export function resolveAutomationReplyState(
   if (successfulTerminal && pendingContinuation) {
     opts?.onReplyPending?.();
   }
-  const automationNoChange =
+  const quietAutomation =
     successfulTerminal &&
     !pendingContinuation &&
     execution.automation?.result?.outcome === "no_change";
+  const joinedAnswerOnly = quietAutomation && owesJoinedChannelReply(params.replyOperation);
+  const automationNoChange = quietAutomation && !joinedAnswerOnly;
   const reasoningPayloadsEnabled = execution.automation
     ? execution.automation.includeReasoning &&
       successfulTerminal &&
@@ -69,6 +73,7 @@ export function resolveAutomationReplyState(
     authoredSilence,
     pendingContinuation,
     automationNoChange,
+    joinedAnswerOnly,
     reasoningPayloadsEnabled,
   };
 }

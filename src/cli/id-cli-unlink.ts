@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isClawId } from "../../packages/openclaw-id-protocol/src/index.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { UnlinkResult } from "../gateway/openclaw-id/service-unlink.js";
 import type { UnlinkPreview } from "../gateway/openclaw-id/unlink-operations.js";
@@ -67,6 +69,53 @@ export function describePendingUnlinks(
   });
 }
 
+const previewCountKeys = ["people", "devices", "ownerDevices", "memberDevices", "nodes"];
+const discoveryOutcomes = new Set([
+  "confirmed",
+  "local_only",
+  "pending",
+  "refused",
+  "unconfigured",
+]);
+
+function isAccountUnlinkUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return false;
+  }
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && (url.searchParams.get("unlink") ?? "").trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isUnlinkPreview(value: unknown): value is UnlinkPreview {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    isClawId(value.claw_id) &&
+    typeof value.hostname === "string" &&
+    previewCountKeys.every((key) => Number.isFinite(value[key]))
+  );
+}
+
+function isUnlinkResult(value: unknown): value is UnlinkResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    value.ok === true &&
+    value.unlinked === true &&
+    typeof value.hostname === "string" &&
+    typeof value.discovery === "string" &&
+    discoveryOutcomes.has(value.discovery) &&
+    (value.discoveryCode === undefined || typeof value.discoveryCode === "string") &&
+    (value.followUpError === undefined || typeof value.followUpError === "string")
+  );
+}
+
 export async function runUnlink(
   opts: UnlinkOpts,
   write: (json: unknown, text: string) => void,
@@ -76,17 +125,27 @@ export async function runUnlink(
   }
   const authority = (params: Record<string, unknown>) =>
     callGatewayFromCli("openclawId.authority", opts, params, { scopes: ["operator.admin"] });
-  // SAFETY: unlink_preview answers the authority's UnlinkPreview shape, or the v2 account unlink URL.
-  const preview = (await authority({ action: "unlink_preview" })) as
-    | UnlinkPreview
-    | { accountUnlinkUrl: string };
-  if ("accountUnlinkUrl" in preview) {
+  const rawPreview: unknown = await authority({ action: "unlink_preview" });
+  if (!isRecord(rawPreview)) {
+    throwExpectedCliError("Invalid openclawId.authority unlink_preview response");
+  }
+  if ("accountUnlinkUrl" in rawPreview) {
+    const accountUnlinkUrl = rawPreview.accountUnlinkUrl;
+    if (!isAccountUnlinkUrl(accountUnlinkUrl)) {
+      throwExpectedCliError(
+        "Invalid openclawId.authority unlink_preview response: missing accountUnlinkUrl",
+      );
+    }
     write(
-      { unlinked: false, accountUnlinkUrl: preview.accountUnlinkUrl },
-      `Sign in to OpenClaw ID and confirm Unlink: ${sanitizeTerminalText(preview.accountUnlinkUrl)}`,
+      { unlinked: false, accountUnlinkUrl },
+      `Sign in to OpenClaw ID and confirm Unlink: ${sanitizeTerminalText(accountUnlinkUrl)}`,
     );
     return;
   }
+  if (!isUnlinkPreview(rawPreview)) {
+    throwExpectedCliError("Invalid openclawId.authority unlink_preview response");
+  }
+  const preview = rawPreview;
   if (!opts.json) {
     process.stdout.write(`${describeUnlinkWarning(preview)}\n`);
   }
@@ -107,10 +166,14 @@ export async function runUnlink(
       return;
     }
   }
-  // SAFETY: unlink answers the service's UnlinkResult contract.
-  const result = (await authority({ action: "unlink", clawId: preview.claw_id })) as UnlinkResult;
-  write(result, describeUnlinkResult(result));
-  if (result.followUpError !== undefined || result.discovery === "refused") {
+  const rawResult: unknown = await authority({ action: "unlink", clawId: preview.claw_id });
+  if (!isUnlinkResult(rawResult)) {
+    throwExpectedCliError(
+      "Invalid openclawId.authority unlink response: unconfirmed outcome; check `openclaw id status` on the same Gateway (with your original connection options) before retrying",
+    );
+  }
+  write(rawResult, describeUnlinkResult(rawResult));
+  if (rawResult.followUpError !== undefined || rawResult.discovery === "refused") {
     process.exitCode = 2;
   }
 }

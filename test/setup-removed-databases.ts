@@ -120,30 +120,39 @@ async function closeRemovedTestDatabases(): Promise<void> {
 let runningTests = 0;
 let warmDir: string | undefined;
 let warmOpening: Promise<void> | undefined;
-let warmStores: { close(): Promise<void> }[] = [];
+let warmStores: { slot: string; store: { close(): Promise<void> } }[] = [];
 let warmSeq = 0;
-async function warmSqliteWorkers(): Promise<void> {
+async function warmSqliteWorkers(sharedState: boolean): Promise<void> {
   const s = globalThis as Record<PropertyKey, unknown>;
   const broker = s[SQLITE_WORKER_BROKER] as SqliteWorkerBroker | undefined;
-  warmStores = broker ? warmStores.filter((h) => broker.isAvailable(h)) : [];
+  warmStores = broker ? warmStores.filter(({ store }) => broker.isAvailable(store)) : [];
   const ok = !vi.isFakeTimers() && broker && Object.hasOwn(s, AGENT_LIFECYCLE);
   const cap = getSqliteRuntimeCapabilities().explicitSqliteCloseReleasesNativeResources;
-  if (!ok || warmStores.length >= 2 || !cap) {
+  if (!ok || !cap) {
     return;
   }
   warmDir ??= fs.mkdtempSync(join(fs.realpathSync.native(tmpdir()), "openclaw-sqlite-keepalive-"));
-  for (let missing = 2 - warmStores.length; missing > 0; missing -= 1) {
+  const slots = sharedState ? ["first", "second", "shared-state"] : ["first", "second"];
+  for (const slot of slots) {
+    if (warmStores.some((entry) => entry.slot === slot)) {
+      continue;
+    }
     const databasePath = join(warmDir, `slot-${++warmSeq}.sqlite`);
     fs.writeFileSync(databasePath, "");
     const req = { moduleUrl: KEEPALIVE_URL, databasePath, input: undefined };
-    const store = await broker.open(req, undefined, undefined, { databaseEngine: "sqlite" });
-    warmStores.push(...(store ? [store] : []));
+    const store = await broker.open(req, undefined, undefined, {
+      databaseEngine: "sqlite",
+      carrierClass: slot === "shared-state" ? slot : undefined,
+    });
+    if (store) {
+      warmStores.push({ slot, store });
+    }
   }
 }
 export async function releaseSqliteWorkerKeepalive(): Promise<void> {
   await warmOpening?.catch(() => undefined);
   const stores = warmStores;
-  const closes = await Promise.allSettled(stores.map((store) => store.close()));
+  const closes = await Promise.allSettled(stores.map(({ store }) => store.close()));
   warmStores = stores.filter((_, index) => closes[index]?.status === "rejected");
   const errors = closes.flatMap((close) => (close.status === "rejected" ? [close.reason] : []));
   if (errors.length > 0) {
@@ -154,9 +163,9 @@ export async function releaseSqliteWorkerKeepalive(): Promise<void> {
     warmDir = undefined;
   }
 }
-export function keepSqliteWorkersWarm(): void {
+export function keepSqliteWorkersWarm({ sharedState = false } = {}): void {
   const clear = () => void (warmOpening = undefined);
-  beforeEach(() => (warmOpening ??= warmSqliteWorkers().finally(clear)));
+  beforeEach(() => (warmOpening ??= warmSqliteWorkers(sharedState).finally(clear)));
   afterAll(releaseSqliteWorkerKeepalive);
 }
 

@@ -43,6 +43,7 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.takeUtf16Safe
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -58,6 +59,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -93,10 +97,14 @@ internal const val SESSION_LIST_FETCH_LIMIT = 200
 internal const val PERSONAL_SESSION_PINS_CAPABILITY = "personal-session-pins"
 internal const val SESSION_UNREAD_ACK_CAPABILITY = "session-unread-ack-contract"
 private const val INPUT_CUSTODY_CAPABILITY = "chat-input-custody-v1"
+private const val MAX_RECEIPT_RECHECKS = 5
 internal const val CHAT_HISTORY_TRUNCATION_SUFFIX = "\n...(truncated)..."
 
 // chat.history defaults to 200 in chat-history-handler.ts and caps limit in chat-history-constants.ts.
+private const val WORKSPACE_START_REQUEST_TIMEOUT_MS = 300_000L
+private const val PROGRESS_CARD_REFRESH_WAIT_MS = 120_000L
 private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
+private const val MESSAGE_SEARCH_LIMIT = 25
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
 private const val CHAT_INPUT_RUN_ID_MAX_CHARS = 256
@@ -109,6 +117,7 @@ private val sessionSessionUsageFields = arrayOf("inputTokens", "outputTokens", "
 private val sessionRunFields = arrayOf("status", "lastRunError", "startedAt", "endedAt", "runtimeMs", "outputTokens")
 private val QUESTION_REFRESH_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
 private val SWARM_REFRESH_RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
+private const val SUBAGENT_TRANSCRIPT_LIMIT = 40
 private const val WEAR_AGENT_PULSE_SWARM_MAX_ROWS = 1_000
 private const val WEAR_AGENT_PULSE_SWARM_FETCH_LIMIT = WEAR_AGENT_PULSE_SWARM_MAX_ROWS + 1
 private const val WEAR_AGENT_PULSE_DIRECT_CHILDREN_GROUP = "__wear_agent_pulse_direct_children__"
@@ -262,7 +271,8 @@ class ChatController internal constructor(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean,
-  ) -> GatewayLoadedMedia? = { _, _, _, _, _, _ -> null },
+    download: Boolean,
+  ) -> GatewayLoadedMedia? = { _, _, _, _, _, _, _ -> null },
   private val commandOutbox: ChatCommandOutbox,
   private val recordModelRecent: (String) -> Unit = {},
   private val onSessionDeleted: (ChatSessionDeletion) -> Unit = {},
@@ -335,10 +345,17 @@ class ChatController internal constructor(
     )
   }
 
+  /** Identifies the Gateway, session and agent that attachment references currently resolve against. */
+  fun attachmentOwner(): String {
+    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    return "${currentCacheScope()?.gatewayId}|$sessionKey|${resolveAgentIdForSessionKey(sessionKey)}"
+  }
+
   suspend fun loadMediaArtifact(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val normalizedArtifactId = artifactId.trim().takeIf(String::isNotEmpty) ?: return null
     if (kind == GatewayMediaKind.Image) return null
@@ -350,7 +367,22 @@ class ChatController internal constructor(
       normalizedArtifactId,
       kind,
       playbackRendition,
+      download,
     )
+  }
+
+  /** Reads a file the conversation mentions, looked up from the folder this session works in. */
+  internal suspend fun loadSessionFile(path: String): ChatSessionFile? {
+    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    val params =
+      buildJsonObject {
+        put("sessionKey", JsonPrimitive(sessionKey))
+        resolveAgentIdForSessionKey(sessionKey)?.let { put("agentId", JsonPrimitive(it)) }
+        put("path", JsonPrimitive(path))
+      }.toString()
+    val gatewayId = currentCacheScope()?.gatewayId
+    val response = if (gatewayId == null) requestGateway("sessions.files.get", params) else requestGatewayForGateway(gatewayId, "sessions.files.get", params)
+    return parseChatSessionFile(json.parseToJsonElement(response))
   }
 
   private var appliedMainSessionKey = "main"
@@ -549,7 +581,16 @@ class ChatController internal constructor(
       subscriptionId = "android-chat",
       request = { gatewayId, method, params -> requestGatewayBound(gatewayId, method, params) },
       methodAdvertised = { method -> gatewayAdvertisesMethod(method) },
+      approvalsAllowed = {
+        val access = reactionAccess
+        access.role?.trim() == "operator" &&
+          (access.viewerId != null || access.scopes.any { it == "operator.approvals" || it == "operator.admin" })
+      },
+      onApprovalReplay = { onSessionApprovalReplay(it) },
     )
+
+  /** Receives approvals that were already pending when the open chat was subscribed. */
+  internal var onSessionApprovalReplay: (JsonObject) -> Unit = {}
 
   // Session-list keys are not always agent-qualified. Preserve the row's captured owner so
   // later gateway-default changes cannot retarget history, composer state, or sends.
@@ -578,9 +619,6 @@ class ChatController internal constructor(
     val sessionId: String,
   )
 
-  private val _transcriptAnchor = MutableStateFlow<ChatTranscriptAnchorState?>(null)
-  val transcriptAnchor: StateFlow<ChatTranscriptAnchorState?> = _transcriptAnchor.asStateFlow()
-
   // True while the transcript shown came from the offline cache and no live history replaced it yet.
   private val _messagesFromCache = MutableStateFlow(false)
   val messagesFromCache: StateFlow<Boolean> = _messagesFromCache.asStateFlow()
@@ -603,6 +641,13 @@ class ChatController internal constructor(
     val runId: String,
   )
 
+  internal data class ToolActivitySnapshot(
+    val owner: ChatComposerOwner? = null,
+    val calls: List<ChatPendingToolCall> = emptyList(),
+  ) {
+    fun forOwner(selectedOwner: ChatComposerOwner): List<ChatPendingToolCall> = if (owner == selectedOwner) calls else emptyList()
+  }
+
   internal data class StreamingAssistant(
     val owner: ChatRunOwner?,
     val text: String,
@@ -613,6 +658,11 @@ class ChatController internal constructor(
   internal data class ReplyRefresh(
     val run: ChatRunOwner,
     val readerKey: String,
+  )
+
+  private class RunStop(
+    val snapshot: SessionActionSnapshot,
+    val runId: String?,
   )
 
   private data class RunLifecycleOwner(
@@ -704,8 +754,14 @@ class ChatController internal constructor(
   val pendingRunCount: StateFlow<Int> = _pendingRunCount.asStateFlow()
 
   private val selectedActiveRunPresentationState = MutableStateFlow(ChatActiveRunPresentation())
+
+  @Volatile
+  private var thinkingRunId: String? = null
   internal val selectedActiveRunPresentation: StateFlow<ChatActiveRunPresentation> =
     selectedActiveRunPresentationState.asStateFlow()
+
+  private val disconnectedReplyState = MutableStateFlow<ChatDisconnectedReply?>(null)
+  internal val disconnectedReply: StateFlow<ChatDisconnectedReply?> = disconnectedReplyState.asStateFlow()
 
   private val streamingAssistantState = MutableStateFlow<StreamingAssistant?>(null)
   internal val streamingAssistant: StateFlow<StreamingAssistant?> = streamingAssistantState.asStateFlow()
@@ -715,8 +771,8 @@ class ChatController internal constructor(
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
-  private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
-  val toolActivities: StateFlow<List<ChatPendingToolCall>> = _toolActivities.asStateFlow()
+  private val toolActivitiesMutable = MutableStateFlow(ToolActivitySnapshot())
+  internal val toolActivities: StateFlow<ToolActivitySnapshot> = toolActivitiesMutable.asStateFlow()
 
   private val _questions = MutableStateFlow<List<ChatQuestionPrompt>>(emptyList())
   val questions: StateFlow<List<ChatQuestionPrompt>> = _questions.asStateFlow()
@@ -732,6 +788,17 @@ class ChatController internal constructor(
   @Volatile private var progressCardScopeKey: String? = null
 
   @Volatile private var progressCardNeedsRetry = false
+
+  private data class ProgressCardRefresh(
+    val key: String,
+    val baseline: Int,
+    val accepted: Boolean = false,
+  )
+
+  private var progressCardRefresh: ProgressCardRefresh? = null
+  private var progressCardRefreshJob: Job? = null
+  private val _progressCardRefreshing = MutableStateFlow(false)
+  val progressCardRefreshing: StateFlow<Boolean> = _progressCardRefreshing.asStateFlow()
 
   private val sessionGroupCatalogSequence = AtomicLong(0L)
   private val sessionGroupCatalogMutable = MutableStateFlow(SessionGroupCatalogSnapshot())
@@ -766,6 +833,27 @@ class ChatController internal constructor(
     }
   }
 
+  private fun ChatOutboxItem.isLocalChat(agent: String): Boolean = ownerAgentId == agent && isLocalChatKey(sessionKey)
+
+  private fun withPendingChats(entries: List<ChatSessionEntry>): List<ChatSessionEntry> {
+    if (sessionsListArchived || _outboxItems.value.isEmpty()) return entries
+    val agent = resolveAgentIdForSessionKey(_sessionKey.value) ?: return entries
+    val pending =
+      _outboxItems.value
+        .filter { it.isLocalChat(agent) }
+        .distinctBy { it.sessionKey }
+        .filterNot { row -> entries.any { it.key == row.sessionKey } }
+        .map { row ->
+          ChatSessionEntry(
+            key = row.sessionKey,
+            ownerAgentId = agent,
+            updatedAtMs = row.createdAtMs,
+            localFallbackTitle = row.text.substringBefore('\n').takeUtf16Safe(96),
+          )
+        }
+    return if (pending.isEmpty()) entries else pending + entries
+  }
+
   private fun publishSessions(
     entries: List<ChatSessionEntry>,
     invalidateBrowser: Boolean = true,
@@ -775,19 +863,23 @@ class ChatController internal constructor(
       // share a local fallback bound to this gateway and exact session key.
       _sessions.value = entries
       val binding = currentCacheScope()?.let { desiredMainSessions[it.gatewayId] }
-      val presented = projectLocalSessionTitles(entries, binding)
+      val presented = withPendingChats(projectLocalSessionTitles(entries, binding))
       val changed = presented != presentedSessions.value
       presentedSessions.value = presented
       if (invalidateBrowser && changed) sessionBrowserRevisionMutable.update { it + 1 }
       publishReactionAccess()
+      releaseHeldMessages()
     }
   }
 
   private val _swarmGroups = MutableStateFlow<List<ChatSwarmGroup>>(emptyList())
   val swarmGroups: StateFlow<List<ChatSwarmGroup>> = _swarmGroups.asStateFlow()
 
+  private val subagentsMutable = MutableStateFlow<ChatSubagentRoster?>(null)
+  internal val subagents: StateFlow<ChatSubagentRoster?> = subagentsMutable.asStateFlow()
+
   private data class SwarmRefreshLease(
-    val parentKey: String,
+    val owner: ChatComposerOwner,
     val cacheScope: ChatCacheScope,
     val requestSequence: Long,
   )
@@ -802,13 +894,16 @@ class ChatController internal constructor(
   private var swarmSessions: List<ChatSessionEntry> = emptyList()
   private val swarmRequestSequence = AtomicLong(0)
   private var swarmRefreshJob: Job? = null
-  private var swarmSessionKey: String? = null
+  private var swarmOwner: ChatComposerOwner? = null
   private var swarmEnabled = false
+
+  /** The open chat shows its children, with or without a swarm. */
+  private var subagentsTracked = false
 
   internal fun currentSwarmSnapshot(): ChatSwarmSnapshot =
     synchronized(swarmLock) {
       ChatSwarmSnapshot(
-        sessionKey = swarmSessionKey,
+        sessionKey = swarmOwner?.sessionKey,
         enabled = swarmEnabled,
         groups = _swarmGroups.value,
       )
@@ -920,6 +1015,7 @@ class ChatController internal constructor(
   }
 
   private val pendingRuns = mutableSetOf<String>()
+  private var requestedStop: RunStop? = null
   private val liveRunTelemetryLock = Any()
   private val liveRunTelemetryByRunId = mutableMapOf<String, LiveRunTelemetryState>()
   private val disconnectedPendingRunIds = mutableSetOf<String>()
@@ -976,6 +1072,10 @@ class ChatController internal constructor(
   private val historyPagingMutable = MutableStateFlow(ChatHistoryPaging())
   internal val historyPaging: StateFlow<ChatHistoryPaging> = historyPagingMutable.asStateFlow()
 
+  private val messageTargetMutable = MutableStateFlow<ChatMessageTarget?>(null)
+  internal val messageTarget: StateFlow<ChatMessageTarget?> = messageTargetMutable.asStateFlow()
+  private var messageTargetJob: Job? = null
+
   private val historyRequestSequence = AtomicLong(0)
   private val settingsPublicationGeneration = AtomicLong(0)
   private val sessionsRequestSequence = AtomicLong(0)
@@ -1027,6 +1127,8 @@ class ChatController internal constructor(
   internal val sessionRosterLoadingMore: StateFlow<Boolean> = sessionRosterLoadingMoreMutable.asStateFlow()
   private val sessionRosterLoadFailedMutable = MutableStateFlow(false)
   internal val sessionRosterLoadFailed: StateFlow<Boolean> = sessionRosterLoadFailedMutable.asStateFlow()
+  private val sessionRosterReadMutable = MutableStateFlow<Boolean?>(null)
+  internal val sessionRosterRead: StateFlow<Boolean?> = sessionRosterReadMutable.asStateFlow()
   private val sessionRosterLoadMutex = Mutex()
   private var retainedPinRead: Job? = null
   private val sessionWindowWakeMutable = MutableStateFlow<SessionWakeDeadline?>(null)
@@ -1068,6 +1170,7 @@ class ChatController internal constructor(
     sessionRosterNextOffset = null
     rosterNavigationOnlyKey = null
     sessionRosterLoadedLimit = null
+    sessionRosterReadMutable.value = null
     sessionRosterHasMoreMutable.value = false
     sessionRosterLoadingMoreMutable.value = false
     sessionRosterLoadFailedMutable.value = false
@@ -1095,7 +1198,38 @@ class ChatController internal constructor(
     var claimed = false
   }
 
+  enum class PhotoHealthState {
+    Ready,
+    Pending,
+    Unready,
+  }
+
+  private val _photoHealthState = MutableStateFlow(PhotoHealthState.Unready)
+  val photoHealthState: StateFlow<PhotoHealthState> = _photoHealthState.asStateFlow()
   private var pendingHealthRefresh: HealthRefresh? = null
+    set(value) {
+      field = value
+      publishPhotoHealthState()
+    }
+
+  private fun setHealthOk(ok: Boolean) {
+    synchronized(gatewayScopeApplyLock) {
+      _healthOk.value = ok
+      publishPhotoHealthState()
+    }
+  }
+
+  private fun publishPhotoHealthState() {
+    synchronized(gatewayScopeApplyLock) {
+      val refresh = pendingHealthRefresh
+      _photoHealthState.value =
+        when {
+          _healthOk.value -> PhotoHealthState.Ready
+          refresh != null && refresh.historyGeneration != null && (refresh.claimed || refresh.historyOwners > 0) -> PhotoHealthState.Pending
+          else -> PhotoHealthState.Unready
+        }
+    }
+  }
 
   private fun updateErrorText(
     message: String?,
@@ -1152,8 +1286,21 @@ class ChatController internal constructor(
   private val outboxFlushRequested = AtomicBoolean(false)
   private val outboxBranchReconcileInFlight = AtomicBoolean(false)
   private val outboxBranchReconcileRequested = AtomicBoolean(false)
+  private val receiptRecheckScheduled = AtomicBoolean(false)
+  private val receiptRechecks = AtomicInteger()
   private val outboxBranchReconcileRetryScheduled = AtomicBoolean(false)
   private val queuedOutboxRechecks = ConcurrentHashMap.newKeySet<String>()
+
+  /** Claimed messages with attachments whose request has not been handed to the connection. */
+  private val stoppableUploadIdsState = MutableStateFlow<Set<String>>(emptySet())
+  internal val stoppableUploadIds: StateFlow<Set<String>> = stoppableUploadIdsState.asStateFlow()
+
+  /** Chats whose next message waits for the reply in progress. */
+  private val heldOutboxScopes = mutableSetOf<ChatOutboxScope>()
+
+  // A direct send is journaled as queued for the instant before it is claimed; it never waited.
+  private val admittingMessageIdState = MutableStateFlow<String?>(null)
+  internal val admittingMessageId: StateFlow<String?> = admittingMessageIdState.asStateFlow()
   private val outboxRecoveryMutex = Mutex()
   private var outboxPublicationRevision = 0L
   private var outboxRecoveryComplete = false
@@ -1202,6 +1349,15 @@ class ChatController internal constructor(
     retireMainSessionReadiness()
     clearOutboxBranchReconciliation()
     synchronized(gatewayScopeApplyLock) {
+      val interrupted = selectedActiveRunPresentationState.value.takeIf { it.count > 0 && !it.stopping }
+      val interruptedOwner = currentChatComposerRoutingOwner()
+      val interruptedText = streamingAssistantState.value?.text.orEmpty()
+      // Each refused reconnect lands here again, after the live reply was cleared. Keep what the first drop saved.
+      val alreadySaved = interruptedText.isBlank() && disconnectedReplyState.value?.owner == interruptedOwner
+      if (interrupted != null && interruptedOwner != null && !alreadySaved) {
+        disconnectedReplyState.value =
+          ChatDisconnectedReply(interruptedOwner, interrupted.runId, interruptedText, turnToolCallsById.values.count { it.isComplete })
+      }
       clearSessionWindowWake()
       // A reconnect can reach a restarted Gateway with another clock; the next roster page samples it again.
       gatewayClockSample = null
@@ -1224,7 +1380,7 @@ class ChatController internal constructor(
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
       pendingHealthRefresh = null
-      _healthOk.value = false
+      setHealthOk(false)
       _defaultModelRef.value = null
     }
     updateErrorText(null)
@@ -1337,10 +1493,14 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (retireRunState) {
         restoreRunStateOnReconnect = false
+        disconnectedReplyState.value = null
         clearPendingRuns()
         clearLiveRunUi()
       }
       historyHello = null
+      outboxPublicationRevision += 1
+      _outboxItems.value = emptyList()
+      _outboxPresentationRestored.value = false
       appliedMainSessionKey = "main"
       beginHistoryLoad(
         key = "main",
@@ -1365,10 +1525,6 @@ class ChatController internal constructor(
       unreadPatchRequested = false
       clearChatMetadata()
       lastHealthPollAtMs = null
-      // Outbox rows are gateway-scoped too; the next publish repopulates them for the new scope.
-      outboxPublicationRevision += 1
-      _outboxItems.value = emptyList()
-      _outboxPresentationRestored.value = false
       clearOutboxBranchReconciliation()
       _sessionBranches.value = emptyList()
       _sessionBranchesLoading.value = false
@@ -1837,10 +1993,28 @@ class ChatController internal constructor(
     switchSession("main", rememberSelection = false)
   }
 
+  /** The open chat, once its saved history can start a side chat. */
+  internal fun sideChatSource(): SessionActionSnapshot? =
+    synchronized(gatewayScopeApplyLock) {
+      currentSessionActionSnapshot(_sessionKey.value)?.takeIf {
+        it.gatewayScope != null && it.sessionKey != "main" && !_sessionId.value.isNullOrBlank() && _messages.value.isNotEmpty() &&
+          hasCurrentHistorySnapshot(it.sessionKey) && !_sessionBranchSwitching.value && !isSessionModelSelectionLocked(sessionSettingsKey(it.sessionKey))
+      }
+    }
+
+  internal suspend fun forkSideChat(source: SessionActionSnapshot): String? =
+    forkSession(
+      parentKey = source.sessionKey,
+      ownerAgentId = source.ownerAgentId,
+      fromLastCompleted = selectedActiveRunPresentationState.value.count > 0 || _pendingRunCount.value > 0,
+      sideChat = true,
+    )
+
   suspend fun forkSession(
     parentKey: String,
     ownerAgentId: String? = null,
     fromLastCompleted: Boolean = false,
+    sideChat: Boolean = false,
   ): String? {
     val sessionKey = parentKey.trim().takeIf { it.isNotEmpty() } ?: return null
     val requestCacheScope = currentCacheScope()
@@ -1853,13 +2027,14 @@ class ChatController internal constructor(
           put("parentSessionKey", JsonPrimitive(sessionKey))
           put("fork", JsonPrimitive(true))
           if (fromLastCompleted) put("forkFrom", JsonPrimitive("last-completed"))
+          if (sideChat) put("surface", JsonPrimitive("side-chat"))
           // Keep the fork under the selected row's captured agent; omitting agentId can
           // create the child under a newer gateway default for unscoped parent keys.
           capturedOwnerAgentId?.let { put("agentId", JsonPrimitive(it)) }
         }
       val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
       val createdKey = parseCreatedSessionKey(json, requestSessionCreate(requestCacheScope, params, lease))
-      fetchSessionsForCurrentWindow(archived = false)
+      if (sideChat) refreshSessionsForCurrentWindow() else fetchSessionsForCurrentWindow(archived = false)
       createdKey
     } catch (err: Throwable) {
       updateErrorText(err.message)
@@ -1935,6 +2110,57 @@ class ChatController internal constructor(
         editorAttachments = parseSessionEditorAttachments(root?.get("editorAttachments")),
       )
     }
+  }
+
+  /** Clears the history of the open chat after the Gateway accepts it. The session, workspace and other chats stay. */
+  suspend fun resetSessionHistory(
+    sessionKey: String,
+    expectedSessionId: String,
+  ): Boolean {
+    val snapshot = currentSessionActionSnapshot(sessionKey) ?: return false
+    if (!canPerformMessageSessionAction(snapshot)) return false
+    val mutationLease = beginOutboxSessionMutation(snapshot, expectedEventReason = null) ?: return false
+    if (!isCurrentSessionAction(snapshot)) {
+      cancelOutboxSessionMutation(snapshot, mutationLease)
+      return false
+    }
+    return runOutboxSessionMutation(snapshot, mutationLease) {
+      val params =
+        buildJsonObject {
+          put("key", JsonPrimitive(snapshot.sessionKey))
+          put("agentId", JsonPrimitive(snapshot.ownerAgentId))
+          put("reason", JsonPrimitive("reset"))
+          put("expectedSessionId", JsonPrimitive(expectedSessionId))
+        }
+      requestGatewayBound(snapshot.gatewayScope?.gatewayId, "sessions.reset", params.toString())
+      // The old history must not come back from the offline copy, even if the reload below fails.
+      snapshot.gatewayScope?.let { scope ->
+        cacheMutationMutex.withLock {
+          transcriptCache?.let { cache -> runCatchingCancellable { cache.deleteSession(scope.gatewayId, snapshot.ownerAgentId, snapshot.sessionKey) } }
+        }
+      }
+      synchronized(gatewayScopeApplyLock) {
+        if (isCurrentSessionAction(snapshot)) {
+          clearHistoryWindow()
+          clearSideAnswers()
+          clearSessionReactions()
+          _messages.value = emptyList()
+          _messagesFromCache.value = false
+        }
+      }
+      val historyApplied = refreshHistoryForSessionAction(snapshot, historyLoadGeneration.incrementAndGet(), branchChanged = true)
+      val branchApplied =
+        historyApplied != null &&
+          refreshSessionBranches(
+            snapshot,
+            previousState = null,
+            purpose = BranchRefreshPurpose.FinalizeMutation,
+            mutationLease = mutationLease,
+          )
+      if (!branchApplied) recoverOutboxAfterSessionMutationRefreshFailure(snapshot, mutationLease)
+      refreshSessionsForCurrentWindow()
+      true
+    } == true
   }
 
   /** Forks the current transcript at one canonical history entry. */
@@ -2034,7 +2260,7 @@ class ChatController internal constructor(
     )
   }
 
-  private fun isCurrentSessionAction(snapshot: SessionActionSnapshot): Boolean =
+  internal fun isCurrentSessionAction(snapshot: SessionActionSnapshot): Boolean =
     snapshot.gatewayScope == currentCacheScope() &&
       snapshot.sessionKey == _sessionKey.value &&
       snapshot.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase() &&
@@ -2502,6 +2728,7 @@ class ChatController internal constructor(
               activeLeafEntryId = activeLeaf,
               activeTranscriptEntryIds = _messages.value.mapNotNullTo(mutableSetOf()) { it.entryId },
               lastError = OUTBOX_BRANCH_CHANGED_ERROR,
+              gatewayChecksLeaf = supportsInputCustody(),
             ) != null
           }
         }
@@ -2538,6 +2765,8 @@ class ChatController internal constructor(
       }
     }
   }
+
+  private fun supportsInputCustody(): Boolean = gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) == true
 
   private fun branchListingUnsupported(error: Throwable): Boolean =
     error is BranchListingUnsupportedException ||
@@ -2616,6 +2845,85 @@ class ChatController internal constructor(
     }
   }
 
+  internal suspend fun searchMessages(query: String): List<ChatMessageHit>? {
+    val requestCacheScope = currentCacheScope() ?: return null
+    val requesterConnection = currentGatewayCatalogRevision()
+    val ownerAgentId = resolveAgentIdForSessionKey(_sessionKey.value) ?: return null
+    val hits =
+      runCatchingCancellable {
+        val params =
+          buildJsonObject {
+            put("query", JsonPrimitive(query))
+            put("limit", JsonPrimitive(MESSAGE_SEARCH_LIMIT))
+            put(
+              "scope",
+              buildJsonObject {
+                put("agentId", JsonPrimitive(ownerAgentId))
+                put("includeGlobal", JsonPrimitive(true))
+                put("includeUnknown", JsonPrimitive(false))
+                put("archived", JsonPrimitive("all"))
+              },
+            )
+          }
+        val root = checkNotNull(requestGatewayJson(requestCacheScope.gatewayId, "sessions.search", params).asObjectOrNull())
+        val rows =
+          root["sessions"]
+            .asArrayOrNull()
+            .orEmpty()
+            .mapNotNull { parseSessionEntry(it.asObjectOrNull())?.copy(ownerAgentId = ownerAgentId) }
+            .associateBy { it.key }
+        checkNotNull(root["results"].asArrayOrNull()).mapNotNull { element ->
+          val hit = element.asObjectOrNull() ?: return@mapNotNull null
+          val sessionKey = hit["sessionKey"].asStringOrNull() ?: return@mapNotNull null
+          ChatMessageHit(
+            sessionKey = sessionKey,
+            ownerAgentId = ownerAgentId,
+            sessionId = hit["sessionId"].asStringOrNull() ?: return@mapNotNull null,
+            messageId = hit["messageId"].asStringOrNull() ?: return@mapNotNull null,
+            snippet = hit["snippet"].asStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null,
+            session = rows[sessionKey],
+          )
+        }
+      }.getOrNull() ?: return null
+    return synchronized(gatewayScopeApplyLock) {
+      hits.takeIf {
+        requestCacheScope == currentCacheScope() && requesterConnection == currentGatewayCatalogRevision() &&
+          resolveAgentIdForSessionKey(_sessionKey.value) == ownerAgentId
+      }
+    }
+  }
+
+  internal fun openMessage(hit: ChatMessageHit) {
+    clearMessageTarget()
+    switchSession(hit.sessionKey, hit.ownerAgentId)
+    val selection = chatSelectionGeneration.value
+    messageTargetJob =
+      scope.launch {
+        while (selection == chatSelectionGeneration.value) {
+          _historyLoading.first { !it }
+          val paging = historyPagingMutable.first { !it.loading }
+          val loaded = _messages.value
+          if (loaded.any { it.entryId == hit.messageId }) {
+            messageTargetMutable.value = ChatMessageTarget(hit.sessionKey, hit.ownerAgentId, hit.messageId)
+            return@launch
+          }
+          if (paging.failed || !paging.hasOlder || _sessionId.value != hit.sessionId) break
+          loadHistoryPage(older = true)
+          historyPagingMutable.first { !it.loading }
+          if (_messages.value.size == loaded.size) break
+        }
+        if (selection == chatSelectionGeneration.value) {
+          updateLocalizedErrorText(nativeText("Couldn’t find that message in this chat."))
+        }
+      }
+  }
+
+  internal fun clearMessageTarget() {
+    messageTargetJob?.cancel()
+    messageTargetJob = null
+    messageTargetMutable.value = null
+  }
+
   /** Loads sessions for another agent without changing the visible chat owner. */
   internal suspend fun fetchSessionSelectionCandidates(agentId: String): List<ChatSessionEntry>? {
     val ownerAgentId = agentId.trim().takeIf(String::isNotEmpty) ?: return emptyList()
@@ -2649,6 +2957,25 @@ class ChatController internal constructor(
     }
   }
 
+  private data class NewChatOrigin(
+    val gatewayId: String,
+    val agentId: String,
+    val sessionKey: String,
+  )
+
+  private var newChatOrigin: NewChatOrigin? = null
+  private var newChatOriginWrite: Job? = null
+
+  internal fun localChatKeys(candidates: Set<String>) = commandOutbox.localChatKeys(candidates).catch { emit(emptySet()) }
+
+  private fun retireSavedChatOrigin(sessionKey: String) {
+    if (!isLocalChatKey(sessionKey)) return
+    scope.launch {
+      newChatOriginWrite?.join()
+      runCatchingCancellable { commandOutbox.forgetChatOrigin(sessionKey) }
+    }
+  }
+
   internal fun takeNewChatFocus(generation: Long): Boolean =
     synchronized(gatewayScopeApplyLock) {
       if (generation != chatSelectionGeneration.value || generation != newChatFocusGeneration) return@synchronized false
@@ -2656,15 +2983,95 @@ class ChatController internal constructor(
       true
     }
 
-  /** Starts a fresh chat for the active gateway session key. */
-  fun startNewChat(worktree: Boolean = false) {
-    scope.launch { startNewChatAwait(worktree = worktree) }
+  fun startNewChat(worktree: Boolean = false): Boolean {
+    if (worktree) {
+      scope.launch { startNewChatAwait(worktree = true) }
+      return true
+    }
+    return synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope() ?: return false
+      val parent = currentSessionActionSnapshot(_sessionKey.value) ?: return false
+      val agent = parent.ownerAgentId
+      if (!isUnsentLocalChat()) {
+        newChatOrigin =
+          NewChatOrigin(gateway.gatewayId, agent, parent.sessionKey)
+            .takeUnless { isSessionModelSelectionLocked(sessionSettingsKey(parent.sessionKey, gateway, agent)) }
+      }
+      openLocalChat(agent)
+    }
+  }
+
+  internal fun isUnsentLocalChat(): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val key = _sessionKey.value
+      isUnsavedLocalChat(key, currentSelectedSession()) && _messages.value.isEmpty() && _outboxItems.value.none { it.sessionKey == key }
+    }
+
+  internal fun openLocalChat(agentId: String): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val gateway = currentCacheScope()
+      if (gateway == null || _isCreatingSession.value) return false
+      val key = newLocalChatKey(agentId)
+      val origin = newChatOrigin?.takeIf { it.gatewayId == gateway.gatewayId && it.agentId == agentId }
+      val previous = newChatOriginWrite
+      newChatOriginWrite =
+        scope.launch {
+          previous?.join()
+          runCatchingCancellable {
+            commandOutbox.rememberChatOrigin(key, origin?.let { commandOutbox.chatOrigin(it.sessionKey) ?: it.sessionKey }.orEmpty())
+          }
+        }
+      val connected = captureRequestLease(gateway) != null
+      val generation = beginHistoryLoad(key = key, ownerAgentId = agentId, markLoading = connected, rememberSelection = true, refreshHealth = connected)
+      newChatFocusGeneration = chatSelectionGeneration.value
+      if (connected) bootstrap(sessionKey = key, generation = generation)
+      true
+    }
+
+  /**
+   * Creates a chat started on this phone with the model, effort and tools of the chat it came from.
+   * False means the Gateway could not be asked. After a refusal the first message creates the chat by itself.
+   */
+  private suspend fun createLocalChat(
+    sessionKey: String,
+    agentId: String,
+    gatewayScope: ChatCacheScope?,
+  ): Boolean {
+    if (!isLocalChatKey(sessionKey)) return true
+    return runCatchingCancellable {
+      newChatOriginWrite?.join()
+      val parent = commandOutbox.chatOrigin(sessionKey) ?: return true
+      if (parent.isEmpty()) return true
+      val lease = captureRequestLease(gatewayScope) ?: return false
+      if (!isSessionModelSelectionLocked(sessionSettingsKey(parent, gatewayScope, agentId))) {
+        val params =
+          buildJsonObject {
+            put("agentId", JsonPrimitive(agentId))
+            put("key", JsonPrimitive(sessionKey))
+            // A lost answer is asked again under the same identity, so the chat is created once.
+            put("idempotencyKey", JsonPrimitive(sessionKey))
+            put("parentSessionKey", JsonPrimitive(parent))
+            put("emitCommandHooks", JsonPrimitive(true))
+            put("succeedsParent", JsonPrimitive(false))
+            put("sidebarRoot", JsonPrimitive(true))
+          }
+        try {
+          requestSessionCreate(gatewayScope, params, lease)
+        } catch (err: GatewayRequestRejected) {
+          if (err.gatewayError.details?.retryable == true) return false
+          commandOutbox.rememberChatOrigin(sessionKey, "")
+          return@runCatchingCancellable
+        }
+      }
+      commandOutbox.forgetChatOrigin(sessionKey)
+    }.isSuccess
   }
 
   /** Starts a fresh chat and returns whether the gateway created the session. */
   suspend fun startNewChatAwait(
     worktree: Boolean = false,
     catalogId: String? = null,
+    onSelected: () -> Unit = {},
   ): Boolean {
     val createContext = currentCoroutineContext()
     createContext.ensureActive()
@@ -2738,6 +3145,7 @@ class ChatController internal constructor(
             rememberSelection = true,
           ).also {
             if (focusNewChatOnSuccess && createdKey != parentKey) newChatFocusGeneration = chatSelectionGeneration.value
+            if (createdKey != parentKey) onSelected()
           }
         } ?: return false
       bootstrap(sessionKey = createdKey, generation = generation).await()
@@ -3074,6 +3482,9 @@ class ChatController internal constructor(
         updateErrorText(null)
       }
       val capturedLease = lease ?: throw GatewayRequestNotEnqueued("not connected")
+      settingsKey.ownerAgentId?.let { agentId ->
+        if (!createLocalChat(settingsKey.sessionKey, agentId, settingsKey.gatewayScope)) throw GatewayRequestNotEnqueued("chat not created")
+      }
       val params =
         buildJsonObject {
           put("key", JsonPrimitive(settingsKey.sessionKey))
@@ -3126,6 +3537,7 @@ class ChatController internal constructor(
           }
         }
       val resolution = parseSessionSettingsPatchResolution(response, settingsKey.sessionKey)
+      if (isLocalChatKey(settingsKey.sessionKey)) runCatchingCancellable { commandOutbox.forgetChatOrigin(settingsKey.sessionKey) }
       succeeded = true
       if (change is SessionSettingsChange.Model) change.ref?.let(recordModelRecent)
       var acknowledgedEntry: ChatSessionEntry? = null
@@ -3285,6 +3697,7 @@ class ChatController internal constructor(
         val entryOwner = resolveAgentIdFromMainSessionKey(entry.key) ?: entry.ownerAgentId ?: ownerAgentId
         if (entry.key != settingsKey.sessionKey || entryOwner != ownerAgentId) error("session settings owner changed")
         publishGatewayState(lease) {
+          retireSavedChatOrigin(settingsKey.sessionKey)
           if (!ownsReconciliation() || !ownerIsCurrent()) return@publishGatewayState
           if (
             settingsRevision != settingsMutationRevision(settingsKey.gatewayScope) ||
@@ -3532,6 +3945,7 @@ class ChatController internal constructor(
     val (generation, selectionChanged) =
       synchronized(gatewayScopeApplyLock) {
         val generation = historyLoadGeneration.incrementAndGet()
+        clearLiveRunUi()
         clearHistoryWindow()
         clearSideAnswers()
         val changed = _sessionKey.value != key || _sessionOwnerAgentId.value != owner
@@ -3549,7 +3963,7 @@ class ChatController internal constructor(
         _messagesFromCache.value = false
         clearSessionReactions()
         if (changed) {
-          resetSwarmProgress(key)
+          resetSwarmProgress()
           sessionBranchesRefreshGeneration.incrementAndGet()
           sessionBranchSwitchGeneration.incrementAndGet()
           sessionBranchSwitchClaimed.set(false)
@@ -3576,13 +3990,12 @@ class ChatController internal constructor(
         if (chatMetadataScope != nextMetadataScope) {
           retireChatMetadataRefresh()
           clearChatMetadata(nextMetadataScope)
-          disableSwarmProgress(key)
+          disableSwarmProgress()
         }
         updateErrorText(null)
-        _healthOk.value = false
+        setHealthOk(false)
         liveHistoryMarker = null
         clearPendingRuns()
-        clearLiveRunUi()
         _sessionId.value = null
         if (rememberSelection) rememberSelectedChatSession(key, owner)
         _historyLoading.value = markLoading
@@ -3622,7 +4035,9 @@ class ChatController internal constructor(
   }
 
   /** Page reads never reconcile branch/run/outbox state from an older slice. */
-  internal fun loadHistoryPage(older: Boolean) {
+  internal fun loadHistoryPage(older: Boolean) = loadHistoryPage(if (older) ChatHistoryPart.Older else ChatHistoryPart.Newer)
+
+  internal fun loadHistoryPage(part: ChatHistoryPart) {
     val window =
       synchronized(gatewayScopeApplyLock) {
         val current = currentHistoryOwner()
@@ -3633,9 +4048,9 @@ class ChatController internal constructor(
           return
         }
         if (window.paging) return
-        if ((if (older) window.history.olderCursor else window.history.newerCursor) == null) return
+        if (window.history.cursorFor(part) == null) return
         historyWindow = window.copy(paging = true)
-        historyPagingMutable.value = historyPagingMutable.value.copy(loading = true, failed = false)
+        historyPagingMutable.value = historyPagingMutable.value.copy(loading = true, failed = false, part = part)
         window
       }
     val owner = window.owner
@@ -3648,7 +4063,7 @@ class ChatController internal constructor(
               synchronized(gatewayScopeApplyLock) {
                 historyWindow?.takeIf { it.owner == owner && owner == currentHistoryOwner() }
               } ?: return@withLock
-            val cursor = (if (older) window.history.olderCursor else window.history.newerCursor) ?: return@withLock
+            val cursor = window.history.cursorFor(part) ?: return@withLock
             if (!seen.add(cursor)) error("History returned a repeated page boundary. Refresh chat to retry.")
             val params =
               sessionRequestParams(owner.sessionKey, checkNotNull(owner.agentId)) {
@@ -3664,31 +4079,37 @@ class ChatController internal constructor(
               }
             val page = parseHistory(response, owner.sessionKey, window.history.messages, directional = true)
             if (page.sessionId != window.history.sessionId) throw InvalidHistoryCursor()
-            val nextCursor = if (older) page.olderCursor else page.newerCursor
+            val nextCursor = if (part == ChatHistoryPart.Newer) page.newerCursor else page.olderCursor
             if (nextCursor != null && nextCursor in seen) error("History returned a repeated page boundary. Refresh chat to retry.")
             var added = false
             val applied =
               publishGatewayState(lease, { owner == currentHistoryOwner() }) {
                 val current = historyWindow?.takeIf { it.owner == owner && it.history === window.history } ?: return@publishGatewayState false
-                val messages = composeChatHistoryActivity(mergeHistoryMessages(current.history.messages, page.messages, older))
-                added = messages.size > current.history.messages.size
+                val older = part == ChatHistoryPart.Older
                 val merged =
-                  current.history.copy(
-                    messages = messages,
-                    olderCursor = if (older) page.olderCursor else current.history.olderCursor,
-                    olderComplete = if (older) page.olderComplete else current.history.olderComplete,
-                    loadedOlder = older || current.history.loadedOlder,
-                    newerCursor = if (older) current.history.newerCursor else page.newerCursor,
-                    // An older page's reverse cursor describes the page, not our tail.
-                    deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
-                  )
+                  if (part == ChatHistoryPart.Gap) {
+                    val filled = current.history.fillGap(page) ?: throw InvalidHistoryCursor()
+                    filled.copy(messages = composeChatHistoryActivity(filled.messages))
+                  } else {
+                    current.history.copy(
+                      messages = composeChatHistoryActivity(mergeHistoryMessages(current.history.messages, page.messages, older)),
+                      olderCursor = if (older) page.olderCursor else current.history.olderCursor,
+                      olderComplete = if (older) page.olderComplete else current.history.olderComplete,
+                      loadedOlder = older || current.history.loadedOlder,
+                      newerCursor = if (older) current.history.newerCursor else page.newerCursor,
+                      // An older page's reverse cursor describes the page, not our tail.
+                      deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
+                    )
+                  }
+                val messages = merged.messages
+                added = messages.size > current.history.messages.size
                 historyWindow = current.copy(history = merged)
                 _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages())
-                historyPagingMutable.value = ChatHistoryPaging(merged.olderCursor != null, merged.newerCursor != null, loading = true, olderComplete = merged.olderComplete)
-                enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
+                historyPagingMutable.value = merged.paging(loading = true, part = part)
+                enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, merged.belowGap().messages, null)
                 true
               }
-            if (applied != true || (older && added) || nextCursor == null) return@withLock
+            if (applied != true || (part != ChatHistoryPart.Newer && added) || nextCursor == null) return@withLock
             // Hidden/duplicate-only pages still advance. Keep walking until visible
             // content or exhaustion; transport awaits remain cancellation points.
           }
@@ -3797,6 +4218,29 @@ class ChatController internal constructor(
     idempotencyKey: String? = null,
     mentions: List<ChatHumanMention> = emptyList(),
     canAdmit: () -> Boolean = { true },
+    followUpMode: ChatFollowUpMode = ChatFollowUpMode.Automatic,
+    replyToId: String? = null,
+    onSaved: () -> Unit = {},
+  ): Boolean {
+    admittingMessageIdState.value = idempotencyKey
+    try {
+      return admitMessage(message, thinkingLevel, attachments, expectedOwner, idempotencyKey, mentions, canAdmit, followUpMode, replyToId, onSaved)
+    } finally {
+      admittingMessageIdState.compareAndSet(idempotencyKey, null)
+    }
+  }
+
+  private suspend fun admitMessage(
+    message: String,
+    thinkingLevel: String,
+    attachments: List<OutgoingAttachment>,
+    expectedOwner: ChatComposerOwner?,
+    idempotencyKey: String?,
+    mentions: List<ChatHumanMention>,
+    canAdmit: () -> Boolean,
+    followUpMode: ChatFollowUpMode,
+    replyToId: String?,
+    onSaved: () -> Unit,
   ): Boolean {
     val sendCacheScope = currentCacheScope()
     val sendSelectionGeneration = chatSelectionGeneration.value
@@ -3865,6 +4309,7 @@ class ChatController internal constructor(
         ownerAgentId = capturedOwner.agentId,
         idempotencyKey = idempotencyKey,
         mentions = mentions.afterTrim(message),
+        delivery = sendDelivery(followUpMode, text, ChatOutboxScope(effectiveSessionKey, capturedOwner.agentId.trim().lowercase())).copy(replyToId = replyToId),
       ) ?: return false
     if (!ownsCapturedUi()) {
       // Restore the draft only when the still-queued row is atomically removed. A reconnect
@@ -3876,6 +4321,8 @@ class ChatController internal constructor(
       publishOutbox()
       return !deleted
     }
+    // The phone owns the message from here on, so the editor is free for the next one.
+    onSaved()
     if (!_healthOk.value) {
       // Captured for reconnect: the queued bubble is visible and flush delivers it later.
       return true
@@ -3894,11 +4341,13 @@ class ChatController internal constructor(
     // sweep leaves the row queued so reconnect flush owns delivery instead.
     outboxRecoveryJob.join()
     if (!recoverInterruptedOutboxSends()) {
-      _healthOk.value = false
+      setHealthOk(false)
       publishOutbox()
       return true
     }
-    if (sessionHasDurableBacklog(journaled)) {
+    val journaledScope = journaled.outboxScope()
+    val waitsHere = journaledScope != null && waitsForReply(journaled) && holdForReply(journaledScope)
+    if (waitsHere || sessionHasDurableBacklog(journaled)) {
       // An older row for this session is still queued or unresolved; a direct dispatch
       // would reorder the conversation, so the FIFO flush owns delivery.
       requestOutboxFlush()
@@ -3922,7 +4371,7 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = capturedOwner,
-        optimisticMessage = optimisticUserMessage(runId = runId, text = text, attachments = attachments),
+        optimisticMessage = optimisticUserMessage(journaled, attachments),
         outboxItem = journaled.copy(status = ChatOutboxStatus.Sending, sentSessionId = sentSessionId),
       )
     pendingRunProjectionsByRunId[runId] = projection
@@ -3993,11 +4442,13 @@ class ChatController internal constructor(
       val telemetry = synchronized(liveRunTelemetryLock) { liveRunTelemetryByRunId.toMap() }
       val liveLocalRunIds = localRunIds.filterTo(mutableSetOf()) { telemetry[it]?.terminal != true }
       val liveAdvertisedRunIds = rawAdvertisedRunIds.filter { telemetry[it]?.terminal != true }
+      // An input the Gateway still holds is not the reply that Stop or the clock describes.
+      val waitingRunIds = latestAppliedRunSnapshot?.pendingInputIds.orEmpty()
+      val foregroundIds = liveAdvertisedRunIds - waitingRunIds
+      val ownRunIds = liveLocalRunIds - waitingRunIds
       val selectedRunId =
-        resolvePreferredActiveRunId(
-          localRunIds = liveLocalRunIds,
-          advertisedRunIds = liveAdvertisedRunIds,
-        )
+        foregroundIds.singleOrNull()?.takeIf { it in ownRunIds || ownRunIds.none(telemetry::containsKey) }
+          ?: resolvePreferredActiveRunId(ownRunIds, foregroundIds)
       val hasUnknownAdvertisedRun =
         session?.hasActiveRun == true &&
           (rawAdvertisedRunIds.isEmpty() || liveAdvertisedRunIds.isNotEmpty())
@@ -4007,6 +4458,11 @@ class ChatController internal constructor(
           advertisedRunIds = liveAdvertisedRunIds,
           hasAdvertisedRun = hasUnknownAdvertisedRun,
         )
+      val stop = requestedStop
+      val stopSelected = stop != null && stop.snapshot.sessionKey == _sessionKey.value && stop.snapshot.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+      val stopping = stopSelected && activeCount > 0 && stop.runId == selectedRunId
+      // Another chat keeps its Stop for the way back. A finished run or a new connection retires it.
+      if ((stopSelected && !stopping) || stop?.snapshot?.gatewayScope != currentCacheScope()) requestedStop = null
       val clockKey =
         when {
           selectedRunId != null && selectedRunId in liveLocalRunIds -> {
@@ -4032,7 +4488,10 @@ class ChatController internal constructor(
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          thinking = selectedRunId != null && selectedRunId == thinkingRunId,
+          stopping = stopping,
         )
+      releaseHeldMessages()
     }
   }
 
@@ -4217,7 +4676,7 @@ class ChatController internal constructor(
           pendingRunTimeoutJobs.remove(runId)
           clearPendingRun(runId)
         }
-        if (history?.consumedInputIds?.contains(runId) == true) {
+        if (history?.consumedInputEntries?.containsKey(runId) == true) {
           // Orphan recovery records branch continuity before it retires the delivered row.
           kickFlushForRoutedBacklog()
         } else {
@@ -4247,13 +4706,12 @@ class ChatController internal constructor(
   }
 
   private fun optimisticUserMessage(
-    runId: String,
-    text: String,
+    item: ChatOutboxItem,
     attachments: List<OutgoingAttachment>,
   ): ChatMessage {
     val userContent =
       buildList {
-        add(ChatMessageContent(type = "text", text = text))
+        add(ChatMessageContent(type = "text", text = item.text))
         for (att in attachments) {
           add(
             ChatMessageContent(
@@ -4271,8 +4729,10 @@ class ChatController internal constructor(
       role = "user",
       content = userContent,
       timestampMs = System.currentTimeMillis(),
-      idempotencyKey = "$runId:user",
-      runId = runId,
+      idempotencyKey = "${item.id}:user",
+      runId = item.id,
+      sender = ChatMessageSender(local = true),
+      replyTo = item.delivery.replyToId?.let { ChatMessageReply(it) },
     )
   }
 
@@ -4280,19 +4740,25 @@ class ChatController internal constructor(
     sessionKey: String,
     ownerAgentId: String,
     text: String,
-    thinking: String,
+    thinking: String?,
     idempotencyKey: String,
     attachments: List<OutgoingAttachment>,
     mentions: List<ChatHumanMention>,
+    queueMode: String?,
+    replyToId: String?,
+    expectedLeafEntryId: String?,
   ): String =
     sessionRequestParams(sessionKey, ownerAgentId) {
+      replyToId?.let { put("replyToId", JsonPrimitive(it)) }
       put("message", JsonPrimitive(text))
       if (mentions.isNotEmpty()) put("mentions", json.encodeToJsonElement(mentions))
-      put("thinking", JsonPrimitive(thinking))
+      queueMode?.let { put("queueMode", JsonPrimitive(it)) }
+      thinking?.let { put("thinking", JsonPrimitive(it)) }
       // No timeoutMs override: it becomes the server-side run expiry, and agent
       // turns can legitimately run for many minutes. Omitting it applies the
       // gateway's configured default, same as other channels.
       put("idempotencyKey", JsonPrimitive(idempotencyKey))
+      if (expectedLeafEntryId != null) put("expectedLeafEntryId", JsonPrimitive(expectedLeafEntryId))
       if (attachments.isNotEmpty()) {
         put(
           "attachments",
@@ -4314,18 +4780,68 @@ class ChatController internal constructor(
   private suspend fun sessionHasDurableBacklog(row: ChatOutboxItem): Boolean {
     val outboxScope = currentCacheScope() ?: return false
     val rows = runCatching { commandOutbox.load(outboxScope.gatewayId) }.getOrDefault(emptyList())
+    val replyAhead = row.outboxScope()?.let(::replyAhead) == true
     for (other in rows) {
       if (other.id == row.id) break
-      if (other.outboxScope() == row.outboxScope() && outboxRowUnresolved(other)) return true
+      if (other.outboxScope() != row.outboxScope() || !outboxRowUnresolved(other)) continue
+      // Input for the running reply passes what waits for that reply, and the message that started it.
+      // A message the Gateway may not have started no reply yet, so it keeps its place.
+      val startedReply = other.status == ChatOutboxStatus.Accepted && locallyOwnedOutboxRow(other.id) && other.id !in unknownOutcomeRunIds
+      if (replyAhead && !waitsForReply(row) && (startedReply || (other.status == ChatOutboxStatus.Queued && waitsForReply(other)))) continue
+      return true
     }
     return false
   }
 
-  // Queued/sending rows are still ahead in FIFO order, and an orphaned accepted row holds its
-  // session only until history proof confirms or parks it (a bounded window). Parked failed
-  // rows are terminal-manual state and do not strand later turns; explicit Retry re-orders
-  // still-queued successors behind the retried head instead.
-  private fun outboxRowUnresolved(row: ChatOutboxItem): Boolean = row.status.isPending && (row.status != ChatOutboxStatus.Accepted || !locallyOwnedOutboxRow(row.id))
+  /** A reply is running in this chat, so an ordinary message waits for its own turn. */
+  private fun replyAhead(scope: ChatOutboxScope): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      val selected = sameOutboxSession(scope.sessionKey, _sessionKey.value) && scope.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)?.trim()?.lowercase()
+      if (selected) return selectedActiveRunPresentationState.value.count > 0
+      val gatewayId = currentCacheScope()?.gatewayId
+      pendingRunProjectionsByRunId.values.any {
+        it.owner.gatewayStableId == gatewayId && it.owner.agentId == scope.ownerAgentId && sameOutboxSession(it.owner.sessionKey, scope.sessionKey)
+      } || sessionEntry(scope)?.hasActiveRun == true
+    }
+
+  private fun sessionEntry(scope: ChatOutboxScope): ChatSessionEntry? = _sessions.value.firstOrNull { sameOutboxSession(it.key, scope.sessionKey) && (it.ownerAgentId ?: scope.ownerAgentId) == scope.ownerAgentId }
+
+  /**
+   * Commands act on the reply itself, whatever the person chose for ordinary messages.
+   * A Gateway that cannot confirm receipt gets the message right away and does the waiting itself.
+   */
+  private fun waitsForReply(row: ChatOutboxItem): Boolean =
+    supportsInputCustody() && row.gatedEpoch == null && row.delivery.waitsForReply &&
+      (row.delivery.queueMode != null || row.outboxScope()?.let(::sessionEntry)?.effectiveQueueMode !in setOf("collect", "interrupt"))
+
+  private fun sendDelivery(
+    mode: ChatFollowUpMode,
+    text: String,
+    scope: ChatOutboxScope,
+  ): ChatSendDelivery {
+    if (text.startsWith("/")) return ChatSendDelivery()
+    return resolveChatSendDelivery(
+      mode = mode,
+      replyInProgress = _healthOk.value && replyAhead(scope),
+      steersByDefault = chatSteersByDefault(sessionEntry(scope)?.effectiveQueueMode),
+      hasWaitingMessages = _outboxItems.value.any { it.status == ChatOutboxStatus.Queued && it.outboxScope() == scope },
+    )
+  }
+
+  private fun releaseHeldMessages() {
+    synchronized(gatewayScopeApplyLock) {
+      if (heldOutboxScopes.removeAll { !replyAhead(it) } && _healthOk.value) requestOutboxFlush()
+    }
+  }
+
+  private fun ChatOutboxItem.awaitingReceipt(): Boolean = status == ChatOutboxStatus.Failed && lastError == OUTBOX_DELIVERY_UNCONFIRMED_ERROR && supportsInputCustody()
+
+  private fun ChatOutboxItem.needsReceipt(): Boolean = status == ChatOutboxStatus.Accepted || awaitingReceipt()
+
+  private fun outboxRowUnresolved(row: ChatOutboxItem): Boolean {
+    if (row.status == ChatOutboxStatus.Accepted) return supportsInputCustody() || !locallyOwnedOutboxRow(row.id)
+    return row.status.isPending || row.awaitingReceipt()
+  }
 
   // A row is live-owned when either its idempotency key or the run id the gateway
   // acknowledged it under still has local pending/unknown/unresolved state.
@@ -4360,7 +4876,7 @@ class ChatController internal constructor(
     val persisted = updateOutboxStatusOrNull(row, status, lastError)
     if (persisted == null) {
       rearmOutboxRecovery()
-      if (direct) _healthOk.value = false
+      if (direct) setHealthOk(false)
     }
     publishOutbox()
     if (direct) kickFlushForRoutedBacklog()
@@ -4374,47 +4890,53 @@ class ChatController internal constructor(
     requestOutboxFlush()
   }
 
-  /** Stops the captured selection's active runs, even if navigation happens during a request. */
+  /** Stops only the presented reply. Messages waiting behind it keep their place. */
   fun abort() {
-    val queuedWorkerRunId: String?
-    val (snapshot, runIds) =
+    val (snapshot, stop, stopQueuedWorker) =
       synchronized(gatewayScopeApplyLock) {
         val snapshot = currentSessionActionSnapshot(_sessionKey.value) ?: return
+        val active = selectedActiveRunPresentationState.value
+        if (active.count == 0 || active.stopping) return
+        if (active.runId == null && !latestAppliedRunSnapshot?.pendingInputIds.isNullOrEmpty()) return
         val session = currentSelectedSession()
-        val advertised = advertisedRunIds(session)
-        queuedWorkerRunId =
-          if (session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued") advertised.singleOrNull() else null
-        val localChatRunIds = synchronized(pendingRuns) { pendingRuns.filterNot { it == queuedWorkerRunId } }
-        val knownRunIds = (localChatRunIds + advertised).distinct()
-        snapshot to
-          when {
-            knownRunIds.isNotEmpty() -> knownRunIds
-            selectedActiveRunPresentationState.value.count > 0 -> listOf(null)
-            else -> return
-          }
+        val queuedWorker = session?.swarmGroupId != null && session.subagentRunState == "active" && session.status == "queued"
+        val stop = RunStop(snapshot, active.runId)
+        requestedStop = stop
+        publishRunPresentation()
+        Triple(snapshot, stop, queuedWorker && active.runId != null && active.runId == advertisedRunIds(session).singleOrNull())
       }
     scope.launch {
-      for (runId in runIds) {
-        runCatchingCancellable {
-          val stopQueuedWorker = runId != null && runId == queuedWorkerRunId
-          val params =
-            buildJsonObject {
-              put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
-              put("agentId", JsonPrimitive(snapshot.ownerAgentId))
-              if (runId != null) put("runId", JsonPrimitive(runId))
-            }
-          val method = if (stopQueuedWorker) "sessions.abort" else "chat.abort"
-          requestGatewayBound(snapshot.gatewayScope?.gatewayId, method, params.toString())
-        }.onFailure { err ->
-          synchronized(gatewayScopeApplyLock) {
-            if (isCurrentSessionAction(snapshot)) {
-              updateLocalizedErrorText(
-                err.message?.let(::verbatimText) ?: nativeText("Could not stop the response. Refresh and try again."),
-              )
-            }
+      val params =
+        buildJsonObject {
+          put(if (stopQueuedWorker) "key" else "sessionKey", JsonPrimitive(snapshot.sessionKey))
+          put("agentId", JsonPrimitive(snapshot.ownerAgentId))
+          stop.runId?.let { put("runId", JsonPrimitive(it)) }
+        }
+      runCatchingCancellable {
+        val response = requestGatewayBound(snapshot.gatewayScope?.gatewayId, if (stopQueuedWorker) "sessions.abort" else "chat.abort", params.toString())
+        // Nothing was left to stop: release the control and let history say how the reply ended.
+        if (json.parseToJsonElement(response).asObjectOrNull()?.get("aborted") == JsonPrimitive(false)) {
+          releaseStop(stop)
+          if (isCurrentSessionAction(snapshot)) refreshCurrentHistoryBestEffort()
+        }
+      }.onFailure { err ->
+        synchronized(gatewayScopeApplyLock) {
+          releaseStop(stop)
+          if (isCurrentSessionAction(snapshot)) {
+            updateLocalizedErrorText(
+              err.message?.let(::verbatimText) ?: nativeText("Could not stop the response. Refresh and try again."),
+            )
           }
         }
       }
+    }
+  }
+
+  private fun releaseStop(stop: RunStop) {
+    synchronized(gatewayScopeApplyLock) {
+      if (requestedStop !== stop) return
+      requestedStop = null
+      publishRunPresentation()
     }
   }
 
@@ -4460,6 +4982,7 @@ class ChatController internal constructor(
         clearLiveRunUi()
         refreshQuestions()
         refreshProgressCard()
+        showSuggestions()
         refreshHistoryForRecovery()
       }
 
@@ -4535,6 +5058,10 @@ class ChatController internal constructor(
 
           "progressCard.changed" -> {
             handleProgressCardChanged(payloadJson)
+          }
+
+          "session.suggestion" -> {
+            handleSuggestionEvent(payloadJson)
           }
 
           "chat" -> {
@@ -5096,6 +5623,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (refresh == null || pendingHealthRefresh !== refresh || refresh.historyGeneration != generation) return
       refresh.historyOwners -= 1
+      publishPhotoHealthState()
     }
   }
 
@@ -5108,7 +5636,6 @@ class ChatController internal constructor(
     generation: Long,
     purpose: HistoryRefreshPurpose,
     runIdsToReconcile: Set<String> = emptySet(),
-    markCompletedTranscript: Boolean = false,
     refreshBranches: Boolean = false,
     mutationReconciliationState: ChatOutboxBranchState? = null,
     transcriptOwner: ChatTranscriptHistoryRefresh.Owner? = null,
@@ -5136,6 +5663,7 @@ class ChatController internal constructor(
               it.historyOwners = 0
             }
             it.historyOwners += 1
+            publishPhotoHealthState()
           }
         }
       while (true) {
@@ -5234,7 +5762,7 @@ class ChatController internal constructor(
                     if (directional) {
                       emptySet()
                     } else {
-                      acceptedInputRunIds(ChatOutboxScope(sessionKey, requestAgentId), _outboxItems.value) +
+                      receiptInputRunIds(ChatOutboxScope(sessionKey, requestAgentId), _outboxItems.value) +
                         unresolvedRepliesByRunId.keys + runIdsOwnedAtRequest
                     }
                   val historyJson =
@@ -5316,7 +5844,8 @@ class ChatController internal constructor(
                       tail
                     }
                   } else {
-                    restoreRange(tail, previous)
+                    // Rows already on screen stay readable even when the reader never asked for older pages.
+                    window.history.takeIf { cursor != null && err.deltaReset }?.let { joinAcrossGap(it, tail) } ?: restoreRange(tail, previous)
                   }
                 }
               } catch (err: CancellationException) {
@@ -5393,16 +5922,17 @@ class ChatController internal constructor(
                     pendingRuns.filterNotTo(mutableSetOf()) { it in runIdsOwnedAtRequest }
                   }
                 latestAppliedHistoryRequest = requestSequence
+                val reconciledHistory = history.copy(messages = reconcileMessageIds(_messages.value, history.messages).distinctBy { it.id })
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
-                    history,
+                    reconciledHistory,
                     window?.mutex ?: Mutex(),
                     paging = paging,
                   )
-                historyPagingMutable.value = ChatHistoryPaging(history.olderCursor != null, history.newerCursor != null, loading = paging, olderComplete = history.olderComplete)
-                _defaultModelRef.value = history.defaultModelRef
+                historyPagingMutable.value = reconciledHistory.paging(loading = paging, part = historyPagingMutable.value.part)
+                _defaultModelRef.value = reconciledHistory.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
                   historyBranchState?.let { publishedHistoryBranch = PublishedHistoryBranch(branchSnapshot, generation, it) }
                 }
@@ -5435,46 +5965,32 @@ class ChatController internal constructor(
                     }
                   }
                 }
-                resolvePersistedReplies(history.messages)
-                prunePersistedOptimisticMessages(history.messages)
-                for (id in history.stoppedInputIds) {
+                resolvePersistedReplies(reconciledHistory.messages)
+                prunePersistedOptimisticMessages(reconciledHistory.messages)
+                for (id in reconciledHistory.stoppedInputIds) {
                   if (locallyOwnedRun(id)) settleOutboxRun(id, currentChatComposerRoutingOwner())
                 }
                 if (reconcileRunState && snapshotRunId != null) {
                   reconciliationRunIds
                     .filterTo(mutableSetOf()) {
                       it != snapshotRunId &&
-                        it !in history.pendingInputIds &&
+                        it !in reconciledHistory.pendingInputIds &&
                         !optimisticMessagesByRunId.containsKey(it) &&
                         !unresolvedRepliesByRunId.containsKey(it)
                     }.forEach { clearPendingRun(it, publishRunState = false) }
                 }
-                val confirmedIds = history.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
+                val confirmedIds = reconciledHistory.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
                 val pendingLive =
                   window
                     ?.liveMessages
                     .orEmpty()
                     .filter { it.entryId !in confirmedIds }
-                    .takeIf { history.isDelta }
+                    .takeIf { reconciledHistory.isDelta }
                     .orEmpty()
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
-                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
+                val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(reconciledHistory.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
                 _messages.value = nextMessages
-                val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
-                val completionSettled =
-                  markCompletedTranscript &&
-                    runIdsToReconcile.none(unresolvedRepliesByRunId::containsKey) &&
-                    history.sessionInfo?.endedAt != null
-                _transcriptAnchor.value =
-                  ChatTranscriptAnchorState(
-                    sessionKey = sessionKey,
-                    newestItemId = nextMessages.lastOrNull()?.recapAnchorId,
-                    completedEndedAt =
-                      if (completionSettled) history.sessionInfo.endedAt else previousAnchor?.completedEndedAt,
-                    completedNewestItemId =
-                      if (completionSettled) history.messages.lastOrNull()?.recapAnchorId else previousAnchor?.completedNewestItemId,
-                  )
                 _sessionId.value = history.sessionId
                 history.sessionId?.let { sessionId ->
                   lastSelectedChatSessionByOwner[ChatAgentSessionSelectionOwner(requestCacheScope?.gatewayId, requestAgentId)]
@@ -5504,7 +6020,7 @@ class ChatController internal constructor(
                   requestCacheScope,
                   requestAgentId,
                   sessionKey,
-                  history.messages,
+                  history.belowGap().messages,
                   appliedHistoryEntry.takeIf { appliedPurpose == HistoryRefreshPurpose.RestoreSession && history.sessionInfo != null },
                 )
                 HistoryRefreshResult.Applied(historyBranchState, appliedPurpose, history.sessionId)
@@ -5569,16 +6085,35 @@ class ChatController internal constructor(
   ): ChatOutboxBranchState? {
     val tip = if (history.hasActiveLeafEntryId) history.activeLeafEntryId else history.messages.asReversed().firstNotNullOfOrNull { it.entryId }
     if (previousState.switchPendingSinceMs != null || (tip == null && history.messages.isNotEmpty())) return previousState
-    val persistedAttempts =
-      if (previousState.lastActiveLeafEntryId == null) history.persistedOutboxAttempts(commandOutbox.load(gatewayId)) else emptyMap()
+    if (previousState.lastActiveLeafEntryId != null && previousState.hadPendingCommands && tip != null && tip in history.consumedInputEntries.values) {
+      val delivered =
+        commandOutbox.load(gatewayId).filter {
+          it.outboxScope() == branchScope && it.branchEpoch == previousState.epoch && history.consumedEntry(it) == tip
+        }
+      if (delivered.isNotEmpty()) confirmDeliveredOutboxAttempts(delivered.associate { it.id to it.attemptVersion })
+    }
+    val firstRows =
+      if (previousState.lastActiveLeafEntryId == null) {
+        commandOutbox.load(gatewayId).filter { it.outboxScope() == branchScope && it.branchEpoch == previousState.epoch }
+      } else {
+        emptyList()
+      }
+    val persistedAttempts = history.persistedOutboxAttempts(firstRows)
+    val receiptAnchor =
+      if (tip != null && firstRows.isNotEmpty() && supportsInputCustody()) {
+        firstRows.firstNotNullOfOrNull { row -> history.consumedEntry(row) }
+      } else {
+        null
+      }
     // Room validates the captured revision and each attempt before publishing branch ownership.
     return commandOutbox.reconcileBranchScope(
       gatewayId = gatewayId,
       scope = branchScope,
       evidence = ChatOutboxBranchEvidence.History(previousState, persistedAttempts),
-      activeLeafEntryId = tip,
+      activeLeafEntryId = receiptAnchor ?: tip,
       activeTranscriptEntryIds = history.messages.mapNotNullTo(mutableSetOf()) { it.entryId },
       lastError = OUTBOX_BRANCH_CHANGED_ERROR,
+      gatewayChecksLeaf = supportsInputCustody(),
     )
   }
 
@@ -5841,11 +6376,11 @@ class ChatController internal constructor(
               rosterNavigationOnlyKey = selected?.key
               val sessions = if (selected == null) page else page + selected
               // A wake refresh invalidates mounted queries at recovery; a cursor append never does.
+              sessionsListArchived = archived
               publishSessions(sessions, invalidateBrowser = false)
               if (requestCacheScope != null) parsed.clockOffsetMs?.let { gatewayClockSample = requestCacheScope to it }
               if (wake != null) sessionBrowserRevisionMutable.update { it + 1 }
               result.forEach { observeSessionSettings(it) }
-              sessionsListArchived = archived
               if (!append && !preserveWindow) sessionsListLimit = requestLimit
               if (archived) {
                 clearSessionRosterPaging()
@@ -5887,6 +6422,7 @@ class ChatController internal constructor(
           )
         }
         if (!archived) {
+          sessionRosterReadMutable.value = true
           persistSessions(requestCacheScope, requestAgentId, appliedSessions, retainedSessionKey)
         }
         return true
@@ -5894,6 +6430,7 @@ class ChatController internal constructor(
     } catch (err: CancellationException) {
       throw err
     } catch (err: Throwable) {
+      if (!archived && requestCacheScope == currentCacheScope()) sessionRosterReadMutable.compareAndSet(null, false)
       if (wake != null && wakeLease != null) {
         publishGatewayState(wakeLease, ::requestOwnerIsCurrent) {
           val rejection = (err as? GatewayRequestRejected)?.gatewayError
@@ -6081,31 +6618,81 @@ class ChatController internal constructor(
     }
   }
 
-  private fun disableSwarmProgress(sessionKey: String = _sessionKey.value) {
-    synchronized(swarmLock) { swarmEnabled = false }
-    resetSwarmProgress(sessionKey)
+  private fun disableSwarmProgress() {
+    synchronized(swarmLock) {
+      swarmEnabled = false
+      subagentsMutable.value = subagentsMutable.value?.copy(current = false)
+    }
+    resetSwarmProgress()
   }
 
-  private fun resetSwarmProgress(sessionKey: String = _sessionKey.value) {
+  private fun resetSwarmProgress() {
     synchronized(swarmLock) {
       swarmRefreshJob?.cancel()
       swarmRefreshJob = null
       swarmRequestSequence.incrementAndGet()
-      swarmSessionKey = sessionKey
+      val owner = currentChatComposerRoutingOwner()
+      if (swarmOwner != owner) {
+        subagentsTracked = false
+        subagentsMutable.value = null
+      }
+      swarmOwner = owner
       swarmActivityTracker.clear()
       swarmSessions = emptyList()
       _swarmGroups.value = emptyList()
+      // Swarm support is resolved after the chat opens and must not stop following its children.
+      if (subagentsTracked) scheduleSwarmRefresh(delayMs = 0)
     }
   }
 
   private fun isSwarmEnabled(): Boolean = synchronized(swarmLock) { swarmEnabled }
 
+  /** Follows the children of the open chat until another chat is selected. */
+  internal fun trackSubagents() {
+    synchronized(swarmLock) { subagentsTracked = true }
+    refreshSwarmSessions()
+  }
+
+  /** Reads what one child was asked and answered so far, without selecting its chat. */
+  internal suspend fun readSubagentTranscript(
+    owner: ChatComposerOwner,
+    sessionKey: String,
+  ): ChatHistory {
+    if (owner != currentChatComposerRoutingOwner()) throw CancellationException()
+    val params =
+      buildJsonObject {
+        put("sessionKey", JsonPrimitive(sessionKey))
+        put("limit", JsonPrimitive(SUBAGENT_TRANSCRIPT_LIMIT))
+      }
+    val history = requestGatewayForGateway(checkNotNull(owner.gatewayStableId), "chat.history", params.toString())
+    if (owner != currentChatComposerRoutingOwner()) throw CancellationException()
+    return parseHistory(history, sessionKey, previousMessages = emptyList())
+  }
+
+  /** Stops only this child. The row changes when the Gateway confirms it. */
+  internal suspend fun stopSubagent(
+    owner: ChatComposerOwner,
+    child: ChatSubagent,
+  ) {
+    if (child.state.finished || child.runId.isNullOrBlank() || owner != currentChatComposerRoutingOwner()) return
+    val params =
+      buildJsonObject {
+        put("key", JsonPrimitive(child.key))
+        put("runId", JsonPrimitive(child.runId))
+      }
+    requestGatewayForGateway(owner.gatewayStableId ?: return, "sessions.abort", params.toString())
+    refreshSwarmSessions()
+  }
+
   private fun observeSwarmEvent(payload: JsonObject): Boolean {
-    if (!isSwarmEnabled()) return false
+    if (synchronized(swarmLock) { !swarmEnabled && !subagentsTracked }) return false
     val parentKey = _sessionKey.value
     if (!chatSwarmEventBelongsToParent(payload) { candidate -> sameOutboxSession(candidate, parentKey) }) return false
     val observed = synchronized(swarmLock) { swarmActivityTracker.observe(payload) }
-    if (!observed) return false
+    if (!observed) {
+      scheduleSwarmRefresh()
+      return false
+    }
     val source = payload["session"].asObjectOrNull() ?: payload
     val kind = (if ("kind" in payload) payload["kind"] else source["kind"]).asStringOrNull()?.trim()
     if (kind == "phase" || kind == "log") {
@@ -6120,18 +6707,18 @@ class ChatController internal constructor(
     val snapshot =
       synchronized(swarmLock) {
         if (expectedLease != null && !isSwarmRefreshLeaseCurrentLocked(expectedLease)) return
-        val projectionCacheScope = expectedLease?.cacheScope ?: currentCacheScope() ?: return
+        val owner = swarmOwner ?: return
         SwarmProjectionSnapshot(
-          lease = SwarmRefreshLease(_sessionKey.value, projectionCacheScope, swarmRequestSequence.get()),
+          lease = expectedLease ?: SwarmRefreshLease(owner, currentCacheScope() ?: return, swarmRequestSequence.get()),
           sessions = swarmActivityTracker.decorate(swarmSessions),
         )
       }
     val groups =
-      buildChatSwarmGroups(snapshot.sessions) { candidate -> sameOutboxSession(candidate, snapshot.lease.parentKey) }
+      buildChatSwarmGroups(snapshot.sessions) { candidate -> sameOutboxSession(candidate, snapshot.lease.owner.sessionKey) }
     synchronized(swarmLock) {
       if (!isSwarmRefreshLeaseCurrentLocked(snapshot.lease)) return
-      swarmSessionKey = snapshot.lease.parentKey
-      _swarmGroups.value = groups
+      _swarmGroups.value = if (swarmEnabled) groups else emptyList()
+      if (expectedLease != null) subagentsMutable.value = ChatSubagentRoster(snapshot.lease.owner, chatSubagents(snapshot.sessions))
     }
   }
 
@@ -6141,11 +6728,11 @@ class ChatController internal constructor(
 
   private fun scheduleSwarmRefresh(delayMs: Long = 250) {
     synchronized(swarmLock) {
-      if (!swarmEnabled) return
+      if (!swarmEnabled && !subagentsTracked) return
       val requestCacheScope = currentCacheScope() ?: return
       val lease =
         SwarmRefreshLease(
-          parentKey = _sessionKey.value,
+          owner = currentChatComposerRoutingOwner() ?: return,
           cacheScope = requestCacheScope,
           requestSequence = swarmRequestSequence.incrementAndGet(),
         )
@@ -6161,38 +6748,50 @@ class ChatController internal constructor(
   private fun isSwarmRefreshLeaseCurrent(lease: SwarmRefreshLease): Boolean = synchronized(swarmLock) { isSwarmRefreshLeaseCurrentLocked(lease) }
 
   private fun isSwarmRefreshLeaseCurrentLocked(lease: SwarmRefreshLease): Boolean =
-    swarmEnabled &&
+    (swarmEnabled || subagentsTracked) &&
       lease.requestSequence == swarmRequestSequence.get() &&
       lease.cacheScope == currentCacheScope() &&
-      sameOutboxSession(lease.parentKey, _sessionKey.value)
+      lease.owner == currentChatComposerRoutingOwner()
 
   private suspend fun fetchSwarmSessions(
     lease: SwarmRefreshLease,
     attempt: Int,
   ) {
     if (!isSwarmRefreshLeaseCurrent(lease)) return
+
+    suspend fun children(view: String? = null): List<ChatSessionEntry> =
+      collectChatSwarmChildSessions { offset ->
+        if (!isSwarmRefreshLeaseCurrent(lease)) throw CancellationException()
+        val params =
+          buildJsonObject {
+            put("includeGlobal", JsonPrimitive(false))
+            put("includeUnknown", JsonPrimitive(false))
+            put("configuredAgentsOnly", JsonPrimitive(true))
+            put("spawnedBy", JsonPrimitive(lease.owner.sessionKey))
+            if (view != null) {
+              put("subagentView", JsonPrimitive(view))
+              put("subagentRequesterAgentId", JsonPrimitive(lease.owner.agentId))
+            }
+            put("limit", JsonPrimitive(10_000))
+            put("offset", JsonPrimitive(offset))
+          }
+        val root =
+          requestGatewayJson(lease.cacheScope.gatewayId, "sessions.list", params).asObjectOrNull()
+            ?: throw IllegalStateException("invalid sessions.list response")
+        ChatSwarmSessionPage(
+          sessions = root["sessions"].asArrayOrNull().orEmpty().mapNotNull { parseSessionEntry(it.asObjectOrNull()) },
+          totalCount = root["totalCount"].asLongOrNull()?.toInt(),
+          nextOffset = root["nextOffset"].asLongOrNull()?.toInt(),
+          hasMore = root["hasMore"].asBooleanOrNull(),
+        )
+      }
+
     val rows =
       runCatchingCancellable {
-        collectChatSwarmChildSessions { offset ->
-          if (!isSwarmRefreshLeaseCurrent(lease)) throw CancellationException()
-          val params =
-            buildJsonObject {
-              put("includeGlobal", JsonPrimitive(false))
-              put("includeUnknown", JsonPrimitive(false))
-              put("configuredAgentsOnly", JsonPrimitive(true))
-              put("spawnedBy", JsonPrimitive(lease.parentKey))
-              put("limit", JsonPrimitive(10_000))
-              put("offset", JsonPrimitive(offset))
-            }
-          val root =
-            requestGatewayJson(lease.cacheScope.gatewayId, "sessions.list", params).asObjectOrNull()
-              ?: throw IllegalStateException("invalid sessions.list response")
-          ChatSwarmSessionPage(
-            sessions = root["sessions"].asArrayOrNull().orEmpty().mapNotNull { parseSessionEntry(it.asObjectOrNull()) },
-            totalCount = root["totalCount"].asLongOrNull()?.toInt(),
-            nextOffset = root["nextOffset"].asLongOrNull()?.toInt(),
-            hasMore = root["hasMore"].asBooleanOrNull(),
-          )
+        if (lease.owner.sessionKey == "global") {
+          (children("working") + children("finished")).associateBy { it.key }.values.toList()
+        } else {
+          children()
         }
       }.getOrElse {
         if (isSwarmRefreshLeaseCurrent(lease)) {
@@ -6202,8 +6801,8 @@ class ChatController internal constructor(
       }
     synchronized(swarmLock) {
       if (!isSwarmRefreshLeaseCurrentLocked(lease)) return
-      if (swarmSessionKey != lease.parentKey) {
-        swarmSessionKey = lease.parentKey
+      if (swarmOwner != lease.owner) {
+        swarmOwner = lease.owner
         swarmActivityTracker.clear()
       }
       swarmSessions = swarmActivityTracker.decorate(rows)
@@ -6360,20 +6959,26 @@ class ChatController internal constructor(
             }
           var applied = false
           publishGatewayState(lease, ::isCurrent) {
-            pendingHealthRefresh = null
             if (healthy == true) {
-              if (historyGeneration != null) restoreRunStateOnReconnect = false
+              if (historyGeneration != null) {
+                restoreRunStateOnReconnect = false
+                disconnectedReplyState.value = null
+              }
               markHealthOk()
             } else if (healthy == false) {
-              _healthOk.value = false
+              setHealthOk(false)
             }
+            pendingHealthRefresh = null
             applied = true
           }
           if (!applied || lease?.isCurrent() != true || !synchronized(gatewayScopeApplyLock) { ownsSelection() }) return@async
           if (healthy == true) refreshChatMetadata(ChatMetadataRefreshReason.Health)?.join()
           if (refresh.refreshSessions && lease.isCurrent() && synchronized(gatewayScopeApplyLock) { ownsSelection() }) fetchSessionsForCurrentWindow()
         } finally {
-          synchronized(gatewayScopeApplyLock) { refresh.claimed = false }
+          synchronized(gatewayScopeApplyLock) {
+            refresh.claimed = false
+            publishPhotoHealthState()
+          }
         }
       }.await()
   }
@@ -6381,7 +6986,7 @@ class ChatController internal constructor(
   // A healthy observation also releases work whose history waiter was cancelled after retirement.
   // The single-flight dispatcher rechecks branch readiness and connection ownership before sending.
   private fun markHealthOk() {
-    _healthOk.value = true
+    setHealthOk(true)
     requestOutboxFlush()
   }
 
@@ -6406,6 +7011,7 @@ class ChatController internal constructor(
     ownerAgentId: String,
     idempotencyKey: String?,
     mentions: List<ChatHumanMention>,
+    delivery: ChatSendDelivery,
   ): ChatOutboxItem? {
     if (outboxScope == null) {
       if (canPublishUi()) updateLocalizedErrorText(nativeText("Gateway health not OK; cannot send"))
@@ -6443,6 +7049,7 @@ class ChatController internal constructor(
               ownerAgentId = ownerAgentId,
               idempotencyKey = idempotencyKey,
               mentions = mentions,
+              delivery = delivery,
             ).also { queued ->
               if (queued is ChatOutboxEnqueueResult.Queued && rename != null) {
                 synchronized(gatewayScopeApplyLock) {
@@ -6483,8 +7090,11 @@ class ChatController internal constructor(
     return runCatching { commandOutbox.loadAttachmentBytes(attachment.id) }.getOrNull()?.takeIf { it.isNotEmpty() }
   }
 
-  /** Re-queues a failed outbox item and flushes immediately when the gateway is healthy. */
-  fun retryOutboxCommand(id: String) {
+  /** Re-queues a failed or stopped message, optionally with new words, and sends it as soon as its turn comes. */
+  fun retryOutboxCommand(
+    id: String,
+    text: String? = null,
+  ) {
     val outboxScope = currentCacheScope() ?: return
     val row = _outboxItems.value.firstOrNull { it.id == id && it.canRetry } ?: return
     val renameRetry = if (queuedRenameTitle(row.text) != null) QueuedRename(outboxScope.gatewayId, expected = null, explicitlyRetried = true) else null
@@ -6506,9 +7116,10 @@ class ChatController internal constructor(
                 expectedRetryCount = row.retryCount,
                 expectedLastError = row.lastError,
                 nowMs = System.currentTimeMillis(),
-                gatedEpoch = row.gatedEpoch?.let { outboxScope.connectionGeneration },
+                gatedEpoch = if ((text ?: row.text).startsWith("/")) outboxScope.connectionGeneration else null,
                 ownerAgentId = retryOwnerAgentId,
                 replacementId = replacementId,
+                text = text?.ifBlank { CHAT_ATTACHMENT_PLACEHOLDER_TEXT },
               ).also { changed ->
                 if (changed > 0 && renameRetry != null) {
                   synchronized(gatewayScopeApplyLock) {
@@ -6540,6 +7151,61 @@ class ChatController internal constructor(
     }
   }
 
+  /** Asks the Gateway about one unconfirmed message. Only proof changes it; an absent answer never resends it. */
+  internal suspend fun checkDelivery(id: String): ChatDeliveryCheck {
+    val outboxScope = currentCacheScope() ?: return ChatDeliveryCheck.Unavailable
+    val row = _outboxItems.value.firstOrNull { it.id == id } ?: return ChatDeliveryCheck.Delivered
+    val target = row.outboxScope() ?: return ChatDeliveryCheck.NotFound
+    val runId = acknowledgedRunIdByRowId[id] ?: id
+    val history =
+      runCatchingCancellable {
+        val response =
+          requestInputHistory(sessionRequestParams(target.sessionKey, target.ownerAgentId), setOf(runId)) { params ->
+            requestGatewayBound(outboxScope.gatewayId, "chat.history", params)
+          }
+        parseHistory(response, sessionKey = target.sessionKey, previousMessages = emptyList())
+      }.getOrNull() ?: return ChatDeliveryCheck.Unavailable
+    val inConversation = history.persistedOutboxAttempts(listOf(row)).isNotEmpty() || runId in history.consumedInputEntries
+    val heldByGateway = runId in history.pendingInputIds || history.inFlightRun?.runId == runId
+    when {
+      inConversation -> confirmDeliveredOutboxAttempts(mapOf(row.id to row.attemptVersion))
+      heldByGateway -> updateOutboxStatusOrNull(row, ChatOutboxStatus.Accepted, null)
+      else -> return ChatDeliveryCheck.NotFound
+    }
+    publishOutbox()
+    refreshCurrentHistoryBestEffort()
+    kickFlushForRoutedBacklog()
+    return ChatDeliveryCheck.Delivered
+  }
+
+  /** Stops photos that are still being prepared. Once the request is out, the Gateway owns the message. */
+  internal fun stopUpload(id: String) = stoppableUploadIdsState.update { it - id }
+
+  /** Rewrites one waiting message; false means it already left the queue. */
+  internal suspend fun editQueuedMessage(
+    id: String,
+    text: String,
+  ): Boolean {
+    val outboxScope = currentCacheScope() ?: return false
+    val saved =
+      runCatchingCancellable {
+        // The caller allows an empty caption only for a message with attachments.
+        commandOutbox.updateQueuedText(id, text.ifBlank { CHAT_ATTACHMENT_PLACEHOLDER_TEXT }, gatedEpoch = if (text.startsWith("/")) outboxScope.connectionGeneration else null)
+      }.getOrDefault(false)
+    publishOutbox()
+    // The edit supersedes any dispatch that was about to claim the old text.
+    if (saved && _healthOk.value) requestOutboxFlush()
+    return saved
+  }
+
+  /** Drops one waiting message; false means it already left the queue. */
+  internal suspend fun discardQueuedMessage(id: String): Boolean {
+    val discarded = runCatchingCancellable { commandOutbox.deleteIfQueued(id) }.getOrDefault(false)
+    publishOutbox()
+    if (discarded && _healthOk.value) requestOutboxFlush()
+    return discarded
+  }
+
   private suspend fun publishOutbox() {
     // Supersede older reads without making a claimed send wait on another refresh's I/O.
     val (outboxScope, revision) =
@@ -6556,7 +7222,10 @@ class ChatController internal constructor(
             val pending = items.filter { it.status == ChatOutboxStatus.Queued || it.status == ChatOutboxStatus.Sending }.mapTo(mutableSetOf()) { it.id }
             queuedRenames.entries.removeAll { it.value.gatewayId == outboxScope?.gatewayId && it.key !in pending }
           }
-          _outboxItems.value = items
+          if (_outboxItems.value != items) {
+            _outboxItems.value = items
+            publishSessions(_sessions.value)
+          }
         }
         _outboxPresentationRestored.value = outboxScope != null && items != null
       }
@@ -6623,6 +7292,18 @@ class ChatController internal constructor(
     }
   }
 
+  /** A few quick looks for an answer about to land. After that the Gateway's ticks and events wake the queue. */
+  private fun scheduleReceiptRecheck() {
+    val looks = receiptRechecks.get()
+    if (looks >= MAX_RECEIPT_RECHECKS || !receiptRecheckScheduled.compareAndSet(false, true)) return
+    scope.launch {
+      delay(recoveryHistoryRetryDelayMs shl looks)
+      receiptRechecks.compareAndSet(looks, looks + 1)
+      receiptRecheckScheduled.set(false)
+      if (_healthOk.value) requestOutboxFlush()
+    }
+  }
+
   private fun scheduleOutboxBranchReconciliationRetry() {
     if (!outboxBranchReconcileRetryScheduled.compareAndSet(false, true)) return
     scope.launch {
@@ -6650,7 +7331,7 @@ class ChatController internal constructor(
     // storage failure stays retryable, but never lets younger queued work bypass an ambiguous send.
     outboxRecoveryJob.join()
     if (!recoverInterruptedOutboxSends()) {
-      _healthOk.value = false
+      setHealthOk(false)
       publishOutbox()
       return
     }
@@ -6708,8 +7389,9 @@ class ChatController internal constructor(
     val blockedSessions = mutableSetOf<Any>()
     for (row in rows) {
       val session: Any = row.outboxScope() ?: normalizeRequestedSessionKey(row.sessionKey)
-      val branchReady =
-        row.outboxScope()?.let { isOutboxBranchReconciled(gatewayScope, it) } == true
+      val outboxScope = row.outboxScope()
+      val branchReady = outboxScope != null && isOutboxBranchReconciled(gatewayScope, outboxScope)
+      if (outboxScope != null && row.status == ChatOutboxStatus.Queued && waitsForReply(row) && holdForReply(outboxScope)) continue
       val ready = row.status == ChatOutboxStatus.Queued || (row.status == ChatOutboxStatus.Accepted && resendGrants[row.id] == gatewayScope)
       if (ready && session !in blockedSessions && branchReady) return row
       if (outboxRowUnresolved(row)) blockedSessions.add(session)
@@ -6717,14 +7399,22 @@ class ChatController internal constructor(
     return null
   }
 
+  /** Checks and records the wait together, so a reply ending in between still releases it. */
+  private fun holdForReply(scope: ChatOutboxScope): Boolean =
+    synchronized(gatewayScopeApplyLock) {
+      replyAhead(scope).also { held -> if (held) heldOutboxScopes.add(scope) }
+    }
+
   private suspend fun reconcilePendingOutboxBranchScopes(
     flushScope: ChatCacheScope,
   ) {
     val rows = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
     val grouped =
       rows
-        .filter { it.status.isPending }
-        .mapNotNull { row -> row.outboxScope()?.let { scope -> scope to row } }
+        .filter { row ->
+          row.status.isPending ||
+            (row.status == ChatOutboxStatus.Failed && (row.lastError == OUTBOX_DELIVERY_UNCONFIRMED_ERROR || row.lastError == OUTBOX_BRANCH_CHANGED_ERROR))
+        }.mapNotNull { row -> row.outboxScope()?.let { scope -> scope to row } }
         .groupBy(keySelector = { it.first }, valueTransform = { it.second })
     val branchScopes = grouped.keys.toMutableSet()
     ambiguousMutationReconciliationStates.keys
@@ -6761,15 +7451,15 @@ class ChatController internal constructor(
             _messages.value.mapNotNullTo(mutableSetOf()) { it.entryId }
           } else {
             val historyJson =
-              requestGatewayBound(
-                flushScope.gatewayId,
-                "chat.history",
-                sessionRequestParams(sessionKey, branchScope.ownerAgentId).toString(),
-              )
+              requestInputHistory(
+                sessionRequestParams(sessionKey, branchScope.ownerAgentId),
+                receiptInputRunIds(branchScope, scopedRows),
+              ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
             sessionId = history.sessionId
             if (mutationReconciliationState == null) {
               savedState = reconcileOutboxHistory(flushScope.gatewayId, branchScope, savedState, history) ?: continue
+              reconcileDurableSendsAgainstHistory(flushScope.gatewayId, history, branchScope.ownerAgentId, settleOnly = true)
             }
             history.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
           }
@@ -6788,6 +7478,7 @@ class ChatController internal constructor(
             activeLeafEntryId = activeLeaf,
             activeTranscriptEntryIds = activeTranscriptEntryIds,
             lastError = OUTBOX_BRANCH_CHANGED_ERROR,
+            gatewayChecksLeaf = supportsInputCustody(),
           ) != null
         ) {
           markOutboxBranchReconciled(flushScope, branchScope, sessionId)
@@ -6818,12 +7509,17 @@ class ChatController internal constructor(
     flushScope: ChatCacheScope,
   ): Int {
     val rows = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
+    val waiting =
+      if (supportsInputCustody()) {
+        rows.mapNotNullTo(mutableSetOf()) { if (it.status == ChatOutboxStatus.Queued) it.outboxScope() else null }
+      } else {
+        emptySet()
+      }
     val orphanSessions =
       rows
-        .filter { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
+        .filter { it.needsReceipt() }
         .mapNotNull { row ->
-          val agentId = row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey) ?: return@mapNotNull null
-          ChatOutboxScope(sessionKey = normalizeRequestedSessionKey(row.sessionKey), ownerAgentId = agentId)
+          row.outboxScope()?.takeIf { it in waiting || row.isLocalChat(it.ownerAgentId) || !locallyOwnedOutboxRow(row.id) }
         }.toSet()
     if (orphanSessions.isEmpty()) return 0
     var changed = false
@@ -6836,7 +7532,7 @@ class ChatController internal constructor(
           val historyJson =
             requestInputHistory(
               sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId),
-              acceptedInputRunIds(branchScope, rows),
+              receiptInputRunIds(branchScope, rows),
             ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
           val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList())
           // Record continuity before retiring the only send that can prove an empty root's
@@ -6854,14 +7550,17 @@ class ChatController internal constructor(
       changed = reconcileDurableSendsAgainstHistory(flushScope.gatewayId, history, branchScope.ownerAgentId) || changed
     }
     if (changed) {
+      receiptRechecks.set(0)
       publishOutbox()
       // A confirmed row may have been the head blocking queued successors in its session;
       // the level-triggered request makes the drain run another pass so released rows send.
       outboxFlushRequested.set(true)
     }
-    return runCatching { commandOutbox.load(flushScope.gatewayId) }
-      .getOrDefault(emptyList())
-      .count { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
+    val remaining = runCatching { commandOutbox.load(flushScope.gatewayId) }.getOrDefault(emptyList())
+    if (remaining.any { it.status == ChatOutboxStatus.Accepted && it.outboxScope() in waiting && locallyOwnedOutboxRow(it.id) }) {
+      scheduleReceiptRecheck()
+    }
+    return remaining.count { it.status == ChatOutboxStatus.Accepted && !locallyOwnedOutboxRow(it.id) }
   }
 
   /**
@@ -6875,6 +7574,7 @@ class ChatController internal constructor(
     gatewayId: String,
     history: ChatHistory,
     ownerAgentId: String,
+    settleOnly: Boolean = false,
   ): Boolean {
     val rows = runCatching { commandOutbox.load(gatewayId) }.getOrDefault(emptyList())
     if (rows.isEmpty()) return false
@@ -6885,24 +7585,27 @@ class ChatController internal constructor(
           (row.ownerAgentId ?: resolveAgentIdFromMainSessionKey(row.sessionKey)) == ownerAgentId
       }
     var changed = false
-    val confirmed = history.persistedOutboxAttempts(sessionRows).toMutableMap()
-    for (row in sessionRows) {
-      if (row.status == ChatOutboxStatus.Accepted && (acknowledgedRunIdByRowId[row.id] ?: row.id) in history.consumedInputIds) {
-        confirmed[row.id] = row.attemptVersion
-      }
-    }
+    val confirmed = history.persistedOutboxAttempts(sessionRows)
     if (confirmed.isNotEmpty()) {
       changed = confirmDeliveredOutboxAttempts(confirmed)
     }
     for (row in sessionRows) {
       if (row.id in confirmed || row.status == ChatOutboxStatus.Stopped) continue
-      if (row.id in history.stoppedInputIds) {
-        if ((updateOutboxStatusOrNull(row, ChatOutboxStatus.Stopped, null) ?: 0) > 0) {
+      val receiptId = acknowledgedRunIdByRowId[row.id] ?: row.id
+      val stopped = row.id in history.stoppedInputIds || receiptId in history.stoppedInputIds
+      if (stopped || (row.needsReceipt() && receiptId in history.cancelledReceiptIds)) {
+        val status = if (stopped) ChatOutboxStatus.Stopped else ChatOutboxStatus.Failed
+        if ((updateOutboxStatusOrNull(row, status, null) ?: 0) > 0) {
+          resendGrants.remove(row.id)
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
           changed = true
         }
         continue
+      }
+      if (settleOnly) continue
+      if (row.awaitingReceipt() && (row.id in history.pendingReceiptIds || row.id in history.pendingInputIds || row.id == inFlightRunId)) {
+        scheduleReceiptRecheck()
       }
       if (row.status != ChatOutboxStatus.Accepted) continue
       if (locallyOwnedOutboxRow(row.id)) continue
@@ -6923,7 +7626,7 @@ class ChatController internal constructor(
       if (sightings >= 2) {
         val lost =
           !known && row.canResend && row.sentSessionId == history.sessionId &&
-            gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) == true
+            supportsInputCustody()
         val grantScope = currentCacheScope()
         if (lost && grantScope != null) {
           if (resendGrants.put(row.id, grantScope) != grantScope) changed = true
@@ -6937,7 +7640,7 @@ class ChatController internal constructor(
           // The park write failed; reporting a change anyway would spin confirm/park passes
           // against unavailable storage while the row's session stays blocked.
           rearmOutboxRecovery()
-          _healthOk.value = false
+          setHealthOk(false)
         } else {
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
@@ -6957,8 +7660,10 @@ class ChatController internal constructor(
     return removed > 0
   }
 
+  private fun ChatHistory.consumedEntry(row: ChatOutboxItem): String? = if (row.needsReceipt()) consumedInputEntries[acknowledgedRunIdByRowId[row.id] ?: row.id] else null
+
   private fun ChatHistory.persistedOutboxAttempts(rows: List<ChatOutboxItem>): Map<String, Int> {
-    // Only persisted user turns carry the outbox's `<id>:user` idempotency proof.
+    if (rows.isEmpty()) return emptyMap()
     val provenIds =
       messages
         .mapNotNull { message ->
@@ -6967,7 +7672,7 @@ class ChatController internal constructor(
           if (!key.endsWith(":user")) return@mapNotNull null
           key.removeSuffix(":user").takeIf { it.isNotEmpty() }
         }.toSet()
-    return rows.filter { it.id in provenIds }.associate { it.id to it.attemptVersion }
+    return rows.filter { it.id in provenIds || consumedEntry(it) != null }.associate { it.id to it.attemptVersion }
   }
 
   // Sent: acknowledged. Continue: row vanished or failed after a gateway response.
@@ -6998,11 +7703,12 @@ class ChatController internal constructor(
     sentSessionId: String? = null,
   ): Int? =
     runCatchingCancellable {
+      receiptRechecks.set(0)
       commandOutbox.claimForSendingIfAttempt(item.id, item.attemptVersion, retryCount, lastError, dispatchEpoch, sentSessionId)
     }.getOrNull()
 
   private fun resendableSessionId(item: ChatOutboxItem): String? {
-    if (gatewayAdvertisesCapability(INPUT_CUSTODY_CAPABILITY) != true || item.text.trimStart().startsWith("/")) return null
+    if (!supportsInputCustody() || item.text.trimStart().startsWith("/")) return null
     val visible =
       sameOutboxSession(item.sessionKey, _sessionKey.value) &&
         item.ownerAgentId == resolveAgentIdForSessionKey(_sessionKey.value)
@@ -7060,7 +7766,7 @@ class ChatController internal constructor(
       val parked = updateOutboxStatusOrNull(queuedItem, ChatOutboxStatus.Failed, parkReason)
       if (parked == null) {
         rearmOutboxRecovery()
-        _healthOk.value = false
+        setHealthOk(false)
         return OutboxSendOutcome.Stop
       }
       publishOutbox()
@@ -7069,13 +7775,21 @@ class ChatController internal constructor(
     checkNotNull(ownerAgentId)
     // Claiming changes Queued to Sending without changing the attempt. Carry both forward so
     // completion's attempt/status check still rejects a later delete, retry, or branch change.
+    val expectedLeafEntryId =
+      if (supportsInputCustody()) {
+        val target = ChatOutboxScope(normalizeRequestedSessionKey(queuedItem.sessionKey), ownerAgentId)
+        val branch = commandOutbox.branchState(flushScope.gatewayId, target) ?: return OutboxSendOutcome.Stop
+        branch.lastActiveLeafEntryId
+      } else {
+        null
+      }
     val sentSessionId = resendSessionId ?: currentSessionId
     val retryCount = if (resendSessionId == null) queuedItem.retryCount else queuedItem.retryCount + 1
     val claimed = claimOutboxRowOrNull(queuedItem, flushScope.connectionGeneration, retryCount, sentSessionId = sentSessionId)
     publishOutbox()
     if (claimed == null) {
       // Never bypass an older row when its claim could not be made durable.
-      _healthOk.value = false
+      setHealthOk(false)
       return OutboxSendOutcome.Stop
     }
     if (claimed == 0) return OutboxSendOutcome.Continue
@@ -7090,7 +7804,7 @@ class ChatController internal constructor(
         if (parked == null) rearmOutboxRecovery()
         publishOutbox()
         return if (parked == null) {
-          _healthOk.value = false
+          setHealthOk(false)
           OutboxSendOutcome.Stop
         } else {
           OutboxSendOutcome.Continue
@@ -7099,12 +7813,12 @@ class ChatController internal constructor(
     val projection =
       PendingRunProjection(
         owner = ChatComposerOwner(flushScope.gatewayId, ownerAgentId, normalizeRequestedSessionKey(item.sessionKey)),
-        optimisticMessage = optimisticUserMessage(item.id, item.text, attachments),
+        optimisticMessage = optimisticUserMessage(item, attachments),
         outboxItem = item,
       )
     dispatchingFlushProjection = projection
     return try {
-      dispatchClaimedSend(attachments, projection, renameLease = renameLease)
+      dispatchClaimedSend(attachments, projection, gatewayScope = flushScope, renameLease = renameLease, expectedLeafEntryId = expectedLeafEntryId)
     } finally {
       dispatchingFlushProjection = null
     }
@@ -7180,6 +7894,8 @@ class ChatController internal constructor(
     ) : OutboxSendResult
 
     data object OwnerChanged : OutboxSendResult
+
+    data object UploadStopped : OutboxSendResult
   }
 
   /** One network and durable-settlement owner after either lane claims a command. */
@@ -7187,7 +7903,9 @@ class ChatController internal constructor(
     attachments: List<OutgoingAttachment>,
     projection: PendingRunProjection,
     direct: DirectSendContext? = null,
+    gatewayScope: ChatCacheScope? = direct?.gatewayScope,
     renameLease: GatewaySession.RequestLease? = null,
+    expectedLeafEntryId: String? = null,
   ): OutboxSendOutcome {
     val item = projection.outboxItem
     val gatewayId = projection.owner.gatewayStableId
@@ -7211,6 +7929,7 @@ class ChatController internal constructor(
     }
 
     suspend fun attempt(): OutboxSendResult {
+      if (attachments.isNotEmpty()) stoppableUploadIdsState.update { it + item.id }
       val sessionKey = if (direct == null) normalizeRequestedSessionKey(item.sessionKey) else item.sessionKey
       if (direct == null) {
         val canonicalAgentId = resolveAgentIdFromMainSessionKey(sessionKey)
@@ -7225,9 +7944,18 @@ class ChatController internal constructor(
         }
       }
       // Reconnect rechecks the visible model; other queued owners keep their captured level.
+      val invited = _sessions.value.any { it.key == sessionKey && it.invitedAccess != null }
       val thinking =
-        if (direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel()) "off" else item.thinkingLevel
-      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, item.mentions)
+        when {
+          invited -> null
+          direct == null && sessionKey == _sessionKey.value && !shouldSendThinkingLevel() -> "off"
+          else -> item.thinkingLevel
+        }
+      // A message for a reply that has already ended starts a turn of its own.
+      val queueMode = item.delivery.queueMode?.takeIf { item.delivery.waitsForReply || replyAhead(ChatOutboxScope(sessionKey, ownerAgentId)) }
+      val params = buildChatSendParams(sessionKey, ownerAgentId, item.text, thinking, item.id, attachments, item.mentions, queueMode, item.delivery.replyToId, expectedLeafEntryId.takeIf { queueMode != ChatFollowUpMode.SendNow.rawValue })
+      if (attachments.isNotEmpty() && item.id !in stoppableUploadIdsState.getAndUpdate { it - item.id }) return OutboxSendResult.UploadStopped
+      if (!createLocalChat(sessionKey, ownerAgentId, gatewayScope)) throw GatewayRequestNotEnqueued("Could not create the chat")
       val response =
         when {
           renameLease == null -> requestGatewayBound(gatewayId, "chat.send", params)
@@ -7237,20 +7965,28 @@ class ChatController internal constructor(
 
           else -> renameLease.request("chat.send", params)
         }
+      if (isLocalChatKey(sessionKey)) runCatchingCancellable { commandOutbox.forgetChatOrigin(sessionKey) }
       return OutboxSendResult.Acknowledged(parseChatSendAck(json, response))
     }
 
     suspend fun settle(result: OutboxSendResult): OutboxSendOutcome {
+      stopUpload(item.id)
       when (result) {
         OutboxSendResult.OwnerChanged -> {
           if (persist(ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR) != null) return OutboxSendOutcome.Continue
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
+        }
+
+        OutboxSendResult.UploadStopped -> {
+          persist(ChatOutboxStatus.Stopped, null)
+          direct?.let { settleOutboxRun(item.id, it.projection.owner) }
+          return OutboxSendOutcome.Continue
         }
 
         is OutboxSendResult.NotDispatched -> {
           persistUndispatched(result.error)
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
         }
 
@@ -7297,7 +8033,7 @@ class ChatController internal constructor(
           settleOutboxRun(checkNotNull(ackRunId), projection.owner, terminalSuccess = true)
         }
         if (persisted == null) {
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
         }
         if (!accepted) return OutboxSendOutcome.Continue
@@ -7306,8 +8042,9 @@ class ChatController internal constructor(
       }
     }
 
-    suspend fun fail(err: Throwable): OutboxSendOutcome =
-      when {
+    suspend fun fail(err: Throwable): OutboxSendOutcome {
+      stopUpload(item.id)
+      return when {
         err is CancellationException -> {
           // Process teardown leaves the claim for startup recovery. The direct caller's
           // UI lifetime does not cancel the controller-owned dispatch.
@@ -7326,7 +8063,7 @@ class ChatController internal constructor(
           // The restart admission fence rejected before execution; preserve the same ID for reconnect.
           persistUndispatched(if (direct != null) err.message else err.message ?: "send failed")
           direct?.let { settleOutboxRun(item.id, it.projection.owner) }
-          if (direct == null || direct.gatewayScope == currentCacheScope()) _healthOk.value = false
+          if (direct == null || direct.gatewayScope == currentCacheScope()) setHealthOk(false)
           if (direct != null) publishOutbox()
           OutboxSendOutcome.Stop
         }
@@ -7338,15 +8075,37 @@ class ChatController internal constructor(
               err.gatewayError.details?.reason == "chat-input-cancelled" && err.gatewayError.details.endCause == "user-stop"
           val persisted =
             when {
-              stopped -> persist(ChatOutboxStatus.Stopped, null)
-              err is GatewayRequestTooLarge -> persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
-              else -> persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+              stopped -> {
+                persist(ChatOutboxStatus.Stopped, null)
+              }
+
+              err is GatewayRequestTooLarge -> {
+                persist(ChatOutboxStatus.Failed, OUTBOX_TOO_LARGE_ERROR)
+              }
+
+              gatewayId != null && err is GatewayRequestRejected && err.gatewayError.details?.reason == "active-leaf-changed" -> {
+                val target = ChatOutboxScope(projection.owner.sessionKey, ownerAgentId)
+                markOutboxBranchUnreconciled(currentCacheScope()?.takeIf { it.gatewayId == gatewayId }, target)
+                commandOutbox.demoteSessionMutationToReconciliationState(gatewayId, target)
+                val parked = persist(ChatOutboxStatus.Failed, OUTBOX_BRANCH_CHANGED_ERROR)
+                requestOutboxFlush()
+                parked
+              }
+
+              // The Gateway refused the request itself, so the message is certainly not there.
+              err is GatewayRequestRejected && err.gatewayError.code == "INVALID_REQUEST" -> {
+                persist(ChatOutboxStatus.Failed, null)
+              }
+
+              else -> {
+                persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
+              }
             }
           if (direct != null) {
             settleOutboxRun(item.id, direct.projection.owner)
             if (!stopped && ownsDirectUi()) updateErrorText(err.message)
           } else if (persisted == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           }
           if (direct == null && persisted == null) OutboxSendOutcome.Stop else OutboxSendOutcome.Continue
         }
@@ -7360,7 +8119,7 @@ class ChatController internal constructor(
             if (awaitsReceipt) null else OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
           )
           if (direct == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           } else {
             val projected =
               synchronized(gatewayScopeApplyLock) {
@@ -7380,7 +8139,7 @@ class ChatController internal constructor(
         else -> {
           persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
           if (direct == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           } else {
             settleOutboxRun(item.id, direct.projection.owner)
             if (ownsDirectUi()) updateErrorText(err.message)
@@ -7388,6 +8147,7 @@ class ChatController internal constructor(
           OutboxSendOutcome.Stop
         }
       }
+    }
 
     if (direct != null) {
       return try {
@@ -7427,7 +8187,7 @@ class ChatController internal constructor(
     if (row.status != ChatOutboxStatus.Failed || row.lastError != OUTBOX_DELIVERY_UNCONFIRMED_ERROR) return null
     if (row.gatedEpoch != scope.connectionGeneration || row.branchEpoch != row.scopeBranchEpoch) return null
     val owner = ChatComposerOwner(scope.gatewayId, row.ownerAgentId ?: return null, normalizeRequestedSessionKey(row.sessionKey))
-    return PendingRunProjection(owner, optimisticUserMessage(runId, row.text, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
+    return PendingRunProjection(owner, optimisticUserMessage(row, emptyList()).copy(id = row.id, timestampMs = row.createdAtMs), row)
   }
 
   private fun handleSideResult(payloadJson: String) {
@@ -7815,8 +8575,9 @@ class ChatController internal constructor(
             if (window != null) {
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
               if (live != null) {
-                historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
+                val reconciledLive = reconcileMessageIds(_messages.value, live)
+                historyWindow = window.copy(liveMessages = reconciledLive)
+                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, reconciledLive), localDisplayMessages())
               }
             }
           }
@@ -7931,11 +8692,18 @@ class ChatController internal constructor(
 
   private fun handleAgentEvent(payloadJson: String) {
     val payload = json.parseToJsonElement(payloadJson).asObjectOrNull() ?: return
+    synchronized(gatewayScopeApplyLock) {
+      applyAgentEvent(payload)
+    }
+  }
+
+  private fun applyAgentEvent(payload: JsonObject) {
     val sessionKey = payload["sessionKey"].asStringOrNull()?.trim()
     if (!sessionKey.isNullOrEmpty() && sessionKey != _sessionKey.value) return
     val runId = payload.nonBlankString("runId")
     val projection = runId?.let(pendingRunProjectionsByRunId::get)
-    if (projection != null && projection.owner != currentChatComposerRoutingOwner()) return
+    val routingOwner = currentChatComposerRoutingOwner()
+    if (projection != null && projection.owner != routingOwner) return
 
     val stream = payload["stream"].asStringOrNull()
     val data = payload["data"].asObjectOrNull()
@@ -7979,11 +8747,18 @@ class ChatController internal constructor(
     }
 
     if (runId != null && !isLocallyOwnedRun(runId)) return
+    if (stream == "thinking" || stream == "assistant" || stream == "tool") {
+      val thinking = runId.takeIf { stream == "thinking" }
+      if (thinkingRunId != thinking) {
+        thinkingRunId = thinking
+        publishRunPresentation()
+      }
+    }
     when (stream) {
       "assistant" -> {
         val text = data?.get("text")?.asStringOrNull()
         if (text != null) {
-          updateStreamingAssistantText(runId, text)
+          updateStreamingAssistantText(runId, text) { routingOwner }
         }
       }
 
@@ -7993,7 +8768,7 @@ class ChatController internal constructor(
         val toolCallId = activity.toolCallId ?: activity.itemId
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val existing = turnToolCallsById[owner to toolCallId]
           turnToolCallsById[owner to toolCallId] =
             (existing ?: ChatPendingToolCall(toolCallId, activity.name ?: activity.title, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId")).copy(activity = activity, isComplete = activity.phase == "end")
@@ -8009,7 +8784,7 @@ class ChatController internal constructor(
 
         val ts = payload["ts"].asLongOrNull() ?: System.currentTimeMillis()
         synchronized(gatewayScopeApplyLock) {
-          val owner = liveRunOwner(runId)
+          val owner = liveRunOwner(runId) { routingOwner }
           val key = owner to toolCallId
           val existing = turnToolCallsById[key]
           val updated =
@@ -8023,12 +8798,18 @@ class ChatController internal constructor(
                   isError = null,
                   liveDiff = existing?.liveDiff,
                   activity = existing?.activity,
+                  reviews = existing?.reviews.orEmpty(),
                   presentationId = existing?.presentationId ?: "${owner?.runId.orEmpty()}:$toolCallId",
                 )
               }
 
               "result" -> {
                 existing?.copy(isComplete = true, isError = data["isError"].asBooleanOrNull() ?: existing.isError)
+              }
+
+              "review" -> {
+                val review = parseChatCommandReview(data["review"]) ?: return
+                existing?.copy(reviews = existing.reviews.withReview(review)) ?: return
               }
 
               "input_delta" -> {
@@ -8160,25 +8941,47 @@ class ChatController internal constructor(
 
   private fun publishPendingToolCalls() {
     synchronized(gatewayScopeApplyLock) {
-      val activities = turnToolCallsById.map { (key, call) -> call.copy(runId = key.first?.runId) }.sortedBy { it.startedAtMs }
-      _toolActivities.value = activities
+      val activities =
+        turnToolCallsById
+          .map { (key, call) -> call.copy(runId = key.first?.runId) }
+          .sortedBy { it.startedAtMs }
+
+      val owner =
+        if (activities.isEmpty()) {
+          null
+        } else {
+          toolActivitiesMutable.value.owner
+            ?: turnToolCallsById.keys.firstNotNullOfOrNull { it.first?.owner }
+            ?: resolveChatComposerOwner(
+              gatewayStableId = currentCacheScope()?.gatewayId,
+              gatewayDefaultAgentId = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId(),
+              sessionKey = _sessionKey.value,
+              mainSessionKey = appliedMainSessionKey,
+            )
+        }
+
+      toolActivitiesMutable.value = ToolActivitySnapshot(owner, activities)
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
     }
   }
 
-  private fun liveRunOwner(runId: String?): ChatRunOwner? {
+  private fun liveRunOwner(
+    runId: String?,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
+  ): ChatRunOwner? {
     // Older events may omit a run id. A sole pending run is attributable; a
     // multi-run event remains unowned until the existing whole-scope/idle reset.
     val id = runId ?: synchronized(pendingRuns) { pendingRuns.singleOrNull() } ?: return null
-    return currentChatComposerRoutingOwner()?.let { ChatRunOwner(it, id) }
+    return resolveRoutingOwner()?.let { ChatRunOwner(it, id) }
   }
 
   private fun updateStreamingAssistantText(
     runId: String?,
     text: String,
+    resolveRoutingOwner: () -> ChatComposerOwner? = ::currentChatComposerRoutingOwner,
   ) {
     synchronized(gatewayScopeApplyLock) {
-      val owner = liveRunOwner(runId)
+      val owner = liveRunOwner(runId, resolveRoutingOwner)
       val previous = streamingAssistantState.value
       val key = if (previous != null && previous.owner == owner) previous.readerKey else owner?.let { localRunKey(it.runId) }
       streamingAssistantState.value = StreamingAssistant(owner, text, key)
@@ -8219,6 +9022,7 @@ class ChatController internal constructor(
       reactionAccess = reactionAccess.copy(viewerId = viewerId)
       _reactionViewerId.value = viewerId
     }
+    if (viewerId != null) scope.launch { sessionMessageSubscription.refreshApprovals() }
   }
 
   private fun publishReactionAccess() {
@@ -8369,61 +9173,80 @@ class ChatController internal constructor(
     progressCardFetchGeneration.incrementAndGet()
     progressCardNeedsRetry = false
     if (clearScopeKey) progressCardScopeKey = null
+    finishProgressCardRefresh()
     _progressCard.value = null
   }
+
+  private data class ProgressCardTarget(
+    val sessionKey: String,
+    val agentId: String?,
+    val gatewayScope: ChatCacheScope?,
+    val requestKey: String,
+    val expectedKey: String?,
+  ) {
+    val params =
+      buildMap {
+        put("sessionKey", JsonPrimitive(requestKey))
+        if (requestKey == "global") put("agentId", JsonPrimitive(agentId))
+      }
+  }
+
+  private fun currentProgressCardTarget(): ProgressCardTarget {
+    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    val agentId = resolveAgentIdForSessionKey(sessionKey)
+    val routing = sessionRouting()
+    val keyAgent = resolveAgentIdFromMainSessionKey(sessionKey)
+    val rest = if (keyAgent == null) sessionKey else sessionKey.split(":", limit = 3).last()
+    val isMain = rest == "main" || rest == routing?.mainKey
+    val requestKey =
+      when {
+        sessionKey == "global" || (routing?.mainSessionKey == "global" && isMain) -> "global"
+        agentId != null && !routing?.mainKey.isNullOrBlank() && isMain -> "agent:$agentId:${routing.mainKey}"
+        agentId != null && keyAgent == null -> "agent:$agentId:$sessionKey"
+        else -> sessionKey
+      }
+    val expectedKey = if (requestKey == "global") "agent:$agentId:global" else requestKey.takeIf { routing != null }
+    return ProgressCardTarget(sessionKey, agentId, currentCacheScope(), requestKey, expectedKey)
+  }
+
+  private fun ProgressCardTarget.isSelected(): Boolean =
+    sameOutboxSession(sessionKey, _sessionKey.value) &&
+      agentId == resolveAgentIdForSessionKey(_sessionKey.value) &&
+      gatewayScope == currentCacheScope()
+
+  private fun ProgressCardTarget.isSupported(): Boolean = requestKey != "global" || (agentId != null && gatewayAdvertisesCapability("progress-card-agent-scope-v1") == true)
 
   private fun refreshProgressCard() {
     val generation = progressCardFetchGeneration.incrementAndGet()
     progressCardNeedsRetry = false
     if (gatewayAdvertisesMethod("progressCard.get") == false) return
-    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
-    val agentId = resolveAgentIdForSessionKey(sessionKey)
-    val gatewayScope = currentCacheScope()
+    val selected = currentProgressCardTarget()
 
-    fun isCurrent(): Boolean =
-      generation == progressCardFetchGeneration.get() &&
-        sameOutboxSession(sessionKey, _sessionKey.value) &&
-        agentId == resolveAgentIdForSessionKey(_sessionKey.value) &&
-        gatewayScope == currentCacheScope()
+    fun isCurrent(): Boolean = generation == progressCardFetchGeneration.get() && selected.isSelected()
     scope.launch {
       if (!isCurrent()) return@launch
       // Hello may arrive while queued. Capability and dispatch must belong to the same socket.
-      val lease = captureRequestLease(gatewayScope) ?: return@launch
+      val lease = captureRequestLease(selected.gatewayScope) ?: return@launch
 
       try {
-        val routing = sessionRouting()
-        val keyAgent = resolveAgentIdFromMainSessionKey(sessionKey)
-        val rest = if (keyAgent == null) sessionKey else sessionKey.split(":", limit = 3).last()
-        val isMain = rest == "main" || rest == routing?.mainKey
-        val requestKey =
-          when {
-            sessionKey == "global" || (routing?.mainSessionKey == "global" && isMain) -> "global"
-            agentId != null && !routing?.mainKey.isNullOrBlank() && isMain -> "agent:$agentId:${routing.mainKey}"
-            agentId != null && keyAgent == null -> "agent:$agentId:$sessionKey"
-            else -> sessionKey
-          }
-        if (requestKey == "global" && (agentId == null || gatewayAdvertisesCapability("progress-card-agent-scope-v1") != true)) {
+        val target = currentProgressCardTarget()
+        if (!target.isSupported()) {
           publishGatewayState(lease, ::isCurrent) {
             if (_errorText.value == null) updateLocalizedErrorText(progressCardUpgradeError)
           }
           return@launch
         }
-        val expectedKey = if (requestKey == "global") "agent:$agentId:global" else requestKey.takeIf { routing != null }
-        val params =
-          buildJsonObject {
-            put("sessionKey", JsonPrimitive(requestKey))
-            if (requestKey == "global") put("agentId", JsonPrimitive(agentId))
-          }
-        val response = lease.request("progressCard.get", params.toString())
+        val response = lease.request("progressCard.get", JsonObject(target.params).toString())
         val parsed = parseChatProgressCardGetResult(json.parseToJsonElement(response))
         if (!isCurrent()) return@launch
         parsed.sessionKey?.let { key ->
-          check(agentId == null || resolveAgentIdFromMainSessionKey(key) == agentId) { "Progress card response belongs to another agent" }
-          check(expectedKey == null || key == expectedKey) { "Progress card response belongs to another session" }
+          check(target.agentId == null || resolveAgentIdFromMainSessionKey(key) == target.agentId) { "Progress card response belongs to another agent" }
+          check(target.expectedKey == null || key == target.expectedKey) { "Progress card response belongs to another session" }
         }
         publishGatewayState(lease, ::isCurrent) {
           parsed.sessionKey?.let { progressCardScopeKey = it }
           _progressCard.value = parsed.card
+          settleProgressCardRefresh()
           if (_errorText.value == progressCardUpgradeError) updateErrorText(null)
         }
       } catch (err: CancellationException) {
@@ -8437,6 +9260,215 @@ class ChatController internal constructor(
         }
         // Failed reads retry on health; successful snapshots wait for a change event.
         Log.w("OpenClawChat", "Progress card refresh failed: ${err.message}")
+      }
+    }
+  }
+
+  private val _workspaceStarts = MutableStateFlow(emptyMap<String, ChatWorkspaceStart>())
+  val workspaceStarts: StateFlow<Map<String, ChatWorkspaceStart>> = _workspaceStarts.asStateFlow()
+
+  fun canRestartWorkspace(): Boolean = gatewayAdvertisesMethod("sessions.dispatch") == true
+
+  /** Prepares the failed workspace again. It never sends the draft. */
+  fun restartWorkspace() {
+    val session = _sessions.value.firstOrNull { sameOutboxSession(it.key, _sessionKey.value) } ?: return
+    val sessionId = session.sessionId ?: return
+    val placement = session.placement ?: return
+    val gatewayScope = currentCacheScope()
+    if (chatPlacementNotice(placement, _workspaceStarts.value[sessionId]) != ChatPlacementNotice.FailedWithRetry) return
+    _workspaceStarts.update { it + (sessionId to ChatWorkspaceStart(placement.generation)) }
+    scope.launch {
+      try {
+        val lease = captureRequestLease(gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+        val params =
+          buildJsonObject {
+            put("key", JsonPrimitive(session.key))
+            resolveAgentIdForSessionKey(session.key)?.let { put("agentId", JsonPrimitive(it)) }
+            placement.profileId?.let { put("profileId", JsonPrimitive(it)) }
+          }
+        lease.request("sessions.dispatch", params.toString(), WORKSPACE_START_REQUEST_TIMEOUT_MS)
+      } catch (err: CancellationException) {
+        dismissWorkspaceStart(sessionId)
+        throw err
+      } catch (_: Throwable) {
+        // The row reports a start that outlived its reply. Without one, the failure and its retry return.
+        dismissWorkspaceStart(sessionId)
+      }
+      refreshSessions()
+    }
+  }
+
+  fun dismissWorkspaceStart(sessionId: String) = _workspaceStarts.update { it - sessionId }
+
+  private suspend fun requestProgressCardChange(
+    target: ProgressCardTarget,
+    method: String,
+    extra: Pair<String, JsonPrimitive>,
+  ): JsonObject {
+    val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+    if (!target.isSupported()) throw GatewayRequestNotEnqueued("progress card scope unavailable")
+    val response =
+      lease.request(method, JsonObject(target.params + extra).toString()) { enqueue ->
+        synchronized(gatewayScopeApplyLock) {
+          if (!target.isSelected()) throw GatewayRequestNotEnqueued("chat changed")
+          enqueue()
+        }
+      }
+    return json.parseToJsonElement(response).jsonObject
+  }
+
+  /** Sends only while the chat the person acted in is still the one on screen. */
+  private suspend fun requestSelectedSession(
+    target: ChatSessionTarget,
+    method: String,
+    params: JsonObject,
+  ): JsonObject {
+    val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+    val response =
+      lease.request(method, params.toString()) { enqueue ->
+        synchronized(gatewayScopeApplyLock) {
+          if (selectedSessionTarget() != target) throw GatewayRequestNotEnqueued("chat changed")
+          enqueue()
+        }
+      }
+    return json.parseToJsonElement(response).jsonObject
+  }
+
+  internal val suggestions = ChatSuggestions(scope, ::requestSelectedSession)
+
+  fun showSuggestions() = suggestions.show(selectedSessionTarget()?.takeIf { advertises("session.suggestions.list") })
+
+  private fun handleSuggestionEvent(payloadJson: String) {
+    val payload =
+      runCatching {
+        json
+          .parseToJsonElement(payloadJson)
+          .asObjectOrNull()
+          ?.get("suggestion")
+          .asObjectOrNull()
+      }.getOrNull() ?: return
+    val suggestion = parseChatSuggestion(payload) ?: return
+    val selected = selectedSessionTarget() ?: return
+    if (!sameOutboxSession(payload.nonBlankString("sessionKey") ?: return, selected.sessionKey)) return
+    if (selected.agentId != null && !suggestion.agentId.equals(selected.agentId, ignoreCase = true)) return
+    suggestions.apply(suggestion)
+  }
+
+  fun resolveSuggestion(
+    suggestion: ChatSuggestion,
+    resolution: ChatSuggestionResolution,
+    onAccepted: (ChatSuggestion) -> Unit,
+  ) {
+    selectedSessionTarget()?.let { suggestions.resolve(it, suggestion, resolution, onAccepted) }
+  }
+
+  /** Returns true once the owner can see the suggestion. */
+  suspend fun addSuggestion(text: String): Boolean = selectedSessionTarget()?.let { suggestions.add(it, text) } == true
+
+  internal val goalChanges =
+    ChatGoalChanges(
+      scope = scope,
+      request = ::requestSelectedSession,
+      readGoal = { target ->
+        val lease = captureRequestLease(target.gatewayScope) ?: throw GatewayRequestNotEnqueued("gateway unavailable")
+        val session = fetchSessionDescription(target.sessionKey, target.agentId) { method, params -> lease.request(method, params) }
+        check(session.nonBlankString("sessionId") == target.sessionId) { "Goal belongs to another session" }
+        parseChatGoal(session?.get("goal"))
+      },
+      publish = { target, goal, goalId ->
+        synchronized(gatewayScopeApplyLock) {
+          val row = _sessions.value.firstOrNull { it.key == target.sessionKey && it.sessionId == target.sessionId }
+          val current = row?.goal
+          val stale = if (goal == null) current?.id != goalId else current?.id == goal.id && current.updatedAtMs > goal.updatedAtMs
+          if (row != null && target.gatewayScope == currentCacheScope() && !stale) upsertSessionEntry(row.copy(goal = goal, hasGoalMetadata = true))
+        }
+      },
+    )
+
+  private fun selectedSessionTarget(): ChatSessionTarget? {
+    val row = _sessions.value.firstOrNull { sameOutboxSession(it.key, _sessionKey.value) } ?: return null
+    return ChatSessionTarget(row.key, row.sessionId ?: return null, resolveAgentIdForSessionKey(row.key), currentCacheScope())
+  }
+
+  fun changeGoal(
+    goalId: String,
+    action: ChatGoalAction,
+  ) {
+    selectedSessionTarget()?.let { goalChanges.submit(it, goalId, action) }
+  }
+
+  fun checkGoalChange() {
+    selectedSessionTarget()?.let(goalChanges::check)
+  }
+
+  fun advertises(method: String): Boolean = gatewayAdvertisesMethod(method) == true
+
+  /** Asks the agent to update the plan. The new card arrives as a change event. */
+  fun requestProgressCardRefresh() {
+    val card = _progressCard.value ?: return
+    val target = currentProgressCardTarget()
+    val (attempt, retry) =
+      synchronized(gatewayScopeApplyLock) {
+        if (_progressCardRefreshing.value) return
+        val previous = progressCardRefresh
+        val next = previous?.copy(accepted = false) ?: ProgressCardRefresh(UUID.randomUUID().toString(), card.revision)
+        progressCardRefresh = next
+        _progressCardRefreshing.value = true
+        next to (previous != null)
+      }
+    // Repeating the key never starts the work twice, and never replays a missed change event.
+    if (retry) refreshProgressCard()
+    progressCardRefreshJob =
+      scope.launch {
+        try {
+          val receipt = requestProgressCardChange(target, "progressCard.refresh", "idempotencyKey" to JsonPrimitive(attempt.key))
+          synchronized(gatewayScopeApplyLock) {
+            if (progressCardRefresh?.key != attempt.key) return@launch
+            progressCardRefresh = attempt.copy(baseline = maxOf(attempt.baseline, receipt["revision"].asLongOrNull()?.toInt() ?: 0), accepted = true)
+            settleProgressCardRefresh()
+          }
+          delay(PROGRESS_CARD_REFRESH_WAIT_MS)
+        } catch (err: CancellationException) {
+          throw err
+        } catch (err: Throwable) {
+          synchronized(gatewayScopeApplyLock) {
+            if (progressCardRefresh?.key != attempt.key) return@launch
+            if (err is GatewayRequestRejected && err.gatewayError.details?.code == "PROGRESS_CARD_REFRESH_TERMINAL") progressCardRefresh = null
+            updateLocalizedErrorText(nativeText("Couldn’t refresh the plan."))
+          }
+        }
+        synchronized(gatewayScopeApplyLock) {
+          if (progressCardRefresh == null || progressCardRefresh?.key == attempt.key) _progressCardRefreshing.value = false
+        }
+      }
+  }
+
+  private fun settleProgressCardRefresh() {
+    val refresh = progressCardRefresh?.takeIf { it.accepted } ?: return
+    if ((_progressCard.value?.revision ?: 0) > refresh.baseline) finishProgressCardRefresh()
+  }
+
+  private fun finishProgressCardRefresh() {
+    progressCardRefresh = null
+    progressCardRefreshJob?.cancel()
+    progressCardRefreshJob = null
+    _progressCardRefreshing.value = false
+  }
+
+  /** Clears the saved plan for everyone in this chat, only if it is still the one on screen. */
+  fun clearSavedProgressCard(card: ChatProgressCard) {
+    val target = currentProgressCardTarget()
+    if (_progressCard.value !== card) return
+    scope.launch {
+      try {
+        requestProgressCardChange(target, "progressCard.put", "expectedRevision" to JsonPrimitive(card.revision))
+        if (target.isSelected()) refreshProgressCard()
+      } catch (err: CancellationException) {
+        throw err
+      } catch (_: Throwable) {
+        synchronized(gatewayScopeApplyLock) {
+          if (target.isSelected()) updateLocalizedErrorText(nativeText("Couldn’t clear the plan."))
+        }
       }
     }
   }
@@ -8552,7 +9584,7 @@ class ChatController internal constructor(
     val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     if (persisted == null) {
       rearmOutboxRecovery()
-      _healthOk.value = false
+      setHealthOk(false)
     } else {
       acknowledgedRunIdByRowId.remove(row.id)
     }
@@ -8804,7 +9836,6 @@ class ChatController internal constructor(
         generation,
         purpose = HistoryRefreshPurpose.RestoreSession,
         runIdsToReconcile = runIdsToReconcile,
-        markCompletedTranscript = runIdsToReconcile.isNotEmpty(),
       )
     }.getOrDefault(HistoryRefreshResult.Failed)
 
@@ -8824,7 +9855,6 @@ class ChatController internal constructor(
             generation = generation,
             purpose = purpose,
             runIdsToReconcile = runIdsToReconcile,
-            markCompletedTranscript = runIdsToReconcile.isNotEmpty(),
             transcriptOwner = transcriptOwner,
           )
         } catch (err: Throwable) {
@@ -8878,15 +9908,18 @@ class ChatController internal constructor(
     readPage: suspend (cursor: String?, count: Int, messageId: String?) -> ChatHistory,
   ): ChatHistory {
     if (tail.sessionId == null || tail.sessionId != previous.sessionId || (tail.olderCursor == null && !previous.loadedOlder)) return tail
+    if (previous.gap != null) {
+      return joinAcrossGap(previous, tail) ?: refreshLoadedHistory(previous.belowGap(), tail, readPage).withRangeAboveGap(previous)
+    }
     val oldest = previous.oldestPagingRow() ?: return tail
     val target = oldest.displayPosition
     val boundary = tail.oldestPagingRow()?.displayPosition
     val throughBeginning = previous.olderComplete
     if (target != null && boundary != null && boundary.source != target.source) return tail
     val tailIds = tail.messages.mapNotNullTo(mutableSetOf()) { it.entryId }
-    // Do not traverse an unbounded unseen backlog after a disjoint tail. Its older cursor remains usable.
+    // Do not traverse an unbounded unseen backlog after a disjoint tail. The reader can load the gap.
     val firstOverlap = previous.messages.indexOfFirst { it.entryId in tailIds }
-    if (firstOverlap < 0) return tail
+    if (firstOverlap < 0) return joinAcrossGap(previous, tail) ?: tail
 
     val positioned = target != null && boundary != null
     val oldestId = oldest.entryId
@@ -8995,12 +10028,12 @@ class ChatController internal constructor(
     return restored(pages.asReversed().flatten(), page)
   }
 
-  private fun acceptedInputRunIds(
+  private fun receiptInputRunIds(
     scope: ChatOutboxScope,
     rows: List<ChatOutboxItem>,
   ): Set<String> =
     rows.mapNotNullTo(mutableSetOf()) { row ->
-      if (row.status == ChatOutboxStatus.Accepted && row.outboxScope() == scope) acknowledgedRunIdByRowId[row.id] ?: row.id else null
+      if (row.needsReceipt() && row.outboxScope() == scope) acknowledgedRunIdByRowId[row.id] ?: row.id else null
     }
 
   private suspend fun requestInputHistory(
@@ -9080,13 +10113,29 @@ class ChatController internal constructor(
       pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
         if (item["state"].asJsonStringOrNull() == "queued") item["runId"].asJsonStringOrNull() else null
       }
-    val consumedInputIds = mutableSetOf<String>()
+    val stoppedInputIds =
+      pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
+        if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
+      }
+    val pendingReceiptIds = mutableSetOf<String>()
+    val cancelledReceiptIds = mutableSetOf<String>()
+    val consumedInputEntries = mutableMapOf<String, String>()
     for (element in root["inputReceipts"].asArrayOrNull().orEmpty()) {
       val receipt = element.asObjectOrNull() ?: continue
       val runId = receipt["runId"].asJsonStringOrNull() ?: continue
       when (receipt["state"].asJsonStringOrNull()) {
-        "pending" -> if (receipt["queued"] == JsonPrimitive(true) && receipt["cancelled"] != JsonPrimitive(true)) queuedInputIds.add(runId)
-        "consumed" -> if (!receipt["consumedByEventId"].asJsonStringOrNull().isNullOrBlank()) consumedInputIds.add(runId)
+        "pending" -> {
+          if (receipt["cancelled"] == JsonPrimitive(true)) {
+            cancelledReceiptIds.add(runId)
+            continue
+          }
+          pendingReceiptIds.add(runId)
+          if (receipt["queued"] == JsonPrimitive(true)) queuedInputIds.add(runId)
+        }
+
+        "consumed" -> {
+          receipt.nonBlankString("consumedByEventId")?.let { consumedInputEntries[runId] = it }
+        }
       }
     }
     return ChatHistory(
@@ -9096,10 +10145,7 @@ class ChatController internal constructor(
       thinkingLevel = root["thinkingLevel"].asStringOrNull() ?: sessionInfo?.thinkingLevel,
       messages = reconcileMessageIds(previousMessages, messages).distinctBy { it.id },
       sessionInfo = sessionInfo,
-      stoppedInputIds =
-        pendingInputItems.mapNotNullTo(mutableSetOf()) { item ->
-          if (item["state"].asJsonStringOrNull() == "cancelled" && item["endCause"].asJsonStringOrNull() == "user-stop") item["runId"].asJsonStringOrNull() else null
-        },
+      stoppedInputIds = stoppedInputIds,
       inFlightRun = parseInFlightRun(root),
       defaultModelRef = if (delta) previousHistory?.defaultModelRef else providerQualifiedModelRef(defaults?.get("model").asStringOrNull(), defaults?.get("modelProvider").asStringOrNull()),
       deltaCursor = root.nonBlankString("deltaCursor"),
@@ -9109,8 +10155,11 @@ class ChatController internal constructor(
       hasActiveLeafEntryId = infoObject?.containsKey("activeLeafEntryId") == true,
       isDelta = delta,
       loadedOlder = delta && previousHistory?.loadedOlder == true,
+      gap = previousHistory?.gap.takeIf { delta },
       pendingInputIds = queuedInputIds,
-      consumedInputIds = consumedInputIds,
+      pendingReceiptIds = pendingReceiptIds,
+      cancelledReceiptIds = cancelledReceiptIds,
+      consumedInputEntries = consumedInputEntries,
       knownInputIds =
         (pendingInputItems + root["inputReceipts"].asArrayOrNull().orEmpty().mapNotNull { it.asObjectOrNull() })
           .mapNotNullTo(mutableSetOf()) { it["runId"].asJsonStringOrNull() },
@@ -9183,11 +10232,14 @@ class ChatController internal constructor(
   ): ChatMessage? {
     val role = normalizeVisibleChatMessageRole(obj["role"].asStringOrNull()) ?: return null
     val metadata = obj["__openclaw"].asObjectOrNull()
+    val catalogTruncated = metadata?.get("catalogSource") == JsonPrimitive(true) && metadata["catalogTruncated"] == JsonPrimitive(true)
     val content =
       if (role == "toolresult") {
         listOfNotNull(parseToolActivityContent(obj, resultBlock = true, topLevel = true))
       } else {
         parseChatMessageContents(obj)
+      }.map { part ->
+        if (catalogTruncated && part.toolActivity != null) part.copy(toolActivity = part.toolActivity.copy(catalogTruncated = true)) else part
       }
     // v2026.7.1-2 retains entry IDs but signals display caps with an exact terminal suffix.
     // Native clients can outlive their Gateway; normalize here until the minimum supported
@@ -9207,6 +10259,11 @@ class ChatController internal constructor(
           } else {
             normalizeChatRunId(obj["runId"]) ?: normalizeChatRunId(obj["openclawStreamFallback"].asObjectOrNull()?.get("runId"))
           },
+      replyTo =
+        metadata?.nonBlankString("replyToId")?.let { id ->
+          val preview = metadata["replyToPreview"].asObjectOrNull()
+          ChatMessageReply(id, preview?.nonBlankString("senderLabel"), preview?.nonBlankString("text"))
+        },
       steerTargetRunId =
         metadata
           ?.get("steerTargetRunId")
@@ -9221,6 +10278,7 @@ class ChatController internal constructor(
       turnBoundary = metadata?.get("turnBoundary") == JsonPrimitive(true),
       phase = if (role == "assistant") parseChatAssistantPhase(obj) else null,
       isError = isChatToolError(obj) || obj["stopReason"].asStringOrNull() in setOf("error", "aborted"),
+      catalogTruncated = catalogTruncated,
       interrupted = role == "assistant" && obj["openclawAbort"].asObjectOrNull()?.get("aborted") == JsonPrimitive(true),
       isSyntheticDisplay = obj["openclawMessageToolMirror"].asObjectOrNull() != null || obj["openclawStreamFallback"].asObjectOrNull() != null,
       truncated =
@@ -9228,11 +10286,15 @@ class ChatController internal constructor(
           (truncated == null && content.any { it.type == "text" && it.text?.length == maxChars + CHAT_HISTORY_TRUNCATION_SUFFIX.length && it.text.endsWith(CHAT_HISTORY_TRUNCATION_SUFFIX) }),
       provenance = parseChatMessageProvenance(obj["provenance"]),
       transcriptMarker = parseChatTranscriptMarker(obj, role),
-      senderLabel = obj["senderLabel"].asJsonStringOrNull()?.trim()?.takeIf { role == "user" && it.isNotEmpty() },
+      sender = parseChatMessageSender(obj, role),
+      origin = parseChatMessageOrigin(obj, role),
       submittedContext = if (role == "user") parseSubmittedContext(metadata) else emptyList(),
+      completedSubagents = if (role == "assistant") parseChatSubagentCompletions(obj) else emptyList(),
+      continuation = metadata?.get("continuation").asObjectOrNull().nonBlankString("source"),
       provider = obj["provider"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       model = obj["model"].asJsonStringOrNull()?.trim()?.takeIf(String::isNotEmpty),
       deliveryMirror = parseChatDeliveryMirror(obj["openclawDeliveryMirror"]),
+      asksQuestion = role == "assistant" && obj["openclawAsyncDelivery"].asObjectOrNull()?.get("questions") is JsonArray,
       usage = parseChatMessageUsage(obj),
       cost = parseChatMessageCost(obj),
     )
@@ -9241,7 +10303,12 @@ class ChatController internal constructor(
   private fun parseChatDeliveryMirror(element: JsonElement?): ChatDeliveryMirror? {
     val obj = element.asObjectOrNull() ?: return null
     val kind = obj["kind"].asJsonStringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return ChatDeliveryMirror(kind = kind)
+    return ChatDeliveryMirror(
+      kind = kind,
+      phase = obj["phase"].asJsonStringOrNull(),
+      fromModel = obj.nonBlankString("fromModel"),
+      toModel = obj.nonBlankString("toModel"),
+    )
   }
 
   private fun parseChatMessageProvenance(element: JsonElement?): ChatMessageProvenance? {
@@ -9260,6 +10327,10 @@ class ChatController internal constructor(
     if (role == "custom" && message["customType"].asStringOrNull() == "openclaw.project-move") {
       val projectName = message["details"].asObjectOrNull()?.get("projectName").asStringOrNull() ?: return null
       return ChatTranscriptMarker(kind = "project-move", id = obj?.get("id").asJsonStringOrNull(), projectName = projectName)
+    }
+    if (role == "custom" && message["customType"].asStringOrNull() == "cloud-workspace-conflict") {
+      val conflict = parseChatWorkspaceConflict(message["details"]) ?: return null
+      return ChatTranscriptMarker(kind = "workspace-conflict", id = obj?.get("id").asJsonStringOrNull(), conflict = conflict)
     }
     if (obj == null) return null
     return ChatTranscriptMarker(
@@ -9365,8 +10436,15 @@ class ChatController internal constructor(
       hasColorMetadata = "color" in obj,
       pinned = obj["pinned"].asBooleanOrNull(),
       archived = obj["archived"].asBooleanOrNull(),
+      worktreeState = obj.nonBlankString("worktreeState"),
       sharingRole = obj.nonBlankString("sharingRole"),
+      placement = parseChatPlacement(obj["placement"]),
+      hasPlacementMetadata = "placement" in obj,
+      goal = parseChatGoal(obj["goal"]),
+      hasGoalMetadata = "goal" in obj,
       visibility = obj.nonBlankString("visibility"),
+      invitedAccess = obj.nonBlankString("invitedAccess"),
+      ownerName = (obj["owner"].asObjectOrNull()?.get("actor") ?: obj["createdActor"]).asObjectOrNull()?.nonBlankString("label"),
       hasSharingRoleMetadata = "sharingRole" in obj,
       hasVisibilityMetadata = "visibility" in obj,
       unread = obj["unread"].asBooleanOrNull(),
@@ -9387,6 +10465,7 @@ class ChatController internal constructor(
           ?.let { runCatching { json.decodeFromJsonElement<SessionObserverDigest>(it) }.getOrNull() },
       hasObserverDigestMetadata = "observerDigest" in obj,
       lastActivityAt = obj["lastActivityAt"].asLongOrNull(),
+      lastMessagePreview = obj.nonBlankString("lastMessagePreview"),
       inputTokens = obj["inputTokens"].asLongOrNull(),
       totalTokens = obj["totalTokens"].asLongOrNull(),
       hasTotalTokensMetadata = "totalTokens" in obj,
@@ -9405,6 +10484,7 @@ class ChatController internal constructor(
       hasToolOverridesMetadata = "toolOverrides" in obj,
       fastMode = ChatFastMode.fromWireValue(obj["fastMode"].asStringOrNull()),
       effectiveFastMode = ChatFastMode.fromWireValue(obj["effectiveFastMode"].asStringOrNull()),
+      effectiveQueueMode = obj.nonBlankString("effectiveQueueMode"),
       hasFastModeMetadata = "fastMode" in obj,
       hasEffectiveFastModeMetadata = "effectiveFastMode" in obj,
       contextTokens = obj["contextTokens"].asLongOrNull(),
@@ -9421,6 +10501,8 @@ class ChatController internal constructor(
       sidebarRoot = obj["sidebarRoot"].asBooleanOrNull(),
       worktreeId = obj["worktree"].asObjectOrNull()?.nonBlankString("id"),
       hasWorktreeMetadata = "worktree" in obj,
+      device = parseChatSessionDevice(obj["placement"].asObjectOrNull()),
+      hasDeviceMetadata = "placement" in obj,
       spawnDepth = obj["spawnDepth"].asLongOrNull()?.toInt(),
       forkedFromParent = obj["forkedFromParent"].asBooleanOrNull(),
       spawnedBy = obj["spawnedBy"].asStringOrNull()?.trim(),
@@ -9431,6 +10513,7 @@ class ChatController internal constructor(
       swarmPhaseRank = obj["swarmPhaseRank"].asLongOrNull()?.toInt(),
       swarmLog = obj["swarmLog"].asStringOrNull()?.trim(),
       status = obj["status"].asStringOrNull()?.trim(),
+      lastRunId = obj.nonBlankString("lastRunId"),
       lastRunError = obj["lastRunError"].asStringOrNull()?.trim(),
       startedAt = obj["startedAt"].asLongOrNull(),
       endedAt = obj["endedAt"].asLongOrNull(),
@@ -9558,6 +10641,7 @@ class ChatController internal constructor(
     entry: ChatSessionEntry,
     snapshot: SessionSettingsSnapshot? = null,
   ) {
+    if (!entry.sessionId.isNullOrBlank()) retireSavedChatOrigin(entry.key)
     val key =
       sessionSettingsKey(
         normalizeRequestedSessionKey(entry.key),
@@ -9762,6 +10846,11 @@ class ChatController internal constructor(
       return
     }
     if ((entry.unread != true && !neverRead) || unreadPatchRequested) return
+    // The Gateway refuses the read state from people who were invited and from viewers who cannot send.
+    val viewerCannotSend =
+      entry.sharingRole == "viewer" &&
+        ((entry.visibility ?: "shared") != "shared" || reactionAccess.sessionCap in setOf("view", "suggest"))
+    if (entry.invitedAccess != null || viewerCannotSend) return
     // switchSession acknowledges before _sessionKey updates; background upserts only
     // re-acknowledge the session that is currently open.
     if (requireActive && key != _sessionKey.value) return
@@ -9844,6 +10933,16 @@ class ChatController internal constructor(
       publishOutbox()
     }
   }
+
+  internal suspend fun describeChatOrigin(sessionKey: String): ChatSessionEntry? =
+    try {
+      val session = fetchSessionDescription(sessionKey) { method, params -> requestGateway(method, params) }
+      parseSessionEntry(session, fallbackKey = sessionKey)?.takeIf { it.key == sessionKey }
+    } catch (cancelled: CancellationException) {
+      throw cancelled
+    } catch (_: Exception) {
+      null
+    }
 
   private suspend fun fetchSessionDescription(
     sessionKey: String,
@@ -9993,6 +11092,7 @@ private fun sessionListParams(
   buildJsonObject {
     put("includeGlobal", JsonPrimitive(true))
     put("includeUnknown", JsonPrimitive(false))
+    put("includeLastMessage", JsonPrimitive(true))
     put("agentId", JsonPrimitive(ownerAgentId))
     if (limit != null) put("limit", JsonPrimitive(limit))
     if (offset != null) put("offset", JsonPrimitive(offset))
@@ -10070,10 +11170,52 @@ internal fun parseChatMessageContent(el: JsonElement): ChatMessageContent? {
       parseToolActivityContent(obj, resultBlock = type == "toolResult")
     }
 
+    "clawhub" -> {
+      parsePluginRecommendation(obj)?.let { ChatMessageContent(type = "clawhub", pluginRecommendation = it) }
+    }
+
+    "template_plugin_install" -> {
+      parsePluginInstallReceipt(obj)?.let { ChatMessageContent(type = rawType, pluginInstall = it) }
+    }
+
     else -> {
       null
     }
   }
+}
+
+private val pluginCatalogIdPattern = Regex("ch_[A-Za-z0-9_-]{1,509}")
+
+private fun parsePluginRecommendation(obj: JsonObject): ChatPluginRecommendation? {
+  if (obj["kind"].asJsonStringOrNull() != "plugin") return null
+  val id = obj["id"].asJsonStringOrNull()?.takeIf(pluginCatalogIdPattern::matches) ?: return null
+  val name = obj["name"].asJsonStringOrNull()?.trim()?.takeIf { it.length in 1..120 } ?: return null
+  return ChatPluginRecommendation(id = id, name = name, official = obj.boolean("official"), pluginId = obj.nonBlankString("pluginId"))
+}
+
+private fun parsePluginInstallReceipt(obj: JsonObject): ChatPluginInstallReceipt? {
+  val status = obj["status"].asJsonStringOrNull()
+  if (status != "installed" && status != "error") return null
+  return ChatPluginInstallReceipt(
+    pluginId = obj.nonBlankString("pluginId") ?: return null,
+    name = obj.nonBlankString("displayName") ?: return null,
+    installed = status == "installed",
+    error = obj.nonBlankString("error"),
+  )
+}
+
+private fun parseChatPluginResult(
+  details: JsonElement?,
+  toolCallId: String?,
+  toolName: String,
+): ChatPluginResult? {
+  val view = details.asObjectOrNull()?.get("pluginView").asObjectOrNull() ?: return null
+  if (view["type"].asJsonStringOrNull() != "plugin_view" || "payload" !in view) return null
+  if (toolCallId == null || view["toolCallId"].asJsonStringOrNull() != toolCallId || view["toolName"].asJsonStringOrNull() != toolName) return null
+  return ChatPluginResult(
+    pluginId = view.nonBlankString("pluginId") ?: return null,
+    summary = boundedToolText(view.nonBlankString("summary"), CHAT_TOOL_RESULT_MAX_CHARS) ?: return null,
+  )
 }
 
 private fun parseChatAssistantPhase(obj: JsonObject): String? {
@@ -10149,7 +11291,7 @@ private fun toolResultText(element: JsonElement?): String? =
 
 private fun toolDetail(args: JsonObject?): String? {
   if (args == null) return null
-  val keys = listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description")
+  val keys = listOf("command", "cmd", "path", "filePath", "file_path", "notebook_path", "query", "url", "target", "description")
   return keys.firstNotNullOfOrNull { key ->
     boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { "$key: $it" }
   }
@@ -10159,7 +11301,7 @@ private fun toolPresentationArguments(args: JsonObject?): JsonObject? {
   if (args == null) return null
   val projected =
     buildJsonObject {
-      listOf("command", "cmd", "path", "filePath", "query", "url", "target", "description", "markdown").forEach { key ->
+      listOf("command", "cmd", "path", "filePath", "file_path", "notebook_path", "query", "url", "target", "description", "markdown").forEach { key ->
         boundedToolText(args[key].asStringOrNull(), CHAT_TOOL_DETAIL_MAX_CHARS)?.let { put(key, JsonPrimitive(it)) }
       }
       (args["plan"] as? JsonArray)?.let { plan ->
@@ -10203,6 +11345,7 @@ private fun parseToolActivityContent(
   val args = if (topLevel) null else (obj["arguments"] ?: obj["input"] ?: obj["args"]).asObjectOrNull()
   val displayCall = unwrapToolCallForDisplay(name, args)
   val result = if (resultBlock) boundedToolText(toolResultText(obj["content"] ?: obj["result"] ?: obj["text"]), CHAT_TOOL_RESULT_MAX_CHARS) else null
+  val details = if (resultBlock) obj["details"].asObjectOrNull() else null
   return ChatMessageContent(
     type = if (resultBlock) "toolResult" else "toolCall",
     toolActivity =
@@ -10213,9 +11356,16 @@ private fun parseToolActivityContent(
         result = result,
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
+        exitCode = listOfNotNull(obj.takeIf { resultBlock }, details).firstNotNullOfOrNull { (it["exitCode"] ?: it["exit_code"]).asLongOrNull() }?.toInt(),
+        durationMs = details?.get("durationMs").asLongOrNull(),
+        pluginResult = if (resultBlock && !isChatToolError(obj)) parseChatPluginResult(obj["details"], id, name) else null,
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,
         connectorSignIn = if (resultBlock) parseChatConnectorSignIn(obj["details"]) else null,
         nodePermission = if (resultBlock) parseChatNodePermission(obj["details"]) else null,
+        reviews = parseChatCommandReviews(obj["details"].asObjectOrNull()),
+        createdAutomationId = if (resultBlock && !isChatToolError(obj)) parseCreatedAutomationId(name, obj["details"]) else null,
+        askedQuestions = if (isAskUserTool(displayCall.name)) parseAskedQuestions(displayCall.args) else emptyList(),
+        questionOutcome = if (resultBlock && (name.isEmpty() || isAskUserTool(name))) parseQuestionOutcome(obj["content"] ?: obj["result"] ?: obj["text"]) else null,
       ),
   )
 }
@@ -10493,10 +11643,6 @@ internal fun parseChatCommands(root: JsonObject?): List<ChatCommandEntry> {
   }
 }
 
-// Use the same entry across session switches. Optimistic and unkeyed messages only have a local ID.
-private val ChatMessage.recapAnchorId: String
-  get() = entryId ?: id
-
 /**
  * Keep Compose item identity stable across history refreshes by matching existing messages to incoming copies.
  */
@@ -10553,12 +11699,12 @@ private fun adoptCanonicalChatMessage(
       )
   return incoming.copy(
     id = previous.id,
-    content = if (retainPrivate) previous.content else preserveOptimisticAudioDuration(previous, incoming),
+    content = if (retainPrivate) previous.content else preserveOptimisticMediaMetadata(previous, incoming),
     privateCommandRedactedContent = if (retainPrivate) incoming.content else incoming.privateCommandRedactedContent,
   )
 }
 
-private fun preserveOptimisticAudioDuration(
+private fun preserveOptimisticMediaMetadata(
   previous: ChatMessage,
   incoming: ChatMessage,
 ): List<ChatMessageContent> {
@@ -10569,17 +11715,38 @@ private fun preserveOptimisticAudioDuration(
     previous.content
       .filter { it.mimeType?.startsWith("audio/") == true && it.durationMs != null }
       .toMutableList()
-  if (remainingAudio.isEmpty()) return incoming.content
-
-  return incoming.content.map { part ->
-    if (part.durationMs != null || part.mimeType?.startsWith("audio/") != true) return@map part
-    if (remainingAudio.isEmpty()) return@map part
-    val exactIndex =
-      remainingAudio.indexOfFirst {
-        it.mimeType == part.mimeType && it.fileName == part.fileName
+  val previousImages = previous.content.filter { it.type == "image" && !it.base64.isNullOrBlank() }
+  val incomingImages = incoming.content.filter { it.type == "image" }
+  val canPreservePhotoNames =
+    previousImages.isNotEmpty() &&
+      previousImages.size == incomingImages.size &&
+      previousImages.zip(incomingImages).all { (prev, next) ->
+        (next.fileName.isNullOrBlank() || prev.fileName.isNullOrBlank() || next.fileName == prev.fileName) &&
+          (next.mimeType.isNullOrBlank() || prev.mimeType.isNullOrBlank() || next.mimeType.equals(prev.mimeType, ignoreCase = true))
       }
-    val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
-    part.copy(durationMs = match.durationMs)
+  if (remainingAudio.isEmpty() && !canPreservePhotoNames) return incoming.content
+
+  var imageIndex = 0
+  return incoming.content.map { part ->
+    if (part.type == "image") {
+      val preserved =
+        if (canPreservePhotoNames && part.fileName.isNullOrBlank()) {
+          previousImages.getOrNull(imageIndex)?.fileName?.let { part.copy(fileName = it) } ?: part
+        } else {
+          part
+        }
+      imageIndex += 1
+      preserved
+    } else if (part.durationMs == null && part.mimeType?.startsWith("audio/") == true && remainingAudio.isNotEmpty()) {
+      val exactIndex =
+        remainingAudio.indexOfFirst {
+          it.mimeType == part.mimeType && it.fileName == part.fileName
+        }
+      val match = remainingAudio.removeAt(if (exactIndex >= 0) exactIndex else 0)
+      part.copy(durationMs = match.durationMs)
+    } else {
+      part
+    }
   }
 }
 
@@ -10734,7 +11901,7 @@ internal fun resolvePreferredActiveRunId(
   advertisedRunIds: List<String>,
 ): String? =
   advertisedRunIds.firstOrNull(localRunIds::contains)
-    ?: localRunIds.minOrNull()
+    ?: localRunIds.firstOrNull()
     ?: advertisedRunIds.firstOrNull()
 
 internal fun resolveSelectedActiveRunCount(
@@ -10827,6 +11994,7 @@ internal fun mergeChatSessionEntry(
     // an authoritative event supplies the replacement session ID.
     sessionId = next.sessionId ?: existing.sessionId,
     updatedAtMs = next.updatedAtMs ?: existing.updatedAtMs,
+    effectiveQueueMode = next.effectiveQueueMode ?: existing.effectiveQueueMode,
     ownerAgentId = next.ownerAgentId ?: existing.ownerAgentId,
     createdActorType = next.createdActorType ?: existing.createdActorType,
     createdVia = next.createdVia ?: existing.createdVia,
@@ -10846,8 +12014,16 @@ internal fun mergeChatSessionEntry(
     hasColorMetadata = existing.hasColorMetadata || next.hasColorMetadata,
     pinned = next.pinned ?: existing.pinned,
     archived = next.archived ?: existing.archived,
+    worktreeState = next.worktreeState ?: existing.worktreeState,
     sharingRole = if (next.hasSharingRoleMetadata) next.sharingRole else existing.sharingRole,
+    placement = if (next.hasPlacementMetadata) next.placement else existing.placement,
+    hasPlacementMetadata = existing.hasPlacementMetadata || next.hasPlacementMetadata,
+    goal = if (next.hasGoalMetadata) next.goal else existing.goal,
+    hasGoalMetadata = existing.hasGoalMetadata || next.hasGoalMetadata,
     visibility = if (next.hasVisibilityMetadata) next.visibility else existing.visibility,
+    // The Gateway reports the role and the invitation together and leaves out an invitation that ended.
+    invitedAccess = if (next.hasSharingRoleMetadata) next.invitedAccess else existing.invitedAccess,
+    ownerName = next.ownerName ?: existing.ownerName,
     hasSharingRoleMetadata = existing.hasSharingRoleMetadata || next.hasSharingRoleMetadata,
     hasVisibilityMetadata = existing.hasVisibilityMetadata || next.hasVisibilityMetadata,
     unread = next.unread ?: existing.unread,
@@ -10867,6 +12043,10 @@ internal fun mergeChatSessionEntry(
     observerDigest = observerDigest,
     hasObserverDigestMetadata = existing.hasObserverDigestMetadata || next.hasObserverDigestMetadata,
     lastActivityAt = next.lastActivityAt ?: existing.lastActivityAt,
+    // A reset keeps the key but starts another conversation, so its old preview must not survive.
+    lastMessagePreview =
+      next.lastMessagePreview
+        ?: existing.lastMessagePreview.takeIf { next.sessionId == null || next.sessionId == existing.sessionId },
     inputTokens = if (replaceSessionUsage) next.inputTokens else existing.inputTokens,
     totalTokens =
       when {
@@ -10911,6 +12091,8 @@ internal fun mergeChatSessionEntry(
     sidebarRoot = next.sidebarRoot ?: existing.sidebarRoot,
     worktreeId = if (next.hasWorktreeMetadata) next.worktreeId else existing.worktreeId,
     hasWorktreeMetadata = next.hasWorktreeMetadata || existing.hasWorktreeMetadata,
+    device = if (next.hasDeviceMetadata) next.device else existing.device,
+    hasDeviceMetadata = next.hasDeviceMetadata || existing.hasDeviceMetadata,
     spawnDepth = next.spawnDepth ?: existing.spawnDepth,
     forkedFromParent = next.forkedFromParent ?: existing.forkedFromParent,
     spawnedBy = next.spawnedBy ?: existing.spawnedBy,
@@ -10921,6 +12103,7 @@ internal fun mergeChatSessionEntry(
     swarmPhaseRank = next.swarmPhaseRank ?: existing.swarmPhaseRank,
     swarmLog = next.swarmLog ?: existing.swarmLog,
     status = if (next.hasRunMetadata) next.status else existing.status,
+    lastRunId = if (next.hasRunMetadata) next.lastRunId else next.lastRunId ?: existing.lastRunId,
     lastRunError = if (next.hasRunMetadata) next.lastRunError else existing.lastRunError,
     startedAt = if (next.hasRunMetadata) next.startedAt else existing.startedAt,
     endedAt = if (next.hasRunMetadata) next.endedAt else existing.endedAt,

@@ -255,6 +255,7 @@ export type ReplyPayloadMetadata = {
   assistantTranscriptSource?: Readonly<AgentAssistantSourceReceipt>;
   assistantMessageStartIndex?: number;
   precedingInputAnswer?: true;
+  beforeFirstInput?: true;
   deferredFromFirstInput?: true;
   precedingInputSends?: {
     messagingToolSentTargets: MessagingToolSend[];
@@ -273,6 +274,7 @@ export type ReplyPayloadMetadata = {
   streamedSourceBoundary?: true;
   acpSourceRange?: AcpSourceRange;
   blockReplySources?: readonly BlockReplySource[];
+  blockReplyTimeout?: true;
   tts?: AssistantDeliveryTtsFacts;
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
@@ -510,12 +512,17 @@ export function selectAutomationReplyPayloads(
   payloads: ReplyPayload[],
   noChange: boolean,
   quiet: boolean,
+  joinedAnswerOnly = false,
 ): ReplyPayload[] {
-  return noChange
-    ? payloads.filter((payload) => payload.isError)
-    : quiet
-      ? retainSilentFinalPayloads(payloads)
-      : payloads;
+  if (noChange) {
+    return payloads.filter((payload) => payload.isError);
+  }
+  const selected = joinedAnswerOnly
+    ? payloads.filter(
+        (payload) => payload.isError || !getReplyPayloadMetadata(payload)?.beforeFirstInput,
+      )
+    : payloads;
+  return quiet ? retainSilentFinalPayloads(selected) : selected;
 }
 
 /** Queue status shown while the input waits; never part of the later answer. */

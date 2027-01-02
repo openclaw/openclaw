@@ -247,7 +247,19 @@ export function assertCodexDynamicToolInputMatchesSchema(params: {
     .join("; ");
   const omitted = validation.errors.length - visibleErrors.length;
   const omittedSuffix = omitted > 0 ? `; ${omitted} more violation(s) omitted` : "";
-  throw new Error(`Invalid arguments for tool "${params.toolName}": ${details}${omittedSuffix}.`);
+  const recoveryHint =
+    params.toolName === "agents_wait" && hasNullAgentWaitId(params.value)
+      ? " If an id is null because the spawn receipt is JSON text, parse it first and pass JSON.parse(receipt).runId in ids."
+      : "";
+  throw new Error(
+    `Invalid arguments for tool "${params.toolName}": ${details}${omittedSuffix}.${recoveryHint}`,
+  );
+}
+
+function hasNullAgentWaitId(value: unknown): boolean {
+  return (
+    isJsonObject(value) && Array.isArray(value.ids) && value.ids.some((entry) => entry === null)
+  );
 }
 
 export function omitUndeclaredTimeoutArguments(

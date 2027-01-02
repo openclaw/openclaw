@@ -27,6 +27,7 @@ import {
   isUiSelectedGlobalSessionKey,
   parseAgentSessionKey,
   createUiSessionRowMatcher,
+  areUiSessionKeysEquivalent,
 } from "../../lib/sessions/session-key.ts";
 import { isPersistedSessionRow } from "../../lib/sessions/session-row-reconcile.ts";
 import { refreshChatAvatar, resolveAgentIdForSession } from "./chat-avatar.ts";
@@ -36,7 +37,6 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { startupCommandScope } from "./chat-history-request.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { flushChatQueueAfterIdleSessionReconciliation } from "./chat-queue-reconnect.ts";
 import { flushChatQueueForEvent } from "./chat-send-actions.ts";
 import { setSelectedChatSessionArchived } from "./chat-session-archive.ts";
 import { applyChatMetadataCommands } from "./chat-session-commands.ts";
@@ -780,14 +780,14 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     refreshOptions.startup === true
       ? historyLoad.then(onStartupMetadata, () => onStartupMetadata(undefined))
       : Promise.resolve();
-  flushChatQueueAfterIdleSessionReconciliation(
-    host,
-    refreshedSessionKey,
-    historyRefresh,
-    sessionsRefresh,
-    previousSessionsResult,
-    () => void flushChatQueueForEvent(host),
-  );
+  void Promise.allSettled([historyRefresh, sessionsRefresh]).then(() => {
+    if (
+      host.chatQueue.length > 0 &&
+      areUiSessionKeysEquivalent(host.sessionKey, refreshedSessionKey)
+    ) {
+      void flushChatQueueForEvent(host);
+    }
+  });
   void Promise.allSettled([sessionsRefresh, startupMetadataRefresh]);
 
   const sessionKey = host.sessionKey;

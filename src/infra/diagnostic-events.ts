@@ -54,6 +54,7 @@ import type {
   DiagnosticRuntimeMeasurementFields,
   DiagnosticWorkerRequestFields,
   PostgresStatementBatch,
+  PostgresWorkerTiming,
 } from "./diagnostic-process-types.js";
 import type { DiagnosticGatewayFields } from "./diagnostic-rpc-types.js";
 import type {
@@ -78,7 +79,11 @@ import {
   runWithDiagnosticTraceContext,
   type DiagnosticTraceContext,
 } from "./diagnostic-trace-context.js";
-import { isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import {
+  diagnosticTraceHandoff,
+  isLocalDiagnosticSpan,
+  withDiagnosticParent,
+} from "./diagnostic-trace-origin.js";
 import {
   getActivePropagatedDiagnosticTraceContext,
   hasDiagnosticTracePropagationConsumer,
@@ -893,7 +898,10 @@ export function runWithPreparedMessageTrace<T>(
     owner?.onGroupEnd && owner.trace === getActiveDiagnosticTraceContext() ? owner : undefined;
   const trace =
     group && parent && group.trace === parent && !getActivePropagatedDiagnosticTraceContext()
-      ? createDiagnosticTraceContext({ ...parent, spanId: undefined })
+      ? withDiagnosticParent(
+          createDiagnosticTraceContext({ ...parent, spanId: undefined }),
+          diagnosticTraceHandoff(parent)?.parent,
+        )
       : createDiagnosticTraceContextFromActiveScope();
   return runWithDiagnosticTraceContext(trace, () =>
     runWithQueuedMessageTrace(run, signals, group?.onGroupEnd),
@@ -907,7 +915,11 @@ export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
     localDeliveryScope?: boolean;
     processingStartedAtMs?: number;
     cronJob?: DiagnosticCronJob;
-    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
+    workerDatabase?: Readonly<{
+      engine: DatabaseEngineId;
+      failed?: true;
+      postgresTiming?: PostgresWorkerTiming;
+    }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;
@@ -976,6 +988,7 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  otelMetadata?: DiagnosticEventMetadata;
   cronJob?: DiagnosticCronJob;
   workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
@@ -1057,6 +1070,7 @@ function dispatchDiagnosticEvent(
   privateData?: DiagnosticExporterPrivateData,
   options: {
     cronJob?: DiagnosticCronJob;
+    otelMetadata?: DiagnosticEventMetadata;
     hostPluginId?: string;
     workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
     hostPostgres?: true;
@@ -1169,7 +1183,11 @@ function dispatchDiagnosticEvent(
             privateValue = Object.freeze(attributed);
           }
         }
-        listener(event, metadata, privateValue);
+        listener(
+          event,
+          otel && options.otelMetadata ? options.otelMetadata : metadata,
+          privateValue,
+        );
       } catch (err) {
         const errorMessage = err instanceof Error ? formatErrorStackWithMessage(err) : String(err);
         console.error(
@@ -1453,6 +1471,13 @@ function emitDiagnosticEventWithTrust(
   });
   const prepareTracePropagation =
     trusted && !options.queuedPhase && shouldPrepareDiagnosticTracePropagation(enriched);
+  const scope =
+    capturedToolEvent && "trace" in event ? (event.trace ?? enriched.trace) : enriched.trace;
+  const traceHandoff =
+    scope && (trusted || internal || trustedTraceContext) && hasDiagnosticTracePropagationConsumer()
+      ? diagnosticTraceHandoff(scope)
+      : undefined;
+  const otelMetadata = traceHandoff ? Object.freeze({ ...metadata, traceHandoff }) : undefined;
 
   const queued =
     interested && (options.queuedPhase || ASYNC_DIAGNOSTIC_EVENT_TYPES.has(enriched.type));
@@ -1470,6 +1495,7 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      otelMetadata,
       cronJob,
       workerDatabase: options.workerDatabase,
       privateData,
@@ -1488,6 +1514,9 @@ function emitDiagnosticEventWithTrust(
           : {
               traceparent: postgres.traceparent,
               failed: postgres.failed,
+              bridgeMs: postgres.bridgeMs,
+              roundTrips: postgres.roundTrips,
+              statementMs: postgres.statementMs,
               dropped: postgres.dropped + postgres.statements.length,
               statements: [],
               omitted: true,
@@ -1511,12 +1540,16 @@ function emitDiagnosticEventWithTrust(
     if (!queued) {
       enriched = cloneDiagnosticValueForListener(enriched, true);
     }
-    prepareDiagnosticTracePropagation(cloneDiagnosticValueForListener(enriched), metadata);
+    prepareDiagnosticTracePropagation(
+      cloneDiagnosticValueForListener(enriched),
+      otelMetadata ?? metadata,
+    );
   }
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
     dispatchDiagnosticEvent(state, enriched, metadata, privateData, {
+      otelMetadata,
       hostPluginId,
       cronJob,
       otelListenersOnly: options.otelListenersOnly,

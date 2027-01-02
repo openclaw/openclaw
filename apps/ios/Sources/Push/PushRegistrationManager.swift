@@ -2,6 +2,15 @@ import CryptoKit
 import Foundation
 import OpenClawProtocol
 
+enum AppleRegistrationFailure: Error {
+    case unavailable
+    case temporary
+
+    init(_ error: NSError) {
+        self = error.domain == NSCocoaErrorDomain && error.code == 3000 ? .unavailable : .temporary
+    }
+}
+
 struct PushRegistrationReceipt {
     let agentFinished: Bool?
 

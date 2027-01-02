@@ -190,7 +190,6 @@ export async function runPreparedEmbeddedLoop(
     work.conversationScribe?.resumeAfterRefresh();
     terminalRetryState.completionCheck.conversationScribe = work.conversationScribe;
   }
-  const idleTimeoutBreakerState = { consecutiveIdleTimeoutsBeforeOutput: 0 };
   const terminalToolPresentation = createTerminalToolPresentationTracker();
   const turnTaintState = createAgentTurnTaintState(
     params.initialTurnTainted === true || params.inputProvenance?.mcpTask === true,
@@ -510,7 +509,6 @@ export async function runPreparedEmbeddedLoop(
           bootstrapPromptWarningSignaturesSeen,
           usageAccumulator,
           lastRunPromptUsage,
-          idleTimeoutBreakerState,
           contextRecoveryState,
           replayState: accumulatedReplayState,
           lastRetryFailoverReason,
@@ -523,9 +521,6 @@ export async function runPreparedEmbeddedLoop(
         );
         if (continuation) {
           return providerReview.finish(continuation);
-        }
-        if (normalizedAttempt.action === "complete") {
-          return providerReview.finish(normalizedAttempt.result);
         }
         bootstrapPromptWarningSignaturesSeen =
           normalizedAttempt.bootstrapPromptWarningSignaturesSeen;
@@ -629,6 +624,9 @@ export async function runPreparedEmbeddedLoop(
           }
           codexAppServerRecoveryRetries = recovery.codexAppServerRecoveryRetries;
           lastRetryFailoverReason = recovery.lastRetryFailoverReason;
+          if (recovery.silentModel) {
+            recordRunRetry(runRetryBudget, "progress_continuation");
+          }
           continue;
         }
         const preparedModelRuntime = admittedRunInput.preparedModelRuntime;
@@ -692,6 +690,14 @@ export async function runPreparedEmbeddedLoop(
               hasTerminalToolPresentation: Boolean(terminalToolPresentationText),
               createAttemptControls: input.laneController.createAttemptControls,
               abortSignal: input.laneController.abortSignal,
+              waitForModel: failoverRetryController.maybeRetryTransient,
+              onEmptyAnswer: () =>
+                failoverRetryController.observeAttempt({
+                  ...attempt,
+                  hasSuccessfulModelResponse:
+                    (attempt.providerRetryMaxRetries ?? attempt.providerRetryMaxWindowMs) !==
+                    undefined,
+                }),
             },
           }),
         );

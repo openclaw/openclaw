@@ -490,6 +490,9 @@ function isZombieProcessGroup(
       rows: result.stdout?.slice(0, 1024) ?? "",
     };
   }
+  if (result.error || result.status !== 0 || typeof result.stdout !== "string") {
+    return false;
+  }
   const state = platform === "darwin" ? "Z[+<>AELNSsVWX]*" : "Z";
   const zombie = new RegExp(`^\\s*${pid}\\s+${state}\\s*$`, "u");
   const rows = result.stdout.trim().split("\n");
@@ -498,8 +501,6 @@ function isZombieProcessGroup(
       ? rows.filter((row) => row.trim().split(/\s+/u)[0] === String(pid))
       : rows;
   return (
-    !result.error &&
-    result.status === 0 &&
     rows.every((row) => /^\s*\d+\s+\S+\s*$/u.test(row)) &&
     groupRows.length > 0 &&
     groupRows.every((row) => zombie.test(row))

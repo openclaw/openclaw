@@ -85,7 +85,7 @@ fallback model. See [Model failover](/concepts/model-failover).
 | Shared organization tokens-per-minute limit              | Two retries within 15 seconds, then fallback                         | Up to 15 retries                                        |
 | Other temporary failures                                 | Up to 8 retries within 90 seconds by default, including request time | Up to 8 retries within 90 seconds of waiting by default |
 | Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                                       | Same as other temporary failures                        |
-| Model stops responding                                   | Up to 1 retry, then fallback                                         | Up to 2 retries                                         |
+| Model stops responding                                   | Up to 1 retry, then fallback                                         | Keeps trying until it answers (see below)               |
 | Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                                   | Next auth profile, or the error                         |
 | Billing, authentication, or refusal                      | No retry on the same account and model                               | No retry on the same account and model                  |
 | HTTP `400` or `422` with an empty body                   | Not retried                                                          | Not retried                                             |
@@ -97,6 +97,23 @@ fallback model. See [Model failover](/concepts/model-failover).
 - For other temporary failures, a `Retry-After` wait within the cap does not count against the window when there is no usable fallback. Provider-scheduled retries use their exact delays and count against the window. A wait above the cap can still fit in the first 90 seconds and counts against the window. A shorter window applies, but a longer one does not extend this allowance.
 - With a fallback available, no new retry starts once half of the run timeout is used, so the fallback has time to run. A request already in progress is not cut off. This limit does not apply if you set `retry.provider.maxRetries` or a provider request timeout.
 - The run shows one retry indicator while it waits. You can cancel it.
+
+### When the model stops responding
+
+Without a usable fallback model, the run keeps asking the same model from the saved
+transcript. Pauses grow from one second to five minutes, and other runs can use its place
+in the meantime. A new message from you ends the current pause. After about 15 minutes with
+the default timeouts, the chat says once that the AI service isn't answering and that the
+run is still trying.
+
+Another account for the same provider is tried before the long wait. If your new message
+becomes its own turn, it takes over: the waiting reply ends without an error, and the new
+turn sees your earlier question and any finished tool results.
+
+Stop ends the wait. It also ends once the model has been silent for as long as the run time
+limit (`agents.defaults.timeoutSeconds`, or the limit of a scheduled job). If you set
+`retry.provider.maxRetries` or `retry.provider.maxRetryWindowMs`, those limits apply instead.
+A local `openclaw agent` run tries twice more and then exits with an error.
 
 ### When the computer goes offline
 
@@ -132,8 +149,7 @@ and an unfinished tool call never runs. The agent is told to check any action wh
 outcome is unknown before it repeats it.
 
 This also covers a model that goes silent after tool activity, a dropped stream, and
-an output limit reached during a tool call. If every model stays silent, the chat asks
-you to check any completed work before you continue.
+an output limit reached during a tool call.
 
 If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
 retry once. If that fails, the turn ends with `degenerate_output`. Earlier actions in

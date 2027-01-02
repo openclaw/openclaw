@@ -1,14 +1,19 @@
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
-import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { isCronRunSessionKey, parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
 import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
 
 export function listsFixedToolSet(sessionKey?: string): boolean {
-  return Boolean(sessionKey) && !isCronRunSessionKey(sessionKey);
+  return (
+    Boolean(sessionKey) &&
+    !isCronRunSessionKey(sessionKey) &&
+    !isReservedSystemAgentId(parseAgentSessionKey(sessionKey)?.agentId ?? "")
+  );
 }
 
 export type ToolSearchLimitAdjustment = {

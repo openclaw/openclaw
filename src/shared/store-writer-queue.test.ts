@@ -152,9 +152,16 @@ it.each(["destination", "store", "pending"])("orders deferred moves (%s)", async
   const { write, record, order } = createQueue();
   const clock = vi.spyOn(performance, "now").mockReturnValueOnce(0);
   clock.mockReturnValue(key === "pending" ? 0 : 10);
-  const resolveKeys = async () => (key === "store" ? undefined : ["destination"]);
-  const move = write("move", async () => order.push("move"), { keys: ["source"], resolveKeys });
+  const onKeysResolved = vi.fn();
+  const move = write("move", async () => order.push("move"), {
+    keys: ["source"],
+    resolveKeys: async () => (key === "store" ? undefined : ["destination"]),
+    onKeysResolved,
+  });
   await Promise.all([move, record("read", ["destination"])]);
+  expect(onKeysResolved).toHaveBeenCalledExactlyOnceWith(
+    key === "store" ? undefined : ["source", "destination"],
+  );
   expect(order).toEqual(["move", "read"]);
 });
 
@@ -241,6 +248,28 @@ it("admits disjoint keys without bypassing an earlier overlapping waiter", async
   joined.release();
   await Promise.all([first.pending, joined.pending, follower]);
   expect(order).toEqual(["first", "independent", "joined", "follower"]);
+});
+
+it("reports a provisional conflict with an earlier queued writer before resolving keys", async () => {
+  const { held, write, order } = createQueue();
+  const first = held("first", ["a"]);
+  const queued = held("queued", ["a", "source"]);
+  const seen = Promise.withResolvers<boolean>();
+  const later = write("later", async () => order.push("later"), {
+    keys: ["target", "source"],
+    resolveKeys: async (contended) => {
+      seen.resolve(contended);
+      return ["alias"];
+    },
+  });
+  expect(await seen.promise).toBe(true);
+  expect(order).toEqual(["first"]);
+  first.release();
+  await queued.entered;
+  expect(order).toEqual(["first", "queued"]);
+  queued.release();
+  await later;
+  expect(order).toEqual(["first", "queued", "later"]);
 });
 
 it("holds a full-store barrier until every keyed writer settles and excludes later keys", async () => {
