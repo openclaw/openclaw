@@ -197,7 +197,7 @@ Failure notification routes resolve in this order:
 | `delivery.bestEffort: true`           | Suppresses inherited/default execution-failure alerts; an explicit per-job `failureAlert` still applies |
 | `delivery.failureDestination`         | Only on `sessionTarget="isolated"` jobs, unless primary delivery is `webhook`                           |
 
-If a local model provider is unreachable, the skipped run can alert even without `includeSkipped`. Start the provider or check its endpoint. Recurring jobs resume on their own. For a paused job or a one-shot with no remaining run, use **Run Now** or reschedule.
+An unreachable local model provider can trigger skip alerts without `includeSkipped`. Start it or check its endpoint. Enabled recurring jobs resume automatically. For paused jobs or one-shots without another run, use **Run Now**. To reschedule a skipped one-shot, also enable it: `openclaw automations edit <jobId> --at 20s --enable`.
 
 Failed required delivery records `status: "ok"` and `completionStatus: "failed"` without changing retry backoff. Only a separate destination can receive the immediate alert, subject to `failureAlert.cooldownMs`.
 
