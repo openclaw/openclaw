@@ -119,7 +119,7 @@ extension OpenClawChatViewModel {
                 self.olderHistorySourceCounts = nil
                 return .stopped
             }
-            let older = await Self.decodeMessages(payload.messages ?? [], activity: payload.activity)
+            let older = await Self.decodeMessages(from: payload)
             guard !Task.isCancelled, self.ownsOlderHistoryBoundary(cursor, session: session) else { return .stopped }
             var unique = self.provisionalOlderHistoryIDs.isEmpty ? self.unloadedOlderHistory(older) : []
             if next == nil || !self.provisionalOlderHistoryIDs.isEmpty || !unique.isEmpty,
