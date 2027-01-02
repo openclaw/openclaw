@@ -33,7 +33,7 @@ Assume that everything under `~/.openclaw/` (or `$OPENCLAW_STATE_DIR/`) is priva
 | Installed plugin packages                                | Plugin code and its dependencies.                                                                                        |
 | `agents/<agentId>/agent/auth-profiles.json`, `auth.json` | Old model credentials. `openclaw doctor --fix` imports them.                                                             |
 
-The stable `tmp/agent-cli/openclaw[.cmd]` wrapper contains no credential. The Gateway removes its own secret-bearing instance launcher on clean shutdown. A crash or forced termination can leave that instance behind; protect whole-state snapshots and remove stale instance launchers after the Gateway has stopped. The built-in `openclaw backup` excludes state `tmp/`.
+The stable `tmp/agent-cli/openclaw[.cmd]` wrapper contains no credential. The Gateway removes its own secret-bearing instance launcher on clean shutdown. A crash or forced termination can leave that instance behind until the next Gateway state owner starts and retires stale launchers. Protect whole-state snapshots. Built-in `openclaw backup` normally excludes generated launcher files, but a workspace configured under state `tmp/` may be included.
 
 These locations can hold secrets outside that directory:
 
