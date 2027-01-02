@@ -857,7 +857,9 @@ export async function executeCliProcess(params: {
   ) {
     params.options?.onPhase?.("send");
     if (result.reason === "no-output-timeout" || result.noOutputTimedOut) {
-      const timeoutSeconds = Math.round(params.noOutputTimeoutMs / 1000);
+      const timeoutSeconds =
+        pluginTimeout.error?.cliTimeout?.timeoutSeconds ??
+        Math.round(params.noOutputTimeoutMs / 1000);
       cliBackendLog.warn(
         `cli watchdog timeout: provider=${runParams.provider} model=${context.modelId} session=${params.resolvedSessionId ?? runParams.sessionId} noOutputTimeoutMs=${params.noOutputTimeoutMs} pid=${managedRunPid ?? "node"}`,
       );
@@ -891,11 +893,7 @@ export async function executeCliProcess(params: {
         Boolean(runParams.sessionKey) &&
         runParams.timeoutMs - (performance.now() - context.startedMonotonicMs) > 0;
       if (runParams.sessionKey && params.events.emitLiveEvents && !deferNotice) {
-        const stallNotice = [
-          `CLI agent (${runParams.provider}) produced no output for ${timeoutSeconds}s and was terminated.`,
-          "It may have been waiting for interactive input or an approval prompt.",
-          "Check CLI permission settings and OpenClaw approval prompts.",
-        ].join(" ");
+        const stallNotice = `CLI agent (${runParams.provider}) produced no output for ${timeoutSeconds}s and was terminated.`;
         if (eventSessionKey && eventAgentId && eventTarget) {
           try {
             const receipt = enqueueSessionEventForHost(stallNotice, {
