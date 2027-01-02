@@ -54,6 +54,7 @@ import {
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
+import { observeChatPickerPatches } from "./chat-settings-patches.ts";
 import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";
@@ -330,9 +331,13 @@ export async function executeQueuedChatCommand(
       setChatError(host, currentAccess.reason);
       return "blocked";
     }
+    const scope = routingSessionKey === undefined ? "stored" : "live";
+    const watch = refused && observeChatPickerPatches(host, route, outbox.agentId, scope);
+    const prior = state.pendingOptions.get(item.id);
     state.pendingOptions.set(item.id, {
-      ...state.pendingOptions.get(item.id),
+      ...prior,
       ...(refused && { expectedLeafEntryId: refused.item.expectedLeafEntryId }),
+      ...(watch && { canDispatch: () => !watch.rejected() && (prior?.canDispatch?.() ?? true) }),
       target: commandTarget,
     });
     const result = await sendQueuedChatMessage(
@@ -340,7 +345,10 @@ export async function executeQueuedChatCommand(
       item.id,
       state.pendingOptions.get(item.id),
       outbox.sessionKey,
-    );
+    ).finally(() => {
+      watch?.dispose();
+      void (watch?.rejected() && refusedResets.get(host) === refused && refusedResets.delete(host));
+    });
     if (!ownerIsCurrent()) {
       return "stop";
     }
@@ -366,16 +374,10 @@ export async function executeQueuedChatCommand(
   }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
-    if (
-      retry &&
-      (!refused ||
-        !sameQueuedDeliveryVersion(item, refused.item) ||
-        item.localCommandArgs !== refused.item.localCommandArgs ||
-        !isChatCommandTargetCurrent(host, refused.target))
-    ) {
-      if (refused?.item.id === item.id) {
-        refusedResets.delete(host);
-      }
+    const sameAttempt = refused && sameQueuedDeliveryVersion(item, refused.item);
+    const matches = sameAttempt && item.localCommandArgs === refused.item.localCommandArgs;
+    if (retry && (!matches || !isChatCommandTargetCurrent(host, refused.target))) {
+      void (refused?.item.id === item.id && refusedResets.delete(host));
       const reason = "The reset may have completed. Check the conversation before retrying.";
       return setCommandState("held", reason) ? "blocked" : "stop";
     }

@@ -43,6 +43,9 @@ const resetScenarios = [
   "settings",
   "settings storage failure",
   "settings rejected during storage failure",
+  "model rejected during history",
+  "storage failure after model rejected during history",
+  "other session model rejected during history",
   "settings and new leaf",
   "settings then branch switch to new leaf",
   "repair then branch switch to new leaf",
@@ -90,10 +93,14 @@ it.each(resetScenarios)(
         : undefined;
     const settings = scenario.startsWith("settings") ? Promise.withResolvers<void>() : undefined;
     const rejectedSettings = scenario === "settings rejected during storage failure";
+    const rejectDuringHistory = scenario.endsWith("model rejected during history");
+    const rejectedHere = rejectDuringHistory && !scenario.startsWith("other session");
+    const unsaved = scenario === "storage failure after model rejected during history";
     const branch = scenario.includes("branch switch") ? Promise.withResolvers<object>() : undefined;
     const rejectedSwitch = scenario === "branch switch rejected during storage failure";
     const changedLeaf = scenario.endsWith("new leaf");
-    const refresh = scenario === "deferred" || changedLeaf || Boolean(settings || branch);
+    const refresh =
+      scenario === "deferred" || changedLeaf || rejectDuringHistory || Boolean(settings || branch);
     const deferred = refresh || changedSession;
     if (refresh) {
       host.currentSessionId = "existing-chat";
@@ -284,6 +291,13 @@ it.each(resetScenarios)(
         expect(host.chatLoading).toBe(true);
         expect(sends()).toHaveLength(1);
         expect(host.chatQueue[0]?.sendState).toBe("waiting-reconnect");
+        if (rejectDuringHistory) {
+          vi.spyOn(host.sessions, "patch").mockResolvedValueOnce(null);
+          const key = rejectedHere ? host.sessionKey : "agent:main:other";
+          await patchChatSessionSettings(host, key, { model: "next" });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(host.chatLoading).toBe(true);
+        }
         if (scenario === "settings interrupted") {
           retireChatHistoryRead(host);
           await history;
@@ -299,6 +313,7 @@ it.each(resetScenarios)(
           await vi.advanceTimersByTimeAsync(0);
           expect(sends()).toHaveLength(1);
         }
+        const failedState = unsaved && blockWrite('"sendState":"failed"');
         const activeLeafEntryId = changedLeaf ? "another-branch" : "confirmed-branch";
         ws.emitMessage(
           gatewaySuccessFrame(frames("chat.history").at(-1).id, {
@@ -315,6 +330,9 @@ it.each(resetScenarios)(
         await history;
         await vi.advanceTimersByTimeAsync(0);
         expect(host.chatDisplayedLeafEntryId).toBe(activeLeafEntryId);
+        if (failedState) {
+          await resumeAfterFailure(failedState);
+        }
       }
       if (switchFirst) {
         requests.resumeOutboxOnSubscription?.();
@@ -325,14 +343,18 @@ it.each(resetScenarios)(
     if (repair && !changedSession) {
       expect(frames("sessions.patch")).toHaveLength(switchFirst ? 0 : 1);
     }
-    const held = changedLeaf || changedSession || rejectedSettings || rejectedSwitch;
-    if (held) {
+    const blockedRetry =
+      changedLeaf || changedSession || rejectedSettings || rejectedSwitch || rejectedHere;
+    if (blockedRetry) {
       expect(sends().map((frame) => frame.params)).toEqual([params]);
       expect(host.chatQueue[0]).toMatchObject({
         sendRunId: runId,
         sendAttempts: 1,
-        sendState: "held",
+        sendState: rejectedHere && !unsaved ? "failed" : "held",
       });
+      if (rejectedHere) {
+        await resumeStoredChatOutboxes(host);
+      }
     } else if (refused) {
       expect(sends()).toHaveLength(2);
       const retry = sends()[1];
@@ -355,9 +377,9 @@ it.each(resetScenarios)(
       ]);
     }
     await sending;
-    expect(host.chatQueue).toHaveLength(held ? 1 : 0);
+    expect(host.chatQueue).toHaveLength(blockedRetry ? 1 : 0);
     expect(confirmConversationReset).toHaveBeenCalledOnce();
-    expect(sends()).toHaveLength(refused && !held ? 2 : 1);
+    expect(sends()).toHaveLength(refused && !blockedRetry ? 2 : 1);
     expect(wsInstances).toHaveLength(1);
   },
 );
