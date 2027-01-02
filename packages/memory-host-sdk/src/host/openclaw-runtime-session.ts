@@ -3,6 +3,7 @@ import { isValidAgentId, normalizeAgentId } from "@openclaw/normalization-core/a
 import { cloneEnvWithPlatformSemantics } from "../../../../src/config/config-env-vars.js";
 import { readTranscriptStatsSync as readAccessorTranscriptStatsSync } from "../../../../src/config/sessions/session-accessor.js";
 import type { SessionTranscriptReadScope } from "../../../../src/config/sessions/session-accessor.types.js";
+import type { SessionActorMemoryCorpusReads } from "../../../../src/config/sessions/session-actor-memory-corpus-contract.js";
 import { withSessionActorStorage } from "../../../../src/config/sessions/session-actor-storage-acquisition.js";
 import type { SelectedSessionActorStorageBinding } from "../../../../src/config/sessions/session-actor-storage-binding.js";
 import { warnPluginSdkDeprecation } from "../../../../src/plugins/sdk-deprecation.js";
@@ -57,38 +58,29 @@ export function captureIncognitoMemoryReader(scope: SessionTranscriptReadScope) 
     sessionKey: scope.sessionKey,
   };
   return {
-    memoryEntry(
-      absPath: string,
-      options: import("./session-files.js").BuildSessionEntryOptions,
-      sink: import("./session-entry-render.js").SessionEntryRenderSink,
-    ) {
-      return read(async (memory) => {
-        const { buildSessionEntryFromSnapshot } = await import("./session-files.js");
+    memoryEntry<T>(
+      includeMessages: boolean,
+      consume: (
+        snapshot: NonNullable<SessionActorMemoryCorpusReads["session.memory.entry"]["output"]>,
+        source: { agentId: string; storePath: string },
+        assertCurrent: () => void,
+      ) => Promise<T>,
+    ): Promise<T | null> {
+      return read<T | null>(async (memory) => {
         const snapshot = await memory.actor.storage.read(
           {
             type: "session.memory.entry",
-            input: { ...selection, includeMessages: Boolean(options.onTranscriptMessage) },
+            input: { ...selection, includeMessages },
           },
           memory.authority,
         );
         if (!snapshot) {
           return null;
         }
-        return buildSessionEntryFromSnapshot(
-          absPath,
-          {
-            ...options,
-            agentId: memory.agentId,
-            storePath: memory.path,
-            sessionId: snapshot.sessionId,
-            sessionKey: snapshot.sessionKey,
-          },
-          snapshot,
-          () => {
-            memory.actor.snapshot(memory.authority);
-          },
-          sink,
-        );
+        const source = { agentId: memory.agentId, storePath: memory.path };
+        return await consume(snapshot, source, () => {
+          memory.actor.snapshot(memory.authority);
+        });
       }, null);
     },
     memoryResetRecall() {

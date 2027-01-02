@@ -22,6 +22,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -65,6 +66,8 @@ class SessionsScreenDeletionTest {
     val mounted = mutableStateOf(true)
     val originalScale = Settings.Global.getString(app.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE)
     val deletes = ConcurrentLinkedQueue<JsonObject>()
+    val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val answered = kotlinx.coroutines.CompletableDeferred<Unit>()
     try {
       drainWithMainLooper { runtime.chat.sessions.first { it.isNotEmpty() } }
       val original = ReflectionHelpers.getField<suspend (String, String?) -> String>(runtime.chat, "requestGateway")
@@ -76,6 +79,8 @@ class SessionsScreenDeletionTest {
 
           method == "sessions.delete" -> {
             deletes.add(Json.parseToJsonElement(requireNotNull(params)).jsonObject)
+            release.await()
+            answered.complete(Unit)
             """{"deleted":true}"""
           }
 
@@ -94,16 +99,17 @@ class SessionsScreenDeletionTest {
       composeRule.setContent {
         if (mounted.value) {
           ClawDesignTheme(dark = false) {
-            SessionsScreen(model, showSidebarButton = false, onOpenSidebar = {}, onOpenChat = {})
+            SessionsScreenHost(model)
           }
         }
       }
+      composeRule.onNodeWithContentDescription("Filter sessions").performClick()
       composeRule.onNodeWithText("Archived").performClick()
       composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("Research notes").fetchSemanticsNodes().isNotEmpty() }
 
       fun openConfirmation() {
         composeRule.onNodeWithText("Research notes").performScrollTo().performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-        composeRule.onNodeWithText("Delete…").performClick()
+        composeRule.onNodeWithText("Delete").performClick()
         composeRule.onNodeWithText("Delete chat?").assertIsDisplayed()
       }
       openConfirmation()
@@ -127,7 +133,12 @@ class SessionsScreenDeletionTest {
       composeRule.onNodeWithText("Research notes").assertIsDisplayed()
       openConfirmation()
       composeRule.onNodeWithText("Delete").performClick()
-      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived threads").fetchSemanticsNodes().isNotEmpty() }
+      composeRule.waitUntil(10_000) { deletes.isNotEmpty() }
+      composeRule.onNode(isDialog()).assertDoesNotExist()
+      composeRule.waitForIdle()
+      release.complete(Unit)
+      composeRule.waitUntil(10_000) { answered.isCompleted }
+      composeRule.waitUntil(10_000) { composeRule.onAllNodesWithText("No archived sessions").fetchSemanticsNodes().isNotEmpty() }
       assertTrue(model.chatSessions.value.any { it.key == AndroidScreenshotFixture.mainSessionKey })
       composeRule.onNodeWithText("Research notes").assertDoesNotExist()
       assertEquals(

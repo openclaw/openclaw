@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import postcss, { type Rule } from "postcss";
 import { describe, expect, it } from "vitest";
-import { hexToOklch, prepareParticipantPalette } from "../lib/chat/participant-colors.ts";
 import {
   readThemeBlocks,
   resolveThemes,
@@ -13,7 +12,8 @@ import {
   type TokenMap,
   type RGB,
   type Color,
-} from "./theme-palette.test-support.ts";
+} from "../../../scripts/lib/control-ui-theme-tokens.ts";
+import { hexToOklch, prepareParticipantPalette } from "../lib/chat/participant-colors.ts";
 
 const stylesDir = path.dirname(fileURLToPath(import.meta.url));
 const readStyle = (name: string) => fs.readFileSync(path.join(stylesDir, name), "utf8");

@@ -206,7 +206,7 @@ function InstalledShelf(props: { entries: SkillDiscoveryEntry[]; onOpen: () => v
   );
 }
 
-export function SkillDiscovery(props: SkillsProps) {
+export function SkillDiscovery(props: SkillsProps & { inventoryFailed: boolean }) {
   const query = createMemo(() => props.state.clawhubSearchQuery);
   const connected = createMemo(() => props.state.connected);
   const epoch = createMemo(() => props.clawhubSearchEpoch);
@@ -378,14 +378,25 @@ export function SkillDiscovery(props: SkillsProps) {
         />
       </CatalogDiscoverySearch>
       {props.error && (
-        <InlineAlert tone="danger" role="alert">
+        <InlineAlert
+          tone="danger"
+          role="alert"
+          action={
+            connected() && props.inventoryFailed && props.state.skillsAgentId ? (
+              <button
+                type="button"
+                class="btn btn--sm"
+                aria-label={t("skillsPage.retryInventory")}
+                disabled={props.state.skillsLoading || props.state.skillOperation !== null}
+                onClick={() => props.onRetryInventory()}
+              >
+                {t("pluginsPage.tryAgain")}
+              </button>
+            ) : undefined
+          }
+        >
           {props.error}
         </InlineAlert>
-      )}
-      {!props.state.connected && (
-        <p role="status" class="muted">
-          {t("skillsPage.disconnected")}
-        </p>
       )}
       <Errored
         fallback={(error, reset) => (
@@ -461,6 +472,11 @@ export function SkillDiscovery(props: SkillsProps) {
           )}
         </Show>
       </CatalogDiscoveryChips>
+      {!props.state.connected && props.offlineStable && (
+        <p role="status" class="muted">
+          {t("skillsPage.disconnected")}
+        </p>
+      )}
       <Show when={props.readCategories()?.error}>
         {(message) => (
           <InlineAlert tone="warning" role="alert">

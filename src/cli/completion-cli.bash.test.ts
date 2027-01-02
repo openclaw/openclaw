@@ -29,6 +29,13 @@ describe.skipIf(process.platform === "win32")("registered completion --shell bas
   describe.each(process.platform === "darwin" ? ["/bin/bash", "bash"] : ["bash"])(
     "%s callback",
     (bashPath) => {
+      it("completes commands when the caller excludes spaces from IFS", () => {
+        const customIfs = `${script}\nIFS=$'\\n\\t'`;
+        expect(runBashCompletionScript(customIfs, ["openclaw", "gat"], { bashPath })).toEqual([
+          "gateway",
+        ]);
+      });
+
       it.each([
         [["openclaw", "cron", "show", "--", "--j"], []],
         [["openclaw", "--", "g"], ["gateway"]],

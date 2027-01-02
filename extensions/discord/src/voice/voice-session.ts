@@ -3,13 +3,13 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveAgentRoute } from "openclaw/plugin-sdk/routing";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { isDiscordThreadChannelType } from "../channel-type.js";
 import { ChannelType, type Client } from "../internal/discord.js";
-import { normalizeDiscordSlug } from "../monitor/allow-list.js";
 import { buildDiscordRoutePeer } from "../monitor/route-resolution.js";
 import { formatMention, parseDiscordTarget } from "../target-parsing.js";
 import { DiscordAudioTransport } from "./audio-transport.js";
 import { stopVoiceCaptureState } from "./capture-state.js";
-import { resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
+import { loadVoiceChannelName, resolveDiscordVoiceRealtimeAgentContext } from "./ingress.js";
 import type { DiscordVoiceMembershipTracker } from "./membership.js";
 import { DAVE_RECEIVE_PASSTHROUGH_INITIAL_EXPIRY_SECONDS } from "./receive-recovery.js";
 import {
@@ -245,11 +245,10 @@ export class DiscordVoiceSessions {
     }
     let route: ReturnType<typeof resolveAgentRoute>;
     let voiceRoute: ReturnType<typeof resolveAgentRoute>;
-    const voiceChannelSlug = normalizeDiscordSlug(channelInfo.name ?? "");
     let agentSessionContext: VoiceAgentSessionContext = {
       groupId: sessionChannelId,
       groupSpace: guildId,
-      groupChannel: voiceChannelSlug ? `#${voiceChannelSlug}` : undefined,
+      groupChannel: channelInfo.name ?? undefined,
     };
     let agentSessionMode: "voice" | "target" = "voice";
     let agentSessionTarget: string | undefined;
@@ -306,13 +305,16 @@ export class DiscordVoiceSessions {
             directUserId,
             conversationId: targetChannel.id,
           });
-          const targetSlug = normalizeDiscordSlug(targetChannel.name ?? "");
+          const { client } = this.params;
+          const isThread = isDiscordThreadChannelType(targetChannel.type);
+          const groupParentId = isThread ? (targetChannel.parentId ?? "") : undefined;
           agentSessionContext = isDirectMessage
             ? {}
             : {
                 groupId: targetChannel.id,
+                groupParentId,
                 groupSpace: targetChannel.guildId,
-                groupChannel: targetSlug ? `#${targetSlug}` : undefined,
+                groupChannel: await loadVoiceChannelName(client, groupParentId ?? targetChannel.id),
               };
         }
         route = resolveAgentRoute({

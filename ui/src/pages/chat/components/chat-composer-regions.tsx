@@ -6,17 +6,19 @@ import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 
 const ChatQueue = lazy(() => import("./chat-composer-queue.tsx"), {
-  export: "renderChatQueueSolid",
+  export: "ComposerChatQueue",
 });
 const ComposerProgressCard = lazy(() => import("./chat-composer-progress-card.tsx"), {
   export: "ComposerProgressCard",
 });
 
-export function ComposerQueue(view: { composer: ChatComposerProps }) {
-  const canAct = () =>
-    view.composer.connected && view.composer.canSend && !view.composer.submitDisabledReason;
+export function ComposerQueue(view: { composer: ChatComposerProps; disabledReasonId?: string }) {
+  const recovering = () =>
+    view.composer.connected &&
+    view.composer.queue.length > 0 &&
+    view.composer.gatewayClient?.recoveryScopeReady === false;
   return (
-    <div class="chat-queue-live" aria-live="polite">
+    <fieldset class="chat-queue-live" aria-live="polite" disabled={recovering()}>
       <Show
         when={
           view.composer.queue.length ||
@@ -26,29 +28,10 @@ export function ComposerQueue(view: { composer: ChatComposerProps }) {
         }
       >
         <ChatLazyBoundary>
-          <ChatQueue
-            queue={view.composer.queue}
-            displayQueue={view.composer.displayQueue}
-            connected={view.composer.connected}
-            offline={view.composer.offline}
-            canRemoveServerQueued={canAct()}
-            onQueueRetry={canAct() ? view.composer.onQueueRetry : undefined}
-            onQueueSteer={view.composer.onQueueSteer}
-            onSteerNow={view.composer.onSteerNow}
-            availability={view.composer}
-            onQueueMove={view.composer.onQueueMove}
-            pausedQueueIds={view.composer.pausedQueueIds}
-            hiddenPausedCount={view.composer.hiddenPausedCount}
-            onQueueResume={view.composer.onQueueResume}
-            onQueueClear={view.composer.onQueueClear}
-            queuedEdit={view.composer.queuedEdit}
-            sendShortcut={view.composer.sendShortcut}
-            onQueueRemove={view.composer.onQueueRemove}
-            onQueueCopy={view.composer.onQueueCopy}
-          />
+          <ChatQueue composer={view.composer} disabledReasonId={view.disabledReasonId} />
         </ChatLazyBoundary>
       </Show>
-    </div>
+    </fieldset>
   );
 }
 

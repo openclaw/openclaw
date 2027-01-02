@@ -9,8 +9,15 @@ import * as sessionEntryReads from "../../config/sessions/session-entry-read-run
 import { addSessionMember } from "../../config/sessions/session-sharing-store.native.js";
 import { sessionStoreLane } from "../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { releaseAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
+import {
+  registerAgentRunContext,
+  releaseAgentRunDelegatedAuthority,
+} from "../../infra/agent-run-registry.js";
 import { GatewayOperatorAccessDeniedError } from "../../infra/operator-authority-error.js";
+import {
+  beginReplyMessageInjectionTarget,
+  captureReplyMessageInjectionTarget,
+} from "../../sessions/session-controller.message-injection.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -26,6 +33,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { resolveGatewayOperatorAccessAuthority } from "../operator-access-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { createGatewayBroadcaster } from "../server-broadcast.js";
@@ -48,7 +56,7 @@ import {
   requestParams,
   secretRequestParams,
 } from "./question.test-support.js";
-import { registerRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
+import { registerActiveRpcSourceForTest } from "./rpc-source-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
 
 installQuestionTestHooks();
@@ -195,9 +203,15 @@ function withQuestionFixture(
   });
 }
 
-it("discloses the peer assignment only to an answerer who can participate in its chat", () =>
+it.each([
+  { source: "peer assignment", sessionKey: "global", handedOver: false },
+  { source: "handover", sessionKey: "agent:main:supervisor", handedOver: true },
+])("keeps pending $source questions but routes new ones to the joined chat", (route) =>
   withQuestionFixture(async (f) => {
-    const requester = { agentId: "main", sessionKey: "global" };
+    const requester = { agentId: "main", sessionKey: route.sessionKey };
+    if (route.handedOver) {
+      await f.write({ $sidebarParentKey: route.sessionKey, $reportsToParent: route.sessionKey });
+    }
     const requesterMember = roleClient("view", "requester-member");
     requesterMember.connect.scopes = ["operator.write", "operator.questions"];
     await upsertSessionEntryCore(requester, { ...f.entry, sessionId: "requesting-chat" });
@@ -209,13 +223,57 @@ it("discloses the peer assignment only to an answerer who can participate in its
     const projection = await createSessionRowProjection({ cfg: f.cfg });
     sourceReleases.add(() => projection.dispose());
     await projection.ensureMaterialized();
-    const registration = registerRpcSourceForTest({
-      sessionKey: requestParams.sessionKey,
-      sessionId: f.entry.sessionId,
-      runId: requestParams.runId,
-      operationalRunInstance: requesterAuthority.operationalRunInstance,
+    const source = await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      {
+        operationalRunInstance: requesterAuthority.operationalRunInstance,
+        ...(route.handedOver ? {} : { questionRequester: requester }),
+      },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    registerAgentRunContext(requestParams.runId, {
+      replyOwnedByPeerSession: true,
+      peerRunJoinable: true,
     });
-    registration.entry.adapter.questionRequester = requester;
+    const operation = source.input.claim?.operation;
+    assert(operation);
+    operation.attachBackend({
+      kind: "embedded",
+      runId: requestParams.runId,
+      terminalReplyExpectation: "optional",
+      supportsUserReplyPromotion: true,
+      toolAuthorityFingerprint: "same-owner",
+      cancel: vi.fn(),
+      messageInjectionV2: {
+        version: 2,
+        isAvailable: () => true,
+        queueMessage: vi
+          .fn(async (_text: string, _options?: { onQueueAccepted?: (ok: boolean) => void }) => {})
+          .mockRejectedValueOnce(new Error("Input not accepted"))
+          .mockImplementationOnce(async (_text, options) => {
+            options?.onQueueAccepted?.(true);
+            throw new Error("Input withdrawn");
+          }),
+        claimPendingUserInputAnswer: async () => true,
+      },
+    });
+    operation.setPhase("running");
+    const target = captureReplyMessageInjectionTarget(operation);
+    assert(target);
+    const steer = async (message: string, mayJoinPeerRun?: true) => {
+      const attempt = await beginReplyMessageInjectionTarget(target, message, {
+        isInboundUserMessage: true,
+        fromChatWindow: true,
+        mayJoinPeerRun,
+        terminalReplyExpectation: "required",
+        toolAuthorityFingerprint: "same-owner",
+      });
+      return attempt.outcome;
+    };
+    await expect(steer("Please use the first draft.", true)).resolves.toMatchObject({
+      status: "rejected",
+      reason: "runtime_rejected",
+    });
     const peer = (client: GatewayClient, name: string, modern = true) =>
       questionPeer(
         {
@@ -231,7 +289,7 @@ it("discloses the peer assignment only to an answerer who can participate in its
         name,
       );
     const peers = [
-      [peer(f.owner, "both"), "agent:main:global"],
+      [peer(f.owner, "both"), route.handedOver ? route.sessionKey : "agent:main:global"],
       [peer(broadQuestionClient(f.owner), "answer-but-no-chat-send"), null],
       [peer(requesterMember, "chat-send-but-no-worker-answer"), null],
       [peer(f.owner, "old-client", false), undefined],
@@ -258,7 +316,85 @@ it("discloses the peer assignment only to an answerer who can participate in its
         undefined,
       ]);
     }
-  }));
+    await expect(steer("Never mind.", true)).resolves.not.toMatchObject({ status: "accepted" });
+    await expect(steer("The first one.")).resolves.toMatchObject({ status: "accepted" });
+    const answeredId = "question-after-an-answer";
+    await call("question.request", { ...requestParams, id: answeredId }, f.producer);
+    expect(await call("question.get", { id: answeredId }, peers[0][0].ws)).toMatchObject([
+      true,
+      { question: { requesterSessionKey: peers[0][1] } },
+      undefined,
+    ]);
+    await expect(steer("Please use the revised draft.", true)).resolves.toMatchObject({
+      status: "accepted",
+    });
+    const nextId = "joined-chat-question";
+    expect(
+      await call("question.request", { ...requestParams, id: nextId }, f.producer),
+    ).toMatchObject([true, { id: nextId }, undefined]);
+    const [[joinedChat, peerKey]] = peers;
+    const next = expect.objectContaining({
+      id: nextId,
+      sessionKey: requestParams.sessionKey,
+      requesterSessionKey: null,
+    });
+    expectEvents(joinedChat, ["question.requested", "question.requested", "question.requested"]);
+    expect(JSON.parse(joinedChat.send.mock.calls[2]![0]).payload).toEqual(next);
+    expect(await call("question.get", { id: nextId }, joinedChat.ws)).toEqual([
+      true,
+      { question: next },
+      undefined,
+    ]);
+    expect(await call("question.list", {}, joinedChat.ws)).toEqual([
+      true,
+      { questions: expect.arrayContaining([{ ...original, requesterSessionKey: peerKey }, next]) },
+      undefined,
+    ]);
+  }),
+);
+
+it.each([
+  { placement: "still under its supervisor", parent: "agent:main:supervisor", routed: true },
+  { placement: "moved without the handover", parent: "agent:main:other", routed: false },
+])("routes questions of a handed-over chat $placement", ({ parent, routed }) =>
+  withQuestionFixture(async (f) => {
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: parent },
+      { ...f.entry, sessionId: "parent-chat" },
+    );
+    await f.write({ $sidebarParentKey: parent, $reportsToParent: "agent:main:supervisor" });
+    const projection = await createSessionRowProjection({ cfg: f.cfg });
+    sourceReleases.add(() => projection.dispose());
+    await projection.ensureMaterialized();
+    await registerActiveRpcSourceForTest(
+      requestParams.runId,
+      { operationalRunInstance: requesterAuthority.operationalRunInstance },
+      { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
+    );
+    const viewer = questionPeer(
+      {
+        ...f.owner,
+        connect: {
+          ...f.owner.connect,
+          caps: [GATEWAY_CLIENT_CAPS.QUESTION_REQUESTER_SESSION],
+        },
+      },
+      "handover-viewer",
+    );
+    prepareGatewayRecipientProfile(viewer.ws);
+    useBroadcaster([viewer]);
+    const call = (method: string, params: Record<string, unknown>, client: GatewayClient) =>
+      callQuestionRpc(method, params, { client, cfg: f.cfg, registered: true, projection });
+    const id = "placement-question";
+    expect((await call("question.request", { ...requestParams, id }, f.producer))[0]).toBe(true);
+    const original = manager.get(id)!;
+    expect(await call("question.get", { id }, viewer.ws)).toEqual([
+      true,
+      { question: routed ? { ...original, requesterSessionKey: parent } : original },
+      undefined,
+    ]);
+  }),
+);
 
 it("keeps a trusted narrow question on worker-backed RPCs and fanout through label changes and completion", () =>
   withQuestionFixture(async (f) => {

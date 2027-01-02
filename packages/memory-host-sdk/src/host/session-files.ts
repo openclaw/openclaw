@@ -397,11 +397,25 @@ export async function streamSessionEntries(
       workerIndexes.push(index);
       continue;
     }
+    const { absPath } = input;
+    const sink = renderSink(input.stream, signal);
+    const entry = incognito
+      ? incognito.memoryEntry(
+          Boolean(options.onTranscriptMessage),
+          (snapshot, source, assertCurrent) => {
+            const { sessionId, sessionKey } = snapshot;
+            return buildSessionEntryFromSnapshot(
+              absPath,
+              { ...options, ...source, sessionId, sessionKey },
+              snapshot,
+              assertCurrent,
+              sink,
+            );
+          },
+        )
+      : buildSessionEntryFromSource(absPath, options, sink);
     otherEntries.push(
-      (incognito
-        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream, signal))
-        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream, signal))
-      ).then((summary) => {
+      entry.then((summary) => {
         results[index] = summary;
       }),
     );
@@ -561,7 +575,7 @@ export async function buildSessionEntries(
   return summaries.map((summary, index) => collectors[index]!.finish(summary));
 }
 
-export async function buildSessionEntryFromSnapshot(
+async function buildSessionEntryFromSnapshot(
   absPath: string,
   opts: BuildSessionEntryOptions & {
     agentId: string;

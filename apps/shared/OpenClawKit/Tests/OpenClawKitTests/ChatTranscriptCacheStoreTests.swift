@@ -2485,6 +2485,36 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await self.journal.entries() == [admitted])
     }
 
+    @Test func `unreadable databases stay untouched and admit a repeated Watch message once`() async throws {
+        await store.storeSessions([cacheSessionEntry(key: "main", updatedAt: 1)])
+        let saved = try await journal.admit(self.command(id: "saved"), nowMs: self.now)
+        let input = try await command(id: "sent-while-unreadable")
+        try databases.close()
+        let files = [OpenClawClientDatabases.clientStateFilename, OpenClawClientDatabases.gatewayCacheFilename]
+            .map { directory.appendingPathComponent($0) }
+        let contents = try files.map { try Data(contentsOf: $0) }
+        for file in files {
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        }
+
+        #expect(throws: (any Error).self) {
+            _ = try OpenClawClientDatabases(directoryURL: directory)
+        }
+
+        for file in files {
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        #expect(try files.map { try Data(contentsOf: $0) } == contents)
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let admitted = try await reopened.watchMessages.admit(input, nowMs: self.now)
+        #expect(try await reopened.watchMessages.admit(input, nowMs: self.now + 1000) == admitted)
+        let entries = try await reopened.watchMessages.entries()
+        #expect(entries.count == 2)
+        #expect(entries.contains(saved))
+        #expect(entries.contains(admitted))
+    }
+
     @Test func `failed Watch insert rolls back without an admission receipt`() async throws {
         let input = try await command()
         try await databases.stateQueue.write { db in

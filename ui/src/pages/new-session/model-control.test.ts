@@ -17,7 +17,11 @@ import {
 import { contextWith, renderControl } from "./model-control.test-support.ts";
 import type { ModelSelectionChange, NewSessionModelLoadOptions } from "./model-selection.ts";
 import * as modelTarget from "./model-target.ts";
-import { loadNewSessionPreference, replaceBrowserPreference } from "./preferences.ts";
+import {
+  loadNewSessionPreference,
+  replaceBrowserPreference,
+  type NewSessionPreference,
+} from "./preferences.ts";
 
 const luna = { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", provider: "openai" };
 const sol = { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", provider: "openai", reasoning: true };
@@ -321,7 +325,7 @@ it("drops a stored model and reasoning when manual selection is denied", async (
   });
   expect(request).toHaveBeenCalledOnce();
   expect(control).toMatchObject({ selected: "", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({ model: "", thinkingLevel: "" }, expect.any(Function));
 });
 
 it("clears xhigh when an interactive model switch targets a profile ending at high", async () => {
@@ -347,7 +351,11 @@ it("clears xhigh when an interactive model switch targets a profile ending at hi
   flush();
   find("model-option", "demo/limited")!.click();
   expect(control).toMatchObject({ selected: "demo/limited", thinkingLevel: "" });
-  expect(changed).toHaveBeenLastCalledWith({ model: "demo/limited", thinkingLevel: "" });
+  expect(changed).toHaveBeenLastCalledWith({
+    model: "demo/limited",
+    agentRuntime: "",
+    thinkingLevel: "",
+  });
 });
 const catalog = (id: string, startTerminal = true) => ({
   id,
@@ -1261,3 +1269,338 @@ it.each([
     );
   },
 );
+
+describe("Effort edits and the remembered model", () => {
+  const row = (provider: string, id: string, efforts = ["low", "high", "xhigh"]) =>
+    testModel(provider, id, { reasoning: true, thinkingLevels: levels(efforts) });
+  const fallback = row("example", "default");
+  const remembered = row("remembered", "a");
+  const agent = { id: "main", model: { primary: "example/default" } };
+  const partial = { models: [fallback], pendingProviders: ["remembered"] };
+  const failed = { models: [fallback], refreshFailed: true };
+  const complete = { models: [fallback, remembered] };
+  const removed = { models: [fallback] };
+  const rememberedHigh = { model: "remembered/a", thinkingLevel: "high" };
+
+  function remember(saved: NewSessionPreference, policy: "last-used" | "configured" = "last-used") {
+    const state = contextWith([fallback]);
+    state.context.config.current.newSessionModelDefaults = policy;
+    const store = { main: { ...saved } } as Record<string, NewSessionPreference>;
+    let agentId = "main";
+    const control = managed.make(
+      () => undefined,
+      (patch, patchSaved) => {
+        const change = patchSaved ? patchSaved(store[agentId]) : patch;
+        store[agentId] = { ...store[agentId], ...change };
+      },
+    );
+    const load = (id = agentId) => {
+      agentId = id;
+      control.load(state.context, id, true, {
+        agent: { ...agent, id },
+        preference: { ...store[id] },
+      });
+    };
+    const props = () =>
+      control.renderProps({ context: state.context, agent, agentId, sending: false });
+    return {
+      control,
+      store,
+      load,
+      effort: (level: string) => props().onThinkingSelect?.(level, props().sessionKey),
+      speed: () => props().onFastModeSelect?.("on", props().sessionKey),
+      open: async (result: object) => {
+        state.request.mockResolvedValue(result);
+        load();
+        await control.metadataRead;
+      },
+      reconnect: async (result: object) => {
+        const snapshot: { client: unknown } = state.context.gateway.snapshot;
+        snapshot.client = { request: state.request };
+        state.request.mockResolvedValue(result);
+        load();
+        await control.metadataRead;
+      },
+      publish: async (result: object) => {
+        const calls = state.request.mock.calls.length;
+        state.request.mockImplementation(async () => {
+          if (result instanceof Error) {
+            throw result;
+          }
+          return result;
+        });
+        state.emitCatalogChanged();
+        await waitForFast(() => expect(state.request.mock.calls.length).toBeGreaterThan(calls));
+        await control.metadataRead?.catch(() => undefined);
+      },
+    };
+  }
+  type Draft = ReturnType<typeof remember>;
+
+  it.each<[string, NewSessionPreference, (draft: Draft) => unknown, NewSessionPreference]>([
+    [
+      "keeps both while a provider is pending",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        expect(draft.control.thinkingLevel).toBe("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both after a failed refresh",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(failed);
+        draft.effort("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both through a second edit after the model returns",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        await draft.publish(complete);
+        draft.effort("xhigh");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both when the reloaded draft level is unsupported",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("xhigh");
+        draft.load();
+        await draft.publish({ models: [row("example", "default", ["low"]), remembered] });
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps a picked model that a reconnect no longer lists",
+      { thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        draft.control.selectModel("remembered/a");
+        expect(draft.store.main).toMatchObject(rememberedHigh);
+        await draft.reconnect(partial);
+        draft.effort("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "leaves a confirmed removal to the next draft after an Effort edit",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+        await draft.publish(removed);
+        expect(draft.control.thinkingLevel).toBe("low");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps both when an access policy hides the model",
+      rememberedHigh,
+      async (draft) => {
+        const modelSelectionPolicy = { restricted: true, defaultModel: "example/default" };
+        await draft.open({ ...removed, modelSelectionPolicy });
+        expect(draft.control.selected).toBe("");
+      },
+      rememberedHigh,
+    ],
+    [
+      "keeps a Default saved elsewhere when the removal is confirmed",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.store.main = { model: "", thinkingLevel: "high" };
+        await draft.publish(removed);
+      },
+      { model: "", thinkingLevel: "high" },
+    ],
+    [
+      "keeps the level of the same model saved with another runtime",
+      { ...rememberedHigh, agentRuntime: "openclaw" },
+      async (draft) => {
+        const agentRuntime = { id: "openclaw", source: "model" };
+        await draft.open({ models: [fallback, { ...remembered, agentRuntime }] });
+        draft.effort("low");
+        expect(draft.store.main).toMatchObject({ agentRuntime: "openclaw", thinkingLevel: "low" });
+        draft.store.main = { ...rememberedHigh, agentRuntime: "codex" };
+        draft.effort("xhigh");
+      },
+      { ...rememberedHigh, agentRuntime: "codex" },
+    ],
+    [
+      "saves Effort on Default after removal and a later partial reply",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(removed);
+        await draft.publish(partial);
+        draft.effort("low");
+      },
+      { model: "", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on a remembered Default while an unrelated provider is pending",
+      { thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(partial);
+        draft.effort("low");
+      },
+      { thinkingLevel: "low" },
+    ],
+    [
+      "keeps a bare model ID while it resolves provisionally",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "keeps a bare model ID that a rejected refresh puts back",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("a");
+        draft.effort("low");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "saves Effort once a bare model ID is confirmed",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+        await draft.publish(complete);
+        draft.effort("xhigh");
+      },
+      { model: "remembered/a", thinkingLevel: "xhigh" },
+    ],
+    [
+      "saves Effort once a bare model ID still in the draft is confirmed",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        draft.effort("low");
+        await draft.publish(complete);
+        expect(draft.control.selected).toBe("a");
+        draft.effort("xhigh");
+      },
+      { model: "remembered/a", thinkingLevel: "xhigh" },
+    ],
+    [
+      "keeps a bare model ID still in the draft when two providers list it",
+      { model: "a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        draft.effort("low");
+        await draft.publish({
+          models: [...complete.models, { ...remembered, provider: "other" }],
+        });
+        draft.effort("xhigh");
+      },
+      { model: "a", thinkingLevel: "high" },
+    ],
+    [
+      "saves Effort on a provider name in another case after a rejected refresh",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open(complete);
+        await draft.publish(new Error("refresh failed"));
+        expect(draft.control.selected).toBe("Remembered/a");
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on a provider name in another case while a provider is pending",
+      { model: "Remembered/a", thinkingLevel: "high" },
+      async (draft) => {
+        await draft.open({ ...complete, pendingProviders: ["late"] });
+        draft.effort("low");
+      },
+      { model: "Remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on the remembered model",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(complete);
+        draft.effort("low");
+      },
+      { model: "remembered/a", thinkingLevel: "low" },
+    ],
+    [
+      "saves Effort on Default after an explicit Default pick",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(complete);
+        draft.control.selectModel("");
+        await draft.publish(partial);
+        draft.effort("low");
+      },
+      { model: "", thinkingLevel: "low" },
+    ],
+    [
+      "changes only Speed while a provider is pending",
+      rememberedHigh,
+      async (draft) => {
+        await draft.open(partial);
+        draft.speed();
+      },
+      { ...rememberedHigh, fastMode: true },
+    ],
+  ])("%s", async (_name, saved, act, expected) => {
+    const draft = remember(saved);
+    await act(draft);
+    expect(draft.store.main).toMatchObject(expected);
+  });
+
+  it("restores Effort after replacing a missing pinned model with an Automatic pick", async () => {
+    const draft = remember({ ...rememberedHigh, agentRuntime: "openclaw" });
+    const other = { ...row("example", "other"), agentRuntime: { id: "openclaw", source: "model" } };
+    const models = [fallback, other];
+    await draft.open({ ...partial, models });
+    expect(draft.control.selected).toBe("");
+    draft.control.selectModel("example/other");
+    draft.effort("low");
+
+    const reopened = remember(draft.store.main ?? {});
+    await reopened.open({ models });
+    expect(reopened.control).toMatchObject({
+      selected: "example/other",
+      agentRuntime: undefined,
+      thinkingLevel: "low",
+    });
+  });
+
+  it("does not carry a confirmed removal to another agent", async () => {
+    const draft = remember(rememberedHigh);
+    draft.store.other = { ...rememberedHigh };
+    await draft.open(removed);
+    draft.load("other");
+    await draft.publish(partial);
+    draft.effort("low");
+    expect(draft.store.other).toEqual(rememberedHigh);
+  });
+
+  it("keeps remembered history while configured defaults are in use", async () => {
+    const draft = remember(rememberedHigh, "configured");
+    await draft.open(partial);
+    draft.effort("low");
+    await draft.publish(removed);
+    draft.effort("xhigh");
+    expect(draft.store.main).toEqual(rememberedHigh);
+  });
+});

@@ -399,6 +399,8 @@ export async function runEmbeddedAttemptPromptPhase(
           authStorage: attempt.authStorage,
         }),
         extraParams: effectiveExtraParams,
+        resolveCachePreference: (target) =>
+          attempt.runtimePlan?.transport?.resolveCachePreference?.(target),
         model: attempt.model,
         modelId: attempt.modelId,
         provider: attempt.provider,
@@ -679,6 +681,18 @@ export async function runEmbeddedAttemptPromptPhase(
                 withTranscriptWrite,
                 onCompacted: () => {
                   requestBoundaryCompacted = true;
+                },
+                holdCompactionReadiness: () => {
+                  const operation = attempt.replyOperation;
+                  if (operation?.phase !== "running") {
+                    return undefined;
+                  }
+                  const releaseReadiness = operation.holdBackendReadiness();
+                  return () => {
+                    if (!requestBoundaryCompacted) {
+                      releaseReadiness();
+                    }
+                  };
                 },
                 onHistoryOmitted: () => reportOmittedHistory(attempt),
                 rejectedPrompt: attempt.rejectedPrompt,

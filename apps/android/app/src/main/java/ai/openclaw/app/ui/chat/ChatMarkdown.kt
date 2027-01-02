@@ -139,6 +139,7 @@ fun ChatMarkdown(
   textColor: Color,
   isStreaming: Boolean = false,
   bodyStyle: TextStyle = ClawTheme.type.body.copy(lineHeight = 25.sp),
+  linkColor: Color = ClawTheme.colors.accent,
   progressBars: Boolean = false,
 ) {
   val blocks = remember(text, isStreaming) { segmentChatMarkdown(text, isStreaming) }
@@ -147,18 +148,20 @@ fun ChatMarkdown(
     InlineStyles(
       inlineCodeBg = ClawTheme.colors.codeBg,
       inlineCodeColor = ClawTheme.colors.codeText,
-      linkColor = textColor,
+      linkColor = linkColor,
       baseCallout = bodyStyle,
+      onOpenFile = LocalChatFileLinks.current,
+      fileLabelColor = textColor,
     )
 
-  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars, if (LocalChatCodeReaderHandoff.current != null) "" else null)
+  val rendering = MarkdownRendering(textColor, inlineStyles, isStreaming, progressBars)
   Column {
     for ((index, block) in blocks.withIndex()) {
       if (index > 0) Spacer(Modifier.height(16.dp))
       when (block) {
         is ChatMarkdownSourceBlock.Markdown -> {
           val documentBlocks = remember(block.source) { parseChatMarkdownBlocks(block.source) }
-          rendering.at(index).RenderMarkdownBlocks(documentBlocks)
+          rendering.RenderMarkdownBlocks(documentBlocks)
         }
 
         is ChatMarkdownSourceBlock.Math -> {
@@ -178,12 +181,9 @@ private data class MarkdownRendering(
   val inlineStyles: InlineStyles,
   val isStreaming: Boolean,
   val progressBars: Boolean,
-  val fencePath: String?,
   val inDisclosure: Boolean = false,
   val inList: Boolean = false,
-) {
-  fun at(index: Int): MarkdownRendering = if (fencePath == null) this else copy(fencePath = "$fencePath/$index")
-}
+)
 
 @Composable
 private fun MarkdownRendering.RenderMarkdownBlocks(
@@ -194,7 +194,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
     if (index > 0) Spacer(Modifier.height(gap ?: gapBetween(blocks[index - 1], block)))
     when (block) {
       is ChatMarkdownRenderBlock.CommonMark -> {
-        at(index).RenderCommonMarkBlock(block.node)
+        RenderCommonMarkBlock(block.node)
       }
 
       is ChatMarkdownRenderBlock.LiteralHtml -> {
@@ -202,7 +202,7 @@ private fun MarkdownRendering.RenderMarkdownBlocks(
       }
 
       is ChatMarkdownRenderBlock.Disclosure -> {
-        at(index).RenderMarkdownDisclosure(block)
+        RenderMarkdownDisclosure(block)
       }
     }
   }
@@ -262,7 +262,6 @@ private fun MarkdownRendering.RenderCommonMarkBlock(current: Node) {
           // Streaming fences remain plain until closed. Finalized messages may validly
           // end at EOF without a closing fence under CommonMark.
           isComplete = !isStreaming || current.closingFenceLength != null,
-          readerState = { rememberFenceScroll(fencePath, current.literal.orEmpty(), current.info, isStreaming) },
         )
       }
     }
@@ -441,7 +440,7 @@ private fun MarkdownRendering.RenderList(list: Node) {
   // Nested lists already sit inside their parent's content column.
   Column(verticalArrangement = Arrangement.spacedBy(if ((list as ListBlock).isTight) 0.dp else 12.dp)) {
     items.forEachIndexed { index, item ->
-      at(index).copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
+      copy(inList = true).RenderListItem(item, markers[index], markerStyle, markerWidth)
     }
   }
 }
@@ -601,6 +600,11 @@ private fun AnnotatedString.Builder.appendLinkNode(
       textDecoration = TextDecoration.Underline,
     )
   if (destination.isEmpty() || !isSafeMarkdownLinkDestination(destination)) {
+    val filePath = styles.onOpenFile?.let { chatFileLinkPath(destination) }
+    if (filePath != null) {
+      appendChatFileLink(filePath, buildPlainText(link.firstChild), styles.fileLabelColor, styles.onOpenFile)
+      return
+    }
     // Drop unsafe schemes while preserving visible link text.
     appendInlineNode(link.firstChild, styles)
     return
@@ -1122,6 +1126,8 @@ private data class InlineStyles(
   val inlineCodeColor: Color,
   val linkColor: Color,
   val baseCallout: TextStyle,
+  val onOpenFile: ((String) -> Unit)? = null,
+  val fileLabelColor: Color = Color.Unspecified,
 )
 
 /**
@@ -1161,7 +1167,23 @@ internal fun ChatMarkdownText(
           }
         }
     }
-  ChatLinkText(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+  if (!text.hasChatFileLinks()) {
+    ChatLinkText(text = text, style = style, color = color, modifier = modifier, textAlign = textAlign, inlineContent = swatches, onTextLayout = onTextLayout)
+    return
+  }
+  var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+  ChatLinkText(
+    text = text,
+    style = style,
+    color = color,
+    modifier = modifier.chatFileLinkLabels(text, color) { layout },
+    textAlign = textAlign,
+    inlineContent = swatches,
+    onTextLayout = {
+      layout = it
+      onTextLayout(it)
+    },
+  )
 }
 
 private val hexColorRegex = Regex("#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")

@@ -45,21 +45,24 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
@@ -180,7 +183,6 @@ class ChatFullMessageOwnershipLayoutTest {
             talkActive = false,
             showSidebarButton = true,
             onOpenSidebar = {},
-            onToggleTalk = {},
             onOpenDashboard = {},
             onOpenGatewaySettings = {},
           )
@@ -206,7 +208,7 @@ class ChatFullMessageOwnershipLayoutTest {
     val input = composeRule.onNode(hasSetTextAction())
     input.performTextInput(draft)
     composeRule.onNodeWithText(earlier).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
-    val rewind = clickRewindAndAwaitRequest()
+    val rewind = clickRewindAndAwaitRequest(replacesDraft = true)
     input.performTextClearance()
     input.performTextInput(draft)
     gateway.releaseFullResponses()
@@ -249,7 +251,9 @@ class ChatFullMessageOwnershipLayoutTest {
     if (reply) {
       composeRule.onNodeWithText(other).performSemanticsAction(SemanticsActions.OnLongClick) { it() }
       composeRule.onNodeWithText("Reply").performClick()
-      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { inputText() == "> $other\n\n" }
+      composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
+      }
       input.assertIsFocused()
     }
     gateway.historyTextOverride = "Which project should we plan next?"
@@ -263,7 +267,7 @@ class ChatFullMessageOwnershipLayoutTest {
     assertEquals("Rewound chat's composer after returning", earlier, inputText())
   }
 
-  private fun clickRewindAndAwaitRequest(): Job {
+  private fun clickRewindAndAwaitRequest(replacesDraft: Boolean = false): Job {
     // Capture the caller at the real RPC: its lifetime includes applying the result after history returns.
     val field = ChatController::class.java.getDeclaredField("requestGatewayForGateway").apply { isAccessible = true }
 
@@ -277,6 +281,8 @@ class ChatFullMessageOwnershipLayoutTest {
     field.set(runtime.chat, observe)
     try {
       composeRule.onNodeWithText("Rewind to here").performClick()
+      composeRule.onAllNodes(hasText("replace what you have", substring = true)).assertCountEquals(if (replacesDraft) 1 else 0)
+      composeRule.onNodeWithText("Rewind").performClick()
       awaitRewind { gateway.heldResponses.value.isNotEmpty() }
       return checkNotNull(rewind.get())
     } finally {
@@ -727,9 +733,7 @@ class ChatFullMessageOwnershipLayoutTest {
         JsonObject(response + ("message" to JsonObject(message + ("content" to JsonPrimitive(fullText)))))
       phase = "open-large-inline"
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      showEndOfCode()
-      awaitInlineExpanded(tail, fullText)
-      assertInlineTailDisplayed(tail)
+      assertCodeEndsWith(tail)
       assertEquals(listOf(normalRequest, expectedRequest()), gateway.fullReads.toList())
       phase = "complete-buffer-copy"
       composeRule.onNodeWithContentDescription("Copy message").performClick()
@@ -755,9 +759,7 @@ class ChatFullMessageOwnershipLayoutTest {
       )
       assertEquals(2, gateway.fullReads.size)
       viewAll().assertIsDisplayed().assertIsEnabled().performClick()
-      showEndOfCode()
-      awaitInlineExpanded(tail, fullText)
-      assertInlineTailDisplayed(tail)
+      assertCodeEndsWith(tail)
       assertEquals("Reopening preserves the complete loaded answer without refetching", 2, gateway.fullReads.size)
       closeReader()
       assertInlineCollapsed(tail)
@@ -1290,8 +1292,7 @@ class ChatFullMessageOwnershipLayoutTest {
     }
 
     fun assertActions(text: String) {
-      // Reply prepends to an existing draft; exercise each content state independently.
-      composeRule.onNode(hasSetTextAction()).performTextClearance()
+      composeRule.onNode(hasSetTextAction()).performTextReplacement("Keep my draft")
       openMessageActions()
       composeRule.onNodeWithText("Copy").performClick()
       assertEquals(
@@ -1309,11 +1310,12 @@ class ChatFullMessageOwnershipLayoutTest {
       composeRule.runOnIdle { model.stopChatMessageSpeech() }
       openMessageActions()
       composeRule.onNodeWithText("Reply").performClick()
-      val expectedReply = quoteChatMessage(text)
       composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) {
-        composeRule.onAllNodes(hasSetTextAction() and hasText(expectedReply)).fetchSemanticsNodes().isNotEmpty()
+        composeRule.onAllNodes(hasContentDescription("Cancel reply")).fetchSemanticsNodes().isNotEmpty()
       }
-      composeRule.onNode(hasSetTextAction() and hasText(expectedReply)).assertExists()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
+      composeRule.onNodeWithContentDescription("Cancel reply").performClick()
+      composeRule.onNode(hasSetTextAction() and hasText("Keep my draft")).assertExists()
     }
 
     assertMediaOrder()
@@ -1683,45 +1685,13 @@ class ChatFullMessageOwnershipLayoutTest {
     awaitInlineExpanded(tail = expected.lineSequence().last { it.isNotBlank() }.takeLast(128), expected = expected)
   }
 
-  private fun assertInlineTailDisplayed(tail: String) {
-    val target = composeRule.onNode(hasText(tail, substring = true) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
-    target.performScrollTo().assertIsDisplayed()
-    val layouts = mutableListOf<TextLayoutResult>()
-    target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
-    val layout = layouts.single()
-    val start =
-      layout.layoutInput.text.text
-        .lastIndexOf(tail)
-    assertTrue("The rendered text layout must contain the requested ending", start >= 0)
-    val node = target.fetchSemanticsNode()
-    for (index in tail.indices) {
-      if (tail[index].isWhitespace()) continue
-      val glyph = layout.getBoundingBox(start + index).translate(node.positionInRoot)
-      assertTrue("Ending glyph $index must have finite positive geometry", glyph.left.isFinite() && glyph.top.isFinite() && glyph.width > 0 && glyph.height > 0)
-      assertTrue(
-        "Ending glyph $index must be visible inside the reader: $glyph vs ${node.boundsInRoot}",
-        node.boundsInRoot.contains(glyph.topLeft) &&
-          node.boundsInRoot.contains(
-            glyph.bottomRight -
-              androidx.compose.ui.geometry
-                .Offset(0.01f, 0.01f),
-          ),
-      )
-    }
-  }
-
-  private fun showEndOfCode() {
-    val end = hasText("End of code") and hasClickAction()
-    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { composeRule.onAllNodes(end).fetchSemanticsNodes().isNotEmpty() }
-    // A merged message can inherit the inner code scroller, which does not own this toolbar.
-    composeRule.onNodeWithText("End of code", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-    composeRule
-      .onNode(end)
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
-    // Bring the bounded code viewport into the reader viewport using public scrolling.
-    composeRule.onNode(hasScrollToNodeAction() and hasAnyAncestor(isDialog()), useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+  private fun assertCodeEndsWith(tail: String) {
+    composeRule.waitUntil(FULL_MESSAGE_READY_TIMEOUT_MS) { composeRule.onAllNodes(hasText("Show all 400001 lines")).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithText("Show all 400001 lines").performScrollTo().performClick()
+    composeRule.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog())).performScrollToIndex(400_000)
+    composeRule.onNodeWithText(tail).assertIsDisplayed()
+    composeRule.onAllNodes(hasContentDescription("Close") and hasClickAction()).onLast().performClick()
+    composeRule.waitForIdle()
   }
 
   private fun scrollToOriginalMessage() {

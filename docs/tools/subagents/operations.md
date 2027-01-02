@@ -75,7 +75,8 @@ session. Visible sessions keep their processes until reset, delete, or archive.
 
 Archiving a session also archives its hidden sub-agents. Visible child sessions
 stay active, including those in other sidebar groups. Choose **Archive all** to
-include nested sessions. Restoring a session restores only that session.
+include nested sessions. Restoring a session restores only that session and the
+[side chats](/web/control-ui/chat#side-chat) archived with it.
 
 ### Gateway restart
 

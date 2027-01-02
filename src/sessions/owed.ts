@@ -25,6 +25,7 @@ type OwedOriginFacts = Readonly<{
   operatorSource?: unknown;
   sourcePolicy?: unknown;
   sourceRunId?: string;
+  sharedRuns?: boolean;
   mcpTask?: true;
   execDelivery?: ExecExitDelivery;
 }>;

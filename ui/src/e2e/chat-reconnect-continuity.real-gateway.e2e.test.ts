@@ -5,6 +5,7 @@ import { expect, it, vi } from "vitest";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
+import { GatewaySessionRowEvents } from "../api/gateway-session-row-events.ts";
 import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
@@ -38,10 +39,14 @@ type Frame = {
   type?: string;
   id?: string;
   method?: string;
+  event?: string;
   ok?: boolean;
   params?: Record<string, unknown>;
   payload?: HistoryPayload & {
     initialHistory?: { ok?: boolean; payload?: HistoryPayload };
+    sessionKey?: string;
+    phase?: string;
+    session?: { unread?: boolean; lastReadAt?: number };
   };
 };
 
@@ -111,6 +116,7 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
     }
     const server = socket.connectToServer();
     const observedFrames = new ControlUiWebSocketFrames();
+    const sessionRows = new GatewaySessionRowEvents();
     current = { socket, server };
     socket.onMessage((message) => {
       observedFrames.sent(message);
@@ -128,7 +134,8 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
         return;
       }
       const frame: Frame = JSON.parse(observed.text);
-      received.push({ ...frame, connection });
+      const { event } = sessionRows.project({ ...frame, event: frame.event ?? "" });
+      received.push({ ...event, connection });
       if (!frame.id || frame.id !== modelPatchId) {
         socket.send(message);
       }
@@ -142,6 +149,7 @@ async function controlBrowserLink(page: Page, interruptModelChange = false) {
       : undefined;
   return {
     sent,
+    received,
     response,
     modelChangeAcknowledged: () => response(modelPatchId)?.ok,
     get connections() {
@@ -330,6 +338,36 @@ suite.define(() => {
           };
         }),
       );
+      await expect
+        .poll(
+          async () => {
+            const { session } = await client.request<{
+              session?: { unread?: boolean; lastReadAt?: number };
+            }>("sessions.describe", { key: sessionKey });
+            const changes = link.received.filter(
+              ({ connection, event, payload }) =>
+                connection === 2 &&
+                event === "sessions.changed" &&
+                payload?.sessionKey === sessionKey,
+            );
+            return {
+              lifecycle: changes.findLast(({ payload }) =>
+                ["start", "end"].includes(payload?.phase ?? ""),
+              )?.payload?.phase,
+              unread: session?.unread,
+              browserHasRead: changes.some(
+                ({ payload }) =>
+                  payload?.session?.unread === false &&
+                  payload.session.lastReadAt === session?.lastReadAt,
+              ),
+            };
+          },
+          {
+            timeout: 15_000,
+            message: "follow-up turn read in the browser before the drawer opens",
+          },
+        )
+        .toEqual({ lifecycle: "end", unread: false, browserHasRead: true });
       expect(
         canonical().map(({ connection }) => connection),
         "canonical reads on boot and authenticated reconnect with the drawer closed",

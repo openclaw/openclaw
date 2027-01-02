@@ -50,6 +50,7 @@ export function resolveReplySessionRolloverState(
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
     $sidebarParentKey: entry.$sidebarParentKey,
+    $reportsToParent: entry.$reportsToParent,
     deviceFolder: entry.deviceFolder ? { ...entry.deviceFolder } : undefined,
     ...(preserveSpawnLineage
       ? {

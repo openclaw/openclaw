@@ -15,6 +15,7 @@ import ai.openclaw.app.node.parseHexColorArgb
 import ai.openclaw.app.ui.design.ClawTheme
 import ai.openclaw.app.ui.design.clawColorsForTheme
 import ai.openclaw.app.ui.design.clawFocusRing
+import android.app.UiModeManager
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.semantics.Role
@@ -59,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.NumberFormat
+import java.time.LocalTime
 
 private val themeModes = listOf(AppearanceThemeMode.System, AppearanceThemeMode.Light, AppearanceThemeMode.Dark)
 
@@ -173,6 +176,16 @@ internal fun ThemeSyncSettingsScreen(
   val accent by viewModel.appearanceAccentArgb.collectAsState()
   val gatewayAccent by viewModel.gatewayAccentArgb.collectAsState()
   val sync by viewModel.appearanceSync.collectAsState()
+  val uiModeManager = LocalContext.current.getSystemService(UiModeManager::class.java)
+  val deviceNightMode = uiModeManager?.nightMode
+  val deviceDark =
+    deviceSystemDark(
+      appThemeMode = mode,
+      appConfigDark = isSystemInDarkTheme(),
+      deviceNightMode = deviceNightMode,
+      customNightStart = if (deviceNightMode == UiModeManager.MODE_NIGHT_CUSTOM) uiModeManager.customNightModeStart else null,
+      customNightEnd = if (deviceNightMode == UiModeManager.MODE_NIGHT_CUSTOM) uiModeManager.customNightModeEnd else null,
+    )
 
   @Composable
   fun Theme(
@@ -189,7 +202,7 @@ internal fun ThemeSyncSettingsScreen(
         appearanceThemeSummary(shownMode),
         if (shownAccent == null && gatewayAccent != null) nativeString("Gateway accent") else appearanceAccentName(shownAccent),
       ).joinToString(" · "),
-    leading = { ThemeSamples(shownFamily, shownAccent ?: gatewayAccent, dark = shownMode.isDark(isSystemInDarkTheme())) },
+    leading = { ThemeSamples(shownFamily, shownAccent ?: gatewayAccent, dark = shownMode.isDark(deviceDark)) },
     onClick = onClick,
     trailing = onClick?.let { { Icon(ImageVector.vectorResource(R.drawable.ic_symbol_chevron_right), contentDescription = null, modifier = Modifier.size(20.dp), tint = ClawTheme.colors.textMuted) } },
   )
@@ -207,6 +220,38 @@ internal fun ThemeSyncSettingsScreen(
       }
     }
     SettingsNote(themeSyncStatus(viewModel, sync), live = true)
+  }
+}
+
+internal fun deviceSystemDark(
+  appThemeMode: AppearanceThemeMode,
+  appConfigDark: Boolean,
+  deviceNightMode: Int?,
+  customNightStart: LocalTime? = null,
+  customNightEnd: LocalTime? = null,
+  now: LocalTime = LocalTime.now(),
+): Boolean =
+  if (appThemeMode == AppearanceThemeMode.System) {
+    appConfigDark
+  } else {
+    when (deviceNightMode) {
+      UiModeManager.MODE_NIGHT_YES -> true
+      UiModeManager.MODE_NIGHT_NO -> false
+      UiModeManager.MODE_NIGHT_CUSTOM -> customNightScheduleDark(now, customNightStart, customNightEnd) ?: appConfigDark
+      else -> appConfigDark
+    }
+  }
+
+private fun customNightScheduleDark(
+  now: LocalTime,
+  start: LocalTime?,
+  end: LocalTime?,
+): Boolean? {
+  if (start == null || end == null) return null
+  return when {
+    start == end -> false
+    start < end -> !now.isBefore(start) && now.isBefore(end)
+    else -> !now.isBefore(start) || now.isBefore(end)
   }
 }
 

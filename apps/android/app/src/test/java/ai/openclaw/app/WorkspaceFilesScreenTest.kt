@@ -69,7 +69,7 @@ class WorkspaceFilesScreenTest {
     model.setForeground(true)
     compose.setContent {
       ClawDesignTheme(dark = false) {
-        if (showScreen) WorkspaceFilesScreen(model, onBack = {})
+        if (showScreen) WorkspaceFilesScreen(model, onBack = {}, onConnectionSettings = {})
       }
     }
     contentInstalled = true

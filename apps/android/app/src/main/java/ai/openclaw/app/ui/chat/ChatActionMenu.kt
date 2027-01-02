@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatReplyTarget
 import ai.openclaw.app.chat.MessageSpeechPhase
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.design.ClawRowIcon
@@ -20,15 +21,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.vectorResource
@@ -51,6 +55,8 @@ private class HeldMessage(
   val isMarkdown: Boolean,
   val photo: (@Composable () -> Unit)?,
   val details: ChatMessageDetails?,
+  val reactions: ChatMessageReactionState?,
+  val quotes: ChatPassageQuotes,
   val actions: List<ChatMessageAction>,
   /** Rows below the divider. A row with a page opens it in the same sheet. */
   val moreActions: List<Pair<ChatMessageAction, HeldMessagePage?>>,
@@ -60,25 +66,32 @@ private enum class HeldMessagePage {
   Actions,
   SelectText,
   Details,
+  Reactions,
 }
+
+/** Opens the actions of the message around a part that has its own tap, such as a photo or a file. Null when it has none. */
+internal val LocalChatHoldMessage = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 /** Holding a message opens a sheet with a preview of it and only the actions it supports. */
 @Composable
 internal fun ChatMessageActionHost(
   text: String,
-  onReply: (String) -> Unit,
+  onReply: (ChatReplyTarget) -> Unit,
   modifier: Modifier = Modifier,
   author: String = "",
   preview: String = text,
+  entryId: String? = null,
+  onReplyInNewChat: ((ChatReplyTarget) -> Unit)? = null,
   photo: (@Composable () -> Unit)? = null,
   details: ChatMessageDetails? = null,
   showSessionActions: Boolean = false,
   onRewind: (() -> Unit)? = null,
   onFork: (() -> Unit)? = null,
+  peer: Boolean = false,
   enabled: Boolean = true,
   speechPhase: MessageSpeechPhase? = null,
   onToggleListen: (() -> Unit)? = null,
-  onAddReaction: (() -> Unit)? = null,
+  reactions: ChatMessageReactionState? = null,
   user: Boolean = false,
   onReadFull: (() -> Unit)? = null,
   mediaActions: List<ChatMessageAction> = emptyList(),
@@ -88,6 +101,13 @@ internal fun ChatMessageActionHost(
   val context = LocalContext.current
   val keyboard = LocalSoftwareKeyboardController.current
   val readers = rememberChatReaders()
+  val photoLabel = nativeString("Photo")
+  val own = user && author == nativeString("You")
+  val quotes =
+    ChatPassageQuotes(
+      here = { passage -> onReply(ChatReplyTarget(author, passage, entryId, excerpt = true, own = own)) },
+      newChat = onReplyInNewChat?.let { open -> { passage -> open(ChatReplyTarget(author, passage, excerpt = true, own = own)) } },
+    )
   val shareText = { shareChatMessage(context, text) }
   val actions =
     buildList {
@@ -118,8 +138,10 @@ internal fun ChatMessageActionHost(
         onClick: () -> Unit = {},
       ) = add(ChatMessageAction(icon, label, onClick) to page)
 
-      onAddReaction?.let { row(R.drawable.ic_symbol_add_reaction, nativeString("React"), onClick = it) }
-      if (text.isNotBlank()) row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(quoteChatMessage(text)) }
+      if (reactions?.onReact != null) row(R.drawable.ic_symbol_add_reaction, nativeString("React"), HeldMessagePage.Reactions)
+      if (text.isNotBlank() || entryId != null) {
+        row(R.drawable.ic_symbol_reply, nativeString("Reply")) { onReply(ChatReplyTarget(author, if (text.isBlank() && photo != null) photoLabel else preview, entryId, own = own)) }
+      }
       onReadFull?.let { row(R.drawable.ic_symbol_open_in_full, nativeString("Read full message"), onClick = it) }
       if (text.isNotBlank()) {
         row(R.drawable.ic_symbol_text_select_start, nativeString("Select text"), HeldMessagePage.SelectText)
@@ -131,33 +153,52 @@ internal fun ChatMessageActionHost(
         onRewind?.let { row(R.drawable.ic_symbol_history, nativeString("Rewind to here"), onClick = it) }
       }
     }
-  if (!enabled || (actions.isEmpty() && moreActions.isEmpty())) {
+  if (!enabled || (actions.isEmpty() && moreActions.isEmpty() && reactions?.summaries.isNullOrEmpty())) {
     Box(modifier = modifier) { content() }
     return
   }
 
   // The sheet outlives this row, so it reads the newest state the row had.
-  val held by rememberUpdatedState(HeldMessage(author, text, preview, !user, photo, details, actions, moreActions))
-  Box(
+  val held by rememberUpdatedState(HeldMessage(author, text, preview, !user, photo, details, reactions, quotes, actions, moreActions))
+  val open = { page: HeldMessagePage -> readers.open(reading = false) { onDismiss -> HeldMessageSheet(held, page, onDismiss) } }
+  val currentOpen by rememberUpdatedState(open)
+  val holdMessage = remember { { currentOpen(HeldMessagePage.Actions) } }
+  Layout(
+    content = {
+      CompositionLocalProvider(LocalChatHoldMessage provides holdMessage) { Box { content() } }
+      if (!reactions?.summaries.isNullOrEmpty()) ChatReactionMark(reactions, onUserMessage = user) { open(HeldMessagePage.Reactions) }
+    },
     modifier =
       modifier.combinedClickable(
         onClick = { keyboard?.hide() },
-        onLongClick = { readers.open(reading = false) { onDismiss -> HeldMessageSheet(held, onDismiss) } },
+        onLongClick = { open(HeldMessagePage.Actions) },
         onLongClickLabel = nativeString("Message actions"),
       ),
-  ) {
-    content()
+  ) { measurables, constraints ->
+    val body = measurables.first().measure(constraints)
+    val mark = measurables.getOrNull(1)?.measure(constraints.copy(minWidth = 0, minHeight = 0))
+    // The mark overlaps the corner of a bubble, and hangs under a reply in a row that grows with the text size.
+    val markRow = if (mark == null || user) 0 else (mark.height + (24.dp * fontScale).roundToPx()) / 2 - 8.dp.roundToPx()
+    layout(maxOf(body.width, if (user) 0 else mark?.width ?: 0), body.height + markRow) {
+      body.placeRelative(0, 0)
+      if (user) {
+        mark?.placeRelative(if (peer) body.width - 10.dp.roundToPx() else 10.dp.roundToPx() - mark.width, body.height + 6.dp.roundToPx() - mark.height)
+      } else {
+        mark?.placeRelative(-2.dp.roundToPx(), body.height - 6.dp.roundToPx())
+      }
+    }
   }
 }
 
 @Composable
 private fun HeldMessageSheet(
   message: HeldMessage,
+  firstPage: HeldMessagePage,
   onDismiss: () -> Unit,
 ) {
-  var page by remember { mutableStateOf(HeldMessagePage.Actions) }
+  var page by remember { mutableStateOf(firstPage) }
   val selection = remember { ChatTextSelection() }
-  val back = { page = HeldMessagePage.Actions }
+  val back = { if (page == firstPage) onDismiss() else page = firstPage }
   val choose = { action: ChatMessageAction ->
     onDismiss()
     action.onClick()
@@ -169,12 +210,13 @@ private fun HeldMessageSheet(
         HeldMessagePage.Actions -> nativeString("Message")
         HeldMessagePage.SelectText -> nativeString("Select text")
         HeldMessagePage.Details -> nativeString("Message details")
+        HeldMessagePage.Reactions -> nativeString("Reactions")
       },
     onDismissRequest = onDismiss,
     onBack = back.takeIf { page != HeldMessagePage.Actions },
-    footer = if (page == HeldMessagePage.SelectText) ({ ChatSelectedTextActions(selection, onDismiss) }) else null,
+    footer = if (page == HeldMessagePage.SelectText) ({ ChatSelectedTextActions(selection, message.quotes, onDismiss) }) else null,
   ) {
-    BackHandler(enabled = page != HeldMessagePage.Actions, onBack = back)
+    BackHandler(enabled = page != firstPage, onBack = back)
     when (page) {
       HeldMessagePage.Actions -> {
         ChatMessageExcerpt(message.author, message.preview, message.photo)
@@ -192,6 +234,11 @@ private fun HeldMessageSheet(
       HeldMessagePage.Details -> {
         ChatMessageExcerpt(message.author, message.preview, message.photo)
         message.details?.let { ChatMessageDetailRows(it) }
+      }
+
+      HeldMessagePage.Reactions -> {
+        ChatMessageExcerpt(message.author, message.preview, message.photo)
+        message.reactions?.let { ChatReactionPicker(it, onDone = onDismiss) }
       }
     }
   }

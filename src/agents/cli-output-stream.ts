@@ -697,6 +697,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       };
       dispatchClaudeCliStreamingToolEvent({
         captureWebSearch: params.captureWebSearch,
+        onNativeToolResultCheckpoint: params.onNativeToolResultCheckpoint,
         backend,
         providerId,
         parsed,
