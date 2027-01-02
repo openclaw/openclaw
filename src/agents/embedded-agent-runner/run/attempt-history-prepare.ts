@@ -775,6 +775,7 @@ export async function prepareEmbeddedAttemptHistory(
     },
     ...(activeContextEngine
       ? {
+          abortSignal: input.runAbortController.signal,
           runtimeContext: buildAfterTurnRuntimeContext({
             attempt,
             workspaceDir: effectiveWorkspace,
