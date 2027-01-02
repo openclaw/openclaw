@@ -2346,6 +2346,11 @@ describe("check-workflows", () => {
           { phase: "stock-prek-empty", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-private", status: 0, calls: ["version", "venv", "pip", "hook"] },
           { phase: "stock-prek-private-empty", status: 0, calls: ["version", "scan"] },
+          {
+            phase: "stock-prek-private-readonly",
+            status: 0,
+            calls: ["version", "venv", "pip", "hook"],
+          },
           { phase: "stock-prek-stale", status: 0, calls: ["version", "scan"] },
           { phase: "stock-prek-venv", status: 0, calls: ["version", "venv", "scan"] },
           { phase: "stock-prek-pip", status: 0, calls: ["version", "venv", "pip", "scan"] },
@@ -2439,6 +2444,7 @@ describe("check-workflows", () => {
           index.close();
         }
       }
+      if (phase === "stock-prek-private-readonly") chmodSync(home, 0o500);
       writeCommand(temp, "pnpm", ["echo unexpected >> calls", "exit 99"]);
     } else if (npm) {
       writeCommand(temp, "pnpm", [
@@ -2477,7 +2483,8 @@ describe("check-workflows", () => {
       "fi",
       'test "$1 $2 $3 $4" = "-m pre_commit run --config" && test -f "$5" || exit 20',
       'test "$6 $7 $8" = "$TOOL --files .github/workflows/a.yaml" || exit 21',
-      'if [ "$PHASE" = stock-prek-private ]; then test "$PRE_COMMIT_HOME" = "$HOME/.cache/openclaw/hooks" || exit 24; fi',
+      'case "$PHASE" in stock-prek-private*) test "$PRE_COMMIT_HOME" = "$HOME/.cache/openclaw/hooks" || exit 24;; esac',
+      'if [ "$PHASE" = stock-prek-private-readonly ]; then case "$5" in "$TMPDIR"/*) ;; *) exit 25;; esac; fi',
       'test -d "$PRE_COMMIT_HOME" && test "$SKIP" = "' +
         (stock ? "" : "actionlint") +
         '" && test -z "$PREK_BINARY" || exit 22',
@@ -2520,6 +2527,7 @@ describe("check-workflows", () => {
     if (phase.startsWith("stock-prek-private")) {
       chmodSync(path.join(temp, ".cache"), 0o700);
       chmodSync(path.join(temp, ".cache", "openclaw"), 0o700);
+      chmodSync(path.join(temp, ".cache", "openclaw", "hooks"), 0o700);
     }
     expect(result.status, result.stderr).toBe(status);
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);

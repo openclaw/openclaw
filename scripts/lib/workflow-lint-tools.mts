@@ -1552,7 +1552,7 @@ export function cachedPreCommitHome(plan: PreCommitPlan) {
   const warmed = configuredPreCommitHome(plan);
   if (warmed) return warmed;
   const home = tryToolInstall(privateHookHome);
-  return home && configuredPreCommitHome(plan, home);
+  return home ? configuredPreCommitHome(plan, home) : undefined;
 }
 
 export function withConfiguredHook<T>(
@@ -1561,7 +1561,7 @@ export function withConfiguredHook<T>(
   run: (location: { home: string; file: string }) => T,
 ) {
   const bytes = Buffer.from(contents);
-  const warmed = preCommit && configuredPreCommitHome(preCommit);
+  const warmed = preCommit && cachedPreCommitHome(preCommit);
   const usableConfig = (file: string) =>
     preCommit && process.platform === "win32"
       ? windowsPreCommitConfigFits(process.cwd(), file)
