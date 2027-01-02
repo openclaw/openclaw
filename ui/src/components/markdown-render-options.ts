@@ -10,6 +10,7 @@ export type MarkdownRenderOptions = {
   codeBlockInteraction?: "interactive" | "wrap" | "static";
   fileLinks?: boolean;
   documentFileLinks?: boolean | "select";
+  hexPalette?: "stream";
   humanMentions?: readonly HumanMention[];
   skillReferences?: readonly (readonly [source: string, label: string])[];
   interactiveImages?: boolean;
@@ -22,7 +23,7 @@ export type MarkdownRenderOptions = {
   tableInteractions?: "enabled" | "none";
 };
 
-export type MarkdownRenderEnv = Required<MarkdownRenderOptions> & {
+export type MarkdownRenderEnv = Required<Omit<MarkdownRenderOptions, "hexPalette">> & {
   hexPalette?: boolean | ((color: string) => boolean) | "stream";
   streamingOpenFence?: boolean;
   streamingPrefix?: boolean;
@@ -38,6 +39,7 @@ export function normalizeMarkdownRenderOptions(
     codeBlockInteraction: options.codeBlockInteraction ?? "static",
     fileLinks: options.fileLinks ?? false,
     documentFileLinks: options.documentFileLinks ?? false,
+    hexPalette: options.hexPalette,
     humanMentions: options.humanMentions ?? [],
     skillReferences: options.skillReferences ?? [],
     interactiveImages: options.interactiveImages ?? false,

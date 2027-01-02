@@ -510,6 +510,10 @@ If you support `toolsBySender`, pass the complete `ChannelGroupContext` to the s
 
 `access.toolPolicy` and `MsgContext.ConversationToolPolicy` are deprecated. Move to these hooks; see the [compatibility lifetime](/plugins/sdk-migration/compatibility-policy#channel-prepared-tool-policy).
 
+### Configured chat prompts
+
+Return per-chat prompt config from `groups.resolveSystemPrompt(context)`, not `GroupSystemPrompt`, so background turns get it too. In direct chats, `groupId` is the peer. `recorded` means no message started the turn and names come from the session. Never return chat text.
+
 <a id="native-plugin-command-ownership"></a>
 
 ### Native plugin commands
@@ -582,19 +586,23 @@ Supply `audience: "public"` only after explicit operator opt-in and provider-nat
 
 Only fresh, isolated, visible, immediate children of that run can be public. The setting does not apply to later turns and does not grant creator or admin rights.
 
-`onVisibleWorkSessions(sessions, creation)` is awaited before those children start, so you can save origin context. `creation.createdSessionKey` is set even when no public URL exists; `sessions` is then empty. The callback may report the same child again, so make writes idempotent by session key. Use `publicRead: true` as proof of public access; a URL alone is not proof.
+OpenClaw awaits `onVisibleWorkSessions(sessions, creation)` before the child starts so you can save its origin. At creation, use `creation.createdSessionKey` even if the child has no URL and `sessions` is empty.
+
+When the turn finishes, OpenClaw can call `onVisibleWorkSessions(sessions)` again for children with URLs. This call omits `creation`. Use each entry's `sessionKey` to update the existing record instead of adding a duplicate. Only `publicRead: true` confirms public access. A URL alone does not.
 
 ## Reply delivery
 
-These hooks are optional. Use them when the channel needs previews, its own status display, or custom reply targets.
+Optional hooks customize channel delivery.
 
 ### Outbound adapters
 
-| Item                        | Meaning                                                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting` values such as `maxLinesPerMessage` here, not after chunking.                                           |
-| `replyToIdSource`           | `implicit` or `explicit`: where the native reply target came from. Explicit reply tags do not use up an implicit single-use reply.          |
-| `sessionKey`                | The session that produced the send, not one inferred from the target. It does not say whether a user or an internal event started the turn. |
+| Item                        | Meaning                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `chunker(text, limit, ctx)` | Splits text. Apply `ctx.formatting`, including `maxLinesPerMessage`, here rather than afterward.       |
+| `replyToIdSource`           | `implicit` or `explicit` target. Explicit reply tags do not consume implicit single-use replies.       |
+| `sessionKey`                | Producing session, not target-inferred identity. Does not distinguish user turns from internal events. |
+
+`messaging.resolveOutboundSessionRoute` can return `recipientSessionExact: true` with `sessionKeySource: "conversation-binding"` for an active account-scoped binding to an ordinary session owned by the requested agent. Unlike `"delivery-identity"`, it supports main, dashboard, and cross-channel session keys.
 
 ### Payload helpers
 

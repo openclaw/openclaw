@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
@@ -132,6 +133,42 @@ it("rolls back session.visibility.set when sharing is disabled at the worker com
     expect(reachedCommit).toBe(true);
     expect(await readSessionMembersInWorker(f.scope)).toEqual(before);
     expect(f.context.broadcast).not.toHaveBeenCalled();
+  }));
+
+it("keeps the chat locked when its worker dies at the commit grant", () =>
+  withFixture(async (f) => {
+    await readSessionMembersInWorker(f.scope);
+    let stopWriter: (() => Promise<number>) | undefined;
+    // oxlint-disable-next-line typescript/unbound-method -- The spy calls it with the original worker.
+    const post = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
+      this: Worker,
+      message: unknown,
+      transfer,
+    ) {
+      if (isRecord(message) && message.operationAdmission) {
+        stopWriter = () => this.terminate();
+      }
+      return post.call(this, message, transfer);
+    });
+    const stopped: Promise<number>[] = [];
+    sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+      if (
+        request.stage === "commit" &&
+        isRecord(request.facts) &&
+        isRecord(request.facts.publication) &&
+        request.facts.publication.kind === "session-entry-patch-committed"
+      ) {
+        stopped.push(stopWriter!());
+      }
+      admit(request, grant);
+    });
+    await expect(f.call("visibility")).rejects.toMatchObject({ code: "outcome-unknown" });
+    expect(stopped).toHaveLength(1);
+    await Promise.all(stopped);
+    await expect(f.call("visibility", { visibility: "shared" })).rejects.toThrow(
+      "Session access facts are unavailable",
+    );
   }));
 
 it.each(["revoked grant", "deleted row", "replaced generation"] as const)(

@@ -8,7 +8,7 @@ export type SystemPromptSectionSpec = {
   readonly budgetBytes: number;
 };
 
-export const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
+const PROVIDER_DYNAMIC_SUFFIX_BUDGET_BYTES = 8_192;
 
 export const MODEL_PROFILE_PROMPT_BUDGET_BYTES = {
   instructions: 8_192,

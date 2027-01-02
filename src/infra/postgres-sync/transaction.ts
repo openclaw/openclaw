@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
@@ -6,11 +7,39 @@ import {
   prepareSqliteTransactionCommit,
   withSqlitePostCommitPublications,
 } from "../sqlite-post-commit.js";
+import { currentSqliteOperationTiming } from "../sqlite-reader-lifecycle.js";
 import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
 
+const sessionTransactions = new WeakMap<PostgresSqlConnection, ReadonlySet<string>>();
+function lockKeys(value: string | readonly string[]) {
+  return new Set(
+    (typeof value === "string" ? [value] : value).map((name) => name.trim().toLowerCase()),
+  );
+}
+
 const committingReads = new WeakSet<PostgresSqlConnection>();
+
+function runWriteStep(phase: "lockWaitMs" | "commitMs", run: () => void) {
+  const totals = currentSqliteOperationTiming()?.transactions;
+  if (!totals) {
+    return run();
+  }
+  const previous = totals.postgresPhase;
+  totals.postgresPhase = phase;
+  try {
+    run();
+  } finally {
+    totals.postgresPhase = previous;
+  }
+}
+
+export function lockPostgresSourceSync(db: PostgresSqlConnection): void {
+  runWriteStep("lockWaitMs", () => {
+    db.prepare("SELECT pg_advisory_xact_lock(?)").get(db.advisoryLockKey);
+  });
+}
 
 export function commitPostgresReadSnapshot(db: PostgresSqlConnection): void {
   try {
@@ -81,6 +110,19 @@ function runTransaction<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
+    const held = nested ? sessionTransactions.get(db) : undefined;
+    if (held && options?.maintenance) {
+      throw new Error("Maintenance requires an exclusive PostgreSQL store transaction");
+    }
+    if (held && options?.postgresSessionKey !== undefined) {
+      const keys = lockKeys(options.postgresSessionKey);
+      if (keys.size === 0) {
+        throw new Error("Nested PostgreSQL write requires the exclusive store lock");
+      }
+      if ([...keys].some((key) => !held.has(key))) {
+        throw new Error("Nested PostgreSQL write exceeds the reserved session keys");
+      }
+    }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
@@ -90,11 +132,28 @@ function runTransaction<T>(
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
-        db.exec(
-          readOnly
-            ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`,
-        );
+        const requested = options?.postgresSessionKey;
+        const session =
+          !readOnly && !options?.maintenance && requested?.length ? requested : undefined;
+        let begin = "BEGIN ISOLATION LEVEL READ COMMITTED";
+        if (readOnly) {
+          begin = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+        } else if (session) {
+          begin += `; SELECT pg_advisory_xact_lock_shared(${db.advisoryLockKey})`;
+          const keys = lockKeys(session);
+          sessionTransactions.set(db, keys);
+          for (const name of [...keys].toSorted()) {
+            const key = createHash("sha256").update(`${db.advisoryLockKey}:${name}`).digest();
+            begin += `; SELECT pg_advisory_xact_lock(${key.readInt32BE(0)}, ${key.readInt32BE(4)})`;
+          }
+        } else {
+          begin += `; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`;
+        }
+        if (readOnly) {
+          db.exec(begin);
+        } else {
+          runWriteStep("lockWaitMs", () => db.exec(begin));
+        }
       }
       const previousTimeout =
         options?.maintenance && nested
@@ -121,7 +180,7 @@ function runTransaction<T>(
             db.exec("ROLLBACK");
           } else {
             prepareSqliteTransactionCommit(db);
-            db.exec("COMMIT");
+            runWriteStep("commitMs", () => db.exec("COMMIT"));
             writeCommitted = true;
           }
         };
@@ -157,6 +216,9 @@ function runTransaction<T>(
       }
       throw error;
     } finally {
+      if (!nested) {
+        sessionTransactions.delete(db);
+      }
       closeReadScope?.();
     }
   });

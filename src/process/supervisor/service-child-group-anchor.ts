@@ -415,7 +415,9 @@ export function runServiceChildGroupAnchor(): void {
     if (!start.releaseOnRootExit) {
       return;
     }
-    const survivors = describeReleasedProcesses(command.pid, subreaper?.children());
+    const survivors = subreaper?.isEmpty()
+      ? []
+      : describeReleasedProcesses(command.pid, subreaper?.children());
     if (!survivors) {
       void requestCleanup("cancel");
       return;

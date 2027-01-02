@@ -11,6 +11,7 @@ const argv = (...args: string[]) => ["node", "openclaw", ...args];
 
 it("detects system presence", () => {
   expect(isSystemMachineOutput(argv("system", "presence"))).toBe(true);
+  expect(isSystemMachineOutput(argv("system", "presence", "--port", "51402"))).toBe(true);
 });
 
 it("detects non-TTY doctor lint without changing terminal output", () => {

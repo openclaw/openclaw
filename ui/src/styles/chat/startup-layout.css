@@ -73,7 +73,6 @@
   overflow-anchor: none;
   scrollbar-gutter: stable both-edges;
   padding: var(--chat-thread-padding-top) 0 var(--chat-thread-padding-bottom);
-  margin: 0 0 0 0;
   min-height: 0;
   border-radius: var(--radius-md);
   background: transparent;
@@ -119,7 +118,6 @@ div.chat-thread:where(.chat-thread--annotations) {
 
 .chat-main__conversation {
   --chat-composer-min-height: 88px;
-  --chat-composer-top-margin: 0px;
   --chat-composer-overlap: calc(28px * var(--openclaw-corner-radius-scale));
   --chat-footer-max-height: calc(100cqh - clamp(60px, 20cqh, 160px));
 
@@ -307,7 +305,8 @@ div.chat-thread:where(.chat-thread--annotations) {
   display: none;
 }
 
-.chat-thread--direct .chat-group:not(.chat-group--inter-session) {
+.chat-thread--direct .chat-group:not(.chat-group--inter-session),
+.chat-thread--direct .chat-group.chat-group--sent-message {
   --chat-avatar-column: 0px;
   --chat-avatar-gap: 0px;
   --chat-group-inset: 0px;

@@ -6,6 +6,7 @@ import type {
   ReplyOperationRunState,
 } from "../../../sessions/session-controller.contracts.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
+import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type {
   GetReplyOptions,
   GroupHistorySnapshot,
@@ -111,12 +112,22 @@ export type InternalFollowupRun = FollowupRun & {
   restoredVoicePrompt?: true;
   turnAdoptionLifecycle?: FollowupRun["turnAdoptionLifecycle"] & {
     queuedThreadStarter?: QueuedThreadStarter;
+    readQueuedReplyTarget?: () =>
+      | {
+          messageId: string;
+          threadId?: string;
+          replyToId?: string;
+          promptThreadId?: string | number;
+          timestamp?: number;
+        }
+      | undefined;
   };
   queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   refreshQueuedMessage?: QueuedSteeringContext["refreshQueuedMessage"];
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;
+  recoveryRoute?: DeliveryContext;
   groupParticipation?: {
     agentName?: string;
     replyToText?: string;

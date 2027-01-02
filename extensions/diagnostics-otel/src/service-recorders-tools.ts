@@ -67,8 +67,11 @@ export function createToolAndSystemRecorders(
     };
     runtime.addRunAttrs(spanAttrs, evt);
     assignOtelToolIdentityAttributes(spanAttrs, evt);
-    if (evt.type === "tool.execution.error" && evt.errorCode) {
-      spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+    if (evt.type === "tool.execution.error") {
+      spanAttrs["error.type"] = normalizeDiagnosticValue(evt.errorCategory, "other");
+      if (evt.errorCode) {
+        spanAttrs["openclaw.errorCode"] = normalizeDiagnosticValue(evt.errorCode, "other");
+      }
     }
     assignOtelToolContentAttributes(spanAttrs, toolContent, runtime.captureContent);
     const tracked = runtime.takeTrackedTrustedSpan(evt, metadata);
@@ -86,7 +89,10 @@ export function createToolAndSystemRecorders(
       });
     }
     runtime.completeTrackedLifecycleSpan(
-      tracked && evt.toolSource === "mcp" ? runtime.trustedTraceContext(evt, metadata) : undefined,
+      tracked &&
+        (evt.toolSource === "mcp" || (evt.toolSource === "core" && evt.toolName === "exec"))
+        ? runtime.trustedTraceContext(evt, metadata)
+        : undefined,
       span,
       toolTimestampMs(evt),
     );
@@ -213,7 +219,9 @@ export function createToolAndSystemRecorders(
       if (evt.failureKind) {
         attrs["openclaw.failureKind"] = evt.failureKind;
       }
-      runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      if (!isInternalDiagnosticEventMetadata(metadata)) {
+        runtime.execProcessDurationHistogram.record(evt.durationMs, attrs);
+      }
       if (!runtime.tracesEnabled) {
         return;
       }
@@ -232,8 +240,12 @@ export function createToolAndSystemRecorders(
         spanAttrs["openclaw.exec.timed_out"] = evt.timedOut;
       }
 
+      const parentContext = runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT);
+      if (parentContext === ROOT_CONTEXT) {
+        spanAttrs["openclaw.exec.root"] = true;
+      }
       const span = runtime.spanWithDuration("openclaw.exec", spanAttrs, evt.durationMs, {
-        parentContext: runtime.exportedInternalOrTrustedContext(evt, metadata, ROOT_CONTEXT),
+        parentContext,
         endTimeMs: evt.ts,
       });
       if (evt.outcome === "failed") {
@@ -327,18 +339,18 @@ export function createToolAndSystemRecorders(
         evt.durationMs !== undefined
       ) {
         const { durationMs } = evt;
+        const attrs = {
+          "openclaw.sqlite.kind": "read",
+          "openclaw.sqlite.request_class":
+            evt.name === "state.read" ? "state-read" : "history-page",
+        };
+        assignOptionalNumberAttrs(attrs, "openclaw.postgresql.", {
+          statement_ms: postgres.statementMs,
+          bridge_ms: postgres.bridgeMs,
+          round_trips: postgres.roundTrips,
+        });
         dispatchSpans.recordPostgres(traceContext, postgres, retainPostgres, (batch) =>
-          recordDatabaseRequest(
-            runtime,
-            {
-              "openclaw.sqlite.kind": "read",
-              "openclaw.sqlite.request_class":
-                evt.name === "state.read" ? "state-read" : "history-page",
-            },
-            durationMs,
-            endTimeMs,
-            batch,
-          ),
+          recordDatabaseRequest(runtime, attrs, durationMs, endTimeMs, batch),
         );
       }
       if (traceContext && root === true) {

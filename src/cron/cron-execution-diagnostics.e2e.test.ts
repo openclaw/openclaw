@@ -200,7 +200,9 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       status: "skipped",
       provider: "ollama",
       model: "diagnostic-model",
-      error: expect.stringContaining("Start the local provider or correct its configured endpoint"),
+      error: expect.stringContaining(
+        "Start the local provider or correct its configured endpoint. If this automation has no further scheduled run, use Run Now.",
+      ),
       diagnostics: diagnostic(
         "model-preflight",
         "warn",
@@ -209,20 +211,20 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
     });
   });
 
-  it("persists and emits the canonical terminal timeout diagnostic", async () => {
+  it("keeps the timeout error stable and saves the nested lane detail in diagnostics", async () => {
+    const message = 'Command lane "cron-nested" task timed out after 330000ms';
     runWithModelFallbackMock.mockRejectedValueOnce(
-      Object.assign(new Error('Command lane "cron-nested" task timed out after 330000ms'), {
-        name: "CommandLaneTaskTimeoutError",
-      }),
+      Object.assign(new Error(message), { name: "CommandLaneTaskTimeoutError" }),
     );
 
-    const { finished, history } = await runCase("nested lane timeout");
+    const { finished, history, lastError } = await runCase("nested lane timeout");
 
+    expect(lastError).toBe("cron: job execution timed out");
     expectOutcomes([finished, history], {
       status: "error",
       ...defaultModel,
       error: "cron: job execution timed out",
-      diagnostics: diagnostic("cron-setup", "error", "cron: job execution timed out"),
+      diagnostics: { summary: message, ...diagnostic("cron-setup", "error", message) },
     });
   });
 

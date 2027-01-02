@@ -254,6 +254,7 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
       }
       for (const blocks of splitNormalizedRichBlocks(item.blocks, {
         ...limits,
+        textLimit: limits.textCapacity,
         blockLimit: Math.max(1, blockLimit - 2),
       })) {
         expandedItems.push({ ...item, blocks });

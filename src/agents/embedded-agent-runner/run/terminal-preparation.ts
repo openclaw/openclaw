@@ -42,10 +42,12 @@ import {
   resolveExplicitFinalSourceReplyDeliveryEvidence,
   resolveSourceReplyDelivery,
 } from "../delivery-evidence.js";
+import { attachInputSends } from "../plugin-runtime-refresh.js";
 import { resolveEmbeddedRunTerminalToolFailure } from "../terminal-tool-failure.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "../types.js";
 import { buildRunToolSummary, type UsageAccumulator } from "../usage-accumulator.js";
 import type { EmbeddedRunAttemptWithReceiptEvidence } from "./attempt-result.js";
+import { didModelStaySilent } from "./attempt-terminal-evidence.js";
 import type { EmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import {
   buildUsageAgentMetaFields,
@@ -105,7 +107,7 @@ export function prepareEmbeddedRunTerminal(input: {
   const { promptError, timedOutDuringCompaction, timedOutDuringToolExecution } =
     projectAgentRunAttemptTerminal(attempt.terminal);
   const timedOutDuringPrompt =
-    isEmbeddedRunTerminalTimeout(input.terminalState.outcome) &&
+    (isEmbeddedRunTerminalTimeout(input.terminalState.outcome) || didModelStaySilent(attempt)) &&
     !timedOutDuringCompaction &&
     !timedOutDuringToolExecution;
   const timeoutFinal = isEmbeddedRunTimeoutFinal(attempt);
@@ -360,6 +362,9 @@ export function prepareEmbeddedRunTerminal(input: {
           },
           runParams.admittedRunContext?.operationalRunInstance,
         );
+  if (runParams.sourceReplyDeliveryMode !== "message_tool_only") {
+    attachInputSends(payloadsWithToolMedia ?? [], attempt);
+  }
   const canRecoverCompletedAnswer =
     timedOutDuringPrompt ||
     (timedOutDuringCompaction && isEmbeddedRunTerminalTimeout(input.terminalState.outcome));

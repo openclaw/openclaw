@@ -4,6 +4,7 @@ import { isPathInside } from "@openclaw/fs-safe/path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { Logger as TsLogger } from "tslog";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import {
@@ -23,6 +24,7 @@ import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { invalidateLoggingConfigCache, readLoggingConfig } from "./config.js";
+import { flushConsoleStdioTransport } from "./console-stdio-transport.js";
 import { resolveEnvLogLevelOverride } from "./env-log-level.js";
 import { type LogLevel, isLogLevelEnabled, levelToMinLevel, normalizeLogLevel } from "./levels.js";
 import {
@@ -34,7 +36,12 @@ import { canUseNodeFs, formatLocalDate, LOG_PREFIX, LOG_SUFFIX } from "./log-fil
 import { serializeFileLogRecord, type FileLogMessagePart } from "./logger-file-message.js";
 import { fileLogTransport } from "./logger-file-transport.js";
 import { redactSecrets, redactSensitiveText } from "./redact.js";
-import { APPLIED_LOGGING_CONFIG_UNOWNED, isFileLoggingSuppressed, loggingState } from "./state.js";
+import {
+  APPLIED_LOGGING_CONFIG_UNOWNED,
+  isFileLoggingToStateSuppressed,
+  isFileLoggingSuppressed,
+  loggingState,
+} from "./state.js";
 import { formatTimestamp } from "./timestamps.js";
 import type { LoggerSettings } from "./types.js";
 export type { LoggerSettings } from "./types.js";
@@ -547,6 +554,13 @@ function buildLogger(): TsLogger<LogObj> {
         if (settings.level === "silent" || settings.fileRetired) {
           return;
         }
+        if (
+          settings.defaultRoot &&
+          !settings.target &&
+          isFileLoggingToStateSuppressed(resolveStateDir())
+        ) {
+          return;
+        }
         const targetPreparation = getRuntimeFileTarget(settings);
         const time = formatTimestamp(logObj.date ?? new Date(), { style: "long" });
         const { fields, messageParts } = prepareFileLogRecord(logObj as TsLogRecord);
@@ -649,6 +663,7 @@ export async function getResolvedLoggerSettings(): Promise<LoggerResolvedSetting
 
 export async function flushLogger(): Promise<void> {
   await fileLogTransport.flush();
+  await flushConsoleStdioTransport();
 }
 
 export async function retireFileLogForStateRemoval(

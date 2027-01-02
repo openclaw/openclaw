@@ -265,6 +265,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const childToolPolicyCapture: NonNullable<OpenClawCodingToolsOptions["childToolPolicyCapture"]> =
     {};
   const additionalInheritedToolNamesRef: string[] = [];
+  const sessionEventToolNamesRef: string[] = [];
   const generationCleanups: Array<(reason: string) => Promise<void>> = [];
   const retiringGenerations = new Set<Promise<void>>();
   let retiredCleanupFailed = false;
@@ -406,6 +407,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolHookContext = {
     getRunAbortDeadlineAtMs: () => getRunAbortDeadlineAtMs?.(),
     awaitSessionDiffBaseline,
+    settleSandboxWorkspace: params.setup.sandbox?.workspaceSync?.settle,
     watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
     agentId: params.setup.sessionAgentId,
     config: toolConfig,
@@ -438,6 +440,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         exactToolGrant: exact,
         getCurrentUserMessages: params.getCurrentUserMessages,
         awaitSessionDiffBaseline,
+        settleSandboxWorkspace: toolHookContext.settleSandboxWorkspace,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,
         pluginExecutionSkillsSnapshot,
@@ -454,7 +457,10 @@ export async function prepareEmbeddedAttemptToolBase(params: {
           ...attempt.toolBindings,
           knowledge_remember: knowledgeRememberCallKey,
           ...(attempt.toolBindings?.knowledge_scribe === "conversations" && completionCheck
-            ? createConversationScribeToolBindings(() => completionCheck.conversationScribe)
+            ? createConversationScribeToolBindings(
+                () => completionCheck.conversationScribe,
+                () => constructedToolsRaw.find((tool) => tool.name === "sessions_history"),
+              )
             : {}),
         },
         exec: {
@@ -525,6 +531,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         inheritedToolAllowlistRef: inheritedToolAllowlist,
         childToolPolicyCapture,
         additionalInheritedToolNamesRef,
+        sessionEventToolNamesRef,
         cronCreatorToolAllowlistRef: cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
         authProfileStore: attempt.authProfileStore,
@@ -673,6 +680,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
       inheritedToolAllowlist,
       childToolPolicyCapture,
       additionalInheritedToolNamesRef,
+      sessionEventToolNamesRef,
       localModelLeanEnabled,
       localModelLeanPreserveToolNames,
       replaySafetyOptions,

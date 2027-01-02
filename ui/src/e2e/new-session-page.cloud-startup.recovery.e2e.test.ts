@@ -448,8 +448,19 @@ suite.define(() => {
           message,
           target: staged.target,
           agentId: staged.agentId,
-          phase: "dispatching",
         });
+        const connects = (await gateway.getRequests("connect")).length;
+        await gateway.closeLatest(1006, "test reconnect");
+        await gateway.waitForRequest("connect", { after: connects });
+        await waitForGatewayRecoveryScope(page);
+        await page.waitForTimeout(500);
+        await expect
+          .poll(async () => ({
+            phase: (await readRecovery(page))?.phase,
+            dispatches: (await gateway.getRequests("sessions.dispatch")).length,
+            sends: (await gateway.getRequests("chat.send")).length,
+          }))
+          .toEqual({ phase: "paused", dispatches: 0, sends: 0 });
         return;
       }
       const interrupted = page.getByRole("alert").filter({ hasText: "interrupted" });

@@ -435,6 +435,31 @@ describe("splitTelegramRichBlocks", () => {
     },
   );
 
+  it.each([32_649, 32_650])(
+    "uses the remaining Telegram capacity for a list with 20 photos and %i characters",
+    (length) => {
+      const summary = "s".repeat(99);
+      const photos = Array.from({ length: 20 }, (_, index): InputRichBlock => ({
+        type: "photo",
+        photo: { type: "photo", media: `https://example.com/${index}.jpg` },
+        caption: { text: "x" },
+      }));
+      const text = paragraph("a".repeat(length));
+      const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+        type: "details",
+        summary,
+        blocks: [{ type: "list", items: [{ blocks }] }],
+      });
+      const chunks = splitTelegramRichBlocks([wrap([...photos, text])], { textLimit: 100 });
+
+      const expected =
+        length === 32_649 ? [[wrap([...photos, text])]] : [[wrap(photos)], [wrap([text])]];
+      expect(chunks.length).toBe(expected.length);
+      expectBudget(chunks, "chars", 32_768);
+      expect(chunks).toEqual(expected);
+    },
+  );
+
   it("paginates plain details using the remaining local text budget", () => {
     const wrap = (text: string): InputRichBlock => ({
       type: "details",

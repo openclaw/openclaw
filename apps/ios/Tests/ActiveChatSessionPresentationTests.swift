@@ -70,6 +70,11 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         XCTAssertEqual(owner.activeSessionPresentation?.header?.project, "project")
         XCTAssertNotNil(owner.activeSessionPresentation?.checkout)
         XCTAssertNil(owner.activeSessionPresentation?.checkout?.branch)
+        XCTAssertEqual(owner.activeSessionPresentation?.checkout?.hasActiveRun, false)
+        model.sessions[0].hasActiveRun = true
+        try await self.waitUntil { owner.activeSessionPresentation?.checkout?.hasActiveRun == true }
+        model.sessions[0].hasActiveRun = false
+        try await self.waitUntil { owner.activeSessionPresentation?.checkout?.hasActiveRun == false }
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

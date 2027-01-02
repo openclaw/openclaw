@@ -53,6 +53,7 @@ export function createPromptBuildToolPolicy<
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
       >,
+      toolsAllow: string[] | undefined,
     ) => void;
   },
 ) {
@@ -79,7 +80,7 @@ export function createPromptBuildToolPolicy<
         toolsAllow,
       }),
     );
-    params.onApplied?.(current);
+    params.onApplied?.(current, toolsAllow);
     return current;
   };
   const apply = (nextToolsAllow: string[] | undefined) => {
