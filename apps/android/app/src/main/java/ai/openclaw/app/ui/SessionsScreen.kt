@@ -533,9 +533,8 @@ private fun SessionDeleteDialog(
 ) {
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
-    text = { Text(text, style = ClawTheme.type.body, color = ClawTheme.colors.textMuted) },
+    title = { Text(title) },
+    text = { Text(text) },
     confirmButton = {
       TextButton(onClick = onConfirm) {
         Text(nativeString("Delete"), color = ClawTheme.colors.danger)
@@ -559,8 +558,7 @@ private fun SessionTextDialog(
   var value by rememberSaveable(stateKey) { mutableStateOf(initialValue) }
   AppAlertDialog(
     onDismissRequest = onDismiss,
-    containerColor = ClawTheme.colors.surfaceRaised,
-    title = { Text(title, style = ClawTheme.type.section, color = ClawTheme.colors.text) },
+    title = { Text(title) },
     text = {
       OutlinedTextField(
         value = value,

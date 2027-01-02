@@ -23,6 +23,8 @@ export async function resolveEmbeddedRunSkillEntries(params: {
   eligibility?: SkillEligibilityContext;
   skillsSnapshot?: SkillSnapshot;
   workspaceOnly?: boolean;
+  selectedSkills?: Pick<SkillEntry["skill"], "name" | "filePath">[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   assertCurrent?: () => void;
 }): Promise<{
   shouldLoadSkillEntries: boolean;
@@ -51,6 +53,9 @@ export async function resolveEmbeddedRunSkillEntries(params: {
         },
   );
   let cachedSkillEntries: SkillEntry[] | undefined;
+  const selectedSkills =
+    params.selectedSkills &&
+    new Map(params.selectedSkills.map((skill) => [skill.filePath, skill.name]));
   const loadSkillEntries = async (): Promise<SkillEntry[]> => {
     if (cachedSkillEntries) {
       return cachedSkillEntries;
@@ -69,10 +74,17 @@ export async function resolveEmbeddedRunSkillEntries(params: {
       ...(params.skillsSnapshot?.skillFilter
         ? { skillFilter: params.skillsSnapshot.skillFilter }
         : {}),
-      ...(params.skillsSnapshot?.skillOverrides
-        ? { skillOverrides: params.skillsSnapshot.skillOverrides }
-        : {}),
+      skillOverrides: params.skillOverrides ?? params.skillsSnapshot?.skillOverrides,
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
+      ...(selectedSkills
+        ? {
+            materializedSkillNames: selectedSkills,
+            matchesSnapshotSkill: (skill: SkillEntry["skill"]) =>
+              selectedSkills.has(skill.filePath) &&
+              (!skill.filePath.startsWith("node://") ||
+                selectedSkills.get(skill.filePath) === skill.name),
+          }
+        : {}),
     };
     preparation.assertCurrent();
     const workspaceEntries = await prepareWorkspaceSkills(

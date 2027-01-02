@@ -4,15 +4,21 @@ import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
+import { isStoredCredentialCompatibleWithAuthProvider } from "./auth-profiles/order.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
+import { CLI_FORK_HISTORY_REFUSAL } from "./cli-runner/history-boundary.js";
 import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
+import { AgentHarnessPreflightError } from "./harness/errors.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
 import type { AgentHarnessPreparedModelProvider } from "./harness/selection-decision.js";
@@ -86,29 +92,6 @@ export class SideQuestionUnavailableError extends Error {
   }
 }
 
-async function findUndeclaredCliBackend(
-  params: SessionSideForkParams & { agentId: string },
-): Promise<string | undefined> {
-  const authSelection = await resolveSessionAuthSelection({
-    cfg: params.cfg,
-    provider: params.provider,
-    modelId: params.model,
-    agentId: params.agentId,
-    agentDir: params.agentDir,
-    sessionEntry: params.sessionEntry,
-    sessionKey: params.sessionKey,
-    isNewSession: params.isNewSession,
-  });
-  const backend = resolveCliBackendForDispatch({
-    provider: params.provider,
-    model: params.model,
-    agentId: params.agentId,
-    authProfileId: authSelection?.profileId,
-    config: params.cfg,
-  });
-  return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
-}
-
 const SIDE_QUESTION_NO_TASK =
   "Do not continue, resume, or complete any unfinished task from the conversation.";
 
@@ -165,10 +148,10 @@ export async function runSessionSideFork(
     overrideSeconds: params.opts?.timeoutOverrideSeconds,
     overrideMs: params.opts?.timeoutOverrideMs,
   });
-  const fork = async (auth?: {
-    profileId?: string;
-    source?: "auto" | "user";
-  }): Promise<SessionSideForkResult> => {
+  const fork = async (
+    auth?: { profileId?: string; source?: "auto" | "user" },
+    cliBackend?: string,
+  ): Promise<SessionSideForkResult> => {
     const { sessionKey, storePath } = params;
     if (!sessionKey || !storePath) {
       throw new Error("No active session transcript.");
@@ -197,7 +180,7 @@ export async function runSessionSideFork(
       ...(params.forkModel === "latest-turn"
         ? {}
         : {
-            currentModel: { provider: params.provider, model: params.model, auth },
+            currentModel: { provider: params.provider, model: params.model, auth, cliBackend },
           }),
       optionalTools: params.optionalTools,
       concurrentOwner: params.concurrentOwner,
@@ -228,6 +211,13 @@ export async function runSessionSideFork(
         };
       },
     }).catch((error: unknown) => {
+      if (sideQuestion && error instanceof Error && error.message === CLI_FORK_HISTORY_REFUSAL) {
+        throw new AgentHarnessPreflightError(error.message, {
+          cause: error,
+          userMessage:
+            "Your current Claude account cannot use this chat's earlier messages. Start a new chat and share the messages you need. Learn more: https://docs.openclaw.ai/gateway/cli-backends#history-account-boundaries",
+        });
+      }
       if (sideQuestion && error instanceof SessionForkContextLimitError) {
         throw new SideQuestionUnavailableError(
           "context-limit",
@@ -289,10 +279,64 @@ export async function runSessionSideFork(
       provider: preparedModelRef.provider,
       model: preparedModelRef.model,
     };
-    const undeclaredCliBackend =
+    let authSelection =
       typeof params.prompt === "string"
         ? undefined
-        : await findUndeclaredCliBackend({ ...params, agentId: sessionAgentId });
+        : await resolveSessionAuthSelection({
+            cfg: params.cfg,
+            provider: params.provider,
+            modelId: params.model,
+            agentId: sessionAgentId,
+            agentDir: params.agentDir,
+            sessionEntry: params.sessionEntry,
+            sessionKey: params.sessionKey,
+            isNewSession: params.isNewSession,
+          });
+    if (authSelection && authSelection.profileId === params.sessionEntry.authProfileOverride) {
+      const store = await ensureAuthProfileStoreAsync(params.agentDir, {
+        allowKeychainPrompt: false,
+        profileId: authSelection.profileId,
+      });
+      const profile =
+        store.profiles[authSelection.profileId] ??
+        params.cfg.auth?.profiles?.[authSelection.profileId];
+      if (
+        profile &&
+        !isStoredCredentialCompatibleWithAuthProvider({
+          cfg: params.cfg,
+          provider: params.provider,
+          credential: profile,
+        })
+      ) {
+        authSelection = undefined;
+      }
+    }
+    const sourceModel = params.explicitModel
+      ? resolveSessionModelRef(params.cfg, params.sessionEntry, sessionAgentId)
+      : undefined;
+    const followsSourceModel =
+      !params.explicitModel ||
+      (sourceModel?.provider === params.provider && sourceModel.model === params.model);
+    const cliRuntime = resolveRunEntryCliRuntime({
+      config: params.cfg,
+      provider: params.provider,
+      model: params.model,
+      agentId: sessionAgentId,
+      authProfileId: authSelection?.profileId,
+      sessionRuntimeOverride: followsSourceModel
+        ? resolveSessionRuntimeOverrideForProvider({
+            provider: params.provider,
+            entry: params.sessionEntry,
+            cfg: params.cfg,
+          })
+        : undefined,
+      pinnedHarnessId: resolveSessionPinnedHarnessId(params.sessionEntry),
+    });
+    const cliBackend =
+      typeof params.prompt !== "string" && cliRuntime.useCliExecution
+        ? resolveCliBackendForDispatch({ provider: cliRuntime.cliExecutionProvider })
+        : undefined;
+    const undeclaredCliBackend = !cliBackend?.subscriptionAuthDispatch ? cliBackend?.id : undefined;
     if (undeclaredCliBackend) {
       throw new SideQuestionUnavailableError(
         "runtime-unsupported",
@@ -354,6 +398,15 @@ export async function runSessionSideFork(
       return harness;
     };
     const harness = await prepareHarness(params.provider, params.model);
+    if (cliBackend?.subscriptionAuthDispatch && !harness.runSideQuestion) {
+      return await fork(
+        {
+          profileId: authSelection?.profileId,
+          source: authSelection?.source,
+        },
+        cliBackend.provider,
+      );
+    }
     const runHarnessSideFork = async (
       selectedHarness: AgentHarnessImplementation,
       runtime: Awaited<ReturnType<typeof resolveRuntimeModel>>,

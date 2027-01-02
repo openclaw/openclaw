@@ -432,7 +432,7 @@ export async function saveCronJobsStore(
   await saveCronJobsStoreWithRevision(storePath, store, opts);
 }
 
-/** @deprecated Await resolveCronStorePathAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await resolveCronStorePathAsync. Removal is pending until published plugins have migrated. */
 export function resolveCronStorePath(storePath?: string) {
   warnPluginSdkDeprecation({
     family: "cron-store-path",

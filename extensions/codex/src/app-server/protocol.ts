@@ -541,7 +541,7 @@ type CodexAppServerRequests = {
     Control.CodexConfigWriteResponse
   >;
   "environment/add": CodexRequestContract<
-    { environmentId: string; execServerUrl: string },
+    { environmentId: string; execServerUrl: string; authBearerToken?: string },
     JsonValue
   >;
   "experimentalFeature/list": CodexRequestContract<

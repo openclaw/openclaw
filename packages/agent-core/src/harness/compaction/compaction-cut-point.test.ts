@@ -368,6 +368,27 @@ describe("findCutPoint", () => {
     expect(cut.firstKeptEntryIndex).toBe(kept);
   });
 
+  it.each([
+    { name: "a report written by OpenClaw", options: { provider: "openclaw" }, kept: 1 },
+    {
+      name: "a failed request that may have rejected them",
+      options: { stopReason: "error" as const },
+      kept: 4,
+    },
+    { name: "an aborted reply", options: { stopReason: "aborted" as const }, kept: 1 },
+    { name: "a finished reply", options: {}, kept: 4 },
+  ])("cuts before images that only $name followed: $kept", ({ options, kept }) => {
+    const entries = [
+      userText("Read the page", 1),
+      assistant([toolCall("read", {}, "call-1")], { stopReason: "toolUse" }),
+      toolResult(image),
+      assistant([{ type: "text", text: "Noted" }], options),
+      userText("Focus on the table", 5),
+    ].map(messageEntry);
+    expect(findCutPoint(entries, 0, entries.length, 1).firstKeptEntryIndex).toBe(kept);
+    expect(selectUnseenImageEntries(entries)).toEqual(kept === 1 ? entries.slice(1) : []);
+  });
+
   it("keeps an older call whose result arrived beside unseen images", () => {
     const call = (id: string) => assistant([toolCall("read", {}, id)], { stopReason: "toolUse" });
     const entries = [

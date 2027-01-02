@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -314,9 +315,13 @@ describe("sessions_yield orchestration", () => {
       },
     );
 
-    it.each(["parallel", "sequential"] as const)(
+    it.each(["parallel", "sequential", "late registration"] as const)(
       "yields when spawn and yield share one model message while an earlier child runs (%s)",
-      async (toolExecution) => {
+      async (mode) => {
+        const late = mode === "late registration";
+        const order: string[] = [];
+        const { internalRunsAfterOtherCalls } =
+          await import("../../../packages/agent-core/src/internal-hooks.js");
         const { Agent } = await import("../../../packages/agent-core/src/agent.js");
         const { createAssistantMessageEventStream } =
           await import("../../../packages/llm-core/src/utils/event-stream.js");
@@ -360,10 +365,9 @@ describe("sessions_yield orchestration", () => {
             description: "spawn",
             parameters: { type: "object", properties: {} },
             execute: async () => {
-              if (toolExecution === "parallel") {
-                await yieldClaimed.promise;
-              }
+              await (late ? yieldClaimed.promise : setImmediate());
               await registry.addSubagentRunForTests(child("new-child", params.runId));
+              order.push("spawn");
               return {
                 content: [{ type: "text", text: "accepted" }],
                 details: { status: "accepted", ...accepted },
@@ -384,6 +388,7 @@ describe("sessions_yield orchestration", () => {
               try {
                 return await claimYield(intent);
               } finally {
+                order.push("yield");
                 yieldClaimed.resolve();
               }
             },
@@ -393,8 +398,13 @@ describe("sessions_yield orchestration", () => {
           });
           let requests = 0;
           const agent = new Agent({
-            toolExecution,
-            initialState: { tools: [spawn, yieldTool] as never },
+            toolExecution: late ? "parallel" : mode,
+            initialState: {
+              tools: [
+                spawn,
+                late ? { ...yieldTool, [internalRunsAfterOtherCalls]: false } : yieldTool,
+              ] as never,
+            },
             streamFn: () => {
               requests++;
               const stream = createAssistantMessageEventStream();
@@ -425,7 +435,8 @@ describe("sessions_yield orchestration", () => {
           });
           await agent.prompt("go");
           expect(yielded).toBe(true);
-          if (toolExecution === "parallel") {
+          expect(order).toEqual(late ? ["yield", "spawn"] : ["spawn", "yield"]);
+          if (late) {
             expect(
               registry.getSubagentRunByRunId("new-child")?.requesterTurnYielded,
             ).toBeUndefined();

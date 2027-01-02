@@ -7,6 +7,14 @@
       "memory": { "scope": "worker-heap", "expectedMiB": null }
     }
   },
+  "backupScratchProbe": {
+    "recordedFolder": {
+      "owner": "src/infra/backup-scratch.ts",
+      "start": "lazy",
+      "retire": "Exit after listing one recorded folder. Doctor stops the child on timeout before continuing.",
+      "memory": { "scope": "process-rss", "expectedMiB": 64 }
+    }
+  },
   "computerHost": {
     "gatewayDesktop": {
       "owner": "src/gateway/desktop/computer-service.ts",
