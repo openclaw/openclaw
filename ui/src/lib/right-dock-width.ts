@@ -103,8 +103,66 @@ export function reserveRightDock(dock: RightDock, visible: boolean) {
   fitDocks(dock);
 }
 
-// Browser, Desktop and Link Reader unmount on session routes. Only these
-// shell docks can still need the space gained by auto-collapsing navigation.
-export function hasSessionRightDock() {
+export function hasSessionShellDock() {
   return [...openDocks].some(({ prefix }) => prefix === "terminal" || prefix === "assistant");
+}
+
+export type ChatPanelReservation = {
+  readonly paneWidth: (centerWidth: number) => number;
+  readonly paneKey: string;
+  readonly conversationWidth: (paneWidth: number) => number | null;
+  readonly key: unknown;
+};
+
+const chatPanels = new Map<Element, ChatPanelReservation>();
+const chatPanelListeners = new Set<() => void>();
+let restoredChatFold = false;
+
+export function reserveRestoredPanel(folded: boolean) {
+  restoredChatFold = folded;
+}
+
+export function retireRestoredPanel() {
+  if (restoredChatFold) {
+    restoredChatFold = false;
+    chatPanelListeners.forEach((listener) => listener());
+  }
+}
+
+export function hasChatPanel() {
+  return chatPanels.size > 0 || restoredChatFold;
+}
+
+export function chatPanelCollapseWidth(centerWidth: number, foldedCenterWidth: number) {
+  let available: number | null = chatPanels.size === 0 && restoredChatFold ? 0 : null;
+  for (const { paneWidth, conversationWidth } of chatPanels.values()) {
+    const open = conversationWidth(paneWidth(centerWidth));
+    const folded = conversationWidth(paneWidth(foldedCenterWidth));
+    if (open !== null && folded !== null && folded > open) {
+      available = available === null ? open : Math.min(available, open);
+    }
+  }
+  return available;
+}
+
+export function reserveChatPanel(chat: Element, reservation: ChatPanelReservation | null) {
+  const previous = chatPanels.get(chat);
+  if (!reservation) {
+    if (!previous) {
+      return;
+    }
+    chatPanels.delete(chat);
+  } else {
+    if (previous?.paneKey === reservation.paneKey && previous.key === reservation.key) {
+      return;
+    }
+    restoredChatFold = false;
+    chatPanels.set(chat, reservation);
+  }
+  chatPanelListeners.forEach((listener) => listener());
+}
+
+export function onChatPanelResize(listener: () => void) {
+  chatPanelListeners.add(listener);
+  return () => void chatPanelListeners.delete(listener);
 }

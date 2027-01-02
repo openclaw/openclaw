@@ -22,6 +22,7 @@ import { mountShell } from "./app-shell-view.test-support.ts";
 import { createSolidControlUiReadiness } from "./control-ui-readiness-solid.ts";
 import { captureGatewayClients } from "./gateway-store.test-support.ts";
 import { NATIVE_HISTORY_STATE_EVENT } from "./native-web-chrome.ts";
+import { NAVIGATION_OPENED_BY_USER } from "./navigation-auto-collapse.ts";
 import { loadSettings } from "./settings.ts";
 
 const sidebarImport = vi.hoisted((): { delay?: Promise<void> } => ({}));
@@ -102,6 +103,18 @@ it("publishes readiness when the retained sidebar's delayed module commits", asy
     resolve();
     delete sidebarImport.delay;
   }
+});
+
+it("refits Sessions as soon as the chat route fails", async () => {
+  const { owner, runtime, refresh } = await mountShell();
+  vi.spyOn(runtime.router, "subscribe").mockImplementation(() => () => {});
+  owner.routeState = { routeId: "chat" };
+  refresh();
+  await waitForSolid(() => expect(owner.routeOutlet).toBeDefined());
+  const fit = vi.spyOn(owner, "fitNavigationToContent");
+  owner.routeState = { routeId: "chat", routeFailed: true };
+  refresh();
+  await waitForSolid(() => expect(fit).toHaveBeenCalled());
 });
 
 it("shows the read-only banner only for the serving Gateway while its configuration is read-only", async () => {
@@ -949,7 +962,7 @@ it("fits a restored Browser before its lazy mount without overriding manual navi
   onTestFinished(() => localStorage.removeItem(key));
   vi.stubGlobal("webkit", { messageHandlers: { openclawBrowser: { postMessage: vi.fn() } } });
   expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: 1024, navCollapsed: true });
-  owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+  owner.navigationAutoCollapse = NAVIGATION_OPENED_BY_USER;
   expect(readShellView(owner).navCollapsed).toBe(false);
   owner.routeState = { routeId: "chat" };
   expect(readShellView(owner).browserRestoreWidth).toBe(0);
@@ -983,9 +996,14 @@ it.each([
     expect(readShellView(owner)).toMatchObject({ browserRestoreWidth: width, navCollapsed: false });
     reserveRightDock(peer, true);
     expect(readShellView(owner).navCollapsed).toBe(true);
-    owner.navigationAutoCollapse = { collapsed: false, userOpened: true };
+    owner.navigationAutoCollapse = NAVIGATION_OPENED_BY_USER;
     expect(readShellView(owner).navCollapsed).toBe(false);
-    owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+    owner.navigationAutoCollapse = {
+      collapsed: true,
+      userOpened: false,
+      homeCollapsed: true,
+      chatCollapsed: false,
+    };
     expect(readShellView(owner).navCollapsed).toBe(true);
     reserveRightDock(peer, false);
     expect(readShellView(owner).navCollapsed).toBe(width === 600);
@@ -1048,7 +1066,12 @@ it("releases auto-collapse on entry to Chat only when no right dock stays", asyn
     reserveRightDock(browser, false);
   });
   reserveRightDock(browser, true);
-  owner.navigationAutoCollapse = { collapsed: true, userOpened: false };
+  owner.navigationAutoCollapse = {
+    collapsed: true,
+    userOpened: false,
+    homeCollapsed: true,
+    chatCollapsed: false,
+  };
   owner.routeState = { routeId: "new-session" };
   expect(readShellView(owner).navCollapsed).toBe(true);
   owner.routeState = { routeId: "chat" };
