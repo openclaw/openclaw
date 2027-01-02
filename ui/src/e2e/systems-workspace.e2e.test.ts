@@ -50,8 +50,10 @@ function installSystemsGateway(
   page: Page,
   additionalWorkers = 20,
   methodResponses: Record<string, unknown> = {},
+  deferredMethods: string[] = [],
 ) {
   return installMockGateway(page, {
+    deferredMethods,
     sessions: Array.from({ length: 30 }, (_, index) =>
       createControlUiSessionRow(`agent:main:task-${index}`, `Task ${index + 1}`, 30 - index),
     ),
@@ -415,18 +417,22 @@ suite.define(() => {
       await suite.withPage(
         { locale: "en-US", serviceWorkers: "block", viewport: { width, height: 900 } },
         async ({ page }) => {
-          const gateway = await installSystemsGateway(page, 0, {
-            "system.info": {
-              ...systemInfo,
-              loadAverage: diskCount === 1 ? undefined : systemInfo.loadAverage,
-              disks: Array.from({ length: diskCount }, (_, index) => ({
-                path: `/volume-${index}`,
-                totalBytes: 1024 ** 4,
-                availableBytes: (diskCount - index) * 1024 ** 3,
-              })),
+          const gateway = await installSystemsGateway(
+            page,
+            0,
+            {
+              "system.info": {
+                ...systemInfo,
+                loadAverage: diskCount === 1 ? undefined : systemInfo.loadAverage,
+                disks: Array.from({ length: diskCount }, (_, index) => ({
+                  path: `/volume-${index}`,
+                  totalBytes: 1024 ** 4,
+                  availableBytes: (diskCount - index) * 1024 ** 3,
+                })),
+              },
             },
-          });
-          await gateway.deferNext("system.info");
+            ["system.info"],
+          );
           await page.goto(suite.server.baseUrl + "new");
           await waitForControlUiRoute(page, { routeId: "new-session" });
           const inventoryRead = { includeDesktopSetup: true };
