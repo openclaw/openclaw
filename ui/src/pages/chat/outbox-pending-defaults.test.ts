@@ -727,7 +727,7 @@ function seedContradictoryLegacyRecovery(
       recovery: {
         saved: {
           sourceVersion: 1,
-          sourceScopeKey: sourceScopeKey,
+          sourceScopeKey,
           session: {
             updatedAt: 1,
             queue: [

@@ -19,7 +19,6 @@ import {
   hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
-  type StoredComposerRecovery,
   type StoredComposerSession,
   type StoredComposerState,
   type StoredFailureRetirement,
@@ -152,13 +151,7 @@ export function notifyStoredChatOutboxChanges(): void {
 }
 
 function handleStoredChatOutboxStorageChange(event: StorageEvent): void {
-  if (
-    (event.key === null && event.storageArea) ||
-    event.key?.startsWith(STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(LEGACY_STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(PREVIOUS_STORAGE_KEY_PREFIX) ||
-    event.key?.startsWith(BLOB_STORAGE_KEY_PREFIX)
-  ) {
+  if ((event.key === null && event.storageArea) || event.key?.startsWith(STORAGE_KEY_PREFIX)) {
     if (event.storageArea) {
       projectedStoreByStorage.get(event.storageArea)?.clear();
     }

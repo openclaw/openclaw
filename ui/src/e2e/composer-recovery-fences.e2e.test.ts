@@ -420,12 +420,12 @@ suite.define(() => {
         const legacyValue = JSON.stringify({
           version: 4,
           gatewayOwner: "ws://recovery-fence.test",
-          recovery: {},
-          sessions: {
-            "global\u0000agent:main": {
-              draft: "Retained confirmation draft",
-              draftRevision: 1,
-              updatedAt: 1,
+          sessions: {},
+          recovery: {
+            saved: {
+              sourceVersion: 2,
+              sourceScopeKey: "global\u0000agent:main",
+              session: { draft: "Retained confirmation draft", draftRevision: 1, updatedAt: 1 },
             },
           },
         });
@@ -531,7 +531,7 @@ suite.define(() => {
             `openclaw.control.chatComposer.v4:${encodeURIComponent("ws://recovery-fence.test")}`,
           );
           if (!raw) {
-            throw new Error("Missing migrated recovery state");
+            throw new Error("Missing saved recovery state");
           }
           return JSON.parse(raw) as {
             sessions: Record<string, unknown>;
