@@ -17,6 +17,7 @@ import {
   chatDetailPanelProperties,
   createFilePresentationActions,
   createFilePresentationState,
+  isMarkdownFile,
   renderFilePanelPresentation,
 } from "./chat-detail-file-presentation.ts";
 import {
@@ -174,6 +175,15 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
     navigation: FileSidebarNavigation | null,
   ) {
     if (!contentChanged) {
+      if (
+        navigationChanged &&
+        navigation?.fragment !== undefined &&
+        !fileEditing &&
+        content?.kind === "file" &&
+        isMarkdownFile(content)
+      ) {
+        presentation.fileReadingMode = "preview";
+      }
       if (
         navigationChanged &&
         navigation?.line != null &&

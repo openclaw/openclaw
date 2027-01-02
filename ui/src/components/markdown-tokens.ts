@@ -45,6 +45,7 @@ const attrs = new Set([
   "role",
   "tabindex",
   "data-file-kind",
+  "data-file-fragment",
   "data-file-line",
   "data-file-path",
   "data-file-document-relative",

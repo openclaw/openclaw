@@ -114,6 +114,7 @@ suite.define(() => {
   it.each([
     { kind: "managed", name: "log.md", root: "/workspace" },
     { kind: "extensionless", name: "README", root: "/workspace" },
+    { kind: "CSV", name: "inventory.csv", root: "/workspace" },
     { kind: "repository", name: "log.md", root: undefined },
   ])("follows document-relative evidence links in $kind Files", async ({ name, root }) => {
     await withPage(async (page) => {
@@ -122,7 +123,8 @@ suite.define(() => {
       const requestPath = (path: string) => (root ? `${root}/${path}` : path);
       const targetPath = (path: string) => (root ? `${root}/${path}` : `./${path}`);
       const summaryRequest = root ? `${root}/reports/../summary.md` : "./summary.md";
-      const source = `# Review report\n\n[Browser evidence](evidence/${name}#browser-components)\n\n[Summary](../summary.md)\n`;
+      const markdown = name.endsWith(".md");
+      const source = `# Review report\n\n[Browser evidence](evidence/${name}#browser-components-2)\n\n[Summary](../summary.md)\n`;
       const gateway = await installMockGateway(page, {
         workspace: "/workspace/nested-cwd",
         historyMessages: [chatMessage("assistant", `[Report](${requestPath(report)})`)],
@@ -139,7 +141,11 @@ suite.define(() => {
                 path: evidence,
                 request: targetPath(evidence),
                 name,
-                content: "# Evidence\n\n## browser-components\n\nThe intended result is 42.\n",
+                content: markdown
+                  ? "# Evidence\n\n[Local](#browser-components-2)\n\n## Browser components\n\n## Browser components-1\n\n" +
+                    "Background.\n\n".repeat(60) +
+                    "## Browser components\n\nThe intended result is 42.\n"
+                  : "item,total\nwidgets,42",
               },
               {
                 path: "summary.md",
@@ -151,7 +157,11 @@ suite.define(() => {
               match: { path: request },
               response: {
                 ...textPreview(path, content, {
-                  mimeType: fileName === "README" ? "text/plain" : "text/markdown",
+                  mimeType: fileName.endsWith(".md")
+                    ? "text/markdown"
+                    : fileName.endsWith(".csv")
+                      ? "text/csv"
+                      : "text/plain",
                 }),
                 root,
                 source: {
@@ -174,7 +184,30 @@ suite.define(() => {
       await polledText(reader).toContain("Review report");
       const chatUrl = page.url();
       await reader.getByText("Browser evidence", { exact: true }).click();
-      await polledText(fileView).toContain("The intended result is 42.");
+      const target = markdown
+        ? reader.getByRole("heading", { name: "Browser components", exact: true }).last()
+        : fileView.locator(".cm-content");
+      const expectHeadingInView = () =>
+        expect
+          .poll(() =>
+            target.evaluate((el) => {
+              const bounds = el.getBoundingClientRect();
+              const viewport = el
+                .closest(".sidebar-file-view__markdown-scroll")!
+                .getBoundingClientRect();
+              return (
+                Math.round(bounds.top) >= Math.round(viewport.top) &&
+                bounds.bottom <= viewport.bottom + 1
+              );
+            }),
+          )
+          .toBe(true);
+      if (markdown) {
+        await polledText(reader).toContain("The intended result is 42.");
+        await expectHeadingInView();
+      } else {
+        await polledText(target).toContain("widgets,42");
+      }
       expect(page.url()).toBe(chatUrl);
       await reportTab.click();
       await polledText(reader).toContain("Review report");
@@ -188,6 +221,14 @@ suite.define(() => {
       ]);
       await reportTab.click();
       await polledText(reader).toContain("Review report");
+      await reader.getByText("Browser evidence", { exact: true }).click();
+      if (markdown) {
+        await reader.getByText("Local", { exact: true }).click();
+        await expectHeadingInView();
+      } else {
+        await polledText(target).toContain("widgets,42");
+      }
+      expect(page.url()).toBe(chatUrl);
     });
   });
 

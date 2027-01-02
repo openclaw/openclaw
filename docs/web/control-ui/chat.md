@@ -349,6 +349,10 @@ Select **Play** to watch a video in chat. **Open in new tab** opens the playable
 | AVIF, GIF, JPEG, PNG, WebP files   | Inline image                                                                  | 256 KiB                     |
 | External PDF, Office, other binary | Download only                                                                 | —                           |
 
+In a workspace Markdown preview, `guide.md#setup` opens the neighboring file at the
+**Setup** heading. Use `#setup` to jump within the current file without leaving chat.
+Use `%23` for a literal `#` in a filename.
+
 **View raw text** shows source. Enabled [viewer plugins](/plugins/feature-plugins)
 preview matching managed attachments inline; **Download** and **Open** remain.
 

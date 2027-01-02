@@ -252,6 +252,9 @@ export function createMarkdownParser(
                 decorateFileLink(token, target);
                 if (documentTarget) {
                   token.attrSet("data-file-document-relative", "true");
+                  if (documentTarget.fragment !== undefined) {
+                    token.attrSet("data-file-fragment", documentTarget.fragment);
+                  }
                 }
                 const reference = decodedHref.trim();
                 if (linkLabelText(children, index) !== reference) {

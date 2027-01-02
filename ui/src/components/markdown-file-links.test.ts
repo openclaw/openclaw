@@ -277,12 +277,20 @@ it("scopes authored relative file links to document readers without changing mes
     "evidence/hash#name.md",
     "../summary.md",
     "./evidence/README",
+    "",
+  ]);
+  expect(relative.map((link) => link.dataset.fileFragment)).toEqual([
+    "details",
+    undefined,
+    "details",
+    undefined,
+    undefined,
+    "details",
   ]);
   expect(relative.every((link) => !link.hasAttribute("href"))).toBe(true);
   expect(
     [...document.querySelectorAll("a[href]")].map((link) => link.getAttribute("href")),
   ).toEqual([
-    "#details",
     "evidence/log.md?raw=1",
     "https://example.com/log.md#details",
     "/chat/main/notes/readme.md",

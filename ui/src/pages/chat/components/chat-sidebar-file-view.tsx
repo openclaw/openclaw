@@ -2,6 +2,7 @@ import { createMemo, onSettled, Show } from "solid-js";
 import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import { localEditorFilePath } from "../../../app/native-editor-locality.runtime.ts";
 import { createMarkdownRef } from "../../../components/markdown-dom-ref.ts";
+import { scrollMarkdownToFragment } from "../../../components/markdown-headings.ts";
 import { normalizeMarkdownRenderOptions } from "../../../components/markdown-render-options.ts";
 import { renderMarkdownTokens } from "../../../components/markdown-tokens.ts";
 import { markdownRenderKey, toSanitizedMarkdownFragment } from "../../../components/markdown.ts";
@@ -22,7 +23,11 @@ import { FilePluginPreview } from "./chat-file-plugin-preview.tsx";
 import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { measureFileScroll } from "./chat-file-scroll.ts";
 import { HtmlPreview, HtmlPreviewSourceFallback } from "./chat-html-preview-view.tsx";
-import type { FileSidebarContent, AttachmentSidebarRuntime } from "./chat-sidebar-content-types.ts";
+import type {
+  FileSidebarContent,
+  FileSidebarNavigation,
+  AttachmentSidebarRuntime,
+} from "./chat-sidebar-content-types.ts";
 import { ChatSidebarEditorMenu } from "./chat-sidebar-editor-menu.tsx";
 import { DesktopFileChrome, FileCopyButton, FileTextAction } from "./chat-sidebar-file-chrome.tsx";
 import {
@@ -85,11 +90,20 @@ function FileMarkdown(props: { controls: FileViewControls; onSelect: (event: Eve
     },
     { equals: (a, b) => a.content === b.content && a.key === b.key },
   );
+  const fileNavigation = createMemo(() => props.controls.markdown?.navigation);
+  let previousNavigation: FileSidebarNavigation | null | undefined;
   const markdownRef = createMarkdownRef(() => {
     const current = markdown();
+    const staticNavigation = fileNavigation();
     return {
       content: toSanitizedMarkdownFragment(current.content, current.options, renderMarkdownTokens),
       replaceKey: current,
+      onUpdate: () => {
+        if (staticNavigation !== previousNavigation && staticNavigation?.fragment !== undefined) {
+          scrollMarkdownToFragment(article, staticNavigation.fragment);
+        }
+        previousNavigation = staticNavigation;
+      },
     };
   });
   const schedule = createLayoutMeasurement(
