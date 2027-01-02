@@ -241,6 +241,69 @@ suite.define(() => {
     },
   );
 
+  it("keeps a newer offer when an older history refresh finishes", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page);
+      await chat.gateway.deferNext("chat.history");
+      await chat.finish(false);
+      await expect.poll(() => chat.composer.inputValue()).toBe(earlierText);
+      await chat.gateway.deferNext("sessions.rewind");
+      await chat.rewind(chat.firstMessage);
+      await expect
+        .poll(async () => (await chat.gateway.getRequests("sessions.rewind")).length)
+        .toBe(2);
+      await chat.composer.fill("N");
+      await chat.gateway.resolveDeferred("sessions.rewind", { editorText: firstText });
+      await chat.offer.waitFor();
+      await chat.gateway.resolveDeferred("chat.history", { messages: [], sessionId: "rewound" });
+      await page.waitForTimeout(300);
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${firstText}`);
+    });
+  });
+
+  it.each(["visible", "pending", "hidden"] as const)(
+    "drops the offer when the conversation is cleared: %s",
+    async (when) => {
+      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+        const chat = await openChatWithHeldRewind(page);
+        await chat.composer.fill("N");
+        if (when !== "pending") {
+          await chat.finish();
+          await chat.offer.waitFor();
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, otherSession);
+          await expect.poll(() => chat.offer.count()).toBe(0);
+        }
+        await chat.gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: otherSessions[1],
+          reason: "reset",
+          ts: Date.now(),
+        });
+        if (when === "visible") {
+          await page.waitForTimeout(200);
+          expect(await chat.offer.count()).toBe(1);
+        }
+        await chat.gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: rewoundSession,
+          reason: "reset",
+          ts: Date.now(),
+        });
+        if (when === "pending") {
+          await chat.finish(false);
+        }
+        if (when === "hidden") {
+          await navigateToControlUiSession(page, rewoundSession);
+        }
+        await expect.poll(() => chat.composer.inputValue()).toBe("N");
+        await expect.poll(() => chat.offer.count()).toBe(0);
+        await page.waitForTimeout(300);
+        expect(await chat.offer.count()).toBe(0);
+      });
+    },
+  );
+
   it("keeps trailing spaces in the draft when adding the message", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const chat = await openChatWithHeldRewind(page);

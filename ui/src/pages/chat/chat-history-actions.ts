@@ -218,7 +218,7 @@ export async function rewindChatHistory(
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
-  onDraftKept?: (result: SessionsRewindResult) => void,
+  onRewound?: (kept?: SessionsRewindResult) => void,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -260,7 +260,7 @@ export async function rewindChatHistory(
     };
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
-        onDraftKept?.(result);
+        onRewound?.(result);
       }
       await reload();
       return null;
@@ -274,6 +274,7 @@ export async function rewindChatHistory(
       expectedDraftRevision: loadChatComposerState(state, sessionKey, agentParams.agentId).revisions
         .committed,
     });
+    onRewound?.();
     if (!viewMatches()) {
       await reload();
       return null;

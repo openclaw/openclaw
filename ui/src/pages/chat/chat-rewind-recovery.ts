@@ -1,7 +1,10 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal } from "solid-js";
 import type { SessionsRewindResult } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
 const REWIND_PROGRESS_DELAY_MS = 500;
@@ -21,9 +24,15 @@ export type ChatRewindNotice =
 
 class ChatRewindRecoveries {
   private entries: RewindRecovery[] = [];
+  private stopEvents?: () => void;
   private readonly revision = createSignal(0, { ownedWrite: true });
 
-  begin(state: ChatPageHost, agentId: string | undefined) {
+  begin(gateway: ApplicationContext["gateway"], state: ChatPageHost, agentId: string | undefined) {
+    this.stopEvents ??= gateway.subscribeEvents((event) => {
+      if (event.event === "sessions.changed") {
+        this.retireChangedSession(gateway, event.payload);
+      }
+    });
     const { client, sessionKey } = state;
     let entry = this.find(state);
     if (!entry) {
@@ -40,16 +49,23 @@ class ChatRewindRecoveries {
       this.publish();
     }, REWIND_PROGRESS_DELAY_MS);
     this.publish();
+    let settled = false;
+    const settle = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(progress);
+      recovery.pending -= 1;
+      recovery.slow &&= recovery.pending > 0;
+      this.publish();
+    };
     return {
-      keep: (result: SessionsRewindResult | undefined) => {
-        recovery.kept = result;
+      complete: (kept?: SessionsRewindResult) => {
+        recovery.kept = kept;
+        settle();
       },
-      settle: () => {
-        clearTimeout(progress);
-        recovery.pending -= 1;
-        recovery.slow &&= recovery.pending > 0;
-        this.publish();
-      },
+      settle,
     };
   }
 
@@ -86,8 +102,31 @@ class ChatRewindRecoveries {
   }
 
   clear(): void {
+    this.stopEvents?.();
+    this.stopEvents = undefined;
     this.entries = [];
     this.publish();
+  }
+
+  private retireChangedSession(gateway: ApplicationContext["gateway"], payload: unknown): void {
+    const reason = asNullableRecord(payload)?.reason;
+    const changed = readSessionChangedEvent(payload);
+    if (!changed || (reason !== "reset" && reason !== "new" && reason !== "delete")) {
+      return;
+    }
+    const { hello } = gateway.snapshot;
+    const entries = this.entries.filter(
+      ({ sessionKey, agentId }) =>
+        !uiSessionEventMatches(
+          { hello, assistantAgentId: agentId, sessionKey },
+          changed.key,
+          changed.agentId,
+        ),
+    );
+    if (entries.length !== this.entries.length) {
+      this.entries = entries;
+      this.publish();
+    }
   }
 
   private find(state: ChatPageHost): RewindRecovery | undefined {

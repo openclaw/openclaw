@@ -671,6 +671,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       return false;
     }
     const recovery = rewindRecoveriesForPane(this.context, this.paneId).begin(
+      this.context.gateway,
       state,
       scopedAgentParamsForSession(state, state.sessionKey).agentId,
     );
@@ -680,11 +681,8 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         entryId,
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
-        recovery.keep,
+        recovery.complete,
       );
-      if (result) {
-        recovery.keep(undefined);
-      }
       return Boolean(result);
     } finally {
       recovery.settle();
@@ -708,7 +706,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       .onAttachmentsChange([...state.chatAttachments, ...attachments]);
     if (draft) {
       state.handleChatDraftChange(
-        state.chatMessage.trim() ? `${state.chatMessage}\n\n${draft}` : draft,
+        state.chatMessage ? `${state.chatMessage}\n\n${draft}` : draft,
         state.chatMentions,
       );
     }
