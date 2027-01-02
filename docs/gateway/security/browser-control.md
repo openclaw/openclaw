@@ -65,11 +65,12 @@ Setting `browser.ssrfPolicy` to anything, even `{}`, turns this off. Restricted 
 
 By default, the browser cannot open private or internal addresses directly.
 
-| Key                                                 | Default | Meaning                                                                                                 |
-| --------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` | Unset   | `true` allows private addresses. `false` blocks them and also requires every redirect to be checked.    |
-| `browser.ssrfPolicy.allowedHostnames`               | None    | Hosts to allow, including blocked names such as `localhost`. Wildcards such as `*.example.com` work.    |
-| `browser.ssrfPolicy.blockedHostnames`               | None    | Hosts to deny. These win over every allow rule. `*.example.com` does not cover `example.com`; add both. |
+| Key                                                      | Default | Meaning                                                                                                                                                                                                                                                    |
+| -------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork`      | Unset   | `true` allows private addresses. `false` blocks them and also requires every redirect to be checked.                                                                                                                                                       |
+| `browser.ssrfPolicy.allowedHostnames`                    | None    | Hosts to allow, including blocked names such as `localhost`. Wildcards such as `*.example.com` work.                                                                                                                                                       |
+| `browser.ssrfPolicy.allowWildcardHostnamePrivateNetwork` | Unset   | `true` lets wildcard `allowedHostnames` entries reach private addresses. Unset, a wildcard entry alone does not grant private-network access. Loopback, link-local, and cloud-metadata destinations stay blocked, and `blockedHostnames` still wins first. |
+| `browser.ssrfPolicy.blockedHostnames`                    | None    | Hosts to deny. These win over every allow rule. `*.example.com` does not cover `example.com`; add both.                                                                                                                                                    |
 
 `tools.web.fetch.ssrfPolicy.blockedHostnames` does the same for web fetches. The retired `allowPrivateNetwork` key is invalid; rename it to `dangerouslyAllowPrivateNetwork`.
 
