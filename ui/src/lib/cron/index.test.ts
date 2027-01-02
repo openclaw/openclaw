@@ -152,7 +152,6 @@ const requireRecord = createRequireRecord("record", "expected-label-record");
 const hiddenPolicy = {
   toolsAllow: ["read"],
   fallbacks: [],
-  allowUnsafeExternalContent: true,
   lightContext: false,
   toolsAllowIsDefault: true,
 };

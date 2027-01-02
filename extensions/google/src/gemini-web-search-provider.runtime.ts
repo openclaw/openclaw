@@ -14,7 +14,6 @@ import {
   truncateErrorDetail,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
   buildSearchCacheKey,
   buildUnsupportedSearchFilterResponse,
   MAX_SEARCH_COUNT,
@@ -29,7 +28,6 @@ import {
   resolveSearchTimeoutSeconds,
   type SearchConfigRecord,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import type { WebSearchProviderToolDefinition } from "openclaw/plugin-sdk/provider-web-search-config-contract";
@@ -492,8 +490,7 @@ export async function executeGeminiSearch(
     provider: "gemini",
     model,
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("gemini"),
-    content: wrapWebContent(result.content),
+    content: result.content,
     citations,
   };
   writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);

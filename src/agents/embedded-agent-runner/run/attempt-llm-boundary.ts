@@ -59,6 +59,7 @@ const runtimeContextDetailsSchema = z.object({
       text: z.string(),
     }),
   ),
+  labelVersion: z.int().positive().optional(),
 });
 
 export function usesEscapedRuntimeContext(sessionVersion?: number): boolean {
@@ -88,7 +89,11 @@ const runtimeContextProjections = [false, true].map((escape) =>
       const details = runtimeContextDetailsSchema.safeParse(message.details);
       if (details.success) {
         const render = (fragments: typeof details.data.fragments): AgentMessage => {
-          const projected = projectRuntimeContextFragments(fragments);
+          const projected = projectRuntimeContextFragments(
+            fragments,
+            undefined,
+            details.data.labelVersion ?? 1,
+          );
           return {
             ...message,
             content:

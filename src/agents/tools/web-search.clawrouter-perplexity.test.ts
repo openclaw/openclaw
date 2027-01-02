@@ -183,11 +183,10 @@ it.each(["native", "manifest"])(
         {
           url: row.url,
           title: expect.stringContaining(row.title),
-          snippet: expect.stringMatching(/EXTERNAL_UNTRUSTED_CONTENT[\s\S]*Untrusted fixture text/),
+          snippet: expect.stringContaining("Untrusted fixture text"),
           published: row.date,
         },
       ],
-      externalContent: { untrusted: true, wrapped: true, provider: "clawrouter" },
     });
     const body = { query: "synthetic query", max_results: 2 };
     expect(calls).toEqual([

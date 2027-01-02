@@ -127,7 +127,7 @@ limits, routing policy, and error responses.
 
     A supplied `agentId` must name a configured agent. A caller-selected `sessionKey` requires `mode: "now"`, `hooks.allowRequestSessionKey: true`, and an allowed prefix.
 
-    The agent can end the turn silently with `NO_REPLY`. Wake text is a system event, without the safety wrapping that agent hooks get. Send only a short notification you control. Route raw email, documents, or other untrusted content through an `agent` action with a restricted reader.
+    The agent can end the turn silently with `NO_REPLY`. Wake text is a system event, not an isolated email reader turn. Send only a short notification you control. Route raw email, documents, or other untrusted content through an `agent` action with a restricted reader.
 
   </Accordion>
   <Accordion title="POST /hooks/agent">
@@ -182,6 +182,6 @@ for remote calls and expose only the required path.
 - Use a dedicated hook token and a dedicated subpath; `/` is rejected.
 - Restrict `hooks.allowedAgentIds`, including the effective default-agent path.
 - Keep `hooks.allowRequestSessionKey: false` unless required; when enabled, constrain `hooks.allowedSessionKeyPrefixes`.
-- Treat external event content as data. Agent hook content is safety-wrapped by default, but wrapping does not remove tools or workspace access. Use a restricted agent for untrusted inputs and keep unsafe-content overrides disabled.
+- Treat external event content as data. Use a restricted agent for untrusted inputs.
 
 </Warning>

@@ -63,7 +63,7 @@ describe("session transcript reader facade", () => {
     );
   };
 
-  test("prepares byte, usage and taint facts without host transcript SQL", async () => {
+  test("prepares byte and usage facts without host transcript SQL", async () => {
     const events = [
       event("user", null, { role: "user", content: "question" }),
       event("answer", "user", {
@@ -74,7 +74,7 @@ describe("session transcript reader facade", () => {
       }),
     ];
     const scope = await writeTranscript("accounting", events);
-    const options = { includeByteSize: true, includeUsage: true, includeTurnTaint: true };
+    const options = { includeByteSize: true, includeUsage: true };
     await readAccounting(scope, options);
     const hostSql = observeHostDataSql();
     const result = await readAccounting(scope, options).finally(() => hostSql.restore());
@@ -85,7 +85,6 @@ describe("session transcript reader facade", () => {
         0,
       ),
       eventCount: 2,
-      turnTainted: true,
       usage: { promptTokens: 200, outputTokens: 7, trailingMessages: [] },
     });
   });

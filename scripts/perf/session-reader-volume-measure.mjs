@@ -221,7 +221,6 @@ if (values.flow === "repeat") {
                 readSessionTranscriptAccountingFromProjection(projection, {
                   includeByteSize: true,
                   includeUsage: true,
-                  includeTurnTaint: true,
                 }),
               ),
         );

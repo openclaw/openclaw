@@ -279,7 +279,7 @@ it("does not commit an async fragment when a listener changes an ordinary update
   expect(events.some((event) => event.type === "tool_execution_start")).toBe(false);
 });
 
-it("transfers the detached async prefix directly to persistence preparation", async () => {
+it("commits the detached async prefix directly", async () => {
   const lookup = call("lookup");
   const source = assistant([lookup], "stop", "response-lookup");
   const clone = globalThis.structuredClone;
@@ -290,7 +290,6 @@ it("transfers the detached async prefix directly to persistence preparation", as
     return result;
   });
   onTestFinished(() => cloneSpy.mockRestore());
-  const prepared: AssistantMessage[] = [];
   const emitted: AgentEvent[] = [];
   const executed: AssistantMessage[] = [];
   await streamAgentResponse(
@@ -309,15 +308,6 @@ it("transfers the detached async prefix directly to persistence preparation", as
         terminate: false,
       };
     },
-    (message) => {
-      prepared.push(message);
-      if (message.stopReason === "toolUse") {
-        Object.freeze(message.content[0]);
-        Object.freeze(message.content);
-        Object.freeze(message);
-      }
-      return message;
-    },
     () => ({
       async *[Symbol.asyncIterator]() {
         yield { type: "start", partial: source } as const;
@@ -333,6 +323,9 @@ it("transfers the detached async prefix directly to persistence preparation", as
       },
       result: async () => source,
     }),
+  );
+  const prepared = emitted.flatMap((event) =>
+    event.type === "message_end" && event.message.role === "assistant" ? [event.message] : [],
   );
   expect(detached).toHaveLength(1);
   expect(prepared[0]).toBe(detached[0]);

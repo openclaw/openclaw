@@ -49,14 +49,13 @@ struct ChatSourcePreviewTests {
         #expect(result.map(\.url.absoluteString) == [self.second])
     }
 
-    @Test func `failures mismatched tool identity and unproven payloads are excluded`() throws {
+    @Test func `failures and mismatched tool identity are excluded`() throws {
         let answer = self.answer("[source](\(self.first))")
         let payload = self.searchPayload([self.row(self.first)])
         let cases: [[OpenClawChatMessage]] = [
             [self.tool(payload, name: "web_search", error: true)],
             [self.tool(payload, name: "exec")],
             [self.call("web_fetch"), self.tool(payload, name: "web_search")],
-            [self.tool(["kind": "results", "results": [self.row(self.first)]], name: "web_search")],
             [self.fetch(self.first, final: self.first, status: 403)],
             [self.tool(payload, name: "web_search", run: "other-run")],
         ]
@@ -100,16 +99,36 @@ struct ChatSourcePreviewTests {
         #expect(result.first?.excerptKind == .page)
     }
 
+    private let savedOutput = "/tmp/openclaw-web-fetch-\(String(repeating: "x", count: 60)).txt"
+
+    @Test func `a spill footer is cut only when it names the saved file`() {
+        let answer = self.answer("[source](\(self.first))")
+        let prose = "This recorded page paragraph describes the coastal walking trail and its sheltered picnic spots."
+        let quoted = "[Full output: " + Array(repeating: "ordinary words", count: 6).joined(separator: " ") + "]"
+        func excerpt(_ text: String, spill: String?) -> String? {
+            var projector = ChatSourcePreviewProjector()
+            return (projector.project([
+                self.fetch(self.first, final: self.first, text: text, spill: spill),
+                answer,
+            ])[answer.id] ?? []).first?.excerpt
+        }
+        #expect(excerpt("# Heading\n\n\(prose)", spill: self.savedOutput) == prose)
+        #expect(excerpt(quoted, spill: nil) == quoted)
+        #expect(excerpt("# Heading\n\n[Full output: \(self.savedOutput)]", spill: self.savedOutput) == nil)
+    }
+
     @Test func `page headings and provider answers never masquerade as recorded excerpts`() {
         let answer = self.answer("[source](\(self.first))")
         var projector = ChatSourcePreviewProjector()
         let result = projector.project([
             self.tool([
-                "kind": "answer", "externalContent": self.external("web_search"),
-                "answer": self.wrap("Combined answer", name: "web_search"),
+                "kind": "answer", "answer": "Combined answer",
                 "citations": [self.row(self.first)],
             ], name: "web_search"),
-            self.fetch(self.first, final: self.first, text: "# Heading\n\n- Navigation\n- More navigation"),
+            self.fetch(
+                self.first, final: self.first,
+                text: "# Heading\n\n- Navigation\n- More navigation\n\n[Full output: \(self.savedOutput)]",
+                spill: self.savedOutput),
             answer,
         ])[answer.id] ?? []
         #expect(result.count == 1)
@@ -334,7 +353,7 @@ struct ChatSourcePreviewTests {
         #expect((projector.project([answer, inline])[answer.id] ?? []).isEmpty)
     }
 
-    @Test func `unfinished replies never become previews and unframed or whole-framed fields are read`() throws {
+    @Test func `unfinished replies never become previews and legacy whole-framed fields are read`() throws {
         let commentary = OpenClawChatMessage(
             role: "assistant",
             content: [.init(type: "text", text: "[source](\(self.first))", mimeType: nil, fileName: nil, content: nil)],
@@ -541,7 +560,7 @@ struct ChatSourcePreviewTests {
     }
 
     private func searchPayload(_ rows: [[String: Any]]) -> [String: Any] {
-        ["kind": "results", "results": rows, "externalContent": self.external("web_search")]
+        ["kind": "results", "results": rows]
     }
 
     private func row(
@@ -549,21 +568,18 @@ struct ChatSourcePreviewTests {
         title: String = "Source title",
         snippet: String = "Recorded snippet") -> [String: Any]
     {
-        ["url": url, "title": self.wrap(title, name: "web_search"), "snippet": self.wrap(snippet, name: "web_search")]
+        ["url": url, "title": title, "snippet": snippet]
     }
 
     private func fetch(
         _ url: String, final: String, status: Int = 200, title: String = "Page title",
-        text: String = "") -> OpenClawChatMessage
+        text: String = "", spill: String? = nil) -> OpenClawChatMessage
     {
-        self.tool([
-            "url": url, "finalUrl": final, "status": status, "externalContent": self.external("web_fetch"),
-            "title": self.wrap(title, name: "web_fetch"), "text": self.wrap(text, name: "web_fetch"),
-        ], name: "web_fetch")
-    }
-
-    private func external(_ name: String) -> [String: Any] {
-        ["source": name, "untrusted": true, "wrapped": true]
+        var payload: [String: Any] = [
+            "url": url, "finalUrl": final, "status": status, "title": title, "text": text,
+        ]
+        if let spill { payload["spill"] = ["path": spill] }
+        return self.tool(payload, name: "web_fetch")
     }
 
     private func wrap(_ text: String, name: String) -> String {

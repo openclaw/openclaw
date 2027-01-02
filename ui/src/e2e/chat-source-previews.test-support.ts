@@ -1,5 +1,3 @@
-import { wrapWebContent } from "../../../src/security/external-content.js";
-
 export const sourcePreviewFixture = {
   sessionKey: "agent:main:dashboard:source-previews",
   runId: "source-preview-research",
@@ -36,37 +34,29 @@ export function sourcePreviewHistory(sessionUrl: string) {
     kind: "results",
     query: "weekend cycling checklist and weather",
     results: [
-      { title: wrapWebContent(fixture.checklistTitle, "web_search"), url: fixture.checklistUrl },
+      { title: fixture.checklistTitle, url: fixture.checklistUrl },
       {
-        title: wrapWebContent(fixture.forecastTitle, "web_search"),
+        title: fixture.forecastTitle,
         url: fixture.forecastUrl,
-        snippet: wrapWebContent(
-          "A light headwind on Saturday, with rain arriving on Sunday afternoon.",
-          "web_search",
-        ),
+        snippet: "A light headwind on Saturday, with rain arriving on Sunday afternoon.",
       },
       {
-        title: wrapWebContent("City bike rentals", "web_search"),
+        title: "City bike rentals",
         url: "https://rentals.example.com/",
       },
-      { title: wrapWebContent("Trip planning session", "web_search"), url: sessionUrl },
+      { title: "Trip planning session", url: sessionUrl },
       {
-        title: wrapWebContent("Route planner issue", "web_search"),
+        title: "Route planner issue",
         url: "https://github.com/example/route-planner/issues/42",
       },
     ],
-    externalContent: { untrusted: true, source: "web_search", wrapped: true },
   };
   const page = {
     url: fixture.checklistUrl,
     finalUrl: fixture.checklistUrl,
-    title: wrapWebContent(fixture.checklistTitle, "web_fetch"),
-    text: wrapWebContent(
-      "Bring a spare tube, tire levers, a pump, front and rear lights, and a waterproof layer. Carry enough water for the route.",
-      "web_fetch",
-    ),
+    title: fixture.checklistTitle,
+    text: "Bring a spare tube, tire levers, a pump, front and rear lights, and a waterproof layer. Carry enough water for the route.",
     status: 200,
-    externalContent: { untrusted: true, source: "web_fetch", wrapped: true },
   };
   return [
     message(1, "user", "Help me pack for a weekend bike trip."),

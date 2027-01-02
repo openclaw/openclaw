@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { resolveAgentPluginBundleResponse } from "../../scripts/e2e/lib/agent-plugin-bundle-response.mjs";
-import { wrapExternalContent } from "../../src/security/external-content.js";
 
 const target = {
   id: "mcp:discovered:weather",
@@ -34,10 +33,7 @@ function request(completed = rounds()) {
       {
         type: "function_call_output",
         call_id: `call_${index}`,
-        output: wrapExternalContent(
-          typeof round.value === "string" ? round.value : JSON.stringify(round.value),
-          { source: "api" },
-        ),
+        output: typeof round.value === "string" ? round.value : JSON.stringify(round.value),
       },
     ]),
   ];
@@ -121,7 +117,6 @@ describe("Agent Plugins bundle mock response", () => {
   });
 
   it.each<[string, (body: ReturnType<typeof request>) => void]>([
-    ["unframed output", ({ input }) => Object.assign(input[6]!, { output: probeText })],
     ["missing output", ({ input }) => delete input[6]!.output],
     [
       "description issued before search completion",
@@ -137,16 +132,6 @@ describe("Agent Plugins bundle mock response", () => {
       },
     ],
     ["outer error", ({ input }) => Object.assign(input[6]!, { isError: true })],
-    [
-      "mismatched external boundary",
-      (body) => {
-        body.input[6]!.output = String(body.input[6]!.output).replace(
-          /END_EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9])/u,
-          (_match, digit: string) =>
-            `END_EXTERNAL_UNTRUSTED_CONTENT id="${digit === "0" ? "1" : "0"}`,
-        );
-      },
-    ],
   ])("rejects %s", (_label, corrupt) => {
     const body = request();
     corrupt(body);

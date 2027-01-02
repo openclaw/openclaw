@@ -247,10 +247,13 @@ it.each<[string, unknown, string, unknown]>([
   expect(migratePath(path, value).raw).toHaveProperty(canonical, expected);
 });
 
-it.each(["tui", "commands.modelsWrite", "tools.media.asyncCompletion"])(
-  "strips dead key %s",
-  (path) => expect(migratePath(path, true).raw).not.toHaveProperty(path),
-);
+it.each([
+  "tui",
+  "commands.modelsWrite",
+  "tools.media.asyncCompletion",
+  "hooks.gmail.allowUnsafeExternalContent",
+  "hooks.mappings.0.allowUnsafeExternalContent",
+])("strips dead key %s", (path) => expect(migratePath(path, true).raw).not.toHaveProperty(path));
 
 it("keeps evidence mismatches while stripping canonical conflict aliases", () => {
   const preserved = {

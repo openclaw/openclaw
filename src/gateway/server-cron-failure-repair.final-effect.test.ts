@@ -270,7 +270,7 @@ it.for(Object.keys(ownedOutcomes) as Array<keyof typeof ownedOutcomes>)(
       timeoutMs: 60_000,
       agentId: "main",
       sessionKey: SESSION,
-      message: "Automation repair request from the scheduler, not a user message.",
+      message: "Automation repair request.",
     });
     await repaired;
 

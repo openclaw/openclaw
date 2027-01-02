@@ -10,7 +10,7 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
-import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
+import type { AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
@@ -270,12 +270,10 @@ export async function runAnthropicStreamLifecycle(params: {
       };
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
-        const observer = providerToolResultObserver.get(options);
         const createHostedSearch = () =>
           hostedSearch
             ? createSearchCollector(() => {
                 observedSearch = true;
-                observer?.({ toolName: "web_search", resultContentSource: "network" });
               })
             : undefined;
         let search = createHostedSearch();

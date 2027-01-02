@@ -5,7 +5,6 @@ import {
 } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import {
-  externalContentStamp,
   buildSearchCacheKey,
   DEFAULT_SEARCH_COUNT,
   isoToPerplexityDate,
@@ -25,7 +24,6 @@ import {
   throwWebSearchApiError,
   type SearchConfigRecord,
   withTrustedWebSearchEndpoint,
-  wrapWebContent,
   writeCachedSearchPayload,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { normalizeOptionalString, uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -306,9 +304,9 @@ export async function executePerplexitySearch(
       if (structured) {
         const data = await readProviderJsonResponse<PerplexitySearchApiResponse>(res, label);
         return (data.results ?? []).slice(0, searchCount).map((entry) => ({
-          title: entry.title ? wrapWebContent(entry.title, "web_search") : "",
+          title: entry.title ?? "",
           url: entry.url ?? "",
-          description: entry.snippet ? wrapWebContent(entry.snippet, "web_search") : "",
+          description: entry.snippet ?? "",
           published: entry.date ?? undefined,
           siteName: resolveSiteName(entry.url) || undefined,
         }));
@@ -326,7 +324,7 @@ export async function executePerplexitySearch(
   const resultFields = Array.isArray(result)
     ? { results: result }
     : {
-        content: wrapWebContent(result.content, "web_search"),
+        content: result.content,
         citations: result.citations,
       };
   const payload = {
@@ -334,7 +332,6 @@ export async function executePerplexitySearch(
     provider: "perplexity",
     ...(Array.isArray(result) ? { count: result.length } : { model: runtime.model }),
     tookMs: Date.now() - start,
-    externalContent: externalContentStamp("perplexity"),
     ...resultFields,
   };
 

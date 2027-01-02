@@ -488,13 +488,9 @@ describe("gateway hook early-failure recovery", () => {
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(config));
       const onStart = queueHookRunner();
       const { dispatcher, logHooks } = createPluginHookDispatcher({ admissionTimeoutMs: 100 });
-      const unsafePluginTurn = {
-        ...pluginHookTurn,
-        allowUnsafeExternalContent: true,
-        sessionMode: "persistent",
-      };
+      const persistentPluginTurn = { ...pluginHookTurn, sessionMode: "persistent" };
 
-      const result = await dispatcher.dispatchHookAgentTurn(unsafePluginTurn, "imap");
+      const result = await dispatcher.dispatchHookAgentTurn(persistentPluginTurn, "imap");
       applyGatewayLaneConcurrency(resolveGatewayLaneConcurrency(createConfig(false)));
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
@@ -513,7 +509,6 @@ describe("gateway hook early-failure recovery", () => {
               kind: "agentTurn",
               message: pluginHookTurn.message,
               externalContentSource: "email",
-              allowUnsafeExternalContent: undefined,
             }),
             delivery: { mode: "none" },
           }),

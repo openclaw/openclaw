@@ -173,20 +173,14 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
     }
     delete next.input;
   }
-  if (
-    "allowUnsafeExternalContent" in next &&
-    typeof next.allowUnsafeExternalContent !== "boolean"
-  ) {
-    if (authoredKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
-      throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
-    }
-    delete next.allowUnsafeExternalContent;
-  }
   if (!("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)) {
     next.kind = "agentTurn";
     next.message = next.text;
   }
   const kind = next.kind;
+  if (authored || kind !== "agentTurn" || typeof next.allowUnsafeExternalContent !== "boolean") {
+    delete next.allowUnsafeExternalContent;
+  }
   if (kind === "systemEvent" || kind === "agentTurn" || kind === "command" || kind === "script") {
     if (kind !== "systemEvent") {
       delete next.text;
@@ -207,7 +201,6 @@ export function normalizeCronPayload(payload: UnknownRecord, authored = false): 
       delete next.lightContext;
       delete next.skipIfScratchEmpty;
       delete next.includeReasoning;
-      delete next.allowUnsafeExternalContent;
     }
     if (kind !== "command") {
       delete next.argv;

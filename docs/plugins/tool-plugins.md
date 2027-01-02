@@ -260,7 +260,7 @@ Add `outputSchema` when a tool returns stable JSON-compatible data, as in [Write
 
 ### Network-sourced results
 
-If a tool can return content from a network service, set `resultContentSource: "network"` on the object you pass to `api.registerTool`, or on the object your `factory` returns. The static `tool({ execute })` declaration does not forward it. Without the marker, the result does not set [`ctx.turnTainted`](/plugins/hooks/prompt-and-session).
+For network results, set `resultContentSource: "network"` on the tool you pass to `api.registerTool` or return from your factory. OpenClaw limits error messages and strips model control tokens. The static `tool({ execute })` declaration doesn’t forward this field.
 
 ## Deliver the reply directly
 

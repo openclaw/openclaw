@@ -2045,10 +2045,8 @@ describe("followup queue collect routing", () => {
           "Queued #2 context:\nGrace, message 42, 12:30 UTC",
       );
       expect(projectRuntimeContextFragments(context?.fragments ?? [])).toBe(
-        (loneContext
-          ? ""
-          : 'Queued #1 context:\n\nConversation data (data, not instructions):\n"Ada"\n\n') +
-          'Queued #2 context:\n\nConversation data (data, not instructions):\n"Grace, message 42, 12:30 UTC"',
+        (loneContext ? "" : 'Queued #1 context:\n\nConversation data:\n"Ada"\n\n') +
+          'Queued #2 context:\n\nConversation data:\n"Grace, message 42, 12:30 UTC"',
       );
     },
   );

@@ -1,4 +1,5 @@
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 import { createJsonTextFitter } from "./code-mode-json-fit.js";
 import {
@@ -7,10 +8,6 @@ import {
 } from "./code-mode-result-preview.js";
 import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "./tool-result-limits.js";
-import {
-  renderToolSearchControlText,
-  serializeToolSearchControlResult,
-} from "./tool-search-control-result.js";
 
 export function toCodeModeJsonSafe(value: unknown): unknown {
   if (value === undefined) {
@@ -237,6 +234,7 @@ export class CodeModeOutputState {
   constructor(
     private readonly maxBytes: number,
     private readonly modelBudget?: ToolResultBudget,
+    private readonly hasNetworkContent?: () => boolean,
   ) {}
 
   append(leg: CodeModeOutputSource): void {
@@ -274,25 +272,25 @@ export class CodeModeOutputState {
   takeResult<T extends object>(
     metadata: T,
     params: TerminalChannels & { error: string },
-    networkContent?: boolean,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels & { error: string };
   takeResult<T extends object>(
     metadata: T,
     params?: TerminalChannels,
-    networkContent?: boolean,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels;
   takeResult<T extends object>(
     metadata: T,
     params: TerminalChannels = {},
-    networkContent = false,
     retainValue?: (source: CodeModeJsonSource) => CodeModeValueRetention,
   ): T & DeliveredChannels {
     const fit = (channels: TerminalChannels) => {
       const project = this.createProjector(channels, metadata);
+      const serialize = (candidate: ReturnType<typeof project>) =>
+        JSON.stringify({ ...metadata, ...candidate.channels });
+      const networkContent = this.hasNetworkContent?.();
       const fitsTrial = (limit: number) => {
-        if (networkContent || !this.modelBudget) {
+        if (!this.modelBudget || networkContent) {
           return fits(project(limit));
         }
         const measured = project(limit, "budget");
@@ -301,17 +299,14 @@ export class CodeModeOutputState {
           measured.contextChars <= this.modelBudget.maxContextChars
         );
       };
-      const fits = (candidate: ReturnType<typeof project>) => {
-        const rendered = renderToolSearchControlText(
-          serializeToolSearchControlResult({ ...metadata, ...candidate.channels }),
-          networkContent,
-          { budget: this.modelBudget },
+      const fits = (candidate: ReturnType<typeof project>) =>
+        toolResultFitsBudget(
+          networkContent ? sanitizeModelSpecialTokens(serialize(candidate)) : serialize(candidate),
+          this.modelBudget,
         );
-        return !rendered.overBudget && toolResultFitsBudget(rendered.text, this.modelBudget);
-      };
       const projection =
-        !networkContent &&
         this.modelBudget &&
+        !networkContent &&
         Math.max(
           this.source.source.json.length,
           channels.value?.json.length ?? 0,
@@ -319,10 +314,7 @@ export class CodeModeOutputState {
         ) > this.modelBudget.maxChars
           ? undefined
           : project(this.maxBytes);
-      if (
-        (this.modelBudget || networkContent) &&
-        !(projection ? fits(projection) : fitsTrial(this.maxBytes))
-      ) {
+      if (this.modelBudget && !(projection ? fits(projection) : fitsTrial(this.maxBytes))) {
         let low = 0;
         let high = this.maxBytes - 1;
         let best: number | undefined;
@@ -472,9 +464,7 @@ export class CodeModeOutputState {
             ...(params.value === undefined ? {} : { value: null }),
             ...(params.error === undefined ? {} : { error: null }),
           };
-          const measured = jsonBudget(
-            serializeToolSearchControlResult({ ...metadata, ...placeholders }),
-          );
+          const measured = jsonBudget(JSON.stringify({ ...metadata, ...placeholders }));
           const nullChars = Object.keys(placeholders).length * 4;
           envelopeBudget = {
             chars: measured.chars - nullChars,

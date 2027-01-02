@@ -335,7 +335,6 @@ read_when:
     - Use a dedicated `hooks.token`; do not reuse active Gateway auth secrets (`gateway.auth.token` / `OPENCLAW_GATEWAY_TOKEN` or `gateway.auth.password` / `OPENCLAW_GATEWAY_PASSWORD`).
     - Send the token in a header (`Authorization: Bearer ...` or `x-openclaw-token`). Tokens in the query string are rejected.
     - `hooks.path` cannot be `/`. Use a subpath such as `/hooks`.
-    - Keep `hooks.gmail.allowUnsafeExternalContent` and `hooks.mappings[].allowUnsafeExternalContent` off except for short, contained debugging.
     - If you enable `hooks.allowRequestSessionKey`, also set `hooks.allowedSessionKeyPrefixes` to limit which sessions a caller can choose.
     - Keep hook sessions isolated unless you need durable context.
     - For agents driven by hooks, use a strong modern model, a strict tool policy, and sandboxing where possible.

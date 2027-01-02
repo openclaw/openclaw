@@ -203,7 +203,6 @@ function seedCronJobs(db: DatabaseSync, count: number): void {
         message: `Benchmark payload ${i}`,
         model: "openai/gpt-5.6-luna",
         timeoutSeconds: 60,
-        allowUnsafeExternalContent: false,
         lightContext: true,
       },
       delivery: {

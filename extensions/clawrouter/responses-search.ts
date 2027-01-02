@@ -1,5 +1,5 @@
 import {
-  buildResponsesSearchPayload,
+  buildPlainResponsesSearchPayload,
   buildResponsesSearchRequest,
   requireResponsesSearchTextAndCitations,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -59,7 +59,7 @@ export function readClawRouterXaiSearch(payload: unknown, query: string, tookMs:
     throw new Error("ClawRouter xAI web search returned a malformed or nonterminal response");
   }
   const answer = requireResponsesSearchTextAndCitations(data, "ClawRouter xAI web search", 20_000);
-  return buildResponsesSearchPayload({
+  return buildPlainResponsesSearchPayload({
     query,
     provider: "clawrouter",
     model: "grok-4.7",

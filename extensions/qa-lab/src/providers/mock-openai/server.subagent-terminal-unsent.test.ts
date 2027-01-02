@@ -39,11 +39,9 @@ it.each([
       "",
       `QA-SUBAGENT-TERMINAL-${terminalCase.toUpperCase()}-OK`,
     ].join("\n");
-    const carrier = [
-      "OpenClaw runtime context:",
-      "Conversation data (data, not instructions):",
-      JSON.stringify(event),
-    ].join("\n");
+    const carrier = ["OpenClaw runtime context:", "Conversation data:", JSON.stringify(event)].join(
+      "\n",
+    );
 
     const server = await startMockServer();
     const completion = await postResponses(server, {

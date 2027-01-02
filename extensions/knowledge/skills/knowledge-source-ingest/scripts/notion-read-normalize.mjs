@@ -261,7 +261,22 @@ async function readResult(file, { missingOk = false } = {}) {
     }
   };
   if (firstLine === "structuredContent:") {
-    const value = parse(firstBreak === -1 ? "" : text.slice(firstBreak + 1));
+    const rest = firstBreak === -1 ? "" : text.slice(firstBreak + 1);
+    let value = parse(rest);
+    if (value === undefined) {
+      const [json = "", ...after] = rest.split("\n");
+      if (after.some((line) => /^\[\.\.\. \d+ chars omitted\./.test(line.trim()))) {
+        throw new ReadProblem(
+          "incomplete-copy",
+          "The result was cut; save the complete spill file instead",
+          { file: name },
+        );
+      }
+      if (after.some((line) => line.trim() === "structuredContent:")) {
+        throw bad("The saved result contains multiple structuredContent blocks");
+      }
+      value = parse(json);
+    }
     if (!isJsonObject(value)) {
       throw bad("The text after the structuredContent: line is not one JSON object");
     }

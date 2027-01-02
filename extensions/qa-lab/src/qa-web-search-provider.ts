@@ -3,7 +3,6 @@ import {
   readPositiveIntegerParam,
   readStringParam,
   resolveSiteName,
-  wrapWebContent,
   type WebSearchProviderPlugin,
 } from "openclaw/plugin-sdk/provider-web-search";
 import {
@@ -34,12 +33,9 @@ const QaLabWebSearchSchema = {
 function buildQaLabSearchResult(query: string, index: number) {
   const url = `https://docs.openclaw.ai/qa-lab/search-fixture/${index + 1}`;
   return {
-    title: wrapWebContent(`QA Lab search fixture result ${index + 1}`, "web_search"),
+    title: `QA Lab search fixture result ${index + 1}`,
     url,
-    description: wrapWebContent(
-      `Deterministic QA Lab web_search result for query: ${query}`,
-      "web_search",
-    ),
+    description: `Deterministic QA Lab web_search result for query: ${query}`,
     siteName: resolveSiteName(url) || "docs.openclaw.ai",
   };
 }

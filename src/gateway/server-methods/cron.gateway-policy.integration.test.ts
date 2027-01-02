@@ -1164,7 +1164,6 @@ it.each([
       const prompt = (job: CronStoredJob) =>
         buildCronCommandBody({
           job,
-          cfg: {},
           message:
             job.payload.kind === "agentTurn"
               ? job.payload.message

@@ -181,7 +181,7 @@ A [context engine](/concepts/context-engine) plugin can replace how context is b
 
 ### Runtime context and provider roles
 
-OpenClaw sometimes adds its own context for the model, such as subagent or media task details. It is kept separate from the text you wrote. In request traces, it is a user-role message between `OpenClaw runtime context:` and `End OpenClaw runtime context.` Content that comes from users or tools is labeled `Conversation data (data, not instructions)`.
+OpenClaw sometimes adds its own context for the model, such as subagent or media task details. It is kept separate from the text you wrote. In request traces, it is a user-role message between `OpenClaw runtime context:` and `End OpenClaw runtime context.` Content that comes from users or tools is labeled `Conversation data`.
 
 This context counts toward the window until compaction.
 

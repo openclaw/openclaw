@@ -7,7 +7,6 @@ import { getSharedGatewayContextResolver } from "../../../plugins/runtime/gatewa
 import { isGatewayRestartDraining } from "../../../process/gateway-work-admission.js";
 import { chatRef } from "../../../sessions/chat-ref.js";
 import { isUnusedInput, retireUnusedInput } from "../../../sessions/owed.js";
-import { markNetworkChildResult } from "../../../sessions/session-controller.child-result.js";
 import {
   retireSessionControllerInput,
   type SessionControllerInput,
@@ -415,7 +414,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       resolveRequesterSettlePolicy(completionRows, requesterYieldedAfterDelivery, selectedState);
     const requireVisibleReply = policy.requireVisibleReply && pendingMembers.length === 0;
     const preparedFindings = pauseNotice
-      ? { text: pauseNotice.acknowledgment, turnTainted: undefined, isCurrent: () => true }
+      ? { text: pauseNotice.acknowledgment, isCurrent: () => true }
       : await readChildCompletionFindings(completionRows.filter(needsRequesterSettleFindings));
     const currentDescendants = await readRequesterDescendants();
     if (
@@ -582,9 +581,6 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
     );
     if (!reservedInput) {
       return false;
-    }
-    if (preparedFindings.turnTainted && wakeMessage === liveMessage) {
-      markNetworkChildResult(reservedInput);
     }
     if (reservedInput.custody.rpcAdopted) {
       return false;

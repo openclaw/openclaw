@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { getInternalToolResultContentSource } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { MEMORY_SEARCH_DEADLINE_CONTROL } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import type {
@@ -184,13 +183,11 @@ describe("memory_search real manager", () => {
         }),
       ],
     });
-    expect(getInternalToolResultContentSource(result)).toBe("untrusted-memory");
     const read = await createMemoryGetTool({ config: cfg, agentId: "main" })!.execute(
       "retained-read",
       { path: relativePath },
     );
     expect(read.details).toMatchObject({ status: "ok", text });
-    expect(getInternalToolResultContentSource(read)).toBeUndefined();
     expect(await fs.readFile(path.join(fixture.paths.workspace, relativePath), "utf8")).toBe(text);
   });
 

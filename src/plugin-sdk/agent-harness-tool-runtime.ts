@@ -68,15 +68,13 @@ export {
 export {
   acknowledgeInternalToolResult,
   copyInternalToolResultState,
-  getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 
-export {
-  isActiveTurnTainted,
-  messageTaintsTurn,
-  withAssistantTurnTaint,
-  withToolResultContentSource,
-} from "../../packages/agent-core/src/turn-taint.js";
+export const getInternalToolResultContentSource = (_result: unknown): undefined => undefined;
+export const isActiveTurnTainted = (_messages: readonly unknown[]): boolean => false;
+export const messageTaintsTurn = (_message: unknown): boolean => false;
+export const withAssistantTurnTaint = <T>(message: T, _tainted: boolean): T => message;
+export const withToolResultContentSource = <T>(message: T, _source: unknown): T => message;
 
 type OpenClawCodingToolsOptions = NonNullable<
   Parameters<typeof import("./agent-harness.js").createOpenClawCodingToolsAsync>[0]

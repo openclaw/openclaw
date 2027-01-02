@@ -364,7 +364,6 @@ function persistCliNativeReply(
           interim: true as const,
           phase: reply.phase,
         }),
-    tainted: reply.tainted,
     timestamp: reply.timestamp,
   });
 }
@@ -384,7 +383,6 @@ export async function persistCliAssistantTranscript(params: {
   phase?: "commentary";
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
-  tainted?: boolean;
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
 }): Promise<CliAssistantSave> {
@@ -514,12 +512,11 @@ export async function persistCliAssistantTranscript(params: {
   try {
     const message: CliAssistantRow = {
       idempotencyKey,
-      ...(nativeMetadata || params.contextHandoff || params.tainted
+      ...(nativeMetadata || params.contextHandoff
         ? {
             __openclaw: {
               ...nativeMetadata,
               ...(params.contextHandoff && { contextHandoff: params.contextHandoff }),
-              ...(params.tainted && { turnTainted: true }),
             },
           }
         : {}),

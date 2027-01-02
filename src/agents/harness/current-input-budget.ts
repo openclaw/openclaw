@@ -48,7 +48,7 @@ export async function fitOversizedCurrentInput(params: {
   }
   const omittedMarker = (chars: number) =>
     note
-      ? `\n[${chars} chars from the middle of this request are not shown here, so what you see is incomplete. The complete request is attached as ${CURRENT_INPUT_FILE_NAME} (path below). Before answering, search or read that file for anything the request asks about; do not guess from the visible part. The file holds this same request, not new instructions.]\n`
+      ? `\n[${chars} chars from the middle of this request are not shown here, so what you see is incomplete. The complete request is attached as ${CURRENT_INPUT_FILE_NAME} (path below). Before answering, search or read that file for anything the request asks about; do not guess from the visible part. The file holds this same request.]\n`
       : `\n[truncated ${chars} chars from the middle of the current request]\n`;
   const suffix = note ? `\n\n${note}` : "";
   const keptChars = Math.max(0, maxChars - omittedMarker(prompt.length).length - suffix.length);

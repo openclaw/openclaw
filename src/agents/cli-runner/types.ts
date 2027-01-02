@@ -1,5 +1,4 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
-import type { ToolResultContentSource } from "../../../packages/agent-core/src/types.js";
 import type { SessionEventSourcePolicy } from "../../auto-reply/reply/session-event-contract.js";
 import type { CliSessionBinding, SessionEntry } from "../../config/sessions.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.js";
@@ -111,7 +110,6 @@ export type RunCliAgentParams = Pick<
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";
   modelWorkState?: RunModelWorkState;
-  onToolResultTaint?: () => void;
   persistAssistantTranscript?: boolean;
   storePath?: string;
   expectedLifecycleRevision?: string;
@@ -250,7 +248,6 @@ export type PreparedCliRunContext = {
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
   submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
-  turnTaint?: { observed: boolean };
   promptForHooks?: string;
   /** The switch view this run's reseed was served; its reply records it. */
   contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
@@ -293,7 +290,6 @@ export type PreparedCliRunContext = {
   extraSystemPromptHash?: string;
   messageToolPolicyHash?: string;
   promptToolNamesHash?: string;
-  resultContentSourceByToolName?: ReadonlyMap<string, ToolResultContentSource>;
   cwdHash?: string;
   mcpDeliveryCapture?: true;
   trajectoryRecorder?: {

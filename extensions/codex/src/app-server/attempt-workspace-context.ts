@@ -260,7 +260,7 @@ function renderCodexWorkspaceMemoryInstructions(params: {
       [
         "## OpenClaw Workspace Memory",
         "",
-        `MEMORY.md exists in the active agent workspace as a memory file, not an instruction file. OpenClaw does not paste its contents into native Codex turns; use ${toolNames.join(" or ")} when durable memory is relevant and the tools are available.`,
+        `MEMORY.md exists in the active agent workspace as a memory file. OpenClaw does not paste its contents into native Codex turns; use ${toolNames.join(" or ")} when durable memory is relevant and the tools are available.`,
         "",
         ...params.files.map((file) => `- ${file.path}`),
       ]

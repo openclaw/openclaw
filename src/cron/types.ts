@@ -16,7 +16,7 @@ import type { ChannelId } from "../channels/plugins/types.public.js";
 import type { SessionCreatedActor } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
-import type { HookExternalContentSource } from "../security/external-content.js";
+import type { HookExternalContentSource } from "../security/external-content-source.js";
 import type { AutomationChecks } from "./automation-checks-schema.js";
 import type { CronCompletionStatus } from "./completion-status.js";
 import type {

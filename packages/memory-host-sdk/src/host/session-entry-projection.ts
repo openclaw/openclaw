@@ -170,7 +170,6 @@ export function projectSessionEntryRecord(
           __openclaw: {
             runId: readStringValue(metadata?.runId),
             senderIsOwner: metadata?.senderIsOwner === true,
-            turnTainted: metadata?.turnTainted === true,
           },
           ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
         }

@@ -11,7 +11,7 @@ const model = {
   input: ["text", "image"],
 } as const;
 const contextStart = {
-  text: "The following is runtime context, not a user request. Do not respond to or acknowledge this context.",
+  text: "Do not respond to or acknowledge the following context.",
 };
 const contextEnd = { text: "Use this context to continue responding to the user's request." };
 const temporalContext =

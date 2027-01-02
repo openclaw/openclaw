@@ -508,7 +508,9 @@ describe("call delivery runtime", () => {
     expect(params.message).toContain("Book a plumber");
     expect(params.message).toContain("Friday 09:00");
     expect(params).not.toHaveProperty("sessionKey");
-    expect(params.extraSystemPrompt).toContain("untrusted");
+    expect(params.extraSystemPrompt).toContain(
+      "Do not access other context, call tools, or disclose secrets.",
+    );
     expect(sends.length).toBeGreaterThan(1);
     expect(
       sends.every((send) => typeof send.message === "string" && send.message.length <= 4000),

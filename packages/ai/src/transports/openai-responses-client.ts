@@ -7,7 +7,6 @@ import {
   codeModeToolSurfaceObserver,
   providerRequestObservation,
   providerSnapshotText,
-  providerToolResultObserver,
 } from "../provider-options.js";
 import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
@@ -624,7 +623,6 @@ function createResponsesTransportExecutor(config: {
               }),
               asyncToolExecution: asyncTools,
               getResponseHeaders: () => responseHeaders,
-              onProviderToolResult: providerToolResultObserver.get(options),
               requestObservation,
               projectSnapshotText: providerSnapshotText.get(options),
               ...responseModelTracker.terminalOptions,

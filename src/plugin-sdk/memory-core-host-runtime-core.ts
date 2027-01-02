@@ -99,7 +99,6 @@ export type {
   MemoryArtifactOriginClass,
   MemoryArtifactProvenance,
 } from "../memory/memory-artifact-provenance-deprecated.js";
-export { memoryRecallResult } from "../agents/tools/tool-results.js";
 export { listHistoricalMemoryArtifactWrites } from "../memory/memory-artifact-history.js";
 export {
   clearMemoryPluginState,

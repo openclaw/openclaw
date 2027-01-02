@@ -173,8 +173,12 @@ type WebSearchOutput =
 Provider-specific fields such as scores and excerpts are dropped; use the provider's own tool when
 you need them.
 
-Provider text is marked as untrusted external content. Results share a 20,000-character budget;
-cut output sets `truncated: true`.
+Code Mode and hooks can read `externalContent` on results and answers.
+Direct results sent to the model omit this field.
+Code Mode can show it in a shortened JSON preview or when a later cell returns a saved result.
+The `wrapped` flag stays true for older apps that use it to show sources.
+
+Results share a 20,000-character budget. Cut output sets `truncated: true`.
 
 If a provider signs in through a model auth profile (for example Grok through xAI OAuth) and the
 sign-in expires, send `/login <id>` from a private chat or Control UI session, or run

@@ -7,7 +7,6 @@ import {
   codeModeToolSurfaceObserver,
   providerRequestObservation,
   providerSnapshotText,
-  providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
 import {
@@ -340,7 +339,6 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     const { terminalAt } = await processResponsesStream(hookedOpenAIStream, output, stream, model, {
       ...processStreamOptions,
       getResponseHeaders: () => responseHeaders,
-      onProviderToolResult: providerToolResultObserver.get(options),
       requestObservation,
       projectSnapshotText: providerSnapshotText.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,

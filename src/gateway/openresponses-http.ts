@@ -16,7 +16,7 @@ import {
   extractFileContentFromSource,
   extractImageContentFromSource,
 } from "../media/input-files.js";
-import { wrapExternalContent } from "../security/external-content.js";
+import { sanitizeModelSpecialTokens } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
 import { selectGatewayHttpAuthorization } from "./http-header-value.js";
@@ -220,7 +220,7 @@ export async function handleOpenResponsesHttpRequest(
             const rendered = renderFileAttachmentOutcome(outcome);
             const content =
               rendered !== null && source.type === "url" && outcome.kind === "extracted"
-                ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
+                ? sanitizeModelSpecialTokens(rendered)
                 : rendered;
             if (content !== null) {
               fileContexts.push(

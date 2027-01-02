@@ -16,10 +16,7 @@ import type {
 import { AssistantRepetitionGuard } from "./assistant-repetition-guard.js";
 import { REPETITIVE_OUTPUT_ERROR_MESSAGE } from "./errors.js";
 import { uuidv7 } from "./harness/session/uuid.js";
-import {
-  copyInternalToolResultState,
-  type ObservedToolResultContentSource,
-} from "./internal-hooks.js";
+import { copyInternalToolResultState } from "./internal-hooks.js";
 import { trailingWhitespaceRun } from "./repetition-guard.js";
 import {
   type AgentCoreStreamRuntimeDeps,
@@ -31,7 +28,6 @@ import { mergeToolExecutionFailure } from "./tool-batch-completion.js";
 import type { FinalizedToolCallOutcome } from "./tool-call-outcome.js";
 import { resolveAgentAssistantTurnId } from "./tool-execution-context.js";
 import type { ToolRepeatVerdict } from "./tool-repeat-guard.js";
-import { withToolResultContentSource } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentEvent,
@@ -123,25 +119,18 @@ export async function emitToolResultMessage(
     toolCall: AgentToolCall;
     result: AgentToolResult<unknown>;
     isError: boolean;
-    resultContentSource?: ObservedToolResultContentSource;
   },
   emit: AgentEventSink,
 ): Promise<ToolResultMessage> {
-  const message = copyInternalToolResultState(
-    finalized.result,
-    withToolResultContentSource(
-      {
-        role: "toolResult",
-        toolCallId: finalized.toolCall.id,
-        toolName: finalized.toolCall.name,
-        content: finalized.result.content ?? [],
-        details: finalized.result.details,
-        isError: finalized.isError,
-        timestamp: Date.now(),
-      },
-      finalized.resultContentSource,
-    ),
-  );
+  const message = copyInternalToolResultState(finalized.result, {
+    role: "toolResult" as const,
+    toolCallId: finalized.toolCall.id,
+    toolName: finalized.toolCall.name,
+    content: finalized.result.content ?? [],
+    details: finalized.result.details,
+    isError: finalized.isError,
+    timestamp: Date.now(),
+  });
   await emit({ type: "message_start", message });
   const event = { type: "message_end" as const, message };
   await emit(event);
@@ -161,7 +150,6 @@ export async function streamAgentResponse(
     emit: AgentEventSink,
     scheduling: AsyncToolBatchScheduling,
   ) => Promise<ExecutedToolCallBatch>,
-  prepareAssistantMessage: (message: AssistantMessage) => AssistantMessage,
   streamFn?: StreamFn,
   runtime?: AgentCoreStreamRuntimeDeps,
 ): Promise<{
@@ -514,7 +502,7 @@ export async function streamAgentResponse(
                   }
                   prefix.stopReason = "toolUse";
                   prefix.usage = createEmptyTransportUsage();
-                  prefix = prepareAssistantMessage(ensureToolTurnIdentity(prefix));
+                  prefix = ensureToolTurnIdentity(prefix);
                   streamedTurnId ??= prefix.turnId;
                   await commitFragment(prefix);
                   enqueueTools(prefix, committedContentCount);
@@ -556,23 +544,21 @@ export async function streamAgentResponse(
             await executions;
           }
           const tail = remainingFragment(result);
-          const finalMessage = prepareAssistantMessage(
-            ensureToolTurnIdentity(
-              removeNonExecutableToolCalls({
-                ...tail,
-                ...(committedContentCount > 0 &&
-                tail.stopReason === "toolUse" &&
-                !tail.content.some((item) => item.type === "toolCall")
-                  ? { stopReason: "stop" as const }
+          const finalMessage = ensureToolTurnIdentity(
+            removeNonExecutableToolCalls({
+              ...tail,
+              ...(committedContentCount > 0 &&
+              tail.stopReason === "toolUse" &&
+              !tail.content.some((item) => item.type === "toolCall")
+                ? { stopReason: "stop" as const }
+                : {}),
+              ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
+              ...(outputLimit && signal?.aborted
+                ? { stopReason: "aborted" }
+                : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
+                  ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
                   : {}),
-                ...(streamedTurnId ? { turnId: streamedTurnId } : {}),
-                ...(outputLimit && signal?.aborted
-                  ? { stopReason: "aborted" }
-                  : outputLimit && batches.length > 0 && batches.every((batch) => batch.terminate)
-                    ? { errorCode: PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE }
-                    : {}),
-              }),
-            ),
+            }),
           );
           await commitFragment(finalMessage);
           if (executedIds.size > 0) {

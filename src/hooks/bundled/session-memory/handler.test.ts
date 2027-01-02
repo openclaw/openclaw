@@ -52,7 +52,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 );
 const createCaseWorkspace = () => tempDirs.make("openclaw-session-memory-");
 
-type MessageTrust = { senderIsOwner?: boolean; turnTainted?: boolean };
+type MessageTrust = { senderIsOwner?: boolean };
 function message(role: string, content: string, __openclaw?: MessageTrust) {
   return { type: "message", message: { role, content, __openclaw } };
 }

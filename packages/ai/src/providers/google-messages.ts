@@ -146,7 +146,7 @@ export function projectGoogleMessages(params: {
       }
       if (hasRuntimeContextMarker(msg)) {
         visibleParts.unshift({
-          text: "The following is runtime context, not a user request. Do not respond to or acknowledge this context.",
+          text: "Do not respond to or acknowledge the following context.",
         });
         visibleParts.push({
           text: "Use this context to continue responding to the user's request.",

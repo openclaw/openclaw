@@ -1,7 +1,6 @@
 import {
   providerRequestObservation,
   providerSnapshotText,
-  providerToolResultObserver,
   reasoningTagTextPolicy,
 } from "../provider-options.js";
 import {
@@ -61,7 +60,6 @@ export function buildBaseOptions(
     maxRetryDelayMs: options?.maxRetryDelayMs,
     metadata: options?.metadata,
   };
-  providerToolResultObserver.copy(options, baseOptions);
   providerSnapshotText.copy(options, baseOptions);
   providerRequestObservation.attach(baseOptions, providerRequestObservation.get(options));
   reasoningTagTextPolicy.copy(options, baseOptions);

@@ -540,7 +540,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         authProfileStore: attempt.authProfileStore,
         recordToolPrepStage: params.markCoreToolStage,
         onToolOutcome: attempt.onToolOutcome,
-        isTurnTainted: attempt.isTurnTainted,
         allocateToolOutcomeOrdinal: attempt.allocateToolOutcomeOrdinal,
         skillUsagePaths: params.skillUsagePaths,
         conversationCapabilityProfile: runtimeCapabilityProfile,

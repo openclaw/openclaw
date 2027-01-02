@@ -4,9 +4,10 @@ import {
   projectRuntimeContextFragments,
   type RuntimeContextFragment,
 } from "../../internal-runtime-context.js";
-import { sanitizeForPromptLiteral, wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
+import { sanitizeForPromptLiteral } from "../../sanitize-for-prompt.js";
 
 const MCP_NOTICE_MAX_CHARS = 2_000;
+const MCP_SERVER_NOTICE_MAX_CHARS = 500;
 
 function renderedLength(fragments: RuntimeContextFragment[]): number {
   return Math.max(
@@ -39,14 +40,15 @@ export function buildMcpDiagnosticPromptFragments(
   for (const [index, diagnostic] of ordered.entries()) {
     const safeName = sanitizeForPromptLiteral(diagnostic.serverName);
     const displayedName = truncateUtf16Safe(safeName, 64) + (safeName.length > 64 ? "…" : "");
+    const notice = `MCP server ${displayedName} unavailable: ${sanitizeForPromptLiteral(
+      diagnostic.promptMessage ?? diagnostic.message,
+    )}`;
     const fragment: RuntimeContextFragment = {
       kind: "conversation-data",
-      text: wrapPromptDataBlock({
-        label: "MCP server availability",
-        text: `MCP server ${displayedName} unavailable: ${diagnostic.promptMessage ?? diagnostic.message}`,
-        maxEscapedChars: 500,
-        truncationMarker: "…",
-      }),
+      text:
+        notice.length > MCP_SERVER_NOTICE_MAX_CHARS
+          ? `${truncateUtf16Safe(notice, MCP_SERVER_NOTICE_MAX_CHARS - 1)}…`
+          : notice,
     };
     const next = [...fragments, fragment];
     const remaining = ordered.length - index - 1;

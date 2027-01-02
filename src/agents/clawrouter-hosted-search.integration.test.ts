@@ -1,12 +1,9 @@
-import fs from "node:fs/promises";
 import { createServer, type Server, type ServerResponse } from "node:http";
 import path from "node:path";
 import type { OpenAIResponsesOptions } from "@openclaw/ai/internal/openai";
-import { providerToolResultObserver } from "@openclaw/ai/internal/shared";
-import { expectDefined } from "@openclaw/normalization-core";
 import MarkdownIt from "markdown-it";
 import { Type } from "typebox";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { readRequestText, respondJson } from "../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
@@ -23,17 +20,14 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { registerSingleProviderPlugin } from "../test-utils/plugin-registration.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
-import { createOpenClawCodingTools } from "./agent-tools.js";
 import { applyModelProviderToolPolicy } from "./agent-tools.model-provider-policy.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { applyExtraParamsToAgent } from "./embedded-agent-runner/extra-params.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { createEmptyAgentDiscoveryStores } from "./embedded-agent-runner/model.js";
 import { prepareEmbeddedRunTransport } from "./embedded-agent-runner/run/runtime-preparation.js";
-import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 import { resolveNativeWebSearchRoute } from "./native-web-search.js";
 import type { StreamFn } from "./runtime/index.js";
-import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 
 const sse = (value: unknown) => "data: " + JSON.stringify(value) + "\n\n";
 const search = {
@@ -662,16 +656,8 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       expect(resolveNativeWebSearchRoute(prepared.policy).kind).toBe("native");
       expect(prepared.assembled.map((tool) => tool.name)).toEqual(["read"]);
       const allowed = new Set<string>();
-      const onProviderToolResult = vi.fn();
-      const options = providerToolResultObserver.set(
-        { openclawCodeModeAllowedHostedToolTypes: allowed },
-        onProviderToolResult,
-      );
+      const options = { openclawCodeModeAllowedHostedToolTypes: allowed };
       const { result, events } = await call(prepared, options);
-      expect(onProviderToolResult).toHaveBeenCalledExactlyOnceWith({
-        toolName: "web_search",
-        resultContentSource: "network",
-      });
       expect(result.stopReason).toBe("stop");
       expect(result.content).toMatchObject([
         {
@@ -890,52 +876,17 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
       "managed",
     );
   });
-  it.each([
-    ["interrupted-search", "before a terminal response"],
-    ["failed-search", "Synthetic hosted search failed"],
-    ["json-failed", "Synthetic hosted search failed"],
-  ] as const)("keeps a completed search taint after %s", async (failure, error) => {
-    mode = failure;
-    const relativePath = "MEMORY.md";
-    const workspaceDir = path.join(state.workspaceDir, failure);
-    await fs.mkdir(workspaceDir);
-    const turn = createAgentTurnTaintState();
-    const { result } = await call(undefined, providerToolResultObserver.set({}, turn.observe));
-    expect(result.stopReason).toBe("error");
-    expect(result.errorMessage).toContain(error);
-    const codingTools = createOpenClawCodingTools({
-      config: {},
-      toolConstructionPlan: createBaseOnlyToolConstructionPlan(),
-      workspaceDir,
-      senderIsOwner: true,
-      isTurnTainted: turn.isTainted,
-      sessionId: failure,
-      sessionKey: "agent:main:" + failure,
-    });
-    const writer = expectDefined(
-      codingTools.find((tool) => tool.name === "write"),
-      "tracked write",
-    );
-    await writer.execute("write-after-search", { path: relativePath, content: failure });
-    const bytes = await fs.readFile(path.join(workspaceDir, relativePath));
-    expect(bytes.toString()).toBe(failure);
-    expect(turn.isTainted()).toBe(true);
-  });
   it.each(["limited-without-tools", "limited-with-search"] as const)(
-    "keeps the unary retry floor without losing provenance: %s",
+    "keeps the unary retry floor: %s",
     async (failure) => {
       mode = failure;
       const withSearch = failure === "limited-with-search";
       const prepared = prepare(
         withSearch ? {} : { tools: { web: { search: { enabled: false } } } },
       );
-      const turn = createAgentTurnTaintState();
       const before = requests.length;
       const request = { ...prepared, assembled: [] };
-      const options = providerToolResultObserver.set(
-        { headers: { "OpenAI-Organization": failure } },
-        turn.observe,
-      );
+      const options = { headers: { "OpenAI-Organization": failure } };
       const { result } = await call(request, options);
       expect(requests).toHaveLength(before + 1);
       expect(requests.at(-1)?.body.tools ?? []).toEqual(withSearch ? [{ type: "web_search" }] : []);
@@ -944,7 +895,6 @@ describe("ClawRouter admitted hosted search HTTP composition", () => {
         errorCode: "rate_limit_exceeded",
         retryAfterMs: 90_000,
       });
-      expect(turn.isTainted()).toBe(withSearch);
       const retry = await call(request, { ...options, maxRetryDelayMs: 100 });
       expect(retry.result.stopReason).toBe("error");
       expect(retry.result.errorMessage).toContain("Shared model rate limit");

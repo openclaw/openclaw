@@ -1,5 +1,4 @@
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ObservedToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
@@ -120,7 +119,6 @@ export function createCliEventHandlers(params: {
   const emitToolEvent = (
     data: Parameters<typeof projectAgentToolActivity>[0] & {
       result?: unknown;
-      resultContentSource?: ObservedToolResultContentSource;
       followsAssistantText?: true;
     },
     execution?: { args: unknown; requestedArgs?: unknown },
@@ -333,19 +331,6 @@ export function createCliEventHandlers(params: {
     }
     if (emitLiveEvents) {
       const strippedName = stripOpenClawMcpToolPrefix(event.name);
-      const resultContentSource =
-        tracked && loopbackOutcome?.outcome !== "blocked"
-          ? (context.resultContentSourceByToolName?.get(strippedName) ??
-            loopbackOutcome?.resultContentSource ??
-            (context.backendResolved
-              .projectNativeToolAuthority?.([event.name])
-              .some((capability) => capability === "web_search" || capability === "web_fetch")
-              ? "network"
-              : undefined))
-          : undefined;
-      if (resultContentSource && context.turnTaint) {
-        context.turnTaint.observed = true;
-      }
       const startedArgs = startedCall?.args;
       const planUpdate =
         tracked &&
@@ -378,7 +363,6 @@ export function createCliEventHandlers(params: {
               ? readResult()
               : withPresentationDetails(readResult(), presentation),
           ...(tracked && startedArgs ? { args: startedArgs } : {}),
-          ...(resultContentSource ? { resultContentSource } : {}),
         },
         {
           args:

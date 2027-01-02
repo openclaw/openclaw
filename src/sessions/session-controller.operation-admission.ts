@@ -10,10 +10,6 @@ import {
 import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
-  hasNetworkChildResult,
-  markNetworkChildResult,
-} from "./session-controller.child-result.js";
-import {
   isProgressCardRefreshOnlyClaim,
   sessionControllerOperationState,
   type SessionControllerMailboxClaim,
@@ -96,9 +92,6 @@ export function installReplyOperationAdmission(
     bindSessionControllerTarget(operation, owner.target);
   }
   if (mailboxClaim) {
-    if (mailboxClaim.inputs.some(hasNetworkChildResult)) {
-      markNetworkChildResult(operation);
-    }
     mailboxClaim.operation = operation;
   }
   const kind = operation[sessionControllerOperationState].turnKind;

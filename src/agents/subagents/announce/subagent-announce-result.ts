@@ -39,7 +39,6 @@ type SubagentAnnounceResultDeps = Pick<
 
 export type PreparedAnnounceResult = {
   text: string | undefined;
-  turnTainted?: true;
   isCurrent: () => boolean;
 };
 
@@ -76,8 +75,7 @@ export async function readSubagentRunAnnounceResultUsing(
     terminalReply?.disposition !== "visible" ||
     child.execution.outcome?.status !== "ok"
   ) {
-    const unverified = capturedResult && (!terminalReply || joinedResult);
-    return { text: capturedResult, ...(unverified ? { turnTainted: true } : {}), isCurrent };
+    return { text: capturedResult, isCurrent };
   }
   if (!resolveSubagentChildAgentId(child)) {
     return { text: capturedResult, isCurrent };
@@ -95,7 +93,7 @@ export async function readSubagentRunAnnounceResultUsing(
       isCurrent,
     };
   }
-  return { text: answer.text, turnTainted: answer.turnTainted, isCurrent };
+  return { text: answer.text, isCurrent };
 }
 
 export async function readSubagentRunFinalAnswerUsing(
@@ -192,7 +190,6 @@ export type ChildCompletionRow = Pick<
 > & {
   announceResult?: string;
   leftoverCommands?: string;
-  turnTainted?: true;
   execution: Pick<SubagentRunRecord["execution"], "endedAt" | "outcome" | "transcriptTarget">;
   completion?: Partial<
     Pick<
@@ -250,7 +247,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
     };
     const resultBlock = wrapPromptDataBlock(result) || "Child result: (no output)";
     sections.push({
-      turnTainted: child.turnTainted,
       result,
       childSessionKey: child.childSessionKey,
       resultBlock,
@@ -327,6 +323,5 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
       ...visible.map(({ header, resultBlock }) => `${header}\n${resultBlock}`),
       ...(summary ? [summary] : []),
     ].join("\n\n"),
-    ...(visible.some((section) => section.turnTainted) ? { turnTainted: true as const } : {}),
   };
 }

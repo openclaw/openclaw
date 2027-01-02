@@ -1,10 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { escapeRegExp } from "../shared/regexp.js";
-export {
-  resolveHookExternalContentSource,
-  type HookExternalContentSource,
-} from "./external-content-source.js";
 
 const EXTERNAL_CONTENT_START_NAME = "EXTERNAL_UNTRUSTED_CONTENT";
 const EXTERNAL_CONTENT_END_NAME = "END_EXTERNAL_UNTRUSTED_CONTENT";
@@ -261,6 +257,21 @@ export function truncateSanitizedExternalContent(
     }
     return { text: sanitizeExternalContentText(retained), retainedRawChars: retained.length };
   };
+  return fitSanitizedPrefix(value, maxChars, sanitizePrefix);
+}
+
+export function truncateModelText(value: string, maxChars: number) {
+  return fitSanitizedPrefix(value, maxChars, (prefix) => ({
+    text: sanitizeModelSpecialTokens(prefix),
+    retainedRawChars: prefix.length,
+  }));
+}
+
+function fitSanitizedPrefix(
+  value: string,
+  maxChars: number,
+  sanitizePrefix: (prefix: string) => { text: string; retainedRawChars: number },
+) {
   const prefix = truncateUtf16Safe(value, maxChars);
   const sanitized = sanitizePrefix(prefix);
   if (sanitized.text.length <= maxChars) {
@@ -287,6 +298,19 @@ export function truncateSanitizedExternalContent(
     }
   }
   return { text, truncated: true, retainedRawChars };
+}
+
+const LEGACY_SEARCH_FRAME =
+  /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\r?\nSource: Web Search\r?\n---\r?\n([\s\S]*?)\r?\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u;
+
+export function unwrapSearchProse(value: string): string {
+  if (!value.includes("<<<EXTERNAL_UNTRUSTED_CONTENT ")) {
+    return value;
+  }
+  return value
+    .split(/\r?\n\r?\n(?=(?:\r?\n)?<<<EXTERNAL_UNTRUSTED_CONTENT )/u)
+    .map((part) => LEGACY_SEARCH_FRAME.exec(part.trim())?.[2] ?? part)
+    .join("\n\n");
 }
 
 export function sanitizeExternalContentText(content: string): string {

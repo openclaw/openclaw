@@ -318,7 +318,6 @@ export function createGatewayHookDispatcher(params: {
         model: value.model,
         thinking: value.thinking,
         timeoutSeconds: value.timeoutSeconds,
-        allowUnsafeExternalContent: value.allowUnsafeExternalContent,
         externalContentSource: value.externalContentSource,
       },
       delivery: value.delivery,

@@ -3,10 +3,7 @@ import type { WebSearchProviderToolExecutionContext } from "../../plugins/web-pr
 import { assertSecretOwnerAvailable } from "../../secrets/runtime-degraded-state.js";
 import { runtimeWebSecretOwnerId } from "../../secrets/runtime-web-secret-owner.js";
 import type { RuntimeWebSearchMetadata } from "../../secrets/runtime-web-tools.types.js";
-import {
-  truncateSanitizedExternalContent,
-  wrapWebContent,
-} from "../../security/external-content.js";
+import { truncateModelText } from "../../security/external-content.js";
 import { WebSearchProviderError } from "../../web-search/runtime-error.js";
 import { runWebSearch } from "../../web-search/runtime.js";
 import type { OpenClawSharedToolsOptions } from "../openclaw-tools.types.js";
@@ -79,6 +76,22 @@ const WebSearchSchema = {
   },
 } satisfies Record<string, unknown>;
 
+function webSearchResult(normalized: ReturnType<typeof normalizeWebSearchOutput>) {
+  if (normalized.kind === "error") {
+    return jsonResult(normalized);
+  }
+  if (normalized.kind !== "raw") {
+    const { externalContent: _externalContent, ...modelView } = normalized;
+    return textResult(JSON.stringify(modelView), normalized);
+  }
+  const rawText = JSON.stringify(normalized);
+  const bounded = truncateModelText(rawText, 20_000);
+  const modelText = bounded.truncated
+    ? `${truncateModelText(rawText, 19_988).text}\n[truncated]`
+    : bounded.text;
+  return textResult(modelText, normalized);
+}
+
 function isWebSearchDisabled(config?: OpenClawConfig): boolean {
   return config?.tools?.web?.search?.enabled === false;
 }
@@ -149,7 +162,7 @@ export function createWebSearchTool(options?: {
         if (!results) {
           throw new Error("Claude CLI did not return structured search results.");
         }
-        return jsonResult(
+        return webSearchResult(
           normalizeWebSearchOutput({ provider: "claude-cli", query, result: { results } }),
         );
       }
@@ -174,21 +187,14 @@ export function createWebSearchTool(options?: {
         }
         return error.toResult();
       });
-      const normalized = normalizeWebSearchOutput({
-        result: result.result,
-        provider: result.provider,
-        query: typeof toolArgs.query === "string" ? toolArgs.query : "",
-      });
-      if (normalized.kind !== "raw") {
-        const output = jsonResult(normalized);
-        return result.retryable ? { ...output, metadata: { retryable: true } } : output;
-      }
-      const rawText = JSON.stringify(normalized);
-      const bounded = truncateSanitizedExternalContent(rawText, 20_000);
-      const modelText = bounded.truncated
-        ? `${truncateSanitizedExternalContent(rawText, 19_988).text}\n[truncated]`
-        : bounded.text;
-      return textResult(wrapWebContent(modelText, "web_search"), normalized);
+      const output = webSearchResult(
+        normalizeWebSearchOutput({
+          result: result.result,
+          provider: result.provider,
+          query: typeof toolArgs.query === "string" ? toolArgs.query : "",
+        }),
+      );
+      return result.retryable ? { ...output, metadata: { retryable: true } } : output;
     },
   };
 }

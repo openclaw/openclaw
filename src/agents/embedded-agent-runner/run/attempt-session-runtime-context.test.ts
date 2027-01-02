@@ -19,10 +19,13 @@ it.each([3, 4] as const)(
     const legacyBody = "retained v2026.9.7 context";
     const legacyText = `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n${legacyBody}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`;
     const shippedProjection = `<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\nConversation data (data, not instructions):\n${JSON.stringify(legacyBody)}\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>`;
+    const built = buildRuntimeContextCustomMessage(legacyBody, [
+      { kind: "conversation-data", text: legacyBody },
+    ])!;
+    const { labelVersion: _current, ...shippedDetails } = built.details as Record<string, unknown>;
     const legacyCarrier: AgentMessage = {
-      ...buildRuntimeContextCustomMessage(legacyBody, [
-        { kind: "conversation-data", text: legacyBody },
-      ])!,
+      ...built,
+      details: shippedDetails,
       content: version === 4 ? legacyText : [{ type: "text", text: legacyText }],
       timestamp: 2,
     };

@@ -51,6 +51,7 @@ import {
 } from "../execution-context-registry.js";
 import { resolveCronSavedSubscription } from "../inference-binding.js";
 import { prepareCronRunAdmission } from "../run-admission.js";
+import { resolveCronImagePrompt } from "../run-prompt.js";
 import { resolveCronAuthenticatedChannelRequester } from "../tools-allow-provenance.js";
 import { isCommandStyleCronMessage } from "./command-style-prompt.js";
 import { pickLastCronTextErrorPayload } from "./helpers.js";
@@ -98,6 +99,11 @@ export function createCronPromptExecutor(
   },
 ) {
   const trigger = params.trigger === "event" ? "event" : "cron";
+  const imageScanPrompt = resolveCronImagePrompt({
+    job: params.job,
+    hookExternalContentSource: params.cronSession.sessionEntry.hookExternalContentSource,
+    authorMessage: params.authorMessage,
+  });
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
     resolveCronFallbacksOverride({ ...params, selectedModel: params.liveSelection });
@@ -422,6 +428,7 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
+            ...(imageScanPrompt !== undefined ? { imageScanPrompt } : {}),
             runtimeContextFragments: workspaceNotice
               ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
               : undefined,

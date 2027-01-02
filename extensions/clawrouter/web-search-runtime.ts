@@ -6,11 +6,9 @@ import {
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  externalContentStamp,
-  nativeWebSearchCodecs,
+  plainWebSearchCodecs,
   readPositiveIntegerParam,
   readStringParam,
-  wrapWebContent,
   type WebSearchProviderPlugin,
   type WebSearchProviderToolExecutionContext,
 } from "openclaw/plugin-sdk/provider-web-search";
@@ -163,7 +161,6 @@ export async function searchClawRouter(
       provider: "clawrouter",
       count: results.length,
       results,
-      externalContent: externalContentStamp("clawrouter"),
     };
   } finally {
     void response.body?.cancel().catch(() => undefined);
@@ -172,9 +169,9 @@ export async function searchClawRouter(
 }
 
 function searchCodec(format: string) {
-  if (Object.hasOwn(nativeWebSearchCodecs, format)) {
+  if (Object.hasOwn(plainWebSearchCodecs, format)) {
     // SAFETY: The own-property check restricts the wire format to a declared codec key.
-    return nativeWebSearchCodecs[format as keyof typeof nativeWebSearchCodecs];
+    return plainWebSearchCodecs[format as keyof typeof plainWebSearchCodecs];
   }
   return format === "tavily.search" ? tavilySearchCodec : undefined;
 }
@@ -194,14 +191,8 @@ const tavilySearchCodec = {
       return [
         {
           url: row.url,
-          title: wrapWebContent(
-            typeof row.title === "string" ? truncateUtf16Safe(row.title, 500) : "",
-            "web_search",
-          ),
-          snippet: wrapWebContent(
-            typeof row.content === "string" ? truncateUtf16Safe(row.content, 4_000) : "",
-            "web_search",
-          ),
+          title: typeof row.title === "string" ? truncateUtf16Safe(row.title, 500) : "",
+          snippet: typeof row.content === "string" ? truncateUtf16Safe(row.content, 4_000) : "",
         },
       ];
     });

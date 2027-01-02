@@ -1,6 +1,5 @@
 import type { Context, Model } from "@openclaw/llm-core";
-import { expect, it, vi } from "vitest";
-import { providerToolResultObserver } from "../provider-options.js";
+import { expect, it } from "vitest";
 import {
   captureAnthropicExchange,
   context as clientToolContext,
@@ -50,7 +49,6 @@ const question = { role: "user" as const, content: "What's new?", timestamp: 1 }
 const model = makeAnthropicTransportModel();
 const call = async (
   messages: Context["messages"],
-  observe = vi.fn(),
   baseUrl = model.baseUrl,
   sessionId = "same",
   api: Model["api"] = model.api,
@@ -58,17 +56,14 @@ const call = async (
   const stream = await createAnthropicMessagesTransportStreamFn()(
     { ...model, baseUrl, api },
     { messages },
-    providerToolResultObserver.set(
-      {
-        apiKey: "fixture",
-        sessionId,
-        onPayload: (payload: unknown) =>
-          Object.assign({}, payload, {
-            tools: [{ type: "web_search_20250305", name: "web_search" }],
-          }),
-      },
-      observe,
-    ),
+    {
+      apiKey: "fixture",
+      sessionId,
+      onPayload: (payload: unknown) =>
+        Object.assign({}, payload, {
+          tools: [{ type: "web_search_20250305", name: "web_search" }],
+        }),
+    },
   );
   const events = [];
   for await (const event of stream) {
@@ -92,7 +87,7 @@ function respond(blocks: Record<string, unknown>[]) {
   );
 }
 it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
-  "streams safe sources and network activity, then replays hosted blocks only to their route (%s)",
+  "streams safe sources, then replays hosted blocks only to their route (%s)",
   async (api) => {
     respond([
       start(0, { type: "text", text: "Looking." }),
@@ -107,8 +102,7 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
       delta(3, { type: "citations_delta", citation }),
       stop(3),
     ]);
-    const observe = vi.fn();
-    const { events, message } = await call([question], observe, model.baseUrl, "same", api);
+    const { events, message } = await call([question], model.baseUrl, "same", api);
     const answer = "A fact.\n\n[&#91;Docs\\]](https://example.test/docs)";
     expect(message.content).toEqual([
       { type: "text", text: "Looking." },
@@ -122,11 +116,8 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
     ).toBe("Looking." + answer);
     expect(events.some((e) => e.type.startsWith("toolcall"))).toBe(false);
     expect(message.usage.cost.status).toBe("partial");
-    expect(observe.mock.calls).toEqual([
-      [{ toolName: "web_search", resultContentSource: "network" }],
-    ]);
     const history = [question, structuredClone(message), { ...question, content: "More?" }];
-    await call(history, vi.fn(), model.baseUrl, "same", api);
+    await call(history, model.baseUrl, "same", api);
     expect(sentHistory()).toEqual([
       { type: "text", text: "Looking." },
       use,
@@ -137,7 +128,7 @@ it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
       ["https://other.test/v1", "same"],
       [model.baseUrl, "different"],
     ]) {
-      await call(history, vi.fn(), baseUrl, session);
+      await call(history, baseUrl, session);
       expect(sentHistory()).toEqual([
         { type: "text", text: "Looking." },
         { type: "text", text: answer },
@@ -255,15 +246,6 @@ it("continues a text-only pause only for admitted search on the same session", a
       ...(continued ? [{ role: "assistant", content: [{ type: "text", text: "Looking." }] }] : []),
     ]);
   }
-});
-
-it("reports a successful deferred server result without another server use in this response", async () => {
-  respond([start(0, result), stop(0), start(1, { type: "text", text: "Found it." }), stop(1)]);
-  const observer = vi.fn();
-  await call([question], observer);
-  expect(observer.mock.calls).toEqual([
-    [{ toolName: "web_search", resultContentSource: "network" }],
-  ]);
 });
 
 it.each(["provider", "transport"] as const)(
@@ -522,9 +504,7 @@ it("replays a server search error without reporting network-result activity", as
     start(2, { type: "text", text: "Search unavailable." }),
     stop(2),
   ]);
-  const observe = vi.fn();
-  const { message } = await call([question], observe);
-  expect(observe).not.toHaveBeenCalled();
+  const { message } = await call([question]);
   expect(message.usage.cost.status).not.toBe("partial");
   await call([question, message, question]);
   expect(sentHistory()).toEqual([use, error, { type: "text", text: "Search unavailable." }]);

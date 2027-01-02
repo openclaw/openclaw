@@ -9,6 +9,7 @@ import { isExecLikeToolName } from "../agents/tool-error-summary.js";
 import { readAutomationToolCreation } from "../chat/automation-job-result.js";
 import { extractCanvasFromDetails, extractCanvasFromText } from "../chat/canvas-render.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
+import { unwrapSearchProse } from "../security/external-content.js";
 import {
   MAX_TOOL_APPROVAL_REVIEWS,
   normalizeToolApprovalReview,
@@ -38,6 +39,128 @@ export function isToolHistoryBlockType(type: unknown): boolean {
 
 export function isToolResultHistoryBlockType(type: unknown): boolean {
   return typeof type === "string" && isToolResultContentType(type.trim());
+}
+
+function readPreviewUrl(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && value.length <= 2_048 ? value : undefined;
+}
+
+function readPreviewText(value: unknown, maxChars: number): string | undefined {
+  return typeof value === "string" ? truncateUtf16Safe(value, maxChars) : undefined;
+}
+
+const WEB_SOURCE_PREVIEW_KEYS = [
+  "externalContent",
+  "spill",
+  "kind",
+  "results",
+  "citations",
+  "status",
+  "url",
+  "finalUrl",
+  "title",
+  "text",
+] as const;
+
+export function withoutWebSourcePreview(details: unknown): unknown {
+  const record = readRecord(details);
+  if (!record || !readRecord(record.externalContent)) {
+    return details;
+  }
+  const rest = { ...record };
+  for (const key of WEB_SOURCE_PREVIEW_KEYS) {
+    delete rest[key];
+  }
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
+export function webFetchPreviewDetails(details: Record<string, unknown>): Record<string, unknown> {
+  const path = readRecord(details.spill)?.path;
+  if (typeof path !== "string" || readRecord(details.externalContent)?.source !== "web_fetch") {
+    return details;
+  }
+  const { spill: _spill, ...preview } = details;
+  const text = preview.text;
+  if (typeof text === "string" && text.endsWith("]")) {
+    const footer = text.lastIndexOf("\n\n[Showing truncated web_fetch content. ");
+    if (text === `[Full output: ${path}]`) {
+      delete preview.text;
+    } else if (footer >= 0 && text.slice(footer).includes(`Full output: ${path}.`)) {
+      preview.text = text.slice(0, footer);
+    }
+  }
+  return preview;
+}
+
+function projectWebSourcePreview(
+  details: Record<string, unknown>,
+  maxChars: number,
+): { fields: Record<string, unknown>; truncated: boolean } | undefined {
+  const stamp = readRecord(details.externalContent);
+  const source = stamp?.source;
+  if (
+    stamp?.untrusted !== true ||
+    stamp.wrapped !== true ||
+    (source !== "web_fetch" && source !== "web_search")
+  ) {
+    return undefined;
+  }
+  const fields: Record<string, unknown> = {
+    externalContent: {
+      untrusted: true,
+      source,
+      wrapped: true,
+      ...(typeof stamp.provider === "string" && stamp.provider.length <= 64
+        ? { provider: stamp.provider }
+        : {}),
+    },
+  };
+  const record = webFetchPreviewDetails(details);
+  if (record.spill !== undefined) {
+    fields.spill = true;
+  }
+  if (source === "web_search") {
+    if (record.kind !== "results" && record.kind !== "answer") {
+      return { fields, truncated: false };
+    }
+    fields.kind = record.kind;
+    const key = record.kind === "results" ? "results" : "citations";
+    const rows = record[key];
+    fields[key] = (Array.isArray(rows) ? rows : []).slice(0, 20).flatMap((value) => {
+      const row = readRecord(value);
+      const url = readPreviewUrl(row?.url ?? (key === "citations" ? value : undefined));
+      if (!url) {
+        return [];
+      }
+      return [
+        {
+          url,
+          ...(typeof row?.title === "string"
+            ? { title: truncateUtf16Safe(unwrapSearchProse(row.title), 512) }
+            : {}),
+          ...(key === "results" && typeof row?.snippet === "string"
+            ? { snippet: truncateUtf16Safe(unwrapSearchProse(row.snippet), 1_024) }
+            : {}),
+        },
+      ];
+    });
+    return { fields, truncated: false };
+  }
+  const url = readPreviewUrl(record.url);
+  const finalUrl = readPreviewUrl(record.finalUrl);
+  if (typeof record.status !== "number" || !url || !finalUrl) {
+    return { fields, truncated: false };
+  }
+  const text =
+    typeof record.text === "string" ? truncateChatHistoryText(record.text, maxChars) : undefined;
+  Object.assign(fields, {
+    status: record.status,
+    url,
+    finalUrl,
+    ...(typeof record.title === "string" ? { title: readPreviewText(record.title, 512) } : {}),
+    ...(text ? { text: text.text } : {}),
+  });
+  return { fields, truncated: text?.truncated ?? false };
 }
 
 export function projectToolResultDetails(
@@ -99,6 +222,11 @@ export function projectToolResultDetails(
     };
   }
   let truncated = false;
+  const webPreview = projectWebSourcePreview(record, maxChars);
+  if (webPreview) {
+    Object.assign(projected, webPreview.fields);
+    truncated ||= webPreview.truncated;
+  }
   for (const key of ["exitCode", "durationMs"] as const) {
     const value = record[key];
     if (typeof value === "number" && Number.isFinite(value)) {

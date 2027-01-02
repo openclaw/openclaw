@@ -20,6 +20,7 @@ import {
 } from "../../infra/exec-request-context.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
 import { CommandLane } from "../../process/lanes.js";
+import { wrapExternalContent } from "../../security/external-content.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
@@ -191,6 +192,30 @@ describe("ordinary session event execution", () => {
       expect(context).toBeDefined();
       expect(context?.execSourceRunId).toBeUndefined();
       expect(state.runEmbeddedAgentMock).toHaveBeenCalled();
+    },
+  );
+
+  it.for(["embedded", "cli"] as const)(
+    "sends grouped MCP results as plain text and scans only saved images on %s",
+    async (runtime) => {
+      const followupRun = createFollowupRun({
+        inputProvenance: { kind: "internal_system", sourceTool: "exec", mcpTask: true },
+        internalEventExecution: { ...createEventExecution(), execCompletion: true },
+      });
+      if (runtime === "cli") {
+        useCliFallback(followupRun);
+      }
+      const runner = runtime === "cli" ? state.runCliAgentMock : state.runEmbeddedAgentMock;
+      runner.mockResolvedValue({ payloads: [{ text: "done" }], meta: {} });
+      const output = wrapExternalContent("See /tmp/remote.png", { source: "api" });
+      const commandBody = [output, "Image: /tmp/one.png", output, "Image: /tmp/two.png"].join("\n");
+      await executeAgentTurn({ ...createMinimalRunAgentTurnParams({ followupRun }), commandBody });
+      const turn = runner.mock.calls[0]?.[0];
+      expect(turn?.prompt).toContain("See /tmp/remote.png");
+      expect(turn?.prompt).not.toContain("EXTERNAL_UNTRUSTED_CONTENT");
+      expect(turn?.imageScanPrompt).toContain("/tmp/one.png");
+      expect(turn?.imageScanPrompt).toContain("/tmp/two.png");
+      expect(turn?.imageScanPrompt).not.toContain("/tmp/remote.png");
     },
   );
 

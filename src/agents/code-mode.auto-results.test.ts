@@ -93,11 +93,6 @@ it("keeps a usable network reference after output exhaustion and wait", async ()
   );
   expectCompleted(resultDetails(loaded), 720);
   expect(toolResultFitsBudget(resultText(response), resolveToolResultBudget(context))).toBe(true);
-  for (const result of [response, loaded]) {
-    expect(result.content[0]).toMatchObject({
-      text: expect.stringContaining("EXTERNAL_UNTRUSTED_CONTENT"),
-    });
-  }
   expect(read.execute).toHaveBeenCalledOnce();
 });
 

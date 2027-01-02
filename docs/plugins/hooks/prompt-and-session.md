@@ -273,13 +273,6 @@ buildChannelInboundEventContext({
 | `event.modelIterations` | Number of model calls, when reported. Otherwise count assistant messages in `event.messages`.                                                                             |
 | `ctx.toolNames`         | OpenClaw tools the model could call after policy. Excludes runtime-native tools such as the Codex shell. Absent for runtimes that cannot report it.                       |
 | `ctx.completedTurn`     | `{ sessionId, entryId }` of the final transcript entry, when recorded. Pass it as `through` to `api.runtime.subagent.runForkedTurn` to review the turn in the background. |
-| `ctx.turnTainted`       | `true`: a network-marked tool result or inherited taint was observed. `false`: tracked, none so far. `"unknown"` or missing: not measured.                                |
-
-`ctx.turnTainted` is also available on `before_agent_finalize`,
-`before_prompt_build`, `llm_input`, `llm_output`, `before_compaction`, and
-`after_compaction`. Compare explicitly (`ctx.turnTainted === true`) because
-`"unknown"` is truthy. No value means the content is safe: unmarked tool results and
-the user's message can still contain untrusted text.
 
 `agent_end` only observes. Channel-backed paths usually do not wait for it; local
 one-shot paths can, so plugins can flush state. Each handler has a 30 second default

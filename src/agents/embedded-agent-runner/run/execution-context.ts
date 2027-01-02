@@ -67,7 +67,6 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   bootstrapPromptWarningSignaturesSeen: string[];
   resolveRuntimeFallbackReason: () => string | null;
   observeToolOutcome: ToolOutcomeObserver;
-  isTurnTainted: () => boolean;
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
   summaryFallback?: SummaryFallback | undefined;

@@ -47,11 +47,9 @@ Do not use older or smaller models for agents that run tools or read untrusted c
 
 If you must use one, sandbox every session, allow read-only tools only, and turn off `web_search`, `web_fetch`, and `browser`. A small model is usually fine for a chat-only assistant with trusted input and no tools.
 
-### External content and untrusted-input wrapping
+<a id="external-content-and-untrusted-input-wrapping" />
 
-OpenClaw marks web pages, search results, hook payloads, and downloaded files with `<<<EXTERNAL_UNTRUSTED_CONTENT ...>>>` so the model can tell them from your messages. Files a sender attaches count as that sender's own input and are not marked.
-
-OpenClaw also removes chat-template tokens such as `<|im_start|>` from external content, because some self-hosted model servers would treat them as real role markers. If your model server has a setting to escape special tokens, turn it on.
+OpenClaw removes chat-template tokens such as `<|im_start|>` from web fetch, web search and browser results and from network tool errors, because some self-hosted model servers would treat them as real role markers. If your model server has a setting to escape special tokens, turn it on.
 
 This helps the model but does not replace access control, approvals, or sandboxing.
 
@@ -117,14 +115,6 @@ Keep these limits in mind:
 - Only the outgoing request changes. To keep a secret out of stored history, also redact tool results with `tool_result_persist`.
 
 See [Final model request policy](/plugins/hooks/prompt-and-session#final-model-request-policy) for the full contract.
-
-### Bypass flags (keep off in production)
-
-- `hooks.mappings[].allowUnsafeExternalContent`
-- `hooks.gmail.allowUnsafeExternalContent`
-- Cron payload field `allowUnsafeExternalContent`
-
-Turn these on only for short, controlled debugging, and sandbox that agent with minimal tools.
 
 Hook payloads are untrusted even when the sending system is yours, because the mail or document inside can carry instructions. For hook-driven agents, use a strong model, a strict tool policy such as `tools.profile: "messaging"`, and a sandbox.
 

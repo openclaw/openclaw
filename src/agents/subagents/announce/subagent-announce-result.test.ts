@@ -124,7 +124,6 @@ describe("exact-run announcement results", () => {
     };
     await expect(readResult(child)).resolves.toMatchObject({
       text: "early answer\n\nlast answer",
-      turnTainted: true,
     });
   });
 
@@ -134,15 +133,6 @@ describe("exact-run announcement results", () => {
     child.completion = { required: true, resultText: "early answer" };
     const findings = await readFindings([child]);
     expect(findings?.text).toMatch(/status: .*model request failed[\s\S]*early answer/u);
-  });
-
-  it("marks a joined result as network content because its sources are not recorded", async () => {
-    const child = completedChild("early answer\n\nlast answer");
-    child.completion = { required: true, resultText: "early answer\n\nlast answer" };
-    await expect(readResult(child)).resolves.toMatchObject({
-      text: "early answer\n\nlast answer",
-      turnTainted: true,
-    });
   });
 
   it("keeps silent producer evidence authoritative over retained transcript text", async () => {

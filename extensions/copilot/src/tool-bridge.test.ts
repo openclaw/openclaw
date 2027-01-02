@@ -3,11 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools as createRealOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
-import {
-  type AnyAgentTool,
-  type SandboxContext,
-  wrapToolWithBeforeToolCallHook,
-} from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AnyAgentTool, SandboxContext } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   createContractToolTerminalObserver,
   createOwnerBackedContractTool,
@@ -232,81 +228,6 @@ describe("createCopilotToolBridge", () => {
         toolsAllow: ["alpha", "beta"],
       }),
     ).rejects.toThrow("duplicate tool names: alpha, beta");
-  });
-
-  it("preserves turn taint across owner writes, edits, and patches after a network tool", async () => {
-    await withTempDir("openclaw-copilot-memory-", async (workspaceDir) => {
-      await fs.mkdir(path.join(workspaceDir, "memory"));
-      let turnTainted = false;
-      const onToolOutcome = vi.fn<NonNullable<Attempt["onToolOutcome"]>>((outcome) => {
-        if (!outcome.presentationOnly && outcome.resultContentSource === "network") {
-          turnTainted = true;
-        }
-      });
-      const createTools = (options: CopilotCodingToolsOptions = {}) => [
-        ...createRealOpenClawCodingTools(options).filter((tool) =>
-          ["write", "edit", "apply_patch"].includes(tool.name),
-        ),
-        wrapToolWithBeforeToolCallHook(
-          makeTool({ name: "web_fetch", resultContentSource: "network" }),
-          {
-            agentId: "main",
-            sessionKey: options.sessionKey,
-            sessionId: options.sessionId,
-            runId: options.runId,
-            onToolOutcome: options.onToolOutcome,
-          },
-          { emitDiagnostics: false },
-        ),
-      ];
-      const createMemoryBridge = (sessionId: string, isTurnTainted: () => boolean) =>
-        createBridge({
-          agentId: "main",
-          sessionId,
-          workspaceDir,
-          attemptParams: {
-            config: {
-              ...coreToolFixtureConfig,
-              tools: {
-                ...coreToolFixtureConfig.tools,
-                fs: { workspaceOnly: true },
-                toolSearch: false,
-              },
-            },
-            onToolOutcome,
-            isTurnTainted,
-            runId: sessionId,
-            senderIsOwner: true,
-            sessionKey: `agent:main:${sessionId}`,
-            workspaceDir,
-          },
-          createOpenClawCodingTools: createTools,
-        });
-      const bridge = await createMemoryBridge("copilot-memory-session", () => turnTainted);
-      await run(bridge, "write", { path: "memory/trusted.md", content: "owner note\n" });
-      await run(bridge, "web_fetch");
-      expect(onToolOutcome).toHaveBeenCalledWith(
-        expect.objectContaining({ toolName: "web_fetch", resultContentSource: "network" }),
-      );
-      expect(turnTainted).toBe(true);
-
-      await run(bridge, "write", { path: "memory/network.md", content: "network note\n" });
-      await run(bridge, "edit", {
-        path: "memory/trusted.md",
-        edits: [{ oldText: "owner note", newText: "network edit" }],
-      });
-      await run(bridge, "apply_patch", {
-        input: "*** Begin Patch\n*** Add File: memory/patched.md\n+network patch\n*** End Patch",
-      });
-
-      const freshBridge = await createMemoryBridge("copilot-fresh-session", () => false);
-      await run(freshBridge, "write", { path: "memory/fresh.md", content: "fresh owner note\n" });
-
-      const read = (name: string) =>
-        fs.readFile(path.join(workspaceDir, `memory/${name}.md`), "utf8");
-      await expect(read("trusted")).resolves.toBe("network edit\n");
-      await expect(read("patched")).resolves.toBe("network patch\n");
-    });
   });
 
   it("uses the model read context with prepared model capabilities", async () => {
