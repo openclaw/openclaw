@@ -1,4 +1,5 @@
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
+import { PluginInstanceUnavailableError } from "../../plugins/plugin-instance-error.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { createChannelIngressDrainOwner } from "./ingress-drain.js";
 import { appendIngressWithRetry } from "./ingress-monitor-tasks.js";
@@ -35,6 +36,7 @@ type ChannelIngressAdmissionOptions<TRaw, TBody, TStoredPayload, TMetadata> = Pi
   getQueue: () => ChannelIngressQueue<TStoredPayload, TMetadata>;
   pruneBeforeAdmission: () => Promise<void>;
   getIdleDrain: () => AdmissionDrain<TStoredPayload, TMetadata> | undefined;
+  runIdleDispatch: <T>(dispatch: () => T) => T;
   recoverUntrackedClaim: (drain: AdmissionDrain<TStoredPayload, TMetadata>) => void;
   scheduleDrainIdleWake: (drain: AdmissionDrain<TStoredPayload, TMetadata>) => void;
 };
@@ -136,20 +138,25 @@ export function createChannelIngressAdmission<TRaw, TBody, TStoredPayload, TMeta
         if (admitted.freshClaim) {
           const ackSettled = createDeferredCore();
           try {
-            idleDrain.dispatchClaimed(
-              admitted.freshClaim,
-              ackSettled.promise,
-              options.reuseAdmissionFactsForFreshClaims ? facts.laneKey : undefined,
+            const freshClaim = admitted.freshClaim;
+            options.runIdleDispatch(() =>
+              idleDrain.dispatchClaimed(
+                freshClaim,
+                ackSettled.promise,
+                options.reuseAdmissionFactsForFreshClaims ? facts.laneKey : undefined,
+              ),
             );
+            releaseDispatch = () => {
+              ackSettled.resolve();
+              options.scheduleDrainIdleWake(idleDrain);
+            };
           } catch (error) {
             options.recoverUntrackedClaim(idleDrain);
             ackSettled.resolve();
-            throw error;
+            if (!(error instanceof PluginInstanceUnavailableError)) {
+              throw error;
+            }
           }
-          releaseDispatch = () => {
-            ackSettled.resolve();
-            options.scheduleDrainIdleWake(idleDrain);
-          };
         }
       } else if (hasPolicy && prepared.length > 1) {
         const enqueueAuthorized = admissionQueue.enqueueBatchAuthorized?.bind(admissionQueue);

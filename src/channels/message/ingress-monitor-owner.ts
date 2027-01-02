@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   getPluginValueInstance,
   wrapCurrentPluginInstance,
@@ -20,6 +21,7 @@ export const CHANNEL_INGRESS_RETENTION_DEFAULTS = Object.freeze({
 export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata>(
   params: CreateChannelIngressMonitorOptions<TRaw, TBody, TStoredPayload, TMetadata>,
 ) {
+  const runInOwnerContext = AsyncLocalStorage.snapshot();
   const {
     queue: suppliedQueue,
     now: clock = Date.now,
@@ -32,6 +34,8 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
   const { onLog, formatError, resolveNonRetryableFailure, ...drainCallbacks } = drain;
   const options = wrapCurrentPluginInstance({ ...callbacks, drain: drainCallbacks });
   const pluginOwner = getPluginValueInstance(options);
+  const runInBackground = <T>(run: () => T): T =>
+    pluginOwner ? pluginOwner.lifecycle.runInBackgroundContext(run) : runInOwnerContext(run);
   const rawMaintenance = {
     now: clock,
     onError,
@@ -108,8 +112,8 @@ export function createIngressMonitorOwner<TRaw, TBody, TStoredPayload, TMetadata
         maintenance.onError?.(error);
       } catch {}
     },
-    runPump: (pump: () => Promise<void>) =>
-      pluginOwner ? pluginOwner.lifecycle.runInBackgroundContext(pump) : pump(),
+    runPump: (pump: () => Promise<void>) => runInBackground(pump),
+    runIdleDispatch: <T>(dispatch: () => T) => runInBackground(dispatch),
     start: (wake: () => void) => {
       custody ??= pluginOwner?.retainConsumer(undefined, undefined, "custody");
       maintenance = custody ? custody.wrap(rawMaintenance) : rawMaintenance;

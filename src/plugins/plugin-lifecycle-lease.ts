@@ -145,6 +145,11 @@ export function hasPluginLifecycleLease(): boolean {
   return activePluginLifecycleLease.getStore() !== undefined;
 }
 
+export function capturePluginLifecycleLeaseScope(): <T>(run: () => T) => T {
+  const active = activePluginLifecycleLease.getStore();
+  return (run) => (active ? activePluginLifecycleLease.run(active, run) : run());
+}
+
 export function runOutsidePluginLifecycleLease<T>(run: () => T): T {
   return activePluginLifecycleLease.exit(run);
 }

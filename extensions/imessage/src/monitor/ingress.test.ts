@@ -1,13 +1,17 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
+  withRegisteredChannelIngress,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred as deferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { imessagePlugin } from "../channel.js";
+import { getIMessageRuntime, setIMessageRuntime } from "../runtime.js";
 import { createIMessageDurableIngress } from "./ingress.js";
 
 type IMessageIngressQueue = NonNullable<
@@ -79,6 +83,89 @@ afterEach(async () => {
 });
 
 describe("iMessage durable ingress", () => {
+  it.each([true, false])(
+    "dispatches the first DM outside the installing turn (fresh claim=%s)",
+    async (fast) => {
+      await withRegisteredChannelIngress(
+        {
+          plugin: imessagePlugin,
+          config: {},
+          setRuntime: setIMessageRuntime,
+        },
+        async (registeredRuntime) => {
+          const turn = new AsyncLocalStorage<string>();
+          const cursorEntered = deferred<void>();
+          const cursorGate = deferred<void>();
+          const onDurableEnqueue = vi.fn(async () => {
+            cursorEntered.resolve();
+            await cursorGate.promise;
+          });
+          const runtime = { error: vi.fn(), log: vi.fn() };
+          const adopted = vi.fn();
+          const complete = vi.spyOn(queue, "complete");
+          const retry = vi.spyOn(queue, "release");
+          const fused = vi.spyOn(queue, "enqueueAndClaim");
+          const dispatch = vi.fn<Parameters<typeof createIMessageDurableIngress>[0]["dispatch"]>(
+            async (message, lifecycle) => {
+              expect(message).toMatchObject({
+                guid: "GUID-101",
+                sender: "+15550001111",
+                chat_id: 42,
+              });
+              expect(turn.getStore()).toBeUndefined();
+              expect(getIMessageRuntime()).toBe(registeredRuntime);
+              expect(await queue.listClaims()).toEqual([
+                expect.objectContaining({ id: "GUID-101", attempts: 0 }),
+              ]);
+              await lifecycle.onAdopted();
+              adopted();
+              return { kind: "deferred" };
+            },
+          );
+          const ingress = createIngress({
+            queue: fast ? queue : { ...queue, enqueueAndClaim: undefined },
+            dispatch,
+            runtime,
+            onDurableEnqueue,
+          });
+          ingress.start();
+          await ingress.waitForIdle();
+          const receive = turn.run("installing-turn", async () => {
+            expect(turn.getStore()).toBe("installing-turn");
+            await ingress.receive(rawRow());
+          });
+          try {
+            await cursorEntered.promise;
+            expect(onDurableEnqueue).toHaveBeenCalledExactlyOnceWith(
+              expect.objectContaining({ eventId: "GUID-101", rowid: 101 }),
+            );
+            expect(dispatch).not.toHaveBeenCalled();
+            expect(fused).toHaveBeenCalledTimes(fast ? 1 : 0);
+            expect(fast ? await queue.listClaims() : await queue.listPending()).toEqual([
+              expect.objectContaining({ id: "GUID-101", attempts: 0 }),
+            ]);
+            cursorGate.resolve();
+            await receive;
+            await ingress.waitForIdle();
+            expect(dispatch).toHaveBeenCalledOnce();
+            expect(adopted).toHaveBeenCalledOnce();
+            expect(complete).toHaveBeenCalledOnce();
+            expect(retry).not.toHaveBeenCalled();
+            expect(runtime.error).not.toHaveBeenCalled();
+            expect(runtime.log).not.toHaveBeenCalled();
+            expect(
+              await queue.enqueue("GUID-101", { version: 1, receivedAt: 0, raw: rawRow() }),
+            ).toMatchObject({ kind: "completed" });
+          } finally {
+            cursorGate.resolve();
+            await receive;
+            await ingress.stop();
+          }
+        },
+      );
+    },
+  );
+
   it("does not advance the read cursor or dispatch when durable append fails", async () => {
     const appendError = new Error("sqlite unavailable");
     const failingQueue = {

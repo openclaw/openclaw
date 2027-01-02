@@ -6,13 +6,18 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { createRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
+import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requestGatewayRestartWithSignalAdmission } from "../infra/restart.js";
 import {
   getLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../plugins/legacy-sdk-resource-host.js";
-import { hasPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
+import {
+  hasPluginLifecycleLease,
+  withPluginLifecycleLeaseAsync,
+} from "../plugins/plugin-lifecycle-lease.js";
 import {
   captureActivePluginRegistrySnapshot,
   restoreActivePluginRegistrySnapshot,
@@ -20,6 +25,7 @@ import {
 } from "../plugins/runtime.js";
 import {
   captureGatewayRootWorkAdmissionContinuationScope,
+  getActiveGatewayRootWorkCount,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
@@ -53,9 +59,11 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   refreshPreparedModelRuntimeSnapshots: vi.fn(async () => {}),
 }));
 
-it.each([false, true])(
-  "starts replacement channels with the current Gateway owner (awaiting RPC: %s)",
-  async (awaitingRpc) => {
+it.each(["watcher", "awaiting RPC", "direct plugin lifecycle"] as const)(
+  "starts replacement channels with the current Gateway owner (%s)",
+  async (mode) => {
+    const direct = mode === "direct plugin lifecycle";
+    const awaitingRpc = mode !== "watcher";
     await using cleanup = new AsyncDisposableStack();
     const request = awaitingRpc ? tryBeginGatewayRootWorkAdmission() : null;
     assert(!awaitingRpc || request, "Expected request admission");
@@ -88,19 +96,45 @@ it.each([false, true])(
     const writerWork = new AsyncWorkScope();
     const writeListenerRef = createConfigWriteListenerRef();
     const logReloadError = vi.fn<(message: string) => void>();
-    const startChannel = vi.fn(async () => {
+    const assertReloadContext = () => {
       const host = getLegacyPluginSdkResourceHost();
       expect(
         hasPluginLifecycleLease(),
         "reload must retain its already-owned lifecycle lease",
       ).toBe(true);
       expect(writerContext.getStore()).toBeUndefined();
+      expect(ownedTranscriptWriteContext.getStore()).toBeUndefined();
       const workSignal = getAsyncWorkSignal();
-      expect(workSignal, "reload work must remain owned by its scheduler").toBeDefined();
       expect(workSignal).not.toBe(writerWork.signal);
-      expect(workSignal).not.toBe(startupWork.signal);
+      if (!direct) {
+        expect(workSignal, "reload work must remain owned by its scheduler").toBeDefined();
+        expect(workSignal).not.toBe(startupWork.signal);
+      }
       expect(host, "reload must use the current Gateway SDK host").toBe(currentGateway);
-      return host.invoke(() => new Map());
+      return host;
+    };
+    const startChannel = vi.fn(async () => assertReloadContext().invoke(() => new Map()));
+    const reloadPlugins = vi.fn<
+      NonNullable<Parameters<typeof createManagedReloadTestParams>[0]["reloadPlugins"]>
+    >(async ({ prepareConfigEffects, commitRuntime, pluginLifecycle }) => {
+      if (direct) {
+        assertReloadContext();
+        expect(captureGatewayRootWorkAdmissionContinuationScope()).not.toBeNull();
+        expect(getActiveGatewayRootWorkCount({ excludeCurrent: true })).toBe(0);
+      }
+      prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
+      if (direct) {
+        await commitRuntime();
+        return makePluginReloadResult({
+          runtime: {
+            operationId: pluginLifecycle!.operationId,
+            generation: 2,
+            pluginIds: ["telegram"],
+          },
+          activeChannels: new Set(["telegram"]),
+        });
+      }
+      return makePluginReloadResult();
     });
     const startupWork = new AsyncWorkScope();
     cleanup.defer(async () => {
@@ -122,10 +156,7 @@ it.each([false, true])(
             subscribeToWrites: captureConfigWriteListener(writeListenerRef),
             startChannel,
             logReload: { info: vi.fn(), warn: vi.fn(), error: logReloadError },
-            reloadPlugins: vi.fn(async ({ prepareConfigEffects }) => {
-              prepareConfigEffects({ pluginIds: new Set(), channels: new Set() }).retire();
-              return makePluginReloadResult();
-            }),
+            reloadPlugins,
             channelManager: {
               pruneInactiveChannelAccountState: vi.fn(),
               releaseChannelRouteHandoffs: vi.fn(),
@@ -141,6 +172,51 @@ it.each([false, true])(
     cleanup.defer(() => reloader.stop());
     await reloader.ready;
     await startupWork.drain();
+    if (direct) {
+      assert(request);
+      await request.run(() =>
+        writerContext.run("installing-turn", () =>
+          writerWork.run(() =>
+            withOwnedSessionTranscriptWrites(
+              {
+                sessionTarget: { agentId: "main", sessionId: "A", sessionKey: "agent:main:a" },
+                assertCommitAllowed: () => {},
+                withTranscriptWrite: async (write) => await write(),
+              },
+              () =>
+                withPluginLifecycleLeaseAsync({}, async (lease) => {
+                  const params = {
+                    config: nextConfig,
+                    pluginIds: ["telegram"],
+                    reason: "install" as const,
+                  };
+                  const refused = new Error("invoker no longer owns the operation");
+                  await expect(
+                    reloader.applyPluginLifecycleChange({
+                      ...params,
+                      assertInvokerOwned: () => {
+                        throw refused;
+                      },
+                    }),
+                  ).rejects.toBe(refused);
+                  await expect(
+                    reloader.applyPluginLifecycleChange({
+                      ...params,
+                      assertInvokerOwned: lease.assertCurrent,
+                    }),
+                  ).resolves.toMatchObject({ pluginIds: ["telegram"], generation: 2 });
+                }),
+            ),
+          ),
+        ),
+      );
+      request.release();
+      await writerWork.drain();
+      expect(reloadPlugins).toHaveBeenCalledOnce();
+      expect(startChannel).toHaveBeenCalledOnce();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+      return;
+    }
     const application = request
       ? await request.run(async () =>
           createRuntimeConfigWriteApplication(

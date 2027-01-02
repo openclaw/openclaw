@@ -1,21 +1,32 @@
 import "./server-startup-module-mocks.test-support.js";
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { createTranscriptsTool } from "../agents/tools/transcripts-tool.js";
-import { clearRuntimeConfigSnapshot } from "../config/io.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
+import { withOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { CronService } from "../cron/service.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { PluginHookGatewayContext } from "../plugins/hook-gateway.types.js";
+import { activatePluginRegistry } from "../plugins/loader-shared.js";
 import { createPluginCommandRuntime } from "../plugins/plugin-command-runtime.js";
+import { pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { watchPluginReplacement } from "../plugins/plugin-replacement-watchers.js";
 import { bindPluginRuntimeArtifactSelection } from "../plugins/plugin-runtime-artifact-binding.js";
+import { projectPluginContributions } from "../plugins/registry-contributions.js";
 import type { PluginToolRegistration } from "../plugins/registry-types.js";
+import { createPluginRegistry } from "../plugins/registry.js";
 import { clearActivePluginRegistry, resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
+import { createPluginRuntime } from "../plugins/runtime/index.js";
+import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../plugins/types.js";
@@ -36,8 +47,12 @@ import { activeSessions } from "../transcripts/capture-startup.js";
 import { clearTranscriptCapturesForTest } from "../transcripts/capture.test-support.js";
 import type { TranscriptStartRequest } from "../transcripts/provider-types.js";
 import { TranscriptsStore } from "../transcripts/store.js";
+import { startGatewayConfigReloader } from "./config-reload.js";
+import { makeSnapshot } from "./config-reload.test-support.js";
+import { installWatcherMock } from "./config-reload.watcher.test-support.js";
 import { createChannelManager } from "./server-channels.js";
 import { startGatewayDiscovery } from "./server-discovery-runtime.js";
+import type { GatewayPluginReloadRuntime } from "./server-plugin-bootstrap.js";
 import {
   registerPluginReloadHealthTests,
   verifyIndependentPostCommitActivation,
@@ -61,6 +76,7 @@ import {
   rejectWith,
   observeSettlement,
 } from "./server-plugin-reload.fixture-tools.test-support.js";
+import { reloadGatewayPlugins } from "./server-plugin-reload.js";
 import {
   verifyManagedCandidateRetirement,
   verifyOverlappingCandidatePreparationFailure,
@@ -343,6 +359,165 @@ it("flushes failed candidate services before closing their shared resources", ()
   verifyCandidateResourceCleanup(createRecoveryFixture));
 
 registerPluginRetainedWorkReloadTests(createRecoveryFixture);
+
+it("refuses direct lifecycle self-reloads before config effects and starts the released replacement in reload scope", async () => {
+  const fixture = await createRecoveryFixture({ abortOnCandidateStart: false });
+  const instance = fixture.instance();
+  const config = fixture.getConfig();
+  const marker = new AsyncLocalStorage<string>();
+  const started = vi.fn();
+  const replacementChanged = vi.fn();
+  let allowEffects = false;
+  const prepareConfigEffects = vi.fn(() => {
+    if (!allowEffects) {
+      throw new Error("Self-reload reached config effects");
+    }
+    return { retire: () => {}, rollback: async () => {} };
+  });
+  const log = { ...createSubsystemLogger("gateway/plugins"), ...mocks.log };
+  const reloadContext: GatewayPluginReloadRuntime = {
+    runtime: fixture.runtime,
+    port: 0,
+    log,
+    loadGatewayPluginBootstrapModule: async () => ({
+      prepareGatewayPluginLoad: async ({ cfg, loadModules, stagedArtifacts }) => {
+        const candidate = createPluginRegistry({
+          logger: log,
+          runtime: createPluginRuntime(),
+          activateGlobalSideEffects: false,
+        });
+        const first = createPluginRecord({ id: "first" });
+        const sibling = fixture.previousRegistry.plugins.find((record) => record.id === "sibling");
+        assert(sibling);
+        candidate.registry.plugins.push(first, sibling);
+        projectPluginContributions(fixture.previousRegistry, sibling, candidate.registry);
+        if (loadModules !== false && !stagedArtifacts?.capturing) {
+          candidate.createApi(first, { config: cfg }).registerService({
+            id: "first",
+            start: () => {
+              started(marker.getStore(), ownedTranscriptWriteContext.getStore());
+            },
+            stop: () => {},
+          });
+        }
+        return {
+          pluginRegistry: candidate.registry,
+          resolvedConfig: cfg,
+          gatewayMethods: [],
+          retireGatewayRuntimeBindings: () => {},
+        };
+      },
+    }),
+    prepareAttachedPluginRuntime: async (candidate, trackActivationCleanup) => ({
+      publish: () => {
+        activatePluginRegistry(
+          candidate.pluginRegistry,
+          null,
+          "gateway-bindable",
+          undefined,
+          fixture.registryOwner.registry,
+          trackActivationCleanup,
+        );
+        fixture.registryOwner.publish(candidate.pluginRegistry);
+      },
+      afterCommit: () => {},
+    }),
+  };
+  const watcher = installWatcherMock();
+  const reloader = startGatewayConfigReloader({
+    scheduler: fixture.runtime.scheduler,
+    initialConfig: config,
+    initialSnapshotRawHash: "initial",
+    initialAuthoredConfig: config,
+    initialSnapshotValid: true,
+    initialSnapshotIssues: [],
+    initialPluginInstallRecords: {},
+    readPluginInstallRecords: async () => ({}),
+    watchPath: "/tmp/openclaw.json",
+    readSnapshot: async () => makeSnapshot({ config, hash: "initial" }),
+    subscribeToWrites: () => () => {},
+    promoteSnapshot: async () => true,
+    onNoopConfigCommit: async () => {},
+    onRestart: () => {
+      throw new Error("Unexpected Gateway restart");
+    },
+    onHotReload: async (plan, nextConfig, ownership, sourceConfig) => {
+      const result = await reloadGatewayPlugins(reloadContext, {
+        nextConfig,
+        sourceConfig,
+        changedPaths: plan.changedPaths,
+        pluginLifecycle: plan.pluginLifecycle,
+        checkpoint: ownership.checkpoint,
+        prepareConfigEffects,
+        commitRuntime: async (publication) => {
+          publication?.publish();
+          setRuntimeConfigSnapshot(nextConfig);
+          ownership.markRuntimeCommitted(nextConfig, plan);
+          publication?.afterCommit?.();
+        },
+        env: {},
+      });
+      return { status: "applied", runtime: result.runtime };
+    },
+    log,
+  });
+  const unwatch = watchPluginReplacement(instance, () =>
+    replacementChanged(
+      marker.getStore(),
+      ownedTranscriptWriteContext.getStore(),
+      pluginInvocationContext.getStore(),
+    ),
+  );
+  cleanups.push(async () => {
+    unwatch();
+    await reloader.stop();
+    watcher.restore();
+  });
+  await reloader.ready;
+  const apply = () =>
+    reloader.applyPluginLifecycleChange({ config, pluginIds: ["first"], reason: "reload" });
+  await marker.run("turn", () =>
+    withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: { agentId: "main", sessionId: "A", sessionKey: "agent:main:a" },
+        assertCommitAllowed: () => {},
+        withTranscriptWrite: async (write) => await write(),
+      },
+      async () => {
+        await instance.run(async () => {
+          expect(instance.hasActiveCall).toBe(true);
+          await expect(apply()).rejects.toThrow("own active call");
+        });
+        expect(prepareConfigEffects).not.toHaveBeenCalled();
+        const turn = new PluginInvocationScope(fixture.previousRegistry, [instance], {
+          retained: true,
+        });
+        try {
+          await turn.run(async () => {
+            expect(instance.hasActiveCall).toBe(false);
+            await expect(apply()).rejects.toThrow("own active turn");
+            expect(prepareConfigEffects).not.toHaveBeenCalled();
+            expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
+            expect(replacementChanged).not.toHaveBeenCalled();
+            turn.release();
+            allowEffects = true;
+            await expect(apply()).resolves.toMatchObject({ pluginIds: ["first"] });
+          });
+        } finally {
+          turn.release();
+        }
+      },
+    ),
+  );
+  expect(prepareConfigEffects).toHaveBeenCalledOnce();
+  expect(fixture.registryOwner.registry).not.toBe(fixture.previousRegistry);
+  expect(started).toHaveBeenCalledExactlyOnceWith(undefined, undefined);
+  expect(replacementChanged).toHaveBeenCalled();
+  expect(replacementChanged.mock.calls).toEqual(
+    replacementChanged.mock.calls.map(() => [undefined, undefined, undefined]),
+  );
+  expectSiblingRetained(fixture);
+});
 
 it("serves retained tools during quiescence and restores fresh calls after drain cancellation", async () => {
   const controller = new AbortController();

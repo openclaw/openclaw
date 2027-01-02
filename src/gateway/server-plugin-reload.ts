@@ -406,6 +406,7 @@ export async function reloadGatewayPlugins(
             drainPluginIds,
             !params.pluginLifecycle,
             params.drainedPluginInstances,
+            params.pluginLifecycle?.runWithInvokerPluginScope,
           );
         }
         const configEffects = params.prepareConfigEffects({
