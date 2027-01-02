@@ -31,16 +31,42 @@ export class GatewayLaunchBindingError extends Error {}
 
 export type { PreparedGatewayLaunch };
 
-export async function prepareGatewayLaunch(
+type GatewayLaunchOptions = {
+  shell: Awaited<ReturnType<typeof getShellConfig>> | undefined;
+  plan?: ExecAuthorizationPlan | null;
+  binding?: SystemRunMutableFileBinding;
+  cwdSnapshot?: ApprovedCwdSnapshot;
+  enforcedCommand?: string;
+  segmentSatisfiedBy: readonly ExecSegmentSatisfiedBy[];
+};
+
+export function prepareGatewayLaunch(
   params: ProcessGatewayAllowlistParams,
-  options: {
-    shell: Awaited<ReturnType<typeof getShellConfig>> | undefined;
-    plan?: ExecAuthorizationPlan | null;
-    binding?: SystemRunMutableFileBinding;
-    cwdSnapshot?: ApprovedCwdSnapshot;
-    enforcedCommand?: string;
-    segmentSatisfiedBy: readonly ExecSegmentSatisfiedBy[];
-  },
+  options: GatewayLaunchOptions,
+) {
+  return inspectGatewayLaunch(params, options, "restrict");
+}
+
+export async function previewGatewayLaunch(
+  params: ProcessGatewayAllowlistParams,
+  options: GatewayLaunchOptions,
+) {
+  const launch = await inspectGatewayLaunch(params, options, "observe");
+  if (!launch) {
+    return undefined;
+  }
+  const {
+    command,
+    spec: { cwd, env },
+    contentBinding,
+  } = launch;
+  return { command, spec: { cwd, env }, contentBinding };
+}
+
+async function inspectGatewayLaunch(
+  params: ProcessGatewayAllowlistParams,
+  options: GatewayLaunchOptions,
+  role: "restrict" | "observe",
 ): Promise<PreparedGatewayLaunch | undefined> {
   const { shell, plan } = options;
   if (
@@ -115,10 +141,11 @@ export async function prepareGatewayLaunch(
   if (!captured.ok) {
     return undefined;
   }
-  const command = reviewed.command;
+  const execCommand = role === "restrict" ? reviewed.command : options.enforcedCommand;
+  const command = execCommand ?? params.command;
   const spec = await prepareHostExecSpawn({
     command: params.command,
-    execCommand: command,
+    execCommand,
     workdir: params.workdir,
     env: execShellRuntimeEnv(params.env),
     shellPathBaseline: params.shellPathBaseline,

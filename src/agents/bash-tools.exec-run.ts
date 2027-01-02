@@ -336,9 +336,6 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       );
       const processExecPolicies =
         host === "gateway" ? resolveConfiguredProcessExecPolicies(defaults?.config, agentId) : [];
-      const hasBlockingProcessExecPolicies = processExecPolicies.some(
-        (entry) => entry.role === "restrict",
-      );
       const gatewayAudit = (env: Record<string, string>, workdir?: string) =>
         createGatewayProcessExecAudit({
           processExecPolicies,
@@ -642,10 +639,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         ]);
 
         const title = resolveExecTitle(params);
-        if (bypassApprovals && processExecPolicies.length && !hasBlockingProcessExecPolicies) {
-          gatewayApproval = { settleLaunch: gatewayAudit(env, workdir).settleLaunch };
-        }
-        if (host === "gateway" && (!bypassApprovals || hasBlockingProcessExecPolicies)) {
+        if (host === "gateway" && (!bypassApprovals || processExecPolicies.length > 0)) {
           gatewayApproval = await processGatewayAllowlist({
             ...hostApprovalParams(),
             shellArgv,

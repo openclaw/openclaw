@@ -170,6 +170,43 @@ describe.skipIf(process.platform === "win32")("Gateway prepared launch", () => {
   }
 
   const observer = { plugin: "guard", policy: "audit", role: "observe" } as const;
+  it("reports exact dry-run eligibility without changing dispatch or waiting on the observer", async () => {
+    vi.stubEnv("OPENCLAW_EXEC_SHELL_SNAPSHOT", "0");
+    const cwd = await realpath(tempDirs.make("gateway-observe-"));
+    await writeFile(path.join(cwd, "ready.sh"), "printf ready");
+    const command = "/bin/sh ready.sh";
+    const evaluate = vi.fn(() => ({ kind: "abstain" as const }));
+    const release = Promise.withResolvers<void>();
+    const events: unknown[] = [];
+    register(evaluate, async (event) => {
+      events.push([event.stage, event.decision, event.bindingLevel]);
+      await release.promise;
+    });
+    using spawn = vi.spyOn(getProcessSupervisor(), "spawn");
+    try {
+      for (const policies of [[observer], [...config.tools.exec.policies, observer]]) {
+        const tool = createExecTool({
+          ...defaults,
+          cwd,
+          config: { tools: { exec: { policies } } },
+        });
+        const result = await tool.execute("eligible", { command });
+        expect(result.details).toMatchObject({ status: "completed", aggregated: "ready" });
+        expect(spawn).toHaveBeenCalledOnce();
+        const restricted = policies.length === 2;
+        expect(spawn.mock.calls[0]?.[0].env?.OPENCLAW_EXEC_SCRIPT).toBe(
+          restricted ? "'/bin/sh' ready.sh" : command,
+        );
+        expect(evaluate).toHaveBeenCalledTimes(restricted ? 1 : 0);
+        await vi.waitFor(() => expect(events).toEqual([["final", "allow", "exact"]]));
+        events.length = 0;
+        spawn.mockClear();
+      }
+    } finally {
+      release.resolve();
+    }
+  });
+
   it.each([
     ["not-started", "deny", "run-aborted"],
     ["unconfirmed", "deny", "launch-unconfirmed"],

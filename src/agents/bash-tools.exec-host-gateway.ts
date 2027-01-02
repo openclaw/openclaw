@@ -77,6 +77,7 @@ import { prepareCronStandingGrantConsumption } from "./bash-tools.exec-cron-gran
 import {
   GatewayLaunchBindingError,
   prepareGatewayLaunch,
+  previewGatewayLaunch,
   type PreparedGatewayLaunch,
 } from "./bash-tools.exec-gateway-launch.js";
 import {
@@ -142,16 +143,19 @@ export function createGatewayProcessExecAudit(
   let snapshot: Promise<BuiltProcessExecutionSubject> | undefined;
   let settled = false;
   let policyIds: string[] = [];
-  const ensureSubject = (options?: {
+  type SubjectOptions = {
     authorizationPlan?: ExecAuthorizationPlan | null;
     mutableFileBinding?: SystemRunMutableFileBinding;
     uncertainCwd?: boolean;
     inlineEvalHit?: boolean;
     shell?: string;
-    preparedLaunch?: PreparedGatewayLaunch;
-  }) =>
-    (snapshot ??= Promise.resolve().then(async () =>
-      buildProcessExecutionSubject({
+    preparedLaunch?: Awaited<ReturnType<typeof previewGatewayLaunch>>;
+  };
+  let preview: Promise<SubjectOptions | undefined> | undefined;
+  const ensureSubject = (selected?: SubjectOptions) =>
+    (snapshot ??= Promise.resolve().then(async () => {
+      const options = selected ?? (await preview);
+      return buildProcessExecutionSubject({
         runId: params.runId,
         agentId: params.agentId,
         sessionKey: params.sessionKey,
@@ -164,8 +168,8 @@ export function createGatewayProcessExecAudit(
         ...options,
         mutableFileBinding: options?.preparedLaunch?.contentBinding ?? options?.mutableFileBinding,
         shell: options?.shell ?? (await getShellConfig()).shell,
-      }),
-    ));
+      });
+    }));
   const emit = (
     decision: ProcessExecAuditEvent["decision"],
     reasonCode?: ProcessExecAuditEvent["reasonCode"],
@@ -192,6 +196,9 @@ export function createGatewayProcessExecAudit(
   };
   return {
     ensureSubject,
+    observeLaunch: (facts: Promise<SubjectOptions>) => {
+      preview = facts.catch(() => undefined);
+    },
     emit,
     settleLaunch: (outcome: GatewayLaunchOutcome, allowReason?: "standing-grant") => {
       if (outcome === "admitted") {
@@ -210,6 +217,49 @@ export function createGatewayProcessExecAudit(
   };
 }
 
+async function observeGatewayLaunch(
+  params: GatewayAllowlistParams,
+  evaluated?: Awaited<ReturnType<typeof selectGatewayShell>> & {
+    analysis: Awaited<ReturnType<typeof evaluateShellAllowlistWithAuthorization>>;
+    enforcedCommand?: string;
+    binding?: SystemRunMutableFileBinding;
+  },
+) {
+  const { shell, shellArgv } = evaluated ?? (await selectGatewayShell(params));
+  const analysis =
+    evaluated?.analysis ??
+    (await evaluateShellAllowlistWithAuthorization({
+      command: params.command,
+      shellArgv,
+      allowlist: [],
+      safeBins: params.safeBins,
+      safeBinProfiles: params.safeBinProfiles,
+      cwd: params.workdir,
+      env: params.env,
+      platform: process.platform,
+      trustedSafeBinDirs: params.trustedSafeBinDirs,
+    }));
+  const inlineEvalHit = inlineEvalFact({ ...params, warnings: [] }, analysis) !== null;
+  const preparedLaunch =
+    analysis.uncertainCwd || inlineEvalHit
+      ? undefined
+      : await previewGatewayLaunch(params, {
+          shell,
+          plan: analysis.authorizationPlan,
+          binding: evaluated?.binding,
+          enforcedCommand: evaluated?.enforcedCommand,
+          segmentSatisfiedBy: analysis.segmentSatisfiedBy,
+        });
+  return {
+    preparedLaunch,
+    shell: shellArgv[0],
+    authorizationPlan: analysis.authorizationPlan,
+    uncertainCwd: analysis.uncertainCwd,
+    inlineEvalHit,
+    mutableFileBinding: evaluated?.binding,
+  };
+}
+
 export async function resolveGatewayShellArgv(): Promise<[string, ...string[]]> {
   const { shell, args } = await getShellConfig();
   return [shell, ...args];
@@ -219,6 +269,14 @@ export async function processGatewayAllowlist(
   params: GatewayAllowlistParams,
 ): Promise<ProcessGatewayAllowlistResult> {
   const audit = createGatewayProcessExecAudit(params);
+  if (
+    params.bypassApprovals &&
+    params.processExecPolicies?.length &&
+    params.processExecPolicies.every((entry) => entry.role === "observe")
+  ) {
+    audit.observeLaunch(observeGatewayLaunch(params));
+    return { settleLaunch: audit.settleLaunch };
+  }
   try {
     return await evaluateGatewayAllowlist(params, audit);
   } catch (error) {
@@ -582,6 +640,22 @@ async function evaluateGatewayAllowlist(
   const hostRequiresAsk =
     !bypassApprovals &&
     (policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot));
+  if (
+    !hasBlockingProcessExecPolicies &&
+    processExecPolicies.length &&
+    !hostRequiresAsk &&
+    !hasAllowlistMiss
+  ) {
+    audit.observeLaunch(
+      observeGatewayLaunch(params, {
+        shell,
+        shellArgv,
+        analysis: allowlistEval,
+        enforcedCommand,
+        binding: mutableFileBinding,
+      }),
+    );
+  }
   let preparedLaunch: PreparedGatewayLaunch | undefined;
   const applyRestrictions = async (
     proposedOutcome: "allow" | "ask",

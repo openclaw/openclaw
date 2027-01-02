@@ -136,6 +136,7 @@ Otherwise the service runs as an ordinary command with no error, and a restart r
 What to expect:
 
 - After a restart, `process` commands work with the same session IDs. The command is never run twice.
+- On macOS, launch audits wait up to 1,500 ms for the command to start, or less if the command timeout is shorter. Adjust `timeouts["exec.launchd-ack"]` in milliseconds. A `launch-unconfirmed` audit does not cancel the command. Check `process poll` before retrying.
 - Removing a member of an OpenClaw ID v2 claw stops the services they started, also after a restart. The Gateway logs a warning if one may still run. Services started before this was recorded can lack a known starter. They keep running, and the warning lists their units and the command to stop them.
 - A host reboot, or logging out on macOS, ends durable services. OpenClaw does not enable linger.
 - Interactive input is refused. Use `pty: true` if the service needs input; it then runs as an ordinary command.

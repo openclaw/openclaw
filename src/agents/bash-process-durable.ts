@@ -607,13 +607,15 @@ export async function startDurableExecProcess(
   let status: TargetLaunch = "not-started";
   const initiate = input.initiateSpawn;
   try {
-    await supervisor().launch({
+    const { targetLaunch } = await supervisor().launch({
       id: session.id,
       argv: input.argv,
       cwd: input.cwd,
       env,
       logPath,
       timeoutMs: input.timeoutMs,
+      confirmTarget: Boolean(input.onTargetLaunch),
+      signal: persistence.observationSignal,
       assertCurrent,
       initiateSpawn: input.onTargetLaunch
         ? (launch, settlement) => {
@@ -625,7 +627,7 @@ export async function startDurableExecProcess(
           }
         : initiate,
     });
-    status = "admitted";
+    status = targetLaunch;
   } catch {
     appendOutput(
       session,
