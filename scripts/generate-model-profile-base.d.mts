@@ -96,7 +96,6 @@ type NamedHostProfileSource = Readonly<{
 }>;
 
 type NamedHostProfileBinding = Readonly<{
-  provider: string;
   canonicalModelId: string;
   defaultThinkingLevels: readonly NonNullable<Reasoning["level"]>[];
 }>;
@@ -126,12 +125,16 @@ export type ProfileRegistration =
   | readonly [
       exportStem: string,
       source: NamedHostProfileSource & Readonly<{ outputBasename?: never }>,
-      binding: NamedHostProfileBinding & Readonly<{ fallback?: never }>,
+      binding: NamedHostProfileBinding & Readonly<{ provider: string; fallback?: never }>,
     ]
   | readonly [
       exportStem: string,
       source: NamedHostProfileSource & Readonly<{ outputBasename: string }>,
-      binding: NamedHostProfileBinding & Readonly<{ fallback: "defaultThinkingLevel" }>,
+      binding: NamedHostProfileBinding &
+        Readonly<{
+          provider: string | readonly [string, ...string[]];
+          fallback: "defaultThinkingLevel";
+        }>,
     ]
   | readonly [
       exportStem: "ANTHROPIC_SONNET_55" | "ANTHROPIC_OPUS_SONNET_5" | "ANTHROPIC_MYTHOS_5",

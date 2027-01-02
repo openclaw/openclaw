@@ -276,6 +276,7 @@ extension OpenClawChatViewModel {
             return false
         }
 
+        guard hasAttachments else { return true }
         await self.loadSlashCommands(force: false)
         guard await self.waitForSendPreparation(while: { self.isLoadingSlashCommands }) else { return false }
 
