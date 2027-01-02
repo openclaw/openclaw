@@ -123,7 +123,6 @@ export function createBackgroundCompactionHarness() {
     void work.then(forget, forget);
   };
 
-  /** Waits for background work of a chat, including due notes that are still being prepared. */
   const maintenanceSettled = async (key: string) => {
     await Promise.all(pendingOwedNotes);
     await waitForSessionMaintenance(key);

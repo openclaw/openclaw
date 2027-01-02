@@ -81,7 +81,6 @@ export function createOwedNotesAttempt(
     modelId: run.model,
     timeoutMs: prepared.timeoutMs,
   };
-  // SAFETY: Scheduling owed notes reads only the turn facts set above.
   return attempt as EmbeddedRunAttemptParams;
 }
 
