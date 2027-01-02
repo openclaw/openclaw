@@ -1,0 +1,4 @@
+# Linux dashboard regression: a discovered-gateway connect failure shows the native reason
+# under the gateway list and clears on the next attempt (fake elements now record children).
+# Test-only growth: +42/-2 lines (net +40) in test/linux-dashboard-recovery.test.ts.
+40
