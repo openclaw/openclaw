@@ -340,4 +340,16 @@ describe("tool output inspection", () => {
     expect(busy(panel.container)).toBe("false");
     expect(actions(panel.container)).not.toBeNull();
   });
+
+  it("chunks large multi-line outputs while preserving exact text content", async () => {
+    const large = Array.from(
+      { length: 600 },
+      (_, index) => `line-${index}: ${"x".repeat(40)}`,
+    ).join("\n");
+    const load = vi.fn<SidebarFullMessageLoader>().mockResolvedValue(result(large));
+    const panel = mount(outputCard({ outputText: "short" }), load);
+    await expectText(panel.container, large);
+    expect(panel.container.querySelectorAll(".chat-tool-output__chunk").length).toBeGreaterThan(1);
+    expect(panel.container.querySelector(".chat-tool-output__text code")?.textContent).toBe(large);
+  });
 });

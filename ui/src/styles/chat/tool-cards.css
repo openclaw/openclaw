@@ -1214,6 +1214,22 @@ openclaw-chat-tool-output {
   overflow-wrap: anywhere;
   font-family: var(--mono);
 }
+
+.chat-tool-output__text > code {
+  display: block;
+}
+
+.chat-tool-output__chunk {
+  display: block;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 320px;
+}
+
+.chat-tool-output__chunk-break {
+  display: block;
+  height: 0;
+  overflow: hidden;
+}
 .chat-permission-card {
   margin: 8px 0;
   padding: 16px;

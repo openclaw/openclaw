@@ -53,6 +53,7 @@
 }
 
 .chat-thread-viewport {
+  --chat-details-frame-width: initial;
   position: relative;
   flex: 1 1 0;
   min-height: 0;
@@ -999,6 +1000,8 @@ openclaw-chat-sidebar-region,
   --side-panel-width: initial;
   --side-panel-height: initial;
   --desktop-side-reserve: initial;
+  --desktop-divider-reserve: initial;
+  --desktop-header-reserve: initial;
   --desktop-panel-width: initial;
   --desktop-panel-height: initial;
   --desktop-panel-start: initial;

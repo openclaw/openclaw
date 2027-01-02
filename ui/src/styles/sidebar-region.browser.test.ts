@@ -48,7 +48,13 @@ it("resizes the side surface without changing the transcript's inherited sizes",
     const panelContent = side.querySelector("p")!;
     const computed = (element: Element, name: string) =>
       frame.contentWindow!.getComputedStyle(element).getPropertyValue(name);
-    const sizes = ["--side-panel-width", "--desktop-panel-width", "--desktop-side-reserve"];
+    const sizes = [
+      "--side-panel-width",
+      "--desktop-panel-width",
+      "--desktop-side-reserve",
+      "--desktop-divider-reserve",
+      "--desktop-header-reserve",
+    ];
     const before = [transcript, panelContent].map((element) =>
       sizes.map((name) => computed(element, name)),
     );

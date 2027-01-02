@@ -1,4 +1,4 @@
-import { createMemo, createSignal, Errored, Loading, Show } from "solid-js";
+import { createMemo, createSignal, Errored, For, Loading, Show } from "solid-js";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { registerChatToolContentEnglish } from "../../../i18n/locales/en-chat-tool-content.ts";
@@ -25,6 +25,45 @@ type Props = {
   connectionEpoch?: number;
   class?: JSX.HTMLAttributes<HTMLElement>["class"];
 };
+
+const TOOL_OUTPUT_CHUNK_CHARS = 8_192;
+const TOOL_OUTPUT_LINE_HEIGHT_PX = 18;
+
+type ToolOutputChunk = { text: string; lines: number };
+
+function countChunkLines(text: string): number {
+  let lines = 1;
+  for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+    lines += 1;
+  }
+  return lines;
+}
+
+function splitToolOutputChunks(text: string): ToolOutputChunk[] | null {
+  if (text.length <= TOOL_OUTPUT_CHUNK_CHARS * 2) {
+    return null;
+  }
+  const chunks: ToolOutputChunk[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const target = Math.min(text.length, start + TOOL_OUTPUT_CHUNK_CHARS);
+    if (target >= text.length) {
+      const slice = text.slice(start);
+      chunks.push({ text: slice, lines: countChunkLines(slice) });
+      break;
+    }
+    const newline = text.indexOf("\n", target);
+    const end = newline !== -1 && newline - start <= TOOL_OUTPUT_CHUNK_CHARS * 2 ? newline : target;
+    const slice = text.slice(start, end);
+    chunks.push({ text: slice, lines: countChunkLines(slice) });
+    start = end;
+    if (text[start] === "\n") {
+      chunks.push({ text: "\n", lines: 0 });
+      start += 1;
+    }
+  }
+  return chunks.length > 1 ? chunks : null;
+}
 
 export function ChatToolOutput(props: Props) {
   const [retry, setRetry] = createSignal(0);
@@ -66,6 +105,7 @@ export function ChatToolOutput(props: Props) {
       const current = card();
       return current ? (formatToolOutput(current) ?? "") : "";
     });
+    const displayChunks = createMemo(() => splitToolOutputChunks(displayText()));
     return (
       <Show when={card()}>
         <section
@@ -107,7 +147,28 @@ export function ChatToolOutput(props: Props) {
             <p role="alert">{t("chat.toolCards.outputDownloadFailed")}</p>
           </Show>
           <pre class="chat-tool-output__text">
-            <code>{displayText()}</code>
+            <code>
+              <Show when={displayChunks()} fallback={displayText()}>
+                {(chunks) => (
+                  <For each={chunks()}>
+                    {(chunk) =>
+                      chunk.lines === 0 ? (
+                        <span class="chat-tool-output__chunk-break">{chunk.text}</span>
+                      ) : (
+                        <span
+                          class="chat-tool-output__chunk"
+                          style={{
+                            "contain-intrinsic-block-size": `auto ${chunk.lines * TOOL_OUTPUT_LINE_HEIGHT_PX}px`,
+                          }}
+                        >
+                          {chunk.text}
+                        </span>
+                      )
+                    }
+                  </For>
+                )}
+              </Show>
+            </code>
           </pre>
           <Show when={card()!.catalogTruncated}>
             <p role="status">{t("chat.catalogOutputTruncated")}</p>

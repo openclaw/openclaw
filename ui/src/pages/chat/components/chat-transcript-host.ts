@@ -450,6 +450,7 @@ export class ChatTranscriptHost implements ChatTranscriptSession {
     this.layout.connect(viewport, this.callbacks);
     this.#attach(viewport);
     this.#positionRail.update();
+    this.#positionRail.syncTableWidths(this.#inner);
     this.searchReturn.commitSearchReturn(
       this.callbacks.onRequestEnd ?? (() => this.scrollToEnd({ source: "auto" })),
     );

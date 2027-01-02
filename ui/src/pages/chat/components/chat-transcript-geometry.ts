@@ -91,6 +91,9 @@ export function createPositionRailGutter(
   let observedViewport: HTMLDivElement | null = null;
   let observedInner: HTMLDivElement | null = null;
   let observedRegion: HTMLElement | null = null;
+  let lastColumnWidth = 0;
+  let lastRegionHeight: number | undefined;
+  let lastGutterVisible: boolean | undefined;
 
   const disconnect = () => {
     resizeObserver?.disconnect();
@@ -98,6 +101,28 @@ export function createPositionRailGutter(
     observedViewport = null;
     observedInner = null;
     observedRegion = null;
+    lastColumnWidth = 0;
+    lastRegionHeight = undefined;
+    lastGutterVisible = undefined;
+  };
+
+  const syncTableWidths = (inner: HTMLDivElement | null = innerElement()) => {
+    if (!inner || lastColumnWidth <= 0) {
+      return;
+    }
+    const tables = inner.getElementsByClassName("markdown-table");
+    if (!tables.length) {
+      return;
+    }
+    const value = `${lastColumnWidth}px`;
+    for (const table of tables) {
+      if (
+        table instanceof HTMLElement &&
+        table.style.getPropertyValue("--chat-transcript-column-width") !== value
+      ) {
+        table.style.setProperty("--chat-transcript-column-width", value);
+      }
+    }
   };
 
   const update = () => {
@@ -147,20 +172,28 @@ export function createPositionRailGutter(
     const gutter = inner.getBoundingClientRect().left - left;
     const columnWidth = inner.clientWidth;
     const region = viewport.closest<HTMLElement>(".chat-main__conversation") ?? viewport;
-    return { viewport, gutter, columnWidth, regionHeight: region.clientHeight };
+    return { viewport, inner, gutter, columnWidth, regionHeight: region.clientHeight };
   };
 
   const sync = (geometry = read()) => {
     if (!geometry) {
       return;
     }
-    const { viewport, gutter, columnWidth, regionHeight } = geometry;
-    if (columnWidth > 0) {
-      viewport.style.setProperty("--chat-transcript-column-width", `${columnWidth}px`);
+    const { viewport, inner, gutter, columnWidth, regionHeight } = geometry;
+    if (columnWidth > 0 && columnWidth !== lastColumnWidth) {
+      lastColumnWidth = columnWidth;
+      syncTableWidths(inner);
     }
-    viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
-    viewport.toggleAttribute("data-position-rail-gutter", gutter >= 68);
+    if (regionHeight !== lastRegionHeight) {
+      lastRegionHeight = regionHeight;
+      viewport.style.setProperty("--chat-position-rail-viewport-height", `${regionHeight}px`);
+    }
+    const gutterVisible = gutter >= 68;
+    if (gutterVisible !== lastGutterVisible) {
+      lastGutterVisible = gutterVisible;
+      viewport.toggleAttribute("data-position-rail-gutter", gutterVisible);
+    }
   };
 
-  return { update, disconnect, read, sync };
+  return { update, disconnect, read, sync, syncTableWidths };
 }

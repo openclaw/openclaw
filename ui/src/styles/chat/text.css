@@ -437,30 +437,30 @@
 
 @property --chat-table-outset {
   syntax: "<length>";
-  inherits: true;
+  inherits: false;
   initial-value: 0px;
 }
 
 @container chat-transcript (min-width: 900px) {
-  .chat-group.assistant:has(> :is(.chat-avatar, .chat-avatar-slot)) {
-    --chat-leading-table-clearance: var(--chat-avatar-column);
-  }
-
-  .chat-group.assistant
+  .chat-group.assistant:has(> :is(.chat-avatar, .chat-avatar-slot))
     > .chat-group-messages
     > :is(.chat-bubble:first-child, .chat-reply-attribution + .chat-bubble)
     > .chat-text:first-child
     > .markdown-table:first-child,
-  .chat-group.assistant
+  .chat-group.assistant:has(> :is(.chat-avatar, .chat-avatar-slot))
     > .chat-group-messages
     > :is(.chat-agent-run-body:first-child, .chat-reply-attribution + .chat-agent-run-body)
     > .chat-bubble:first-child
     > .chat-text:first-child
     > .markdown-table:first-child {
-    margin-block-start: var(--chat-leading-table-clearance, 0px);
+    margin-block-start: var(--chat-avatar-column);
   }
 
-  .chat-thread-inner {
+  .chat-virtual-row:has(.chat-group.assistant .chat-bubble > .chat-text > .markdown-table) {
+    overflow-clip-margin: 12rem;
+  }
+
+  .chat-group.assistant .chat-bubble > .chat-text > .markdown-table {
     --chat-table-outset: clamp(
       0px,
       calc(
@@ -472,20 +472,13 @@
       ),
       12rem
     );
-  }
-
-  .chat--bubbles .chat-thread-inner {
-    --chat-table-outset: 0px;
-  }
-
-  .chat-virtual-row:has(.chat-group.assistant .chat-bubble > .chat-text > .markdown-table) {
-    overflow-clip-margin: 12rem;
-  }
-
-  .chat-group.assistant .chat-bubble > .chat-text > .markdown-table {
     width: calc(100% + 2 * var(--chat-table-outset));
     max-width: none;
     margin-inline: calc(-1 * var(--chat-table-outset));
+  }
+
+  .chat--bubbles .chat-group.assistant .chat-bubble > .chat-text > .markdown-table {
+    --chat-table-outset: 0px;
   }
 
   @media not all and (max-width: 932px) and (max-height: 500px) {
