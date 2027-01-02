@@ -4,7 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterAll, beforeAll, beforeEach, expect, test, vi, type MockInstance } from "vitest";
 import type { RawData } from "ws";
 import type { HelloOk } from "../../packages/gateway-protocol/src/index.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import type { AgentCommandOpts } from "../agents/command/types.js";
 import { resolveActiveEmbeddedRunOwnerByRunId } from "../agents/embedded-agent-runner/runs.js";
@@ -298,7 +298,7 @@ test("rejects a foreign write-only device without cancellation effects", async (
   }
 });
 
-async function fillAfterSetup(lane = sessionStoreLane) {
+async function fillAfterSetup(signal: AbortSignal, lane = sessionStoreLane) {
   const { pool } = lane;
   while (pool.getSnapshot().pendingTasks > 0) {
     try {
@@ -316,13 +316,13 @@ async function fillAfterSetup(lane = sessionStoreLane) {
       ) {
         throw error;
       }
-      await error.capacityAvailable;
+      await withinTest(error.capacityAvailable, signal);
     }
   }
   return fillSessionStoreQueue(lane);
 }
 
-test("confirms Stop while ordinary session reads are still pending", async () => {
+test("confirms Stop while ordinary session reads are still pending", async ({ signal }) => {
   const owner = await openOperator("busy-owner");
   const foreign = await openOperator("busy-foreign");
   const run = await startNativeRun(owner, "busy");
@@ -331,8 +331,8 @@ test("confirms Stop while ordinary session reads are still pending", async () =>
     await patchSessionEntryCore(scope, () => ({ queueOrder: [run.runId] }));
     expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([run.runId]);
     await flushPendingSessionsChangedEvents();
-    await using store = await fillAfterSetup();
-    await using history = await fillAfterSetup(historyLane);
+    await using store = await fillAfterSetup(signal);
+    await using history = await fillAfterSetup(signal, historyLane);
     const pools = [store.pool, history.pool];
     for (const pool of pools) {
       expect(pool.getSnapshot().pendingTasks).toBe(DEFAULT_WORKER_PENDING_TASKS);
@@ -421,7 +421,7 @@ test.each(["chat.abort", "sessions.abort"])(
   },
 );
 
-test("keeps a tracked automatic timeout waiting for ordinary read capacity", async () => {
+test("keeps a tracked automatic timeout waiting for ordinary read capacity", async ({ signal }) => {
   const owner = await openOperator("timeout-owner");
   const run = await startNativeRun(owner, "automatic-timeout");
   try {
@@ -436,7 +436,7 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
       ),
     ).toEqual([{ runId: run.runId, state: "pending" }]);
     await flushPendingSessionsChangedEvents();
-    await using queue = await fillAfterSetup();
+    await using queue = await fillAfterSetup(signal);
     emitAgentEvent({
       ...scope,
       sessionId,
@@ -447,7 +447,10 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
     const saved = run.entry.adapter.projectSessionTerminalPersistence;
     expect(saved).toBeDefined();
     expect(
-      await Promise.race([queue.blocked.then(() => "waiting"), saved?.then(() => "saved")]),
+      await withinTest(
+        Promise.race([queue.blocked.then(() => "waiting"), saved?.then(() => "saved")]),
+        signal,
+      ),
     ).toBe("waiting");
     expect(loadExactSessionEntryReadOnly(scope)?.entry.lastRunId).not.toBe(run.runId);
     expect(loadExactSessionEntryReadOnly(scope)?.entry.queueOrder).toEqual([
@@ -467,7 +470,9 @@ test("keeps a tracked automatic timeout waiting for ordinary read capacity", asy
   }
 });
 
-test("confirms embedded Stop after a blocked predecessor and start have committed", async () => {
+test("confirms embedded Stop after a blocked predecessor and start have committed", async ({
+  signal,
+}) => {
   const owner = await openOperator("embedded-owner", ["operator.admin"]);
   const scope = { sessionKey: "agent:main:busy-embedded", agentId: "main" };
   const sessionId = "busy-embedded-session";
@@ -485,7 +490,7 @@ test("confirms embedded Stop after a blocked predecessor and start have committe
       lifecycleRunId: previous,
     });
     await flushPendingSessionsChangedEvents();
-    await using queue = await fillAfterSetup();
+    await using queue = await fillAfterSetup(signal);
     emitAgentEvent({
       ...scope,
       sessionId,
@@ -493,7 +498,7 @@ test("confirms embedded Stop after a blocked predecessor and start have committe
       stream: "lifecycle",
       data: { phase: "end", startedAt: 1, endedAt: 2 },
     });
-    await queue.blocked;
+    await withinTest(queue.blocked, signal);
     setActiveEmbeddedRun(sessionId, handle, scope.sessionKey, undefined, scope.agentId);
     emitAgentEvent({
       ...scope,

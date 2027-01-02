@@ -2,7 +2,7 @@ import { rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
 import {
   CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE,
@@ -324,9 +324,9 @@ it.each(["shared turn history", "normal runner"] as const)(
     }),
 );
 
-it.each(["discard", "reject"] as const)(
+it.for(["discard", "reject"] as const)(
   "settles the pending Stop lookup before %s returns",
-  (outcome) =>
+  (outcome, test) =>
     withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const producer = createDeferred<unknown>();
       const run = await armStoppedRun(state.sessionsDir(), producer.promise);
@@ -360,10 +360,10 @@ it.each(["discard", "reject"] as const)(
           );
         }
         expect(
-          await Promise.race([
-            cancelled.promise.then(() => "cancelled"),
-            save.then(() => "returned"),
-          ]),
+          await withinTest(
+            Promise.race([cancelled.promise.then(() => "cancelled"), save.then(() => "returned")]),
+            test.signal,
+          ),
         ).toBe("cancelled");
         expect(read.mock.calls[0]?.[0].pointRead).toBe(true);
         release.resolve();
