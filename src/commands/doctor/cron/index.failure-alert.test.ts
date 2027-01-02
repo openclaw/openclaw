@@ -100,6 +100,8 @@ describe("maybeRepairLegacyCronStore failure-alert delivery", () => {
     expectNoteContaining("1 automation has a failure alert that could not be delivered");
     expectNoteContaining("Alert undeliverable (alert-undeliverable)");
     expectNoteContaining("Channel is required (no configured channels detected)");
+    expectNoteContaining("openclaw automations show <id> --json");
+    expectNoteContaining("state.lastFailureNotificationDeliveryError");
     expectNoteContaining("Configure a messaging channel for the gateway");
     expect(prompter.confirm).not.toHaveBeenCalled();
   });
