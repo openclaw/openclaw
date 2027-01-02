@@ -37,7 +37,7 @@ import {
   SubagentRegistryMutationRejectedError,
 } from "./subagent-registry-persistence.js";
 import { getLatestSubagentRunByChildSessionKeyFromRuns } from "./subagent-registry-queries.js";
-import { getHeldSubagentReply } from "./subagent-registry-run-pause.js";
+import { getCarriedSubagentReply } from "./subagent-registry-run-pause.js";
 import { SubagentWaitManager } from "./subagent-registry-run-wait.js";
 import type {
   SubagentRunRecord,
@@ -473,7 +473,7 @@ export class SubagentRecoveryManager extends SubagentWaitManager {
           const childAuthority = resolveSubagentChildAuthority(
             preserveCompletedRun ? { ...source, childSessionIdentity } : (absorbed ?? source),
           );
-          const heldReply = getHeldSubagentReply(source);
+          const heldReply = getCarriedSubagentReply(source);
           const next: SubagentRunRecord = normalizeSubagentRunState({
             ...source,
             runId: nextRunId,

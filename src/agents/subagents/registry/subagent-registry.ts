@@ -267,17 +267,17 @@ async function confirmAfterSettlements(
   });
 }
 
-const waitsForParentMessage = (entry: SubagentRunRecord): boolean =>
+const owesPauseNotice = (entry: SubagentRunRecord): boolean =>
   isSubagentPausedByYield(entry) &&
   entry.wakeOnDescendantSettle !== true &&
-  entry.waitForMessage === true &&
+  (entry.waitForMessage === true || entry.pauseMessage !== undefined) &&
   owesRequesterCompletion(entry);
 
 function offerPauseNotice(paused: SubagentRunRecord): void {
   void runWithGatewayDetachedWorkAdmission(async () => {
     await requesterTurnEnd(paused);
     const entry = subagentRuns.get(paused.runId);
-    if (!entry || !isSameSubagentRunOwner(entry, paused) || !waitsForParentMessage(entry)) {
+    if (!entry || !isSameSubagentRunOwner(entry, paused) || !owesPauseNotice(entry)) {
       return;
     }
     if (entry.pauseMessage) {
@@ -317,7 +317,7 @@ function resumeFinalizedSubagentRun(runId: string, entry: SubagentRunRecord) {
     return;
   }
   if (isSubagentPausedByYield(entry) && entry.wakeOnDescendantSettle !== true) {
-    if (waitsForParentMessage(entry)) {
+    if (owesPauseNotice(entry)) {
       offerPauseNotice(entry);
     }
     if (!resolveSubagentYieldWaitSource(entry)) {

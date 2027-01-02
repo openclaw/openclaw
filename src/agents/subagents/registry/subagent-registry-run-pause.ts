@@ -12,6 +12,7 @@ import {
   capPauseMessage,
   clearDeliveryState,
   ensureCompletionState,
+  resultsBeingRead,
 } from "./subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
 import { capFrozenResultText, FROZEN_RESULT_TEXT_MAX_BYTES } from "./subagent-registry-helpers.js";
@@ -171,8 +172,10 @@ export async function claimSubagentYieldInRuns(params: {
       }
       const next: SubagentRunRecord = {
         ...entry,
-        waitForMessage: true,
-        recovery: messageWaitRegistered ? "checkpoint" : undefined,
+        ...(!params.commandsAwaited && {
+          waitForMessage: true,
+          recovery: messageWaitRegistered ? "checkpoint" : undefined,
+        }),
         pauseMessage: messageWaitRegistered
           ? (capPauseMessage(params.acknowledgment) ?? PAUSE_MESSAGE)
           : undefined,
@@ -206,6 +209,18 @@ export function getHeldSubagentReply(entry: SubagentRunRecord): string | undefin
     !entry.completion?.terminalReply
     ? entry.completion?.resultText?.trim() || undefined
     : undefined;
+}
+
+export function getCarriedSubagentReply(entry: SubagentRunRecord): string {
+  const unread =
+    isSubagentPausedByYield(entry) &&
+    !entry.waitForMessage &&
+    !entry.delivery?.readByRunId &&
+    !resultsBeingRead.has(entry.runId);
+  return joinHeldSubagentReply(
+    getHeldSubagentReply(entry),
+    unread ? entry.pauseMessage : undefined,
+  );
 }
 
 const HELD_REPLY_MIN_BYTES = 1024;

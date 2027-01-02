@@ -316,7 +316,7 @@ export async function prepareSubagentTerminalObservation(params: {
         plainReplyPauses.set(getSubagentRunRuntimeKey(paused), awaitedCommands);
       }
       params.clearPending();
-      if (!(await params.adoptPaused(paused)) && paused.waitForMessage) {
+      if (!(await params.adoptPaused(paused)) && (paused.waitForMessage || paused.pauseMessage)) {
         assertCurrent();
         params.resumePaused(paused);
       }

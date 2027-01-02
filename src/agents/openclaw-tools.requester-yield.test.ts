@@ -1072,9 +1072,7 @@ describe("requester yield ownership", () => {
     );
     expect(onYield.mock.calls[0]?.at(-1)).toMatchObject({ execWakeArmed: true });
     const run = getSubagentRunByRunId(child.runId);
-    expect(run?.requesterSettleWake?.pauseNotice).toEqual(
-      scenario.accepted ? { acknowledgment } : undefined,
-    );
+    expect(run?.pauseMessage).toBe(scenario.accepted ? acknowledgment : undefined);
     expect(run?.waitForMessage).toBeUndefined();
   });
 
