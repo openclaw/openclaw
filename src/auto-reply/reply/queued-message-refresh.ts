@@ -49,7 +49,9 @@ export function bindQueuedMessageRefresh(
               caption,
               transcript: formatAudioTranscripts(
                 audio.filter(
-                  (output) => context.media?.[output.attachmentIndex]?.source !== "quote",
+                  (output) =>
+                    context.media?.[output.attachmentIndex]?.transcribed === true &&
+                    context.media?.[output.attachmentIndex]?.source !== "quote",
                 ),
               ),
             }),

@@ -1106,6 +1106,7 @@ describe("runPreparedReply media-only handling", () => {
           ? [
               { path: "/tmp/current.ogg", contentType: "audio/ogg" },
               { path: "/tmp/quoted.ogg", contentType: "audio/ogg", source: "quote" as const },
+              ...(queuedMessage ? [{ path: "/tmp/too-short.ogg", contentType: "audio/ogg" }] : []),
             ]
           : []),
       ];
@@ -1116,13 +1117,19 @@ describe("runPreparedReply media-only handling", () => {
         : description
           ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
           : withPage(latest);
+      const audioCount = queuedMessage ? 3 : 2;
       const modelText = audio
         ? withPage(
             [
               latest ? `User text:\n${latest}` : "",
               "[Image]\nDescription:\nA lighthouse",
-              "[Audio 1/2]\nTranscript:\nCurrent speech",
-              "[Audio 2/2]\nTranscript:\nQuoted reference budget is 42",
+              `[Audio 1/${audioCount}]\nTranscript:\nCurrent speech`,
+              `[Audio 2/${audioCount}]\nTranscript:\nQuoted reference budget is 42`,
+              ...(queuedMessage
+                ? [
+                    "[Audio 3/3]\nTranscript:\n[Voice note could not be transcribed because the audio attachment was too small]",
+                  ]
+                : []),
             ]
               .filter(Boolean)
               .join("\n\n"),
@@ -1151,6 +1158,21 @@ describe("runPreparedReply media-only handling", () => {
                   ? [
                       { attachmentIndex: 1, attempts: [] },
                       { attachmentIndex: 2, attempts: [] },
+                      ...(queuedMessage
+                        ? [
+                            {
+                              attachmentIndex: 3,
+                              attempts: [
+                                {
+                                  type: "provider" as const,
+                                  provider: "test",
+                                  outcome: "skipped" as const,
+                                  reason: "tooSmall: audio below the size limit",
+                                },
+                              ],
+                            },
+                          ]
+                        : []),
                     ]
                   : [],
             },
@@ -1248,11 +1270,11 @@ describe("runPreparedReply media-only handling", () => {
           ),
         }),
       );
-      const persistedMedia = media.map(({ path, contentType }) =>
+      const persistedMedia = media.map(({ path, contentType }, index) =>
         expect.objectContaining({
           path,
           contentType,
-          ...(contentType === "audio/ogg" ? { transcribed: true } : {}),
+          ...(contentType === "audio/ogg" && index < 3 ? { transcribed: true } : {}),
         }),
       );
       expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
