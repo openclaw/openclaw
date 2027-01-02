@@ -355,6 +355,11 @@ export function prepareChatSendUserTurn(params: {
       : {}),
     InputProvenance: request.systemInputProvenance,
     ...(typedInChatWindow ? { TypedInChatWindow: true as const } : {}),
+    ...(typedInChatWindow &&
+    request.clientInfo?.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    !explicitDeliverRoute
+      ? { MayJoinPeerRun: true as const }
+      : {}),
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
       : {}),
