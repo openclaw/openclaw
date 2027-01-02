@@ -20,6 +20,7 @@ import {
   capacityKey,
   capacityMessage,
   currentCapacityEvent,
+  openingRewrite,
   readContributorCapacity,
 } from "./pr-capacity.mjs";
 
@@ -665,6 +666,7 @@ async function applyContributorCapacity(github, checksGithub, context, core) {
   }
   if (result.status === "restrict") {
     const opening = result.episode;
+    context.capacityOpeningAt = result.openingAt;
     await applyResponseRule(
       github,
       context,
@@ -911,8 +913,15 @@ async function applyResponseRule(github, context, issueNumber, rule, beforeClose
     return;
   }
   if (beforeClose) {
-    context.capacityActivity ??= humanActivityAt(before);
-    if (context.capacityActivity !== humanActivityAt(before)) {
+    const rewrite =
+      context.capacityActivity !== undefined && openingRewrite(before, context.capacityOpeningAt);
+    const activity = humanActivityAt(
+      rewrite
+        ? { ...before, timeline: before.timeline.filter((entry) => entry !== rewrite) }
+        : before,
+    );
+    context.capacityActivity ??= activity;
+    if (context.capacityActivity !== activity) {
       return;
     }
   }

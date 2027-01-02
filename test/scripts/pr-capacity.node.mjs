@@ -545,6 +545,24 @@ describe("protected contributor capacity", () => {
       assert.equal(result.protected, 0);
     });
   }
+  for (const [count, freesSlot] of [
+    [21, false],
+    [22, false],
+    [22, true],
+  ]) {
+    it(`checks ${count} open with one unresolved peer and freesSlot=${freesSlot}`, async () => {
+      const h = harness(count, 1);
+      h.rows.get(1).rollup = "PENDING";
+      if (freesSlot) {
+        h.onComment = () => {
+          h.rows.get(2).pr.state = "closed";
+        };
+      }
+      await h.run();
+      assert.equal(h.rows.get(count).comments.length, count === 22 ? 1 : 0);
+      assert.deepEqual(h.closed(), count === 22 && !freesSlot ? [22] : []);
+    });
+  }
   it("admits from a verified upper bound but never from an incomplete inventory", async () => {
     const h = harness(22, 3);
     h.rows.get(3).readError = true;
@@ -555,6 +573,11 @@ describe("protected contributor capacity", () => {
     await h.run();
     assert.deepEqual(h.closed(), []);
     assert.match(h.rows.get(22).comments[0].body, /at most 20 active/);
+    const unavailable = harness(22, 1);
+    unavailable.rows.get(1).readError = true;
+    await unavailable.run();
+    assert.deepEqual(unavailable.closed(), []);
+    assert.equal(unavailable.rows.get(22).comments.length, 0);
     const incomplete = harness(21, 1);
     incomplete.incompleteInventory = true;
     await incomplete.run();
@@ -745,22 +768,49 @@ describe("protected contributor capacity", () => {
     assert.deepEqual(h.closed(), []);
     assert.equal(h.rows.get(21).pr.state, "open");
   });
-  for (const phase of ["before start", "during inventory", "after notice"]) {
+  for (const phase of [
+    "before start",
+    "during inventory",
+    "after notice",
+    "rebase",
+    "rebase after notice",
+    "rebase with comment",
+    "wrong force-push head",
+    "old force-push",
+  ]) {
     it(`checks the same opening on the current commit after a push ${phase}`, async () => {
       const h = harness(21);
       const row = h.rows.get(21);
       const push = () => {
-        row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        if (phase.startsWith("rebase") || phase.includes("force-push")) {
+          row.timeline.push({
+            event: "head_ref_force_pushed",
+            commit_id: phase === "wrong force-push head" ? "d".repeat(40) : "c".repeat(40),
+            created_at: phase === "old force-push" ? at(1) : now,
+            actor: author,
+          });
+        } else {
+          row.timeline.push({ event: "committed", sha: row.pr.head.sha });
+        }
         row.pr.head.sha = "c".repeat(40);
         row.pr.updated_at = now;
         row.timeline.push({ event: "committed", sha: row.pr.head.sha });
       };
-      if (phase === "before start") {
+      if (phase === "before start" || phase === "rebase" || phase.includes("force-push")) {
         push();
-      } else if (phase === "after notice") {
+      } else if (phase.endsWith("after notice") || phase === "rebase with comment") {
         h.onComment = () => {
           h.onComment = null;
           push();
+          if (phase === "rebase with comment") {
+            row.comments.push({
+              id: 801,
+              user: author,
+              body: "Checking this",
+              created_at: now,
+              updated_at: now,
+            });
+          }
         };
       } else {
         const timeline = h.github.rest.issues.listEventsForTimeline;
@@ -771,8 +821,12 @@ describe("protected contributor capacity", () => {
         };
       }
       await h.run();
-      assert.deepEqual(h.closed(), [21]);
-      assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
+      if (phase.includes("force-push") || phase === "rebase with comment") {
+        assert.deepEqual(h.closed(), []);
+      } else {
+        assert.deepEqual(h.closed(), [21]);
+        assert.ok(row.comments.at(-1).body.includes("head=" + row.pr.head.sha));
+      }
     });
   }
   for (const change of ["hold", "reopened", "slot freed", "human comment"]) {

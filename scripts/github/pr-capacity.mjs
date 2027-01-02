@@ -249,6 +249,7 @@ export async function readContributorCapacity(
         }
         readiness = verifiedReadyHandoff(snapshot, now);
       } catch (error) {
+        snapshot = undefined;
         readiness = { state: "unknown", reason: error.message };
       }
       entries.push({ number: item.number, snapshot, readiness });
@@ -259,7 +260,9 @@ export async function readContributorCapacity(
     const unknown = entries.filter((item) => item.readiness.state === "unknown");
     const protectedCount = Math.min(ready.length, PROTECTED_PR_LIMIT);
     const active = entries.length - protectedCount;
-    if (active > ACTIVE_PR_LIMIT && !unknown.length) {
+    const minimumActive =
+      entries.length - Math.min(ready.length + unknown.length, PROTECTED_PR_LIMIT);
+    if (minimumActive > ACTIVE_PR_LIMIT) {
       for (const entry of entries) {
         if (entry.item) {
           entry.snapshot = {
@@ -315,7 +318,8 @@ export async function readContributorCapacity(
       return { ...result, status: "admit" };
     }
     if (
-      unknown.length ||
+      minimumActive <= ACTIVE_PR_LIMIT ||
+      current.readiness.state === "unknown" ||
       entries.some(
         (item) =>
           !item.snapshot ||
@@ -357,7 +361,9 @@ export async function readContributorCapacity(
         reason: "This opening precedes the excess submissions.",
       };
     }
-    const possible = original.filter((item) => possiblyProtected(item.snapshot, opening));
+    const possible = original.filter(
+      (item) => item.readiness.state === "unknown" || possiblyProtected(item.snapshot, opening),
+    );
     if (
       possible.includes(current) ||
       original.length - Math.min(possible.length, PRIOR_PROTECTED_LIMIT) <= ACTIVE_PR_LIMIT ||
@@ -396,6 +402,15 @@ export function admissionBody(result) {
   return `${capacityMessage(result)}\n\nThis PR stays open under the capacity policy; other contribution rules still apply.\n\n<!-- barnacle-capacity:v1 item=${result.candidate.pr.number} episode=${result.episode} admitted -->\n`;
 }
 
+export function openingRewrite({ pr, timeline }, openingAt) {
+  const rewrite = timeline?.findLast((entry) => entry.event === "head_ref_force_pushed");
+  return rewrite?.commit_id &&
+    rewrite.commit_id === pr.head?.sha &&
+    time(rewrite.created_at) >= openingAt
+    ? rewrite
+    : undefined;
+}
+
 export function currentCapacityEvent(context, result) {
   const event = context.payload.pull_request;
   if (!event?.head?.sha || !result.candidate || cheapProtection(event, "capacity")) {
@@ -406,7 +421,10 @@ export function currentCapacityEvent(context, result) {
     const commits = new Set(
       timeline?.filter((entry) => entry.event === "committed").map((entry) => entry.sha),
     );
-    if (!commits.has(event.head.sha) || !commits.has(pr.head?.sha)) {
+    if (
+      !(commits.has(event.head.sha) && commits.has(pr.head?.sha)) &&
+      !openingRewrite(result.candidate, result.openingAt)
+    ) {
       return false;
     }
   }
