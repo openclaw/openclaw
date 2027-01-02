@@ -441,6 +441,9 @@ export function currentCapacityEvent(context, result) {
 const capacityReason =
   /^(?:closing|withdrawing)(?: this(?: PR| pull request)?)?(?: for now)? (?:to free(?: up)? (?:a|an open)[ -]PR slot|to stay under the (?:20[ -])?(?:open[ -])?PR limit|(?:due to|because of) (?:the )?(?:20[ -])?(?:open[ -])?PR limit)\.?$/i;
 
+const contraryIntent =
+  /\b(?:superseded|replaced by|replacement PR|withdrawn|declined|abandoned|do not (?:pursue|revive|reopen))\b/i;
+
 function declined(item) {
   return labelsOf(item).some((label) =>
     /^(?:r:|dirty$|invalid$|duplicate$|wontfix$|not planned$|declined$|superseded$)/.test(label),
@@ -471,6 +474,8 @@ function explicitWithdrawal(snapshot, event, since) {
     !cheapProtection(pr, "withdrawal") &&
     !snapshot.ownershipProtection &&
     !declined(pr) &&
+    !contraryIntent.test(pr.title) &&
+    !contraryIntent.test(pr.body) &&
     closed?.event === "closed" &&
     closed.actor?.id === pr.user.id &&
     time(closed.created_at) === at &&
@@ -490,7 +495,9 @@ function explicitWithdrawal(snapshot, event, since) {
       (comment) =>
         comment !== reason &&
         comment.user?.type !== "Bot" &&
-        (comment.user?.id !== pr.user.id || time(comment.updated_at) >= since),
+        (comment.user?.id !== pr.user.id ||
+          time(comment.updated_at) >= since ||
+          contraryIntent.test(comment.body)),
     ) &&
     !snapshot.reviews.some(
       (review) =>

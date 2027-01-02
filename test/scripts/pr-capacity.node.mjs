@@ -458,6 +458,12 @@ describe("capacity withdrawals", () => {
     "requested changes": (row) => (row.reviewDecision = "CHANGES_REQUESTED"),
     "historical pass": (row) =>
       (row.comments[0].body = row.comments[0].body.replaceAll(row.pr.head.sha, "e".repeat(40))),
+    "late CI gate": (row) => (row.statuses[0].created_at = now),
+    "undated gate": (row) => (row.statuses[0].created_at = null),
+    "late check": (row) => (row.runs[0].completed_at = now),
+    "late review publication": (row) => (row.comments[0].updated_at = now),
+    "workflow rerun": (_, h) => (h.runAttempt = 2),
+    "outgoing replacement": (row) => (row.pr.body = "Fixes #1. Superseded by #920."),
     "missing history": (row) => (row.readError = true),
     reopened: (row) => (row.pr.state = "open"),
     reclosed: (row) =>

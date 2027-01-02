@@ -1060,7 +1060,9 @@ export async function runBarnacleAutoResponse({
     throw new Error("A selected Barnacle app identity is required");
   }
   if (context.payload.action === "closed") {
-    await reportCapacityWithdrawal({ github, checksGithub, context, core, expectedAppId });
+    if (runAttempt === 1) {
+      await reportCapacityWithdrawal({ github, checksGithub, context, core, expectedAppId });
+    }
     return;
   }
   const io = reader(github, github, context, 4500);

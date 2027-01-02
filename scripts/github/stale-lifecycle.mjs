@@ -1181,6 +1181,16 @@ export function verifiedReadyHead(snapshot, now) {
   if (!marker || marker.head !== pr.head.sha || marker.verdict !== "pass") {
     return { state: "unknown", reason: "no authenticated current-head pass" };
   }
+  if (pr.state === "closed") {
+    const beforeClose = (at) => at > 0 && at < now;
+    if (
+      !beforeClose(marker.publishedAt) ||
+      snapshot.statuses.some((status) => !beforeClose(time(status.created_at))) ||
+      snapshot.runs.some((run) => !beforeClose(time(run.completed_at)))
+    ) {
+      return { state: "unknown", reason: "handoff not verified before closure" };
+    }
+  }
   const ci = snapshot.ci ?? ciHandoff(snapshot);
   if (ci.task) {
     return { state: "not-ready" };
