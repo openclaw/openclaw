@@ -165,7 +165,13 @@ struct NativeAppearanceSettingsScreen: View {
                         }
                         ForEach(max(2, start)..<min(start + columns, cells), id: \.self) { cell in
                             if cell == cells - 1 {
-                                self.customPicker
+                                if let custom = self.choices.customAccent, self.choices.shown.accent != custom,
+                                   self.customColor == nil
+                                {
+                                    self.accentButton("Custom color", hex: custom)
+                                } else {
+                                    self.customPicker
+                                }
                             } else {
                                 let preset = presets[cell - 2]
                                 self.accentButton(preset.name, hex: preset.hex)

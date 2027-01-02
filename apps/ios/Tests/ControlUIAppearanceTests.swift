@@ -79,8 +79,11 @@ struct ControlUIAppearanceTests {
         let choices = AppearanceChoices()
         let current = choices.shown
         let id = current.themeID == "dash" ? "phosphor" : "dash"
-        let sample = choices.sample(for: .init(id: id, name: id))
-        #expect(sample.palette == OpenClawThemePalette.builtins[id])
+        var theme = AppearanceChoices.Theme(id: id, name: id, isLoading: true)
+        #expect(choices.sample(for: theme) == nil)
+        theme.appearance = ControlUIAppearanceSelection(themeID: id).appearance()
+        theme.isLoading = false
+        #expect(choices.sample(for: theme)?.palette == OpenClawThemePalette.builtins[id])
         #expect(choices.shown == current)
     }
 

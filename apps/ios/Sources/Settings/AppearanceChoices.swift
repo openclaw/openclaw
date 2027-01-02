@@ -14,6 +14,7 @@ final class AppearanceChoices {
         /// The theme without any accent of the person's own; nil until an imported or plugin theme's colors arrive.
         var appearance: OpenClawAppearance?
         var definition: Data?
+        var isLoading = false
     }
 
     enum Access {
@@ -100,10 +101,16 @@ final class AppearanceChoices {
         ControlUIAppearance.shared.preview ?? self.selection
     }
 
-    func sample(for theme: Theme) -> OpenClawAppearance {
-        let selection = theme.id == self.shown.themeID ? self.shown : ControlUIAppearanceSelection(
-            themeID: theme.id, definition: theme.definition)
-        return selection.appearance(useThemeFonts: ControlUIAppearance.shared.useThemeFonts)
+    func sample(for theme: Theme) -> OpenClawAppearance? {
+        guard var sample = theme.appearance else { return nil }
+        let useThemeFonts = ControlUIAppearance.shared.useThemeFonts
+        if theme.id == self.shown.themeID {
+            var selection = self.shown
+            selection.definition = theme.definition
+            return selection.appearance(useThemeFonts: useThemeFonts)
+        }
+        if !useThemeFonts { sample.typography = .native }
+        return sample
     }
 
     /// The shown theme's own colors, which the app is not drawing while another accent is chosen.
@@ -155,26 +162,27 @@ final class AppearanceChoices {
         }
         guard !Task.isCancelled else { return }
         self.themes = list.themes.map { entry in
-            let known = self.themes.first { $0.id == entry.id }
+            let builtin = entry.source == "builtin"
             return Theme(
                 id: entry.id,
                 name: entry.name,
-                appearance: entry.source == "builtin" ? Self.appearance(entry.id) : known?.appearance,
-                definition: known?.definition)
+                appearance: builtin ? Self.appearance(entry.id) : nil,
+                isLoading: !builtin)
         }
         // Without a profile there is nobody to save the choice for.
         let canWrite = !scopes.isDisjoint(with: ["operator.write", "operator.admin"])
         self.access = canWrite && list.current.scope == "profile" ? .full : .readOnly
         for entry in list.themes where entry.source != "builtin" {
-            // A theme whose colors cannot be read can still be chosen by name.
             let data = try? await gateway.request(
                 method: "themes.get", params: ["id": AnyCodable(entry.id)], ifCurrentRoute: route)
             guard !Task.isCancelled else { return }
+            guard let index = self.themes.firstIndex(where: { $0.id == entry.id }) else { continue }
+            self.themes[index].isLoading = false
             guard let data,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let definition = (json["definition"] as? [String: Any])
-                      .flatMap({ try? JSONSerialization.data(withJSONObject: $0) }),
-                      let index = self.themes.firstIndex(where: { $0.id == entry.id })
+                  let tokens = json["definition"] as? [String: Any],
+                  OpenClawThemePalette.custom(definition: tokens) != nil,
+                  let definition = try? JSONSerialization.data(withJSONObject: tokens)
             else { continue }
             self.themes[index].appearance = Self.appearance(entry.id, definition: definition)
             self.themes[index].definition = definition

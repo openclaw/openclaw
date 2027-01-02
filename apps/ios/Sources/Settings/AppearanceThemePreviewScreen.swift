@@ -13,7 +13,7 @@ struct AppearanceThemePreview: View {
 
     var body: some View {
         let selected = self.choices.themes.first { $0.id == self.selectedID }
-        let current = selected.map { self.choices.sample(for: $0) } ?? .native
+        let current = selected.flatMap { self.choices.sample(for: $0) } ?? .native
         let colors = self.colors(for: current)
         return NavigationStack {
             TabView(selection: self.$selectedID) {
@@ -38,7 +38,7 @@ struct AppearanceThemePreview: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(Color(appearanceRGB: colors.accentFill))
-                    .disabled(selected == nil || self.choices.access != .full)
+                    .disabled(selected?.appearance == nil || self.choices.access != .full)
                     .accessibilityIdentifier("Appearance.Preview.Apply")
                 }
             }
@@ -46,8 +46,24 @@ struct AppearanceThemePreview: View {
         .preferredColorScheme(self.scheme(for: current))
     }
 
-    private func page(_ theme: AppearanceChoices.Theme) -> some View {
-        let sample = self.choices.sample(for: theme)
+    @ViewBuilder private func page(_ theme: AppearanceChoices.Theme) -> some View {
+        if let sample = self.choices.sample(for: theme) {
+            self.conversation(theme, sample: sample)
+        } else {
+            VStack(spacing: 12) {
+                Text(verbatim: theme.name).font(OpenClawType.headline)
+                if theme.isLoading {
+                    ProgressView().accessibilityLabel(Text("Loading preview"))
+                } else {
+                    Text("Preview unavailable").font(OpenClawType.body)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(uiColor: .systemBackground))
+        }
+    }
+
+    private func conversation(_ theme: AppearanceChoices.Theme, sample: OpenClawAppearance) -> some View {
         let colors = self.colors(for: sample)
         let canvas = Color(appearanceRGB: colors.canvas)
         return VStack(spacing: 0) {
