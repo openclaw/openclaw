@@ -1,7 +1,8 @@
 import { ChannelType } from "discord-api-types/v10";
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
+import { discordPlugin } from "../channel.js";
 import { CommandInteraction, createInteraction } from "../internal/interactions.js";
 import {
   createInternalInteractionPayload,
@@ -93,7 +94,14 @@ describe("buildDiscordNativeInteractionContext", () => {
     expect(ctx.OwnerAllowFrom).toBeUndefined();
   });
 
-  it.each([true, false])("builds guild slash command context (thread: %s)", async (isThread) => {
+  const guildRooms = [
+    { isThread: true, parent: undefined, current: { deny: ["write"] } },
+    { isThread: true, parent: "café", current: { allow: ["read"] } },
+    { isThread: false, parent: undefined, current: { deny: ["exec"] } },
+    { isThread: false, parent: undefined, name: "🔥", current: { allow: ["read"] } },
+  ];
+  const title = "builds guild slash command context (thread $isThread, parent $parent, name $name)";
+  it.each(guildRooms)(title, async ({ isThread, parent, name = "ops_room", current }) => {
     vi.spyOn(Date, "now").mockReturnValue(456);
     const { interaction, user } = createContextInteraction({
       id: "interaction-1",
@@ -139,7 +147,7 @@ describe("buildDiscordNativeInteractionContext", () => {
       }).effectiveRoute,
       sessionPrefix: "discord:slash",
       channelContext: {
-        channelName: "Ops Room",
+        channelName: name,
         channelSlug: "ops-room",
         rawChannelId: "chan-1",
         memberRoleIds: ["admin"],
@@ -147,8 +155,8 @@ describe("buildDiscordNativeInteractionContext", () => {
         isGroupDm: false,
         isThreadChannel: isThread,
         threadParentId: isThread ? "parent-1" : undefined,
-        threadParentName: undefined,
-        threadParentSlug: "",
+        threadParentName: parent,
+        threadParentSlug: parent ? "caf" : "",
       },
       channelConfig: {
         allowed: true,
@@ -186,21 +194,33 @@ describe("buildDiscordNativeInteractionContext", () => {
       OriginatingTo: "channel:chan-1",
       Timestamp: 456,
     });
-    expect(ctx.ConversationToolPolicy).toEqual(isThread ? { deny: ["exec"] } : undefined);
-    expect(
-      resolveDiscordGroupToolPolicy({
-        cfg: {
-          channels: {
-            discord: {
-              guilds: { "*": { channels: { "ops-room": { tools: { deny: ["exec"] } } } } },
+    const currentRules: OpenClawConfig = {
+      channels: {
+        discord: {
+          guilds: {
+            "guild-1": {
+              tools: { deny: ["write"] },
+              channels: {
+                ops_room: { tools: { deny: ["exec"] } },
+                "#🔥": { tools: { allow: ["read"] } },
+                café: { tools: { allow: ["read"] } },
+              },
             },
           },
         },
-        groupId: "chan-1",
-        groupChannel: ctx.GroupChannel ?? ctx.GroupSubject,
-        groupSpace: ctx.GroupSpace,
-      }),
-    ).toEqual(isThread ? undefined : { deny: ["exec"] });
+      },
+    };
+    expect(
+      ctx.ConversationToolPolicy ??
+        discordPlugin.groups?.resolveToolPolicy?.({
+          cfg: currentRules,
+          groupId: "chan-1",
+          groupParentId: ctx.ThreadParentId,
+          groupChannel: ctx.GroupPolicyChannel ?? ctx.GroupChannel ?? ctx.GroupSubject,
+          groupSpace: ctx.GroupSpace,
+        }),
+    ).toEqual(current);
+    expect(ctx.GroupPolicyChannel).toBe(isThread ? (parent ?? "") : name);
     expect(ctx.MessageThreadId).toBe(isThread ? "chan-1" : undefined);
     expect(ctx.ThreadParentId).toBe(isThread ? "parent-1" : undefined);
     expect(ctx.ChannelPromptContext).toBeUndefined();

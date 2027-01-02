@@ -6,11 +6,13 @@ import { SessionLink } from "../../../components/solid/session-link.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
+import { readSentTo } from "../../../lib/chat/sent-session-messages.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { isSubagentSessionKey, parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import { ForwardedAvatar, type ForwardedAvatarOptions } from "../chat-avatar-view.tsx";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
 import { readAutomationRun } from "../chat-turn-boundary.ts";
+import { createSentState } from "./chat-sent-state.ts";
 
 registerChatMessageMetadataEnglish();
 
@@ -133,21 +135,30 @@ export function ForwardedAttribution(props: {
         props.options.agents?.some((agent) => agent.id === agentId)),
     );
   };
+  const message = () => props.group.messages?.[0]?.message;
+  const sent = createMemo(() => readSentTo(message()));
+  const live = createSentState(sent, message);
   const from = () =>
-    props.group.recipientSession
-      ? t("chat.messages.replyTo")
-      : props.options.updateCount === undefined
-        ? t("chat.messages.forwardedFrom")
-        : t(
-            props.options.updateCount === 1
-              ? "chat.messages.interSessionUpdateFrom"
-              : "chat.messages.interSessionUpdatesFrom",
-            { count: String(props.options.updateCount) },
-          );
+    sent()
+      ? t(`chat.toolCards.sessionSend.${live()?.state() ?? sent()!.state}`)
+      : props.group.recipientSession
+        ? t("chat.messages.replyTo")
+        : props.options.updateCount === undefined
+          ? t("chat.messages.forwardedFrom")
+          : t(
+              props.options.updateCount === 1
+                ? "chat.messages.interSessionUpdateFrom"
+                : "chat.messages.interSessionUpdatesFrom",
+              { count: String(props.options.updateCount) },
+            );
   return (
     <span class="chat-reply-attribution chat-reply-attribution--forwarded">
       <span class="chat-reply-attribution__icon" aria-hidden="true">
-        <Icon name={props.group.recipientSession ? "cornerUpLeft" : "forward"} />
+        <Icon
+          name={
+            sent() ? "messageSquare" : props.group.recipientSession ? "cornerUpLeft" : "forward"
+          }
+        />
       </span>{" "}
       <Show
         when={source().linkableSourceKey}
@@ -185,7 +196,7 @@ export function ForwardedAttribution(props: {
           </Show>
         }
       >
-        <span>{from()}</span>{" "}
+        <span title={live()?.title()}>{from()}</span>{" "}
         <Show
           when={source().sourceIsOtherAgent}
           fallback={<ForwardedLink source={source()} basePath={props.options.basePath} />}
@@ -210,6 +221,7 @@ export function ForwardedAttribution(props: {
           </Show>
         </Show>
       </Show>
+      {live()?.action()}
     </span>
   );
 }

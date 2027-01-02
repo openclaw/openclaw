@@ -57,6 +57,24 @@ final class ChatSessionPresenceTests: XCTestCase {
         XCTAssertEqual(model.sessionViewers.map(\.name), ["josh"])
     }
 
+    func testOpeningAnotherChatKeepsTheConnectionsPeopleAndDropsTheOldChats() async throws {
+        let model = await self.model(multiplePeople: true)
+        defer { model.detachTransport() }
+        model.sessionPresence.typists = [ChatTypist(id: "obviyus", name: "obviyus", retireAt: .distantFuture)]
+        model.sessionPresence.members = try JSONDecoder().decode(
+            ChatSessionMembers.self,
+            from: Data(#"{"members":[],"identities":[],"role":"owner"}"#.utf8))
+
+        model.syncSession(to: "agent:main:b")
+        XCTAssertFalse(model.healthOK)
+        model.setComposerPresentationActive(true)
+
+        XCTAssertTrue(model.gatewayHasMultiplePeople)
+        XCTAssertEqual(Set(model.sessionViewers.map(\.name)), ["obviyus", "josh"])
+        XCTAssertEqual(model.sessionPresence.typists.map(\.id), [])
+        XCTAssertNil(model.sessionPresence.members)
+    }
+
     func testANewConnectionDropsTheOldRoster() async {
         let model = await self.model(multiplePeople: true)
         defer { model.detachTransport() }

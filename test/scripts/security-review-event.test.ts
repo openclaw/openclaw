@@ -407,6 +407,7 @@ describe("automatic security review event resolution", () => {
     ["edited", "Removed", true, "/allow-dependencies-change"],
     ["edited", "/allow-dependencies-change", true, "Thanks"],
     ["deleted", "/allow-security-sensitive-change"],
+    ["created", "/allow-schema-floor-change"],
     ["created", "/allow-dependencies-change-extra", false],
     ["created", "/allow-dependencies-change\nThanks", false],
     ["created", "> /allow-dependencies-change", false],

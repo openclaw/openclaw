@@ -168,6 +168,18 @@ describe("settings sidebar search", () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it("leaves the agent choice to the Usage page inside the Android app", () => {
+    vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "android", formFactor: "phone" });
+    try {
+      render({ presentation: "embed-page", activeRouteId: "devices" });
+      expect(container.querySelector("openclaw-agent-select")).not.toBeNull();
+      render({ presentation: "embed-page", activeRouteId: "usage" });
+      expect(container.querySelector("openclaw-agent-select")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps Models selected while its setup flow is open", () => {
     render({
       activeRouteId: "model-setup",

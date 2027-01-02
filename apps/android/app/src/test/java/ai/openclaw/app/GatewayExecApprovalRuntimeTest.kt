@@ -93,7 +93,7 @@ class GatewayExecApprovalRuntimeTest {
         when {
           method.endsWith(".approval.list") -> {
             val kind = GatewayApprovalKind.entries.first { method == "${it.eventPrefix}.approval.list" }
-            """[{"id":"${kind.wireValue}","createdAtMs":100,"expiresAtMs":4000000000000,"request":{"sessionKey":"agent:main:inactive","command":"private runtime input"}}]"""
+            """[{"id":"${kind.wireValue}","createdAtMs":100,"expiresAtMs":4000000000000,"request":{"sessionKey":"agent:main:inactive","command":"private runtime input","cwd":"/workspace/launch-notes"}}]"""
           }
 
           method == "approval.get" -> {

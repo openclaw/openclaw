@@ -41,7 +41,13 @@ export function createWorkspaceMemoryFileClient(options: {
     assertCurrent?.();
     let response: {
       result: T;
-      error?: { message: string; code?: string; name?: string; publication?: string };
+      error?: {
+        message: string;
+        code?: string;
+        name?: string;
+        publication?: string;
+        memoryPath?: string;
+      };
     };
     try {
       const reply = await options.request(JSON.stringify(request), options.signal, assertCurrent);
@@ -60,6 +66,9 @@ export function createWorkspaceMemoryFileClient(options: {
       throw Object.assign(new Error(response.error.message), {
         ...(response.error.code ? { code: response.error.code } : {}),
         ...(response.error.name ? { name: response.error.name } : {}),
+        ...(typeof response.error.memoryPath === "string"
+          ? { memoryPath: response.error.memoryPath }
+          : {}),
         ...(["uncertain", "committed"].includes(response.error.publication ?? "")
           ? { publication: response.error.publication }
           : {}),
@@ -90,15 +99,31 @@ export function createWorkspaceMemoryFileClient(options: {
       readDreams: (file) => maintain("readDreams", host(file)),
     },
     assertCurrent: () => options.signal.throwIfAborted(),
-    async listFiles(_workspace, extraPaths, multimodal, skipped, excludePaths) {
-      const result = await call<{ files: string[]; skipped: string[] }>({
+    async listFiles(
+      _workspace,
+      extraPaths,
+      multimodal,
+      skipped,
+      excludePaths,
+      _discovery,
+      unreadable,
+    ) {
+      const result = await call<{
+        files: string[];
+        skipped: string[];
+        unreadable?: Array<{ path: string; code?: string }>;
+      }>({
         operation: "list",
         extraPaths: extra(extraPaths),
         multimodal,
         excludePaths,
+        ...(unreadable ? { reportUnreadable: true } : {}),
       });
       for (const file of result.skipped) {
         skipped?.(gateway(file));
+      }
+      for (const directory of result.unreadable ?? []) {
+        unreadable?.(directory.path, directory.code);
       }
       return result.files.map(gateway);
     },

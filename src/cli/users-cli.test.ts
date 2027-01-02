@@ -104,3 +104,27 @@ it("prints nothing when users list settles after Ctrl+C", async () => {
   await work.run(() => run("list", "--json"));
   expect(output).not.toHaveBeenCalled();
 });
+
+const badReplies = [undefined, null, {}, { profile: null }, { profiles: [{ id: "p-1" }] }];
+const badEmails = ["bad", [123], [null], [{ toString: "x" }], [""]];
+const badEmailReplies = badEmails.map((emails) => ({ profile: { id: "p-1", emails } }));
+const badProfileReplies = [{ profile: { id: "  " } }, { profile: { id: "p-1", displayName: 123 } }];
+const badLinkReplies = [...badReplies, ...badProfileReplies, ...badEmailReplies];
+it.each(badLinkReplies)("rejects malformed users.linkEmail reply %j", async (response) => {
+  const { output, run } = createProgram(response);
+  const message =
+    "Gateway users.linkEmail reply did not include a linked profile. Check whether the email was linked before retrying.";
+  const err = { message, humanOutput: message, machineOutput: message };
+  await expect(run("link-email", "a@b.co", "--to", "p-1")).rejects.toMatchObject(err);
+  await expect(run("link-email", "a@b.co", "--to", "p-1", "--json")).rejects.toMatchObject(err);
+  expect(output).not.toHaveBeenCalled();
+});
+
+it("renders linked profile over profiles and preserves full JSON", async () => {
+  const profile = { id: "p-1", displayName: null, emails: ["a@b.co"], extra: 42 };
+  const res = { profile, profiles: [{ id: "p-other" }], linked: true };
+  const { output, run } = createProgram(res);
+  await run("link-email", "a@b.co", "--to", "p-1");
+  await run("link-email", "a@b.co", "--to", "p-1", "--json");
+  expect(output.mock.calls).toEqual([["p-1\t\ta@b.co\n"], [`${JSON.stringify(res, null, 2)}\n`]]);
+});

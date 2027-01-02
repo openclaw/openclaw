@@ -16,12 +16,12 @@ import type {
 } from "../../lib/chat/chat-types.ts";
 import type { SlashCommandDef } from "../../lib/chat/commands.ts";
 import type { DraftPreferenceState } from "../new-session/draft-preference-state.ts";
-import type { PendingChatAbort } from "./chat-abort-request.ts";
+import type { ChatAbortIntent, PendingChatAbort } from "./chat-abort-request.ts";
 import type { ChatErrorState } from "./chat-error-state.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import type { PullRequestRefreshHost } from "./chat-pull-request-refresh.ts";
 import type { ChatRealtimeState } from "./chat-realtime.ts";
-import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
+import type { ChatQueueControlHost } from "./chat-send-contract.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import type { SessionWorkspaceHost } from "./components/chat-session-workspace.ts";
 import type {
@@ -53,7 +53,7 @@ export type ChatPageElement = {
   transcriptLoadingChanged?: () => void;
 };
 
-export type ChatPageHost = ChatHost &
+export type ChatPageHost = ChatQueueControlHost &
   ChatErrorState &
   ChatRealtimeState &
   PullRequestRefreshHost &
@@ -116,6 +116,7 @@ export type ChatPageHost = ChatHost &
     readChatAgentsList: () => AgentsListResult | null;
     agentsSelectedId: string | null;
     pendingAbort: PendingChatAbort | null;
+    chatStopIntent?: ChatAbortIntent;
     pendingSessionMessageReloadSessionKey: string | null;
     chatSubmitGuards: Set<string>;
     compactionStatus: CompactionStatus | null;
@@ -142,20 +143,11 @@ export type ChatPageHost = ChatHost &
     handleChatScroll: (event: Event) => void;
     handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
     handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
-    handleSendChat: (
-      messageOverride?: string,
-      options?: ChatSendSubmitOptions,
-      submissionAction?: Event,
-    ) => Promise<boolean | void>;
     handleAbortChat: (options?: Parameters<typeof handleAbortChat>[1]) => Promise<void>;
     removeQueuedMessage: (id: string, source?: "remove" | "discard") => void;
     retryQueuedChatMessage: (id: string) => Promise<void>;
     steerQueuedChatMessage: (id: string) => Promise<void>;
     moveQueuedChatMessage: (id: string, targetId: string) => void;
-    editQueuedChatMessage: (id: string) => void;
-    updateQueuedChatMessageEdit: (draftText: string, mentions?: readonly HumanMention[]) => void;
-    submitQueuedChatMessageEdit: () => void;
-    cancelQueuedChatMessageEdit: () => void;
     handleCloseSidebar: (slot: "detail" | "workspace") => void;
     updateSidebarLayout: (
       layout: SidebarLayout,

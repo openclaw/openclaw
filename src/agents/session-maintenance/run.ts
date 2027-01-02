@@ -32,7 +32,7 @@ import {
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import {
   getGatewayRestartDrainSignal,
-  runWithGatewayIndependentRootWorkAdmission,
+  runWithGatewayDetachedWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
@@ -50,6 +50,8 @@ import {
 } from "../command/runtime-loaders.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../prepared-model-runtime-generation-scope.js";
 import {
+  clearOwedNotes,
+  readOwedNotesSource,
   restoreHeldIdleSummary,
   settleIdleSummaryNotes,
 } from "../prompt-cache-idle-summary-store.js";
@@ -148,6 +150,10 @@ export function createSessionMaintenanceFollowup(params: {
     | "thinkingCatalog"
     | "skipProviderRuntimeHints"
     | "thinkLevel"
+    | "fastMode"
+    | "fastModeOverride"
+    | "fastModeAutoOnSeconds"
+    | "fastModeAutoOnSecondsOverride"
     | "verboseLevel"
     | "timeoutMs"
     | "senderIsOwner"
@@ -197,6 +203,10 @@ export function createSessionMaintenanceFollowup(params: {
       thinkingCatalog: run.thinkingCatalog,
       skipProviderRuntimeHints: run.skipProviderRuntimeHints,
       thinkLevel: run.thinkLevel,
+      fastMode: run.fastMode,
+      fastModeOverride: run.fastModeOverride,
+      fastModeAutoOnSeconds: run.fastModeAutoOnSeconds,
+      fastModeAutoOnSecondsOverride: run.fastModeAutoOnSecondsOverride,
       verboseLevel: run.verboseLevel ?? "off",
       timeoutMs: run.timeoutMs,
       senderIsOwner: false,
@@ -310,7 +320,7 @@ export function scheduleSessionMaintenance(
           () =>
             owner.run({
               admit: (runAdmitted) =>
-                runWithGatewayIndependentRootWorkAdmission(
+                runWithGatewayDetachedWorkAdmission(
                   async () =>
                     await withSessionTurn(
                       {
@@ -320,6 +330,7 @@ export function scheduleSessionMaintenance(
                         agentId: followupRun.run.agentId,
                         abortSignal: owner.signal,
                         projectSessionActive: false,
+                        optionalMaintenance: true,
                       },
                       async (operation, operationSignal) => {
                         if (!operation) {
@@ -427,21 +438,25 @@ export function scheduleSessionMaintenance(
                                 agentId,
                                 sessionId: request.sessionId,
                               };
+                              const row = { agentId, sessionKey, storePath: prepared.storePath };
                               const held = restoreHeldIdleSummary({
                                 key,
                                 target: heldTarget,
                                 entry,
-                                row: { agentId, sessionKey, storePath: prepared.storePath },
+                                row,
                                 config: prepared.cfg,
                               });
+                              const notesOwed = readOwedNotesSource(entry) !== undefined;
                               const compactionPending =
                                 request.compactionPending ??
-                                (held?.notesDue &&
-                                  request.earlySummaryReady === (entry.compactionCount ?? 0));
+                                (notesOwed ||
+                                  (held?.notesDue &&
+                                    request.earlySummaryReady === (entry.compactionCount ?? 0)));
                               if (held && !held.notesDue && !compactionPending) {
                                 return;
                               }
                               const { outcome } = await memory.runMemoryFlushIfNeeded({
+                                backgroundMaintenance: true,
                                 cfg: prepared.cfg,
                                 followupRun,
                                 promptForEstimate: "",
@@ -459,6 +474,9 @@ export function scheduleSessionMaintenance(
                               });
                               notesFailed = outcome === "failed";
                               assertTurnCurrent();
+                              if (notesOwed && !notesFailed) {
+                                await clearOwedNotes(key, row);
+                              }
                               if (compactionPending && !notesFailed) {
                                 await settleIdleSummaryNotes(key, heldTarget);
                               }

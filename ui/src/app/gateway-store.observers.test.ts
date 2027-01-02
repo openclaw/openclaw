@@ -723,6 +723,40 @@ describe("createApplicationGateway connection ownership", () => {
     expect(gateway.connectionRevision).toBe(1);
   });
 
+  it.each([
+    ["hello", "required-update"],
+    ["required", "required-update"],
+    ["protocol", "refused-handshake"],
+    ["remote", "required-update"],
+  ])("binds the %s reload to the current page", (source, reason) => {
+    if (source === "remote") {
+      gateway.connect({ gatewayUrl: "ws://localhost:18789" });
+    } else {
+      gateway.start();
+    }
+    if (source === "hello") {
+      current().testOptions.onHello?.({
+        ...HELLO,
+        server: { version: "2026.7.19", buildId: "replacement-build", connId: "local" },
+      });
+    } else {
+      current().testOptions.onClose?.(
+        unavailable(
+          "update",
+          {
+            code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH,
+            gatewayBuildId: "replacement-build",
+            reloadRequired: source !== "protocol",
+          },
+          1008,
+        ),
+      );
+    }
+    const options = scheduleStaleChunkReloadMock.mock.calls[0]?.[0];
+    expect(options?.reason).toBe(reason);
+    expect(options?.canReload?.()).toBe(source !== "remote");
+  });
+
   it("keeps reload-required ahead of retryable startup presentation", () => {
     gateway.start();
 

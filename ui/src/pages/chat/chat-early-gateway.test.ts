@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://127.0.0.1:18789/chat/main/current"} */
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { EarlyGateway } from "../../api/gateway-boot.ts";
+import { EarlyGateway, takeEarlyGatewaySubscription } from "../../api/gateway-boot.ts";
 import {
   getLatestWebSocket,
   MockWebSocket,
@@ -13,7 +13,15 @@ import { createGatewayCredentials } from "../../app/gateway-store.credentials.ts
 import { createApplicationGateway } from "../../app/gateway-store.ts";
 import { loadSettings } from "../../app/settings.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
-import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
+import {
+  createGatewayHarness,
+  createTestSessionCapability,
+  sessionsResult,
+} from "../../lib/sessions/session-capability.test-support.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { chatHistoryRequestParams } from "./chat-history-request-params.ts";
@@ -45,6 +53,131 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it.each([
+  "before drain",
+  "busy",
+  "after drain",
+  "after reply",
+  "late claim",
+  "rejected",
+  "timeout",
+])("scopes unclaimed history to the opening pane (%s)", async (when) => {
+  const key = "agent:main:current";
+  const other = "agent:main:other";
+  const initialHistory = { limit: 80 };
+  const options = { url: "ws://example.test" };
+  const href = location.href;
+  onTestFinished(() => history.replaceState(null, "", href));
+  const early = new EarlyGateway(options, key, initialHistory, href);
+  const { client } = early;
+  onTestFinished(() => client.stop());
+  const socket = getLatestWebSocket();
+  const frames = (method: string) =>
+    socket.sent.map((raw) => JSON.parse(raw)).filter((frame) => frame.method === method);
+  const subscribe = () => frames("sessions.messages.subscribe");
+  const unsubscribe = () => frames("sessions.messages.unsubscribe");
+  socket.emitOpen();
+  socket.emitConnectChallenge({ nonce: "opening", ts: Date.now() });
+  await client.connectSent;
+  socket.emitMessage(gatewaySuccessFrame(frames("connect")[0].id, sessionMutationGatewayHello()));
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  const opening = subscribe()[0];
+  expect(opening.params).toMatchObject({ key, initialHistory });
+  expect(early.adopt(options)).toBe(client);
+  const { gateway } = createGatewayHarness(client);
+  const sessions = createTestSessionCapability(gateway);
+  const { pane } = createTestChatPane({ client, sessions });
+  pane.sessionKey = key;
+  const acquire = sessions.subscribeMessages.bind(sessions);
+  const hold = Promise.withResolvers<void>();
+  vi.spyOn(sessions, "subscribeMessages").mockImplementation(async (...args) => {
+    await hold.promise;
+    return acquire(...args);
+  });
+  getPaneTestRuntime(pane).start();
+  history.replaceState(null, "", "/chat/main/other");
+  const beforeDrain = when === "before drain" || when === "busy";
+  if (beforeDrain) {
+    pane.disconnectedCallback();
+  }
+  const peer = acquire(other, { initialHistory });
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(0);
+  const request = subscribe().find((frame) => frame.params.key === other);
+  socket.emitMessage(gatewaySuccessFrame(request.id, { key: other }));
+  const reader = await peer;
+  const reply = gatewaySuccessFrame(opening.id, {
+    key,
+    initialHistory: { ok: true, payload: { messages: ["unclaimed"] } },
+  });
+  if (when === "late claim") {
+    await vi.advanceTimersByTimeAsync(11_000);
+    const claimed = acquire(key, { initialHistory });
+    socket.emitMessage(reply);
+    expect((await claimed).initialHistory).toEqual({
+      ok: true,
+      payload: { messages: ["unclaimed"] },
+    });
+    expect(subscribe()).toHaveLength(2);
+  } else if (when === "after reply") {
+    socket.emitMessage(reply);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  if (!beforeDrain) {
+    pane.disconnectedCallback();
+  }
+  if (when === "timeout") {
+    await vi.advanceTimersByTimeAsync(15_000);
+    socket.emitMessage({ type: "event", event: "tick" });
+    await vi.advanceTimersByTimeAsync(15_000);
+  } else if (when === "rejected") {
+    socket.emitMessage(
+      gatewayErrorFrame(opening.id, { code: "INVALID_REQUEST", message: "denied" }),
+    );
+  } else if (beforeDrain || when === "after drain") {
+    socket.emitMessage(reply);
+  }
+  hold.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  if (when === "rejected" || when === "late claim") {
+    expect(unsubscribe()).toHaveLength(0);
+  } else {
+    expect(unsubscribe()).toMatchObject([
+      { params: { key, subscriptionId: opening.params.subscriptionId } },
+    ]);
+    if (when === "busy") {
+      socket.emitMessage(
+        gatewayErrorFrame(unsubscribe()[0].id, {
+          code: "UNAVAILABLE",
+          message: "busy",
+          retryable: true,
+          retryAfterMs: 20,
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(20);
+      expect(unsubscribe()).toHaveLength(2);
+      expect(unsubscribe()[1].params).toEqual(unsubscribe()[0].params);
+    }
+    socket.emitMessage(gatewaySuccessFrame(unsubscribe().at(-1).id, {}));
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(takeEarlyGatewaySubscription(client, key, { initialHistory }, () => true)).toBeUndefined();
+  if (when !== "late claim") {
+    const reopened = acquire(key);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscribe()).toHaveLength(3);
+    const fresh = subscribe()[2];
+    expect(fresh.params.key).toBe(key);
+    expect(fresh.params.subscriptionId).not.toBe(opening.params.subscriptionId);
+    socket.emitMessage(gatewaySuccessFrame(fresh.id, { key }));
+    expect(await reopened).not.toHaveProperty("initialHistory");
+  }
+  expect(socket.lastClose).toBeNull();
+  expect(wsInstances).toHaveLength(1);
+  expect(reader.key).toBe(other);
 });
 
 it("keeps the buffered final once and pipelines the cursor on token reconnect", async () => {
