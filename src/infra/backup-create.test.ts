@@ -1147,8 +1147,8 @@ describe("createBackupArchive", () => {
 
       const originalRealpath = fs.realpath.bind(fs);
       let retargeted = false;
-      const realpathSpy = vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
-        const resolved = await originalRealpath(target);
+      const realpathSpy = vi.spyOn(fs, "realpath").mockImplementation(async (target, options) => {
+        const resolved = await originalRealpath(target, options);
         if (!retargeted && path.resolve(String(target)) === path.resolve(canonicalDbPath)) {
           retargeted = true;
           await fs.unlink(canonicalDbPath);

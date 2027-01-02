@@ -10,6 +10,7 @@ import { resolveGatewayLockDir } from "../config/paths.js";
 import type { ReportBackupProgress } from "./backup-progress.js";
 import { isTransientSqliteBackupPath } from "./backup-volatile-filter.js";
 import { hasErrnoCode, ignoreMissingPath } from "./errno.js";
+import { matchesDecodedDirent } from "./file-descriptor.js";
 import { isAppleDoubleMetadataFile, SQLITE_SIDECAR_SUFFIXES } from "./sqlite-files.js";
 import {
   probeSqliteDatabaseHeaders,
@@ -21,40 +22,51 @@ export function stripSqliteSidecarSuffix(sourcePath: string): string {
   return suffix ? sourcePath.slice(0, -suffix.length) : sourcePath;
 }
 
+export function isInBackupSqliteScope(
+  resolved: string,
+  inventory: BackupResourceInventory,
+  rawParent?: string,
+): boolean {
+  const owner = rawParent ?? resolved;
+  return (
+    (isPathInside(inventory.stateDir, owner) ||
+      inventory.agentRoots.some(({ sourcePath }) => isPathInside(sourcePath, owner))) &&
+    !inventory.isPackageContent(resolved, rawParent)
+  );
+}
+
 export function classifyBackupSqliteSource(
   sourcePath: string,
   inventory: BackupResourceInventory,
   hasSqliteHeader: (databasePath: string) => boolean,
+  raw?: { path: Buffer; parent: string; identity: BigIntStats },
 ): "excluded" | "sqlite" | "opaque" | "opaque-skip" | undefined {
   const resolved = path.resolve(sourcePath);
-  if (
-    (!isPathInside(inventory.stateDir, resolved) &&
-      !inventory.agentRoots.some(({ sourcePath: agentRoot }) =>
-        isPathInside(agentRoot, resolved),
-      )) ||
-    inventory.isPackageContent(resolved)
-  ) {
+  if (!isInBackupSqliteScope(resolved, inventory, raw?.parent)) {
     return undefined;
   }
   const databasePath = stripSqliteSidecarSuffix(resolved);
   const nameTrusted = databasePath.endsWith(".sqlite");
-  if (!inventory.isIncludedByOwner(resolved)) {
+  if (!inventory.isIncludedByOwner(raw?.parent ?? resolved)) {
     return nameTrusted ? "excluded" : undefined;
   }
   const transient = isTransientSqliteBackupPath(resolved);
-  if (!transient && !nameTrusted && !hasSqliteHeader(databasePath)) {
+  if (!transient && !nameTrusted && (raw || !hasSqliteHeader(databasePath))) {
     return undefined;
   }
   if (transient) {
     return "excluded";
   }
-  if (!inventory.isIncluded(resolved)) {
+  if (!inventory.isIncluded(raw ?? resolved)) {
     return nameTrusted ? "excluded" : undefined;
   }
-  if (isAppleDoubleMetadataFile(resolved)) {
+  if ((!raw || raw.identity.isFile()) && isAppleDoubleMetadataFile(resolved, raw)) {
     return "excluded";
   }
-  const source = inventory.resolveSqliteSource(databasePath);
+  if (raw && (databasePath !== resolved || !raw.identity.isSymbolicLink())) {
+    return undefined;
+  }
+  const source = inventory.resolveSqliteSource(raw ?? databasePath);
   if (source?.role === "unresolvable-link") {
     return resolved === databasePath ? "opaque-skip" : "opaque";
   }
@@ -250,7 +262,8 @@ export function createBackupSqliteDiscovery(params: {
               if (
                 isSelectedPath(entry.path) &&
                 isRetained(entry.path) &&
-                inventory.isIncludedByOwner(entry.path)
+                inventory.isIncludedByOwner(entry.path) &&
+                matchesDecodedDirent(entry.path, entry.dirent)
               ) {
                 const databasePath = stripSqliteSidecarSuffix(entry.path);
                 if (databasePath.endsWith(".sqlite")) {
@@ -266,7 +279,10 @@ export function createBackupSqliteDiscovery(params: {
             return false;
           },
           descend: (entry) => {
-            if (visitedDirectories.has(entry.path)) {
+            if (
+              visitedDirectories.has(entry.path) ||
+              !matchesDecodedDirent(entry.path, entry.dirent)
+            ) {
               return false;
             }
             if (!canDescend(entry.path)) {

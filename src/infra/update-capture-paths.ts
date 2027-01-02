@@ -1,8 +1,9 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import path from "node:path";
 import { openRootFileSync, readFileDescriptorBoundedSync } from "./boundary-file-read.js";
 import { hasErrnoCode } from "./errno.js";
-import { sameFileMutationFingerprint } from "./file-descriptor.js";
+import { openRawFileSnapshotSync, sameFileMutationFingerprint } from "./file-descriptor.js";
 import {
   UPDATE_CAPTURE_PRIVACY_MARKER,
   UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT,
@@ -10,8 +11,11 @@ import {
 
 const MARKER_BYTES = Buffer.from(UPDATE_CAPTURE_PRIVACY_MARKER_CONTENT);
 
-function hasPrivacyMarker(directory: string): boolean {
-  const markerPath = path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER);
+function hasPrivacyMarker(directory: string | Buffer): boolean {
+  const markerPath =
+    typeof directory === "string"
+      ? path.join(directory, UPDATE_CAPTURE_PRIVACY_MARKER)
+      : Buffer.concat([directory, Buffer.from(path.sep + UPDATE_CAPTURE_PRIVACY_MARKER)]);
   let before: fs.BigIntStats | undefined;
   try {
     before = fs.lstatSync(markerPath, { bigint: true, throwIfNoEntry: false });
@@ -30,12 +34,18 @@ function hasPrivacyMarker(directory: string): boolean {
     if (!before.isFile()) {
       throw new Error("Marker must be a regular file");
     }
-    const opened = openRootFileSync({
-      absolutePath: markerPath,
-      rootPath: directory,
-      boundaryLabel: "private update capture marker",
-      maxBytes: MARKER_BYTES.length,
-    });
+    if (Buffer.isBuffer(markerPath) && before.nlink !== 1n) {
+      throw new Error("Marker must not be hard-linked");
+    }
+    const opened =
+      typeof markerPath === "string"
+        ? openRootFileSync({
+            absolutePath: markerPath,
+            rootPath: path.dirname(markerPath),
+            boundaryLabel: "private update capture marker",
+            maxBytes: MARKER_BYTES.length,
+          })
+        : openRawFileSnapshotSync(markerPath, before);
     if (!opened.ok) {
       throw new Error("Marker cannot be safely opened", { cause: opened.error });
     }
@@ -68,6 +78,26 @@ export function resolveUpdateCaptureRoot(stateDir: string): string {
   return `${path.resolve(stateDir)}${CAPTURE_SUFFIX}`;
 }
 
+const pathKeyEncoding = process.platform === "win32" ? "utf8" : "latin1";
+const nonAscii = /[^\p{ASCII}]/u;
+
+function capturePathKey(value: string | Buffer): string {
+  if (Buffer.isBuffer(value)) {
+    return value.toString(pathKeyEncoding);
+  }
+  return pathKeyEncoding === "latin1" && nonAscii.test(value)
+    ? Buffer.from(value).toString("latin1")
+    : value;
+}
+
+function captureDiskPath(key: string): string | Buffer {
+  if (pathKeyEncoding === "utf8" || !nonAscii.test(key)) {
+    return key;
+  }
+  const bytes = Buffer.from(key, "latin1");
+  return isUtf8(bytes) ? bytes.toString() : bytes;
+}
+
 type CapturePath = { path: string; directory: boolean };
 
 function resolveCapturePath(
@@ -89,9 +119,10 @@ function resolveCapturePath(
         return undefined;
       }
       const entry = path.resolve(current.path, component);
+      const diskPath = captureDiskPath(entry);
       let stat: fs.Stats | undefined;
       try {
-        stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+        stat = fs.lstatSync(diskPath, { throwIfNoEntry: false });
         if (!stat) {
           return undefined;
         }
@@ -109,7 +140,7 @@ function resolveCapturePath(
           return undefined;
         }
         activeLinks.add(entry);
-        const link = fs.readlinkSync(entry);
+        const link = fs.readlinkSync(diskPath, { encoding: pathKeyEncoding });
         const targetEntries = new Map<string, boolean>();
         const target = resolve(
           path.isAbsolute(link) ? link : current.path + path.sep + link,
@@ -132,7 +163,9 @@ function resolveCapturePath(
     return current;
   }
   return resolve(
-    path.isAbsolute(sourcePath) ? sourcePath : process.cwd() + path.sep + sourcePath,
+    path.isAbsolute(sourcePath)
+      ? sourcePath
+      : capturePathKey(process.cwd()) + path.sep + sourcePath,
     entries,
     0,
   );
@@ -147,15 +180,15 @@ function isPairedCapturePath(directory: string): boolean {
   );
 }
 
-export function isUpdateCapturePath(sourcePath: string, stateDir: string): boolean {
+export function isUpdateCapturePath(sourcePath: string | Buffer, stateDir: string): boolean {
   const entries = new Map<string, boolean>();
-  resolveCapturePath(sourcePath, entries);
-  const captureRoot = resolveUpdateCaptureRoot(stateDir);
+  resolveCapturePath(capturePathKey(sourcePath), entries);
+  const captureRoot = capturePathKey(resolveUpdateCaptureRoot(stateDir));
   const resolvedRoot = resolveCapturePath(captureRoot)?.path;
   let captured = false;
   for (const [entryPath, realDirectory] of entries) {
     if (realDirectory) {
-      captured = hasPrivacyMarker(entryPath) || captured;
+      captured = hasPrivacyMarker(captureDiskPath(entryPath)) || captured;
     }
     captured =
       entryPath === captureRoot ||

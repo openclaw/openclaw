@@ -69,6 +69,7 @@ Preview again after cleanup. If a batch stops, keep the report. Retry only `not-
 - Existing files are never overwritten. You cannot write the archive inside a directory it backs up.
 - Each database is consistent on its own, but the archive is not one snapshot across all databases and config.
 - If a file changes during the backup, the command can fail. Retry when the workspace is idle.
+- For invalid UTF-8 in filenames or link targets, rename affected entries and update links. Confirm they still reach the same data before retrying. In `--json`, `skipped` reports absolute `sourcePath` and `filenameHex` for volatile or vanished non-UTF-8 names. For skipped SQLite symlink loops, `warnings` includes the filename bytes.
 
 ### Verify an archive
 

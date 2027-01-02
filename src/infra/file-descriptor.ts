@@ -24,6 +24,39 @@ export function sameFileMutationFingerprint(
   );
 }
 
+export function matchesDecodedDirent(filePath: string, entry: fs.Dirent): boolean {
+  if (!entry.name.includes("\uFFFD")) {
+    return true;
+  }
+  const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (!stat) {
+    return false;
+  }
+  return (
+    (entry.isDirectory() && stat.isDirectory()) ||
+    (entry.isFile() && stat.isFile()) ||
+    (entry.isSymbolicLink() && stat.isSymbolicLink())
+  );
+}
+
+export function openRawFileSnapshotSync(
+  pathname: Buffer,
+  expected: BigIntStats,
+): { ok: true; fd: number } {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(pathname, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const current = fs.fstatSync(fd, { bigint: true });
+    if (!current.isFile() || !sameFileMutationFingerprint(expected, current)) {
+      throw new Error("File changed while opening its raw path");
+    }
+    return { ok: true, fd };
+  } catch (error) {
+    fs.closeSync(fd);
+    throw error;
+  }
+}
+
 export type FileMutationMetadata = FileMutationFingerprint &
   Pick<BigIntStats, "mode" | "uid" | "gid">;
 

@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -187,6 +188,21 @@ export function buildBackupArchiveBasename(nowMs = Date.now()): string {
   return `${buildBackupArchiveRoot(nowMs)}.tar.gz`;
 }
 
+async function resolveBackupTarget(sourcePath: string): Promise<string | Buffer | undefined> {
+  const target = await fs.realpath(sourcePath, { encoding: "buffer" }).catch(() => undefined);
+  return target && isUtf8(target) ? target.toString() : target;
+}
+
+async function resolveBackupSourcePath(sourcePath: string, stateDir: string): Promise<string> {
+  const target = await resolveBackupTarget(sourcePath);
+  if (Buffer.isBuffer(target) && !isUpdateCapturePath(sourcePath, stateDir)) {
+    throw new Error(
+      `Backup source ${shortenHomePath(sourcePath)} resolves to a path with invalid UTF-8. Rename the affected file or directory. Update any affected links and confirm this path still reaches the same data before retrying.`,
+    );
+  }
+  return typeof target === "string" ? target : path.resolve(sourcePath);
+}
+
 async function resolveBackupPlanFromPaths(params: {
   stateDir: string;
   configPath: string;
@@ -221,8 +237,34 @@ async function resolveBackupPlanFromPaths(params: {
   const excludedWorkspaceDirs = includeWorkspace ? [] : requestedWorkspaceDirs;
   const agentRoots = onlyConfig ? [] : (params.agentRoots ?? []);
   const canonicalStateDir = await canonicalizePathForContainment(stateDir);
-  const configSourcePath = await canonicalizePathForContainment(configPath);
-  const oauthSourcePath = await canonicalizePathForContainment(oauthDir);
+  const configSourcePath = await resolveBackupSourcePath(configPath, stateDir);
+  const oauthSourcePath = onlyConfig
+    ? path.resolve(oauthDir)
+    : await resolveBackupSourcePath(oauthDir, stateDir);
+  const excludedRawPaths: Buffer[] = [];
+  const resolveExclusions = async (paths: readonly string[] = []) => {
+    const pairs = await Promise.all(
+      paths.map(async (source) => {
+        const resolved = path.resolve(source);
+        const target = await resolveBackupTarget(resolved);
+        if (target === resolved) {
+          return [resolved];
+        }
+        const parent = await resolveBackupTarget(path.dirname(resolved));
+        const entries = [resolved];
+        if (typeof parent === "string") {
+          entries.push(path.join(parent, path.basename(resolved)));
+        }
+        if (Buffer.isBuffer(target)) {
+          excludedRawPaths.push(target);
+        } else if (target) {
+          entries.push(target);
+        }
+        return entries;
+      }),
+    );
+    return pairs.flat();
+  };
   const resources = await createBackupResourcePlan({
     stateDir: canonicalStateDir,
     configPaths: [
@@ -234,31 +276,12 @@ async function resolveBackupPlanFromPaths(params: {
     workspaceDirs: await Promise.all(
       workspaceDirs.map((workspaceDir) => canonicalizePathForContainment(workspaceDir)),
     ),
-    excludedWorkspaceDirs: (
-      await Promise.all(
-        excludedWorkspaceDirs.map(async (workspaceDir) =>
-          [path.resolve(workspaceDir), await canonicalizePathForContainment(workspaceDir)].filter(
-            (dir) => dir !== canonicalStateDir && !isPathInside(dir, canonicalStateDir),
-          ),
-        ),
-      )
-    ).flat(),
-    excludedWorktreeTemplateDirs: (
-      await Promise.all(
-        (params.excludedWorktreeTemplateDirs ?? []).map(async (directory) => [
-          path.resolve(directory),
-          await canonicalizePathForContainment(directory),
-        ]),
-      )
-    ).flat(),
-    excludedMigrationBackupPaths: (
-      await Promise.all(
-        (params.excludedMigrationBackupPaths ?? []).map(async (file) => [
-          path.resolve(file),
-          await canonicalizePathForContainment(file),
-        ]),
-      )
-    ).flat(),
+    excludedWorkspaceDirs: (await resolveExclusions(excludedWorkspaceDirs)).filter(
+      (dir) => dir !== canonicalStateDir && !isPathInside(dir, canonicalStateDir),
+    ),
+    excludedWorktreeTemplateDirs: await resolveExclusions(params.excludedWorktreeTemplateDirs),
+    excludedMigrationBackupPaths: await resolveExclusions(params.excludedMigrationBackupPaths),
+    excludedRawPaths,
     agentRoots,
     pluginResources: params.pluginInventory?.resources ?? [],
     pluginRoots: params.pluginInventory?.pluginRoots ?? [],
@@ -270,7 +293,7 @@ async function resolveBackupPlanFromPaths(params: {
   if (onlyConfig) {
     const resolvedConfigPath = path.resolve(configPath);
     const exists = await pathExists(resolvedConfigPath);
-    const sourcePath = exists ? await realpathOrResolve(resolvedConfigPath) : resolvedConfigPath;
+    const sourcePath = exists ? configSourcePath : resolvedConfigPath;
     const asset = { kind: "config" as const, sourcePath, displayPath: shortenHomePath(sourcePath) };
     return {
       stateDir,
@@ -325,7 +348,7 @@ async function resolveBackupPlanFromPaths(params: {
       return Object.assign({}, candidate, {
         exists,
         canonicalPath: exists
-          ? await realpathOrResolve(candidate.sourcePath)
+          ? await resolveBackupSourcePath(candidate.sourcePath, stateDir)
           : path.resolve(candidate.sourcePath),
       });
     }),
@@ -534,13 +557,20 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
 
 export const canonicalizePathForContainment = canonicalizeContainmentRoot;
 
+type AgentRootPurpose = "live" | "archive";
+
 export async function resolveBackupAgentRoot(
   config: OpenClawConfig,
   agentId: string,
+  purpose: AgentRootPurpose = "live",
 ): Promise<BackupAgentRoot> {
   const selectedPath = resolveAgentDir(config, agentId);
-  assertNotUpdateCapturePath(selectedPath, resolveStateDir());
-  const sourcePath = await canonicalizePathForContainment(selectedPath);
+  const stateDir = resolveStateDir();
+  assertNotUpdateCapturePath(selectedPath, stateDir);
+  const sourcePath =
+    purpose === "archive"
+      ? await resolveBackupSourcePath(selectedPath, stateDir)
+      : await canonicalizePathForContainment(selectedPath);
   return {
     agentId,
     sourcePath,
@@ -548,9 +578,12 @@ export async function resolveBackupAgentRoot(
   };
 }
 
-export async function resolveBackupAgentRoots(config: OpenClawConfig): Promise<BackupAgentRoot[]> {
+export async function resolveBackupAgentRoots(
+  config: OpenClawConfig,
+  purpose: AgentRootPurpose = "live",
+): Promise<BackupAgentRoot[]> {
   return await Promise.all(
-    listAgentIds(config).map((agentId) => resolveBackupAgentRoot(config, agentId)),
+    listAgentIds(config).map((agentId) => resolveBackupAgentRoot(config, agentId, purpose)),
   );
 }
 
@@ -653,7 +686,7 @@ async function resolveBackupPlanFromState(params: {
     configPath,
     oauthDir,
   }).workspaceDirs;
-  const agentRoots = await resolveBackupAgentRoots(discoverySnapshot.config);
+  const agentRoots = await resolveBackupAgentRoots(discoverySnapshot.config, "archive");
   const discoveryInput = {
     config: discoverySnapshot.config,
     env: process.env,

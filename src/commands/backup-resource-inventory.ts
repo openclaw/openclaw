@@ -7,6 +7,7 @@ import { normalizeWindowsNamespaceAlias } from "../infra/backup-archive-path-pol
 import type { ReportBackupProgress } from "../infra/backup-progress.js";
 import { isTransientBackupPath, isVolatileBackupPath } from "../infra/backup-volatile-filter.js";
 import { hasErrnoCode } from "../infra/errno.js";
+import { matchesDecodedDirent } from "../infra/file-descriptor.js";
 import { walkDirectory } from "../infra/fs-safe.js";
 import { isUpdateCapturePath } from "../infra/update-capture-paths.js";
 import type { ResolvedPluginBackupResource } from "../plugins/manifest-backup-resources.js";
@@ -49,21 +50,24 @@ export type BackupSqliteSnapshotFact = Readonly<
   )
 >;
 
+type BackupSourcePath = string | { parent: string; path: Buffer };
+
 type BackupResourcePolicy = Readonly<{
   stateDir: string;
   agentRoots: readonly BackupAgentRoot[];
   regenerableRoots: readonly BackupRegenerableRoot[];
   isIncludedByOwner: (sourcePath: string) => boolean;
-  isIncluded: (sourcePath: string) => boolean;
-  isTraversable: (sourcePath: string) => boolean;
-  isPackageContent: (sourcePath: string) => boolean;
-  isVolatile: (sourcePath: string) => boolean;
+  isIncluded: (sourcePath: BackupSourcePath) => boolean;
+  isTraversable: (sourcePath: BackupSourcePath) => boolean;
+  isPackageContent: (sourcePath: string, rawParent?: string) => boolean;
+  isVolatile: (sourcePath: string, rawParent?: string) => boolean;
 }>;
 
 export type BackupResourcePlan = BackupResourcePolicy &
   Readonly<{
     protectedPaths: readonly string[];
     excludedPaths: readonly string[];
+    excludedRawPaths: readonly Buffer[];
     pluginResourceRoots: readonly string[];
   }>;
 
@@ -72,7 +76,7 @@ export type BackupResourceInventory = BackupResourcePolicy &
     coreDatabases: readonly BackupCoreDatabase[];
     coreDatabaseSourcePaths: readonly string[];
     resolveSqliteSource: (
-      sourcePath: string,
+      sourcePath: BackupSourcePath,
       identity?: BigIntStats,
     ) => BackupCoreDatabase | { role: "plugin" } | { role: "unresolvable-link" } | undefined;
   }>;
@@ -118,7 +122,11 @@ async function listDefaultAgentTemporaryRoots(
   discovery.directories += 1;
   for (const directory of agentDirectories) {
     const agentRoot = path.join(stateDir, "agents", directory.name, "agent");
-    if (!directory.isDirectory() || isCustomAgentPath(agentRoot)) {
+    if (
+      !directory.isDirectory() ||
+      isCustomAgentPath(agentRoot) ||
+      !matchesDecodedDirent(path.dirname(agentRoot), directory)
+    ) {
       continue;
     }
     discovery.directories += 1;
@@ -138,7 +146,12 @@ async function listDefaultAgentTemporaryRoots(
         );
       },
       descend: (entry) => {
-        if (entry.name === "tmp" || entry.name === ".tmp" || isCustomAgentPath(entry.path)) {
+        if (
+          entry.name === "tmp" ||
+          entry.name === ".tmp" ||
+          isCustomAgentPath(entry.path) ||
+          !matchesDecodedDirent(entry.path, entry.dirent)
+        ) {
           return false;
         }
         discovery.directories += 1;
@@ -164,6 +177,7 @@ export async function createBackupResourcePlan(params: {
   oauthDirs: readonly string[];
   workspaceDirs: readonly string[];
   excludedWorkspaceDirs: readonly string[];
+  excludedRawPaths?: readonly Buffer[];
   excludedWorktreeTemplateDirs?: readonly string[];
   excludedMigrationBackupPaths?: readonly string[];
   agentRoots: readonly BackupAgentRoot[];
@@ -261,6 +275,7 @@ export async function createBackupResourcePlan(params: {
     regenerableRoots: uniqueRegenerableRoots,
     protectedPaths,
     excludedPaths,
+    excludedRawPaths: params.excludedRawPaths ?? [],
     pluginResourceRoots,
   };
   return { ...resources, ...createBackupPathPolicy(resources) };
@@ -272,9 +287,15 @@ function createBackupPathPolicy({
   regenerableRoots,
   protectedPaths,
   excludedPaths,
+  excludedRawPaths,
 }: Pick<
   BackupResourcePlan,
-  "stateDir" | "agentRoots" | "regenerableRoots" | "protectedPaths" | "excludedPaths"
+  | "stateDir"
+  | "agentRoots"
+  | "regenerableRoots"
+  | "protectedPaths"
+  | "excludedPaths"
+  | "excludedRawPaths"
 >): BackupResourcePolicy {
   const isIncludedByOwner = (sourcePath: string): boolean => {
     const candidate = path.resolve(sourcePath);
@@ -293,11 +314,21 @@ function createBackupPathPolicy({
         isPathInside(protectedPath, candidate) && isPathInside(exclusion, protectedPath),
     );
   };
-  const isIncluded = (sourcePath: string): boolean => {
+  const isIncluded = (sourcePath: BackupSourcePath): boolean => {
+    if (typeof sourcePath !== "string") {
+      return (
+        isIncludedByOwner(sourcePath.parent) &&
+        !isUpdateCapturePath(sourcePath.path, stateDir) &&
+        !excludedRawPaths.some((target) => target.equals(sourcePath.path))
+      );
+    }
     const candidate = path.resolve(sourcePath);
     return !isUpdateCapturePath(candidate, stateDir) && isIncludedByOwner(candidate);
   };
-  const isTraversable = (sourcePath: string): boolean => {
+  const isTraversable = (sourcePath: BackupSourcePath): boolean => {
+    if (typeof sourcePath !== "string") {
+      return isIncluded(sourcePath);
+    }
     const candidate = path.resolve(sourcePath);
     if (isUpdateCapturePath(candidate, stateDir)) {
       return false;
@@ -307,9 +338,9 @@ function createBackupPathPolicy({
       protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath))
     );
   };
-  const isPackageContent = (sourcePath: string): boolean => {
+  const isPackageContent = (sourcePath: string, rawParent?: string): boolean => {
     const candidate = path.resolve(sourcePath);
-    if (!candidate.includes(PACKAGE_DIRECTORY) || !isPathInside(stateDir, candidate)) {
+    if (!candidate.includes(PACKAGE_DIRECTORY) || !isPathInside(stateDir, rawParent ?? candidate)) {
       return false;
     }
     const segments = path.relative(stateDir, candidate).split(path.sep);
@@ -328,19 +359,21 @@ function createBackupPathPolicy({
       segments.includes(PACKAGE_DIRECTORY) &&
       !protectedPaths.some(
         (protectedPath) =>
-          isPathInside(protectedPath, candidate) || isPathInside(candidate, protectedPath),
+          isPathInside(protectedPath, rawParent ?? candidate) ||
+          (!rawParent && isPathInside(candidate, protectedPath)),
       )
     );
   };
   const volatilePlan = { stateDirs: [stateDir] };
-  const isVolatile = (sourcePath: string): boolean => {
+  const isVolatile = (sourcePath: string, rawParent?: string): boolean => {
     const candidate = path.resolve(sourcePath);
     const ownedPath = protectedPaths.some((protectedPath) =>
-      isPathInside(protectedPath, candidate),
+      isPathInside(protectedPath, rawParent ?? candidate),
     );
     return (
-      (candidate !== stateDir &&
-        !protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath)) &&
+      ((rawParent !== undefined ||
+        (candidate !== stateDir &&
+          !protectedPaths.some((protectedPath) => isPathInside(candidate, protectedPath)))) &&
         isTransientBackupPath(candidate)) ||
       (!ownedPath && isVolatileBackupPath(candidate, volatilePlan))
     );
@@ -403,13 +436,19 @@ export function sealBackupResourceInventory(
     sourcePath,
     identity,
   ) => {
-    const candidate = path.resolve(normalizeWindowsNamespaceAlias(sourcePath));
-    const exact = ownersByPath.get(candidate);
+    const candidate =
+      typeof sourcePath === "string"
+        ? path.resolve(normalizeWindowsNamespaceAlias(sourcePath))
+        : sourcePath.parent;
+    const exact = typeof sourcePath === "string" ? ownersByPath.get(candidate) : undefined;
     let current = identity;
     let unresolvableLink = false;
     if (!exact && !current) {
       try {
-        current = statSync(candidate, { bigint: true, throwIfNoEntry: false });
+        current = statSync(typeof sourcePath === "string" ? candidate : sourcePath.path, {
+          bigint: true,
+          throwIfNoEntry: false,
+        });
       } catch (error) {
         if (!hasErrnoCode(error, "ELOOP")) {
           throw error;
