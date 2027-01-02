@@ -643,6 +643,38 @@ test.each(["generation", "claim"] as const)(
   },
 );
 
+test("sessions.delete finishes when the placement is already retired before the commit", async () => {
+  const sessionKey = "discord:group:retired-before-commit";
+  const sessionId = "sess-retired-before-commit";
+  await seedSession(sessionKey, sessionId);
+  const { placementStore } = await loadTrackedWorkerEnvironmentStartupState();
+  const claim = await placementStore.claimTurn({
+    sessionId,
+    agentId: "main",
+    sessionKey: await canonicalKey(sessionKey),
+    owner: { kind: "local" },
+    claimId: "finished-claim",
+    runId: "finished-run",
+  });
+  await placementStore.releaseTurn(claim);
+  const placement = placementStore.get(sessionId)!;
+  bundleMcpRuntimeMocks.disposeSessionMcpRuntime.mockImplementationOnce(async () => {
+    await placementStore.retireSessionPlacementAsync({
+      sessionId,
+      expectedState: placement.state as "local",
+      expectedGeneration: placement.generation,
+    });
+  });
+
+  const deleted = await placementReq("sessions.delete", sessionKey, {
+    workerSessionPlacementService: placementStore,
+  });
+
+  expect(deleted.ok, JSON.stringify(deleted.error)).toBe(true);
+  expect(await sessionEntry(sessionKey)).toBeUndefined();
+  expect(placementStore.get(sessionId)).toBeUndefined();
+});
+
 test.each(["worker-turn", "remote-exec"] as const)(
   "sessions.delete safely reclaims an active %s placement before committing deletion",
   async (executionMode) => {

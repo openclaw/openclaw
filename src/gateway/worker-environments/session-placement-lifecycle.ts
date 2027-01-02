@@ -250,6 +250,9 @@ function createSessionWorkerPlacementMutationCheck(
   operation: "mutation" | "retirement" | "local-workspace-recovery" = "mutation",
 ) {
   const assertPlacement = (current: Placement | undefined) => {
+    if (operation === "retirement" && !current) {
+      return;
+    }
     if (
       !samePlacementOwner(expected, current) ||
       (current?.turnClaim &&
