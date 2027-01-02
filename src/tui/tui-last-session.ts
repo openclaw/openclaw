@@ -1,13 +1,8 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty as normalizeMarker } from "@openclaw/normalization-core/string-coerce";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
-import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
-import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "../state/openclaw-state-worker-store.js";
 import type { TuiSessionList } from "./tui-backend.js";
 import { TUI_LAST_SESSION_STATE_KEY_PREFIX } from "./tui-last-session.contract.js";
 import { matchesOwnedTuiSession } from "./tui-session-events.js";
@@ -52,7 +47,9 @@ function isHeartbeatLikeTuiSession(session: TuiSessionList["sessions"][number]):
 export async function readTuiLastSessionKey(params: {
   scopeKey: string;
   stateDir?: string;
-}): Promise<string | null> {
+}): Promise<string | null | undefined> {
+  const { executeExistingOpenClawStateRead } =
+    await import("../state/openclaw-state-db-readonly.js");
   const result = await executeExistingOpenClawStateRead(stateDatabaseOptions(params.stateDir), {
     type: "tui.lastSession.read",
     stateKey: `${TUI_LAST_SESSION_STATE_KEY_PREFIX}${params.scopeKey}`,
@@ -60,9 +57,9 @@ export async function readTuiLastSessionKey(params: {
   if (!result?.row) {
     return null;
   }
-  const stored: unknown = JSON.parse(result.row.value_json);
+  const stored = safeParseJson(result.row.value_json);
   if (typeof stored !== "string") {
-    throw new Error("Remembered TUI session key must be a string");
+    return undefined;
   }
   const rememberedKey = stored.trim();
   return rememberedKey && !isHeartbeatSessionKey(rememberedKey) ? rememberedKey : null;
@@ -77,6 +74,16 @@ export async function writeTuiLastSessionKey(params: {
   if (!sessionKey || sessionKey === "unknown" || isHeartbeatSessionKey(sessionKey)) {
     return;
   }
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { executeOpenClawStateWorker },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   await executeOpenClawStateWorker(
     captureOpenClawStateWorkerContext(stateDatabaseOptions(params.stateDir)),
     {
@@ -124,6 +131,16 @@ export async function clearTuiLastSessionPointers(params: {
   }
   const retiredSessionKeys = [...params.sessionKeys];
   const options = stateDatabaseOptions(params.stateDir);
+  const [
+    { ensureGatewayServiceInstallationReady },
+    { captureOpenClawStateWorkerContext },
+    { runOpenClawStateWorkerOperation },
+  ] = await Promise.all([
+    import("../infra/gateway-service-installation-context.js"),
+    import("../state/openclaw-state-worker-context.js"),
+    import("../state/openclaw-state-worker-store.js"),
+  ]);
+  await ensureGatewayServiceInstallationReady();
   const context = captureOpenClawStateWorkerContext(options);
   return (
     (await runOpenClawStateWorkerOperation(

@@ -28,10 +28,13 @@ jobs:
         )
       ) }}
     concurrency:
-      group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}
+      group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number }}${{ github.event_name == 'pull_request_target' && (github.event.action == 'opened' || github.event.action == 'reopened') && '-opening' || '' }}
       cancel-in-progress: ${{ github.event_name == 'pull_request_target' && github.event.action == 'synchronize' }}
     permissions:
       contents: read
+      actions: read
+      checks: read
+      statuses: read
       issues: write
       pull-requests: write
     runs-on: ubuntu-24.04
@@ -44,10 +47,10 @@ jobs:
           sparse-checkout: |
             /scripts/github/barnacle-auto-response.mjs
             /scripts/github/barnacle-state.mjs
-            /scripts/github/real-behavior-proof-policy.mjs
-            /scripts/lib/bounded-response.mjs
+            /scripts/github/labeler-labels.mjs
+            /scripts/github/pr-capacity.mjs
+            /scripts/github/stale-lifecycle.mjs
             /scripts/lib/regexp.mjs
-            /scripts/lib/timeout-error.mjs
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
@@ -72,6 +75,8 @@ jobs:
           permission-pull-requests: write
       - name: Run Barnacle auto-response
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          CAPACITY_READ_TOKEN: ${{ github.token }}
         with:
           github-token: ${{ steps.app-token.outputs.token || steps.app-token-fallback.outputs.token }}
           script: |
@@ -81,4 +86,4 @@ jobs:
             );
             const { runBarnacleAutoResponse } = await import(moduleUrl.href);
 
-            await runBarnacleAutoResponse({ github, context, core, expectedAppId: Number("${{ steps.app-token.outputs.token && '2729701' || '2971289' }}") });
+            await runBarnacleAutoResponse({ github, checksGithub: getOctokit(process.env.CAPACITY_READ_TOKEN), context, core, expectedAppId: Number("${{ steps.app-token.outputs.token && '2729701' || '2971289' }}") });

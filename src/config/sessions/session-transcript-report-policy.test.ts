@@ -9,6 +9,7 @@ import {
   selectTranscriptReport,
   TranscriptReportNavigation,
 } from "./session-transcript-report-policy.js";
+import { messageEvent } from "./transcript-message.test-support.js";
 
 it("recognizes only an excluded failure receipt attributed to a different run", () => {
   const receipt = {
@@ -83,12 +84,7 @@ it("keeps branch order without retaining report metadata for custom replay", () 
   const timestamp = "2026-12-15T01:00:00.000Z";
   const rows = [
     { type: "custom", id: "a", parentId: null, customType: "store" },
-    {
-      type: "message",
-      id: "b",
-      parentId: "a",
-      message: { role: "assistant", responseId: "reply", content: "ok", timestamp: 1 },
-    },
+    messageEvent("b", "a", { role: "assistant", responseId: "reply", content: "ok", timestamp: 1 }),
     {
       type: "custom_message",
       id: "c",
@@ -174,7 +170,7 @@ it("folds each historical store snapshot before reading the next payload", () =>
   });
   expect(entries).toBeDefined();
   expect(collectCodeModeStoreWrites(entries!)).toEqual(
-    new Map([["key", { value: 2, networkContent: true }]]),
+    new Map([[null, new Map([["key", { value: 2, networkContent: true }]])]]),
   );
   expect(read).toBe(3);
   expect(folded).toBe(3);

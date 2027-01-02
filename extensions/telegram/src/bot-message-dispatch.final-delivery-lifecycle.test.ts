@@ -1,4 +1,4 @@
-import { Bot } from "grammy";
+import { Bot, GrammyError } from "grammy";
 import {
   createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
@@ -285,11 +285,12 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
     },
   );
 
-  it.each(["recording", "replacement", "second"] as const)(
+  it.each(["recording", "replacement", "edit", "second"] as const)(
     "preserves the accepted answer across a %s failure",
     async (failure) => {
       const { bot, messages, sendMessage, editMessageText } = await observeTransport();
       const status = createReactions();
+      const previewFailure = failure === "replacement" || failure === "edit";
       const first = "First accepted answer";
       const preview = "Answer in progress while checking the completed result";
       const final = "Complete answer already accepted by Telegram";
@@ -298,9 +299,23 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
       });
       resolveReply(
         async (_ctx, options) => {
-          if (failure === "replacement") {
-            sendMessage.mockRejectedValueOnce(new Error("replacement preview rejected"));
+          if (previewFailure) {
+            const [previewId] = messages.keys();
+            if (failure === "replacement") {
+              sendMessage.mockRejectedValueOnce(new Error("replacement preview rejected"));
+            } else {
+              editMessageText.mockRejectedValueOnce(new Error("preview edit rejected"));
+            }
             await toolStart(options, "read", "read-1");
+            await createDraftStream.mock.results[0]?.value?.flush();
+            expect([...messages.entries()]).toEqual([[previewId, preview]]);
+            if (failure === "edit") {
+              expect(editMessageText.mock.calls.map(([, id, text]) => [id, text])).toEqual([
+                [previewId, expect.stringContaining("Read")],
+              ]);
+            } else {
+              expect(sendMessage.mock.calls[1]?.[1]).toContain("Read");
+            }
           }
           return { text: final };
         },
@@ -322,12 +337,13 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
       );
       const result = await dispatchTurn(bot, {
         status,
-        cfg:
-          failure === "replacement"
-            ? undefined
-            : { channels: { telegram: { botToken: "synthetic-test-token" } } },
-        retryDispatchErrors: failure === "replacement" ? undefined : true,
-        suppressFailureFallback: failure === "replacement" ? undefined : true,
+        // Partial progress edits the live answer. Block previews still rotate to a new message.
+        streamMode: failure === "replacement" ? "block" : "partial",
+        cfg: previewFailure
+          ? undefined
+          : { channels: { telegram: { botToken: "synthetic-test-token" } } },
+        retryDispatchErrors: previewFailure ? undefined : true,
+        suppressFailureFallback: previewFailure ? undefined : true,
         moduleMocks:
           failure === "recording"
             ? {
@@ -336,7 +352,7 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
               }
             : undefined,
       });
-      await vi.advanceTimersByTimeAsync(failure === "replacement" ? 10_000 : 5_000);
+      await vi.advanceTimersByTimeAsync(previewFailure ? 10_000 : 5_000);
       if (failure === "second") {
         const visible = [...messages.entries()];
         expect(visible[0]?.[1]).toBe(first);
@@ -353,6 +369,8 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
           expect(recordContext).toHaveBeenCalledWith(
             expect.objectContaining({ text: final, messageId: [...messages.keys()][0] }),
           );
+        } else if (failure === "edit") {
+          expect(sendMessage.mock.calls.map(([, text]) => text)).toEqual([preview, final]);
         } else {
           expect(sendMessage.mock.calls.map(([, text]) => text)).toEqual([
             preview,
@@ -361,6 +379,39 @@ describeTelegramDispatch("dispatchTelegramMessage final-delivery-lifecycle", () 
           ]);
         }
       }
+    },
+  );
+
+  it.each([
+    { mode: "off", refused: "Answer one" },
+    { mode: "off", refused: "Answer two" },
+    { mode: "partial", refused: "Answer one" },
+    { mode: "partial", refused: "Answer two" },
+  ] as const)(
+    "reports a refused reply next to a delivered one: $refused, streaming $mode",
+    async ({ mode, refused }) => {
+      const { bot, messages, sendMessage } = await observeTransport();
+      const send = sendMessage.getMockImplementation();
+      sendMessage.mockImplementation(async (...args) => {
+        if (args[1] === refused) {
+          throw new GrammyError(
+            "sendMessage failed",
+            { ok: false, error_code: 400, description: "Bad Request: message refused" },
+            "sendMessage",
+            {},
+          );
+        }
+        return await send!(...args);
+      });
+      const answers = ["Answer one", "Answer two"];
+      resolveReply(async () => answers.map((text) => ({ text })));
+
+      await dispatchTurn(bot, { streamMode: mode });
+
+      expect([...messages.values()]).toEqual([
+        ...answers.filter((text) => text !== refused),
+        "I couldn't deliver one of my replies. Please ask again.",
+      ]);
     },
   );
 
@@ -407,6 +458,52 @@ const buttons = [[{ text: "Continue", callback_data: "ask:continue" }]];
 const settled = "The question has settled.";
 
 describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
+  it.each(["progress", "partial", "block", "off"] as const)(
+    "keeps the preceding context separate from a question with streaming %s",
+    async (streamMode) => {
+      vi.useFakeTimers();
+      const context =
+        "Ann asked to move the viewing to Friday. Proposed reply: Friday at 10 works.";
+      const register = vi
+        .spyOn(questionGatewayRuntime, "registerChannelDelivery")
+        .mockImplementation(() => {});
+      try {
+        const { bot, messages } = await observeTransport();
+        let visibleWhileWaiting: string[] = [];
+        dispatchReplyMock.mockImplementationOnce(async ({ dispatcherOptions, replyOptions }) => {
+          await replyOptions?.onPartialReply?.({ text: context });
+          await replyOptions?.onItemEvent?.({
+            kind: "preamble",
+            itemId: "decision-context",
+            phase: "end",
+            progressText: context,
+          });
+          await toolStart(replyOptions, "ask_user", "decision");
+          await dispatcherOptions.deliver(
+            { ...question, channelData: { ...question.channelData, telegram: { buttons } } },
+            { kind: "tool" },
+          );
+          await vi.advanceTimersByTimeAsync(5_000);
+          visibleWhileWaiting = [...messages.values()];
+          await replyOptions?.onAssistantMessageStart?.();
+          await dispatcherOptions.deliver({ text: settled }, { kind: "final" });
+          return { queuedFinal: true };
+        });
+        await dispatchTurn(bot, {
+          streamMode,
+          cfg: { channels: { telegram: { botToken: "123456:question-fixture" } } },
+        });
+        await vi.runOnlyPendingTimersAsync();
+        expect(visibleWhileWaiting).toEqual([context, question.text]);
+        expect([...messages.values()]).toEqual([context, question.text, settled]);
+      } finally {
+        register.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("delivers a question once while an in-flight progress draft is retired", async () => {
     vi.useFakeTimers();
     const editStarted = createDeferred<void>();
@@ -548,6 +645,8 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           visible.set(messageId, payload.text);
           if (payload.reply_markup !== undefined) {
             keyboards.set(messageId, payload.reply_markup);
+          } else {
+            keyboards.delete(messageId);
           }
           return ok(telegramMessage(messageId, payload.text));
         };
@@ -617,7 +716,7 @@ describeTelegramDispatch("dispatchTelegramMessage native questions", () => {
           });
           await registration?.finalize("Answered: continue");
           expect(visible.get(questionMessageId ?? -1)).toContain("Answered: continue");
-          expect(keyboards.get(questionMessageId ?? -1)).toEqual({ inline_keyboard: [] });
+          expect(keyboards.has(questionMessageId ?? -1)).toBe(false);
           expect([...visible.values()]).toContain(settled);
         }
       } finally {

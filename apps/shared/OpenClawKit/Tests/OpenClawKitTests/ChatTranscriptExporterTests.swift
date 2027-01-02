@@ -300,11 +300,6 @@ struct ChatTranscriptExporterTests {
     }
 
     private func message(role: String, text: String, timestamp: Double) -> OpenClawChatMessage {
-        OpenClawChatMessage(
-            role: role,
-            content: [
-                OpenClawChatMessageContent(type: "text", text: text),
-            ],
-            timestamp: timestamp)
+        testChatText(role: role, text: text, at: timestamp)
     }
 }

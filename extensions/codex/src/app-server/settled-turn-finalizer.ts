@@ -111,6 +111,7 @@ export async function runCodexSettledTurnFinalization(
   const preparedTerminalReply = prepareAgentRunTerminalReply({ rawText: text });
   const assistant = projectAgentHarnessTranscriptMessageForDisplay({
     hidden: attempt.privateCompletion === true || attempt.trigger === "memory",
+    privateCompletion: attempt.privateCompletion,
     inputProvenance: attempt.inputProvenance,
     message: createAttributedCodexAssistantMessage(attribution, text, {
       tokenUsage: bounded.usage,
@@ -145,7 +146,6 @@ export async function runCodexSettledTurnFinalization(
   );
   const expectedFingerprint = fingerprintCodexMirrorSourceMessage(mirroredAssistant);
   if (
-    !mirrorResult.assistantMirrorIdentitiesOwned.includes(mirrorIdentity) ||
     !persistedMessage ||
     persistedMessage.role !== "assistant" ||
     readCodexMirrorSourceFingerprint(persistedMessage) !== expectedFingerprint

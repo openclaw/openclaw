@@ -1,4 +1,5 @@
 import type { WorkerEnvironmentStartStatus } from "../../../packages/gateway-protocol/src/schema/environments.js";
+import { gatewaySubsystems } from "../../infra/gateway-subsystems.js";
 import * as types from "../../plugins/types.js";
 import * as receipts from "../../plugins/worker-resource-receipt.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -7,7 +8,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-mutation-au
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "./bootstrap-timeouts.js";
 import type { WorkerInstallationArtifact } from "./bundle.js";
 import { createDedicatedNodeLeaseAttestations } from "./dedicated-node-lease-attestations.js";
-import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { DEVICE_WORKER_PROVIDER_ID, usesGatewayWorkerBundle } from "./device-provider-identity.js";
 import {
   WorkerEnvironmentServiceError,
   workerEnvironmentServiceError as serviceError,
@@ -25,6 +26,7 @@ import { createWorkerProviderIntent } from "./provider-intent.js";
 import { createWorkerLeaseInspection, ORPHANED_LEASE_ERROR } from "./provider-lease-inspection.js";
 import type { WorkerProviderLifecycleOptions } from "./provider-lifecycle.types.js";
 import { createWorkerMachineCatalog } from "./provider-machine-catalog.js";
+import { assertWorkerProviderEnabled, nodeLeasePaused } from "./provider-node-admission.js";
 import { createWorkerNodeProvisioning } from "./provider-node-provisioning.js";
 import { createWorkerProviderOwnerLifecycle } from "./provider-owner-lifecycle.js";
 import { createPreparedWorkerRecovery } from "./provider-prepared-recovery.js";
@@ -111,7 +113,8 @@ export function createWorkerProviderLifecycle(
         record.providerId === DEVICE_WORKER_PROVIDER_ID ||
         record.sharedHost !== false ||
         record.retention ||
-        !wait
+        !wait ||
+        !gatewaySubsystems.nodes
       ) {
         return undefined;
       }
@@ -250,6 +253,7 @@ export function createWorkerProviderLifecycle(
       | Awaited<ReturnType<typeof projects.prepareWorkerProviderProject>>
       | undefined;
     try {
+      assertWorkerProviderEnabled(provider, record.profileSnapshot.executionMode);
       const profile = check.requireWorkerProfile(record.profileSnapshot.settings);
       if (record.resourceReceipt && !provider.supportsResourceReceipts) {
         throw new Error("Worker provider cannot honor the recorded resource receipt");
@@ -499,6 +503,15 @@ export function createWorkerProviderLifecycle(
       );
     }
     if (lease.node) {
+      if (!gatewaySubsystems.nodes) {
+        return failBootstrap(
+          record,
+          lease.leaseId,
+          provider,
+          new types.WorkerProviderError("Paired nodes disabled by gateway operator"),
+          patch,
+        );
+      }
       const ready = await nodeProvisioning.finish(
         record,
         lease,
@@ -584,10 +597,16 @@ export function createWorkerProviderLifecycle(
       ["ready", "idle", "attached"].includes(record.state)
     ) {
       try {
-        currentBundle = await step("installation", () =>
-          options.prepareInstallation("bundle", workSignal),
-        );
-        if (record.bootstrapReceipt && sameWorkerBuild(record.bootstrapReceipt, currentBundle)) {
+        if (usesGatewayWorkerBundle(record)) {
+          currentBundle = await step("installation", () =>
+            options.prepareInstallation("bundle", workSignal),
+          );
+        }
+        if (
+          !nodeLeasePaused(record) &&
+          record.bootstrapReceipt &&
+          (!currentBundle || sameWorkerBuild(record.bootstrapReceipt, currentBundle))
+        ) {
           const sessionId = record.state === "attached" ? record.attachedSessionIds[0] : null;
           if (record.state !== "attached" || sessionId) {
             await step("credential", () => ensurePendingCredential(record, sessionId ?? null));

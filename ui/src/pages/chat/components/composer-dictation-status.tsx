@@ -1,4 +1,5 @@
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { ShimmerLight } from "../../../components/solid/shimmer-light.tsx";
 import { t } from "../../../lib/reactive/i18n.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { MicrophoneMeterStatus } from "../talk/microphone-meter.ts";
@@ -39,9 +40,9 @@ export function ActiveDictationStatus(props: {
         <div
           class="agent-chat__dictation-status"
           data-transcribing={current === "thinking" ? "" : undefined}
-          role={current === "listening" ? undefined : "status"}
-          aria-live={current === "listening" ? undefined : "polite"}
-          aria-atomic={current === "listening" ? undefined : "true"}
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
         >
           <span
             class={[
@@ -63,6 +64,14 @@ export function ActiveDictationStatus(props: {
             ) : (
               t("chat.composer.dictationListening")
             )}
+            <ShimmerLight
+              active={current === "listening"}
+              text={t(
+                props.readDictation()?.recordingAudio
+                  ? "chat.composer.recordingAudio"
+                  : "chat.composer.dictationListening",
+              )}
+            />
           </span>
           <MicrophoneActivity
             status={current}

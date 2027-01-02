@@ -16,6 +16,7 @@ import {
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
@@ -37,7 +38,7 @@ import {
   resolveMemoryIndexManagerCacheKey,
   type MemoryIndexManagerPurpose,
 } from "./manager-registry.js";
-import { waitForMemoryReindexLock } from "./manager-reindex-lock.js";
+import { hasMemoryReindexWork, waitForMemoryReindexLock } from "./manager-reindex-lock.js";
 import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
 import * as searchMaintenance from "./manager-search-maintenance.js";
 import { MemorySearchOrchestration } from "./manager-search-orchestration.js";
@@ -49,6 +50,7 @@ import {
 } from "./manager-sync-control.js";
 import type { MemorySyncOutcome } from "./manager-sync-outcome.js";
 import type { MemoryCoreRuntimeHost } from "./runtime-host.js";
+import { shouldIndexSessions } from "./session-index-readers.js";
 
 const log = createSubsystemLogger("memory");
 
@@ -116,7 +118,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return await managerRegistry.acquire(
       { agentId, purpose },
       {
-        prepare: () => {
+        prepare: async () => {
           const settings = source?.settings ?? resolveMemorySearchConfig(cfg, agentId);
           if (!settings) {
             return null;
@@ -129,10 +131,13 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               agentId,
               settings,
             });
+          const sources = (await shouldIndexSessions(cfg, agentId))
+            ? settings.sources
+            : settings.searchSources;
           const key = resolveMemoryIndexManagerCacheKey({
             agentId,
             workspaceDir,
-            settings,
+            settings: { ...settings, sources },
             providerRequirement,
             purpose,
             acquireLocalService: params.acquireLocalService,
@@ -173,6 +178,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   workspaceDir,
                   memoryFiles,
                   settings,
+                  sources,
                   providerRequirement,
                   purpose,
                   signal: params.signal,
@@ -183,7 +189,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   publishedDatabase,
                 });
                 managerRegistry.track(manager, key);
-                await manager.memoryWatcherReady;
+                if (!publishedDatabase.facts.hasIndexedChunks) {
+                  await manager.memoryWatcherReady;
+                }
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
@@ -232,6 +240,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     agentId: string;
     workspaceDir: string;
     settings: ResolvedMemorySearchConfig;
+    sources: ResolvedMemorySearchConfig["sources"];
     providerRequirement: MemoryEmbeddingProviderRequirement;
     purpose: MemoryIndexManagerPurpose;
     signal?: AbortSignal;
@@ -272,7 +281,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       this.providerUnavailableReason = source.embeddingBootstrapFailure.reason;
       this.embeddingProbeCache.set(this.cacheKey, cachedProbe);
     }
-    for (const memorySource of effectiveSettings.sources) {
+    for (const memorySource of params.sources) {
       this.sources.add(memorySource);
     }
     this.publishedDatabase = params.publishedDatabase;
@@ -329,6 +338,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       return;
     }
     return await this.withManagerOperation(async () => {
+      if (params?.reason === "voice-fast-context") {
+        if (
+          !this.sources.has("sessions") &&
+          (await shouldIndexSessions(this.cfg, this.agentId, true))
+        ) {
+          await this.syncPublishedIndexInBackground({ reason: params.reason });
+        }
+        return;
+      }
       if (hasTargetedSessionSyncParams(params) && this.sessionSyncQueue.hasPending) {
         return await this.sessionSyncQueue.enqueue(params);
       }
@@ -346,7 +364,21 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         reason: params.reason,
         owner: this,
         isOwnerClosing: () => this.closing || this.closed,
-        syncManager: (manager, syncParams) => manager.syncBackground(syncParams),
+        syncManager: async (manager, syncParams) => {
+          if (syncParams.reason === "voice-fast-context") {
+            manager.sources.add("sessions");
+            await manager.markSessionStartupCatchupDirtyFiles();
+          }
+          if (this.fallbackFrom) {
+            await manager.withManagerOperation(async () => {
+              await manager.ensureProviderInitialized();
+              await manager.adoptPublishedFallbackProviderIfMatched();
+            });
+          }
+          manager.reportedUnreadableFiles = this.reportedUnreadableFiles;
+          await manager.syncBackground(syncParams);
+          this.reportedUnreadableFiles = manager.reportedUnreadableFiles;
+        },
         abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
         restoreDirtyGeneration: (generation) => this.adoptReindexRetryState(generation),
@@ -417,6 +449,17 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
     const run = async () => {
+      if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
+        const current = getRuntimeConfigSnapshot();
+        const inCall = params?.reason === "voice-fast-context";
+        if (
+          current &&
+          current !== this.cfg &&
+          !(await shouldIndexSessions(current, this.agentId, inCall))
+        ) {
+          return;
+        }
+      }
       this.setSyncBackground(options?.background);
       let outcome: MemorySyncOutcome;
       await this.publishedDatabase.withPublicationGeneration(async () => {
@@ -528,7 +571,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     return this.syncing;
   }
 
-  /** @deprecated Use statusAsync. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use statusAsync. Removal is pending until published plugins have migrated. */
   status(): MemoryProviderStatus {
     warnPluginSdkDeprecation({
       family: "memory-status",
@@ -652,13 +695,22 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         lastProvider: this.batchFailure.lastProvider,
       },
       custom: {
+        indexRebuilding: hasMemoryReindexWork(this.settings.store.databasePath),
         watcher: this.memoryWatcherHealth,
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
         providerState: this.providerLifecycle,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
+        unreadableMemoryFolders: Array.from(
+          this.reportedUnreadableDirectories,
+          ([folderPath, code]) => ({ path: folderPath, ...(code ? { code } : {}) }),
+        ),
         automaticRebuildNotice: this.automaticRebuildNotice,
+        unreadableMemoryFiles: Array.from(this.reportedUnreadableFiles, ([path, code]) => ({
+          path,
+          code,
+        })),
         embeddingRefusal: refusal,
       },
     };
@@ -671,12 +723,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.closePromise = this.withPublishedDatabase(() =>
       this.publishedDatabaseReleased ? this.retryFailedClose() : this.closeOnce(),
     );
+    const endStopGrace = this.stopSyncWithGateway(this.managerRegistry.gatewaySignal);
     try {
       await this.closePromise;
       this.managerRegistry.deleteIfCurrent(this.cacheKey, this);
     } catch (err) {
       this.closePromise = null;
       throw err;
+    } finally {
+      endStopGrace();
     }
   }
 

@@ -2,6 +2,7 @@
 import { installSpawnBoundaryFixture } from "./subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
+import { keepSqliteWorkersWarm } from "../../../../test/setup-removed-databases.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -62,6 +63,7 @@ import {
 import { registerRequestCustodySpawnCases } from "./subagent-spawn.request-custody.test-support.js";
 import { registerYieldedRequesterBatchCase } from "./subagent-spawn.requester-yield.test-support.js";
 import { registerOperatorSpawnRollbackCases } from "./subagent-spawn.rollback.test-support.js";
+import { registerTalkSpawnCases } from "./subagent-spawn.talk.test-support.js";
 import { throwBoundFailures } from "./subagent-spawn.test-helpers.js";
 import { registerToolUsageRankingSpawnCase } from "./subagent-spawn.tool-usage-ranking.test-support.js";
 import { registerManagedWorktreeSpawnCases } from "./subagent-spawn.worktree.test-support.js";
@@ -77,6 +79,8 @@ async function collectFailures(failures: unknown[], ...actions: (() => unknown)[
 }
 
 registerNativePluginListCases();
+
+keepSqliteWorkersWarm({ sharedState: true });
 
 describe("recursive spawn production boundary", () => {
   const boundSpawnFixture = installSpawnBoundaryFixture();
@@ -177,6 +181,7 @@ describe("recursive spawn production boundary", () => {
 
   registerAccessStateSpawnCases(boundSpawnFixture);
   registerAccessRequestSpawnCases(boundSpawnFixture);
+  registerTalkSpawnCases(boundSpawnFixture);
 
   it("admits an isolated descendant with current policy, saved thinking, and the active parent turn model", async () => {
     const runtimeConfig = boundSpawnFixture.config();
@@ -234,6 +239,7 @@ describe("recursive spawn production boundary", () => {
       const request = {
         context: "isolated" as const,
         thinking: "low",
+        runTimeoutSeconds: 90,
         senderIsOwner: false,
         spawnedBySenderIsOwner: false,
       };
@@ -257,6 +263,7 @@ describe("recursive spawn production boundary", () => {
         sessionKey: details.childSessionKey,
         provider: "custom",
         model: "child-model",
+        prompt: expect.stringContaining("Run budget: at most 90 seconds"),
       });
       const source = expectDefined(getRpcSource(details.runId), "accepted child source");
       expect(getRpcSourceIdentity(source)).toMatchObject({

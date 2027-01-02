@@ -15,15 +15,48 @@ const enCron = {
     missingConfigRevision:
       "This automation is missing its configuration revision. Refresh and try again.",
     changedOnGateway:
-      "This automation changed before you could pause or resume it. Review the latest settings before trying again.",
+      "This automation changed on the Gateway. Check the latest settings shown here, then try again.",
+    toggleConflict:
+      "Your change wasn’t applied because this automation changed on the Gateway. Open it to check the latest settings, then try again.",
     changedOnGatewayLoadFailed:
-      "This automation changed, but its latest settings couldn’t load. Copy any edits you want to keep before reloading the page.",
-    saveConflictReloaded:
-      "This automation changed before your edits could be saved. Review the latest settings shown here, then reapply your edits.",
-    saveConflictReloadFailed:
-      "This automation changed before your edits could be saved. Copy your edits before reloading the page, then review the latest settings in Edit before reapplying them.",
+      "This automation changed, but the latest version couldn’t load. Your edits are still here. Try again.",
+    saveConflict:
+      "The owner or an administrator changed this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
+    saveRefusedNewOwner:
+      "{name} took over this automation while you were editing, so your changes weren’t saved. Your text is still here.",
+    saveConflictOwner:
+      "{name} took over this automation while you were editing. Your edits are still here. Saving again keeps the other changes, except where they clash with yours.",
     runQueued: "Run queued. Run ID: {runId}",
-    adminRequired: "Only the owner with automation access or an admin can change this automation.",
+    adminRequired: "Only this automation’s owner or an administrator can change it.",
+    adminRequiredCreate: "Only an administrator can create automations here.",
+    owner: {
+      line: "Owner: {name}",
+      takeOver: "Take over",
+      contact: "Email {name}",
+      reviewPaused: "Review paused automations",
+      signIn: "To take over this automation, sign in with your own profile.",
+      recreate: "This automation can’t be taken over. Create it again from your own chat.",
+      access:
+        "Waiting: {name} no longer has access to this Gateway. The automation continues by itself when they have access again.",
+      channel:
+        "Waiting: the person who created this automation can’t message this bot. It continues by itself when they can again.",
+      channelRun: "Did not run: the person who created this automation couldn’t message this bot.",
+      signInRun: "Did not run: the owner’s sign-in had ended.",
+      role: "Waiting: {name}’s role no longer allows this automation. It continues by itself when their role allows it again.",
+      stopped:
+        "Stopped: {name} can no longer run this automation. When they have access again, turn it off and on.",
+      invitation:
+        "Switched off: {name}’s invitation has ended. Taking over the automation turns it on again.",
+      removed: "Waiting: the owner’s profile no longer exists, so this automation can’t run.",
+      confirmTitle: "Take over “{name}”?",
+      confirmOn: "You become the owner. From now on, this runs with your access:",
+      confirmInput: "Input passed to the command:",
+      confirmEnv: "Environment settings (values hidden): {names}",
+      confirmOff:
+        "You become the owner. This stays off until you turn it on. Then it runs with your access:",
+      turnOnFailed:
+        "You’re the owner now, but the automation is still off. {error} Use the switch to try again.",
+    },
     runNotStarted: {
       alreadyRunning: "This automation is already running.",
       invalidSpec:
@@ -59,6 +92,7 @@ const enCron = {
       payloadThinkingUnsupportedExisting:
         "This automation’s saved reasoning level is not available for the selected model. You can still update other settings or pause it.",
       timeoutInvalid: "Enter a positive time limit in seconds, or use 0 for no limit.",
+      tokenBudgetInvalid: "Enter a whole number of tokens, or leave it blank for no limit.",
       deliveryModeRequired: "Choose where to send results, or select “Don’t send”.",
       webhookUrlRequired: "Enter the URL where OpenClaw should send results.",
       webhookUrlProtocol: "Start the URL with https:// or http://.",
@@ -191,10 +225,10 @@ const enCron = {
       deliveryNotRequested: "No delivery requested",
     },
     form: {
-      humanOwner: "Owner",
-      humanOwnerHelp:
-        "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
-      transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
+      transferSuspended:
+        "Offered to {name}. An OpenClaw ID reset paused this automation. Turn it back on first; then the offer can be accepted or canceled.",
+      transferOffered:
+        "Offered to {name}. It keeps running for its current owner until {name} accepts.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
       ownerUnassigned: "Unassigned",
@@ -281,6 +315,9 @@ const enCron = {
       timeoutSeconds: "Time limit (seconds)",
       timeoutPlaceholder: "Default",
       timeoutHelp: "Leave blank for the default or enter 0 for no limit.",
+      tokenBudget: "Token budget",
+      tokenBudgetPlaceholder: "No limit",
+      tokenBudgetHelp: "Stops the run once its reported token use reaches this number.",
       mainTimelineMessage: "Main timeline message",
       assistantTaskPrompt: "Prompt",
       promptPreview: "Prompt preview",

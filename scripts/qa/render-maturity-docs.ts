@@ -42,6 +42,7 @@ import {
   collectChannelMaturityInventory,
   MATURITY_CHANNEL_COHORT_SURFACE_IDS,
 } from "./maturity-inventory.mts";
+import { maturityComparison, evidenceConfidence } from "./maturity-review.mts";
 
 const DEFAULT_TAXONOMY_PATH = "taxonomy.yaml";
 const DEFAULT_SCORES_PATH = "qa/maturity-scores.yaml";
@@ -206,16 +207,27 @@ function markdownSlug(value: string): string {
 }
 
 const legacySurfaceAnchors: Readonly<Record<string, readonly string[]>> = {
-  "app-sdk": ["openclaw-app-sdk"],
+  "app-sdk": ["external-apps-and-interoperability", "openclaw-app-sdk"],
   automation: ["automation-cron-hooks-tasks-polling"],
-  containers: ["docker-and-podman-hosting"],
-  "community-channels": ["mattermost-line-irc-nextcloud-talk-nostr-twitch-tlon-synology-chat"],
+  containers: ["containers-and-cloud-execution", "docker-and-podman-hosting"],
+  "community-channels": [
+    "community-channel-cohort",
+    "mattermost-line-irc-nextcloud-talk-nostr-twitch-tlon-synology-chat",
+  ],
   "control-ui": ["gateway-web-app"],
   "imessage-bluebubbles": ["imessage-and-bluebubbles"],
-  "session-memory": ["session-memory-and-context-engine"],
-  "small-linux": ["raspberry-pi-and-small-linux-devices"],
-  "windows-app": ["native-windows-companion-app"],
-  "regional-channels": ["feishu-qq-bot-wechat-yuanbao-zalo-zalo-personal-regional-channels"],
+  media: ["media-understanding-and-media-generation"],
+  "media-generation": ["image-video-and-music-generation-tools"],
+  "session-memory": ["session-memory-and-state-lifecycle", "session-memory-and-context-engine"],
+  "small-linux": [
+    "chromeos-raspberry-pi-and-small-linux-devices",
+    "raspberry-pi-and-small-linux-devices",
+  ],
+  "windows-app": ["windows-app-node", "native-windows-companion-app"],
+  "regional-channels": [
+    "regional-channel-cohort",
+    "feishu-qq-bot-wechat-yuanbao-zalo-zalo-personal-regional-channels",
+  ],
 };
 
 function renderCatalogMembers(surfaceId: string): string[] {
@@ -410,13 +422,13 @@ function surfaceDecisionContext(
     { label: `${surface.name} / Level`, current: surface.level, decision: surface.level_decision },
     {
       label: `${surface.name} / Quality`,
-      current: scoreSurface?.scores.quality.score,
-      decision: scoreSurface?.scores.quality.decision,
+      current: scoreSurface?.scores?.quality.score,
+      decision: scoreSurface?.scores?.quality.decision,
     },
     {
       label: `${surface.name} / Completeness`,
-      current: scoreSurface?.scores.completeness.score,
-      decision: scoreSurface?.scores.completeness.decision,
+      current: scoreSurface?.scores?.completeness.score,
+      decision: scoreSurface?.scores?.completeness.decision,
     },
     ...surface.categories.flatMap((category): DecisionContext[] => {
       const score = categoryScores.get(category.name);
@@ -424,13 +436,13 @@ function surfaceDecisionContext(
       return [
         {
           label: `${prefix} / Quality`,
-          current: score?.quality.score,
-          decision: score?.quality.decision,
+          current: score?.quality?.score,
+          decision: score?.quality?.decision,
         },
         {
           label: `${prefix} / Completeness`,
-          current: score?.completeness.score,
-          decision: score?.completeness.decision,
+          current: score?.completeness?.score,
+          decision: score?.completeness?.decision,
         },
         { label: `${prefix} / LTS`, current: score?.lts.supported, decision: score?.lts.decision },
       ];
@@ -505,12 +517,13 @@ function sortedMaturitySurfaces(
       return levelOrder;
     }
     const completenessOrder =
-      (rightScore?.scores.completeness.score ?? -1) - (leftScore?.scores.completeness.score ?? -1);
+      (rightScore?.scores?.completeness.score ?? -1) -
+      (leftScore?.scores?.completeness.score ?? -1);
     if (completenessOrder !== 0) {
       return completenessOrder;
     }
     const qualityOrder =
-      (rightScore?.scores.quality.score ?? -1) - (leftScore?.scores.quality.score ?? -1);
+      (rightScore?.scores?.quality.score ?? -1) - (leftScore?.scores?.quality.score ?? -1);
     if (qualityOrder !== 0) {
       return qualityOrder;
     }
@@ -549,12 +562,34 @@ function renderSourceData(): string[] {
   ];
 }
 
-function latestScoreRunDate(scores: QaMaturityScores): string | undefined {
-  const dates = scores.surfaces
-    .map((surface) => surface.last_score_run?.completed_at)
-    .filter((date): date is string => Boolean(date))
-    .toSorted((left, right) => left.localeCompare(right));
-  return dates.at(-1);
+function reviewSummary(scores: QaMaturityScores) {
+  const categories = scores.surfaces.flatMap((surface) => surface.categories);
+  const reviews = categories.flatMap((category) => (category.review ? [category.review] : []));
+  const lines = [
+    "## Review history",
+    "",
+    "Evidence refreshes do not change review dates. Category rationales and evidence references are in the [score source](#source-data).",
+    "",
+  ];
+  for (const kind of ["human", "agent"] as const) {
+    const dates = reviews
+      .filter((review) => review.kind === kind)
+      .map((review) => review.date)
+      .toSorted();
+    lines.push(
+      `- ${kind === "human" ? "Human" : "Agent"} review: ${dates.length} ${dates.length === 1 ? "category" : "categories"}${dates.length ? ` (latest ${dates.at(-1)})` : " recorded"}.`,
+    );
+  }
+  lines.push(
+    `- Unscored categories: ${categories.filter((category) => !category.quality).length}.`,
+  );
+  const refresh = scores.last_evidence_refresh;
+  if (refresh) {
+    lines.push(
+      `- QA snapshot used for scoring: ${refresh.date} (run ${inlineText(refresh.run_id)}, source ${inlineText(refresh.source_ref)}).`,
+    );
+  }
+  return [...lines, ""];
 }
 
 function frontmatter(title: string, summary: string): string[] {
@@ -790,16 +825,23 @@ function deriveCoverageScores(
       `${coverageSummary.path}: all profile evidence covers ${categories.size} of ${expectedCategoryCount} active taxonomy categories`,
     );
   }
-  const categoryScores = Array.from(categories.values());
-  const surfaceScores = Array.from(surfaces.values());
+  const ranked = activeSurfaces.filter((surface) => !surface.ranking);
+  const categoryScores = ranked.flatMap((surface) =>
+    surface.categories.map((category) =>
+      categories.get(qaMaturityCoverageCategoryKey(surface.id, category.name)),
+    ),
+  );
+  const surfaceScores = ranked.map((surface) => surfaces.get(surface.id));
   return {
     categories,
     surfaces,
     rollups: {
-      category_average:
-        categoryScores.length === expectedCategoryCount ? averageScores(categoryScores) : undefined,
-      surface_average:
-        surfaceScores.length === activeSurfaces.length ? averageScores(surfaceScores) : undefined,
+      category_average: categoryScores.every((value) => value !== undefined)
+        ? averageScores(categoryScores)
+        : undefined,
+      surface_average: surfaceScores.every((value) => value !== undefined)
+        ? averageScores(surfaceScores)
+        : undefined,
     },
     warnings,
   };
@@ -876,7 +918,8 @@ function evidenceTaxonomyText(item: EvidenceSummary): string {
 
 function renderEvidenceSection(
   evidenceSummaries: EvidenceSummary[],
-  surfaceNames: Map<string, string>,
+  surfaces: QaMaturityTaxonomySurface[],
+  selected?: EvidenceSummary,
 ): string[] {
   const scorecardSummaries = evidenceSummaries.filter((item) => item.scorecard);
   if (scorecardSummaries.length === 0) {
@@ -885,7 +928,9 @@ function renderEvidenceSection(
   const lines = [
     "## QA evidence summary",
     "",
-    "QA profile evidence behind the coverage scores. Historical evidence was recorded against an earlier taxonomy and does not count toward current coverage.",
+    selected
+      ? `Current coverage uses the ${inlineText(selected.generatedAt)} check set. Historical evidence does not count toward current coverage.`
+      : "No check set matches this taxonomy yet. Historical results are shown for reference only.",
     "",
     "| Check set | Generated | Taxonomy | Checks | Areas | Features | Coverage IDs |",
     "| --- | --- | --- | --- | --- | --- | --- |",
@@ -912,29 +957,45 @@ function renderEvidenceSection(
   }
   lines.push("");
 
-  const categoryRows = scorecardSummaries
-    .filter((item) => item.taxonomyStatus === "current")
-    .flatMap((item) => item.scorecard?.categoryReports ?? []);
-  if (categoryRows.length > 0) {
+  const categoryRows = selected?.scorecard?.categoryReports ?? [];
+  if (selected) {
+    const surfaceNames = new Map(surfaces.map((surface) => [surface.id, surface.name]));
+    const confidence = evidenceConfidence(surfaces, selected.evidence);
     const grouped = new Map<string, typeof categoryRows>();
     for (const row of categoryRows) {
       grouped.set(row.surfaceId, [...(grouped.get(row.surfaceId) ?? []), row]);
     }
+    for (const id of confidence.keys()) {
+      if (!grouped.has(id)) {
+        grouped.set(id, []);
+      }
+    }
+    if (!grouped.size) {
+      return lines;
+    }
     lines.push(
       "### Readiness by area",
       "",
-      "Category evidence state per surface from current-taxonomy evidence. Capability gaps count coverage IDs with no passing evidence.",
+      "The selected current check set determines confidence. Gaps count IDs without passing evidence. Failed and blocked checks use primary coverage IDs. Checks without IDs are shown by channel when recorded, even if setup never completed. Dashes mean this profile supplied no category counts for the surface. A failed check does not establish a product regression.",
       "",
-      `| Surface | Areas | ${READINESS_STATUSES.map(([, label]) => label).join(" | ")} | Capability gaps |`,
-      `| --- | --- | ${READINESS_STATUSES.map(() => "---").join(" | ")} | --- |`,
+      `| Surface | Areas | ${READINESS_STATUSES.map(([, label]) => label).join(" | ")} | Capability gaps | Confidence |`,
+      `| --- | --- | ${READINESS_STATUSES.map(() => "---").join(" | ")} | --- | --- |`,
     );
     for (const [surfaceId, rows] of grouped) {
+      const name = markdownEscape(surfaceNames.get(surfaceId) ?? familyTitle(surfaceId));
+      const outcome = confidence.get(surfaceId) ?? "Not evaluated";
+      if (!rows.length) {
+        lines.push(
+          `| ${name} | — | ${READINESS_STATUSES.map(() => "—").join(" | ")} | — | ${outcome} |`,
+        );
+        continue;
+      }
       const statusCounts = READINESS_STATUSES.map(
         ([status]) => rows.filter((row) => row.status === status).length,
       );
       const gaps = rows.reduce((count, row) => count + row.missingCoverageIds.length, 0);
       lines.push(
-        `| ${markdownEscape(surfaceNames.get(surfaceId) ?? familyTitle(surfaceId))} | ${rows.length} | ${statusCounts.join(" | ")} | ${gaps} |`,
+        `| ${name} | ${rows.length} | ${statusCounts.join(" | ")} | ${gaps} | ${outcome} |`,
       );
     }
     lines.push("");
@@ -979,23 +1040,22 @@ function renderMaturityScorecard({
     scoreSurfaces,
     levels,
   );
-  const surfaceNames = new Map(surfaces.map((surface) => [surface.id, surface.name]));
-  const updatedDate = latestScoreRunDate(scores);
+  const ranked = surfaces.filter((surface) => !surface.ranking);
+  const directory = surfaces.filter((surface) => surface.ranking);
   const qualityAverage = scores.rollups.surface_average.quality;
   const completenessAverage = scores.rollups.surface_average.completeness;
   const maturityAverage = averageScores([qualityAverage, completenessAverage]);
   const levelCounts = taxonomy.levels
     .map((level) => ({
       level,
-      count: surfaces.filter((surface) => surface.level === level.id).length,
+      count: ranked.filter((surface) => surface.level === level.id).length,
     }))
     .filter(({ count }) => count > 0)
     .toReversed();
   const ltsCounts = (["full", "partial", "none"] as const).map(
     (status) =>
-      surfaces.filter(
-        (surface) => (scoreSurfaces.get(surface.id)?.lts?.status ?? "none") === status,
-      ).length,
+      ranked.filter((surface) => (scoreSurfaces.get(surface.id)?.lts?.status ?? "none") === status)
+        .length,
   );
   const lines = [
     ...frontmatter(
@@ -1009,8 +1069,8 @@ function renderMaturityScorecard({
     "## How to read the scores",
     "",
     "- **Level**: the reviewed maturity level of the surface, from M0 Planned to M5 Clawesome. See [maturity levels](/maturity/taxonomy#maturity-levels).",
-    "- **Coverage**: the share of coverage IDs with passing QA evidence for the current taxonomy. Unscored means no current-taxonomy evidence exists.",
-    "- **Quality** and **Completeness**: human-reviewed scores. The maturity score is their average.",
+    "- **Coverage**: the mean of category percentages with passing QA evidence, averaged across ranked surfaces. Unscored means no current-taxonomy evidence exists.",
+    "- **Quality** and **Completeness**: review judgments, not test results. Their average is the maturity score. See [review history](#review-history) for attribution.",
     "- **LTS**: how many of the surface's categories are LTS-supported.",
     "",
     'Coverage is evidence-led: an area does not become "ready" only because the implementation exists. Coverage is not an input to the maturity score, but OpenClaw aims to keep end-to-end coverage above 90% for Stable-or-better features.',
@@ -1024,9 +1084,9 @@ function renderMaturityScorecard({
     `| Quality | ${scoreLabel(qualityAverage)} |`,
     `| Completeness | ${scoreLabel(completenessAverage)} |`,
     "",
-    `Surfaces by level: ${levelCounts.map(({ level, count }) => `${markdownEscape([level.code, maturityDisplayLabel(level.label ?? level.id)].filter(Boolean).join(" "))}: ${count}`).join(", ")}.`,
+    `Ranked surfaces by level: ${levelCounts.map(({ level, count }) => `${markdownEscape([level.code, maturityDisplayLabel(level.label ?? level.id)].filter(Boolean).join(" "))}: ${count}`).join(", ")}.`,
     "",
-    `LTS support: ${ltsCounts[0]} full, ${ltsCounts[1]} partial, ${ltsCounts[2]} none.`,
+    `Ranked LTS support: ${ltsCounts[0]} full, ${ltsCounts[1]} partial, ${ltsCounts[2]} none.`,
     "",
     ...renderScoreBands(),
     "## Surfaces",
@@ -1035,16 +1095,41 @@ function renderMaturityScorecard({
     "",
     "| Surface | Level | Coverage | Quality | Completeness | LTS |",
     "| --- | --- | --- | --- | --- | --- |",
-    ...surfaces.map((surface) => {
+    ...ranked.map((surface) => {
       const scoreSurface = scoreSurfaces.get(surface.id);
-      return `| [${markdownEscape(surface.name)}](/maturity/taxonomy#${markdownSlug(surface.name)}) | ${markdownEscape(levelText(surface, levels))} | ${scoreLabel(coverage.surfaces.get(surface.id))} | ${scoreLabel(scoreSurface?.scores.quality)} | ${scoreLabel(scoreSurface?.scores.completeness)} | ${ltsText(scoreSurface?.lts)} |`;
+      return `| [${markdownEscape(surface.name)}](/maturity/taxonomy#${markdownSlug(surface.name)}) | ${markdownEscape(levelText(surface, levels))} | ${scoreLabel(coverage.surfaces.get(surface.id))} | ${scoreLabel(scoreSurface?.scores?.quality)} | ${scoreLabel(scoreSurface?.scores?.completeness)} | ${ltsText(scoreSurface?.lts)} |`;
     }),
     "",
   ];
-  lines.push(...renderEvidenceSection(evidenceSummaries, surfaceNames));
+  if (directory.length) {
+    lines.push(
+      "## Outside the ranking",
+      "",
+      "These entries retain their QA evidence and support status but do not affect ranked averages.",
+      "",
+      "| Surface | Scope | Coverage | LTS |",
+      "| --- | --- | --- | --- |",
+      ...directory.map(
+        (surface) =>
+          `| [${markdownEscape(surface.name)}](/maturity/taxonomy#${markdownSlug(surface.name)}) | ${surface.ranking} | ${scoreLabel(coverage.surfaces.get(surface.id))} | ${ltsText(scoreSurfaces.get(surface.id)?.lts)} |`,
+      ),
+      "",
+    );
+  }
+  lines.push(...reviewSummary(scores));
+  if (scores.baseline) {
+    lines.push(
+      "## Scope comparison",
+      "",
+      `Baseline: ${inlineText(scores.baseline.source_ref)}.`,
+      "",
+      ...maturityComparison(scores, ranked),
+    );
+  }
   const selected = latestCoverageScorecard(
     evidenceSummaries.filter((item) => item.taxonomyStatus === "current"),
   );
+  lines.push(...renderEvidenceSection(evidenceSummaries, surfaces, selected));
   if (selected) {
     lines.push(
       ...renderGapSummary(
@@ -1062,9 +1147,6 @@ function renderMaturityScorecard({
     ),
     ...renderSourceData(),
   );
-  if (updatedDate) {
-    lines.push(`> Last updated: ${updatedDate}`, "");
-  }
   return `${lines.join("\n").trimEnd()}\n`;
 }
 
@@ -1120,16 +1202,23 @@ function renderTaxonomy({
           .filter((category) => category.lts?.supported)
           .map((category) => category.name),
       );
+      const unscored = new Set(
+        scoreSurface?.categories
+          .filter((category) => !category.quality)
+          .map((category) => category.name),
+      );
       const categories = surface.categories.map((category) => {
         const href = categoryDocsHref(category.docs, docsRouteIndex);
         const name = markdownEscape(category.name);
-        return `${href ? `[${name}](${href})` : name}${ltsCategories.has(category.name) ? " (LTS)" : ""}`;
+        return `${href ? `[${name}](${href})` : name}${ltsCategories.has(category.name) ? " (LTS)" : ""}${unscored.has(category.name) ? " (unscored)" : ""}`;
       });
       lines.push(
         `<a id="${markdownSlug(surface.name)}" />`,
-        ...(legacySurfaceAnchors[surface.id] ?? []).map((anchor) => `<a id="${anchor}" />`),
+        ...(legacySurfaceAnchors[surface.id] ?? [])
+          .filter((anchor) => anchor !== markdownSlug(surface.name))
+          .map((anchor) => `<a id="${anchor}" />`),
         "",
-        `**${markdownEscape(surface.name)}**: ${markdownEscape(levelText(surface, levels))}. ${markdownEscape(surface.rationale ?? "")}`,
+        `**${markdownEscape(surface.name)}**: ${surface.ranking ? `Outside ranking (${surface.ranking})` : markdownEscape(levelText(surface, levels))}. ${markdownEscape(surface.rationale ?? "")}`,
         "",
         `Categories: ${categories.join(", ")}.`,
         "",

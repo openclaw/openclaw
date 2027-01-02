@@ -33,8 +33,18 @@ const FAL_KREA_2_MODEL_PREFIX = "krea/v2/";
 const FAL_KREA_2_MEDIUM_MODEL = "krea/v2/medium/text-to-image";
 const FAL_KREA_2_LARGE_MODEL = "krea/v2/large/text-to-image";
 const FAL_NANO_BANANA_MODEL = "fal-ai/nano-banana";
+const FAL_NANO_BANANA_2_MODELS: readonly string[] = [
+  `${FAL_NANO_BANANA_MODEL}-2`,
+  `${FAL_NANO_BANANA_MODEL}-2/edit`,
+];
 const FAL_NANO_BANANA_2_LITE_MODEL = "google/nano-banana-2-lite";
 const FAL_GROK_IMAGINE_MODEL = "xai/grok-imagine-image";
+const FAL_GPT_IMAGE_2_MODELS = ["openai/gpt-image-2", "openai/gpt-image-2/edit"] as const;
+const GPT_IMAGE_SIZE_STEP = 16;
+const GPT_IMAGE_MAX_EDGE = 3840;
+const GPT_IMAGE_MIN_PIXELS = 655_360;
+const GPT_IMAGE_MAX_PIXELS = 8_294_400;
+const GPT_IMAGE_MAX_ASPECT_RATIO = 3;
 const FAL_GPT_IMAGE_25_MODELS = [
   "openai/gpt-image-2.5/flare/text-to-image",
   "openai/gpt-image-2.5/flare/edit",
@@ -204,6 +214,16 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
       ...editDefaults,
       geometry: "image_size",
       maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
+      aspectRatios: [
+        ...FAL_SUPPORTED_ASPECT_RATIOS.filter((aspectRatio) => {
+          const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
+          return (
+            Math.max(widthRatio, heightRatio) <=
+            Math.min(widthRatio, heightRatio) * GPT_IMAGE_MAX_ASPECT_RATIO
+          );
+        }),
+        "1:3",
+      ],
       referenceLimitLabel: "fal GPT Image 2.5 edit",
     };
   }
@@ -275,18 +295,21 @@ function resolveFalImageModelSchema(model: string): FalImageModelSchema {
   };
 }
 
-function parseSize(raw: string | undefined): { width: number; height: number } | null {
+function parseSize(
+  raw: string | undefined,
+  pattern = /^(\d{2,5})x(\d{2,5})$/iu,
+): { width: number; height: number } | null {
   const trimmed = raw?.trim();
   if (!trimmed) {
     return null;
   }
-  const match = /^(\d{2,5})x(\d{2,5})$/iu.exec(trimmed);
+  const match = pattern.exec(trimmed);
   if (!match) {
     return null;
   }
   const width = Number.parseInt(match[1] ?? "", 10);
   const height = Number.parseInt(match[2] ?? "", 10);
-  if (width <= 0 || height <= 0) {
+  if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
     return null;
   }
   return { width, height };
@@ -335,6 +358,41 @@ function aspectRatioToDimensions(
   };
 }
 
+function resolveFalGptImageSize(aspectRatio: string, edge: number): FalImageSize | undefined {
+  const { widthRatio, heightRatio } = parseAspectRatioParts(aspectRatio);
+  const landscape = widthRatio >= heightRatio;
+  const ratio = landscape ? widthRatio / heightRatio : heightRatio / widthRatio;
+  if (ratio > GPT_IMAGE_MAX_ASPECT_RATIO) {
+    return undefined;
+  }
+  const requestedPixels = (edge * edge) / ratio;
+  const pixels = Math.min(GPT_IMAGE_MAX_PIXELS, Math.max(GPT_IMAGE_MIN_PIXELS, requestedPixels));
+  const edgeSteps = Math.sqrt(pixels * ratio) / GPT_IMAGE_SIZE_STEP;
+  const longEdge = Math.min(
+    GPT_IMAGE_MAX_EDGE,
+    (requestedPixels < GPT_IMAGE_MIN_PIXELS ? Math.ceil(edgeSteps) : Math.floor(edgeSteps)) *
+      GPT_IMAGE_SIZE_STEP,
+  );
+  const minShortEdge =
+    Math.ceil(
+      Math.max(GPT_IMAGE_MIN_PIXELS / longEdge, longEdge / GPT_IMAGE_MAX_ASPECT_RATIO) /
+        GPT_IMAGE_SIZE_STEP,
+    ) * GPT_IMAGE_SIZE_STEP;
+  const maxShortEdge =
+    Math.floor(Math.min(GPT_IMAGE_MAX_PIXELS / longEdge, longEdge) / GPT_IMAGE_SIZE_STEP) *
+    GPT_IMAGE_SIZE_STEP;
+  const shortEdge = Math.min(
+    maxShortEdge,
+    Math.max(
+      minShortEdge,
+      Math.round(longEdge / ratio / GPT_IMAGE_SIZE_STEP) * GPT_IMAGE_SIZE_STEP,
+    ),
+  );
+  return landscape
+    ? { width: longEdge, height: shortEdge }
+    : { width: shortEdge, height: longEdge };
+}
+
 function resolveFalImageSize(
   req: ImageGenerationRequest,
   hasInputImages: boolean,
@@ -352,6 +410,16 @@ function resolveFalImageSize(
         ? 2048
         : 1024
     : undefined;
+  if (
+    edge &&
+    (hasInputImages || req.resolution === "4K") &&
+    FAL_GPT_IMAGE_2_MODELS.some((model) => model === req.model?.trim())
+  ) {
+    const imageSize = resolveFalGptImageSize(normalizedAspectRatio || "1:1", edge);
+    if (imageSize !== undefined) {
+      return imageSize;
+    }
+  }
   if (normalizedAspectRatio) {
     if (edge && !hasInputImages) {
       return aspectRatioToDimensions(normalizedAspectRatio, edge);
@@ -371,13 +439,13 @@ function validateFalGptImage25Size(size: FalImageSize | undefined): void {
   const { width, height } = size;
   const pixels = width * height;
   if (
-    width % 16 !== 0 ||
-    height % 16 !== 0 ||
-    Math.max(width, height) > 3840 ||
-    pixels < 655_360 ||
-    pixels > 8_294_400 ||
-    width > height * 3 ||
-    height > width * 3
+    width % GPT_IMAGE_SIZE_STEP !== 0 ||
+    height % GPT_IMAGE_SIZE_STEP !== 0 ||
+    Math.max(width, height) > GPT_IMAGE_MAX_EDGE ||
+    pixels < GPT_IMAGE_MIN_PIXELS ||
+    pixels > GPT_IMAGE_MAX_PIXELS ||
+    width > height * GPT_IMAGE_MAX_ASPECT_RATIO ||
+    height > width * GPT_IMAGE_MAX_ASPECT_RATIO
   ) {
     throw new Error(
       "fal GPT Image 2.5 requires size dimensions divisible by 16, edges up to 3840, " +
@@ -447,6 +515,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         sizes: [...FAL_SUPPORTED_SIZES],
         sizesByModel: {
           ...mapGptImage25Models(() => []),
+          ...Object.fromEntries(
+            FAL_NANO_BANANA_2_MODELS.map<[string, string[]]>((model) => [model, []]),
+          ),
           [FAL_KREA_2_MEDIUM_MODEL]: [],
           [FAL_KREA_2_LARGE_MODEL]: [],
         },
@@ -463,8 +534,8 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
             `${FAL_GROK_IMAGINE_MODEL}/quality/edit`,
             FAL_KREA_2_MEDIUM_MODEL,
             FAL_KREA_2_LARGE_MODEL,
-            `${FAL_NANO_BANANA_MODEL}-2`,
-            `${FAL_NANO_BANANA_MODEL}-2/edit`,
+            ...FAL_NANO_BANANA_2_MODELS,
+            ...FAL_GPT_IMAGE_25_MODELS,
           ].flatMap((model) => {
             const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
             return aspectRatios ? [[model, [...aspectRatios]] as const] : [];
@@ -487,7 +558,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],
-        formatsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+        formatsByModel: {
+          ...mapGptImage25Models(() => [...GPT_IMAGE_25_OUTPUT_FORMATS]),
+          [FAL_KREA_2_MEDIUM_MODEL]: [],
+          [FAL_KREA_2_LARGE_MODEL]: [],
+        },
         qualitiesByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_QUALITIES]),
         backgroundsByModel: mapGptImage25Models(() => [...GPT_IMAGE_25_BACKGROUNDS]),
       },
@@ -521,8 +596,11 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       if (isGptImage25 && req.size && req.size !== "auto" && !parseSize(req.size)) {
         throw new Error("fal GPT Image 2.5 size must be WIDTHxHEIGHT or auto");
       }
+      const isNanoBanana2 = FAL_NANO_BANANA_2_MODELS.includes(requestedModel);
       let imageSize: FalImageSize | undefined;
-      if (isGptImage25 && req.size === "auto") {
+      if (isNanoBanana2) {
+        imageSize = parseSize(req.size, /^(\d+)\s*x\s*(\d+)$/iu) ?? undefined;
+      } else if (isGptImage25 && req.size === "auto") {
         imageSize = "auto";
       } else if (isGptImage25 && req.aspectRatio && !req.size) {
         const { width, height } = aspectRatioToDimensions(req.aspectRatio, 1536);
@@ -574,6 +652,7 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
           ? normalized
           : "medium";
       }
+      let sizeHintRatio: string | undefined;
       if (schema.geometry === "native_aspect_ratio") {
         if (req.resolution && schema.referenceImages === "image_style_references") {
           throw new Error("fal Krea 2 supports aspectRatio but not resolution overrides");
@@ -604,6 +683,9 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         }
         if (nativeAspectRatio) {
           requestBody.aspect_ratio = nativeAspectRatio;
+          if (isNanoBanana2 && sizeForAspectRatio) {
+            sizeHintRatio = nativeAspectRatio;
+          }
         }
         if (req.resolution && schema.referenceImages === "image_urls") {
           const allowedResolutions = schema.resolutions;
@@ -710,7 +792,19 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         return {
           images,
           model,
-          metadata: payload.prompt ? { prompt: payload.prompt } : undefined,
+          metadata:
+            payload.prompt || sizeHintRatio
+              ? {
+                  ...(payload.prompt ? { prompt: payload.prompt } : {}),
+                  ...(sizeHintRatio
+                    ? {
+                        requestedSize: req.size,
+                        normalizedAspectRatio: sizeHintRatio,
+                        ...(req.aspectRatio ? {} : { aspectRatioDerivedFromSize: true }),
+                      }
+                    : {}),
+                }
+              : undefined,
         };
       } finally {
         await release();

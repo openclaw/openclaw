@@ -1,12 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { abortSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   withOpenClawTestState,
@@ -591,6 +591,34 @@ describe("invocation-owned session mutations", () => {
     });
   });
 
+  it("keeps draft read markers private and refuses unknown chats", () =>
+    withState(async () => {
+      const { client, context } = ownerFixture("marker-owner");
+      const other = roleClient("view", "marker-viewer");
+      other.connect.scopes = ["operator.sessions.write"];
+      await upsertSessionEntryCore(scope, {
+        ...ownedEntry(client, "marker"),
+        visibility: "draft",
+        markedUnreadAt: 10,
+      });
+      const acknowledge = (requester: typeof client, target: string) =>
+        dispatchAuthorizationRequest(
+          "sessions.patch",
+          { key: target, unread: false, expectedMarkedUnreadAt: 10 },
+          { client: requester, context, extraHandlers: sessionMutationHandlers },
+        );
+      const denied = await acknowledge(other, key);
+      expect(denied.mock.calls[0]).toMatchObject([false, undefined, { code: "INVALID_REQUEST" }]);
+      expect(loadSessionEntry(scope)?.markedUnreadAt).toBe(10);
+      const missing = "agent:main:missing-marker";
+      expect((await acknowledge(client, missing)).mock.calls[0]?.[0]).toBe(false);
+      expect(loadSessionEntry({ ...scope, sessionKey: missing })).toBeUndefined();
+      expect((await acknowledge(client, key)).mock.calls[0]?.[0]).toBe(true);
+      const saved = loadSessionEntry(scope);
+      expect(saved?.markedUnreadAt).toBeUndefined();
+      expect(saved).toMatchObject({ visibility: "draft", lastReadAt: expect.any(Number) });
+    }));
+
   it.each(["generation", "missing-single", "missing-batch"] as const)(
     "session mutation preserves the original %s fence",
     (changed) =>
@@ -700,6 +728,7 @@ describe("pending Stop admission", () => {
             reserveDedupe: lifecycle.reserve,
             bindDedupeSessionTarget: lifecycle.bindSessionTarget,
             clearDedupe: lifecycle.clearUnaccepted,
+            authorizeSession: async () => null,
           }),
         ).toBeDefined();
         expect(rpcSourceTesting.size).toBe(0);
@@ -728,17 +757,13 @@ describe("pending Stop admission", () => {
       if (!session.ok) {
         throw new Error("chat session preparation failed");
       }
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const hold = runSessionMutation({
         scope: session.value.storePath,
         identities: [pendingKey, "original"],
-        run: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        run: enteredGate.wait,
       });
-      await entered.promise;
+      await enteredGate.entered;
       const preparedSession = await qualifyChatSendSession(session.value);
       const admission = admitChatSend({
         request: request.value,
@@ -754,7 +779,7 @@ describe("pending Stop admission", () => {
         expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(await stop(runId)).toMatchObject({ aborted: true, runIds: [runId] });
       } finally {
-        release.resolve();
+        enteredGate.release();
         await hold;
         const settled = await admission;
         if (settled.ok) {

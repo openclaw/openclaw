@@ -1,4 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { GatewayClientRequestTimeoutError } from "../../../packages/gateway-client/src/request-error.js";
 import type {
   SystemAgentSetupAuthStartParams,
   WizardNextResult,
@@ -20,16 +21,16 @@ import {
   type ProviderAuthFailureReason,
 } from "../../plugins/provider-auth-failure.js";
 import {
+  createSetupOnlyLoginError,
   sortProviderLoginChoices,
   formatProviderLoginChoiceRef,
   isProviderCliLoginChoiceStartable,
   matchesProviderLoginMethod,
 } from "../../plugins/provider-login-options.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
-import { sleep } from "../../utils/sleep.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
 import { WizardCancelledError, type WizardPrompter } from "../../wizard/prompts.js";
-import { answerGatewayWizardStep } from "../gateway-wizard-step.js";
+import { answerGatewayWizardStep, completeGatewayBrowserStep } from "../gateway-wizard-step.js";
 import { readGatewayApiKeyParams } from "./auth-gateway.js";
 import { normalizeManualAuthProvider } from "./auth-manual-input.js";
 
@@ -49,17 +50,21 @@ export async function readGatewayLoginParams(
   if (!snapshot.valid) {
     throw createInvalidConfigError(snapshot.path, formatInvalidConfigDetails(snapshot.issues));
   }
-  const choices = resolveManifestDeclaredProviderAuthChoices({
+  const matching = resolveManifestDeclaredProviderAuthChoices({
     config: snapshot.runtimeConfig,
     includeUntrustedWorkspacePlugins: false,
     includeWorkspacePlugins: false,
   }).filter(
     (choice) =>
-      isProviderCliLoginChoiceStartable(choice) &&
       (provider === undefined || choice.providerId === provider) &&
       (!method || matchesProviderLoginMethod(choice, method)),
   );
+  const choices = matching.filter(isProviderCliLoginChoiceStartable);
   if (!choices.length) {
+    const setupOnly = matching.find((choice) => choice.onboardingFree);
+    if (setupOnly) {
+      throw createSetupOnlyLoginError(setupOnly);
+    }
     throw new Error(
       "No Gateway-compatible login matches this provider and method. Choose a declared credential-only sign-in method, or stop the Gateway through its service owner and rerun this command offline.",
     );
@@ -142,52 +147,6 @@ async function answerLoginStep(
   return await answerGatewayWizardStep({ ...step, message }, prompter, { signal });
 }
 
-async function answerBrowserStep(
-  request: GatewayRequestFunction,
-  sessionId: string,
-  step: WizardStep,
-  signal: AbortSignal,
-): Promise<{ value: unknown } | { next: WizardNextResult }> {
-  const prompt = new AbortController();
-  const promptSignal = AbortSignal.any([signal, prompt.signal]);
-  const answer = answerLoginStep(
-    step,
-    createClackPrompter(process.stderr, promptSignal),
-    promptSignal,
-  ).then(
-    (value) => ({ value }),
-    (error: unknown) => ({ error }),
-  );
-  try {
-    for (;;) {
-      const tick = new AbortController();
-      let answered: Awaited<typeof answer> | undefined;
-      try {
-        answered = await Promise.race([
-          answer,
-          sleep(1_000, AbortSignal.any([signal, tick.signal])).then(() => undefined),
-        ]);
-      } finally {
-        tick.abort();
-      }
-      signal.throwIfAborted();
-      if (answered) {
-        if ("error" in answered) {
-          throw answered.error;
-        }
-        return answered;
-      }
-      const next = await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
-      if (next.done || next.step?.id !== step.id) {
-        return { next };
-      }
-    }
-  } finally {
-    prompt.abort();
-    await answer;
-  }
-}
-
 export async function runGatewayLoginWizard(
   request: GatewayRequestFunction,
   sessionId: string,
@@ -197,50 +156,50 @@ export async function runGatewayLoginWizard(
   const prompter = createClackPrompter(process.stderr, signal);
   let done = false;
   try {
-    let result = await request<WizardNextResult>(
-      "wizard.next",
-      { sessionId },
-      { signal, timeoutMs: 25 * 60_000 },
-    );
+    const next = async (answer?: { stepId: string; value: unknown }) =>
+      await request<WizardNextResult>(
+        "wizard.next",
+        { sessionId, ...(answer ? { answer } : {}) },
+        { signal, timeoutMs: 25 * 60_000 },
+      );
+    let result = await next();
     while (!result.done) {
       signal.throwIfAborted();
       if (result.error) {
         runtime.error(sanitizeTerminalText(result.error));
       }
       const step = result.step;
-      let value: unknown;
       if (step?.type === "text" && step.externalUrl) {
-        const answered = await answerBrowserStep(request, sessionId, step, signal);
-        if ("next" in answered) {
-          result = answered.next;
-          continue;
-        }
-        value = answered.value;
-      } else {
-        value = step ? await answerLoginStep(step, prompter, signal) : undefined;
-      }
-      signal.throwIfAborted();
-      try {
-        result = await request<WizardNextResult>(
-          "wizard.next",
-          {
-            sessionId,
-            ...(step && step.type !== "progress" && step.executor !== "gateway"
-              ? { answer: { stepId: step.id, value } }
-              : {}),
+        result = await completeGatewayBrowserStep({
+          step,
+          signal,
+          prompt: async (promptSignal) =>
+            await answerLoginStep(
+              step,
+              createClackPrompter(process.stderr, promptSignal),
+              promptSignal,
+            ),
+          poll: async () => {
+            try {
+              return await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
+            } catch (error) {
+              if (error instanceof GatewayClientRequestTimeoutError) {
+                return undefined;
+              }
+              throw error;
+            }
           },
-          { signal, timeoutMs: 25 * 60_000 },
-        );
-      } catch (error) {
-        if (step?.type !== "text" || !step.externalUrl) {
-          throw error;
-        }
-        const current = await request<WizardNextResult>("wizard.next", { sessionId }, { signal });
-        if (!current.done) {
-          throw error;
-        }
-        result = current;
+          submit: next,
+        });
+        continue;
       }
+      const value = step ? await answerLoginStep(step, prompter, signal) : undefined;
+      signal.throwIfAborted();
+      result = await next(
+        step && step.type !== "progress" && step.executor !== "gateway"
+          ? { stepId: step.id, value }
+          : undefined,
+      );
     }
     done = true;
     if (result.status === "cancelled") {

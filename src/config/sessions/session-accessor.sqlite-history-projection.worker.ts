@@ -2,7 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
-import { createSqliteQueryCache, executeSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
@@ -17,8 +17,9 @@ import {
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { prepareSessionTranscriptProjectionAppend } from "./session-transcript-projection-append.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "./session-transcript-read-bytes.js";
 import { transcriptEventResetNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
+import { createTranscriptQueryCache } from "./transcript-v2-reads.js";
 
 type CachedHistoryProjection = {
   generation: string;
@@ -28,7 +29,7 @@ type CachedHistoryProjection = {
 
 const MAX_WORKER_HISTORY_PROJECTIONS = 512;
 
-const historyProjections = createSqliteQueryCache((database) => {
+const historyProjections = createTranscriptQueryCache((database) => {
   const sessions = new Map<string, CachedHistoryProjection>();
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => sessions.clear());
   return sessions;
@@ -84,7 +85,7 @@ function extendVisibleHistoryProjection(
           transcriptPredicateSql(database.db, "navigation_valid", "event"),
         ).as("visible"),
         /* kysely-allow-raw: retain the original byte cap without loading new message bodies. */
-        sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+        sql<number>`${transcriptEventHeaderReadBytesSql("event")} + 1`.as("serialized_bytes"),
       ])
       .where("event.session_id", "=", projection.resolved.sessionId)
       .where("event.seq", ">", cached.state.indexedSeq)

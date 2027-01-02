@@ -57,8 +57,6 @@ const modifiableNamedKeys = new Map<string, string>([
 
 const namedKeyMap = new Map<string, string>([
   ...modifiableNamedKeys,
-  ["enter", CR],
-  ["return", CR],
   ["tab", TAB],
   ["escape", ESC],
   ["esc", ESC],
@@ -115,6 +113,7 @@ export function encodeKeySequence(
   request: KeyEncodingRequest,
   cursorKeyMode?: "normal" | "application",
   terminalName?: string,
+  enter: "\r" | "\n" = CR,
 ): KeyEncodingResult {
   const warnings: string[] = [];
   const hexBytes: number[] = [];
@@ -127,7 +126,7 @@ export function encodeKeySequence(
     hexBytes.push(byte);
   }
   const keys = request.keys
-    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode, terminalName))
+    ?.map((token) => encodeKeyToken(token, warnings, enter, cursorKeyMode, terminalName))
     .join("");
   const data = Buffer.concat([
     Buffer.from(request.literal ?? ""),
@@ -147,6 +146,7 @@ export function encodePaste(text: string, bracketed = true): string {
 function encodeKeyToken(
   raw: string,
   warnings: string[],
+  enter: "\r" | "\n",
   cursorKeyMode?: "normal" | "application",
   terminalName?: string,
 ): string {
@@ -183,7 +183,8 @@ function encodeKeyToken(
     }
   }
 
-  const baseSeq = namedKeyMap.get(baseLower);
+  const baseSeq =
+    baseLower === "enter" || baseLower === "return" ? enter : namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
       const parameter = baseSeq.slice(2, -1) || "1";
@@ -240,14 +241,25 @@ function applyCharModifiers(char: string, mods: Modifiers): string {
   return value;
 }
 
+const ctrlCharAliases = new Map<string, string>([
+  [" ", "\x00"],
+  ["2", "\x00"],
+  ["/", "\x1f"],
+  ["-", "\x1f"],
+  ["?", "\x7f"],
+  ["8", "\x7f"],
+]);
+
 function toCtrlChar(char: string): string | null {
-  if (char === "?") {
-    return "\x7f";
-  }
-  if (char === " ") {
-    return "\x00";
+  const alias = ctrlCharAliases.get(char);
+  if (alias) {
+    return alias;
   }
   const code = char.toUpperCase().charCodeAt(0);
+  // tmux maps Ctrl+3 through Ctrl+7 to 0x1b through 0x1f.
+  if (char >= "3" && char <= "7") {
+    return String.fromCharCode(code - 0x18);
+  }
   if (code >= 64 && code <= 95) {
     return String.fromCharCode(code & 0x1f);
   }

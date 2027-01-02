@@ -26,6 +26,7 @@ import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcil
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
   chatOutboxOwner,
+  chatOutboxOwnerForSync,
   chatOutboxPaneBinding,
   type ChatOutboxPaneBinding,
 } from "./chat-outbox-owner.ts";
@@ -45,11 +46,9 @@ export function chatOutboxConversationKey(
 }
 
 export function chatOutboxDeliveryTarget(scope: StoredChatOutboxScope, item: ChatQueueItem) {
-  const reviewedRetry = item.retryLifecycleRevision !== undefined;
-  const storedSelection = item.routingSessionKey === undefined && !reviewedRetry;
+  const storedSelection = item.routingSessionKey === undefined;
   return {
     route: item.routingSessionKey ?? scope.sessionKey,
-    reviewedRetry,
     matches: storedSelection ? visibleStoredSessionMatches : visibleSessionMatches,
     keysMatch: storedSelection ? areStoredUiSessionKeysEquivalent : areUiSessionKeysEquivalent,
   };
@@ -112,7 +111,10 @@ export function readChatOutboxLane(
 }
 
 export function collectChatOutboxes(host: ChatHost, event?: GatewayEventFrame): StoredChatOutbox[] {
-  const owner = chatOutboxOwner(host);
+  const owner = chatOutboxOwnerForSync(host);
+  if (!owner) {
+    return [];
+  }
   owner.syncHost(host, { notify: false });
   noteRecoveryPane(host, owner);
   const eventScope = event ? readSessionChangedEvent(event.payload) : undefined;

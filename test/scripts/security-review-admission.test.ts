@@ -29,8 +29,10 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     head: { sha: head },
     base: { ref: "main", sha: baseSha },
     changed_files: 1,
+    commits: 1,
   };
   const state = {
+    commitAuthorId: 1,
     currentPull: structuredClone(pullRequest),
     role: needsApproval ? "admin" : "write",
     afterPermission: () => {},
@@ -42,7 +44,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
   });
   const approval = {
     user: { id: 2, login: "maintainer", type: "User" },
-    body: "/allow-dependencies-change\n/allow-security-sensitive-change",
+    body: "/allow-dependencies-change\n/allow-security-sensitive-change\n/allow-schema-floor-change",
     created_at: "2026-09-27T11:30:00Z",
     updated_at: "2026-09-27T11:30:00Z",
     html_url: "https://github.com/openclaw/openclaw/pull/7#issuecomment-11",
@@ -51,6 +53,7 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     ? [
         notice("<!-- openclaw:dependency-graph-guard -->"),
         notice("<!-- openclaw:security-sensitive-guard -->"),
+        notice("<!-- openclaw:schema-floor-guard -->"),
         approval,
       ]
     : [];
@@ -77,7 +80,14 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
     needsApproval ? "Sensitive changes have maintainer authority" : "No sensitive product changes",
   );
   const combined = status(3, "openclaw/ci-gate", projection, projectionState);
-  const statuses = [dependency, sensitive, combined];
+  const schemaFloor = status(
+    4,
+    "openclaw/schema-floor-review",
+    needsApproval
+      ? "Another maintainer approved the schema change"
+      : "No schema floor change requires review",
+  );
+  const statuses = [dependency, sensitive, combined, schemaFloor];
   const prefix = "/repos/openclaw/openclaw";
   const pullPath = `${prefix}/pulls/7`;
   const issuePath = `${prefix}/issues/7`;
@@ -112,6 +122,20 @@ function fixture(needsApproval = false, projectionState = "failure", projection 
       },
     },
     api: {
+      async graphql() {
+        const person = { email: "a@example.com", user: { databaseId: state.commitAuthorId } };
+        const commit = {
+          abbreviatedOid: "aaaaaaa",
+          authors: { totalCount: 1, nodes: [person] },
+          committer: person,
+        };
+        const commits = {
+          totalCount: 1,
+          pageInfo: { hasNextPage: false },
+          nodes: [{ commit }],
+        };
+        return { repository: { pullRequest: { headRefOid: head, commits } } };
+      },
       async request(path: string, options?: unknown) {
         expect(options, "Admission must not publish").toBeUndefined();
         return routes[path]?.() ?? Promise.reject(new Error(`Unexpected request: ${path}`));
@@ -160,9 +184,13 @@ it.each<Projection>(
   const f = fixture(required, state, description);
   await expect(f.run()).resolves.toEqual({
     combinedStatusId: 3,
-    guardStatusIds: [1, 2],
+    guardStatusIds: [1, 2, 4],
     approvals: required
-      ? ["openclaw/dependency-review", "openclaw/security-sensitive-review"].map((context) => ({
+      ? [
+          "openclaw/dependency-review",
+          "openclaw/security-sensitive-review",
+          "openclaw/schema-floor-review",
+        ].map((context) => ({
           context,
           kind: "comment",
           login: "maintainer",
@@ -182,6 +210,7 @@ it.each<Mutation>([
   ["edited", "approval", { updated_at: "2026-09-27T11:31:00Z" }],
   ["revoked", "approval", { body: "Approval withdrawn" }],
   ["role lost", "state", { role: "write" }],
+  ["a commit author's", "state", { commitAuthorId: 2 }],
   ["head", "head", { sha: "d".repeat(40) }, "Superseded", true],
   ["merged", "pull", mergedPull, "eligibility changed", true],
 ])("refuses %s approval authority", async (_name, target, patch, error, duringRead) => {
@@ -294,24 +323,35 @@ it("revalidates Maintain dependency updates from the pinned diff without workflo
 it.each([
   { before: "1.0.0", after: "2.0.0" },
   { before: "workspace:*", after: "workspace:*" },
+  { before: "1.0.0", after: "2.0.0", added: true },
 ])(
-  "revalidates Maintain dependency reuse ($before to $after) without workflow analysis",
-  async ({ before, after }) => {
+  "revalidates Maintain dependency reuse ($before to $after, added=$added) without workflow analysis",
+  async ({ before, after, added }) => {
     const f = fixture();
     f.dependency.description = "PR #7: Dependency review requirements satisfied.";
     f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
       role_name: "maintain",
     });
-    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [{ filename: "package.json" }];
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "package.json", status: added ? "added" : "modified" },
+    ];
     const content = (value: object) => ({
       type: "file",
       encoding: "base64",
       content: Buffer.from(JSON.stringify(value)).toString("base64"),
     });
     const prefix = "/repos/openclaw/openclaw/contents";
-    f.routes[`${prefix}/package.json?ref=${baseSha}`] = () => content({});
+    f.routes[`${prefix}/package.json?ref=${baseSha}`] = () => {
+      if (added) {
+        throw Object.assign(new Error("No base manifest"), { status: 404 });
+      }
+      return content({});
+    };
     f.routes[`${prefix}/package.json?ref=${head}`] = () =>
-      content({ dependencies: { example: after } });
+      content({
+        ...(added ? { name: "test-runtime", version: "1.0.0", private: true } : {}),
+        dependencies: { example: after },
+      });
     f.routes[`${prefix}/pnpm-lock.yaml?ref=${baseSha}`] = () =>
       content({ importers: { ui: { devDependencies: { example: { specifier: before } } } } });
     f.routes[`${prefix}/ui/package.json?ref=${baseSha}`] = () =>
@@ -326,35 +366,86 @@ it.each([
   },
 );
 
-it("revalidates Maintain patch removals without workflow analysis", async () => {
-  const f = fixture();
-  f.dependency.description = "PR #7: Dependency review requirements satisfied.";
-  f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
-    role_name: "maintain",
-  });
-  f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
-    { filename: "pnpm-workspace.yaml", status: "modified" },
-  ];
-  const workspace = (value: object) => ({
-    type: "file",
-    content: Buffer.from(JSON.stringify(value)).toString("base64"),
-  });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${baseSha}`] = () =>
-    workspace({
-      minimumReleaseAge: 10080,
-      patchedDependencies: { "example@1": "patches/a.patch" },
+it.each([
+  { name: "@openclaw/beam-clean-linux-x64", version: "0.3.2", added: false },
+  { name: "cleaner", version: "npm:@openclaw/beam-clean-linux-x64@^0.3.2", added: true },
+])(
+  "revalidates new controlled-scope dependency $name, added=$added",
+  async ({ name, version, added }) => {
+    const f = fixture();
+    f.dependency.description = "PR #7: Dependency review requirements satisfied.";
+    const permissionPath = "/repos/openclaw/openclaw/collaborators/contributor/permission";
+    f.routes[permissionPath] = () => ({ role_name: "maintain" });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "package.json", status: added ? "added" : "modified" },
+    ];
+    const content = (value: object) => ({
+      type: "file",
+      encoding: "base64",
+      content: Buffer.from(JSON.stringify(value)).toString("base64"),
     });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
-    workspace({ minimumReleaseAge: 10080 });
-  await expect(f.run()).resolves.toMatchObject({
-    approvals: [
-      { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
-    ],
-  });
-  f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
-    workspace({ minimumReleaseAge: 0 });
-  await expect(f.run()).rejects.toThrow("approval is no longer current");
-});
+    f.routes[`/repos/openclaw/openclaw/contents/package.json?ref=${baseSha}`] = () => {
+      if (added) {
+        throw Object.assign(new Error("No base manifest"), { status: 404 });
+      }
+      return content({});
+    };
+    f.routes[`/repos/openclaw/openclaw/contents/package.json?ref=${head}`] = () =>
+      content({
+        ...(added ? { name: "runtime", version: "1.0.0" } : {}),
+        optionalDependencies: { [name]: version },
+      });
+    await expect(f.run()).resolves.toMatchObject({
+      approvals: [
+        { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
+      ],
+    });
+    f.routes[permissionPath] = () => ({ role_name: "write" });
+    await expect(f.run()).rejects.toThrow("approval is no longer current");
+  },
+);
+
+it.each(["registration", "patch file"])(
+  "revalidates Maintain patch changes (%s) without workflow analysis",
+  async (change) => {
+    const f = fixture();
+    f.dependency.description = "PR #7: Dependency review requirements satisfied.";
+    f.routes["/repos/openclaw/openclaw/collaborators/contributor/permission"] = () => ({
+      role_name: "maintain",
+    });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      {
+        filename: change === "registration" ? "pnpm-workspace.yaml" : "patches/a.patch",
+        status: "modified",
+      },
+    ];
+    const workspace = (value: object) => ({
+      type: "file",
+      content: Buffer.from(JSON.stringify(value)).toString("base64"),
+    });
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${baseSha}`] = () =>
+      workspace({
+        minimumReleaseAge: 10080,
+        patchedDependencies: { "example@1": "patches/a.patch" },
+      });
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
+      workspace({
+        minimumReleaseAge: 10080,
+        patchedDependencies: { "example@2": "patches/a.patch" },
+      });
+    await expect(f.run()).resolves.toMatchObject({
+      approvals: [
+        { context: "openclaw/dependency-review", kind: "author", role: "maintain", sha: head },
+      ],
+    });
+    f.routes["/repos/openclaw/openclaw/pulls/7/files"] = () => [
+      { filename: "pnpm-workspace.yaml", status: "modified" },
+    ];
+    f.routes[`/repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${head}`] = () =>
+      workspace({ minimumReleaseAge: 0 });
+    await expect(f.run()).rejects.toThrow("approval is no longer current");
+  },
+);
 
 it("revalidates Maintain override version updates without workflow analysis", async () => {
   const f = fixture();

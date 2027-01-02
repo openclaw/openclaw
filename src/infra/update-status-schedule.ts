@@ -1,6 +1,7 @@
 import type { UpdateScheduleState } from "../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { VERSION } from "../version.js";
+import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { isTruthyEnvValue } from "./env.js";
 import { isGatewayExternallySupervised } from "./gateway-supervision.js";
 import { compareSemverStrings } from "./npm-registry-spec.js";
@@ -16,6 +17,7 @@ import {
   resolveStartupInstallStatus,
   withUpdateInstallStatus,
 } from "./update-install-status.js";
+import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
 import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refresh.js";
 import {
   getUpdateSchedule,
@@ -118,6 +120,48 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           });
           return;
         }
+        if (channel === "stable" && status.installKind === "git" && status.git?.sha) {
+          const { root: gitRoot, sha } = status.git;
+          const { readPreferredGitChannelTarget } = await import("./update-runner-git-target.js");
+          const target = await racePromiseWithAbortSignal(
+            readPreferredGitChannelTarget({
+              root: gitRoot,
+              sha,
+              channel,
+              timeoutMs: UPDATE_NETWORK_TIMEOUT_MS,
+            }),
+            signal,
+          );
+          if (
+            !lifecycle.isCurrent() ||
+            normalizeUpdateChannel(getConfig().update?.channel) !== configured
+          ) {
+            throw new Error("Update check was superseded by another update operation. Try again.");
+          }
+          const latestVersion = target?.tag.slice(1);
+          const newer =
+            latestVersion && (compareSemverStrings(VERSION, latestVersion) ?? 0) < 0
+              ? { currentVersion: VERSION, latestVersion, channel }
+              : null;
+          lifecycle.packageRefreshRevision++;
+          setUpdateScheduleCache({
+            next: {
+              ...getGatewayUpdateSchedule(getConfig(), channel),
+              install: {
+                kind: "git",
+                ...(target?.sha === sha
+                  ? { git: { status: "current", currentSha: sha, upstreamSha: sha } }
+                  : {}),
+              },
+            },
+            onUpdateScheduleChange: lifecycle.onUpdateScheduleChange,
+          });
+          setUpdateAvailableCache({
+            next: newer,
+            onUpdateAvailableChange: lifecycle.onUpdateAvailableChange,
+          });
+          return;
+        }
         if (status.installKind !== "immutable" && status.installKind !== "host") {
           return;
         }
@@ -206,22 +250,36 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
         retireUpdateTarget(next, campaign, lifecycle);
         return;
       }
+      const autoCampaign =
+        getGatewayUpdateSchedule(getConfig(), refreshedChannel).autoEnabled &&
+        !isGatewayExternallySupervised() &&
+        canRunDevGitCampaign(update.git);
+      if (autoCampaign) {
+        campaign?.reconcileTarget(update.target);
+      } else {
+        campaign?.clear();
+      }
+      // Discovery awaited Git metadata; publish install facts onto the live schedule.
+      const live = getUpdateSchedule();
+      const published = withUpdateInstallStatus(
+        live?.channel === refreshedChannel ? live : current,
+        status,
+        true,
+        installReceipt,
+        root,
+      );
+      if (campaign?.getState()) {
+        // An open campaign keeps the commit and preview it announced until it ends.
+        publishSchedule(published);
+        return;
+      }
       setUpdateAvailableCache({
         next: update.available,
         onUpdateAvailableChange: lifecycle.onUpdateAvailableChange,
       });
-      publishSchedule({ ...next, target: update.target });
-      if (
-        getGatewayUpdateSchedule(getConfig(), refreshedChannel).autoEnabled &&
-        !isGatewayExternallySupervised() &&
-        canRunDevGitCampaign(update.git)
-      ) {
-        campaign?.refreshGitTarget(update.target);
-        if (!campaign?.getState()) {
-          await lifecycle.announceDevGitUpdate?.(update.target, { root, status, installReceipt });
-        }
-      } else {
-        campaign?.clear();
+      publishSchedule({ ...published, target: update.target });
+      if (autoCampaign) {
+        await lifecycle.announceDevGitUpdate?.(update.target, { root, status, installReceipt });
       }
     })
     .finally(() => {

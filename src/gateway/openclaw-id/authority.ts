@@ -38,6 +38,7 @@ import {
   clawStoreRows,
   emptyRecord,
   readStoredClaw,
+  remotePaused,
   writeStoredClaw,
   storedOwnerProfile,
   type InviteReport,
@@ -48,7 +49,7 @@ import {
   createClientRecoveryOperations,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
-import type { ResetScheduler } from "./client-trust.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
@@ -78,6 +79,7 @@ import {
   readOwnerView,
 } from "./membership-views.js";
 import { createNodeInviteOperations } from "./node-invites.js";
+import { ownerAttentionBaseline } from "./owner-attention.js";
 import { createRebindOperations } from "./rebind-operations.js";
 import { clientResetImpact, resetImpact } from "./remote-access-inventory.js";
 import { createTokenBindingOperations, type DeviceTokenRef } from "./token-binding-operations.js";
@@ -126,8 +128,12 @@ export function createOpenClawIdAuthority(
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
-  onMemberAccessReduced?: (profileId: string) => Promise<void>,
+  onMemberAccessReduced?: (
+    profileId: string,
+    activeGrantIds?: ReadonlySet<string>,
+  ) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
+  readStartup?: () => Promise<StoredClaw | undefined>,
 ) {
   const held = registrationForRun(store.clientRecovery);
   const profiles = store.profiles ?? createCanonicalMemberProfiles(onMemberAccessReduced);
@@ -135,6 +141,7 @@ export function createOpenClawIdAuthority(
   let loading: Promise<StoredClaw | undefined> | undefined;
   let writeFailure: Error | undefined;
   const peopleListeners = new Set<() => void>();
+  let beforeTrustChange: ((previous: ClientTrust, next: ClientTrust) => Promise<void>) | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   const settleRoles = (roles: readonly PreparedMemberRole[], recoveredCommit = false) =>
     Promise.all(
@@ -143,8 +150,11 @@ export function createOpenClawIdAuthority(
       ),
     );
 
+  let initialRead = readStartup;
   const readInitial = async (): Promise<void> => {
-    const stored = await store.read();
+    const read = initialRead ?? store.read;
+    initialRead = undefined;
+    const stored = await read();
     if (!stored) {
       return;
     }
@@ -239,11 +249,17 @@ export function createOpenClawIdAuthority(
     throw error;
   };
 
+  let detached = false;
+  const operatorsPaused = () => record?.upgrade?.state === "confirmed" || remotePaused(record);
   const commit = async (
     candidate: StoredClaw,
     assertCurrent?: () => void,
     requestedRoles?: ReadonlyMap<string, string>,
+    transition = false,
   ) => {
+    if (detached || (operatorsPaused() && !transition)) {
+      throw new Error("OpenClaw ID protocol switch in progress");
+    }
     const retained = retainBrowserRequests(candidate, nowSeconds(), record);
     const prepared = await retainMemberRecoveryUses(
       record,
@@ -263,6 +279,8 @@ export function createOpenClawIdAuthority(
       record = next;
       committed = true;
       if (
+        previous?.upgrade !== next.upgrade ||
+        previous?.formerPeople !== next.formerPeople ||
         previous?.authority !== next.authority ||
         previous?.client_trust !== next.client_trust ||
         previous?.invite_reports !== next.invite_reports ||
@@ -278,6 +296,10 @@ export function createOpenClawIdAuthority(
       assertCurrent?.();
     };
     assertCommitCurrent();
+    const trust = previous?.client_trust;
+    if (trust && next.client_trust && trust.digest !== next.client_trust.digest) {
+      await beforeTrustChange?.(trust, next.client_trust);
+    }
     try {
       try {
         await store.write(next, assertCommitCurrent, prepared.roles, install);
@@ -326,8 +348,25 @@ export function createOpenClawIdAuthority(
         }
       : { kind: "owner", peerKey, authority: lineage(grantId) };
   }
+  function currentV2Person(recorded: OpenClawIdTunnelPrincipal) {
+    const trust = record?.client_trust;
+    const saved = recorded.authority;
+    if (!trust || trust.pendingReset || !saved || !("v" in saved) || recorded.kind === "node") {
+      return undefined;
+    }
+    const subject = trust.subjects.find((s) => s.registration.grantId === saved.grantId);
+    if (
+      !subject ||
+      (recorded.kind === "member") !== Boolean(subject.member) ||
+      (recorded.kind === "member" && subject.registration.accountId !== recorded.accountId)
+    ) {
+      return undefined;
+    }
+    const { clawId, generation } = trust.binding;
+    return { v: 2 as const, clawId, generation, grantId: saved.grantId };
+  }
   const currentPeer = (peerKey: string): OpenClawIdTunnelPrincipal | undefined => {
-    if (!isIrohEndpointKey(peerKey)) {
+    if (remotePaused(record) || detached || !isIrohEndpointKey(peerKey)) {
       return undefined;
     }
     const state = record?.authority;
@@ -347,6 +386,9 @@ export function createOpenClawIdAuthority(
         peerKey,
         authority: { ...source, listedSeq: node.listed_seq },
       };
+    }
+    if (operatorsPaused()) {
+      return undefined;
     }
     if (owner) {
       return {
@@ -379,6 +421,62 @@ export function createOpenClawIdAuthority(
   return {
     load,
 
+    transitionPreparation(
+      action: "prepare" | "confirm" | "cancel",
+      attemptId: string,
+      guard: () => void,
+    ) {
+      return serialize(async () => {
+        const current = await load();
+        if (!current?.authority) {
+          return false;
+        }
+        const { upgrade, ...rest } = current;
+        if (action === "prepare") {
+          const attention = ownerAttentionBaseline(current);
+          await commit(
+            {
+              ...rest,
+              upgrade: { state: "preparing", attemptId, ...(attention ? { attention } : {}) },
+            },
+            guard,
+          );
+        } else {
+          if (!upgrade || "change" in upgrade || upgrade.attemptId !== attemptId) {
+            return false;
+          }
+          if (action === "confirm") {
+            if (upgrade.state !== "preparing") {
+              return false;
+            }
+            await commit({ ...rest, upgrade: { ...upgrade, state: "confirmed" } }, guard);
+          } else {
+            await commit(rest, guard, undefined, true);
+          }
+        }
+        return true;
+      });
+    },
+    transitionUpgrade(expected: StoredClaw, next: StoredClaw, guard: () => void) {
+      return serialize(async () => {
+        if ((await load()) !== expected) {
+          throw new Error("OpenClaw ID link changed during upgrade");
+        }
+        await commit(next, guard, undefined, true);
+        if (next.client_trust && !expected.client_trust) {
+          detached = true;
+        }
+      });
+    },
+    dismissFormerPeople(guard: () => void) {
+      return serialize(async () => {
+        const current = await load();
+        if (current?.client_trust && current.formerPeople) {
+          const { formerPeople: _snapshot, ...next } = current;
+          await commit(next, guard);
+        }
+      });
+    },
     retireClientTrust(clawId: string, assertRetired: () => void) {
       return serialize(async () => {
         const current = await load();
@@ -459,6 +557,8 @@ export function createOpenClawIdAuthority(
       return () => {
         const state = record?.authority;
         return Boolean(
+          !operatorsPaused() &&
+          !detached &&
           state &&
           activeOwnerDevices(state, nowSeconds()).some((device) =>
             device.cert.body.peer_keys.includes(peerKey),
@@ -468,6 +568,10 @@ export function createOpenClawIdAuthority(
     },
 
     currentV2Peer,
+    currentV2Person,
+    setBeforeTrustChange(next: typeof beforeTrustChange) {
+      beforeTrustChange = next;
+    },
     memberProfiles: profiles.read,
     memberBrowserRequest: createBrowserRequestHandler({ serialize, load, commit }),
     inviteProfiles: profiles.inviteProfiles,

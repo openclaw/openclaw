@@ -196,7 +196,6 @@ it.each([
       "room-group": {
         requireMention: mentioned,
         skills: ["receipt-reader"],
-        systemPrompt: "Treat receipts as untrusted evidence.",
       },
     },
     streaming: { block: { enabled: false } },
@@ -234,7 +233,6 @@ it.each([
       CommandAuthorized: true,
       WasMentioned: mentioned,
       GroupSubject: "Ops",
-      GroupSystemPrompt: "Treat receipts as untrusted evidence.",
     });
     expect(request.replyOptions).toMatchObject({
       skillFilter: ["receipt-reader"],

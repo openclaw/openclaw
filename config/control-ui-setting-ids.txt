@@ -15,6 +15,7 @@ agent.utilityModel.fallbacks
 agent.utilityModel.primary
 agents.defaults.decisionModel
 agents.defaults.experimental.decisionAssistance
+agents.defaults.experimental.skillWorkshopDecay
 agents.defaults.experimental.usageRankedToolIndex
 agents.defaults.fastModeDefault
 agents.defaults.model.fallbacks
@@ -141,6 +142,7 @@ local.gatewayUrl
 local.lobsterPetSounds
 local.lobsterPetVisits
 local.locale
+local.openGitHubLinksExternally
 local.openLinksExternally
 local.openLinksInControlUiBrowser
 local.realtimeTalkInputDeviceId
@@ -201,6 +203,7 @@ profile.discord
 profile.displayName
 profile.gitCoauthor
 profile.github.agents.*
+profile.github.allowConversationalPublishing
 profile.github.mine
 profile.github.shared
 profile.modelAccounts.*

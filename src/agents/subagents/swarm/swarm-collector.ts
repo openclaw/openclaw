@@ -1,29 +1,38 @@
 import { withSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
-import {
-  consumeSwarmStructuredOutput,
-  peekSwarmStructuredOutput,
-} from "../../tools/structured-output-tool.js";
 import { resolveSubagentChildSessionOwner } from "../registry/subagent-child-session-owner.js";
 import { ensureCompletionState } from "../registry/subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { updateSubagentArchiveAtMs } from "../registry/subagent-registry-helpers.js";
 import type { SwarmCollectorStatus } from "../registry/subagent-registry-read.types.js";
-import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
+import type {
+  SubagentRunRecord,
+  SwarmStructuredOutputState,
+} from "../registry/subagent-registry.types.js";
+import {
+  consumeSwarmStructuredOutput,
+  peekSwarmStructuredOutput,
+} from "./swarm-structured-output.js";
 
-function resolveStatus(
+export function resolveSwarmCollectorOutput(
   entry: SubagentRunRecord,
-  hasStructuredResult: boolean,
-): SwarmCollectorStatus {
+): SwarmStructuredOutputState | undefined {
+  return (
+    entry.structuredOutput ??
+    peekSwarmStructuredOutput(entry.runId) ??
+    (entry.swarmRunId && entry.swarmRunId !== entry.runId
+      ? peekSwarmStructuredOutput(entry.swarmRunId)
+      : undefined)
+  );
+}
+
+function resolveStatus(entry: SubagentRunRecord): SwarmCollectorStatus {
   const ended = subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome);
   if (ended === "interrupted" || ended === "killed" || ended === "timeout") {
     return ended;
   }
-  if (ended === "ok") {
-    return "done";
-  }
-  return hasStructuredResult && entry.execution.outcome?.error === "completed" ? "done" : "failed";
+  return ended === "ok" ? "done" : "failed";
 }
 
 export function prepareTerminatedCollectorLaunch(
@@ -65,12 +74,7 @@ export function updateSwarmCollectorCompletion(
   if (entry.collectorCompletion) {
     return clearedPendingLaunch || capturedAtAdded || archiveDeadlineAdded;
   }
-  const executionCaptured = peekSwarmStructuredOutput(entry.runId);
-  const publicCaptured =
-    entry.swarmRunId && entry.swarmRunId !== entry.runId
-      ? peekSwarmStructuredOutput(entry.swarmRunId)
-      : undefined;
-  const captured = entry.structuredOutput ?? executionCaptured ?? publicCaptured;
+  const captured = resolveSwarmCollectorOutput(entry);
   entry.structuredOutput = undefined;
   const schemaError = entry.outputSchema
     ? (captured?.schemaError ??
@@ -84,7 +88,7 @@ export function updateSwarmCollectorCompletion(
           outputTokens: session.outputTokens ?? 0,
         }
       : undefined;
-  const resolvedStatus = resolveStatus(entry, captured?.structured !== undefined);
+  const resolvedStatus = resolveStatus(entry);
   entry.collectorCompletion = {
     status: schemaError && resolvedStatus === "done" ? ("failed" as const) : resolvedStatus,
     ...(captured?.structured !== undefined ? { structured: captured.structured } : {}),

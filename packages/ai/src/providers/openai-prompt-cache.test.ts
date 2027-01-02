@@ -21,6 +21,28 @@ describe("clampOpenAIPromptCacheKey", () => {
 });
 
 describe("OpenAI prompt-cache lifetime", () => {
+  it("keeps opted-in proxy lifetimes separate from routed OpenAI model support", () => {
+    const proxy = {
+      provider: "proxy",
+      baseUrl: "https://proxy.example/v1",
+      id: "openai/gpt-6.2-sol",
+    };
+    expect(resolveOpenAIPromptCacheParams(proxy, "long", lifetimeCompat)).toEqual({
+      prompt_cache_retention: "24h",
+    });
+    const mini = {
+      ...proxy,
+      id: "openai/gpt-4.1-mini",
+      params: { openaiPromptCacheModel: "gpt-4.1-mini" },
+    };
+    expect(resolveOpenAIPromptCacheParams(mini, "long", lifetimeCompat)).toEqual({});
+    const hosted = { ...proxy, params: { openaiPromptCacheModel: "gpt-6.2-sol" } };
+    expect(resolveOpenAIPromptCacheLifetimeMs(hosted, "short", lifetimeCompat)).toBeUndefined();
+    expect(
+      resolveOpenAIPromptCacheLifetimeMs(hosted, "long", lifetimeCompat, "12h"),
+    ).toBeUndefined();
+  });
+
   it("adds the prewarm flag beside the lifetime the request already sends", () => {
     const model = { ...native, id: "gpt-6.1-sol" };
     expect(resolveOpenAIPromptCacheParams(model, "long", lifetimeCompat, undefined, true)).toEqual({

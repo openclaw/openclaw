@@ -326,10 +326,17 @@ export function createAgentCapability(gateway: AgentGateway) {
             }
           }
         };
-        const reply = hadList && nextClient && pendingReconnectReply(nextClient);
+        const reply = nextClient && pendingReconnectReply(nextClient);
         if (reply) {
           void reply.then((resume) => {
-            if (resume && state.client === nextClient && state.connected && !disposed) {
+            if (
+              resume &&
+              state.client === nextClient &&
+              state.connected &&
+              !disposed &&
+              presentationKey === nextPresentationKey &&
+              hasOperatorSelfReadAccess(gateway.snapshot.hello?.auth ?? null)
+            ) {
               refresh();
             }
           });
@@ -367,17 +374,17 @@ export function createAgentCapability(gateway: AgentGateway) {
       if (!client || !state.connected || disposed || state.pendingAgent) {
         return null;
       }
-      const previous = creationAttempts.get(client.gatewayUrl);
-      const attempt = previous ?? {
-        agentId: `bot-${crypto.randomUUID()}`,
-        name,
-        ...(identity?.avatar ? { avatar: identity.avatar } : {}),
-      };
+      const unfinished = creationAttempts.get(client.gatewayUrl);
+      const avatar = identity?.avatar;
+      const previous =
+        unfinished?.name === name && unfinished.avatar === avatar ? unfinished : undefined;
+      const attempt = previous ?? { agentId: `bot-${crypto.randomUUID()}`, name, avatar };
       const { agentId } = attempt;
       const pending = beginCreation({ id: agentId, name: attempt.name });
       if (!pending) {
         return null;
       }
+      creationAttempts.set(client.gatewayUrl, attempt);
       try {
         onStarted?.(agentId);
         const { createAgentInRoster, completeAgentCreation } = await retryControlUiImport(
@@ -393,6 +400,11 @@ export function createAgentCapability(gateway: AgentGateway) {
           completeAgentCreation(state, pending, { id: created.agentId, name: created.name });
         }
         return created;
+      } catch (error) {
+        if (!pending.isCurrent()) {
+          return null;
+        }
+        throw error;
       } finally {
         pending.clear();
       }

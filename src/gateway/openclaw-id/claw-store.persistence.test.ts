@@ -19,6 +19,7 @@ import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import { stageGatewayKey } from "./gateway-key.js";
 import { applyMailboxMessage } from "./mailbox-reader.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { linkedClaw, ownerInvite, redemptionMail, serviceFor } from "./openclaw-id.test-support.js";
 import { ed25519PublicKeyHex, loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import * as tunnelRuntime from "./tunnel-runtime.js";
@@ -71,13 +72,7 @@ it("restores browser notices and cancellation receipts without changing membersh
   const peer = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "viewer",
-        peer_keys: [peer],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "viewer", [peer], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -330,13 +325,7 @@ it("settles a durably committed removal after its write acknowledgement is lost"
   const memberKey = formatIrohEndpointKey(new Uint8Array(32).fill(42));
   expect(
     await claw.authority.submit(
-      await claw.sign({
-        op: "add",
-        account_id: "member",
-        role: "operator",
-        peer_keys: [memberKey],
-        invite_id: null,
-      }),
+      await claw.sign(memberAddition("member", "operator", [memberKey], null)),
       "tunnel",
     ),
   ).toMatchObject({ ok: true });
@@ -389,13 +378,7 @@ it("restores approved invite replays after reopening and keeps pre-upgrade consu
     ).toMatchObject([{ ok: true, status: "pending" }]);
     expect(
       await claw.authority.submit(
-        await claw.sign({
-          op: "add",
-          account_id: accountId,
-          role: "operator",
-          peer_keys: [mail.peerKey],
-          invite_id: invite.inviteId,
-        }),
+        await claw.sign(memberAddition(accountId, "operator", [mail.peerKey], invite.inviteId)),
         "tunnel",
       ),
     ).toMatchObject({ ok: true });

@@ -2,10 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
+import { isEmbeddedStandaloneModule } from "../../cli-invocation.mjs";
 import { formatErrorMessage } from "../infra/errors.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
 import { VERSION } from "../version.js";
 import { runPluginRegistration } from "./api-lifecycle.js";
+import { createDeferredObjectProxy } from "./deferred-object-proxy.js";
+import type { PluginLoadOptions } from "./loader-types.js";
 import { tryNativeRequireModule } from "./native-module-require.js";
 import { getPluginCache, withPluginCache } from "./plugin-cache.js";
 import { PluginInventoryRetiredError } from "./plugin-instance-error.js";
@@ -20,6 +23,7 @@ import { getCachedPluginModuleLoader } from "./plugin-module-loader-cache.js";
 import { nativeAdmissionStateFor } from "./plugin-native-admission-state.js";
 import type { BundledPluginRuntimeIdentity } from "./plugin-runtime-artifact-fingerprint.js";
 import { installOpenClawPluginSdkNativeResolver } from "./plugin-sdk-native-resolver.js";
+import { captureBundledEntryIdentityAsync } from "./plugin-shared-module-loader.js";
 import { resolveBundledPluginStateOperationCaptureAsync } from "./plugin-state-operation-module-loader.js";
 import {
   getPluginRegistryInspectionResources,
@@ -47,34 +51,47 @@ import {
 } from "./sdk-alias.js";
 import type { OpenClawPluginDefinition } from "./types.js";
 
-const LAZY_RUNTIME_PROPERTIES = {
-  version: true,
+const LAZY_RUNTIME_NAMESPACE_PROPERTIES = {
   decisions: true,
   gateway: true,
-  config: true,
   agent: true,
   subagent: true,
-  system: true,
   media: true,
   mediaUnderstanding: true,
   tts: true,
   channel: true,
   events: true,
   logging: true,
-  state: true,
   modelAuth: true,
   imageGeneration: true,
   videoGeneration: true,
   musicGeneration: true,
-  llm: true,
   hooks: true,
   nodes: true,
   sandbox: true,
   worktrees: true,
   webSearch: true,
   modelConfig: true,
-  capabilities: true,
   skills: true,
+} satisfies Record<
+  Exclude<keyof PluginRuntime, "version" | "capabilities" | "config" | "llm" | "state" | "system">,
+  true
+>;
+
+type LazyRuntimeNamespaceKey = keyof typeof LAZY_RUNTIME_NAMESPACE_PROPERTIES;
+
+function isLazyRuntimeNamespaceKey(prop: PropertyKey): prop is LazyRuntimeNamespaceKey {
+  return Object.hasOwn(LAZY_RUNTIME_NAMESPACE_PROPERTIES, prop);
+}
+
+const LAZY_RUNTIME_PROPERTIES = {
+  version: true,
+  capabilities: true,
+  config: true,
+  llm: true,
+  state: true,
+  system: true,
+  ...LAZY_RUNTIME_NAMESPACE_PROPERTIES,
 } satisfies Record<keyof PluginRuntime, true>;
 
 export function runPluginRegisterSyncInRegistry(
@@ -179,6 +196,7 @@ export function createPluginModuleLoader(options: {
   installNativeSdkResolver?: boolean;
   expectedSourceDigests?: Readonly<Record<string, string>>;
   bundledCodeReloadPluginIds?: readonly string[];
+  stagedArtifacts?: PluginLoadOptions["stagedArtifacts"];
 }) {
   const cache = getPluginCache();
   const captured = {
@@ -207,6 +225,7 @@ export function createPluginModuleLoader(options: {
     });
   };
   type Owner = {
+    preparationClosed?: boolean;
     record: PluginRecord;
     rootDir: string;
     registry: PluginRegistry;
@@ -240,6 +259,12 @@ export function createPluginModuleLoader(options: {
     pluginSdkResolution: captured.pluginSdkResolution,
     createHostModuleLoader: () => createLoaderForModule(modulePath),
   });
+  const assertExpectedDigest = (owner: Owner, digest: string | undefined) => {
+    const expected = captured.expectedSourceDigests?.[owner.record.id];
+    if (expected !== undefined && digest !== expected) {
+      throw new Error(`Plugin ${owner.record.id} source changed; inspect it before reloading.`);
+    }
+  };
   const load = (modulePath: string, owner?: Owner): unknown =>
     withPluginCache(cache, () => {
       if (!owner) {
@@ -250,14 +275,11 @@ export function createPluginModuleLoader(options: {
         instance = new PluginInstance(owner.record.id, owner);
         bindPluginInstanceModuleLoader(binding(modulePath, owner, instance));
       }
-      const expected = captured.expectedSourceDigests?.[owner.record.id];
-      if (expected !== undefined && instance.sourceDigest !== expected) {
-        throw new Error(`Plugin ${owner.record.id} captured source changed after installation`);
-      }
+      assertExpectedDigest(owner, instance.sourceDigest);
       return instance.loadModule(modulePath);
     });
   return Object.assign(load, {
-    async prepare(modulePath: string, owner: Owner): Promise<void> {
+    async prepare(modulePath: string, owner: Owner): Promise<boolean> {
       const retained = () =>
         hasRetainedNativeEsmArtifact({
           origin: owner.record.origin,
@@ -267,12 +289,21 @@ export function createPluginModuleLoader(options: {
           pluginSdkResolution: captured.pluginSdkResolution,
           registry: owner.registry,
         });
-      if (!isMainThread || getPluginInstance(owner.record) || retained()) {
-        return;
+      if (
+        !isMainThread ||
+        owner.preparationClosed ||
+        getPluginInstance(owner.record) ||
+        retained()
+      ) {
+        return false;
       }
-      await withPluginCache(cache, async () => {
+      return await withPluginCache(cache, async () => {
         const bundledCodeReload = reloadsBundledCode(owner);
         const sharedBundled = owner.record.origin === "bundled" && !bundledCodeReload;
+        const staged = captured.stagedArtifacts;
+        if (staged?.capturing && sharedBundled) {
+          return false;
+        }
         const capture = sharedBundled
           ? await resolveBundledPluginStateOperationCaptureAsync({
               rootDir: owner.rootDir,
@@ -285,43 +316,58 @@ export function createPluginModuleLoader(options: {
               bundledReload: bundledCodeReload,
             };
         const preparedBundledIdentity = sharedBundled
-          ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+          ? capture
+            ? await prepareBundledIdentity(owner.record.id, owner.rootDir)
+            : await captureBundledEntryIdentityAsync(owner.rootDir, modulePath)
           : undefined;
-        const preparedArtifact = capture
-          ? await (
+        const input = capture && {
+          ...capture,
+          hostRoot:
+            preparePluginLoaderAliases({
+              modulePath,
+              moduleUrl: import.meta.url,
+              devSourceRoot: captured.devSourceRoot,
+              pluginSdkResolution: captured.pluginSdkResolution,
+            }).packageRoot ?? undefined,
+        };
+        const stageKey = JSON.stringify([owner.record.id, input]);
+        const preparedArtifact = input
+          ? (staged?.entries.get(stageKey) ??
+            (await (
               await import("./plugin-generation-worker.js")
-            ).preparePluginGenerationArtifact({
-              ...capture,
-              hostRoot:
-                preparePluginLoaderAliases({
-                  modulePath,
-                  moduleUrl: import.meta.url,
-                  devSourceRoot: captured.devSourceRoot,
-                  pluginSdkResolution: captured.pluginSdkResolution,
-                }).packageRoot ?? undefined,
-            })
+            ).preparePluginGenerationArtifact(input)))
           : undefined;
+        staged?.entries.delete(stageKey);
         try {
           if (cache.retirement || isPluginRegistryRetired(owner.registry)) {
             throw new PluginInventoryRetiredError();
           }
-          if (getPluginInstance(owner.record) || retained()) {
-            await preparedArtifact?.artifact.disposeAsync();
-            return;
+          if (staged?.capturing && preparedArtifact) {
+            assertExpectedDigest(owner, preparedArtifact.artifact.sourceDigest);
+            staged.entries.set(stageKey, preparedArtifact);
+            return true;
           }
-          const instance = new PluginInstance(owner.record.id, owner);
-          instance.run(() =>
-            bindPluginInstanceModuleLoader({
-              ...binding(modulePath, owner, instance),
-              preparedArtifact,
-              preparedBundledIdentity,
-              stateOperations: sharedBundled && !capture ? false : undefined,
-            }),
-          );
+          if (!owner.preparationClosed && !getPluginInstance(owner.record) && !retained()) {
+            const instance = new PluginInstance(owner.record.id, owner);
+            instance.run(() =>
+              bindPluginInstanceModuleLoader({
+                ...binding(modulePath, owner, instance),
+                preparedArtifact,
+                preparedBundledIdentity,
+                stateOperations:
+                  sharedBundled && !capture && !isEmbeddedStandaloneModule(modulePath)
+                    ? false
+                    : undefined,
+              }),
+            );
+            return false;
+          }
         } catch (error) {
           await preparedArtifact?.artifact.disposeAsync();
           throw error;
         }
+        await preparedArtifact?.artifact.disposeAsync();
+        return false;
       });
     },
   });
@@ -419,7 +465,38 @@ export function createLazyPluginRuntime(params: {
     });
     return resolvedRuntime;
   };
+  const lazyNamespaceProxies = new Map<
+    LazyRuntimeNamespaceKey,
+    { proxy: object; pin: () => void }
+  >();
+  const resolveNamespace = (namespace: LazyRuntimeNamespaceKey): object => {
+    const value = Reflect.get(resolveRuntime(), namespace);
+    if (!value || (typeof value !== "object" && typeof value !== "function")) {
+      throw new TypeError(`Plugin runtime namespace "${namespace}" is unavailable`);
+    }
+    return value;
+  };
+  const getLazyNamespaceProxy = (namespace: LazyRuntimeNamespaceKey): object => {
+    const existing = lazyNamespaceProxies.get(namespace);
+    if (existing) {
+      return existing.proxy;
+    }
+    let pinnedTarget: object | undefined;
+    const pin = (): object => (pinnedTarget ??= resolveNamespace(namespace));
+    const proxy = createDeferredObjectProxy({
+      resolve: pin,
+      isResolved: () => pinnedTarget !== undefined || resolvedRuntime !== null,
+    });
+    lazyNamespaceProxies.set(namespace, { proxy, pin });
+    return proxy;
+  };
   const getRuntimeProperty = (prop: PropertyKey, ...receiver: [] | [unknown]): unknown => {
+    if (isLazyRuntimeNamespaceKey(prop)) {
+      const existingProxy = lazyNamespaceProxies.get(prop);
+      if (existingProxy) {
+        return existingProxy.proxy;
+      }
+    }
     if (!resolvedRuntime) {
       if (
         prop === "gateway" ||
@@ -446,10 +523,36 @@ export function createLazyPluginRuntime(params: {
       ) {
         return base[prop];
       }
+      if (isLazyRuntimeNamespaceKey(prop)) {
+        return getLazyNamespaceProxy(prop);
+      }
     }
     return receiver.length === 0
       ? Reflect.get(resolveRuntime(), prop)
       : Reflect.get(resolveRuntime(), prop, receiver[0]);
+  };
+  const setNamespaceProperty = (
+    target: PluginRuntime,
+    prop: PropertyKey,
+    value: unknown,
+    ...receiver: [] | [unknown]
+  ): boolean => {
+    const namespaceKey = isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+    const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
+    namespaceEntry?.pin();
+    const updated =
+      receiver.length === 0
+        ? Reflect.set(Object.hasOwn(target, prop) ? target : resolveRuntime(), prop, value)
+        : Reflect.set(
+            Object.hasOwn(target, prop) ? target : resolveRuntime(),
+            prop,
+            value,
+            receiver[0],
+          );
+    if (updated && namespaceKey) {
+      lazyNamespaceProxies.delete(namespaceKey);
+    }
+    return updated;
   };
   const resolveLazyRuntimeDescriptor = (prop: PropertyKey): PropertyDescriptor | undefined => {
     if (resolvedRuntime || !Object.hasOwn(LAZY_RUNTIME_PROPERTIES, prop)) {
@@ -464,24 +567,20 @@ export function createLazyPluginRuntime(params: {
     };
     if (prop !== "modelAuth" && prop !== "modelConfig" && prop !== "llm") {
       descriptor.set = (value: unknown) => {
-        Reflect.set(resolveRuntime() as object, prop, value);
+        setNamespaceProperty(runtimeTarget, prop, value);
       };
     }
     return descriptor;
   };
   let preparingOwner = true;
-  const runtime = new Proxy({} as PluginRuntime, {
+  const runtimeTarget = {} as PluginRuntime;
+  const runtime = new Proxy(runtimeTarget, {
     get: (target, prop, receiver) =>
       Object.hasOwn(target, prop)
         ? Reflect.get(target, prop, receiver)
         : getRuntimeProperty(prop, receiver),
     set(target, prop, value, receiver) {
-      return Reflect.set(
-        Object.hasOwn(target, prop) ? target : resolveRuntime(),
-        prop,
-        value,
-        receiver,
-      );
+      return setNamespaceProperty(target, prop, value, receiver);
     },
     has(target, prop) {
       return (
@@ -500,14 +599,31 @@ export function createLazyPluginRuntime(params: {
       );
     },
     defineProperty(target, prop, attributes) {
-      return Reflect.defineProperty(
+      const namespaceKey = !preparingOwner && isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+      const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
+      namespaceEntry?.pin();
+      const defined = Reflect.defineProperty(
         preparingOwner || Object.hasOwn(target, prop) ? target : resolveRuntime(),
         prop,
         attributes,
       );
+      if (defined && namespaceKey) {
+        lazyNamespaceProxies.delete(namespaceKey);
+      }
+      return defined;
     },
     deleteProperty(target, prop) {
-      return Reflect.deleteProperty(Object.hasOwn(target, prop) ? target : resolveRuntime(), prop);
+      const namespaceKey = isLazyRuntimeNamespaceKey(prop) ? prop : undefined;
+      const namespaceEntry = namespaceKey ? lazyNamespaceProxies.get(namespaceKey) : undefined;
+      namespaceEntry?.pin();
+      const deleted = Reflect.deleteProperty(
+        Object.hasOwn(target, prop) ? target : resolveRuntime(),
+        prop,
+      );
+      if (deleted && namespaceKey) {
+        lazyNamespaceProxies.delete(namespaceKey);
+      }
+      return deleted;
     },
     getPrototypeOf() {
       return Reflect.getPrototypeOf(resolveRuntime() as object);

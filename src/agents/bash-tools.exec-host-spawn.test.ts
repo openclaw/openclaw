@@ -20,6 +20,28 @@ vi.mock("./shell-snapshot.js", async (original) => ({
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
 
+it.each([false, true])("launches the inspected shell with pty=%s", async (usePty) => {
+  const { maybeWrapCommandWithShellSnapshot } = await import("./shell-snapshot.js");
+  vi.mocked(maybeWrapCommandWithShellSnapshot).mockImplementationOnce(
+    async ({ command }) => command,
+  );
+  const shellArgv = [
+    "C:\\PowerShell\\7\\pwsh.exe",
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+  ] as const;
+  const command = "Write-Output 'two words'";
+  const prepared = await prepareHostExecSpawn({
+    command,
+    shellArgv,
+    workdir: tempDirs.make("openclaw-selected-shell-"),
+    env: {},
+    usePty,
+  });
+  expect(prepared.argv).toEqual([...shellArgv, command]);
+});
+
 it.skipIf(process.platform === "win32")(
   "keeps naturally present priority paths available during startup capture",
   async () => {
@@ -85,7 +107,7 @@ it.skipIf(Boolean(process.versions.bun))(
       expect(prepared.argv).toEqual([
         "/bin/bash",
         "-c",
-        'eval "unset OPENCLAW_EXEC_SCRIPT; ${OPENCLAW_EXEC_SCRIPT}"',
+        'eval "unset OPENCLAW_EXEC_SCRIPT;\n$OPENCLAW_EXEC_SCRIPT"',
       ]);
       expect(prepared.env.OPENCLAW_EXEC_SCRIPT).toBe("printf synthetic");
       expect(getMainThreadTaskName()).toBeUndefined();

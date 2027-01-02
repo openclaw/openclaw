@@ -40,6 +40,7 @@ export const BACKUP_RESPONSES_PATH = "/quota-backup/responses";
 
 const MODEL = "openai/gpt-5.5";
 export const UTILITY_MODEL_ID = "quota-test-utility";
+export const UTILITY_MODEL = `openai/${UTILITY_MODEL_ID}`;
 export const ORDINARY_RATE_LIMIT_RETRY_AFTER_MS = 30_000;
 const PROFILE_ID = "openai:quota";
 export const ACCOUNT_ID = "quota-test-account";
@@ -784,12 +785,19 @@ export async function createQuotaResetFixture(
         entries: { main: {} },
         defaults: {
           model: { primary: MODEL, fallbacks: includeBackup ? [BACKUP_MODEL] : [] },
-          modelPolicy: { allow: [MODEL, ...(includeBackup ? [BACKUP_MODEL] : [])] },
+          modelPolicy: {
+            allow: [
+              MODEL,
+              ...(scopedCooldown ? [UTILITY_MODEL] : []),
+              ...(includeBackup ? [BACKUP_MODEL] : []),
+            ],
+          },
           models: {
             [MODEL]: { agentRuntime: { id: runtime } },
+            ...(scopedCooldown ? { [UTILITY_MODEL]: { agentRuntime: { id: "openclaw" } } } : {}),
             ...(includeBackup ? { [BACKUP_MODEL]: { agentRuntime: { id: "openclaw" } } } : {}),
           },
-          utilityModel: scopedCooldown ? `openai/${UTILITY_MODEL_ID}` : "",
+          utilityModel: scopedCooldown ? UTILITY_MODEL : "",
           workspace: "~/workspace",
           skipBootstrap: true,
           timeoutSeconds: 90,
@@ -918,11 +926,20 @@ export async function createQuotaResetFixture(
       idempotencyKey: randomUUID(),
     });
     expect(started.status, evidence()).toBe("started");
-    const terminal = await client.request<{ status: string; error?: unknown }>(
-      "agent.wait",
-      { runId: started.runId, timeoutMs: 100_000 },
-      { timeoutMs: 105_000 },
-    );
+    const deadline = performance.now() + 100_000;
+    let terminal: { status: string; error?: unknown };
+    do {
+      const timeoutMs = Math.max(1, Math.ceil(deadline - performance.now()));
+      terminal = await client.request<typeof terminal>(
+        "agent.wait",
+        { runId: started.runId, timeoutMs },
+        { timeoutMs: timeoutMs + 5_000 },
+      );
+      if (terminal.status !== "pending") {
+        break;
+      }
+      await delay(Math.max(0, Math.min(100, deadline - performance.now())));
+    } while (performance.now() < deadline);
     const history = await readHistory(key);
     turns.push({ started, terminal, history });
     const after = assistantTexts(history);

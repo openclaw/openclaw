@@ -7,10 +7,10 @@ import { hasCronFormErrors } from "../../lib/cron/form.ts";
 import { getCronFeedback, isCronMutationBlocked } from "../../lib/cron/index.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
 import { getCronRunsForDisplay, getCronRunsViewState } from "../../lib/cron/runs.ts";
+import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import type { ModelCatalogPresentation } from "../../lib/model-catalog-store.ts";
 import { presenceViewerLabel, profilePresenceViewer } from "../../lib/presence-users.ts";
 import { profileDirectory } from "../../lib/profile-directory.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import { resolveTimezoneSuggestions } from "../../lib/timezone-suggestions.ts";
 import type { createCronPage } from "./cron-page-state.ts";
 import { validateCronEventSelection } from "./event-source.ts";
@@ -76,18 +76,12 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
       ? page.canManageCron()
       : page.canCreateCron() || cron.cronJobs.some(page.canManageJob);
   const directory = profileDirectory(page.context().gateway);
-  const selectedOwner = cron.cronForm.ownerProfileId;
   const profiles = directory.result?.profiles.filter((profile) => !profile.mergedInto) ?? [];
   const ownerOptions = profiles.map((profile) => ({
     value: profile.id,
     label: presenceViewerLabel(profilePresenceViewer(profile)),
+    email: profile.emails[0],
   }));
-  if (!selectedOwner || !profiles.some((profile) => profile.id === selectedOwner)) {
-    ownerOptions.unshift({
-      value: selectedOwner,
-      label: selectedOwner || t("cron.form.ownerUnassigned"),
-    });
-  }
   const eventSource = page.eventSource.view;
   const persistedPayload = cron.cronEditingJob?.payload;
   const fieldErrors = {
@@ -114,9 +108,11 @@ export function buildCronViewProps(page: ReturnType<typeof createCronPage>) {
     canManage,
     ownerOptions,
     connected: page.cron().connected,
+    connectionStatus: resolveGatewayStatus(page.context().gateway.snapshot),
     status: page.cron().cronStatus,
     statusError: page.cron().cronStatusError,
     jobs: page.cron().cronJobs,
+    jobsLoaded: page.cron().cronJobsSnapshotRevision !== null,
     reads: page.reads,
     editingJob: page.cron().cronEditingJob,
     cloning: page.cron().cronCloningJob !== null,

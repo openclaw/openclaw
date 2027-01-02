@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Command } from "commander";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 import { callGatewayFromCli, type GatewayRpcOpts } from "./gateway-rpc.js";
 import { applyParentDefaultHelpAction } from "./program/parent-default-help.js";
 
@@ -57,6 +58,11 @@ export function registerUsersCli(program: Command) {
             { scopes: ["operator.read"] },
           );
           if (!signal?.aborted) {
+            if (!Array.isArray(result?.profiles)) {
+              throwExpectedCliError(
+                "Gateway users.list reply did not include a profiles array. Try again, or contact the Gateway administrator if the problem persists.",
+              );
+            }
             writeUsersList(result, opts.json === true);
           }
         } catch (error) {
@@ -79,7 +85,19 @@ export function registerUsersCli(program: Command) {
           { email, targetProfileId: opts.to },
           { scopes: ["operator.admin"] },
         );
-        writeUsersList(result, opts.json === true);
+        const profile = isRecord(result) && isRecord(result.profile) ? result.profile : null;
+        const idOk = typeof profile?.id === "string" && profile.id.trim().length > 0;
+        const nameOk = profile?.displayName == null || typeof profile.displayName === "string";
+        const emailsOk =
+          profile?.emails === undefined ||
+          (Array.isArray(profile.emails) &&
+            profile.emails.every((entry) => typeof entry === "string" && entry.length > 0));
+        if (!idOk || !nameOk || !emailsOk) {
+          throwExpectedCliError(
+            "Gateway users.linkEmail reply did not include a linked profile. Check whether the email was linked before retrying.",
+          );
+        }
+        writeUsersList(opts.json === true ? result : { profile }, opts.json === true);
       }),
   );
 
@@ -95,12 +113,17 @@ export function registerUsersCli(program: Command) {
           { sourceProfileId, targetProfileId: opts.into },
           { scopes: ["operator.admin"] },
         );
+        if (
+          !isRecord(result) ||
+          !isRecord(result.profile) ||
+          typeof result.profile.id !== "string" ||
+          result.profile.id.trim().length === 0
+        ) {
+          throwExpectedCliError("Invalid users.merge response: missing survivor profile ID");
+        }
         if (opts.json === true) {
           process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
           return;
-        }
-        if (!isRecord(result.profile) || typeof result.profile.id !== "string") {
-          throw new Error("Invalid users.merge response: missing survivor profile ID");
         }
         process.stdout.write(
           `Survivor: ${sanitizeTerminalText(result.profile.id)}\n` +

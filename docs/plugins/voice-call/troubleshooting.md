@@ -8,25 +8,13 @@ title: "Voice call troubleshooting"
 sidebarTitle: "Troubleshooting"
 ---
 
-Fixes for setup, webhook exposure, credentials, signature verification, Google Meet dial-in, and silent realtime calls. Part of the [Voice call plugin](/plugins/voice-call) guide.
+Part of the [Voice call plugin](/plugins/voice-call) guide.
 
 ## Troubleshooting
 
 ### Call placement fails to save its initial record
 
-Voice Call reserves pending capacity while saving the initial record, then publishes
-the active call and contacts the carrier only after the write succeeds. If the write
-fails, placement reports the storage error without dialing and releases the reservation.
-Restore access to the state directory, then retry; a failed placement does not consume
-`maxConcurrentCalls` capacity.
-
-Webhook acknowledgments and transcript-driven replies wait for call-record persistence.
-Token-bound realtime streams wait for pending call updates before matching the carrier ID.
-Failed event writes remain retryable, and shutdown drains admitted call work after
-closing webhook and stream producers.
-
-If another realtime stream becomes active during admission, a failure to create
-the new bridge leaves that active call connected.
+The call was not dialed. Restore write access to the state directory, then retry.
 
 ### Setup fails webhook exposure
 
@@ -37,18 +25,9 @@ openclaw voicecall setup
 openclaw voicecall setup --json
 ```
 
-For `twilio`, `telnyx`, and `plivo`, `webhook-exposure` must be green. A
-configured `publicUrl` still fails when it points at local or private
-network space, because the carrier cannot call back into those addresses.
-Do not use `localhost`, `127.0.0.1`, `0.0.0.0`, `10.x`, `172.16.x`-`172.31.x`,
-`192.168.x`, `169.254.x`, `fc00::/7`, `fd00::/8`, or other carrier-grade-NAT
-ranges as `publicUrl`.
-
-Twilio notify-mode outbound calls send their initial `<Say>` TwiML directly
-in the create-call request, so the first spoken message does not depend on
-Twilio fetching webhook TwiML. A public webhook is still required for status
-callbacks, conversation calls, pre-connect DTMF, realtime streams, and
-post-connect call control.
+For `twilio`, `telnyx`, and `plivo`, `webhook-exposure` must be green. `publicUrl` cannot be a
+local or private address, such as `localhost`, `0.0.0.0`, `10.x`, `192.168.x`, or a carrier-grade-NAT
+address, because the carrier cannot reach it.
 
 Use one public exposure path:
 
@@ -70,8 +49,7 @@ Use one public exposure path:
 }
 ```
 
-Config changes apply automatically with the default hybrid reload mode (see
-[Hot reload](/gateway/configuration/hot-reload)). After application, run:
+Then run:
 
 ```bash
 openclaw voicecall setup
@@ -110,11 +88,7 @@ Twilio Console:
 - **Voice webhook:** `https://voice.example.com/voice/webhook` using `POST`.
 - **Status Callback:** `https://voice.example.com/voice/webhook?type=status` using `POST`.
 
-Media Streams `stop`/WebSocket close handling is the primary auto-end path and
-does not depend on the HTTP status callback. Twilio's optional `<Stream
-statusCallback>` is a separate stream-diagnostic signal and is not required for
-teardown. `openclaw voicecall setup` validates local configuration and webhook
-exposure; it cannot inspect or change Twilio Console settings.
+`openclaw voicecall setup` cannot check Twilio Console settings.
 
 Then inspect runtime state:
 
@@ -126,7 +100,7 @@ openclaw logs --follow
 
 Common causes:
 
-- `publicUrl` does not match the public webhook URL configured with the provider. A reverse proxy may map that public path to a different `serve.path`, but `publicUrl` must remain the provider-facing URL.
+- `publicUrl` does not match the webhook URL configured with the provider. It must be the provider-facing URL, even when a reverse proxy maps it to a different `serve.path`.
 - The tunnel URL changed after the Gateway started.
 - A proxy forwards the request but strips or rewrites host/proto headers.
 - Firewall or DNS routes the public hostname somewhere other than the Gateway.
@@ -140,12 +114,7 @@ under your control.
 
 ### Signature verification fails
 
-Twilio and Plivo URL signatures use `publicUrl` when it is configured: its
-scheme, host, and path are preserved, while the request query is applied.
-Without `publicUrl`, OpenClaw reconstructs the URL from the request. Telnyx
-signatures do not include the request URL. If signatures fail:
-
-- Confirm the provider webhook URL exactly matches `publicUrl`, including scheme, host, and path.
+- Confirm the provider webhook URL exactly matches `publicUrl`, including scheme, host, and path. Telnyx signatures do not include the URL, so check `telnyx.publicKey` instead.
 - For ngrok free-tier URLs, update `publicUrl` when the tunnel hostname changes.
 - Check that the proxy preserves the original host and proto headers, or configure `webhookSecurity.allowedHosts`.
 - Do not enable `skipSignatureVerification` outside local testing.
@@ -168,26 +137,11 @@ openclaw googlemeet setup --transport twilio
 
 If Voice Call is green but the Meet participant never joins, check the Meet
 dial-in number, PIN, and `--dtmf-sequence`. The phone call can be healthy
-while the meeting rejects or ignores an incorrect DTMF sequence.
+while the meeting rejects an incorrect DTMF sequence. If the PIN is right but the prompt comes late,
+raise the Google Meet plugin's `voiceCall.dtmfDelayMs` (default **12000 ms**).
 
-Google Meet starts the Twilio phone leg through `voicecall.start` with a
-pre-connect DTMF sequence. PIN-derived sequences include the Google Meet
-plugin's `voiceCall.dtmfDelayMs` (default **12000 ms**) as leading Twilio
-wait digits, because Meet dial-in prompts can arrive late. Voice Call then
-redirects back to realtime handling before the intro greeting is requested.
-
-Use `openclaw logs --follow` for the live phase trace. A healthy Twilio Meet
-join logs this order:
-
-- Google Meet delegates the Twilio join to Voice Call.
-- Voice Call stores pre-connect DTMF TwiML.
-- Twilio initial TwiML is consumed and served before realtime handling.
-- Voice Call serves realtime TwiML for the Twilio call.
-- Google Meet requests intro speech with `voicecall.speak` after the post-DTMF delay.
-
-`openclaw voicecall tail` still shows persisted call records; useful for
-call state and transcripts, but not every webhook/realtime transition
-appears there.
+Use `openclaw logs --follow` for the live trace, and `openclaw voicecall tail` for call
+state and transcripts.
 
 ### Realtime call has no speech
 
@@ -200,3 +154,8 @@ For realtime Twilio/Telnyx calls, also verify:
 - `realtime.provider` is unset or names a registered provider.
 - The provider API key is available to the Gateway process.
 - `openclaw logs --follow` shows realtime TwiML served, the realtime bridge started, and the initial greeting queued.
+
+## Related
+
+- [Voice call configuration](/plugins/voice-call/configuration)
+- [Google Meet plugin](/plugins/google-meet)

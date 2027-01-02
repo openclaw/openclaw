@@ -160,6 +160,12 @@ it("carries the authenticated model policy", async () => {
       readOnlyViewer = request.readOnlyViewer;
       expect(request.signal).toBe(controller.signal);
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
+      expect(request.requesterOrigin).toMatchObject({
+        sessionKey,
+        messageProvider: "webchat",
+        operatorProfileId: client.authenticatedUserProfile?.profileId,
+        senderId: client.authenticatedUserProfile?.profileId,
+      });
       expect(captured?.modelPolicy?.models).toEqual([
         { provider: "test-provider", model: "allowed" },
       ]);
@@ -296,6 +302,26 @@ it.each([
   const respond = await invoke("ask", askParams, { ask });
   expectError(respond, "UNAVAILABLE", { retryable: true, details });
 });
+
+it("withholds execution facts when another session takes the key after selection", () =>
+  withProfiles(async () => {
+    const client = viewer("companion-replacement", "replacement-connection");
+    using _ = {
+      [Symbol.dispose]: (await profileReader.prepareUserProfileCatalog()).release,
+    };
+    const sessionKey = "agent:main:companion-replacement";
+    const observed = vi.fn();
+    const profileId = client.authenticatedUserProfile?.profileId;
+    await createDraft(sessionKey, "original", profileId);
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      await createDraft(sessionKey, "replacement", profileId);
+      observed(await request.readEntry());
+      return { answer: "No session", ts: 1 };
+    });
+    await invoke("ask", { sessionKey, question: "Why?" }, { ask }, { client });
+    expect(loadSessionEntry({ agentId: "main", sessionKey })?.sessionId).toBe("replacement");
+    expect(observed).toHaveBeenCalledExactlyOnceWith(undefined);
+  }));
 
 it("stops only the named ask and refuses a stop that did not match", async () => {
   const reset = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);

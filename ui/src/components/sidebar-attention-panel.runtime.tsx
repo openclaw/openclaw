@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { createDeferredCore } from "../../../src/shared/deferred.ts";
 import { pathForRoute } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context-types.ts";
 import type { ExecApprovalDecision } from "../app/exec-approval.ts";
@@ -9,7 +10,6 @@ import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import type { UpdateProgress } from "../app/update-confirmation.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
 import { formatUiError } from "../lib/format-error.ts";
-import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import { bindSheetDismissGesture, slideSheetOut } from "../lib/motion/sheet-dismiss.ts";
 import { projectGateway, projectMentions, projectOverlays } from "../lib/reactive/application.ts";
@@ -22,6 +22,10 @@ import {
   sharedSessionsRevision,
 } from "../lib/reactive/shared-application-projections.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
+import {
+  resolveSessionNavigationAgentId,
+  sessionNavigationTarget,
+} from "../lib/sessions/route-navigation.ts";
 import { showToast } from "../lib/toast.ts";
 import { createApprovalDecisionPresentation } from "./approval-decision-presentation.ts";
 import { registerModalSurface } from "./overlay-registry.ts";
@@ -30,6 +34,8 @@ import "../styles/sidebar-issues.css";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "./panel-toggle-contract.ts";
 import type { SidebarAttentionDismissal } from "./sidebar-attention-dismissals.ts";
 import {
+  inboxEntryIdentity,
+  sidebarInboxEntryDismissals,
   sidebarInboxEntryMatchesTab,
   sidebarInboxTabCounts,
   type SidebarAttentionItem,
@@ -42,7 +48,8 @@ import {
 } from "./sidebar-attention-focus.ts";
 import "../styles/hub-tabs.css";
 import { SidebarAttentionStoreOwner } from "./sidebar-attention-store.ts";
-import { createSidebarMentionExit, inboxEntryIdentity } from "./sidebar-inbox-rows.ts";
+import { canOpenGatewayHealthChat } from "./sidebar-gateway-health.ts";
+import { createSidebarMentionExit } from "./sidebar-inbox-rows.ts";
 import {
   renderSidebarApprovalItem as SidebarApprovalItem,
   SidebarIssueItem,
@@ -91,7 +98,7 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
-  if (item.action.kind === "openClawIdStandby") {
+  if (item.action.kind === "openClawIdStandby" || item.action.kind === "guide") {
     return;
   }
   if (
@@ -117,48 +124,66 @@ export async function openSidebarAttentionItem(
     }
     return;
   }
-  const hello = context.gateway.snapshot.hello;
   try {
+    if (item.action.kind === "gatewayHealth") {
+      const { hello, client } = context.gateway.snapshot;
+      const currentAlert = () => {
+        const snapshot = context.gateway.snapshot;
+        if (
+          !isCurrent() ||
+          snapshot.hello !== hello ||
+          snapshot.client !== client ||
+          !canOpenGatewayHealthChat(snapshot)
+        ) {
+          return undefined;
+        }
+        const alert = context.sidebarAttention.entries.find(
+          (entry) =>
+            entry.type === "attention" &&
+            entry.kind === item.kind &&
+            entry.signature === item.signature,
+        );
+        return alert?.type === "attention" && alert.action.kind === "gatewayHealth"
+          ? { label: alert.label, facts: alert.action.facts }
+          : undefined;
+      };
+      if (!currentAlert()) {
+        return;
+      }
+      const agentId = resolveSessionNavigationAgentId(context);
+      const created = await context.sessions.createResult(
+        { agentId },
+        { reconciliation: "background" },
+      );
+      const alert = currentAlert();
+      if (!created || !alert) {
+        return;
+      }
+      const draft = t(
+        item.action.repair
+          ? "attention.gatewayHealth.repairQuestion"
+          : "attention.gatewayHealth.investigateQuestion",
+        { alert: alert.label, facts: alert.facts.join("\n") },
+      );
+      const { options } = sessionNavigationTarget({
+        context,
+        face: "chat",
+        sessionKey: created.key,
+        agentId,
+        exactKey: true,
+        focusComposer: true,
+        draft,
+      });
+      (onNavigate ?? context.navigate)("chat", options);
+      return;
+    }
     const { custodianAlertStore } = await retryControlUiImport(
       () => import("../pages/custodian/custodian-alert-store.ts"),
     );
     if (!isCurrent()) {
       return;
     }
-    if (item.action.kind === "gatewayHealth") {
-      const current = () =>
-        context.gateway.snapshot.hello === hello &&
-        isGatewayAvailable(context.gateway.snapshot) &&
-        canCallGatewayMethod(context.gateway.snapshot, "openclaw.chat", "operator.admin") &&
-        context.sidebarAttention.entries.some(
-          (entry) =>
-            entry.type === "attention" &&
-            entry.kind === item.kind &&
-            entry.signature === item.signature,
-        );
-      if (!current()) {
-        return;
-      }
-      const { facts, repair } = item.action;
-      custodianAlertStore.present(
-        {
-          id: JSON.stringify([item.kind, item.signature, repair]),
-          title:
-            t(repair ? "attention.gatewayHealth.repair" : "attention.gatewayHealth.investigate") +
-            `: ${item.label}`,
-          facts,
-          question: t(
-            repair
-              ? "attention.gatewayHealth.repairQuestion"
-              : "attention.gatewayHealth.investigateQuestion",
-            { facts: facts.join("\n") },
-          ),
-        },
-        { isCurrent: current, admit: current },
-      );
-    } else {
-      custodianAlertStore.present(item.action.alert);
-    }
+    custodianAlertStore.present(item.action.alert);
     if (isCustodianPanelAvailable(context.gateway)) {
       window.dispatchEvent(
         new CustomEvent(CUSTODIAN_PANEL_TOGGLE_EVENT, { detail: { open: true } }),
@@ -175,6 +200,7 @@ export async function openSidebarAttentionItem(
 
 export type SidebarAttentionPanelParams = {
   entries: readonly SidebarInboxEntry[];
+  isNew?: (entry: SidebarInboxEntry) => boolean;
   onClose: () => void;
   onDismiss: (dismissal: SidebarAttentionDismissal) => void;
   onNavigate: ApplicationContext["navigate"];
@@ -184,7 +210,10 @@ export type SidebarAttentionPanelParams = {
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionFocus {
+function createSidebarAttentionFocus(
+  root: () => HTMLElement,
+  list: () => HTMLElement | null,
+): SidebarAttentionFocus {
   const targets = new Map<HTMLElement, SidebarAttentionFocusKind>();
   const ordered = (row: boolean) =>
     [...targets]
@@ -200,6 +229,39 @@ function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionF
         left.compareDocumentPosition(right) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
       );
   return {
+    async keepRow(target, work) {
+      const row = target.closest("[data-approval-id]");
+      const inRow = (element: HTMLElement) => row?.contains(element) ?? false;
+      const focused = document.activeElement;
+      let rowIndex = ordered(true).findIndex(inRow);
+      const removal = createDeferredCore();
+      const observer = new MutationObserver(() => {
+        if (target.isConnected) {
+          rowIndex = ordered(true).findIndex(inRow);
+        } else {
+          removal.resolve();
+        }
+      });
+      observer.observe(root(), { childList: true, subtree: true });
+      try {
+        await Promise.race([work, removal.promise]);
+      } finally {
+        observer.disconnect();
+      }
+      onSettled(() => {
+        const current = document.activeElement;
+        const moved = current !== focused && current !== document.body;
+        if (!root().isConnected || target.isConnected || moved) {
+          return;
+        }
+        const remaining = ordered(true);
+        const next =
+          remaining.find(inRow) ??
+          remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)] ??
+          list();
+        next?.focus();
+      });
+    },
     add(element, kind = "control") {
       targets.set(element, kind);
     },
@@ -243,8 +305,7 @@ function SidebarInboxItem(props: {
   isMentionDismissing: (id: string) => boolean;
 }) {
   const dismiss = () => {
-    const dismissal = props.entry.dismissal;
-    if (dismissal) {
+    for (const dismissal of sidebarInboxEntryDismissals(props.entry)) {
       props.panel.onDismiss(dismissal);
     }
   };
@@ -329,6 +390,7 @@ export function SidebarAttentionPanel(
   mentionSource: MentionsCapability = context.sidebarAttention.activate(SidebarAttentionStoreOwner),
 ) {
   const [selectedTab, setSelectedTab] = createSignal<IssueTab>("all");
+  const isNew = (entry: SidebarInboxEntry) => props.isNew?.(entry) ?? false;
   const [overflowAbove, setOverflowAbove] = createSignal(false);
   const [overflowBelow, setOverflowBelow] = createSignal(false);
   let list: HTMLDivElement | null = null;
@@ -351,9 +413,11 @@ export function SidebarAttentionPanel(
   let grabber: HTMLElement | undefined;
   let closing = false;
   let headerMenuOpen = false;
-  const focus = createSidebarAttentionFocus(() => panel);
+  const focus = createSidebarAttentionFocus(
+    () => panel,
+    () => list,
+  );
   const approvalDecision = createApprovalDecisionPresentation();
-  let active = true;
   const decideApproval = async (
     event: Event,
     approvalId: string,
@@ -363,16 +427,10 @@ export function SidebarAttentionPanel(
     if (!(target instanceof HTMLElement)) {
       return;
     }
-    const row = target.closest<HTMLElement>("[data-approval-id]");
-    const rowIndex = focus.rows().findIndex((element) => row?.contains(element));
-    await approvalDecision.run(context.overlays.decideApproval(decision, approvalId));
-    onSettled(() => {
-      if (!active || !panel.isConnected || target.isConnected) {
-        return;
-      }
-      const remaining = focus.rows();
-      remaining[Math.min(Math.max(rowIndex, 0), remaining.length - 1)]?.focus();
-    });
+    await focus.keepRow(
+      target,
+      approvalDecision.run(context.overlays.decideApproval(decision, approvalId)),
+    );
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -424,7 +482,6 @@ export function SidebarAttentionPanel(
     return () => {
       list = null;
       props.listRef?.(null);
-      active = false;
       approvalDecision.retire();
       stopApprovals?.();
       releaseModal();
@@ -440,9 +497,7 @@ export function SidebarAttentionPanel(
   const visibleEntries = createMemo(() =>
     props.entries.filter((entry) => sidebarInboxEntryMatchesTab(entry, selectedTab())),
   );
-  const visibleDismissals = createMemo(() =>
-    visibleEntries().flatMap((entry) => (entry.dismissal ? [entry.dismissal] : [])),
-  );
+  const visibleDismissals = createMemo(() => visibleEntries().flatMap(sidebarInboxEntryDismissals));
   const visibleMentions = createMemo(() =>
     visibleEntries().flatMap((entry) => (entry.type === "mention" ? [entry.mention.id] : [])),
   );
@@ -682,20 +737,25 @@ export function SidebarAttentionPanel(
               </Show>
               <For each={renderedEntries()} keyed={(row) => row.identity}>
                 {(row) => (
-                  <SidebarInboxItem
-                    entry={row().entry}
-                    panel={props}
-                    approvalPending={approvalDecision.deciding()}
-                    onApprovalDecision={(event, id, decision) =>
-                      void decideApproval(event, id, decision)
-                    }
-                    dismissMentions={dismissMentions}
-                    dismissOpenedMention={mentionSource.dismiss}
-                    readContext={readContext}
-                    isMentionDismissing={(id) =>
-                      exits().has(id) || mentions.read().dismissing.includes(id)
-                    }
-                  />
+                  <div data-inbox-new={isNew(row().entry) ? "" : undefined}>
+                    <Show when={isNew(row().entry)}>
+                      <span class="sr-only">{t("attention.newRow")}</span>
+                    </Show>
+                    <SidebarInboxItem
+                      entry={row().entry}
+                      panel={props}
+                      approvalPending={approvalDecision.deciding()}
+                      onApprovalDecision={(event, id, decision) =>
+                        void decideApproval(event, id, decision)
+                      }
+                      dismissMentions={dismissMentions}
+                      dismissOpenedMention={mentionSource.dismiss}
+                      readContext={readContext}
+                      isMentionDismissing={(id) =>
+                        exits().has(id) || mentions.read().dismissing.includes(id)
+                      }
+                    />
+                  </div>
                 )}
               </For>
             </div>

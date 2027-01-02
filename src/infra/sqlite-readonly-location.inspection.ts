@@ -25,6 +25,7 @@ import {
 } from "./sqlite-readonly-location.js";
 import type { PreparedSqliteReadOnlyLocation } from "./sqlite-readonly-location.types.js";
 import {
+  createSqliteReadOnlyWorkerFailure,
   SQLITE_INSPECTION_CONTENTION_PREFIX,
   SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX,
   SQLITE_SNAPSHOT_CAPACITY_PREFIX,
@@ -247,8 +248,10 @@ export async function inspectSqliteReadOnlyLocation(
         ? sqliteExtendedResultCode(error)
         : undefined;
     return {
-      ok: false,
-      message: `${prefix}${formatSqliteReadOnlyInspectionFailure(error)}`,
+      ...createSqliteReadOnlyWorkerFailure(
+        error,
+        `${prefix}${formatSqliteReadOnlyInspectionFailure(error)}`,
+      ),
       ...(errcode === undefined ? {} : { errcode }),
     };
   }

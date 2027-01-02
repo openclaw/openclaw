@@ -1,3 +1,4 @@
+import { getControlUiSendTiming } from "../../app/interaction-timing.ts";
 import { compareChatQueueOrder, isMovableChatQueueItem } from "../../lib/chat/chat-queue-order.ts";
 import type {
   ChatAttachment,
@@ -30,7 +31,14 @@ export type ChatQueueScopedSessionHost = ChatQueueSessionHost & SessionScopeHost
 
 export function isSteerableQueuedMessage(item: ChatQueueDisplayItem): boolean {
   if (item.serverQueued) {
-    return Boolean(item.pendingRunId) && !item.cancelled && !item.removing;
+    return (
+      !item.steering &&
+      !item.unconfirmed &&
+      item.waitingFor !== "automation" &&
+      Boolean(item.pendingRunId) &&
+      !item.cancelled &&
+      !item.removing
+    );
   }
   return isMovableChatQueueItem(item) && item.sendState !== "failed" && !item.localCommandName;
 }
@@ -41,7 +49,9 @@ export function steerableQueuedMessage(
 ): ChatQueueItem | undefined {
   return queue
     .toSorted(compareChatQueueOrder)
-    .find((item) => !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item));
+    .find(
+      (item) => !item.paused && !pausedQueueIds?.has(item.id) && isSteerableQueuedMessage(item),
+    );
 }
 
 export function anyChatOutboxPaneMatches<T extends ChatQueueScopedSessionHost>(
@@ -140,6 +150,9 @@ export function removeQueuedMessage(
   const item = readQueuedMessageById(host, id);
   const removed = item ? chatOutboxOwner(host).remove(host, id, options) : null;
   if (removed) {
+    if (options?.discard && removed.sendRunId) {
+      getControlUiSendTiming(removed.sendRunId)?.cancel();
+    }
     releaseChatAttachmentPayloads(excludeComposerAttachments(host, removed.attachments));
   }
   return removed ? ("removed" as const) : item ? ("rejected" as const) : ("absent" as const);

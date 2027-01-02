@@ -12,6 +12,7 @@ import {
   mockCall,
   mockFirstObjectArg,
 } from "../test-utils/mock-call-assertions.js";
+import { expectedCliError } from "./expected-cli-error.js";
 import { registerSecretsCli } from "./secrets-cli.js";
 
 const execFileAsync = promisify(execFile);
@@ -237,6 +238,34 @@ describe("secrets CLI", () => {
     expect(runtimeLogs.at(-1)).toContain('"ok": true');
   });
 
+  const badOk: unknown[] = [undefined, null, true, [], {}, { ok: false }];
+  const badCounts: unknown[] = [null, "2", true, -1, 1.5, 2 ** 53];
+  it.each([
+    ...badOk.map((reply) => ({ reply })),
+    { reply: { ok: "true", warningCount: 0 } },
+    ...badCounts.map((warningCount) => ({ reply: { ok: true, warningCount } })),
+  ])("rejects malformed secrets.reload reply $reply", async ({ reply }) => {
+    const msg =
+      "OpenClaw couldn't verify the secrets reload result. Check the affected integration on the target Gateway or ask its administrator to confirm the rotation before retrying.";
+    callGatewayFromCli.mockResolvedValue(reply);
+    await expect(runSecrets(["secrets", "reload"])).rejects.toStrictEqual(expectedCliError(msg));
+    expect([...runtimeLogs, ...runtimeErrors]).toEqual([]);
+    await expect(runSecrets(["secrets", "reload", "--json"])).rejects.toThrow("__exit__:1");
+    const failure = { ok: false, error: { type: "cli_error", message: msg } };
+    expect(defaultRuntime.writeJson).toHaveBeenCalledExactlyOnceWith(failure);
+    expect(runtimeLogs.map((line) => JSON.parse(line))).toEqual([failure]);
+    expect(runtimeErrors).toEqual([]);
+  });
+
+  const validReplies = [{ ok: true }, { ok: true, warningCount: 0, extra: 1 }];
+  it.each(validReplies)("accepts valid secrets.reload reply %j", async (reply) => {
+    callGatewayFromCli.mockResolvedValue(reply);
+    await runSecrets(["secrets", "reload"]);
+    await runSecrets(["secrets", "reload", "--json"]);
+    expect(runtimeLogs).toEqual(["Secrets reloaded.", JSON.stringify(reply, null, 2)]);
+    expect(runtimeErrors).toEqual([]);
+  });
+
   it.each([
     {
       name: "apply",
@@ -276,6 +305,20 @@ describe("secrets CLI", () => {
     expect(runtimeErrors.at(-1)).toContain("openclaw gateway status --deep");
     expect(runtimeErrors.at(-1)).not.toContain("Gateway target:");
     expect(runtimeErrors.at(-1)).not.toContain("diagnostics..");
+  });
+
+  it("rethrows a typed configure failure instead of wrapping it in the generic remedy", async () => {
+    const { ExpectedCliError } = await import("./expected-cli-error.js");
+    const typed = new ExpectedCliError({
+      message: "secrets configure requires an interactive terminal.",
+      humanOutput: "Secrets configure is interactive and needs a terminal. Use a real command.",
+      machineOutput: "secrets configure requires an interactive terminal.",
+    });
+    runSecretsConfigureInteractive.mockRejectedValue(typed);
+
+    await expect(runSecrets(["secrets", "configure"])).rejects.toBe(typed);
+    // The generic catch (which suggests a read-only `secrets audit`) must not run.
+    expect(runtimeErrors.some((line) => line.includes("Secrets configure failed"))).toBe(false);
   });
 
   it("writes one audit report before exiting with the check code", async () => {

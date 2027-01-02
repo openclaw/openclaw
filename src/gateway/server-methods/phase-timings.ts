@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import type { DiagnosticPhaseSnapshot } from "../../infra/diagnostic-events.js";
 
 const MAX_RECORDED_INTERVALS = 256;
 
@@ -69,4 +70,55 @@ export function createPhaseTimings<Phase extends string>(recordIntervals = false
       return scope;
     },
   };
+}
+
+export function emitRecordedPhaseTimings<Phase extends string>(
+  emit: (phase: DiagnosticPhaseSnapshot) => void,
+  prefix: string,
+  timing: Pick<ReturnType<typeof createPhaseTimings<Phase>>, "totals" | "intervals" | "truncated">,
+  startedAtMonotonic: number,
+  endedAtMonotonic: number,
+  {
+    details,
+    phases = timing.totals.keys(),
+  }: { details?: Readonly<Record<string, unknown>>; phases?: Iterable<Phase> } = {},
+): void {
+  const endedAt = Date.now();
+  const epochOffset = endedAt - endedAtMonotonic;
+  const startedAt = endedAt - (endedAtMonotonic - startedAtMonotonic);
+  const intervalCounts = new Map<Phase, number>();
+  const intervalDetails = Object.freeze({ ...details, interval: true });
+  for (const interval of timing.intervals) {
+    intervalCounts.set(interval.phase, (intervalCounts.get(interval.phase) ?? 0) + 1);
+    emit({
+      name: `${prefix}.${interval.phase}`,
+      startedAt: epochOffset + interval.startedAt,
+      endedAt: epochOffset + interval.endedAt,
+      durationMs: interval.endedAt - interval.startedAt,
+      details: intervalDetails,
+    });
+  }
+  for (const phase of phases) {
+    const durationMs = timing.totals.get(phase);
+    if (durationMs === undefined) {
+      continue;
+    }
+    const recorded = intervalCounts.get(phase);
+    const truncated = timing.truncated.has(phase);
+    emit({
+      name: `${prefix}.${phase}`,
+      startedAt,
+      endedAt,
+      durationMs,
+      ...(details || recorded || truncated
+        ? {
+            details: Object.freeze({
+              ...details,
+              ...(recorded ? { intervals: recorded } : {}),
+              ...(truncated ? { intervalsTruncated: true } : {}),
+            }),
+          }
+        : {}),
+    });
+  }
 }

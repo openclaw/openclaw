@@ -47,6 +47,7 @@ export type WhatsAppIngressMetadata = {
 };
 
 export type WhatsAppIngressLifecycle = Omit<ChannelIngressMonitorLifecycle, "admission"> & {
+  acceptMedia?: () => void;
   groupHistory?: {
     ingressId: string;
     restoredIngressIds?: readonly string[];

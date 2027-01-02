@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
+import type { RequesterOrigin } from "./requester-origin.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 
 const REQUESTER_FIELDS = [
@@ -20,7 +21,7 @@ const REQUESTER_FIELDS = [
 
 export type SessionForkRequester = Partial<
   Record<Exclude<(typeof REQUESTER_FIELDS)[number], "senderIsOwner">, string>
-> & { senderIsOwner?: boolean };
+> & { senderIsOwner?: boolean; requesterOrigin?: RequesterOrigin };
 
 export type SessionForkTurn = {
   requester?: SessionForkRequester;
@@ -59,14 +60,17 @@ function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequester |
   });
 }
 
-export function findSessionForkTurn(branch: readonly SessionEntry[]): SessionForkTurn | undefined {
+/** Entries run newest first. */
+export function findSessionForkTurn(entries: Iterable<SessionEntry>): SessionForkTurn | undefined {
   let model: SessionForkTurn["model"];
-  for (let index = branch.length - 1; index >= 0; index--) {
-    const entry = branch[index]!;
+  for (const entry of entries) {
     if (entry.type !== "message") {
       continue;
     }
     const message: { role?: unknown; provider?: unknown; model?: unknown } = entry.message;
+    if (Reflect.get(message, "excludeFromContext") === true) {
+      continue;
+    }
     if (
       !model &&
       message.role === "assistant" &&

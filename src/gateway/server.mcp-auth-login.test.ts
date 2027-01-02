@@ -7,6 +7,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import type { McpAuthLoginLinkResult } from "../../packages/gateway-protocol/src/index.js";
 import { getOrCreateSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { partitionMcpServersByConnectionScope } from "../agents/mcp-connection-resolver.js";
 import { operatorMcpOAuthIdentity } from "../agents/mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
@@ -103,7 +104,11 @@ describe("registered mcp.authLogin", () => {
     const query = `code=fixture-code&iss=${encodeURIComponent(new URL(resourceUrl).origin)}`;
     expect((await callback(started.state, query)).status).toBe(200);
     expect(await terminal(started.sessionId)).toMatchObject({ status: "done" });
-    expect((await callback(started.state, query)).status).toBe(410);
+    const replay = await callback(started.state, query);
+    expect(replay.status).toBe(410);
+    const page = await replay.text();
+    expect(page).toContain("Check your sign-in status in OpenClaw");
+    expect(page).not.toMatch(/Sign-in didn’t complete|try again/);
     const stored = await store();
     expect(stored.tokens?.access_token).toBe("fixture-access");
     expect(stored.tokensAuthorizationServerUrl).toBe(new URL(resourceUrl).origin);
@@ -462,25 +467,21 @@ describe("registered mcp.authLogin", () => {
       expect((await store()).tokens?.access_token).toBe("fixture-access");
 
       const revoked = await connect(["operator.admin"]);
-      const holding = createDeferredCore();
-      const release = createDeferredCore();
-      const holder = withMcpOAuthTestLease(identity().storeKey, async () => {
-        holding.resolve();
-        await release.promise;
-      });
+      const holdingGate = createEnteredGate();
+      const holder = withMcpOAuthTestLease(identity().storeKey, holdingGate.wait);
       try {
-        await holding.promise;
+        await holdingGate.entered;
         suite.logoutEntered = createDeferredCore();
         const pendingLogout = rpcReq(revoked, "mcp.authLogout", { serverName: "docs" });
         await suite.logoutEntered.promise;
         expectDefined(suite.logoutRequest?.client, "logout client").connect.scopes = [
           "operator.read",
         ];
-        release.resolve();
+        holdingGate.release();
         await holder;
         expect((await pendingLogout).ok).toBe(false);
       } finally {
-        release.resolve();
+        holdingGate.release();
         await holder.catch(() => {});
         suite.logoutEntered = undefined;
         revoked.close();
@@ -597,29 +598,25 @@ describe("registered mcp.authLogin", () => {
 
   it("rejects a resolver replacement between dispatch and handler admission", async () => {
     await clearMcpOAuthCredentials(identity());
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const enteredGate = createEnteredGate();
     const sessionId = randomUUID();
     const before = requests.length;
-    suite.beforeLogin = async () => {
-      entered.resolve();
-      await release.promise;
-    };
+    suite.beforeLogin = enteredGate.wait;
     const start = login(owner, sessionId);
-    await entered.promise;
+    await enteredGate.entered;
     const invocation = getInvocation();
     const resolveRegistry = registryGetter();
     const registry = resolverRegistry();
     const replacement = createGatewayMethodRegistry(resolveRegistry().descriptors(), registry);
     try {
       invocation.context.getGatewayMethodRegistry = () => replacement;
-      release.resolve();
+      enteredGate.release();
       expect((await start).ok).toBe(false);
       expect(requests).toHaveLength(before);
       expect((await store()).tokens).toBeUndefined();
     } finally {
       suite.beforeLogin = undefined;
-      release.resolve();
+      enteredGate.release();
       invocation.context.getGatewayMethodRegistry = resolveRegistry;
       const session = invocation.context.wizardSessions.get(sessionId);
       if (session) {

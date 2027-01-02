@@ -14,6 +14,9 @@ import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../../process/command-queue.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
+import { markReplyOperationOfferingReminders } from "../../sessions/reply-operation-reminder-offer.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
+import type { ReplyMessageInjectionOptions } from "../../sessions/session-controller.backend-contracts.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import {
   beginReplyMessageInjectionTarget,
@@ -883,6 +886,45 @@ it("queues messages only through the active running backend", async () => {
   );
 });
 
+it("keeps messages from outside the chat window out of a reply offering reminders", async () => {
+  const queueMessage = vi.fn(async (_text: string, _options?: object) => {});
+  markReplyOperationOfferingReminders(
+    createInjectableOperation("session-offers-on", queueMessage, {
+      toolAuthorityFingerprint: "owner",
+    }),
+  );
+  createInjectableOperation(
+    "session-offers-off",
+    queueMessage,
+    { toolAuthorityFingerprint: "owner" },
+    { sessionKey: "agent:main:offers-off" },
+  );
+  const inbound = { isInboundUserMessage: true, toolAuthorityFingerprint: "owner" };
+  const fromChatWindow: ReplyMessageInjectionOptions = {
+    ...inbound,
+    fromChatWindow: true,
+  };
+  await expect(queueCurrentMessage("session-offers-on", "from a plugin", inbound)).resolves.toEqual(
+    {
+      status: "rejected",
+      reason: "typed_input_mismatch",
+    },
+  );
+  await expect(
+    queueCurrentMessage("session-offers-on", "spoken in Talk", fromChatWindow),
+  ).resolves.toEqual(acceptedResult);
+  await expect(queueCurrentMessage("session-offers-on", "internal completion")).resolves.toEqual(
+    acceptedResult,
+  );
+  await expect(
+    queueCurrentMessage("session-offers-off", "from a plugin", inbound),
+  ).resolves.toEqual(acceptedResult);
+  expect(queueMessage).toHaveBeenCalledTimes(3);
+  for (const [, options] of queueMessage.mock.calls) {
+    expect(options).not.toHaveProperty("fromChatWindow");
+  }
+});
+
 it("queues messages only when the task-suggestion tool surface matches", async () => {
   const queueMessage = vi.fn(async () => {});
   createInjectableOperation("session-task-suggestions", queueMessage, {
@@ -1142,6 +1184,41 @@ it.each([
     expect(claimPendingUserInputAnswer).toHaveBeenCalledTimes(mismatch ? 1 : 0);
   },
 );
+
+it("keeps saved user steering with its turn and leaves out unsaved and host input", async () => {
+  const operation = messageOperation(
+    vi.fn(async () => {}),
+    {
+      toolAuthorityFingerprint: "owner",
+    },
+  );
+  const saved = { role: "user" as const, content: "Attach the signed copy", timestamp: 1 };
+  const rows: (typeof saved)[] = [];
+  const steer = async (isInboundUserMessage: boolean, read: () => typeof saved | undefined) => {
+    const attempt = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "input",
+      {
+        isInboundUserMessage,
+        toolAuthorityFingerprint: "owner",
+        userTurnTranscriptRecorder: {
+          ...createUserTurnTranscriptRecorder({
+            input: { text: "input" },
+            target: createTestUserTurnTranscriptTarget(),
+          }),
+          getPersistedMessage: read,
+        },
+      },
+    );
+    await expect(attempt.acceptance).resolves.toBe(true);
+    await attempt.outcome;
+  };
+  await steer(true, () => rows[0]);
+  await steer(false, () => ({ ...saved, content: "Host note" }));
+  expect(readCommittedSteeredInputs(operation)).toEqual([]);
+  rows.push(saved);
+  expect(readCommittedSteeredInputs(operation)).toEqual([saved]);
+});
 
 it.each(["callback", "queue-fulfilled", "queue-rejected"] as const)(
   "reports acceptance through %s and composes the caller callback",

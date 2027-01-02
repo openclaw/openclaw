@@ -6,7 +6,7 @@ const enLabs = {
     audioRecordings: {
       title: "Audio recordings",
       description:
-        "Use the microphone in Chat and New Session to send your voice to an audio-capable model instead of dictating text.",
+        "Send mic recordings instead of dictating text in Chat and New Session. Agents can also use the read tool to send accessible WAV or MP3 files by path to the selected audio-capable model. File drops work either way.",
     },
     decisionAssistance: {
       title: "Decision assistance",
@@ -20,6 +20,11 @@ const enLabs = {
       title: "Usage-ranked tool index",
       description:
         "Prefer frequently and recently used tools in Code Mode, Tool Search, and MCP tool directory prompt indexes. Off by default. Stores tool IDs, scores, and timestamps for 90 days in operator-owned storage, excluding incognito sessions. Changes apply at the next prompt-prefix boundary. Inspect, import, or reset with openclaw tools usage.",
+    },
+    skillWorkshopDecay: {
+      title: "Skill Workshop usage decay",
+      description:
+        "Use usage-calibrated reversible archiving for learned Skill Workshop skills only (never touches repository, workspace, or ClawHub skills). Soft-archives learned skills unused for at least 7 days and 150 observed turns (50 turns if never used, capped at 30 days) and keeps archived recovery copies restorable. Off by default.",
     },
     composerPredictions: {
       title: "Composer predictions",
