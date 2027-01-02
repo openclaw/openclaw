@@ -811,7 +811,10 @@ describe("notifications changed events", () => {
 
 describe("agent request events", () => {
   it("starts one turn when a node repeats a request it got no answer for", async () => {
-    const { request } = nodeFixture("node-repeat");
+    const { ctx, request } = nodeFixture("node-repeat");
+    const turn = createDeferred();
+    dispatch.mockImplementationOnce(() => turn.promise);
+    const remembered = () => ctx.dedupe.get("node-agent:node-repeat:share-1");
     const accepted = { ok: true, event: "agent.request", handled: true, reason: "accepted" };
     const route = buildSessionLookup("agent:main:main", { lastChannel: "telegram", lastTo: "123" });
     lookupSession.mockReturnValueOnce(route).mockReturnValueOnce(route);
@@ -819,7 +822,11 @@ describe("agent request events", () => {
 
     expect(await request(share)).toEqual(accepted);
     expect(await request(share)).toEqual(accepted);
+    expect(remembered()?.retainUntilSettled).toBe(true);
+    turn.resolve();
     await waitForFast(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    expect(remembered()).toMatchObject({ ok: true });
+    expect(remembered()?.retainUntilSettled).toBeUndefined();
     expect(dispatch).toHaveBeenCalledTimes(1);
     expect(sendBatch).toHaveBeenCalledTimes(1);
 

@@ -27,6 +27,7 @@ export async function admitNodeAgentRequest(params: {
       await params.discardMedia();
       return;
     }
+    let settle: (() => void) | undefined;
     if (params.idempotencyKey) {
       const requestKey = `node-agent:${params.nodeId}:${params.idempotencyKey}`;
       if (params.ctx.dedupe.has(requestKey)) {
@@ -34,12 +35,21 @@ export async function admitNodeAgentRequest(params: {
         await params.discardMedia();
         return;
       }
-      params.ctx.dedupe.set(requestKey, { ts: Date.now(), ok: true });
+      params.ctx.dedupe.set(requestKey, { ts: Date.now(), ok: true, retainUntilSettled: true });
+      settle = () => params.ctx.dedupe.set(requestKey, { ts: Date.now(), ok: true });
     }
-    params.onAdmitted();
-    const agentWork = agentCommandFromGatewayIngress(params.input, defaultRuntime, params.ctx.deps);
-    admission.resolve(true);
-    await agentWork;
+    try {
+      params.onAdmitted();
+      const agentWork = agentCommandFromGatewayIngress(
+        params.input,
+        defaultRuntime,
+        params.ctx.deps,
+      );
+      admission.resolve(true);
+      await agentWork;
+    } finally {
+      settle?.();
+    }
   }, "node-events:agent-turn").catch((err: unknown) => {
     admission.reject(err);
     params.ctx.logGateway.warn(`agent failed node=${params.nodeId}: ${formatForLog(err)}`);

@@ -48,7 +48,6 @@ enum ShareSendAdmissionError: LocalizedError, Equatable {
     }
 }
 
-/// Sending the same text to the same chat again is a retry, so the Gateway takes it once.
 struct ShareSendIdentity {
     private var last: (message: String, sessionKey: String, key: String)?
 
