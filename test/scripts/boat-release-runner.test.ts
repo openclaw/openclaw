@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it } from "vitest";
-import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 
 const linuxRunnerTest = it.skipIf(process.platform === "win32");
@@ -19,12 +19,10 @@ const runnerGroup = {
   selected_workflows: [watcher, nightly],
 };
 
-const roots: string[] = [];
-afterEach(() => cleanupTempDirs(roots));
+const roots = useAutoCleanupTempDirTracker(afterEach);
 
 function fixture(mode = "", role = "decision") {
-  const root = mkdtempSync(join(tmpdir(), "boat-runner-test-"));
-  roots.push(root);
+  const root = roots.make("boat-runner-test-", tmpdir());
   const binary = `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -32,7 +30,6 @@ const args = process.argv.slice(2);
 const root = process.env.FIXTURE_ROOT;
 const value = (name) => args[args.indexOf(name) + 1];
 const statePath = path.join(root, "state.json");
-const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) : {};
 fs.appendFileSync(path.join(root, "calls"), JSON.stringify(args) + "\\n");
 if (process.env.FIXTURE_VERIFY_ISOLATION === "1") {
   const github = path.basename(process.argv[1]) === "gh";
@@ -73,6 +70,7 @@ if (args[0] === "warmup") {
   fs.writeFileSync(statePath, JSON.stringify({leaseID: value("--lease-id"), createdAt: new Date().toISOString()}));
   process.exit(process.env.FIXTURE_MODE === "warmup-failed" ? 1 : 0);
 }
+const state = fs.existsSync(statePath) ? JSON.parse(fs.readFileSync(statePath)) : {};
 if (args[0] === "inspect") {
   if (process.env.FIXTURE_INSPECT_FAILURE === "signal") process.kill(process.pid, "SIGTERM");
   if (process.env.FIXTURE_INSPECT_FAILURE === "exit") {
@@ -115,9 +113,10 @@ if (args.includes("deletion")) {
   console.log(JSON.stringify({operation}));
 }
 `;
-  for (const name of ["crabbox", "boat", "gh"]) {
-    writeFileSync(join(root, name), binary, { mode: 0o755 });
-  }
+  const executable = join(root, "crabbox");
+  writeFileSync(executable, binary, { mode: 0o755 });
+  linkSync(executable, join(root, "boat"));
+  linkSync(executable, join(root, "gh"));
   const output = join(root, "output");
   writeFileSync(output, "");
   const env = {
@@ -191,7 +190,7 @@ function authenticatedFixtureReceipt<T>(receipt: T) {
   };
 }
 
-function priorAllocationJob() {
+function priorAllocationJob(provision: "failure" | "skipped" = "failure") {
   return {
     id: 812,
     name: "Release decision / Provision Boat decision watcher",
@@ -202,18 +201,18 @@ function priorAllocationJob() {
       {
         name: "Provision Boat watcher",
         status: "completed",
-        conclusion: "failure",
-        started_at: "2026-01-01T00:00:00Z" as string | null,
+        conclusion: provision,
+        started_at: provision === "skipped" ? null : "2026-01-01T00:00:00Z",
       },
     ],
   };
 }
 
-function recoveryFixture() {
+function recoveryFixture(kinds: readonly ("vm" | "runner")[] = ["vm", "runner"]) {
   const f = fixture();
   expect(f.run("provision").status).toBe(0);
   expect(f.run("register", { BOAT_VM_RECEIPT: f.value("vm") }).status).toBe(0);
-  const artifacts = (["vm", "runner"] as const).map((kind, index) => ({
+  const artifacts = kinds.map((kind, index) => ({
     id: index + 1,
     name: `boat-release-123-1-decision-${kind}`,
     expired: false,
@@ -322,12 +321,7 @@ linuxRunnerTest.each(["missing-group", "unsupported-receipt"])(
       f.run("recover", mode === "missing-group" ? { BOAT_RUNNER_GROUP: "" } : {}).status,
     ).not.toBe(0);
     expect(f.calls().some((args) => args[0] === "warmup")).toBe(false);
-    const job = priorAllocationJob();
-    job.steps[0] = {
-      ...expectDefined(job.steps[0], "Allocation step"),
-      conclusion: "skipped",
-      started_at: null,
-    };
+    const job = priorAllocationJob("skipped");
     f.history({ artifacts: [], jobs: { "1": [job] } });
     expect(f.run("recover", { GITHUB_RUN_ATTEMPT: "2", FIXTURE_MODE: "" }).status).toBe(0);
   },
@@ -364,9 +358,8 @@ linuxRunnerTest("seals each validated receipt without exposing the hosted key", 
 });
 
 linuxRunnerTest("recovers signed job-log receipts after a full rerun deletes artifacts", () => {
-  const f = recoveryFixture();
+  const f = recoveryFixture([]);
   f.history.logs[String(f.job.id)] = loggedFixtureReceipts(f);
-  f.history.artifacts = [];
   const result = f.recover();
   expect(result.status, result.stderr).toBe(0);
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
@@ -377,9 +370,8 @@ linuxRunnerTest("recovers signed job-log receipts after a full rerun deletes art
 linuxRunnerTest.each(["forged", "duplicate", "oversized", "malformed"])(
   "rejects a %s job-log receipt before cleanup",
   (mode) => {
-    const f = recoveryFixture();
-    const log = loggedFixtureReceipts(f);
-    f.history.artifacts = [];
+    const f = recoveryFixture([]);
+    const log = mode === "duplicate" ? loggedFixtureReceipts(f) : "";
     f.history.logs[String(f.job.id)] =
       mode === "duplicate"
         ? `${log}\n${log}`
@@ -400,9 +392,8 @@ linuxRunnerTest.each(["forged", "duplicate", "oversized", "malformed"])(
 linuxRunnerTest.each([false, true])(
   "checks runner absence when its log is unavailable: registered=%s",
   (registered) => {
-    const f = recoveryFixture();
+    const f = recoveryFixture(["vm"]);
     const name = JSON.parse(f.value("runner")).name;
-    f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
     f.history.runners = registered ? [{ name }] : [];
     const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
     expect(result.status === 0, result.stderr).toBe(!registered);
@@ -412,8 +403,7 @@ linuxRunnerTest.each([false, true])(
 );
 
 linuxRunnerTest("does not accept missing VM proof when its log is unavailable", () => {
-  const f = recoveryFixture();
-  f.history.artifacts = [];
+  const f = recoveryFixture([]);
   const result = f.recover("2", { FIXTURE_MODE: "logs-unavailable" });
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("Original Boat VM receipt is missing");
@@ -421,8 +411,7 @@ linuxRunnerTest("does not accept missing VM proof when its log is unavailable", 
 });
 
 linuxRunnerTest("does not ignore an invalid runner log when its VM artifact exists", () => {
-  const f = recoveryFixture();
-  f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+  const f = recoveryFixture(["vm"]);
   f.history.logs[String(f.job.id)] =
     `OPENCLAW_BOAT_RECEIPT_V1 runner ${Buffer.from(JSON.stringify({ receipt: {}, signature: "0".repeat(64) })).toString("base64")}`;
   const result = f.recover();
@@ -491,20 +480,13 @@ linuxRunnerTest("reconciles old receipts before a replacement can be allocated",
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
   expect(f.calls().filter((args) => args[1] === "unregister")).toHaveLength(1);
   expect(f.calls().filter((args) => args[0] === "warmup")).toHaveLength(1);
-  const recoveryFailure = structuredClone(f.job);
-  recoveryFailure.steps[0] = {
-    ...expectDefined(recoveryFailure.steps[0], "Provision step"),
-    conclusion: "skipped",
-    started_at: null,
-  };
-  f.history.jobs["2"] = [recoveryFailure];
+  f.history.jobs["2"] = [priorAllocationJob("skipped")];
   expect(f.recover("3").status).toBe(0);
   expect(f.calls().filter((args) => args.includes("delete"))).toHaveLength(1);
 });
 
 linuxRunnerTest("refuses an unknown old allocation without replacing it", () => {
-  const f = recoveryFixture();
-  f.history.artifacts = [];
+  const f = recoveryFixture([]);
   const result = f.recover();
   expect(result.status).not.toBe(0);
   expect(result.stderr).toContain("VM receipt");
@@ -548,12 +530,7 @@ linuxRunnerTest("reports inaccessible history without exposing provider output",
 
 linuxRunnerTest("allows a retry after App setup fails before allocation", () => {
   const f = fixture();
-  const job = priorAllocationJob();
-  job.steps[0] = {
-    ...expectDefined(job.steps[0], "Provision step"),
-    conclusion: "skipped",
-    started_at: null,
-  };
+  const job = priorAllocationJob("skipped");
   job.steps.unshift({
     name: "Recover earlier Boat allocations",
     status: "completed",
@@ -575,12 +552,8 @@ linuxRunnerTest("does not confuse an unscheduled role with an unreceipted alloca
 linuxRunnerTest.each([false, true])(
   "requires missing-runner absence: registered=%s",
   (registered) => {
-    const f = recoveryFixture();
-    const runner = expectDefined(
-      f.history.artifacts.find((artifact) => artifact.name.endsWith("-runner")),
-      "Runner receipt",
-    ).receipt.receipt;
-    f.history.artifacts = f.history.artifacts.filter((artifact) => artifact.name.endsWith("-vm"));
+    const f = recoveryFixture(["vm"]);
+    const runner = JSON.parse(f.value("runner"));
     f.history.runners = registered ? [{ name: runner.name }] : [];
     const result = f.recover();
     expect(result.status === 0).toBe(!registered);
