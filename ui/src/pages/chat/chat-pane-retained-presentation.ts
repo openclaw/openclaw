@@ -743,22 +743,7 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
       });
     }
     if (handoff.send) {
-      const composer = getChatComposerState(this.presentationId);
-      const editRevision = composer.editRevision;
-      void handoff.send(
-        state,
-        () => state.handleSendChat(),
-        () => {
-          const presentationOwner = this.headerOutcomeOwner;
-          return () =>
-            this.state === state &&
-            state.sessionKey === sessionKey &&
-            this.isConnected &&
-            this.active &&
-            this.ownsHeaderOutcome(presentationOwner) &&
-            composer.editRevision === editRevision;
-        },
-      );
+      void handoff.send(state, this);
     }
   }
 }

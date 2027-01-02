@@ -54,7 +54,7 @@ export async function continueCapturedCatalogSession({
   preparePaneSessionHandoff(context, paneId, result.sessionKey, {
     attachments,
     draft,
-    send: sendDraftSessionHandoff(draft),
+    send: sendDraftSessionHandoff(result.sessionKey, draft),
   });
   if (onSessionChange(result.sessionKey) === false) {
     clearPaneSessionHandoff(context, paneId, result.sessionKey);

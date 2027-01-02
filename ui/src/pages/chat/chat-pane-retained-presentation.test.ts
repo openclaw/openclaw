@@ -803,7 +803,7 @@ describe("chat pane retained presentation lifecycle", () => {
     preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
       attachments: [],
       draft: "continue from the catalog",
-      send: sendDraftSessionHandoff("continue from the catalog"),
+      send: sendDraftSessionHandoff(pane.sessionKey, "continue from the catalog"),
     });
 
     pane.presented = false;
@@ -935,7 +935,7 @@ describe("chat pane retained presentation lifecycle", () => {
       preparePaneSessionHandoff(pane.context, pane.paneId, pane.sessionKey, {
         attachments: [],
         draft: "continue from the catalog",
-        send: sendDraftSessionHandoff("continue from the catalog"),
+        send: sendDraftSessionHandoff(pane.sessionKey, "continue from the catalog"),
       });
       pane.presented = false;
       pane.presented = true;

@@ -2,36 +2,31 @@ import { t } from "../../i18n/index.ts";
 import { chatQueueOrderKey } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { formatUiError } from "../../lib/format-error.ts";
 import {
   areUiSessionKeysEquivalent,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { CreationComposerTransfer } from "../new-session/creation-composer.ts";
-import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
-import { formatChatQueueAdmissionError } from "./chat-send-support.ts";
-import {
-  captureOutboxPayloadOwner,
-  outboxPayloadError,
-  prepareOutboxPayload,
-  retireOutboxPayload,
-} from "./outbox-payloads.ts";
+import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
+
+export type CreatedComposerQueue = Pick<
+  CreationComposerTransfer,
+  "sessionKey" | "sessionId" | "initialRejected" | "isCurrent" | "complete" | "onInvalidate"
+> & { inputs: ChatQueueItem[] };
 
 const stagedTransfers = new WeakMap<
-  CreationComposerTransfer,
+  CreatedComposerQueue,
   { owner: ReturnType<typeof chatOutboxOwner>; host: ChatHost }
 >();
-const transferAdmissions = new WeakMap<CreationComposerTransfer, Promise<boolean>>();
+const transferAdmissions = new WeakMap<CreatedComposerQueue, Promise<boolean>>();
 
 export function admitCreatedComposerQueue(
   host: ChatHost,
-  transfer: CreationComposerTransfer,
+  transfer: CreatedComposerQueue,
 ): Promise<boolean> {
   const previous = transferAdmissions.get(transfer);
   let complete = false;
@@ -58,31 +53,33 @@ export function admitCreatedComposerQueue(
 
 async function performCreatedComposerAdmission(
   host: ChatHost,
-  transfer: CreationComposerTransfer,
+  transfer: CreatedComposerQueue,
 ): Promise<boolean> {
   if (!transfer.inputs.length) {
     transfer.complete();
     return true;
   }
+  const submitting = transfer.inputs.some((input) => input.sendState === "submitting");
   if (
     !areUiSessionKeysEquivalent(host.sessionKey, transfer.sessionKey) ||
     !transfer.isCurrent() ||
-    !host.connected ||
-    !host.client?.recoveryScopeReady
+    !host.client ||
+    (!submitting && (!host.connected || !host.client.recoveryScopeReady))
   ) {
     return false;
   }
   const sessionKey = transfer.sessionKey;
   const owner = chatOutboxOwner(host);
   const captured = captureChatOutboxAdmission(host, sessionKey);
+  if (!captured.owner) {
+    return false;
+  }
   const ownsPayloads = captureOutboxPayloadOwner(host, captured.scope);
   const client = host.client;
   const current = () =>
     transfer.isCurrent() &&
     areUiSessionKeysEquivalent(host.sessionKey, sessionKey) &&
-    host.connected &&
-    host.client === client &&
-    client.recoveryScopeReady &&
+    (submitting || (host.connected && host.client === client && client.recoveryScopeReady)) &&
     ownsPayloads() &&
     stagedTransfers.get(transfer)?.host === host;
   const stagedOwner = stagedTransfers.get(transfer);
@@ -121,9 +118,9 @@ async function performCreatedComposerAdmission(
             .sessionKey,
           ...(firstOrder !== undefined ? { orderKey: firstOrder + index } : {}),
           sessionId: transfer.sessionId,
-          sendRunId: generateUUID(),
+          sendRunId: submitting ? undefined : generateUUID(),
           sendAttempts: 0,
-          sendState: "held",
+          sendState: submitting ? "submitting" : "held",
           ...(sender ? { sender } : {}),
           sendError: transfer.initialRejected ? t("newSession.followUpsPaused") : undefined,
         },
@@ -138,79 +135,25 @@ async function performCreatedComposerAdmission(
     const item = owner.locate(host, input.id)?.item;
     return item ? [item] : [];
   });
-  const admitted: string[] = [];
-  let failure: string | undefined;
-  for (const item of staged) {
-    if (!current()) {
-      return false;
-    }
-    if (owner.locate(host, item.id)?.durable) {
-      admitted.push(item.id);
-      continue;
-    }
-    try {
-      const payload = await prepareOutboxPayload(host, item);
-      const retained = current() ? owner.locate(host, item.id)?.item : undefined;
-      if (!current() || !retained || !sameQueuedDeliveryVersion(retained, item)) {
-        if (payload.status === "ready") {
-          retireOutboxPayload(payload.update);
-        }
-        if (!current()) {
-          return false;
-        }
-        continue;
-      }
-      if (payload.status === "failed") {
-        failure = outboxPayloadError(payload.reason);
-        owner.change(host, item.id, (entry) => ({ ...entry, sendError: failure }), true);
-        continue;
-      }
-      const prepared = { ...item, ...payload.update };
-      const result = owner.admit(host, captured, prepared);
-      if (result !== "admitted") {
-        failure = formatChatQueueAdmissionError(result, false);
-        if (result === "unverified") {
-          owner.change(host, item.id, (entry) => ({ ...entry, sendError: failure }));
-        } else {
-          retireOutboxPayload(prepared);
-          owner.change(
-            host,
-            item.id,
-            (entry) => ({ ...entry, attachmentPayload: undefined, sendError: failure }),
-            true,
-          );
-        }
-      } else {
-        admitted.push(item.id);
-      }
-    } catch (error) {
-      failure = formatUiError(error);
-      if (current()) {
-        owner.change(host, item.id, (entry) => ({ ...entry, sendError: failure }), true);
+  try {
+    const { admitCreatedComposerInputs } = await import("./chat-pane-handoff.runtime.ts");
+    return await admitCreatedComposerInputs({
+      host,
+      owner,
+      captured,
+      current,
+      transfer,
+      staged,
+      submitting,
+    });
+  } finally {
+    if (submitting) {
+      for (const item of staged) {
+        owner.change(host, item.id, (entry) =>
+          entry.sendState === "submitting" ? { ...entry, sendState: "held" } : entry,
+        );
+        owner.admissions.release(item.id);
       }
     }
   }
-  if (!current()) {
-    return false;
-  }
-  if (failure) {
-    setChatError(host, failure);
-  } else if (!transfer.initialRejected) {
-    const updates = admitted
-      .filter((id) => owner.locate(host, id))
-      .map((id) => ({
-        id,
-        update: (item: ChatQueueItem): ChatQueueItem => ({
-          ...item,
-          sendState: "waiting-idle",
-          sendError: undefined,
-        }),
-      }));
-    if (updates.length && !owner.update(host, updates)) {
-      setChatError(host, t("newSession.followUpsAdmissionFailed"));
-    } else {
-      void resumeStoredChatOutboxes(host);
-    }
-  }
-  return true;
 }

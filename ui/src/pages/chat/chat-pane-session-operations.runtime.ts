@@ -5,9 +5,7 @@ import { capturePlacementStartupConnection } from "../../app/session-placement-s
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { parseSlashCommand } from "../../lib/chat/commands.ts";
-import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { resolveChatModelSelectValues } from "../../lib/chat/model-select-state.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -32,14 +30,11 @@ import {
   restoreRejectedChatDelivery,
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
-import { reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { captureChatSendContext, formatChatQueueAdmissionError } from "./chat-send-support.ts";
+import { captureChatSendContext } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { canCreateChatSession, selectedChatSessionRow } from "./chat-state-route.ts";
+import { admitCreatedComposerQueue } from "./creation-composer-handoff.ts";
 import {
-  captureOutboxPayloadOwner,
   outboxPayloadError,
   prepareOutboxPayload,
   retireOutboxPayload,
@@ -87,129 +82,64 @@ export async function createHarnessUpdateSession(
   return target.open(result.key) !== false;
 }
 
-async function sendCapturedChatSessionMessage({
-  state,
-  text,
-  submittedAttachments,
-  gateway,
-  isCurrent,
-}: {
-  state: ChatHost;
-  text: string;
-  submittedAttachments: readonly ChatAttachment[];
-  gateway: ApplicationContext["gateway"];
-  isCurrent: () => boolean;
-}): Promise<void> {
-  await Promise.resolve();
-  if (isCurrent() && !readOfflineStorageScope(state)) {
-    await new Promise<void>((resolve) => {
-      const stop = gateway.subscribe(() => {
-        if (!isCurrent() || readOfflineStorageScope(state)) {
-          stop();
-          resolve();
-        }
-      });
-    });
-  }
-  if (!isCurrent()) {
-    return;
-  }
-  const sessionKey = state.sessionKey;
-  const admission = captureChatOutboxAdmission(state, sessionKey);
-  const owner = chatOutboxOwner(state);
-  const ownsPayloads = captureOutboxPayloadOwner(state, admission.scope);
-  const attachments = submittedAttachments;
-  const context = captureChatSendContext(state, text, attachments, {
-    sessionKey,
-    agentId: resolveUiConversationIdentity(state, sessionKey).agentId,
+function captureChatSessionSubmission(
+  gateway: ApplicationContext["gateway"],
+  targetSessionKey: string,
+  text: string,
+  attachments: readonly ChatAttachment[],
+): NonNullable<PaneSessionHandoff["send"]> {
+  const ownsConnection = capturePlacementStartupConnection(gateway, {
+    gatewayUrl: gateway.connection.gatewayUrl,
+    recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
   });
-  const sender = resolveCurrentUserIdentity(state.hello, state.client?.instanceId, state.selfUser);
-  let queued = owner.keep(
-    state,
-    admission.scope,
-    {
-      id: generateUUID(),
-      storageScope: outboxStorageScope(state),
-      text,
-      attachments: attachments.filter((attachment) => !attachment.workContext),
-      ...context,
-      createdAt: Date.now(),
-      sendAttempts: 0,
-      sendState: "submitting",
-      ...admission.scope,
-      routingSessionKey: resolveUiConversationIdentity(state, sessionKey, admission.scope.agentId)
-        .sessionKey,
-      ...(sender ? { sender } : {}),
-    },
-    true,
-  );
-  let storageMode: "durable" | "memory" = "durable";
-  owner.admissions.hold(admission.scope, [queued.id]);
-  try {
-    const payload = await prepareOutboxPayload(state, queued);
-    const retained = owner.locate(state, queued.id)?.item;
-    if (!ownsPayloads() || !retained || !sameQueuedDeliveryVersion(retained, queued)) {
-      if (payload.status === "ready") {
-        retireOutboxPayload(payload.update);
+  return async (state) => {
+    const isCurrent = () => ownsConnection() && state.sessionKey === targetSessionKey;
+    try {
+      await Promise.resolve();
+      if (isCurrent() && !readOfflineStorageScope(state)) {
+        await new Promise<void>((resolve) => {
+          const stop = gateway.subscribe(() => {
+            if (!isCurrent() || readOfflineStorageScope(state)) {
+              stop();
+              resolve();
+            }
+          });
+        });
       }
-      return;
-    }
-    if (payload.status === "failed") {
-      owner.change(
-        state,
-        queued.id,
-        (item) => ({
-          ...item,
-          sendState: "failed",
-          sendError: outboxPayloadError(payload.reason),
-        }),
-        true,
-      );
-      return;
-    }
-    queued = {
-      ...queued,
-      ...payload.update,
-      sendRunId: generateUUID(),
-      sendState: reconnectSafeQueuedSendState(state),
-    };
-    const result = owner.admit(state, admission, queued);
-    if (result !== "admitted") {
-      if (result === "unverified" || queued.attachments?.length) {
-        const error = formatChatQueueAdmissionError(result, false);
-        if (result !== "unverified") {
-          owner.keep(
-            state,
-            admission.scope,
-            { ...queued, sendState: "failed", sendError: error },
-            true,
-          );
-        }
-        if (state.sessionKey === sessionKey) {
-          setChatError(state, error);
-        }
+      if (!isCurrent()) {
         return;
       }
-      queued = owner.keep(state, admission.scope, queued, true);
-      storageMode = "memory";
+      await admitCreatedComposerQueue(state, {
+        sessionKey: targetSessionKey,
+        inputs: [
+          {
+            id: generateUUID(),
+            text,
+            attachments: attachments.filter((attachment) => !attachment.workContext),
+            ...captureChatSendContext(state, text, attachments, {
+              sessionKey: targetSessionKey,
+              agentId: resolveUiConversationIdentity(state, targetSessionKey).agentId,
+            }),
+            createdAt: Date.now(),
+            sendState: "submitting",
+          },
+        ],
+        initialRejected: false,
+        isCurrent,
+        complete: () => {},
+        onInvalidate: (listener) =>
+          gateway.subscribe(() => {
+            if (!isCurrent()) {
+              listener();
+            }
+          }),
+      });
+    } catch (error: unknown) {
+      if (isCurrent()) {
+        setChatError(state, formatUiError(error));
+      }
     }
-  } finally {
-    if (queued.sendState === "submitting") {
-      owner.change(
-        state,
-        queued.id,
-        (item) => (item.sendState === "submitting" ? { ...item, sendState: "held" } : item),
-        true,
-      );
-    }
-    owner.admissions.release(queued.id);
-  }
-  state.autoRetryRunId = queued.sendRunId;
-  await deliverChatQueueItem(state, queued, {
-    routingSessionKey: sessionKey,
-    storageMode,
-    userInitiated: true,
-  });
+  };
 }
 
 export async function createCapturedChatSession({
@@ -451,35 +381,19 @@ export async function createCapturedChatSession({
   if (onSessionChange(nextSessionKey) === false) {
     return false;
   }
-  let send: PaneSessionHandoff["send"] = newCommandText
-    ? sendDraftSessionHandoff(newCommandText)
+  const send = newCommandText
+    ? capturedSend
+      ? captureChatSessionSubmission(
+          context.gateway,
+          nextSessionKey,
+          newCommandText,
+          cloneChatAttachmentsForIndependentOwner([
+            ...newCommandAttachments.filter((attachment) => !attachment.workContext),
+            ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
+          ]),
+        )
+      : sendDraftSessionHandoff(nextSessionKey, newCommandText)
     : undefined;
-  if (newCommandText && capturedSend) {
-    const text = newCommandText;
-    const submittedAttachments = cloneChatAttachmentsForIndependentOwner([
-      ...newCommandAttachments.filter((attachment) => !attachment.workContext),
-      ...state.chatAttachments.filter((attachment) => referenceIds.has(attachment.id)),
-    ]);
-    const gateway = context.gateway;
-    const ownsConnection = capturePlacementStartupConnection(gateway, {
-      gatewayUrl: gateway.connection.gatewayUrl,
-      recoveryScope: gateway.snapshot.client?.recoveryScope || undefined,
-    });
-    send = (destination) => {
-      const ownsSubmission = () => ownsConnection() && destination.sessionKey === nextSessionKey;
-      return sendCapturedChatSessionMessage({
-        state: destination,
-        text,
-        submittedAttachments,
-        gateway,
-        isCurrent: ownsSubmission,
-      }).catch((error: unknown) => {
-        if (ownsSubmission()) {
-          setChatError(destination, formatUiError(error));
-        }
-      });
-    };
-  }
   preparePaneSessionHandoff(context, paneId, nextSessionKey, {
     attachments: cloneChatAttachmentsForIndependentOwner([
       ...state.chatAttachments.filter(

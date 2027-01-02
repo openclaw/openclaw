@@ -307,41 +307,14 @@ suite.define(() => {
             await composer.fill("Hello");
             await send.click();
             await bubble("Hello back.").waitFor({ timeout: 60_000 });
-
-            await composer.fill(`/new ${firstMessage}`);
-            await screenshot(page, "chat-1-typed-new-with-text");
-            await submitNewChat(page, send);
-            await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
-            await bubble(firstMessage).waitFor();
-            expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
-            await screenshot(page, "chat-2-text-is-first-message");
-            expect(checklistPrompts().length).toBeGreaterThan(0);
-            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
-
+            const original = encodePngRgba(Buffer.from([200, 120, 40, 255]), 1, 1);
+            const later = encodePngRgba(Buffer.from([20, 83, 45, 255]), 1, 1);
             await pane.locator(".agent-chat__file-input").setInputFiles({
               name: "moving-box.png",
               mimeType: "image/png",
-              buffer: encodePngRgba(Buffer.from([200, 120, 40, 255]), 1, 1),
+              buffer: original,
             });
-            await composer.fill(`/new ${imagePrompt}`);
-            await screenshot(page, "chat-3-typed-new-with-file");
-            const sourcePath = new URL(page.url()).pathname;
-            await submitNewChat(page, send);
-            await pane
-              .locator(".chat-bubble")
-              .getByText(/I can see the image\.|No image arrived\./)
-              .waitFor({ timeout: 30_000 });
-            await screenshot(page, "chat-4-file-sent-with-first-message");
-            expect(await bubble("I can see the image.").count()).toBe(1);
-
-            await page.goBack();
-            await page.waitForURL((url) => url.pathname === sourcePath);
-            await bubble("Checklist ready.").waitFor();
-            await expect.poll(() => composer.inputValue()).toBe("");
-            expect(await pane.locator(".chat-attachment-thumb").count()).toBe(0);
-            await screenshot(page, "chat-5-source-composer-empty");
-            await assertServedUi(page, suite.server.baseUrl);
-
+            const source = new URL(page.url()).pathname;
             const sendCount = sends.length;
             const imageCount = imageInputs.length;
             gate.arm();
@@ -353,31 +326,55 @@ suite.define(() => {
                 const image = new Blob([new Uint8Array(png)], { type: "image/png" });
                 await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
               },
-              [...encodePngRgba(Buffer.from([20, 83, 45, 255]), 1, 1)],
+              [...later],
             );
             await composer.focus();
             await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
             const thumbnails = pane.locator(".chat-attachments-preview .chat-attachment-thumb");
-            await thumbnails.waitFor();
+            await expect.poll(() => thumbnails.count()).toBe(1);
             await screenshot(page, "chat-race-1-create-pending-later-screenshot");
-            const source = new URL(page.url()).pathname;
             releaseCreate();
             await page.waitForURL((url) => url.pathname !== source);
             await expect.poll(() => sends.length, { timeout: 30_000 }).toBe(sendCount + 1);
             await bubble("Checklist ready.").waitFor({ timeout: 30_000 });
-            await screenshot(page, "chat-race-2-create-finished-later-screenshot");
+            await bubble(firstMessage).waitFor();
+            expect(await pane.locator(".chat-bubble").getByText(firstMessage).count()).toBe(1);
             expect(sends.at(-1)?.message).toBe(firstMessage);
-            expect(sends.at(-1)?.attachments ?? []).toEqual([]);
-            expect(imageInputs.slice(imageCount)).toEqual([]);
+            expect(sends.at(-1)?.attachments).toEqual([
+              expect.objectContaining({
+                fileName: "moving-box.png",
+                content: original.toString("base64"),
+              }),
+            ]);
+            expect(imageInputs.slice(imageCount)).toEqual([expect.stringContaining(firstMessage)]);
+            expect(checklistPrompts().filter((input) => input.includes("/new"))).toEqual([]);
             expect(await thumbnails.count()).toBe(1);
-            expect(await composer.inputValue()).toBe("");
-
+            await screenshot(page, "chat-race-2-create-finished-later-screenshot");
+            const destination = new URL(page.url()).pathname;
+            await page.goBack();
+            await page.waitForURL((url) => url.pathname === source);
+            await bubble("Hello back.").waitFor();
+            await expect.poll(() => composer.inputValue()).toBe("");
+            expect(
+              await pane
+                .locator(".chat-attachments-preview")
+                .getByRole("button", { name: /moving-box[.]png/ })
+                .count(),
+            ).toBe(0);
+            await page.goForward();
+            await page.waitForURL((url) => url.pathname === destination);
+            await bubble("Checklist ready.").waitFor();
+            expect(await thumbnails.count()).toBe(1);
             await composer.fill(imagePrompt);
             await send.click();
             await bubble("I can see the image.").waitFor({ timeout: 30_000 });
             expect(sends.slice(sendCount)).toHaveLength(2);
-            expect(imageInputs.slice(imageCount)).toHaveLength(1);
+            expect(sends.at(-1)?.attachments).toEqual([
+              expect.objectContaining({ content: later.toString("base64") }),
+            ]);
+            expect(imageInputs.slice(imageCount)).toHaveLength(2);
             expect(await thumbnails.count()).toBe(0);
+            await assertServedUi(page, suite.server.baseUrl);
             await screenshot(page, "chat-race-3-explicit-send-delivered-screenshot");
           }),
       }),
@@ -461,21 +458,29 @@ suite.define(() => {
               await composer.fill(`/new ${creationFirst}`);
               await send.click();
               const releaseCreate = await gate.created;
-              if (scenario !== "saving") {
+              if (firstOnly && scenario !== "saving") {
                 await composer.fill(creationLaterDraft);
               }
-              if (scenario === "storage") {
-                await page.evaluate(() => {
-                  const writeLocal = localStorage.setItem.bind(localStorage);
-                  const writeSession = sessionStorage.setItem.bind(sessionStorage);
-                  Storage.prototype.setItem = function (key: string, value: string) {
-                    if (key.startsWith("openclaw.control.chatComposer.v4:")) {
-                      throw new DOMException("Synthetic queue quota", "QuotaExceededError");
-                    }
-                    return (this === localStorage ? writeLocal : writeSession)(key, value);
-                  };
-                });
-              }
+              const rejectedWrites =
+                scenario === "storage"
+                  ? await page.evaluateHandle(() => {
+                      let rejected = 0;
+                      const write = Storage.prototype.setItem;
+                      Storage.prototype.setItem = function (key: string, value: string) {
+                        if (key.startsWith("openclaw.control.chatComposer.v4:")) {
+                          rejected++;
+                          throw new DOMException("Synthetic queue quota", "QuotaExceededError");
+                        }
+                        return write.call(this, key, value);
+                      };
+                      return {
+                        count: () => rejected,
+                        restore: () => {
+                          Storage.prototype.setItem = write;
+                        },
+                      };
+                    })
+                  : undefined;
               releaseCreate();
               await page.waitForURL((url) => url.pathname !== source);
               await gate.history;
@@ -521,6 +526,11 @@ suite.define(() => {
                   .poll(order, { timeout: 30_000 })
                   .toEqual(firstOnly ? [creationFirst] : [creationFirst, creationFollowup]);
                 expect(firstImage()).toBe(scenario !== "storage");
+                if (scenario === "storage") {
+                  expect(
+                    await rejectedWrites?.evaluate((control) => control.count()),
+                  ).toBeGreaterThan(0);
+                }
                 expect(
                   gate.sends.filter(
                     (item) =>
@@ -533,6 +543,8 @@ suite.define(() => {
               } finally {
                 await payloads?.evaluate((release) => release());
                 await payloads?.dispose();
+                await rejectedWrites?.evaluate((control) => control.restore());
+                await rejectedWrites?.dispose();
                 gate.release();
               }
             }),
