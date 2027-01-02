@@ -94,6 +94,9 @@ export async function sendQueuedChatMessage(
     ) {
       return failPreparation(t("chat.sendErrors.activeLeafChanged"));
     }
+    if (options?.reviewIsCurrent?.() === false) {
+      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    }
     const refresh = options?.refreshTarget;
     if (refresh && !host.chatLoading && resolveChatRefreshSendLeaf(host, refresh) === undefined) {
       const current = readQueuedMessageById(host, id);

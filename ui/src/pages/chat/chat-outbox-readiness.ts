@@ -246,6 +246,17 @@ export async function retryChatDelivery(
     setChatError(host, t("chat.sendErrors.activeLeafChanged"));
     return;
   }
+  const { sessionKey } = host;
+  const reviewIsCurrent =
+    manualRetry &&
+    review.sessionId &&
+    review.lifecycleRevision !== undefined &&
+    (item.queueMode === "steer" || reviewedLeafEntryId(host) === null)
+      ? () =>
+          host.sessionKey !== sessionKey ||
+          (host.currentSessionId === review.sessionId &&
+            getAcceptedChatRevision(host) === review.lifecycleRevision)
+      : undefined;
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, item.id);
   if (!located) {
@@ -318,6 +329,7 @@ export async function retryChatDelivery(
           storageMode: "memory",
           userInitiated,
           canDispatch,
+          reviewIsCurrent,
         });
         return;
       }
@@ -354,6 +366,7 @@ export async function retryChatDelivery(
         routingSessionKey: host.sessionKey,
         userInitiated,
         canDispatch,
+        reviewIsCurrent,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
     : undefined;

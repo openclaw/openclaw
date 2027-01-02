@@ -4861,6 +4861,52 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each(["steer", "empty"] as const)(
+    "stops a %s Retry when the conversation resets during a settings wait",
+    async (kind) => {
+      const settings = createDeferred<boolean>();
+      const history = (revision: string) => {
+        const loaded = retryHistory(revision, "Previous turn");
+        return kind === "empty"
+          ? {
+              ...loaded,
+              messages: [],
+              sessionInfo: { ...loaded.sessionInfo, activeLeafEntryId: null },
+            }
+          : loaded;
+      };
+      const host = makeChatHost({
+        chatQueue: [
+          queuedMessage("retry", "Written before the reset", {
+            sessionKey: "agent:main",
+            sendRunId: "original",
+            sendAttempts: 1,
+            sendState: "failed",
+            ...(kind === "steer" ? { sessionId: "same-id", queueMode: "steer" } : {}),
+          }),
+        ],
+        pendingSettingsPatches: { "agent:main": settings.promise },
+        requestHandlers: {
+          "chat.startup": history("original"),
+          "chat.history": history("replacement"),
+          "chat.send": (params: unknown) => sendAck(params, "retry", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      await loadChatHistory(host, startupOptions);
+      const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).not.toBe("failed"));
+      await loadChatHistory(host, { deferBranches: true });
+      settings.resolve(true);
+      await retry;
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expectItems(host.chatQueue, { text: "Written before the reset" });
+      expect(host.chatError).toContain("conversation changed");
+      await retryQueuedChatMessage(host, "retry", { source: "user" });
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    },
+  );
+
   it.each([false, true])(
     "keeps Retry on an empty conversation through a settings wait (created: %s)",
     async (created) => {

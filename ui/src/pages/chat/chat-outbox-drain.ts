@@ -84,6 +84,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   refreshTarget?: ChatRefreshSendTarget;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
+  reviewIsCurrent?: () => boolean;
   retryGuard?: RetryGuard;
   offlineAdmission?: { isCurrent: () => boolean };
   expectedLeafEntryId?: string | null;
