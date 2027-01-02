@@ -6,6 +6,7 @@ import {
   type DatabaseEngineSelection,
 } from "../infra/database-engine/context.js";
 import { createDirectoryWatchChannel } from "../infra/directory-watch-host.js";
+import { hasErrnoCode, isErrno } from "../infra/errno.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
@@ -15,6 +16,7 @@ import type { WorkerTaskInput, WorkerTaskOptions } from "../infra/worker-task-po
 import { runOutsideRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
 import type { PluginCaptureResourceRoot } from "../plugins/plugin-capture-native-resource.types.js";
+import { isPluginSourceAcquisitionError } from "../plugins/plugin-instance-error.js";
 import { createPluginSourceAdmissionPublisher } from "../plugins/plugin-source-admission-store.js";
 import type {
   PreparedModelCatalogWorkerTask,
@@ -34,6 +36,17 @@ export type PreparedModelCatalogWorkerData = {
 export const GATEWAY_CATALOG_WORKERS = resolveWorkerPoolSize("singleton");
 const CATALOG_WORKER_RETIREMENT_TIMEOUT_MS = 3_000;
 const CATALOG_WORKER_HEAP_LIMITS = { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 32 };
+
+function isBrokerListenPermissionDenied(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    hasErrnoCode(error, "ERR_SPAWN_BROKER_UNAVAILABLE") &&
+    error.cause instanceof Error &&
+    isErrno(error.cause) &&
+    error.cause.syscall === "listen" &&
+    (error.cause.code === "EPERM" || error.cause.code === "EACCES")
+  );
+}
 
 export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogResult> {
   readonly publishSourceAdmission: ReturnType<typeof createPluginSourceAdmissionPublisher>;
@@ -99,7 +112,7 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
     const result = await super.run(async () => {
       await (this.preparingRoot ??= runOutsideRemoteModelCatalogSnapshot(async () => {
         try {
-          this.captures = await createPluginCaptureOwner(
+          this.captures ??= await createPluginCaptureOwner(
             captureRetainedNativeWorkerSource({ runtimeGeneration: undefined }),
             {
               native() {
@@ -113,6 +126,13 @@ export class CatalogWorkerTaskPool extends WorkerTaskPool<CatalogTask, CatalogRe
             "openclaw-model-catalog-",
           );
         } catch (error) {
+          if (
+            isPluginSourceAcquisitionError(error) ||
+            (!this.captures && isBrokerListenPermissionDenied(error))
+          ) {
+            this.preparingRoot = undefined;
+            throw error;
+          }
           const failure = toErrorObject(error, "Catalog capture preparation failed");
           void this.close(failure).catch(() => undefined);
           throw failure;

@@ -5,12 +5,14 @@ import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { loadPrivateDraftReview } from "./chat-outbox-reload-recovery.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
+import { recordingRunAtClick } from "./chat-recording-run.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
@@ -24,6 +26,7 @@ import { releaseChatMediaResourceOwner } from "./components/chat-message-media.t
 import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
+  retireSessionWorkspaceFileLinks,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
 import { goalEditDrafts } from "./composer-draft.ts";
@@ -381,6 +384,25 @@ export function createChatState<TState extends ChatPageHost>(
       reads,
       readSignal,
       callbacks: {
+        captureRecordingSend: () => {
+          const sessionId = state.currentSessionId;
+          const leaf = state.chatDisplayedLeafEntryId;
+          return sessionId && leaf !== undefined
+            ? {
+                sessionKey: state.sessionKey,
+                sessionId,
+                leaf,
+                activeRunId: recordingRunAtClick(state),
+              }
+            : undefined;
+        },
+        recordingTarget: () => {
+          const sessionId = state.currentSessionId;
+          const leaf = state.chatDisplayedLeafEntryId;
+          return sessionId && leaf !== undefined
+            ? { runId: generateUUID(), sessionId, leaf }
+            : undefined;
+        },
         getAttachments: () => state.chatAttachments,
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {
@@ -702,6 +724,7 @@ export function createChatState<TState extends ChatPageHost>(
       }
       clearSessionWorkspacePreviews(state);
       clearWorkspaceTimer(state.sessionWorkspaceState);
+      retireSessionWorkspaceFileLinks(state.sessionWorkspaceState);
       stopChatRealtimeTalk(state);
       state.resetToolStream?.();
     }

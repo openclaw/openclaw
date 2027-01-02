@@ -220,8 +220,7 @@ extension OpenClawChatComposer {
 
     @ViewBuilder
     private var cleanPhoneModelControls: some View {
-        // The cold catalog reveals the name and its options together; a cached choice is ready now.
-        if !self.viewModel.usesSuggestionComposer, !self.viewModel.isWaitingForComposerModelName {
+        if self.viewModel.showsPhoneModelChip {
             self.cleanInlineModelPicker(compact: false)
                 .frame(maxWidth: .infinity, alignment: .trailing)
         }
@@ -490,6 +489,9 @@ extension OpenClawChatComposer {
     }
 
     private var cleanInlineModelDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerModelMutationAvailable {
             #if os(iOS)
             return String(localized: "You don’t have permission to change the model.")
@@ -508,6 +510,9 @@ extension OpenClawChatComposer {
 
     #if !os(iOS)
     private var cleanInlineEffortDisabledHint: String? {
+        if self.viewModel.composerAccessRefreshing {
+            return String(localized: "Loading chat settings…")
+        }
         if !self.viewModel.composerEffortMutationAvailable {
             return String(localized: "Thinking and Fast controls require operator.write or operator.admin access.")
         }
@@ -597,8 +602,7 @@ private struct CleanComposerModelChipLabel: View {
     let effort: String?
     let speed: ChatSpeedBolt?
     @ScaledMetric(relativeTo: .callout) private var minimumWidth: CGFloat = 64
-    /// One point under the name's size, like the Control UI's trigger mark beside its label.
-    @ScaledMetric(relativeTo: .callout) private var markSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .callout) private var markSlot: CGFloat = 14
     @ScaledMetric(relativeTo: .callout) private var markGap: CGFloat = 5
 
     var body: some View {
@@ -610,7 +614,8 @@ private struct CleanComposerModelChipLabel: View {
                         .renderingMode(.template)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: self.markSize, height: self.markSize)
+                        .frame(width: self.markSlot, height: self.markSlot)
+                        .scaleEffect(1.23)
                         .accessibilityHidden(true)
                 }
                 // One point under the other composer labels, so the name sits back next to the draft.
@@ -628,14 +633,14 @@ private struct CleanComposerModelChipLabel: View {
             }
             if let speed {
                 speed.image.resizable().scaledToFit()
-                    .frame(width: self.markSize, height: self.markSize)
+                    .frame(width: self.markSlot, height: self.markSlot)
                     .accessibilityHidden(true)
             }
         }
         .foregroundStyle(CleanChatComposerMetrics.footerInk)
         .padding(.trailing, 1)
         .frame(
-            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSize + self.markGap),
+            minWidth: self.minimumWidth + (self.markAsset == nil ? 0 : self.markSlot + self.markGap),
             minHeight: CleanChatComposerMetrics.controlTouchSize)
         .contentShape(Rectangle())
     }

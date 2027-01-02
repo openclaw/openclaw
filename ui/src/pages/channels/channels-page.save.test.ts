@@ -297,6 +297,53 @@ describe("ChannelsPage save against a file changed elsewhere", () => {
       expect(patches()).toHaveLength(1);
     },
   );
+
+  async function loseSave() {
+    const held = createDeferred<never>();
+    const opened = await openTelegram({ patch: () => held.promise });
+    const patch = vi.spyOn(opened.source.runtimeConfig, "patchFromSnapshot");
+    await choose(opened.page, "DM policy", "Pairing");
+    findButton(opened.page, ".channels-detail .btn.primary").click();
+    await waitForSolid(() => expect(opened.patches()).toHaveLength(1));
+    opened.gateway.emit({ phase: "reconnecting" });
+    held.reject(new Error("gateway closed"));
+    await settle();
+    return { ...opened, saved: () => patch.mock.results[0]!.value };
+  }
+
+  it("claims nothing about a lost Save while offline and confirms it after reconnecting", async () => {
+    const { page, gateway, setFile, saved } = await loseSave();
+    await setFile(telegram({ ...before.channels.telegram, dmPolicy: "pairing" }), "h1");
+    gateway.emit({ phase: "offline" });
+    await expect(saved()).resolves.toBe(false);
+    await settle();
+    expect(alertText(page)).toBe("Disconnected while saving. Reconnect to check your changes.");
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() =>
+      expect(text(page, ".channels-detail__footer .channels-detail__status")).toBe("Saved"),
+    );
+    expect(alertText(page)).toBeNull();
+  });
+
+  it("says a lost Save wasn't saved after one valid read", async () => {
+    const { page, gateway, request } = await loseSave();
+    request.mockClear();
+    const refresh = vi.spyOn(sources.at(-1)!.runtimeConfig, "refresh");
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() =>
+      expect(alertText(page)).toBe("Couldn’t save your changes. Save again."),
+    );
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("shows nothing about a lost Save whose edits were discarded meanwhile", async () => {
+    const { page, gateway, source } = await loseSave();
+    source.channels.discardConfigEdits("telegram");
+    await settle();
+    gateway.emit({ phase: "connected" });
+    await waitForSolid(() => expect(source.runtimeConfig.state.configSnapshot?.hash).toBe("h0"));
+    await waitForSolid(() => expect(alertText(page)).toBeNull());
+  });
 });
 
 describe("ChannelsPage channel links", () => {

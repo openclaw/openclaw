@@ -63,6 +63,25 @@ async function fireTimers(calls = 1) {
   expect(runReview).toHaveBeenCalledTimes(calls);
 }
 
+it("skips scheduling deferred experience reviews for runs with a jobId (cron/HTTP hooks on ordinary keys)", () => {
+  turn(10, {
+    ctx: {
+      runId: "webhook-source",
+      jobId: "hook-job-1",
+      sessionKey: source.sessionKey,
+      workspaceDir: "/workspace",
+      modelProviderId: "openai",
+      modelId: "gpt-test",
+      toolNames: ["read", "skill_workshop"],
+      agentId: "main",
+      trigger: "event",
+      readOnly: false,
+    },
+  });
+  expect(vi.getTimerCount()).toBe(0);
+  expect(runReview).not.toHaveBeenCalled();
+});
+
 it.each([true, false, undefined])(
   "retains a finished turn's read-only restriction (%s)",
   async (readOnly) => {

@@ -3,6 +3,7 @@ import { onSettled, Show, untrack } from "solid-js";
 import { formatDocumentTitle, isSettingsTakeover, pageTitleForRoute } from "../app-navigation.ts";
 import { isSessionRouteId, navigationUsesSessionRoster } from "../app-route-paths.ts";
 import type { RouteId } from "../app-routes.ts";
+import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import "../components/app-topbar-solid.tsx";
 import "../components/assistant-panel-solid.tsx";
 import type { AppSidebarElement } from "../components/app-sidebar.tsx";
@@ -13,6 +14,7 @@ import { askBrandLabel } from "../components/theme-brand-label.ts";
 import { normalizeAgentLabel } from "../lib/agents/display.ts";
 import { createIdleImport } from "../lib/idle-import.ts";
 import { subscribeI18n } from "../lib/reactive/i18n.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import {
   isUiGlobalSessionKey,
@@ -147,13 +149,22 @@ export class ShellOwner
 
   get initialConnectionPending(): boolean {
     const runtime = this.runtime;
-    return Boolean(
-      runtime &&
-      this.routeState.routeId === undefined &&
-      !isNativeEmbedHost() &&
-      !runtime.warmBoot &&
-      !gatewayPresentationScope(runtime.context.gateway).readyOnce &&
-      runtime.context.gateway.snapshot.phase !== "connected",
+    if (
+      !runtime ||
+      this.routeState.routeId !== undefined ||
+      isNativeEmbedHost() ||
+      runtime.warmBoot
+    ) {
+      return false;
+    }
+    const { gateway, basePath } = runtime.context;
+    const { phase, lastError } = gateway.snapshot;
+    return (
+      phase !== "connected" &&
+      !gatewayPresentationScope(gateway).readyOnce &&
+      (phase !== "connecting" ||
+        lastError !== null ||
+        sessionRefFromPath(location.pathname, basePath)?.namespace !== "chat")
     );
   }
 
@@ -274,16 +285,53 @@ export class ShellOwner
           .catch(() => undefined);
         void this.shellGateway.reconcileServerUiPrefs(context.runtimeConfig);
       });
+      const cancelDraftFocus = () => {
+        context.newSessionFocus = undefined;
+      };
       const updateRoute = () => {
-        const next = selectShellRouteState(runtime.router.getState());
+        const state = runtime.router.getState();
+        const next = selectShellRouteState(state);
+        const destination = state.pendingMatches[0] ?? state.matches[0];
+        if (
+          destination?.routeId !== "new-session" ||
+          (typeof context.newSessionFocus === "object" &&
+            context.newSessionFocus.composerSearch !== destination.location.search) ||
+          destination.status === "error" ||
+          destination.status === "notFound"
+        ) {
+          cancelDraftFocus();
+        }
         if (!equalShellRouteState(this.routeState, next)) {
+          if (
+            next.routeId === "new-session" &&
+            !next.routeFailed &&
+            next.routeId !== this.routeState.routeId &&
+            this.routeState.committedRouteId &&
+            !this.navDrawerOpen &&
+            activeElement(this.element) !== document.body
+          ) {
+            context.newSessionFocus ??= () => {
+              if (
+                !this.navDrawerOpen &&
+                !document.openClawModalLayers?.size &&
+                activeElement(this.element) === document.body
+              ) {
+                this.shellChrome.restoreFocusTo(this.contentElement);
+              }
+            };
+          }
           this.shellNavigation.updateRouteState(next);
         } else if (this.routeState.sessionUrlPending !== next.sessionUrlPending) {
           this.routeState = next;
           this.shellNavigation.synchronizeSessionUrl();
         }
       };
-      this.cleanups.push(runtime.router.subscribe(updateRoute));
+      this.cleanups.push(
+        cancelDraftFocus,
+        runtime.router.subscribe(updateRoute),
+        listen(document, "focusin", cancelDraftFocus, { capture: true }),
+        listen(this.element, "click", cancelDraftFocus, { capture: true }),
+      );
       this.shellNavigation.updateRouteState(selectShellRouteState(runtime.router.getState()));
       for (const source of [context.plugins, context.agentIdentity, context.nativeDeviceSettings]) {
         if (source) {

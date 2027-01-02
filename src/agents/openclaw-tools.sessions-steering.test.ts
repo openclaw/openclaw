@@ -268,7 +268,7 @@ it("tells the sender when a busy CLI worker has not read its correction yet", as
       status: "accepted",
       targetDisposition: "steered",
       sessionKey: workerKey,
-      note: expect.stringContaining("not confirmed as read yet"),
+      note: expect.stringContaining("not read yet"),
     });
     expect(Value.Check(tool.outputSchema!, details)).toBe(true);
     expect(userEntries(scope, dir)).toHaveLength(0);
@@ -513,6 +513,58 @@ it.each([
       await Promise.allSettled(pending);
       clearAgentRunContext(runId);
     }
+  },
+);
+
+it.each([
+  { sender: "guarded", target: "guarded", sent: "guarded" },
+  { sender: "guarded", target: "read-only", sent: "guarded" },
+  { sender: "full", target: "guarded", sent: undefined },
+] as const)(
+  "sends a $sender sender's mode along to a $target target that isn't broader",
+  async ({ sender, target, sent }) => {
+    const targetKey = "agent:leasing-ops:dashboard:waiting-target";
+    const {
+      scope: { storePath },
+      testConfig,
+    } = await steeringFixture(targetKey, false, 1);
+    await upsertSessionEntryCore(
+      { agentId: "re-portal", sessionKey: requesterKey, storePath },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    await upsertSessionEntryCore(
+      { agentId: "leasing-ops", sessionKey: targetKey, storePath },
+      { permissionMode: target },
+    );
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "waiting-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "telegram",
+      callGateway: callGatewayMock,
+      config: testConfig,
+      sessionPermissionPolicy: { root: "/workspace", mode: sender },
+    });
+    const caller = createSessionsSendTestCaller(requesterKey);
+    await withGatewayToolCallerIdentity(
+      { ...caller, requesterOrigin: { ...caller.requesterOrigin, senderId: "bob" } },
+      () =>
+        tool.execute("waiting-send", {
+          mode: "followup",
+          sessionKey: targetKey,
+          message: "clean up the build directory",
+          timeoutSeconds: 0,
+        }),
+    );
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    expect(admissions).toHaveLength(1);
+    const request = admissions[0]?.[0] as {
+      params: { message: string };
+      agentToolCaller?: { senderPermissionMode?: string };
+    };
+    expect(request.agentToolCaller?.senderPermissionMode).toBe(sent);
+    expect(request.params.message).not.toContain("which runs in");
   },
 );
 

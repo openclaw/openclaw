@@ -182,18 +182,26 @@ extension OpenClawChatViewModel {
             return nil
         }
         guard self.isCurrentSession(session) else { return nil }
-        return OpenClawChatModelSignInContext(
-            agentID: context.agentID,
-            canRemoveSignIn: context.canRemoveSignIn,
-            canStartSignIn: context.canStartSignIn,
-            canSetAPIKey: context.canSetAPIKey,
-            canCheckConnection: context.canCheckConnection,
-            request: context.request,
-            isCurrent: { [weak self] in
-                guard let self, self.isCurrentSession(session) else { return false }
-                let current = await context.isCurrent()
-                return current && self.isCurrentSession(session)
-            })
+        return self.modelSignInContext(context, in: session)
+    }
+
+    private func modelSignInContext(
+        _ context: OpenClawChatModelSignInContext,
+        in session: SessionSnapshot) -> OpenClawChatModelSignInContext
+    {
+        var bound = context
+        bound.isCurrent = { [weak self] in
+            guard let self, self.isCurrentSession(session) else { return false }
+            let current = await context.isCurrent()
+            return current && self.isCurrentSession(session)
+        }
+        bound.reconnect = { [weak self] in
+            let next = await context.reconnect()
+            guard let self, self.isCurrentSession(session) else { return .replaced }
+            guard case let .ready(context) = next else { return next }
+            return .ready(self.modelSignInContext(context, in: session))
+        }
+        return bound
     }
 
     public func refreshModelSignIn() async {
@@ -533,9 +541,16 @@ extension OpenClawChatViewModel {
         guard let resolvedID else { return "Default" }
         #endif
         guard let choice = self.modelChoice(modelID: resolvedID, provider: nil) else {
-            return resolvedID.split(separator: "/").last.map(String.init) ?? resolvedID
+            #if os(iOS)
+            let ref = self.composerInlineModelRef
+            return ChatModelDisplayName.name(
+                ref?.modelID ?? resolvedID, provider: ref?.provider, choices: self.modelChoices)
+            #else
+            return ChatModelDisplayName.bareID(resolvedID)
+            #endif
         }
-        return Self.shortModelLabel(name: choice.name, provider: choice.provider, modelID: choice.modelID)
+        return Self.shortModelLabel(
+            name: choice.name, provider: choice.provider, modelID: choice.modelID, choices: self.modelChoices)
     }
 
     #if os(iOS)
@@ -554,14 +569,18 @@ extension OpenClawChatViewModel {
     }
     #endif
 
-    /// Catalog name without a repeated provider, like web `formatModelLabel`
-    /// (ui/src/pages/chat/components/chat-model-picker-options.ts:92-110, provider-icon-data.ts:174-180).
-    /// Catalog rows without a real name fall back to the bare model id.
-    nonisolated static func shortModelLabel(name: String, provider: String, modelID: String) -> String {
-        let bareID = modelID.split(separator: "/").last.map(String.init) ?? modelID
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != modelID, trimmed != bareID, trimmed != "\(provider)/\(bareID)" else {
-            return bareID
+    nonisolated static func shortModelLabel(
+        name: String,
+        provider: String,
+        modelID: String,
+        choices: [OpenClawChatModelChoice]) -> String
+    {
+        guard let trimmed = ChatModelDisplayName.catalogName(name, id: modelID, provider: provider) else {
+            #if os(iOS)
+            return ChatModelDisplayName.name(modelID, provider: provider, choices: choices)
+            #else
+            return ChatModelDisplayName.bareID(modelID)
+            #endif
         }
         let providerLabel = provider
             .split(whereSeparator: { $0 == "-" || $0 == "_" })

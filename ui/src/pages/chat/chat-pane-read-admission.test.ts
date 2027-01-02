@@ -22,7 +22,7 @@ afterEach(() => {
   resetTranscriptTestDom();
 });
 
-it.each(["visible", "hidden document", "reconnect history", "rejected acknowledgement"])(
+it.each(["visible", "hidden document", "hidden failure", "reconnect history", "rejected"])(
   "settles an automatic read with newer activity: %s",
   async (settlement) => {
     const key = "agent:main:read-admission";
@@ -66,8 +66,14 @@ it.each(["visible", "hidden document", "reconnect history", "rejected acknowledg
       await pane.updateComplete;
       await vi.advanceTimersByTimeAsync(32);
       expect(getChatHistoryLoadState(pane.state).phase).toBe("committed");
+      const failed = settlement === "hidden failure";
       const publish = (updatedAt: number) => {
-        rows[0] = { ...rows[0], updatedAt, unread: true };
+        rows[0] = {
+          ...rows[0],
+          updatedAt,
+          unread: true,
+          ...(failed ? { status: updatedAt === 20 ? "failed" : "done", endedAt: updatedAt } : {}),
+        };
         emitGatewayEvent("sessions.changed", {
           sessionKey: key,
           agentId: "main",
@@ -83,9 +89,11 @@ it.each(["visible", "hidden document", "reconnect history", "rejected acknowledg
       if (firstPatch?.type !== "return") {
         throw new Error("Expected the automatic acknowledgement promise");
       }
-      publish(40);
+      if (!failed) {
+        publish(40);
+      }
       expect(acknowledgements).toBe(1);
-      if (settlement === "hidden document") {
+      if (failed || settlement === "hidden document") {
         visibility.mockReturnValue("hidden");
         document.dispatchEvent(new Event("visibilitychange"));
       } else if (settlement === "reconnect history") {
@@ -97,7 +105,7 @@ it.each(["visible", "hidden document", "reconnect history", "rejected acknowledg
         expect(getChatHistoryLoadState(pane.state).phase).toBe("in-flight");
       }
       expect(acknowledgements).toBe(1);
-      if (settlement === "rejected acknowledgement") {
+      if (settlement === "rejected") {
         firstAck.reject(
           gatewayRequestError("UNAVAILABLE", "Synthetic acknowledgement rejection", {
             retryable: true,
@@ -111,6 +119,10 @@ it.each(["visible", "hidden document", "reconnect history", "rejected acknowledg
       }
       firstAck.resolve(receipt);
       await expect(firstPatch.value).resolves.toMatchObject({ ok: true });
+      if (failed) {
+        expect(sessions.state.result?.sessions[0]?.unread).toBe(false);
+        publish(40);
+      }
       if (settlement === "visible") {
         expect(acknowledgements).toBe(2);
         expect(sessions.state.result?.sessions[0]?.unread).toBe(false);
@@ -118,7 +130,7 @@ it.each(["visible", "hidden document", "reconnect history", "rejected acknowledg
       }
       expect(acknowledgements).toBe(1);
       expect(sessions.state.result?.sessions[0]?.unread).toBe(true);
-      if (settlement === "hidden document") {
+      if (failed || settlement === "hidden document") {
         visibility.mockReturnValue("visible");
         document.dispatchEvent(new Event("visibilitychange"));
       } else {

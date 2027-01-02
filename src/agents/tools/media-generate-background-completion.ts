@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { retryAsync } from "@openclaw/retry";
 import { getRuntimeConfig } from "../../config/config.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -12,8 +13,10 @@ import {
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions/transcript.js";
 import type { AgentRunRequest } from "../../gateway/server-methods/agent-request-types.js";
 import type { GatewayContextResolver } from "../../gateway/server-methods/types.js";
+import type { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
 import { readLocalFileSafely } from "../../infra/fs-safe.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { stageQueuePayloadMedia } from "../../infra/outbound/delivery-queue-media-spool.js";
 import { cancelDeliveryQueueMediaRetention } from "../../infra/outbound/delivery-queue-media-staging.js";
 import {
@@ -48,6 +51,7 @@ import {
 } from "../media-generation-activity.js";
 import type { RequesterOrigin } from "../requester-origin.js";
 import { deliverSubagentAnnouncement } from "../subagents/announce/subagent-announce-delivery.js";
+import type { SubagentAnnounceDeliveryResult } from "../subagents/announce/subagent-announce-dispatch.js";
 import {
   resolveBoundCompletionOrigin,
   resolveGeneratedMediaSessionDeliveryRoute,
@@ -74,6 +78,10 @@ export type MediaGenerationTaskHandle = {
   requesterTranscript?: SessionTranscriptTargetBinding & { lifecycleRevision: string | null };
   requesterSettlement?: Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
+  requester?: Pick<
+    NonNullable<Awaited<ReturnType<typeof captureOperatorToolGatewayContinuationContext>>>,
+    "release" | "runWithRequester"
+  >;
   taskLabel: string;
 };
 
@@ -126,20 +134,12 @@ export async function readCurrentMediaGenerationRequester(handle: MediaGeneratio
   return isMediaGenerationSourceCurrent(handle) ? entry : undefined;
 }
 
-export async function retainBlockedMediaCompletion(params: {
-  handle: MediaGenerationTaskHandle | null;
-  terminalResult: RequiredCompletionTerminalResult | undefined;
-  attachments?: AgentGeneratedAttachment[];
-  mediaUrls?: string[];
-}): Promise<void> {
-  const handle = params.handle;
-  const target = handle?.requesterTranscript;
-  if (
-    !handle ||
-    !target ||
-    params.terminalResult?.terminalOutcome !== "blocked" ||
-    hasMediaGenerationCustodyObligation(handle)
-  ) {
+async function retainInOriginalSession(
+  handle: MediaGenerationTaskHandle,
+  message: { idempotencyKey: string; text: string; mediaUrls?: string[] },
+): Promise<void> {
+  const target = handle.requesterTranscript;
+  if (!target) {
     return;
   }
   const assertCurrent = () => {
@@ -154,8 +154,32 @@ export async function retainBlockedMediaCompletion(params: {
     storePath: target.storePath,
     expectedSessionId: target.sessionId,
     expectedLifecycleRevision: target.lifecycleRevision,
-    idempotencyKey: `media-completion-retained:${handle.runId}`,
     assertCurrent,
+    ...message,
+  });
+  if (!result.ok) {
+    throw new Error(
+      `Could not retain the generation result in the original session: ${result.reason}`,
+    );
+  }
+}
+
+export async function retainBlockedMediaCompletion(params: {
+  handle: MediaGenerationTaskHandle | null;
+  terminalResult: RequiredCompletionTerminalResult | undefined;
+  attachments?: AgentGeneratedAttachment[];
+  mediaUrls?: string[];
+}): Promise<void> {
+  const handle = params.handle;
+  if (
+    !handle ||
+    params.terminalResult?.terminalOutcome !== "blocked" ||
+    hasMediaGenerationCustodyObligation(handle)
+  ) {
+    return;
+  }
+  await retainInOriginalSession(handle, {
+    idempotencyKey: `media-completion-retained:${handle.runId}`,
     text: "Generated media is ready, but completion delivery was not confirmed. The saved media is retained here.",
     mediaUrls: Array.from(
       new Set([
@@ -164,8 +188,17 @@ export async function retainBlockedMediaCompletion(params: {
       ]),
     ),
   });
-  if (!result.ok) {
-    throw new Error(`Could not retain generated media in the original session: ${result.reason}`);
+}
+
+export async function retainFailedMediaNotice(
+  handle: MediaGenerationTaskHandle,
+  toolName: string,
+): Promise<void> {
+  if (!handle.acceptedOperation.superseded) {
+    await retainInOriginalSession(handle, {
+      idempotencyKey: `media-failure-retained:${handle.runId}`,
+      text: `${toolName} failed: no finished file arrived.`,
+    });
   }
 }
 
@@ -575,7 +608,58 @@ async function wakeMediaGenerationTaskCompletionOnce(
   }
   const completionOrigin = threadOrigin ?? handle.requesterOrigin;
   const sourceSessionKey = `${params.toolName}:${handle.taskId}`;
+  const requester = handle.requester;
+  let accepted = false;
+  let refusal: unknown;
   const announcement = {
+    ...(requester
+      ? {
+          onAccepted: () => {
+            accepted = true;
+          },
+          onDeliveryError: (error: unknown) => {
+            refusal = error;
+          },
+          runTurn: async (
+            run: () => Promise<SubagentAnnounceDeliveryResult>,
+            filesSent: boolean,
+          ) => {
+            let failure: unknown;
+            try {
+              const result = await retryAsync(
+                async () => {
+                  refusal = undefined;
+                  const reply = await requester.runWithRequester(run, handle.requesterAgentId);
+                  if (!accepted && !reply.delivered && isOperatorAuthorityUnavailable(refusal)) {
+                    throw refusal;
+                  }
+                  return reply;
+                },
+                {
+                  attempts: 12,
+                  minDelayMs: 250,
+                  maxDelayMs: 10_000,
+                  shouldRetry: isOperatorAuthorityUnavailable,
+                },
+              );
+              if (!filesSent || result.delivered || result.path === "queued") {
+                return result;
+              }
+              failure = result.error;
+            } catch (error) {
+              if (!filesSent) {
+                throw error;
+              }
+              failure = error;
+            }
+            log.warn("Generated media was sent, but the reply to it did not run", {
+              taskId: handle.taskId,
+              error: failure,
+            });
+            return { delivered: true, path: "none" as const };
+          },
+        }
+      : {}),
     isSourceSessionAdmissionAllowed: isSourceCurrent,
     isSourceSessionEffectsAllowed: isSourceCurrent,
     requesterSessionKey: handle.requesterSessionKey,

@@ -12,6 +12,7 @@ import type { QuestionPrompt } from "../../../app/question-prompt.ts";
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import type { SessionProgressCardRefreshAction } from "../../../components/session-progress-card.ts";
 import type {
+  RecordingSendTarget,
   ChatGoalActionHandler,
   ChatGoalDraft,
   ChatGoalDraftMode,
@@ -33,10 +34,12 @@ import type { PaneOutboxRecovery } from "../chat-outbox-recovery.tsx";
 import type { ChatPaneModelControl } from "../chat-pane-model-control.tsx";
 import type { ChatRealtimeView } from "../chat-realtime.ts";
 import type { ChatRunStartupStatus } from "../chat-run-startup.ts";
+import type { ChatQueueControlHost } from "../chat-send-contract.ts";
 import type { ChatSessionStateSnapshot } from "../chat-session-state-snapshot.ts";
 import type { ComposerDictationOwner } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import type { ChatInputHistoryKeyInput } from "../input-history.ts";
+import type { QueuedMessageEdit } from "../queued-message-edit.ts";
 import type { ChatRunUiStatus } from "../run-lifecycle.ts";
 import type { CompactionStatus, FallbackStatus } from "../tool-stream-contract.ts";
 import type { ChatActivityPillsProps } from "./chat-activity-pills-types.ts";
@@ -50,11 +53,13 @@ import type {
 import type { ChatComposerCapabilityMenuSource } from "./chat-composer-plus-menu.types.ts";
 import type { SkillMenu, SkillMenuHost } from "./chat-composer-skill-menu-state.ts";
 import type { SlashMenu } from "./chat-composer-slash-menu-state.ts";
+import type { ChatViewer } from "./chat-message-sender.ts";
 import type { ChatPermissionPickerProps } from "./chat-permission-picker.tsx";
 import type { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 type ChatQueuedEditProps = {
   editingId: string | null;
+  blocked?: boolean;
   editingText?: string;
   editingMentions?: readonly HumanMention[];
   source?: ChatQueueItem;
@@ -62,6 +67,23 @@ type ChatQueuedEditProps = {
   onEditChange?: (text: string, mentions?: readonly HumanMention[]) => void;
   onEditSubmit?: () => void;
   onCancel: () => void;
+};
+
+export type ChatQueueControls<Edit = ChatQueuedEditProps> = {
+  onQueueCopy?: (id: string) => void;
+  onQueueResume?: () => void | Promise<void>;
+  onQueueClear?: () => void;
+  queuedEdit?: Edit;
+};
+
+type ChatQueueBinding = Pick<ChatQueuedEditProps, "editingId" | "source"> & {
+  bind: (
+    controls: (
+      state: ChatQueueControlHost,
+      edit: QueuedMessageEdit | null,
+      blocked: boolean,
+    ) => ChatQueueControls,
+  ) => ChatQueueControls;
 };
 
 type ChatMobileActivities = {
@@ -140,6 +162,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   runError?: ChatRunError | null;
   sending: boolean;
   canAbort?: boolean;
+  stopping?: boolean;
   runStatus?: ChatRunUiStatus | null;
   startupStatus?: ChatRunStartupStatus | null;
   waitingApproval?: boolean;
@@ -156,6 +179,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   gatewayQuestionSources?: ReadonlyMap<string, string>;
   stream: string | null;
   queue: ChatQueueItem[];
+  outboxAdvancing?: boolean;
   draft: string;
   draftSource?: ComposerDraftSource;
   composerPredictions?: {
@@ -191,8 +215,11 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   attachmentReadRevision?: number;
   getPendingAttachmentReads?: () => number;
   replyTarget?: ChatReplyTarget | null;
+  channelAvatar?: import("../../../lib/chat/channel-sender-avatar.ts").ChannelSenderAvatarSource;
   userId?: ReplyAuthorProps["userId"];
   userName?: ReplyAuthorProps["userName"];
+  userAvatar?: ChatViewer["userAvatar"];
+  ownerChannelSenders?: ChatViewer["ownerChannelSenders"];
   assistantAvatar?: ReplyAuthorProps["assistantAvatar"];
   assistantAvatarUrl?: ReplyAuthorProps["assistantAvatarUrl"];
   assistantAvatarSource?: ReplyAuthorProps["assistantAvatarSource"];
@@ -227,6 +254,7 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onSend: (
     followUpModeOverride?: ChatFollowUpMode,
     submissionAction?: Event,
+    recordingSend?: RecordingSendTarget,
   ) => void | Promise<boolean | void>;
   onToggleRealtimeTalk?: () => void;
   onToggleRealtimeCamera?: () => void;
@@ -237,16 +265,14 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onAbort?: () => void;
   onCancelScheduledRetry?: () => void;
   onQueueRemove: (id: string) => void;
-  onQueueCopy?: (id: string) => void;
   onQueueRetry?: (id: string) => void;
   onQueueSteer?: (id: string) => void;
   onQueueMove?: (id: string, targetId: string) => void;
   pausedQueueIds?: ReadonlySet<string>;
-  onQueueResume?: () => void;
+  hiddenPausedCount?: number;
   providerPaused?: boolean;
-  onQueueClear?: () => void;
   displayQueue?: ChatQueueDisplayItem[];
-  queuedEdit?: ChatQueuedEditProps;
+  onSteerNow?: (runId: string) => void;
   onClearReply?: () => void;
   goalPending?: ChatGoalPending;
   goalResumeBusy?: boolean;
@@ -259,7 +285,8 @@ export type ChatComposerProps = ChatAttachmentControlsProps & {
   onGatewayQuestionSubmit?: (id: string, answers: Record<string, string[]>) => void | Promise<void>;
   onGatewayQuestionSkip?: (id: string) => void | Promise<void>;
 } & ChatSessionProgressProps &
-  Partial<ChatRealtimeView>;
+  Partial<ChatRealtimeView> &
+  ChatQueueControls<ChatQueuedEditProps | ChatQueueBinding>;
 
 type ScopedComposerDraft = {
   key: string;

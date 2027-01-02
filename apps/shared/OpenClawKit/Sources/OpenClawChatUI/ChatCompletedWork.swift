@@ -36,7 +36,7 @@ extension ChatTranscriptRow {
         activeRunIDs: Set<String> = []) -> [Self]
     {
         rows.compactMap { row in
-            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyProgressUpdates
+            guard case var .message(message) = row, !row.startsTurn, message.recordsOnlyHiddenCalls
             else { return row }
             // A row that ended its run or resumed the turn still bounds the work on each side of it.
             if !message.endsRunInFailure, !message.resumesProjectedTurn,
@@ -56,6 +56,9 @@ extension ChatTranscriptRow {
     static func collapseCompletedWork(
         _ rows: [Self],
         runWorking: Bool,
+        isMessageVisible: (OpenClawChatMessage) -> Bool = {
+            OpenClawChatDisplayOptions.assistantTrace.isMessageVisible($0, activeRunIDs: [])
+        },
         activeRunIDs: Set<String> = [],
         searchActive: Bool = false,
         liveToolRunIDs: Set<String> = [],
@@ -68,7 +71,7 @@ extension ChatTranscriptRow {
             case let .message(message): message.recordsWork || message.isNestedToolActivity
             case .completedWork: true
             #if os(iOS)
-            case .pluginViews: false
+            case .pluginViews, .sentMessages: false
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: false
             }
@@ -108,7 +111,6 @@ extension ChatTranscriptRow {
         }
 
         return turns.enumerated().flatMap { index, turn -> [Self] in
-            let isFenced = ownership.fenced[index]
             // A handoff's closing line describes the whole request, not one run's work. Only OpenAI
             // models mark what they say between tool calls, so only their turns fold; every other
             // model's text stays where it was said (web isOpenAIWorkSegment, chat-turn-presentation.ts:219-243).
@@ -132,24 +134,28 @@ extension ChatTranscriptRow {
                     }
                     return Self.coalescingActivityRuns(
                         parts,
+                        isMessageVisible: isMessageVisible,
                         finished: false,
                         liveToolRunIDs: liveToolRunIDs,
-                        narratedRunID: narratedRunID,
+                        narratedRunID: index == turns.count - 1 ? narratedRunID : nil,
                         untaggedRunID: untaggedRunID,
                         onNarratedStretch: onNarratedStretch)
                 }
-                if isFenced, !liveTurns.contains(index), turn.last?.workMessage?.isFinalReply == true,
-                   terminalReplies[index] != nil || turn
-                       .contains(where: { $0.workMessage?.resumesProjectedTurn == true })
-                {
-                    // A nested turn outside an OpenAI work fold may still have consecutive, linked operations.
-                    return Self.coalescingActivityRuns(turn)
-                }
+                // Text saved beside tool calls keeps its own row; the calls group with the work after it
+                // (web coalesceToolActivityMessages, chat-tool-activity-coalesce.ts).
+                return Self.coalescingActivityRuns(turn.flatMap { row -> [Self] in
+                    guard case let .message(message) = row, !row.startsTurn,
+                          message.content.contains(where: { $0.isToolCall || $0.isToolResult })
+                    else { return [row] }
+                    return message.workPresentationParts.map(Self.message)
+                }, isMessageVisible: isMessageVisible)
+                #else
+                return Self.coalescingActivityRuns(
+                    turn, isMessageVisible: isMessageVisible, finished: !liveTurns.contains(index))
                 #endif
-                return isFenced ? turn : Self.coalescingActivityRuns(turn, finished: !liveTurns.contains(index))
             }
             let continuationID = continuations[index].flatMap { turns[$0].first?.id }
-            if isFenced {
+            if ownership.fenced[index] {
                 return Self.foldingNestedWork(
                     in: turn,
                     finalIndex: finalIndexes[index],
@@ -161,7 +167,7 @@ extension ChatTranscriptRow {
                 in: turn,
                 finalIndex: finalIndexes[index],
                 continuationID: continuationID,
-                runDurations: runDurations))
+                runDurations: runDurations), isMessageVisible: isMessageVisible)
         }
     }
 
@@ -170,6 +176,7 @@ extension ChatTranscriptRow {
     /// run (web coalesceActivityRuns and isActivityGroup, chat-turn-presentation.ts:494-582).
     static func coalescingActivityRuns(
         _ rows: [Self],
+        isMessageVisible: (OpenClawChatMessage) -> Bool = { _ in true },
         finished: Bool = true,
         liveToolRunIDs: Set<String> = [],
         narratedRunID: String? = nil,
@@ -184,11 +191,12 @@ extension ChatTranscriptRow {
         #if os(iOS)
         var parentCalls = Set<String>()
         var groupingLaunches = false
+        // Once finished, a nested call groups by its run: the dispatcher that made it has no row of its own.
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
             message.isActivityRow || (message.isNestedToolActivity &&
                 (runID(message).map(liveToolRunIDs.contains) == true ||
-                    (message.workRunID != nil && message.content
-                        .contains { $0.parentToolCallId.map(parentCalls.contains) == true })))
+                    (message.workRunID != nil && (finished || message.content
+                            .contains { $0.parentToolCallId.map(parentCalls.contains) == true }))))
         }
         #else
         func isActivity(_ message: OpenClawChatMessage) -> Bool {
@@ -224,6 +232,15 @@ extension ChatTranscriptRow {
                 isActivityRun: true)))
         }
         for row in rows {
+            if !run.isEmpty, case let .message(message) = row, message.role == "assistant", !row.startsTurn,
+               !message.endsRunInFailure, !message.resumesProjectedTurn, !message.content.isEmpty,
+               message.content.allSatisfy({ block in
+                   block.type?.lowercased() == "thinking" ||
+                       ChatMessageVisibleText.isVisibleContentType(block.type, role: message.role)
+               }), !isMessageVisible(message)
+            {
+                continue
+            }
             #if os(iOS)
             if case let .message(message) = row, !row.startsTurn, message.isActivityRow,
                message.recordsSessionLaunch
@@ -240,15 +257,6 @@ extension ChatTranscriptRow {
                 }
             }
             if groupingLaunches { flush() }
-            // Some CLI histories retain a thinking signature without any reasoning to display.
-            // No visible reasoning separates the surrounding operations in a live run either.
-            if !row.startsTurn, case let .message(message) = row, message.role == "assistant",
-               finished || runID(message).map(liveToolRunIDs.contains) == true,
-               !message.endsRunInFailure, !message.content.isEmpty,
-               message.content.allSatisfy({ $0.type?.lowercased() == "thinking" && ($0.thinking ?? "").isEmpty })
-            {
-                continue
-            }
             #endif
             // A row that starts a turn keeps its own place so turn ownership stays visible; a
             // launch or a permission refusal stays its own row and bounds the logs around it, live or finished.
@@ -358,8 +366,8 @@ extension ChatTranscriptRow {
             // Only a later answer can put a failed result inside completed work (web :420-428).
             let canFold = (finalIndex.map { cursor < $0 } ?? true) ||
                 (!source.hasUnresolvedWork && !source.endsRunInFailure)
-            // Launches, permission refusals and approval reviews stay beside the answers: a reader must see what
-            // started, is blocked or was reviewed.
+            // Launches, permission refusals and refused reviews stay beside the answers: a reader must see what
+            // started or was blocked.
             if canFold, cursor != finalIndex, source.foldsAsWork,
                !source.standsAlone
             {
@@ -407,7 +415,7 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             #if os(iOS)
-            case .pluginViews: []
+            case .pluginViews, .sentMessages: []
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }
@@ -634,7 +642,7 @@ extension ChatTranscriptRow {
             case let .message(message): [message]
             case let .completedWork(work): work.messages
             #if os(iOS)
-            case .pluginViews: []
+            case .pluginViews, .sentMessages: []
             #endif
             case .systemNotice, .historyDivider, .delegatedActivity: []
             }

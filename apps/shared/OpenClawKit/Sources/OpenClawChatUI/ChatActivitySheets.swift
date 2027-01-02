@@ -899,9 +899,12 @@ private struct ChatActivitySubagentsPage: View {
                     ForEach(rows) { child in
                         ChatActivityChildRow(
                             child: child,
-                            modelChoice: self.viewModel.modelChoice(
-                                modelID: child.model,
-                                provider: child.modelProvider),
+                            modelName: child.model.map {
+                                ChatModelDisplayName.name(
+                                    $0,
+                                    provider: child.modelProvider,
+                                    choices: self.viewModel.modelChoices)
+                            },
                             showsSeparator: child.id != rows.last?.id,
                             viewModel: self.viewModel,
                             row: activity.rows[child.key],
@@ -979,7 +982,7 @@ private struct ChatActivityTabsBar<Tabs: View>: ViewModifier {
 
 private struct ChatActivityChildRow: View {
     let child: ChatActivityChild
-    let modelChoice: OpenClawChatModelChoice?
+    let modelName: String?
     let showsSeparator: Bool
     let viewModel: OpenClawChatViewModel
     let row: OpenClawChatSessionEntry?
@@ -1016,7 +1019,8 @@ private struct ChatActivityChildRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityValue(Text(verbatim: (self.child.model == nil ? nil : self.child.modelProvider).map {
-            ChatPayloadDecoding.trimmedNonEmptyString(self.modelChoice?.providerName) ?? ChatModelPickerStore
+            let choice = self.viewModel.modelChoice(modelID: self.child.model, provider: $0)
+            return ChatPayloadDecoding.trimmedNonEmptyString(choice?.providerName) ?? ChatModelPickerStore
                 .providerDisplayName($0)
         } ?? ""))
         .accessibilityIdentifier("chat-activity-child-\(self.child.key)")
@@ -1090,16 +1094,11 @@ private struct ChatActivityChildRow: View {
 
     /// Every state but Working is named first, so each finished row says how it ended. Only Failed is red.
     private func metadata(time: String?) -> some View {
-        let model = self.modelChoice?.name ?? self.child.model
+        let model = self.modelName
         let facts = [model, time].compactMap(\.self).joined(separator: " · ")
         let showsStatus = self.child.state != .working
         let mark = model == nil ? nil : self.markAsset
-        return HStack(spacing: 0) {
-            if showsStatus {
-                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child.state))
-                (self.child.state == .failed ? status.foregroundStyle(Color(uiColor: .systemRed)) : status)
-                    + Text(verbatim: facts.isEmpty ? "" : " · ")
-            }
+        let details = HStack(spacing: 0) {
             if let mark {
                 Image(mark)
                     .renderingMode(.template)
@@ -1109,7 +1108,29 @@ private struct ChatActivityChildRow: View {
                     .padding(.trailing, self.markGap)
                     .accessibilityHidden(true)
             }
-            Text(verbatim: facts).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+            Text(verbatim: facts).truncationMode(.middle)
+        }
+        return Group {
+            if showsStatus {
+                let status = Text(verbatim: ChatActivityChildFacts.stateName(self.child))
+                let label = self.child.state == .failed ? status.foregroundStyle(Color(uiColor: .systemRed)) : status
+                if facts.isEmpty {
+                    label
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            label + Text(verbatim: " · ")
+                            details
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            label
+                            details
+                        }
+                    }
+                }
+            } else {
+                details
+            }
         }
         .lineLimit(1)
         .font(OpenClawChatTypography.settingsFootnote)
@@ -1124,16 +1145,17 @@ extension OpenClawChatViewModel {
         guard let row = self.sessions.first(where: { $0.key == key }),
               let child = ChatActivityChild.roster([row]).first,
               child.state != .working, child.state != .waiting, child.state != .done else { return nil }
-        return [ChatActivityChildFacts.stateName(child.state), ChatActivityChildFacts.duration(child)]
+        return [ChatActivityChildFacts.stateName(child), ChatActivityChildFacts.duration(child)]
             .compactMap(\.self).joined(separator: " · ")
     }
 }
 
 enum ChatActivityChildFacts {
-    static func stateName(_ state: ChatActivityChild.State) -> String {
-        switch state {
+    static func stateName(_ child: ChatActivityChild) -> String {
+        switch child.state {
         case .working: String(localized: "Working")
         case .queued: String(localized: "Queued")
+        case .waiting where child.runsCommand: String(localized: "Running in background")
         case .waiting: String(localized: "Waiting")
         case .done: String(localized: "Done")
         case .failed: String(localized: "Failed")

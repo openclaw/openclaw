@@ -133,7 +133,7 @@ it.each(["terminal", "captured"] as const)(
     closeOpenClawStateDatabaseForTest();
     {
       using database = new DatabaseSync(resolveOpenClawStateSqlitePath(options.env));
-      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
+      database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 2}`);
     }
     expect(() => getUpdateRun(run.runId, options)).toThrow(/newer schema/);
     await printResult(

@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { listAgentIds, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   type ExecPolicyOverrides,
@@ -29,6 +28,7 @@ import {
   buildWorkspaceSkillCommandSpecs,
   prepareWorkspaceSkillCommandSpecs,
 } from "./command-specs.js";
+import { skillCommandCatalogKey } from "./skill-command-provenance.js";
 export {
   expandExplicitSkillReferences,
   hasSkillReferenceCandidate,
@@ -101,7 +101,7 @@ function hasRemoteWorkspace(workspaceDir: string): boolean {
   }
 }
 
-/** @deprecated Await prepareSkillCommandsForWorkspace; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await prepareSkillCommandsForWorkspace; removal is pending until published plugins have migrated. */
 export function listSkillCommandsForWorkspace(
   params: WorkspaceSkillCommandParams,
 ): SkillCommandSpec[] {
@@ -163,10 +163,7 @@ function mergeSkillCommandCatalogs(
   collectReservedNames?: Set<string>,
 ): SkillCommandSpec[] {
   const candidates = workspaces.flatMap((commands) =>
-    dedupeByKey(
-      commands,
-      (cmd) => cmd.sourceFilePath ?? normalizeOptionalLowercaseString(cmd.skillName) ?? cmd.name,
-    ),
+    dedupeByKey(commands, skillCommandCatalogKey),
   );
   const shared = indexFirstByKey(candidates, (cmd) => cmd.name);
   for (const workspace of workspaces) {
@@ -255,7 +252,7 @@ function* resolveAgentSkillCommandWorkspaces(params: AgentSkillCommandParams, al
   yield* workspaceAgents;
 }
 
-/** @deprecated Await prepareSkillCommandsForAgents; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Await prepareSkillCommandsForAgents; removal is pending until published plugins have migrated. */
 export function listSkillCommandsForAgents(params: AgentSkillCommandParams): SkillCommandSpec[] {
   warnPluginSdkDeprecation({
     family: "skill-command-discovery",

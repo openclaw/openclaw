@@ -2128,17 +2128,10 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       "auto-response",
       "scripts/github/barnacle-auto-response.mjs",
       "${{ github.sha }}",
-      6,
-    ],
-    [
-      "real-behavior-proof",
-      "real-behavior-proof",
-      "scripts/github/real-behavior-proof-check.mjs",
-      "${{ github.workflow_sha }}",
-      5,
+      3,
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
-    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
   ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
     const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
     const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
@@ -2153,22 +2146,21 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
     expect(paths).toHaveLength(count);
     for (const pattern of paths) {
-      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.mjs$/u);
       const file = pattern.slice(1);
       const target = path.join(root, file);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, readTrackedText(file));
     }
-    if (entry.endsWith(".py")) {
-      execFileSync(
-        "python3",
-        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
-        { cwd: root },
-      );
-    } else {
-      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
-        cwd: root,
-      });
+    execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+      cwd: root,
+    });
+    if (job === "failure-clusters" && process.platform !== "win32") {
+      const alias = path.join(root, "report.mjs");
+      symlinkSync(path.join(root, entry), alias);
+      const invalid = spawnSync(testNodeExecPath, [alias, "invalid"], { encoding: "utf8" });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toContain("usage: ci-failure-clusters.mjs");
     }
   });
 
@@ -2613,7 +2605,9 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
         `#!${process.execPath}
 const args = process.argv.slice(2);
 if (process.env.QUALIFICATION_BASELINES_JSON) throw new Error("frozen qualification must not re-resolve npm baselines");
-if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) process.exit(2);
+const cache = args.pop();
+if (!/^--cache=.+openclaw-baseline-[a-zA-Z0-9]+$/u.test(cache) ||
+    JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online", "--fetch-retries=0"])) process.exit(2);
 console.log(JSON.stringify(["2026.6.34", "2026.6.35", "2026.9.1", "2026.9.2", "2026.9.3", "2026.9.4-beta.1"]));
 `,
         { mode: 0o755 },
@@ -5648,6 +5642,52 @@ ${step.run}`,
     expect(goSetup.with?.cache).toBe(false);
   });
 
+  it("reports tabs across both workflow suffixes in component order", () => {
+    const cwd = tempDirs.make("openclaw-workflow-tabs-");
+    const dir = path.join(cwd, ".github", "workflows");
+    const run = expectDefined(
+      requiredWorkflowStep(
+        readWorkflowSanityWorkflow().jobs.actionlint.steps,
+        "Fail on tabs in workflow files",
+      ).run,
+      "workflow tab check",
+    );
+    mkdirSync(path.join(dir, "a"), { recursive: true });
+    writeFileSync(path.join(dir, "good.yaml"), "name: clean\n");
+    writeFileSync(path.join(dir, "ignored.txt"), "\t");
+    // Linux permits non-UTF-8 filenames. Both filesystem lookup and output must keep the bytes.
+    const rawName = Buffer.from([0xfe, 0x2e, 0x79, 0x6d, 0x6c]);
+    const rawFile = Buffer.concat([Buffer.from(dir + "/"), rawName]);
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "clean");
+    }
+    const clean = runWorkflowShellScript(run, { cwd });
+    expect([clean.status, clean.stdout, clean.stderr]).toEqual([0, "", ""]);
+
+    const names = ["a/nested.yml", "a-sibling.yml", "\uE000.yml", ".hidden.yaml"];
+    for (const name of names) {
+      writeFileSync(path.join(dir, name), Buffer.from([0xff, 0x09]));
+    }
+    const expected = names.map((name) => Buffer.from(name));
+    if (process.platform === "linux") {
+      writeFileSync(rawFile, "\t");
+      expected.splice(2, 0, rawName);
+    }
+    const rejected = runWorkflowShellScript(`(\n${run}\n) > diagnostics`, { cwd });
+    expect(rejected.status).toBe(1);
+    expect(rejected.stderr).toBe("");
+    expect(readFileSync(path.join(cwd, "diagnostics"))).toEqual(
+      Buffer.concat([
+        Buffer.from("Tabs found in workflow file(s):\n"),
+        ...expected.flatMap((name) => [
+          Buffer.from("- .github/workflows/"),
+          name,
+          Buffer.from("\n"),
+        ]),
+      ]),
+    );
+  });
+
   it("bounds the workflow sanity ShellCheck download", () => {
     const workflow = readWorkflowSanityWorkflow();
     const shellcheckStep = requiredWorkflowStep(
@@ -6044,7 +6084,7 @@ ${buildScript}`,
       (step: WorkflowStep) => step.id === "swift-build-cache",
     );
     const nativeCachePrefix =
-      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ hashFiles('scripts/swift-build-cache-metadata.py') }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
+      "${{ runner.os }}-swift-build-${{ matrix.phase == 'tests' && 'v7' || 'v6' }}-${{ matrix.phase }}-${{ steps.swift-toolchain.outputs.metadata }}-graph-${{ steps.swift-toolchain.outputs.key }}-" +
       "${{ hashFiles('apps/macos/Package*.swift', 'apps/macos/Package.resolved', 'apps/shared/**/Package*.swift', 'apps/shared/**/Package.resolved', 'apps/swabble/Package*.swift', 'apps/swabble/Package.resolved') }}-";
 
     expect(buildCache.with).toMatchObject({
@@ -6063,7 +6103,9 @@ ${buildScript}`,
     expect(restoreMetadata.if).toBe(
       "steps.validate-swift-build-cache.outputs.cache-valid == 'true' && env.HISTORICAL_TARGET != 'true'",
     );
-    expect(restoreMetadata.run).toBe("python3 -I -S scripts/swift-build-cache-metadata.py restore");
+    expect(restoreMetadata.run).toBe(
+      "node .ci-harness/scripts/swift-build-cache-metadata.mjs restore",
+    );
     const stepIndex = (step: WorkflowStep) => macosSwift.steps.indexOf(step);
     expect(stepIndex(restoreMetadata)).toBeLessThan(stepIndex(testStep));
     expect(stepIndex(recordMetadata)).toBeGreaterThan(stepIndex(testStep));
@@ -8876,6 +8918,7 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     "apps/linux/scripts/tauri-appimage-tools.sh",
     "apps/linux/scripts/tauri-appimage-tools-x86_64.tsv",
     "apps/linux/scripts/finalize-appimage.sh",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
     "apps/linux/tests/packaged_runtime_smoke.py",
     "apps/linux/tests/first_run.py",
   ];
@@ -9797,12 +9840,112 @@ int main(int argc, char **argv) {
   for (const helper of [
     "apps/linux/scripts/stage-appimage-gstreamer.sh",
     "apps/linux/scripts/finalize-appimage.sh",
+    "apps/linux/tests/packaged-runtime-smoke.mjs",
     "apps/linux/tests/packaged_runtime_smoke.py",
   ]) {
     expect(linuxBuildBodies).toContain(`.release-tooling/${helper}`);
     expect(linuxBuildBodies).not.toMatch(new RegExp(`(^|\\s)${helper.replaceAll(".", "\\.")}`));
   }
 });
+
+it.skipIf(process.platform !== "linux")(
+  "checks runtime mode from the selected tag using the trusted AppImage smoke",
+  () => {
+    const release = readWorkflow(".github/workflows/linux-app-release.yml");
+    const steps = release.jobs.build_linux.steps as WorkflowStep[];
+    const step = requiredWorkflowStep(steps, "Test packaged AppImage runtime");
+    const cwd = tempDirs.make("openclaw-linux-runtime-mode-");
+    const config = path.join(cwd, "apps/linux/src-tauri/tauri.conf.json");
+    mkdirSync(path.dirname(config), { recursive: true });
+    const checker = ".release-tooling/apps/linux/tests/packaged-runtime-smoke.mjs";
+    const trusted = path.join(cwd, checker);
+    mkdirSync(path.dirname(trusted), { recursive: true });
+    copyFileSync("apps/linux/tests/packaged-runtime-smoke.mjs", trusted);
+    expectProcessExit(spawnSync(testNodeExecPath, [trusted, "--help"], { cwd, encoding: "utf8" }));
+    writeExecutable(path.join(cwd, "xvfb-run"), [
+      "#!/bin/sh",
+      'printf "%s\\n" "$@"',
+      'exit "$SMOKE_STATUS"',
+    ]);
+    const run = (resources: unknown, status = 0) => {
+      writeFileSync(config, JSON.stringify({ bundle: { resources } }));
+      return spawnSync(
+        "bash",
+        [
+          "--noprofile",
+          "--norc",
+          "-eo",
+          "pipefail",
+          "-c",
+          expectDefined(step.run, "runtime smoke script"),
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            PATH: [cwd, path.dirname(testNodeExecPath), "/usr/bin", "/bin"].join(path.delimiter),
+            RUNNER_TEMP: cwd,
+            SMOKE_STATUS: String(status),
+            RELEASE_TAG: "v2026.8.2",
+          },
+        },
+      );
+    };
+    const historical = ".release-tooling/apps/linux/tests/packaged_runtime_smoke.py";
+    const python = path.join(cwd, historical);
+    const checkCommand = (command: string[], status = 0) => {
+      for (const [destination, legacy] of [
+        ["desktop-runtime", false],
+        ["desktop-runtime///", false],
+        ["desktop-runtime/bin/bun", false],
+        ["desktop-runtime-old", true],
+        ["assets/", true],
+      ] as const) {
+        const result = run({ other: "assets", bundle: destination }, status);
+        expect(result.status, result.stderr).toBe(status);
+        const args = result.stdout.trim().split("\n");
+        expect(args.slice(args.indexOf("--") + 1)).toEqual([
+          ...command,
+          "dist/linux-app/unsigned/OpenClaw-2026.8.2-amd64.AppImage",
+          "--output",
+          path.join(cwd, "linux-packaged-runtime"),
+          "--require-fuse",
+          ...(legacy ? ["--allow-legacy-runtime"] : []),
+          "--shell-container",
+          expect.stringMatching(/^archlinux@sha256:[a-f0-9]{64}$/u),
+        ]);
+      }
+    };
+    checkCommand(["node", checker]);
+    writeFileSync(python, "");
+    checkCommand(["node", checker], 27);
+    rmSync(trusted);
+    checkCommand(["/usr/bin/python3", historical]);
+    checkCommand(["/usr/bin/python3", historical], 19);
+    for (const resources of [null, [], { valid: "desktop-runtime", invalid: 42 }]) {
+      const result = run(resources);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("bundle.resources");
+      expect(result.stdout).toBe("");
+    }
+    const rejectChecker = () => {
+      const result = run({ bundle: "desktop-runtime" });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("Missing or invalid trusted packaged runtime checker");
+      expect(result.stdout).toBe("");
+    };
+    symlinkSync(python, trusted);
+    rejectChecker();
+    rmSync(trusted);
+    rmSync(python);
+    rejectChecker();
+    symlinkSync(config, python);
+    rejectChecker();
+    rmSync(python);
+    mkdirSync(trusted);
+    rejectChecker();
+  },
+);
 
 it("pins trusted Performance Git owners before checkout", () => {
   const source = readFileSync(".github/workflows/openclaw-performance.yml", "utf8");

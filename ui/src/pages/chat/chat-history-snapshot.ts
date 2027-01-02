@@ -85,6 +85,7 @@ export type ChatHistoryObservation = {
 
 export type ObservedChatHistoryResult = ChatHistoryResult & {
   observation: ChatHistoryObservation;
+  receivedDelta?: ChatHistoryDeltaResult;
 };
 
 export type ObservedChatHistoryResponse = ChatHistoryResponse & {

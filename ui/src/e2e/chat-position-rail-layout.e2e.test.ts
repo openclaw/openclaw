@@ -11,6 +11,7 @@ import {
   installMockGateway,
   waitForChatScrollIdle,
 } from "./chat-flow.test-support.ts";
+import { installPaintedFrames } from "./painted-frames.test-support.ts";
 
 const suite = createChatFlowE2eSuite();
 const checkpoint = (index: number) =>
@@ -151,11 +152,12 @@ async function keepRailAnchored(page: Page, count: number, direction: string) {
   });
   const anchorTick = markers.nth(anchorIndex).locator(".chat-position-rail__tick");
   const tickTop = (await anchorTick.boundingBox())!.y;
+  await installPaintedFrames(page);
   const probe = await track.evaluateHandle((element, index) => {
     const tick = element.querySelectorAll(".chat-position-rail__tick")[index]!;
     const frame = () =>
       new Promise<void>((resolve) => {
-        requestAnimationFrame(() => resolve());
+        window.requestPaintedFrame(resolve);
       });
     const anchor = () => ({
       track: element.getBoundingClientRect().top,

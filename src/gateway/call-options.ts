@@ -9,6 +9,8 @@ export type GatewayRequestFunction = <T = Record<string, unknown>>(
   opts?: GatewayClientRequestOptions,
 ) => Promise<T>;
 
+export type GatewayCallBinding = { readonly kind: "gateway-call-binding" };
+
 export type CallGatewayBaseOptions = Pick<
   GatewayClientOptions,
   "caps" | "onEvent" | "traceRequest"
@@ -25,6 +27,7 @@ export type CallGatewayBaseOptions = Pick<
     params?: unknown;
     expectFinal?: boolean;
     timeoutMs?: number | null;
+    startupDeadlineMs?: number;
     signal?: AbortSignal;
     assertConnectionCurrent?: () => void;
     prepareDispatchCurrent?: () => Promise<void>;
@@ -35,15 +38,11 @@ export type CallGatewayBaseOptions = Pick<
     onDispatch?: () => void;
     onAccepted?: GatewayClientRequestOptions["onAccepted"];
     onSignalAbort?: (request: GatewayRequestFunction) => Promise<void> | void;
-    onResponse?: (
-      request: GatewayRequestFunction,
-      signal: AbortSignal,
-      result: unknown,
-    ) => Promise<void>;
     clientDisplayName?: string;
     clientVersion?: string;
     platform?: string;
     requiredStoredDeviceAuthScopes?: OperatorScope[];
+    boundTo?: GatewayCallBinding;
     skipImplicitAuth?: boolean;
     onHelloOk?: GatewayClientOptions["onHelloOk"];
     instanceId?: string;
@@ -57,8 +56,17 @@ export type CallGatewayBaseOptions = Pick<
     serviceTargetUrl?: string;
   };
 
-export type CallGatewayCliOptions = CallGatewayOptions;
+export type CallGatewayCliOptions<T = unknown> = CallGatewayOptions<T>;
 
-export type CallGatewayOptions = CallGatewayBaseOptions & {
+export type CallGatewayResponseOptions<T> = CallGatewayBaseOptions & {
+  onResponse?: (
+    request: GatewayRequestFunction,
+    signal: AbortSignal,
+    result: NoInfer<T>,
+    refreshTimeout?: () => void,
+  ) => Promise<void>;
+};
+
+export type CallGatewayOptions<T = unknown> = CallGatewayResponseOptions<T> & {
   scopes?: OperatorScope[];
 };

@@ -1,9 +1,27 @@
+import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 
 export { shellEscape };
 
 export function buildRemoteCommand(argv: string[]): string {
   return argv.map(shellEscape).join(" ");
+}
+
+export function remoteExecEnvironment(env: Record<string, string>) {
+  for (const [key, value] of Object.entries(env)) {
+    if (normalizeEnvVarKey(key, { portable: true }) !== key) {
+      throw new Error(
+        `Invalid sandbox environment variable name ${JSON.stringify(key)}; use a POSIX variable name.`,
+      );
+    }
+    if (value.includes("\0")) {
+      throw new Error(
+        `Invalid sandbox environment variable ${JSON.stringify(key)}; values must not contain NUL bytes.`,
+      );
+    }
+  }
+
+  return Object.entries(env).map(([key, value]) => `export ${key}=${shellEscape(value)}`);
 }
 
 type ExecCommandQuoteState = "plain" | "single" | "double";

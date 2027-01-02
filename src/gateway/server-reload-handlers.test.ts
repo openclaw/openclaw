@@ -23,6 +23,7 @@ import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { applyConfigEnvVars, prepareConfigRuntimeEnv } from "../config/config-env-vars.js";
 import type { ConfigWriteNotification } from "../config/config.js";
 import { applyModelDefaults } from "../config/defaults.js";
+import { createPluginInstallRecordMap } from "../config/plugin-install-record-map.js";
 import {
   createConfigResolutionFacts,
   setConfigResolutionFacts,
@@ -48,6 +49,7 @@ import {
   setGatewayRestartPolicy,
   setPreRestartDeferralCheck,
 } from "../infra/restart.js";
+import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-record-reader.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -634,6 +636,7 @@ async function createManagedRestartSequenceHarness(
   options: {
     invalidateGenerationOnReconcile?: boolean;
     scheduler?: ManagedReloaderTestParams["scheduler"];
+    resolveSharedGatewaySessionGenerationForConfig?: (config: OpenClawConfig) => string | undefined;
   } = {},
 ) {
   const watcher = installWatcherMock();
@@ -700,7 +703,7 @@ async function createManagedRestartSequenceHarness(
     return makePreparedSecretsSnapshot(config);
   });
   const sharedGatewaySessionGenerationState = new SharedGatewaySessionGenerationState({
-    current: undefined,
+    current: options.resolveSharedGatewaySessionGenerationForConfig?.(initialConfig),
     required: null,
   });
   let generationInvalidated = false;
@@ -731,6 +734,12 @@ async function createManagedRestartSequenceHarness(
     commitRuntimePolicy: terminalPolicy.commitConfig,
     acceptTerminalConfig,
     sharedGatewaySessionGenerationState,
+    ...(options.resolveSharedGatewaySessionGenerationForConfig
+      ? {
+          resolveSharedGatewaySessionGenerationForConfig:
+            options.resolveSharedGatewaySessionGenerationForConfig,
+        }
+      : {}),
     requestRecoveryRestart,
   });
   await reloader.ready;
@@ -739,6 +748,7 @@ async function createManagedRestartSequenceHarness(
     hash: string,
     revision: number,
     runtimeConfig: OpenClawConfig = config,
+    afterWrite?: ConfigWriteNotification["afterWrite"],
   ) => {
     const listener = writeListenerRef.current;
     assert(listener, "Expected config write listener to be registered");
@@ -747,8 +757,14 @@ async function createManagedRestartSequenceHarness(
     listener(
       createConfigWriteNotification(config, hash, revision, `runtime-${hash}`, `source-${hash}`, {
         runtimeConfig,
+        ...(afterWrite ? { afterWrite } : {}),
       }),
     );
+  };
+  const editConfigFile = (config: OpenClawConfig, hash: string) => {
+    snapshotConfig = config;
+    snapshotHash = hash;
+    watcher.emit("change", "/tmp/openclaw.json");
   };
 
   return {
@@ -756,6 +772,7 @@ async function createManagedRestartSequenceHarness(
     activateRuntimeSecrets,
     assertRestartReady: hoisted.assertOpenClawDatabasesReady,
     deferredConfig,
+    editConfigFile,
     initialConfig,
     invalidConfig,
     invalidHotConfig,
@@ -3887,6 +3904,255 @@ describe("gateway Gmail hot reload handlers", () => {
     }
   });
 
+  describe("deferred restart followed by a revert", () => {
+    const withGateway = (base: OpenClawConfig, gateway: Partial<OpenClawConfig["gateway"]>) =>
+      ({ ...base, gateway: { ...base.gateway, ...gateway } }) as OpenClawConfig;
+
+    async function startHarness(
+      options: Parameters<typeof createManagedRestartSequenceHarness>[0] = {},
+    ) {
+      vi.useFakeTimers();
+      const { clock, scheduler } = createConfigReloadTestClock();
+      const harness = await createManagedRestartSequenceHarness({ ...options, scheduler });
+      return Object.assign(harness, { clock });
+    }
+    type RevertHarness = Awaited<ReturnType<typeof startHarness>>;
+
+    async function deferPortRestart(
+      afterWrite?: ConfigWriteNotification["afterWrite"],
+    ): Promise<RevertHarness> {
+      vi.mocked(loadInstalledPluginIndexInstallRecords).mockImplementation(async () =>
+        createPluginInstallRecordMap(),
+      );
+      const harness = await startHarness();
+      hoisted.activeAgentRunCount.value = 1;
+      const promotion = harness.nextPromotion();
+      const portEdit = withGateway(harness.initialConfig, { port: 18790 });
+      harness.writeConfig(portEdit, "deferred-port", 1, portEdit, afterWrite);
+      await harness.clock.wake();
+      await expect(promotion).resolves.toBe("deferred-port");
+      expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(0);
+      expect(harness.reloader.isConfigReloadSettled()).toBe(false);
+      return harness;
+    }
+
+    async function writeAndPromote(
+      harness: RevertHarness,
+      config: OpenClawConfig,
+      hash: string,
+      revision: number,
+    ) {
+      const promotion = harness.nextPromotion();
+      harness.writeConfig(config, hash, revision);
+      await harness.clock.wake();
+      await expect(promotion).resolves.toBe(hash);
+    }
+
+    async function drainUntilRestart(harness: RevertHarness) {
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.advanceTimersByTimeAsync(500);
+      await waitForFast(() => expect(harness.requestRecoveryRestart).toHaveBeenCalled());
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+
+    async function expectNoRestartAfterDrain(harness: RevertHarness) {
+      await waitForFast(() => expect(harness.reloader.isConfigReloadSettled()).toBe(true));
+      hoisted.activeAgentRunCount.value = 0;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(0);
+      expect(harness.reloader.isConfigReloadSettled()).toBe(true);
+    }
+
+    afterEach(() => {
+      hoisted.activeAgentRunCount.value = 0;
+      vi.mocked(loadInstalledPluginIndexInstallRecords).mockImplementation(async () => ({}));
+    });
+
+    it("keeps a pending port restart when a bind change after a hot edit is reverted", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const hot = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          logging: { level: "debug" as const },
+        };
+        await writeAndPromote(harness, hot, "hot", 2);
+        await writeAndPromote(harness, withGateway(hot, { port: 18790, bind: "lan" }), "bind", 3);
+        await writeAndPromote(harness, hot, "undo-bind", 4);
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+    it.each(["plugin source changed", "gateway.port"])(
+      "keeps writer restart intent (%s) across an intervening automatic port edit",
+      async (reason) => {
+        const harness = await deferPortRestart({ mode: "restart", reason });
+        try {
+          await writeAndPromote(
+            harness,
+            withGateway(harness.initialConfig, { port: 18791 }),
+            "port-two",
+            2,
+          );
+          await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+          await drainUntilRestart(harness);
+          expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+        } finally {
+          await harness.reloader.stop();
+        }
+      },
+    );
+
+    it("restores the initial restart policy when the exact config is restored", async () => {
+      const harness = await startHarness();
+      try {
+        hoisted.activeAgentRunCount.value = 1;
+        const initial = harness.initialConfig.commands?.restart !== false;
+        setGatewayRestartPolicy({ allowExternal: initial });
+        const change = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          commands: { ...harness.initialConfig.commands, restart: !initial },
+        };
+        await writeAndPromote(harness, change, "port-and-policy", 1);
+        expect(isGatewayRestartExternallyAllowed()).toBe(!initial);
+        await writeAndPromote(harness, harness.initialConfig, "exact-restore", 2);
+        await expectNoRestartAfterDrain(harness);
+        expect(isGatewayRestartExternallyAllowed()).toBe(initial);
+      } finally {
+        await harness.reloader.stop();
+        setGatewayRestartPolicy({ allowExternal: false });
+      }
+    });
+
+    it("does not restart after a config write reverts to the running config", async () => {
+      const harness = await deferPortRestart();
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+
+        await expectNoRestartAfterDrain(harness);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("does not restart after a file edit reverts to the running config", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const promotion = harness.nextPromotion();
+        harness.editConfigFile(harness.initialConfig, "edited-revert");
+        await harness.clock.wake();
+        await expect(promotion).resolves.toBe("edited-revert");
+
+        await expectNoRestartAfterDrain(harness);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts after a revert to a config that differs from the running one", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const otherPort = withGateway(harness.initialConfig, { port: 18791 });
+        await writeAndPromote(harness, otherPort, "other-port", 2);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart.mock.calls).toEqual([
+          ["config reload: gateway.port", undefined],
+        ]);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("keeps an explicit writer restart when the config reverts", async () => {
+      const harness = await deferPortRestart({ mode: "restart", reason: "plugin source changed" });
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("keeps a second restart-required edit when only the first one reverts", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const portAndBind = withGateway(harness.initialConfig, { port: 18790, bind: "lan" });
+        await writeAndPromote(harness, portAndBind, "port-and-bind", 2);
+        const bindOnly = withGateway(harness.initialConfig, { bind: "lan" });
+        await writeAndPromote(harness, bindOnly, "bind-only", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts when the revert also undoes a hot edit applied during the deferral", async () => {
+      const harness = await deferPortRestart();
+      try {
+        const portAndLogging = {
+          ...withGateway(harness.initialConfig, { port: 18790 }),
+          logging: { level: "debug" },
+        } as OpenClawConfig;
+        await writeAndPromote(harness, portAndLogging, "port-and-logging", 2);
+        await writeAndPromote(harness, harness.initialConfig, "revert", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts and readmits running credentials after an auth mode change reverts", async () => {
+      const harness = await startHarness({
+        resolveSharedGatewaySessionGenerationForConfig: (config) =>
+          config.gateway?.auth?.mode === "password" ? "password-generation" : "token-generation",
+      });
+      try {
+        hoisted.activeAgentRunCount.value = 1;
+        const passwordAuth = withGateway(harness.initialConfig, {
+          auth: { mode: "password", password: "candidate-password" },
+        });
+        await writeAndPromote(harness, passwordAuth, "password-auth", 1);
+        expect(harness.sharedGatewaySessionGenerationState.requiredGeneration).toBe(
+          "password-generation",
+        );
+
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+
+        expect(harness.sharedGatewaySessionGenerationState.requiredGeneration).toBe(
+          "token-generation",
+        );
+        await drainUntilRestart(harness);
+        expect(harness.requestRecoveryRestart).toHaveBeenCalledTimes(1);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+
+    it("restarts for a new restart-required edit after a revert retired the old one", async () => {
+      const harness = await deferPortRestart();
+      try {
+        await writeAndPromote(harness, harness.initialConfig, "revert", 2);
+        const bindOnly = withGateway(harness.initialConfig, { bind: "lan" });
+        await writeAndPromote(harness, bindOnly, "bind-only", 3);
+        await drainUntilRestart(harness);
+
+        expect(harness.requestRecoveryRestart.mock.calls).toEqual([
+          ["config reload: gateway.bind", undefined],
+        ]);
+      } finally {
+        await harness.reloader.stop();
+      }
+    });
+  });
+
   it("retries managed hot reload when secrets change before publication", async () => {
     const writeListenerRef = createConfigWriteListenerRef();
     const initialConfig = {
@@ -4561,6 +4827,75 @@ describe("deferred channel reload lifecycle cancellation", () => {
       }
     },
   );
+
+  it("applies a deferred channel write and its queued retry once unrelated work drains", async () => {
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const initialConfig = whatsappConfig();
+    const nextConfig = { ...initialConfig, channels: whatsappConfig(true).channels };
+    installWhatsAppReloadPlugin();
+    const writer = createDirectConfigWriteFixture(initialConfig);
+    const watcher = installWatcherMock();
+    const deferralStarted = createDeferred();
+    const logReload = createInfoWarnErrorLogger();
+    logReload.warn.mockImplementation((message: string) => {
+      if (message.includes("deferring until")) {
+        deferralStarted.resolve();
+      }
+    });
+    const startChannel = vi.fn(async () => new Map());
+    const reloader = startManagedGatewayConfigReloader({
+      scheduler,
+      initialConfig,
+      readSnapshot: writer.readSnapshot,
+      subscribeToWrites: writer.subscribeToWrites,
+      logReload,
+      startChannel,
+      stopChannel: vi.fn(async () => {}),
+    });
+    await reloader.ready;
+    const blocker = tryBeginGatewayRootWorkAdmission("test:blocker");
+    assert(blocker);
+    const outcomes: Record<string, RuntimeConfigWriteApplicationStatus> = {};
+    const submit = (name: string, revision: number) =>
+      runWithGatewayIndependentRootWorkAdmission(async () => {
+        outcomes[name] = await publishConfigWrite(
+          writer.ref.current!,
+          createConfigWriteNotification(nextConfig, "same-write", revision, "runtime", "source"),
+          createRuntimeConfigWriteApplication(
+            captureGatewayRootWorkAdmissionContinuationScope()?.run,
+          ),
+        );
+      });
+    const reloads: (void | Promise<void>)[] = [];
+    const writes: Promise<void>[] = [];
+    vi.useFakeTimers();
+    try {
+      writes.push(submit("first", 1));
+      reloads.push(clock.wake());
+      await deferralStarted.promise;
+      writes.push(submit("retry", 2));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcomes).toEqual({});
+      expect(startChannel).not.toHaveBeenCalled();
+
+      blocker.release();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reloader.getDeferredChannelReloads?.()).toEqual([]);
+      await reloads[0];
+      reloads.push(clock.wake());
+      await vi.advanceTimersByTimeAsync(1000);
+      await reloads[1];
+      expect(outcomes).toEqual({ first: "applied", retry: "applied" });
+      expect(startChannel).toHaveBeenCalledOnce();
+    } finally {
+      blocker.release();
+      const stopping = reloader.stop();
+      await vi.advanceTimersByTimeAsync(500);
+      await stopping;
+      await Promise.all([...reloads, ...writes]);
+      watcher.restore();
+    }
+  });
 
   it("finishes committed runtime work before settling its receipt", async () => {
     const initialConfig = whatsappConfig();

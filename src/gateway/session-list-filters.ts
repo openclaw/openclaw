@@ -5,17 +5,20 @@ import type {
   SessionsListParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { SessionRunStatusSchema } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
+import { resolveConfiguredAgentIdSelector } from "../agents/agent-scope.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveSessionModelIdentityRef } from "../agents/session-model-ref.js";
 import {
+  isSideChatEntry,
   MAX_SESSION_PARTICIPANTS,
   resolveSessionCreatorActor,
   sessionCreatorProfileId,
+  wasArchivedWithMainChat,
 } from "../config/sessions/session-entry-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
-import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
+import { isAcpSessionKey, isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -388,8 +391,18 @@ export function filterSessionEntries(
   const spawnedBy = typeof opts.spawnedBy === "string" ? opts.spawnedBy : "";
   const label = normalizeOptionalString(opts.label) ?? "";
   const boardFace = opts.boardFace;
-  const agentFilter =
-    !params.agentScoped && typeof opts.agentId === "string" && normalizeAgentId(opts.agentId);
+  let agentFilter: string | false = false;
+  if (!params.agentScoped && typeof opts.agentId === "string") {
+    if (opts.agentId.trim()) {
+      const resolved = resolveConfiguredAgentIdSelector(cfg, opts.agentId);
+      if (resolved === undefined) {
+        throw new Error(`Unknown agent id "${opts.agentId}"`);
+      }
+      agentFilter = resolved;
+    } else {
+      agentFilter = normalizeAgentId(opts.agentId);
+    }
+  }
   const titleSearch = search && normalizeSessionSearchTitleFromLiteral(search);
   const titlesOnly = opts.searchTitlesOnly === true;
   const modelSeparator = titlesOnly ? -1 : search.indexOf("/");
@@ -590,7 +603,7 @@ export function filterSessionEntries(
         ]);
         let matched = matchesModelRefs(modelKey, () => [
           source.selectedModel ?? {},
-          source.rowModelIdentity,
+          isAcpSessionKey(storeKey) && !source.selectedModel ? {} : source.rowModelIdentity,
         ]);
         if (!matched) {
           const runtimeLabel = formatAgentRuntimeLabel(source.thinkingProjection.agentRuntime);
@@ -693,6 +706,11 @@ export function filterSessionEntries(
       (opts.excludeCronKeys === true && selection.isCron) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
+      (opts.excludeSideChats === true &&
+        isSideChatEntry(entry) &&
+        (entry.archivedAt === undefined ||
+          (wasArchivedWithMainChat(entry) &&
+            params.getTarget(entry.parentSessionKey ?? "")?.entry.archivedAt !== undefined))) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
       (opts.excludeSubagentKeys === true && isSubagentSessionKey(storeKey)) ||
       (!includeGlobal && storeKey === "global") ||

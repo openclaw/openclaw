@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { cleanupTempDirs, makeTempDir } from "../../test/helpers/temp-dir.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { acquireUpdateLock, readUpdateLock, resolvePrefix } from "../update/store.js";
 import { waitForGatewayReady } from "./update-early-release-recovery-ready.js";
 import type { RecoveryPlan } from "./update-early-release-recovery-record.js";
@@ -299,6 +301,7 @@ type Opts = {
   stateDir?: string;
   elsewhere?: "unit" | "env";
   publishOnly?: "release" | "checkout";
+  publishSucceeds?: boolean;
   newStore?: boolean;
   finalPublished?: boolean;
 };
@@ -388,7 +391,9 @@ function runner(opts: Opts) {
     }
     if (name.endsWith("gateway install") && opts.publishOnly === role) {
       fs.writeFileSync(serviceFile, unit(cli));
-      return { code: 1, output: "bootstrap failed" };
+      return opts.publishSucceeds
+        ? { code: 0, output: "" }
+        : { code: 1, output: "bootstrap failed" };
     }
     if (name.endsWith("gateway install") && !fail[name]) {
       const linked = fs.lstatSync(legacy, { throwIfNoEntry: false });
@@ -557,6 +562,12 @@ const runs: Run[] = [
     "release",
     "switch-failed",
   ],
+  [
+    "keeps the release when a ready Gateway still runs the other build",
+    { publishOnly: "checkout", publishSucceeds: true },
+    "release",
+    "switch-failed",
+  ],
   ["records that another update holds the lock", f("hold"), "release", "update-running"],
   ["records an unexpected error with its next step", f("throw"), "release", "error"],
   ["stops after repeated interruptions", gaveUp, "release", "interrupted"],
@@ -635,6 +646,35 @@ it("gives up on a slow crash loop at the unit's restart allowance, not on a long
       !crashEveryMs,
     );
     expect(restarts()).toBe(crashEveryMs ? 10 : 0);
+  }
+});
+
+it("waits for the Gateway itself, not for a channel that cannot start", async ({ signal }) => {
+  const { plan } = runner({});
+  vi.stubEnv("OPENCLAW_STATE_DIR", plan.stateDir);
+  let readinessRequests = 0;
+  const server = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      http.createServer((request, response) => {
+        if (request.url !== "/readyz") {
+          response.writeHead(200).end();
+          return;
+        }
+        readinessRequests += 1;
+        const coreReady = readinessRequests > 1;
+        response
+          .writeHead(503, { "content-type": "application/json" })
+          .end(JSON.stringify({ ready: false, coreReady, failing: ["example-channel"] }));
+      }),
+  });
+  try {
+    const ready = recovery.defaultRunnerDeps(plan).ready(server.claim.port);
+    await expect(withinTest(ready, signal)).resolves.toBe(true);
+    expect(readinessRequests).toBe(2);
+  } finally {
+    await server.releaseListener();
+    await server.claim.release();
   }
 });
 

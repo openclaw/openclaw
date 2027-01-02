@@ -9,7 +9,10 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveSubagentCompletionResultText } from "../completion/subagent-completion-result.js";
 import { isSubagentRunVisibleToSession } from "./subagent-control-scope.js";
-import { hasOutstandingSubagentCompletion } from "./subagent-delivery-state.js";
+import {
+  hasOutstandingSubagentCompletion,
+  resolveSubagentDeliveryStatus,
+} from "./subagent-delivery-state.js";
 import { subagentWorkerOutcomeStatus } from "./subagent-lifecycle-events.js";
 import { buildSubagentList, captureSubagentListReadContext } from "./subagent-list.js";
 import { withSubagentSessionListRead } from "./subagent-registry-read-index.js";
@@ -29,11 +32,11 @@ const PENDING_RESULT_MAX_CHARS = 2_000;
 export const SUBAGENT_SNAPSHOT_HEADINGS = [
   "## Active Subagents",
   "## Recently Completed Subagents",
-  "## Child results awaiting delivery",
   "## Recent Subagents",
+  "## Child results awaiting delivery",
 ] as const;
-const [ACTIVE_HEADING, RECENT_HEADING, PENDING_HEADING, MIXED_RECENT_HEADING] =
-  SUBAGENT_SNAPSHOT_HEADINGS;
+export const PENDING_RESULTS_HEADING = "## Child Results Awaiting Delivery";
+const [ACTIVE_HEADING, RECENT_HEADING, MIXED_RECENT_HEADING] = SUBAGENT_SNAPSHOT_HEADINGS;
 
 function formatPendingResult(entry: SubagentRunRecord): string {
   const result = resolveSubagentCompletionResultText(entry) ?? "";
@@ -42,7 +45,7 @@ function formatPendingResult(entry: SubagentRunRecord): string {
     `run_json=${quotePromptData(entry.runId)};`,
     `session_json=${quotePromptData(entry.childSessionKey)};`,
     `outcome=${subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome)};`,
-    `delivery=${entry.delivery?.status ?? "pending"};`,
+    `delivery=${resolveSubagentDeliveryStatus(entry) ?? "pending"};`,
     `requester_continuation=${entry.requesterSettleWake ? "pending" : "none"};`,
     `task_json=${quotePromptData(truncateUtf16Safe(entry.task, 96))};`,
     `result_json=${sanitizeForPromptLiteral(JSON.stringify(truncateUtf16Safe(result, PENDING_RESULT_MAX_CHARS)))};`,
@@ -56,7 +59,7 @@ export async function buildActiveSubagentRuntimeContext(params: {
   controllerAgentId?: string;
   runId?: string;
   includeSpawnContext?: boolean;
-}): Promise<string | undefined> {
+}): Promise<{ lists?: string; results?: string } | undefined> {
   const rawControllerSessionKey = params.controllerSessionKey?.trim();
   if (!rawControllerSessionKey) {
     return undefined;
@@ -174,16 +177,17 @@ export async function buildActiveSubagentRuntimeContext(params: {
           ...recentForPrompt.map(formatEntry),
         ]);
       }
-      if (pending.length > 0) {
-        sections.push([
-          PENDING_HEADING,
-          ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
-          ...(pending.length > PENDING_RESULT_MAX_ENTRIES
-            ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]
-            : []),
-        ]);
-      }
-      return sections.map((lines) => lines.join("\n")).join("\n\n");
+      const results = [
+        PENDING_RESULTS_HEADING,
+        ...pending.slice(0, PENDING_RESULT_MAX_ENTRIES).map(formatPendingResult),
+        ...(pending.length > PENDING_RESULT_MAX_ENTRIES
+          ? [`- additional_results=${pending.length - PENDING_RESULT_MAX_ENTRIES}`]
+          : []),
+      ];
+      return {
+        lists: sections.map((lines) => lines.join("\n")).join("\n\n") || undefined,
+        results: pending.length > 0 ? results.join("\n") : undefined,
+      };
     },
   );
 }

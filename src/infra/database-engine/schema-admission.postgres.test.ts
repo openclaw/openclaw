@@ -2,7 +2,10 @@ import { channel } from "node:diagnostics_channel";
 import { getEnvironmentData } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { runEngineStoreReadSnapshot } from "../../plugin-sdk/database-engine-worker-runtime.js";
+import {
+  openEngineStore,
+  runEngineStoreReadSnapshot,
+} from "../../plugin-sdk/database-engine-worker-runtime.js";
 import { runSqliteReadSnapshotSync as runWorkerReadSnapshot } from "../../plugin-sdk/sqlite-worker-runtime.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 import { PostgresSyncConnection } from "../postgres-sync/connection.js";
@@ -11,6 +14,7 @@ import {
   revokeSqliteDatabaseAdmissions,
 } from "../sqlite-database-admission.js";
 import { StartupMaintenanceRequiredError } from "../startup-maintenance-required.js";
+import { databaseEngineAdapters } from "./adapters.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
 import type { StoreSchema } from "./contract.js";
 import {
@@ -49,6 +53,104 @@ function fixture(
 }
 
 describe.skipIf(!connection)("PostgreSQL schema admission", () => {
+  function withSessionWriter(writer: PostgresSyncConnection, check: () => void) {
+    revokeSqliteDatabaseAdmissions(writer.anchor);
+    const connect = databaseEngineAdapters.postgres.openConnection;
+    using _ = vi
+      .spyOn(databaseEngineAdapters.postgres, "openConnection")
+      .mockImplementation((store) => {
+        const db = connect(store);
+        db.exec("SET lock_timeout = '250ms'");
+        return db;
+      });
+    writer.runTransaction(check, { postgresSessionKey: "session:writing" });
+  }
+
+  it.each(["fresh", "outdated", "unsealed"] as const)(
+    "locks the %s store for maintenance but not its next cold open",
+    (state) => {
+      withEngineStoreAdmission(() => {
+        using store = createPostgresEngineTestFixture({
+          directory: dirs.make("pg-open-lock-"),
+          connection: connection!,
+          schemaPrefix: "r2",
+          schema,
+        });
+        let target = schema;
+        if (state !== "fresh") {
+          const original = store.open();
+          if (state === "unsealed") {
+            original.exec("UPDATE openclaw_schema_meta SET fingerprint = NULL, ddl_hash = NULL");
+          } else {
+            const sql = "ALTER TABLE items ADD COLUMN label TEXT";
+            const postgres = ddl + sql;
+            target = {
+              ...schema,
+              version: 2,
+              postgres,
+              postgresMigrations: [
+                { version: 2, sql, fromSchema: { postgres: ddl }, schema: { postgres } },
+              ],
+            };
+          }
+          revokeSqliteDatabaseAdmissions(original.anchor);
+        }
+        using queries = vi.spyOn(PostgresSyncConnection.prototype, "query");
+        const writer = store.open(target);
+        const exclusive = expect.stringContaining(
+          `pg_advisory_xact_lock(${writer.advisoryLockKey})`,
+        );
+        expect(queries).toHaveBeenCalledWith(exclusive);
+        expect(queries).toHaveBeenCalledWith(
+          expect.stringContaining("SET LOCAL statement_timeout"),
+        );
+        const seal = writer
+          .prepare("SELECT version, fingerprint, ddl_hash FROM openclaw_schema_meta")
+          .get();
+        expect(seal).toEqual({
+          version: target.version,
+          fingerprint: expect.any(String),
+          ddl_hash: expect.any(String),
+        });
+        withSessionWriter(writer, () => {
+          queries.mockClear();
+          const opened = store.open(target);
+          expect(queries).not.toHaveBeenCalledWith(exclusive);
+          expect(queries).toHaveBeenCalledWith("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+          expect(
+            queries.mock.calls.filter(([sql]) => sql.startsWith("WITH captured")),
+          ).toHaveLength(1);
+          expect(getPostgresPhysicalFacts(opened)?.schemaHash).toBe(seal?.ddl_hash);
+          expect(opened.prepare("SELECT id FROM items").all()).toEqual([]);
+        });
+      });
+    },
+  );
+
+  it("commits a plugin admission write on a cold reopen of a sealed store", () => {
+    fixture(({ db }) => {
+      revokeSqliteDatabaseAdmissions(db.anchor);
+      const plugin = openEngineStore({
+        anchor: db.anchor,
+        schema,
+        input: { connection: connection!, schemaPrefix: "r2" },
+        openSqlite: () => {},
+        prepareAnchor: () => {},
+        inspectSqlite: () => ({ hasExistingData: false, hasEngineAnchor: true }),
+        admitPostgres(database, fresh) {
+          expect(fresh).toBe(false);
+          expect(database.isTransaction).toBe(true);
+          database.prepare("INSERT INTO items(id, value) VALUES (?, ?)").run(1, 5);
+        },
+      });
+      try {
+        expect(db.prepare("SELECT value FROM items WHERE id = 1").get()).toEqual({ value: 6 });
+      } finally {
+        plugin.close();
+      }
+    });
+  });
+
   it("verifies an unsealed catalog in a quoted namespace", () => {
     withEngineStoreAdmission(() => {
       using store = createPostgresEngineTestFixture({
@@ -378,10 +480,11 @@ describe.skipIf(!connection)("PostgreSQL schema admission", () => {
       "CREATE OR REPLACE FUNCTION bump() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN NEW.value := NEW.value + 2; RETURN NEW; END$$",
     ],
   ])("refuses changed %s", (_name, sql) => {
-    fixture(({ db, open, invalidate }) => {
+    fixture(({ db, open }) => {
       db.exec(sql);
-      invalidate();
-      expect(() => open()).toThrow("schema drift");
+      withSessionWriter(db, () => {
+        expect(() => open()).toThrow("schema drift");
+      });
     });
   });
 

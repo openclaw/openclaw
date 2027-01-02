@@ -132,7 +132,8 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null
+              "minimal": null,
+              "xhigh": "xhigh"
             },
             "compat": {
               "codeMode": "preferred"
@@ -182,7 +183,8 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null
+              "minimal": null,
+              "xhigh": "xhigh"
             },
             "compat": {
               "codeMode": "preferred"
@@ -1279,6 +1281,7 @@
       "paths": [{ "path": "webSearch.headers.*", "expected": "string" }]
     }
   },
+  "providerUsageProfileTypes": { "google": ["oauth"] },
   "contracts": {
     "decisionProviders": ["google"],
     "mediaUnderstandingProviders": ["google", "google-vertex"],

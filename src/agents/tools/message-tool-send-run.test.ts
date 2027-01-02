@@ -20,7 +20,19 @@ import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { prepareMessageSendRun } from "./message-tool-send-run.js";
 
-const mocks = vi.hoisted(() => ({ dispatch: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  dispatch: vi.fn(),
+  synthesize: vi.fn(async () => ({
+    success: true,
+    audioPath: "/tmp/openclaw-voice.ogg",
+    audioAsVoice: true,
+  })),
+}));
+
+vi.mock("../../tts/tts-synthesis.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../tts/tts-synthesis.js")>()),
+  textToSpeechCore: mocks.synthesize,
+}));
 
 vi.mock("../../infra/outbound/message-action-runner.js", async () => ({
   ...(await vi.importActual<typeof import("../../infra/outbound/message-action-runner.js")>(
@@ -193,6 +205,8 @@ describe("message send with run", () => {
   const executeRun = async (
     opts: {
       target?: string;
+      message?: string;
+      run?: boolean;
       cfg?: OpenClawConfig;
       sessionsSendCallable?: boolean;
       sessionsSendConfig?: OpenClawConfig;
@@ -213,8 +227,8 @@ describe("message send with run", () => {
         action: "send",
         channel: "slack",
         target: opts.target ?? "channel:C42",
-        message: "Summarize",
-        run: true,
+        message: opts.message ?? "Summarize",
+        run: opts.run ?? true,
       },
       opts.signal,
     );
@@ -436,6 +450,51 @@ describe("message send with run", () => {
     expect(details.run).not.toMatchObject({ status: "started" });
     expect(agentCalls()).toHaveLength(0);
   });
+
+  it.each([
+    { run: true, suffix: "" },
+    { run: true, suffix: " [[tts:text]]Speech only[[/tts:text]]" },
+    { run: false, suffix: "" },
+  ])(
+    "delivers a text request with automatic speech (run: $run, suffix: $suffix)",
+    async ({ run, suffix }) => {
+      const registry = exactSlackRegistry();
+      const slack = registry.channels.find((entry) => entry.plugin.id === "slack")!.plugin;
+      const sendText = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.2" });
+      const sendMedia = vi.fn().mockResolvedValue({ channel: "slack", messageId: "1700.3" });
+      slack.outbound = { deliveryMode: "direct", sendText, sendMedia };
+      setActivePluginRegistry(registry);
+      const { runMessageAction } = await vi.importActual<
+        typeof import("../../infra/outbound/message-action-runner.js")
+      >("../../infra/outbound/message-action-runner.js");
+      mocks.dispatch.mockImplementationOnce(runMessageAction);
+      const cfg = { ...config, tts: { auto: "always" as const } };
+      setRuntimeConfigSnapshot(cfg);
+      const message = "Please check the weekly report.";
+      mocks.synthesize.mockClear();
+      const details = await executeRun({ cfg, message: message + suffix, run });
+      if (!run) {
+        expect(mocks.synthesize).toHaveBeenCalledOnce();
+        expect(sendMedia).toHaveBeenCalledOnce();
+        expect(sendText).not.toHaveBeenCalled();
+        expect(agentCalls()).toHaveLength(0);
+        return;
+      }
+      expect({
+        text: sendText.mock.calls.length,
+        media: sendMedia.mock.calls.length,
+        run: details.run,
+        turns: agentCalls().length,
+      }).toMatchObject({ text: 1, media: 0, run: { status: "started" }, turns: 1 });
+      expect(mocks.synthesize).not.toHaveBeenCalled();
+      expect(sendText).toHaveBeenCalledWith(expect.objectContaining({ text: message }));
+      expect(agentCalls()[0]).toMatchObject({
+        sessionKey: targetSessionKey,
+        message: expect.stringContaining(message),
+      });
+      expect(agentCalls()[0]?.message).not.toContain("Speech only");
+    },
+  );
 
   it("starts one destination turn with the delivered text and answers in that conversation", async () => {
     // A send hook rewrote the requested "Summarize" before the channel received it.

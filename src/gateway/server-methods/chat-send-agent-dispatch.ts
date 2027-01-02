@@ -20,11 +20,14 @@ import {
   bindReplySourceInput,
   bindReplySourcePreparationRetry,
 } from "../../auto-reply/reply/reply-source-binding.js";
+import { captureInboundOwnerOrigin } from "../../auto-reply/reply/reply-tool-authority-inbound.js";
 import { isInternalSourceReplyChannel } from "../../auto-reply/reply/source-reply-delivery-mode.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
+import { runWithoutSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { amendSessionFailureNotice } from "../../config/sessions/session-run-failure-notice.js";
 import { describeTranscriptCorrectionFailure } from "../../config/sessions/session-transcript-cold-error.js";
 import { reserveAgentTerminalEvent } from "../../infra/agent-events.js";
+import { runWithDashboardTurnTrace } from "../../infra/diagnostic-trace-propagation.js";
 import {
   measureDiagnosticsTimelineSpan,
   withDiagnosticsTimelineObserver,
@@ -33,7 +36,7 @@ import { withExecRequestTurn } from "../../infra/exec-request-context.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
-import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
+import { waitUnlessAborted } from "../../sessions/session-controller.lifecycle-observation.js";
 import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
@@ -43,6 +46,8 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { getOperationBackendRunIds } from "../../sessions/session-controller.state.js";
+import { producerCompletionByOperation } from "../../sessions/session-controller.storage.js";
+import { isPersonInput } from "../../sessions/session-participant-input.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { withCurrentUserTurnInput } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
@@ -53,13 +58,16 @@ import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/age
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
 import { updateChatRunProvider } from "../chat-abort.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
+import { isRestoredInputPaused } from "../queued-chat-input-admission.js";
 import { recordSessionOperatorSource } from "../session-operator-sources.js";
+import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareGatewaySkillLibraryTurn } from "../skill-library-authoring.js";
 import { formatForLog } from "../ws-log.js";
 import { buildAbortedChatSendPayload } from "./chat-abort-authorization.js";
 import { armAbortedPartialFallback } from "./chat-aborted-partial.js";
 import { broadcastChatDelta } from "./chat-broadcast.js";
 import { projectChatCommandDisplay } from "./chat-command-display.js";
+import type { WebchatReplyMediaRequesterContext } from "./chat-reply-media.js";
 import type { StartChatDispatchParams } from "./chat-send-agent-dispatch.types.js";
 import { scheduleChatDashboardSessionTitle } from "./chat-send-background.js";
 import {
@@ -85,6 +93,7 @@ import { finalizeChatSendSourceReplies } from "./chat-send-source-finalization.j
 import { registerChatSendToolEventRecipients } from "./chat-send-tool-event-recipients.js";
 import { createChatSendTurnAdoptionLifecycle } from "./chat-send-turn-adoption.js";
 import { applyChatSendManagedMedia } from "./chat-send-user-turn.js";
+import { isChatSendSessionAwaitingResult } from "./chat-send-work-admission.js";
 import {
   createOperatorChatSendServerTiming,
   roundedChatSendTimingMs,
@@ -97,6 +106,21 @@ const steeredRepliesLoader = createLazyImportLoader(
 );
 
 export function startChatDispatch(params: StartChatDispatchParams): Promise<void> {
+  const { sourceRef } = params.admission;
+  const { resolveGatewayContext } = params.context;
+  return runWithDashboardTurnTrace(
+    (runId) => {
+      const operation = sourceRef.input.claim?.operation;
+      return (
+        (operation && getOperationBackendRunIds(operation)?.has(runId)) ||
+        getRpcSourceForGateway(runId, resolveGatewayContext) === sourceRef
+      );
+    },
+    () => dispatchChatInScope(params),
+  );
+}
+
+function dispatchChatInScope(params: StartChatDispatchParams): Promise<void> {
   const {
     diagnostics,
     admissionStartedAt,
@@ -153,9 +177,14 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
-  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
-    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
-    : ctx;
+  const mediaRequester: WebchatReplyMediaRequesterContext = {
+    ...ctx,
+    ownerOrigin: captureInboundOwnerOrigin(ctx, sessionKey),
+    participationCeiling: admission.operatorAuthority?.participationCeiling,
+    ...(client?.internal?.agentToolCaller?.workerMessageOwner && {
+      workerPermissions: { permissionMode: entry?.permissionMode },
+    }),
+  };
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
@@ -191,6 +220,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
     requesterContext: mediaRequester,
+    onStartGrant: (TurnGrant) => {
+      mediaRequester.ownerOrigin = captureInboundOwnerOrigin({ ...ctx, TurnGrant }, sessionKey);
+      mediaRequester.startConfig = context.getRuntimeConfig();
+    },
     accountId,
     sourceRef: admission.sourceRef,
     context,
@@ -223,6 +256,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       userTurnTranscriptRecorder: userTurnRecorder,
     },
     cfg.messages?.queue,
+    params.injection.settleGoalRefusal,
   );
   let acceptedMessageInjection = false;
   const dispatchDisposition = {
@@ -256,6 +290,23 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       ),
   });
   bindReplySourcePreparationRetry(admission.sourceRef.input, retryDispatch);
+  let waitingEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry;
+  const readWaitingEntry = () =>
+    (waitingEntry =
+      getSessionRowProjection(context)?.readCapabilityEntry({
+        agentId,
+        storePath,
+        key: sessionKey,
+      })?.entry ?? waitingEntry);
+  runWithoutSessionActorStorage(() => {
+    if (isRestoredInputPaused(session.clientRunId, readWaitingEntry())) {
+      admission.sourceRef.input.paused = true;
+    }
+  });
+  admission.sourceRef.input.chatAwaitsResult = () =>
+    runWithoutSessionActorStorage(() =>
+      isChatSendSessionAwaitingResult(session, readWaitingEntry()),
+    );
   const {
     emit: emitServerTiming,
     emitFirstAssistant: emitFirstAssistantServerTiming,
@@ -265,6 +316,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   async function settleFailurePresentation() {
     const presentation = activeRunAbort.entry.adapter.chatFailurePresentation;
     if (!presentation?.event) {
+      delete activeRunAbort.entry.adapter.chatFailurePresentation;
       return;
     }
     let notice: string | undefined;
@@ -307,6 +359,11 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     run: async <T>(operation: () => Promise<T>) => {
       using admissionWait = diagnostics.scope("detail.dispatch.admission_wait");
       return await gatewayWorkAdmission.run(async () => {
+        if (admission.pendingInputBarrier) {
+          await waitUnlessAborted(admission.pendingInputBarrier, activeRunAbort.controller.signal);
+          admission.assertWorkAdmissionCurrent();
+          admission.sourceRef.adapter.authority?.assertCurrent?.();
+        }
         admissionWait?.finish();
         phase?.mark("replyContext");
         if (replyContextFieldsPromise) {
@@ -348,7 +405,20 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     assertDashboardReadCurrent,
   });
   const phase = diagnostics.scope("dispatch");
-  const titleScope = { agentId, cfg, context, sessionKey, trackTitle: params.trackTitle };
+  const titleEntry = admission.admittedSessionEntry ?? admission.initialSessionEntry ?? entry;
+  const titleScope = {
+    agentId,
+    cfg,
+    context,
+    sessionKey,
+    storePath,
+    admittedSessionId,
+    admittedOccurrence: titleEntry && {
+      sessionId: titleEntry.sessionId,
+      lifecycleRevision: titleEntry.lifecycleRevision,
+    },
+    trackTitle: params.trackTitle,
+  };
   const titleInput = userTurn.titleInput;
   if (titleInput) {
     void titleInput.then(({ anchor, message }) => {
@@ -376,9 +446,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
       scheduleChatDashboardSessionTitle(
         {
           ...titleScope,
-          admittedSessionId: anchor.sessionId,
+          recordedInputStorePath: session.sessionTarget.storePath,
           confirmedRecording: Boolean(message["__openclaw"]?.chatSendRuntime?.recordingRevision),
-          storePath: anchor.storePath,
           request: { rawMessage, normalizedAttachments },
         },
         titleTurn.promise,
@@ -387,7 +456,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     });
   } else if (titleInput !== null) {
     scheduleChatDashboardSessionTitle(
-      { ...titleScope, admittedSessionId, storePath, request },
+      { ...titleScope, request },
       titleTurn.promise,
       userTurnRecorder.getAdmissionReceipt(),
     );
@@ -456,6 +525,21 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           assertWorkspaceRunOwnership?.();
           applyChatSendManagedMedia(ctx, pluginBoundMedia, managedMediaApplyMode);
           phase?.mark("replyInitialization");
+          const { adapter } = activeRunAbort.entry;
+          const prepareFailurePresentation = (runId = clientRunId) => {
+            if (
+              !adapter.chatFailurePresentation &&
+              !replyDispatchRun &&
+              adapter.controlUiVisible !== false &&
+              isInternalSourceReplyChannel(ctx) &&
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
+                admission.sourceRef &&
+              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+            ) {
+              adapter.chatFailurePresentation = createDeferredCore<string | null | undefined>();
+            }
+          };
+          prepareFailurePresentation();
           const onAgentRunStart: NonNullable<GetReplyOptions["onAgentRunStart"]> = (
             runId,
             _identity,
@@ -468,25 +552,26 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             if (activeRunAbort.markExecutionStarted()) {
               admission.armOperatorRunCancellation();
               const source = activeRunAbort.entry;
-              const producer =
-                source && resolveActiveReplyRunOwnerForSignal(source.input.abortSignal)?.producer;
-              if (source && producer) {
-                armAbortedPartialFallback({ context, runId: clientRunId, entry: source, producer });
+              const operation = source.input.claim?.operation;
+              const completed = operation && producerCompletionByOperation.get(operation);
+              if (completed) {
+                armAbortedPartialFallback({
+                  context,
+                  runId: clientRunId,
+                  entry: source,
+                  producer: { abortSignal: operation.abortSignal, completed },
+                });
               }
             }
             agentRunStarted = true;
             replyDispatch.captureAgentTranscriptStart(runId, transcriptStart);
             if (
               !options &&
-              getRpcSourceForGateway(runId, context.resolveGatewayContext) ===
-                admission.sourceRef &&
-              activeRunAbort.entry.adapter.controlUiVisible !== false &&
-              isInternalSourceReplyChannel(ctx) &&
-              getGlobalHookRunner()?.hasHooks("reply_payload_sending")
+              getRpcSourceForGateway(runId, context.resolveGatewayContext) === admission.sourceRef
             ) {
-              activeRunAbort.entry.adapter.chatFailurePresentation = createDeferredCore<
-                string | null | undefined
-              >();
+              prepareFailurePresentation(runId);
+            } else {
+              delete adapter.chatFailurePresentation;
             }
             emitServerTiming(
               "agent-run-started",
@@ -506,7 +591,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               !p.queueMode &&
               input.steer?.timing === "after-tool" &&
               input.policy.mode === "steer" &&
-              hasEarlierWaitingInput(input);
+              hasEarlierWaitingInput(input, isPersonInput(ctx));
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
@@ -547,6 +632,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                     phase?.mark("preparation");
                     admission.onSessionPrepared(binding);
                     replyDispatch.notePreparedSession(binding);
+                    if (!agentRunStarted) {
+                      prepareFailurePresentation();
+                    }
                     void recordSessionOperatorSource({
                       agentId,
                       sessionKey,
@@ -709,6 +797,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             agentRunStarted,
             isInternalTextSlashCommandTurn,
             collaborativeSteeringRefused: dispatchResult.collaborativeSteeringRefused,
+            collaborativeSteeringRefusalNotice:
+              injectionDisposition.runState.collaborativeSteeringRefusalNotice,
           });
           if (
             !userTurnRecorder.hasPersisted() &&

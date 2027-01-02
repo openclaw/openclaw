@@ -23,6 +23,7 @@ import {
   readInjectedChatMessageId,
   type ChatEventPayload,
 } from "./chat-gateway.ts";
+import { chatHistoryRequests, getAcceptedPaneHistory } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import {
@@ -275,14 +276,27 @@ function applyPageGatewayEvent(
             shouldRecoverMissingTerminal &&
             recoveryRunId &&
             claimTerminalRecovery(state, recoveryRunId);
-          if (recoverMissing || hasPendingSessionMessageReload(state, payload)) {
+          const history =
+            terminalPayload && matchingRunId && !state.chatRunId && getAcceptedPaneHistory(state);
+          const deferred =
+            history &&
+            history.deferredReply?.runId === matchingRunId &&
+            history.sessionId === state.currentSessionId;
+          const pendingReload = hasPendingSessionMessageReload(state, payload);
+          let supersedeInFlight = Boolean(recoverMissing || (pendingReload && completedRunId));
+          if (deferred) {
+            supersedeInFlight ||=
+              history.deferredReply?.version === chatHistoryRequests(state).historyVersion;
+            delete history.deferredReply;
+          }
+          if (deferred || recoverMissing || pendingReload) {
             state.pendingSessionMessageReloadSessionKey = null;
             const deferBranches = !isPresented();
             const { currentSessionId, chatRunLifecycleGeneration } = state;
             void loadChatHistory(state, {
               deferBranches,
               reconcileBeforeSend: true,
-              supersedeInFlight: Boolean(recoverMissing || completedRunId),
+              supersedeInFlight,
               completedRun: completedRunId
                 ? () =>
                     state.currentSessionId === currentSessionId &&
@@ -334,6 +348,7 @@ function applyPageGatewayEvent(
     const connectionEpoch = state.connectionEpoch;
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
+      terminalError: terminalPayload.state === "error",
       retainUntilConsumed: true,
       routingSessionKey: terminalPayload.sessionKey,
     });

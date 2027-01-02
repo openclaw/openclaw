@@ -9,6 +9,7 @@ import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { parseAgentSessionKey } from "../../../sessions/session-key-utils.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import {
   createChannelTestPluginBase,
@@ -80,6 +81,7 @@ vi.mock("../../computer-use-node-capabilities.js", async (importOriginal) => ({
 }));
 
 const baseConfig: OpenClawConfig = {
+  plugins: { allow: ["openai"] },
   agents: { entries: { main: {} } },
   tools: {
     profile: "coding",
@@ -101,7 +103,9 @@ async function prepareTools(
   setRuntimeConfigSnapshot(config);
   await using resources = new AsyncDisposableStack();
   const runId = overrides.runId ?? "run";
-  const admission = prepareSystemAgentRunAdmission(config, runId, "main", "test");
+  const sandboxSessionKey = overrides.sessionKey ?? sessionKey;
+  const sessionAgentId = parseAgentSessionKey(sandboxSessionKey)?.agentId ?? "main";
+  const admission = prepareSystemAgentRunAdmission(config, runId, sessionAgentId, "test");
   resources.defer(() => admission.close());
   const attempt = {
     config,
@@ -125,7 +129,7 @@ async function prepareTools(
   const result = await prepareEmbeddedAttemptToolBase({
     attempt,
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
-    setup: createAttemptSetupFixture({ sandboxSessionKey: sessionKey }),
+    setup: createAttemptSetupFixture({ sandboxSessionKey, sessionAgentId }),
     markCoreToolStage: () => {},
     onYield: async () => {},
     runAbortController: new AbortController(),
@@ -138,7 +142,7 @@ async function prepareTools(
   });
   resources.defer(() => result.toolSurfaceRuntime.cleanup());
   resources.defer(() => result.releaseTools("test-complete"));
-  const setup = createAttemptSetupFixture({ sandboxSessionKey: sessionKey });
+  const setup = createAttemptSetupFixture({ sandboxSessionKey, sessionAgentId });
   const bundle = await prepareEmbeddedAttemptBundleTools({
     agentDir: "/tmp/openclaw-scheduled-tools-allow-agent",
     attempt,
@@ -594,6 +598,20 @@ it("narrows an isolated cron session to its allowlist and keeps a shared session
   expect(shared.callable).toEqual(isolated.callable);
 });
 
+it("shows a setup turn only the setup tool", async () => {
+  const setup = await runWithAgentRingZeroTools([createStubTool("openclaw")], () =>
+    prepareTools({
+      runId: "setup",
+      trigger: "manual",
+      senderIsOwner: true,
+      sessionKey: "agent:openclaw:delegate-setup",
+      toolsAllow: ["openclaw"],
+      toolExecutionAllow: ["openclaw"],
+    }),
+  );
+  expect(setup.visible).toEqual(["openclaw"]);
+});
+
 it.each([{ tools: undefined }, { tools: [] }, { tools: ["read", "sessions_list", "web_fetch"] }])(
   "enforces default or configured participation tools $tools through assembly and deferred dispatch",
   async ({ tools }) => {
@@ -791,7 +809,6 @@ describe("embedded current-session status fallback chain", () => {
   ) {
     const config: OpenClawConfig = {
       ...baseConfig,
-      plugins: { enabled: false },
       agents: {
         entries: { main: {} },
         defaults: {

@@ -12,11 +12,14 @@ import {
   sqliteMaintenanceFixture,
   sqliteSchedulerClock,
 } from "./sqlite-maintenance-fixture.test-support.js";
+import { refreshSqlitePlannerStatistics } from "./sqlite-planner-statistics.js";
+import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import {
   createSqliteWalMaintenanceScheduler,
   registerDeferredSqliteWalWriteAdmission,
 } from "./sqlite-wal-write-admission.js";
 import { configureSqliteWalMaintenance, EMERGENCY_SQLITE_WAL_BYTES } from "./sqlite-wal.js";
+import { readDatabasePathIdentitySync } from "./sqlite-worker-identity.js";
 
 const resources = sqliteMaintenanceFixture();
 const tick = { maxPages: 0, checkpointMode: "PASSIVE" as const };
@@ -276,6 +279,32 @@ describe("idle WAL checkpoint ticks", () => {
     },
   );
 
+  it("yields just one deferred worker tick to a sibling holding a write", async () => {
+    const clock = sqliteSchedulerClock();
+    const { writer, sibling, maintenance, databasePath } = fixture();
+    const flush = registerDeferredSqliteWalWriteAdmission(writer, () =>
+      readDatabasePathIdentitySync(databasePath),
+    );
+    const { counts } = countCheckpoints(writer);
+    const advance = async () => {
+      const scheduled = clock.advanceBy(10_000);
+      const assertCurrent = vi.fn();
+      flush(assertCurrent);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      await scheduled;
+    };
+    sibling.exec("BEGIN IMMEDIATE; INSERT INTO events VALUES ('held')");
+    try {
+      await advance();
+      expect(maintenance.health).toBeUndefined();
+      await advance();
+      expect(maintenance.health).toBeDefined();
+      expect(counts.checkpoint).toBe(0);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+  });
+
   it("yields only one scheduled tick and still admits explicit checkpoints", async () => {
     const clock = sqliteSchedulerClock();
     const { writer, sibling, maintenance } = fixture();
@@ -342,27 +371,40 @@ describe("idle WAL checkpoint ticks", () => {
     },
   );
 
-  it("rechecks a sibling's deadline when an already queued tick is admitted", async () => {
-    const clock = sqliteSchedulerClock();
-    const setElapsed = checkpointClock(clock);
-    const { writer, sibling, databasePath } = fixture();
-    const flush = registerDeferredSqliteWalWriteAdmission(writer);
-    maintain(sibling, { databasePath });
-    const completed = createDeferredCore();
-    const checkpoints = [
-      countCheckpoints(writer),
-      observeCheckpoints(sibling, () => {
-        setElapsed(3_000);
-        completed.resolve();
-      }),
-    ];
-    const queued = clock.advanceBy(10_000);
-    await completed.promise;
-    sibling.exec("INSERT INTO events VALUES ('queued')");
-    flush(vi.fn());
-    await queued;
-    expect(checkpoints.map(({ counts }) => counts.checkpoint)).toEqual([0, 1]);
-  });
+  it.each([false, true])(
+    "rechecks a sibling's deadline before a queued tick scans the writer (worker: %s)",
+    async (worker) => {
+      const clock = sqliteSchedulerClock();
+      const setElapsed = checkpointClock(clock);
+      const { writer, sibling, databasePath } = fixture();
+      const flush = registerDeferredSqliteWalWriteAdmission(
+        writer,
+        worker ? () => readDatabasePathIdentitySync(databasePath) : undefined,
+      );
+      maintain(sibling, { databasePath });
+      const completed = createDeferredCore();
+      const checkpoints = [
+        countCheckpoints(writer),
+        observeCheckpoints(sibling, () => {
+          setElapsed(3_000);
+          completed.resolve();
+        }),
+      ];
+      const queued = clock.advanceBy(10_000);
+      await completed.promise;
+      sibling.exec("INSERT INTO events VALUES ('queued')");
+      const scan = process.platform === "linux" ? vi.spyOn(fs, "readdirSync") : undefined;
+      const assertCurrent = vi.fn();
+      flush(assertCurrent);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      if (scan) {
+        expect(scan).not.toHaveBeenCalledWith("/proc/self/fd");
+        scan.mockRestore();
+      }
+      await queued;
+      expect(checkpoints.map(({ counts }) => counts.checkpoint)).toEqual([0, 1]);
+    },
+  );
 
   it.each([true, false])("excludes a slow maintenance access check (throws: %s)", async (fail) => {
     const clock = sqliteSchedulerClock();
@@ -575,6 +617,32 @@ describe("idle WAL checkpoint ticks", () => {
     }
   });
 
+  it("reports planner contention separately from the checkpoint and recovers on the next pass", () => {
+    const { writer, sibling, maintenance } = fixture({ checkpointIntervalMs: 0 });
+    writer.exec("CREATE INDEX by_value ON events(value); INSERT INTO events VALUES ('a')");
+    const run = () =>
+      maintenance.maintainPeriodic?.({ ...tick, maxPages: 1 }, undefined, () => {
+        runSqliteImmediateTransactionSync(writer, () => refreshSqlitePlannerStatistics(writer));
+      });
+
+    sibling.exec("BEGIN IMMEDIATE");
+    try {
+      const busy = run();
+      expect(busy?.checkpoint?.health.state).toBe("complete");
+      expect(busy?.deferred).toBeUndefined();
+      expect(busy?.plannerStatisticsDeferred).toBe(true);
+    } finally {
+      sibling.exec("ROLLBACK");
+    }
+
+    const recovered = run();
+    expect(recovered?.checkpoint?.health.state).toBe("complete");
+    expect(recovered?.plannerStatisticsDeferred).toBeUndefined();
+    expect(writer.prepare("SELECT stat FROM sqlite_stat1 WHERE idx='by_value'").get()?.stat).toBe(
+      "1 1",
+    );
+  });
+
   it.each([0, 512])(
     "excludes admission waits from scheduled checkpoint timing (%i pages)",
     (maxPages) => {
@@ -773,7 +841,7 @@ describe("idle WAL checkpoint ticks", () => {
       const inspect = vi.fn(() => Promise.resolve(true));
       const { maintain: run } = createSqliteWalMaintenanceScheduler(
         resources.open(),
-        checkpoint,
+        target === "worker" ? worker : checkpoint,
         (maxPages) => (suspended ? undefined : { maxPages, checkpointMode: "PASSIVE" }),
         () => {},
         (error) => {
@@ -781,7 +849,6 @@ describe("idle WAL checkpoint ticks", () => {
         },
         inspect,
         () => {},
-        target === "worker" ? worker : undefined,
       );
 
       await run();
@@ -799,6 +866,9 @@ describe("idle WAL checkpoint ticks", () => {
       expect(inspect.mock.calls).toEqual([["short"], ["short"], ["full"]]);
       expect(checkpoint).not.toHaveBeenCalled();
       expect(worker).not.toHaveBeenCalled();
+      suspended = false;
+      await run();
+      expect(target === "worker" ? worker : checkpoint).toHaveBeenCalledOnce();
     },
   );
 

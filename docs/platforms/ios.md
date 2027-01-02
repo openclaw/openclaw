@@ -83,7 +83,7 @@ openclaw gateway call node.list --params "{}"
 
 ## Multiple Gateways
 
-**Settings → Gateway** lists every paired Gateway. The checkmark marks the focused Gateway; the bolt control on another row keeps its operator session connected too. Only the focused Gateway gets the node session and device commands.
+**Settings → Gateway** shows the selected Gateway first, with its status and **Reconnect** below the address. Only this Gateway receives device commands. Under **Other Gateways**, tap a name to switch or choose **Keep connected** from its menu for an operator session.
 
 - Credentials, TLS trust, cached chats, and queued messages are stored per Gateway. Swipe a Gateway to **Forget** it and remove all of these.
 - The sidebar's top-right Gateway button opens **Add Gateway** or a quick picker. Drafts do not move between Gateways.
@@ -129,13 +129,13 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 ## Chat
 
-Select a session to chat by text or voice. Tap its title for **Dashboard**.
+Select a session to chat or talk. Tap its title for **Dashboard**, or **… → Copy link** for its address.
 
-- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the agent's current context. Tap **Show context** to read it: after a compaction or reset, usually only messages it kept and later ones. If the agent is busy, it ends at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
-- **Offline outbox**: queued and offline messages wait above the composer (hold to **Delete**). Up to 50 per Gateway send in order on reconnect and expire after 48 hours. **Forget** and **Reset Onboarding** clear them.
-- **Not sent**: tap or hold a failed message for **Try Again**, **Edit**, or **Discard**. If a message expires or all attempts fail, its text can return to the empty field. Tap **Not sent** above the draft to resume typing at the end. Editing or sending clears the notice. **May not have sent** means retrying could send a duplicate.
+- **Side Chat**: in a saved conversation on a supported Gateway, **… → Side Chat** asks a separate question with current context. A folded iPhone Duo shows its own button when it fits. **Show context** displays it: after compaction or reset, usually kept and later messages. Your first send copies context through the last completed reply; closing unsent creates nothing. Reopening returns to the latest; tap its title to switch, archive, or **Move to top level**. Side chats use normal permissions and are archived or deleted with their main chat. Incognito starts on open, in memory.
+- **Offline outbox**: up to 50 messages per Gateway, including new chats, wait above the composer. Hold to **Delete**. They send in order on reconnect, or stay **Not sent** if the chat was reset from another device. They expire after 48 hours and clear on **Forget** or **Reset Onboarding**.
+- **Not sent**: tap or hold for **Try Again**, **Edit**, or **Discard**. Expired or failed messages can return to an empty composer. Tap **Not sent** to resume at the end. Editing or sending clears the notice. Retrying **May not have sent** risks duplicates.
 - **During replies**: Send follows the Gateway's [queue mode](/concepts/queue). Hold Send for **Steer Now** or **Queue Next**, or type `/steer`.
-- **Message actions**: hold for **Add Reaction**, **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
+- **Message actions**: hold for **Copy Message**, **Select Text**, **Reply**, **Listen**, or **Rewind to Here**. **Listen** uses Gateway `tts.speak` with on-device fallback. Talk, push-to-talk, dictation and voice recording stop and disable playback.
 - **Reasoning and tools**: reasoning appears only with `/reasoning on` and **Settings → Chat → Show reasoning & tool activity** enabled. **Interrupted** marks a stopped reply. **Output truncated** means the session catalog supplied only part of an imported message.
 - **Link icons**: the Gateway fetches site icons, not the phone. Set `gateway.controlUi.automaticallyFetchFavicons` to `false` to keep the plain link icon.
 - **Code and diagrams**: tap a long code block or large `mermaid` diagram to open it. Diagrams zoom, and JSON has a tree view.
@@ -144,7 +144,7 @@ Select a session to chat by text or voice. Tap its title for **Dashboard**.
 
 Hold the microphone and choose **Record Voice Note**. **Send** sends only audio; × discards it. Your draft stays intact. Recording has no time limit. Interruptions or leaving the app stop recording without sending. The note stays available.
 
-Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → File** for audio, video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits apply:
+Add images via Photos, Camera, Files, paste, sharing, or drag screenshot previews into the composer. **+ → File** accepts audio/video, PDFs, text/code, CSV, JSON, Markdown, ZIP, and Office documents. Gateway limits:
 
 | Limit                                                        | Value                                                  |
 | ------------------------------------------------------------ | ------------------------------------------------------ |
@@ -162,34 +162,36 @@ Add images from Photos, Camera, Files, paste, or the share sheet. Use **+ → Fi
 
 ### Reactions
 
-Tap the reaction pill to toggle yours, or choose **Add Reaction** from the long-press menu. Controls follow operator scopes and session sharing. See [Reactions](/concepts/multi-user#reactions).
+Hold a saved message. Tap an emoji above it to toggle it, or **+** for more. Tap the pill for names. [Reaction permissions](/concepts/multi-user#reactions).
 
 ## Sessions
 
-The sidebar lists up to 15 recent top-level chats plus pinned chats. Recent transcripts stay readable offline.
+In **New Chat**, tap **Project**. Choose **Current checkout**, **New worktree** (**From** sets the starting branch), or **Agent workspace**. Queued messages keep this choice.
 
-Choose **All Sessions…** for **Active**, **Snoozed**, **Automations**, or **Archived**. Automation-created sessions appear only under **Automations** and in search. To archive the open chat, choose **Chat actions** (•••) → **Archive**.
+The sidebar shows pins and 15 recent chats. Eligible chats preload for offline reading.
 
-Long-press a session for these actions:
+**All Sessions…** lists **Active**, **Snoozed**, **Automations**, and **Archived**. Automation sessions appear only under **Automations** and in search. Once a chat stops, tap **Chat actions** (•••) → **Archive**.
 
-- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than one hour away), **Tomorrow** (09:00 next day), or **Next week** (next Monday at 09:00, omitted on Sundays). A session wakes at its deadline, on a real inbound message, when a run completes, or with **Wake session**. Protected main sessions and archived sessions cannot be snoozed. Snooze only hides a session; it never stops runs or automations.
+Long-press a session:
+
+- **Snooze**: **In 1 hour**, **In 3 hours**, **This evening** (18:00 local if over an hour away), **Tomorrow** (09:00), or **Next week** (Monday 09:00, unavailable Sundays). The session wakes at the deadline, on an incoming message or run completion, or via **Wake session**. Snooze hides sessions without stopping runs or automations. Protected main and archived sessions cannot snooze.
 - **Color**: red, blue, green, yellow, purple, orange, pink, or cyan. **Default** clears it.
 
 Open **Automations** in the sidebar to create, edit, pause, run, or delete scheduled tasks for the selected agent. **Open in Dashboard** has advanced options such as delivery and event triggers.
 
 ## Settings
 
-Open **Settings** in the sidebar. **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake** work without a Dashboard connection.
+These work without the Dashboard: **Appearance**, **Voice & Talk**, **Permissions**, **Accessories**, and **Keep screen awake**.
 
-- **Appearance**: **System** (default), **Light**, or **Dark**.
+- **Appearance**: Tap a theme, swipe to preview, then **Apply**. **Accent** applies immediately. Both sync with [Control UI](/web/control-ui/settings#accent-and-typography) (write access required). **Mode** and **Use theme fonts** are device-specific. Explicit fonts override theme defaults.
 - **Notifications**: alerts, **Live Activities**, and [Agent finished](#agent-finished-alerts).
-- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. The Gateway's Talk configuration owns provider, voice, and speech language (`talk.speechLocale`).
+- **Voice & Talk**: Voice Wake, Talk, background listening, and speakerphone. Gateway Talk settings control provider, voice, and language (`talk.speechLocale`).
 - **Accessories**: Apple Watch and ESP setup. **About** has **Diagnostics**.
 - **Advanced**: Dashboard settings for full-access (`operator.admin`) connections, including channels, skills, providers, and credentials.
 
-Tap the model in chat to adjust effort and speed. For accounts, choose **More** > **Provider sign in**.
+Tap the chat model for effort and speed. Accounts: **More** > **Provider sign in**.
 
-The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
+Sidebar Dashboard pages (`operator.admin`):
 
 | Sidebar destination | Dashboard path      |
 | ------------------- | ------------------- |
@@ -199,11 +201,11 @@ The sidebar opens these Gateway pages in the embedded Dashboard. They need a con
 | Skill Workshop      | `/skills/workshop`  |
 | Instances           | `/settings/devices` |
 
-If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
+If Desktop, Terminal, or a Dashboard page stalls, wait or tap **Reload**. Plain-text and JSON errors show the HTTP status and a retry button. An upgrade banner means the Gateway doesn't support the iOS app.
 
 ## Share extension
 
-The share extension shows **Sent** once the Gateway accepts the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
+**Sent** means the Gateway accepted the request. Rejected messages stay in the sheet with an error. Share text is limited to 20,000 characters. After an app upgrade, reconnect the app once so sharing keeps working.
 
 A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to `agent.request`; sessions bound to a device folder accept images only. `agents.defaults.mediaMaxMb` and `gateway.http.endpoints.responses.files` set the limits. Errors are `unsupported_attachment_type` and `attachment_too_large`. The share extension does not offer documents yet.
 
@@ -281,7 +283,7 @@ Chat shows pending Gateway questions as native cards for connections with `opera
 
 ## Agent finished alerts
 
-In **Settings → Notifications**, turn on **Allow Notifications**, then **Agent finished** (off by default). Replies to chats you started on that iPhone then alert you while you are away, with generic text only. If the Gateway has not confirmed the change, tap **Retry**. After a Gateway restart, reconnect the app to register again.
+In **Settings → Notifications**, enable **Allow Notifications**, then **Agent finished** (off by default). Get generic alerts for replies to chats started here while you’re away. For temporary failures, tap **Try Again**. Unsupported builds retain your choice unless you select **Turn Off for Future Versions**. Offline opt-outs sync on reconnect. Reconnect after Gateway restarts.
 
 ## Relay-backed push for official builds
 

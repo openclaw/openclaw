@@ -22,7 +22,7 @@ import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.
 import type { SubagentAnnounceDeliveryResult } from "../announce/subagent-announce-dispatch.js";
 import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-announce-result.js";
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
-import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
+import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-record.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
 import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
@@ -343,7 +343,10 @@ export async function retireSubagentObligationsInContext(
           return;
         }
         clearRequesterSettleWait(context, scope);
-        dropParkedGoal(published.requesterSessionKey);
+        dropParkedGoal(published.requesterSessionKey, {
+          storePath: published.requesterStorePath,
+          agentId: published.requesterAgentId,
+        });
         finalizeRequesterFinalAttachment({
           requesterAgentId: resolveSubagentRequesterAgentId(
             context.options.getRuntimeConfig(),

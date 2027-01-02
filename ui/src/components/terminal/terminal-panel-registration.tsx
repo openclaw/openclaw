@@ -1,9 +1,11 @@
 import { onSettled } from "solid-js";
+import { nativeTerminalToolbar } from "../../app/native-terminal-toolbar.ts";
 import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { nativeDockPanelCss as dockStyles } from "../dock-panel-styles.ts";
 import { nativePanelTabStripCss as tabStyles } from "../panel-tab-strip-styles.ts";
+import { retainShadowStyles } from "../solid/shadow-styles.ts";
 import type { TerminalInputs } from "./terminal-panel-session-types.ts";
 import { TerminalPanelHostedActions } from "./terminal-panel-view-chrome.tsx";
 import { TerminalPanelView } from "./terminal-panel-view.tsx";
@@ -12,6 +14,7 @@ import {
   type TerminalPanelOwner,
   type TerminalPanelMethods,
 } from "./terminal-panel.ts";
+import androidStyles from "../../styles/native-android.css?inline";
 import terminalStyles from "./terminal-panel.css?inline";
 
 type Host = SolidBridgeElement<TerminalInputs, TerminalPanelMethods>;
@@ -66,6 +69,8 @@ export const TerminalPanelHost = defineSolidBridge<TerminalInputs, TerminalPanel
       tabsInHeader: { default: false, type: Boolean },
       page: { default: false, type: Boolean },
       routeTarget: { default: null, attribute: false },
+      toolbar: { default: undefined, attribute: false },
+      onReconnect: { default: undefined, attribute: false },
     },
     propertyChanged: (host, key) => owners.get(host)?.inputsChanged(key),
     updateComplete: (host) => owners.get(host)?.updateComplete,
@@ -112,4 +117,10 @@ function terminalPanel(owner: TerminalPanelOwner) {
     }}
   />;
   return <TerminalPanelView view={state.read} />;
+}
+
+export function FocusTerminalPanel(props: Parameters<typeof TerminalPanelHost>[0]) {
+  const toolbar = nativeTerminalToolbar();
+  onSettled(() => (toolbar ? retainShadowStyles(document, [androidStyles]) : undefined));
+  return <TerminalPanelHost {...props} fullscreen={true} toolbar={toolbar} />;
 }

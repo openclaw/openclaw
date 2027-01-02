@@ -100,6 +100,13 @@ it("prefers feed install candidates before legacy install metadata", () => {
   expect(resolveInstall({ id: "metadata-only", title: "Metadata only" })).toBeNull();
 });
 
+it("pins the QQBot version whose group commands were checked", () => {
+  expect(
+    resolveInstall(findEntry("qqbot")!)?.npmSpec,
+    "Before you raise this version, check in a real group that only people who may use commands can run them or change settings for the group.",
+  ).toBe("@tencent-connect/openclaw-qqbot@2.0.5");
+});
+
 it("resolves channel aliases, defaults, and secret contracts", () => {
   const entry = findEntry("qqbot")!;
   expect(findEntry("openclaw-qqbot")).toBe(entry);

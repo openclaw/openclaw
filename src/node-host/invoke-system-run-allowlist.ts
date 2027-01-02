@@ -24,6 +24,7 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "../infra/shell-inline-command.js";
+import { isLiteralWindowsDispatch } from "../infra/windows-shell-command.js";
 import type { RunResult } from "./invoke-types.js";
 
 type SystemRunAllowlistAnalysis = ExecAllowlistAnalysis & {
@@ -73,6 +74,7 @@ export async function evaluateSystemRunAllowlist(params: {
     evaluation = {
       ...(await evaluateExecAllowlist({
         ...context,
+        directNode: true,
         env: params.env,
         analysis,
         enforcePlannedArgv: params.security === "allowlist",
@@ -110,11 +112,11 @@ export function resolvePlannedAllowlistArgv(params: {
   ) {
     return undefined;
   }
-  const plannedAllowlistArgv = resolvePlannedSegmentArgv(
-    expectDefined(params.segments[0], "segments entry at 0"),
-    { safeBin: params.segmentSatisfiedBy[0] === "safeBins" },
-  );
-  return plannedAllowlistArgv && plannedAllowlistArgv.length > 0 ? plannedAllowlistArgv : null;
+  const segment = expectDefined(params.segments[0], "segments entry at 0");
+  const plannedAllowlistArgv = resolvePlannedSegmentArgv(segment, {
+    safeBin: params.segmentSatisfiedBy[0] === "safeBins",
+  });
+  return plannedAllowlistArgv?.length ? plannedAllowlistArgv : null;
 }
 
 export async function resolveSystemRunExecArgv(params: {
@@ -133,6 +135,17 @@ export async function resolveSystemRunExecArgv(params: {
   authorizationPlan: ExecAuthorizationPlan | undefined;
 }): Promise<string[] | null> {
   const execArgv = params.plannedAllowlistArgv ?? params.argv;
+  const segment = params.segments[0];
+  if (
+    params.isWindows &&
+    (params.security === "allowlist" || params.policy.approvedByAsk) &&
+    params.shellCommand &&
+    segment &&
+    params.segments.length === 1 &&
+    isLiteralWindowsDispatch(params.shellCommand, segment, params.argv)
+  ) {
+    return resolvePlannedSegmentArgv(segment);
+  }
   if (
     params.security !== "allowlist" ||
     params.policy.approvedByAsk ||
@@ -209,7 +222,7 @@ function replacePosixShellInlineCommand(params: {
     return null;
   }
   const absoluteValueIndex = transportStart + match.valueTokenIndex;
-  const token = params.argv[absoluteValueIndex]?.trimEnd();
+  const token = params.argv[absoluteValueIndex];
   if (token === undefined) {
     return null;
   }

@@ -92,6 +92,17 @@ Set the default video model:
 Kie jobs can take several minutes. OpenClaw waits up to ten minutes by default.
 Change this with `agents.defaults.mediaModels.video.timeoutMs`.
 
+## Recovering a finished video
+
+Errors from the Kie provider’s video download include the completed Kie task ID.
+Use that ID to look up the existing task and download its output instead of starting
+another generation. The failed download does not return a local file. Later downloads
+of a hosted video link are separate and may not include that ID.
+
+Kie documents `GET /api/v1/jobs/recordInfo?taskId={taskId}` in its
+[Market API quickstart](https://docs.kie.ai/market/quickstart) (checked December 29, 2026).
+Authenticate with the same Kie account used to generate the video.
+
 ## Related
 
 - [Kie API documentation](https://docs.kie.ai)

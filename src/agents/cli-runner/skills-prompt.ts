@@ -20,6 +20,7 @@ export function recordCliMcpSkillRead(
   const match = findSkillUsageMatch({
     toolName,
     toolParams: call.args,
+    result: call.result,
     ctx: {
       cwd: context.cwd ?? context.workspaceDir,
       skillsSnapshot: toolName === "skills_read" ? context.params.skillsSnapshot : undefined,

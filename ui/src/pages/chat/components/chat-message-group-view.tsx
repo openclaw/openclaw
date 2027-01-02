@@ -8,6 +8,7 @@ import { messageClientSourcesLabel } from "../../../lib/chat/message-client-sour
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import { participantPalette } from "../../../lib/reactive/participant-palette.ts";
 import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
+import { formatSessionChannelLabel } from "../../../lib/session-display.ts";
 import { ChatAvatar, ForwardedAvatar } from "../chat-avatar.ts";
 import { readHandoffDisplay } from "../chat-sessions-yield.ts";
 import { listResumedHandoffSessions } from "../chat-subagent-wait.ts";
@@ -27,6 +28,7 @@ import { ActivityGroupContent } from "./chat-message-activity-view.tsx";
 import type { GroupedMessageOptions } from "./chat-message-bubble-options.ts";
 import { GroupedMessage } from "./chat-message-bubble-view.tsx";
 import { RewindButton } from "./chat-message-confirmation-view.tsx";
+import { visibleMessageContext } from "./chat-message-context.ts";
 import {
   type GroupMessage,
   type MessageGroupFrame,
@@ -46,7 +48,8 @@ import {
 import type { MessageActionDetails } from "./chat-message-markdown.types.ts";
 import { GroupMessageReactions } from "./chat-message-reaction-chips-view.tsx";
 import { messageReactionOptions } from "./chat-message-reaction-model.ts";
-import { ChatSendStatus, ChatSteerNow, ChatSteerRow } from "./chat-message-send-status-view.tsx";
+import { ChatSendStatus } from "./chat-message-send-status-view.tsx";
+import { ownChannelProfile } from "./chat-message-sender.ts";
 import { StreamGroupParts } from "./chat-message-stream-view.tsx";
 import type { AssistantMessageDisclosure } from "./chat-message-text-view.tsx";
 import { MessageMeta } from "./chat-message-timestamp-view.tsx";
@@ -106,7 +109,7 @@ function RowReactions(props: {
   );
 }
 
-function PreparedMessage(props: {
+export function PreparedMessage(props: {
   group: MessageGroupData;
   item: GroupMessage;
   index: number;
@@ -121,7 +124,7 @@ function PreparedMessage(props: {
   const isStreaming = () =>
     props.group.isStreaming && props.index === props.group.messages.length - 1;
   const options = createMemo(() => {
-    const { actions: actionDetails, pendingDelivery } = prepared();
+    const { actions: actionDetails } = prepared();
     let assistantMessageDisclosure: AssistantMessageDisclosure | undefined;
     const fullMessage = actionDetails?.fullMessage;
     if (fullMessage) {
@@ -148,7 +151,6 @@ function PreparedMessage(props: {
           ? props.options.firstBubbleKey
           : (props.group.messages.find((message) => message.hasVisibleContent)?.key ?? null),
       isStreaming: isStreaming(),
-      pendingDelivery,
       entryId,
       showToolCalls: props.options.showToolCalls ?? true,
       assistantMessageDisclosure,
@@ -280,6 +282,9 @@ function GroupAvatar(props: {
 }) {
   const frame = () => props.frame;
   const options = () => frame().options;
+  const avatarSender = createMemo(
+    () => ownChannelProfile(frame().group.sender, options()) ?? frame().group.sender,
+  );
   const agentSenderId = () => {
     const identity = frame().group.sender?.identity;
     return identity?.type === "agent" ? identity.id : undefined;
@@ -304,7 +309,7 @@ function GroupAvatar(props: {
                 ? { name: options().userName ?? null, avatar: options().userAvatar ?? null }
                 : undefined
             }
-            sender={frame().group.sender}
+            sender={avatarSender()}
             channelAvatar={options().channelAvatar}
           />
         }
@@ -321,6 +326,12 @@ function GroupAvatar(props: {
 
 function SenderIdentity(props: { frame: MessageGroupFrame }) {
   const frame = () => props.frame;
+  const channel = createMemo(() => {
+    const identity = frame().group.sender?.identity;
+    return frame().isOwnGroup && identity?.type === "observation" && identity.pluginId
+      ? formatSessionChannelLabel(identity.pluginId)
+      : null;
+  });
   const activityLink = createMemo(() => {
     const current = frame();
     const identity = current.group.sender?.identity;
@@ -333,6 +344,7 @@ function SenderIdentity(props: { frame: MessageGroupFrame }) {
       <Show when={frame().showSenderName}>
         <PersonName label={frame().who} link={activityLink()} class="chat-sender-name" />
       </Show>
+      <Show when={channel()}>{(label) => <span class="chat-message-source">{label()}</span>}</Show>
       <Show when={frame().suggestedByLabel}>
         <span class="chat-message-source">{frame().suggestedByLabel}</span>
       </Show>
@@ -392,28 +404,30 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
       : resolveMessageReplyLine(
           prepared().source.normalizedMessage,
           frame().options.resolveReplyPreview,
-          frame().options.userId,
+          frame().options,
           frame().isPeerGroup || frame().group.replyShared,
         ),
   );
   const peerHoldsRow = () => frame().isPeerGroup && line().state !== "hidden";
   const avatar = () => <GroupAvatar frame={props.frame} />;
-  const options = createMemo(() => ({
-    ...frame().options,
-    isForwarded: frame().forwardedSource,
-    replyLine: frame().isPeerGroup ? undefined : line(),
-    avatar:
-      !peerHoldsRow() &&
-      frame().inlineUserAvatar &&
-      (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
-      frame().hasAvatar
-        ? avatar
-        : undefined,
-  }));
-  const earlier = () => props.index < frame().lastMessageIndex;
-  const earlierSteer = () => earlier() && prepared().pendingSteer;
+  const options = createMemo(() => {
+    const isBubbleSteering = prepared().pendingSend?.state === "steering";
+    return {
+      ...frame().options,
+      isForwarded: frame().forwardedSource,
+      isSteering: isBubbleSteering,
+      steeringAnnouncement: isBubbleSteering && props.index < frame().lastMessageIndex,
+      replyLine: frame().isPeerGroup ? undefined : line(),
+      avatar:
+        !peerHoldsRow() &&
+        frame().inlineUserAvatar &&
+        (frame().isPeerGroup || props.index === frame().lastMessageIndex) &&
+        frame().hasAvatar
+          ? avatar
+          : undefined,
+    };
+  });
   const showActions = () =>
-    !earlierSteer() &&
     prepared().ownsActions &&
     (hasMessageActionButtons(prepared().actions, frame().options) ||
       Boolean(prepared().actions?.reactionMessageId && frame().options.onReact)) &&
@@ -421,6 +435,16 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
     !frame().isTurnBlock;
   const bubbleReactions = () =>
     !frame().rowReactions || (props.index < frame().lastMessageIndex && !showActions());
+  const message = () => (
+    <PreparedMessage
+      group={frame().group}
+      item={props.item}
+      index={props.index}
+      options={options()}
+      prepared={prepared()}
+      bubbleReactions={bubbleReactions()}
+    />
+  );
   return (
     <>
       {}
@@ -431,27 +455,23 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
             {frame().isPeerGroup ? (
               <ReplyLineView line={line()} actions={frame().options} />
             ) : undefined}
-            <PreparedMessage
-              group={frame().group}
-              item={props.item}
-              index={props.index}
-              options={options()}
-              prepared={prepared()}
-              bubbleReactions={bubbleReactions()}
-            />
+            <Show
+              when={visibleMessageContext(props.item.message, options().contextVisibility)}
+              fallback={message()}
+            >
+              <div
+                class="chat-message--reply"
+                style={{ "align-items": "inherit", gap: "var(--chat-message-gap)" }}
+              >
+                {message()}
+              </div>
+            </Show>
           </>
         }
       >
         <div ref={(element) => (replyElements.group = element)} class="chat-message--reply">
           <ReplyLineView line={line()} actions={frame().options} elements={replyElements} />
-          <PreparedMessage
-            group={frame().group}
-            item={props.item}
-            index={props.index}
-            options={options()}
-            prepared={prepared()}
-            bubbleReactions={bubbleReactions()}
-          />
+          {message()}
           <GroupAvatar
             frame={props.frame}
             elementRef={(element) => (replyElements.avatar = element)}
@@ -503,11 +523,6 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
           );
         }}
       </Show>
-      <ChatSteerRow
-        steering={earlier() && prepared().steering}
-        input={earlier() ? prepared().pendingSteer : undefined}
-        onSend={options().onSteerNow}
-      />
     </>
   );
 }
@@ -527,13 +542,6 @@ function FramedMessageGroup(props: {
   const replyElements: ReplyConnectorElements = {};
   const frame = createMemo(() => prepareMessageGroupFrame(props.group, props.options));
   const options = () => frame().options;
-  const steerNow = () => (
-    <ChatSteerNow
-      steering={frame().steering}
-      input={frame().pendingSteer}
-      onSend={options().onSteerNow}
-    />
-  );
   return (
     <div
       ref={(element) => (replyElements.group = element)}
@@ -545,6 +553,7 @@ function FramedMessageGroup(props: {
       }
       data-chat-row-key={props.group.key}
       data-chat-streaming={props.group.isStreaming ? "true" : undefined}
+      data-steering={frame().hasSteering ? "true" : undefined}
       data-file-session-key={frame().sessionKey}
     >
       <Show when={!frame().inlineUserAvatar}>
@@ -586,22 +595,12 @@ function FramedMessageGroup(props: {
                     frame().isPeerGroup ||
                     (frame().showSenderName && frame().avatarPlacement !== "footer"),
                   ),
-                "chat-group-footer--send-status": Boolean(
-                  frame().steering || (frame().pendingSteer?.sendNow && options().onSteerNow),
-                ),
               },
             ]}
           >
             <RowReactions frame={frame()} details={frame().footerActionDetails} />
-            <Show
-              when={!options().activeContinuation && !frame().pendingSteer}
-              fallback={
-                <Show when={frame().steering || frame().pendingSteer}>
-                  <div class="chat-group-footer__meta">{steerNow()}</div>
-                </Show>
-              }
-            >
-              <Show when={!frame().isPeerGroup}>
+            <Show when={!options().activeContinuation}>
+              <Show when={!frame().isPeerGroup && !frame().isSteering}>
                 <UserFooterActions frame={frame()} />
               </Show>
               <div class="chat-group-footer__meta">
@@ -615,27 +614,18 @@ function FramedMessageGroup(props: {
                   />
                 ) : undefined}
                 <SenderIdentity frame={frame()} />
-                {steerNow()}
                 <Show
                   when={frame().sendStatus?.id}
                   keyed
                   fallback={
-                    <Show when={!frame().steering}>
-                      <MessageMeta
-                        timestamp={frame().footerTimestamp}
-                        meta={frame().meta}
-                        durationMs={frame().turnDurationMs}
-                      />
-                    </Show>
+                    <MessageMeta
+                      timestamp={frame().footerTimestamp}
+                      meta={frame().meta}
+                      durationMs={frame().turnDurationMs}
+                    />
                   }
                 >
-                  {(_id) => (
-                    <ChatSendStatus
-                      status={frame().sendStatus}
-                      steering={frame().steering}
-                      actions={options()}
-                    />
-                  )}
+                  {(_id) => <ChatSendStatus status={frame().sendStatus} actions={options()} />}
                 </Show>
               </div>
               <Show
@@ -682,32 +672,35 @@ function SessionActivityGroup(props: {
             actionOwner = element;
           },
           content: (
-            <PreparedMessage
-              group={props.group}
-              item={item()}
-              index={index()}
-              prepared={prepared()}
-              options={{
-                ...options(),
-                isForwarded: true,
-                onToggleUserMessageExpanded:
-                  isInterSessionMessage(item().message) &&
-                  !readInterSessionSummary(item().message) &&
-                  !options().searchResult
-                    ? options().onToggleUserMessageExpanded
+            <>
+              <PreparedMessage
+                group={props.group}
+                item={item()}
+                index={index()}
+                prepared={prepared()}
+                options={{
+                  ...options(),
+                  isForwarded: true,
+                  onToggleUserMessageExpanded:
+                    (props.group.recipientSession || isInterSessionMessage(item().message)) &&
+                    !readInterSessionSummary(item().message) &&
+                    !options().searchResult
+                      ? options().onToggleUserMessageExpanded
+                      : undefined,
+                  forwardedDescription: readInterSessionSummary(item().message)
+                    ? {
+                        text: readInterSessionSummary(item().message)!,
+                        disclosureId: "session-activity:" + item().key,
+                      }
                     : undefined,
-                forwardedDescription: readInterSessionSummary(item().message)
-                  ? {
-                      text: readInterSessionSummary(item().message)!,
-                      disclosureId: "session-activity:" + item().key,
-                    }
-                  : undefined,
-                replyLine: resolveGroupReplyLine(
-                  { ...props.group, messages: [item()] },
-                  options().resolveReplyPreview,
-                ),
-              }}
-            />
+                  replyLine: resolveGroupReplyLine(
+                    { ...props.group, messages: [item()] },
+                    options().resolveReplyPreview,
+                  ),
+                }}
+              />
+              <Show when={item() === props.group.messages.at(-1)}>{options().frameOutcome}</Show>
+            </>
           ),
           actions: (
             <MessageActions
@@ -730,7 +723,7 @@ export function MessageGroup(props: {
   const options = createMemo(() => resolveFileLinkOwnerOptions(props.group, props.options));
   return (
     <Show
-      when={!isSessionActivityGroup(props.group)}
+      when={!props.group.recipientSession && !isSessionActivityGroup(props.group)}
       fallback={<SessionActivityGroup group={props.group} options={props.options} />}
     >
       <Show
