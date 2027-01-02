@@ -495,11 +495,20 @@ async function runGuidedOnboardingFlow(
       await showSessionMigrationWarnings(prompter, created.sessionMigrationWarnings);
     }
   } else {
-    const { canOfferGatewayServiceForOnboarding } =
+    const { resolveGatewayServiceOfferForOnboarding } =
       await import("../wizard/setup.gateway-service-offer.js");
+    const serviceOffer = skippedInference
+      ? undefined
+      : await resolveGatewayServiceOfferForOnboarding();
+    if (serviceOffer?.offer === false && serviceOffer.containerBlock) {
+      await prompter.note(
+        [serviceOffer.containerBlock.message, ...serviceOffer.containerBlock.hints].join("\n"),
+        t("wizard.finalize.gatewayService"),
+      );
+    }
     // Every fresh guided setup asks before installing a persistent service.
     let keepGatewayRunning = false;
-    if (!skippedInference && (await canOfferGatewayServiceForOnboarding())) {
+    if (serviceOffer?.offer === true) {
       await prompter.note(
         t(
           hostsForegroundGatewayOnDecline

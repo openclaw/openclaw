@@ -1,5 +1,8 @@
 import { resolveDaemonInstallBlockMessage } from "../cli/daemon-cli/shared.js";
-import { resolveContainerHostServiceBlock } from "../daemon/container-host.js";
+import {
+  type ContainerHostServiceBlock,
+  resolveContainerHostServiceBlock,
+} from "../daemon/container-host.js";
 import { OPENCLAW_WRAPPER_ENV_KEY } from "../daemon/program-args.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import { resolveGatewayService } from "../daemon/service.js";
@@ -17,12 +20,20 @@ export async function resolveOnboardingContainerBlock() {
   return block;
 }
 
-export async function canOfferGatewayServiceForOnboarding(): Promise<boolean> {
+export type GatewayServiceOnboardingOffer =
+  | { offer: true }
+  | { offer: false; containerBlock?: ContainerHostServiceBlock };
+
+export async function resolveGatewayServiceOfferForOnboarding(): Promise<GatewayServiceOnboardingOffer> {
   if (resolveDaemonInstallBlockMessage("gateway") || resolveGatewayService().unsupportedReason) {
-    return false;
+    return { offer: false };
   }
-  return (
-    process.platform !== "linux" ||
-    ((await isSystemdUserServiceAvailable()) && !(await resolveOnboardingContainerBlock()))
-  );
+  if (process.platform !== "linux") {
+    return { offer: true };
+  }
+  if (!(await isSystemdUserServiceAvailable())) {
+    return { offer: false };
+  }
+  const containerBlock = await resolveOnboardingContainerBlock();
+  return containerBlock ? { offer: false, containerBlock } : { offer: true };
 }

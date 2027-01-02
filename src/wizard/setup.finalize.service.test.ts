@@ -3,7 +3,7 @@ import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import { resolveSystemdUserTransport } from "../daemon/systemd-user-transport.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { distroboxTestEnv, setHostUserRuntime } from "../test-utils/container-host-fs.js";
-import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
+import { mockProcessPlatform, withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { createFinalizeArgs } from "./setup.finalize.fixtures.test-support.js";
 import { ensureGatewayServiceForOnboarding } from "./setup.finalize.js";
 
@@ -59,6 +59,78 @@ describe("ensureGatewayServiceForOnboarding", () => {
     expect(service.restart).not.toHaveBeenCalled();
   });
 
+  describe("on a Linux host", () => {
+    beforeEach(() => {
+      mockProcessPlatform("linux");
+    });
+
+    it("leaves lingering alone when advanced setup declines the service", async () => {
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "explicit" });
+      expect(prompter.confirm).toHaveBeenCalledOnce();
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+    });
+
+    it("reports a requested install as failed when the existing-service check fails", async () => {
+      service.hasInstalledDefinition.mockRejectedValueOnce(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: true }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "failed", error: "EACCES: permission denied" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        "Gateway service install failed: EACCES: permission denied",
+        "Gateway",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("stops if setup is cancelled during the existing-service check", async () => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      service.hasInstalledDefinition.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        throw new Error("inspection interrupted");
+      });
+      const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
+
+      await expect(scope.run(() => ensureGatewayServiceForOnboarding(args))).rejects.toBe(
+        cancelled,
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(["darwin", "win32"] as const)(
+    "stops on a failed existing-service check on %s",
+    async (platform) => {
+      service.hasInstalledDefinition.mockRejectedValueOnce(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      await expect(
+        withMockedPlatform(platform, () =>
+          ensureGatewayServiceForOnboarding(
+            createFinalizeArgs("quickstart", { opts: { installDaemon: undefined }, prompter }),
+          ),
+        ),
+      ).rejects.toThrow("EACCES: permission denied");
+      expect(prompter.note).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    },
+  );
+
   describe("inside a distrobox that shares the host's user manager", () => {
     beforeEach(() => {
       mockProcessPlatform("linux");
@@ -112,6 +184,78 @@ describe("ensureGatewayServiceForOnboarding", () => {
       vi.mocked(resolveSystemdUserTransport).mockImplementationOnce(async () => {
         scope.beginClose(cancelled);
         return undefined;
+      });
+      const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
+      const setup = scope.run(() => ensureGatewayServiceForOnboarding(args));
+      await expect(setup).rejects.toBe(cancelled);
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("keeps the install off and reports why when the existing-service check fails", async () => {
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "container-host" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /couldn't check whether a Gateway service is already installed\.\nDetails: EACCES: permission denied\nRun the Gateway in the container instead: openclaw gateway run/u,
+        ),
+        "Gateway service",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("asks before installing when the check fails in a box with its own user manager", async () => {
+      setHostUserRuntime("private");
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("advanced", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "skipped", reason: "explicit" });
+      expect(prompter.confirm).toHaveBeenCalledOnce();
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("reports QuickStart's install as failed when the check fails in a box with its own user manager", async () => {
+      setHostUserRuntime("private");
+      service.hasInstalledDefinition.mockRejectedValue(
+        Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }),
+      );
+      const prompter = createWizardPrompter();
+
+      const result = await ensureGatewayServiceForOnboarding(
+        createFinalizeArgs("quickstart", { opts: { installDaemon: undefined }, prompter }),
+      );
+
+      expect(result.gateway).toEqual({ status: "failed", error: "EACCES: permission denied" });
+      expect(prompter.note).toHaveBeenCalledWith(
+        "Gateway service install failed: EACCES: permission denied",
+        "Gateway",
+      );
+      expect(ensureSystemdUserLingerInteractive).not.toHaveBeenCalled();
+      expect(service.install).not.toHaveBeenCalled();
+    });
+
+    it("stops if setup is cancelled during the existing-service check", async () => {
+      const scope = new AsyncWorkScope();
+      const cancelled = new Error("setup cancelled");
+      service.hasInstalledDefinition.mockImplementationOnce(async () => {
+        scope.beginClose(cancelled);
+        throw new Error("inspection interrupted");
       });
       const args = createFinalizeArgs("quickstart", { opts: { installDaemon: true } });
       const setup = scope.run(() => ensureGatewayServiceForOnboarding(args));
