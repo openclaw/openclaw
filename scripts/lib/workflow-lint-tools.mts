@@ -761,7 +761,12 @@ export function runCargoTool(
         { cwd: stage, stdio: "inherit" },
       );
       if (result.status !== 0) {
-        if (!result.error || !("code" in result.error) || result.error.code !== "ENOENT") {
+        if (
+          !result.error ||
+          !("code" in result.error) ||
+          result.error.code !== "ENOENT" ||
+          findExecutableOnPath("cargo", process.env.PATH, process.platform, process.env, stage)
+        ) {
           throw new Error(
             `Could not build ${expected} (${result.error?.message ?? result.signal ?? result.status}).`,
           );

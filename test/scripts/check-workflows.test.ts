@@ -949,6 +949,39 @@ describe("check-workflows", () => {
     expect(existsSync(path.join(temp, "post"))).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")(
+    "keeps an unresolved manifest out of the confirmed prek skip stage",
+    () => {
+      const { temp, config, configPath } = workflowFixture();
+      writeFileSync(
+        configPath,
+        config.replace("- id: actionlint", "- id: actionlint\n        stages: [pre-push]") +
+          "\n  - repo: https://example.com/other\n    rev: v1\n    hooks: [{id: other}]\n",
+      );
+      writeCommand(temp, "node", ["echo post >> post"]);
+      writeCommand(temp, "prek", [
+        'if [ "$1" = --version ]; then echo "prek 0.6.2"; exit 0; fi',
+        'if [ "$1" = validate-config ]; then exit 0; fi',
+        'test "$1 $4" = "run actionlint" || exit 9',
+        '/bin/cp "$3" projected',
+        "exit 17",
+      ]);
+      const result = spawnSync(testNodeExecPath, [scriptPath], {
+        cwd: temp,
+        encoding: "utf8",
+        env: { PATH: temp, HOME: temp, SKIP: "actionlint" },
+      });
+      expect(result.status, result.stderr).toBe(17);
+      expect(parse(readFileSync(path.join(temp, "projected"), "utf8"))).toMatchObject({
+        repos: [
+          { hooks: [{ id: "actionlint", stages: ["pre-push"] }] },
+          { hooks: [{ id: "other" }] },
+        ],
+      });
+      expect(existsSync(path.join(temp, "post"))).toBe(false);
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["pre-commit", "prek"])(
     "keeps an empty workflow list separate from staged files with %s",
     (runner) => {
@@ -2153,6 +2186,7 @@ describe("check-workflows", () => {
     { phase: "stock-actionlint", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "stock-zizmor", status: 13, calls: ["venv", "pip", "hook"] },
     { phase: "stock-build-error", status: 1, calls: [] },
+    { phase: "stock-broken-launcher", status: 1, calls: [] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
   ])("cleans up the pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
@@ -2168,6 +2202,8 @@ describe("check-workflows", () => {
     }
     if (phase === "stock-build-error") {
       writeCommand(temp, "cargo", ["exit 101"]);
+    } else if (phase === "stock-broken-launcher") {
+      writeFileSync(path.join(temp, "cargo"), "#!/missing-interpreter\n", { mode: 0o755 });
     }
     writeCommand(temp, "node", ["echo post >> post"]);
     writeCommand(temp, "python3", [
@@ -2225,6 +2261,9 @@ describe("check-workflows", () => {
     expect(readFileSync(marker, "utf8").trim().split("\n").filter(Boolean)).toEqual(calls);
     if (phase === "stock-build-error") {
       expect(result.stderr).toContain("Could not build zizmor 1.31.1 (101)");
+    } else if (phase === "stock-broken-launcher") {
+      expect(result.stderr).toContain("Could not build zizmor 1.31.1");
+      expect(result.stderr).toContain("ENOENT");
     }
     if (phase === "old" || phase === "venv") {
       expect(result.stderr).toContain("Python 3.10+ with venv support");

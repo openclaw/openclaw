@@ -272,6 +272,7 @@ function workflowPlan(
   const matches: typeof repos = [];
   const pinned: typeof repos = [];
   let reuseScannerCache = true;
+  const selects = (hook: z.infer<typeof hookSettings>) => hook.id === tool || hook.alias === tool;
   const sources = source.get("repos") as Map<unknown, unknown>[];
   const projected = [];
   for (const [index, entry] of repos.entries()) {
@@ -292,7 +293,7 @@ function workflowPlan(
     }
     const hooks = entry.hooks.flatMap((hook, i) => {
       const resolveManifest = mayInheritAlias && (hook.alias === undefined || hook.alias === null);
-      if (hook.id !== tool && hook.alias !== tool && !resolveManifest) {
+      if (!selects(hook) && !resolveManifest) {
         return [];
       }
       if (
@@ -365,7 +366,9 @@ function workflowPlan(
       defaultStringType: Scalar.QUOTE_DOUBLE,
       lineWidth: 0,
     }),
-    hasCommitStage: matches.some((entry) => entry.hooks.some(runsAtCommit)),
+    hasCommitStage: matches.some((entry) =>
+      entry.hooks.some((hook) => selects(hook) && runsAtCommit(hook)),
+    ),
     caches: reuseScannerCache ? caches : [],
   };
 }
