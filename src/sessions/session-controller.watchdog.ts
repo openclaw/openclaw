@@ -137,20 +137,12 @@ export function createSessionControllerWatchdog(params: {
     waits.add(wait);
     return {
       close(completed = false) {
-        if (!waits.delete(wait) || !completed || !wait.isCurrent() || recovery) {
+        if (!waits.delete(wait) || !completed) {
           return;
         }
-        const at = now();
-        if (
-          wait.kind === "runtime_owned" &&
-          wait.releaseStartsSemanticWindow &&
-          wait.deadlineAtMs !== undefined &&
-          at < wait.deadlineAtMs
-        ) {
-          runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? at, at);
-        } else if (wait.kind === "retry") {
+        if (wait.kind === "retry" && wait.isCurrent() && !recovery) {
           const resumedAt = Math.min(
-            at,
+            now(),
             wait.deadlineAtMs!,
             retryAllowanceAt ?? wait.deadlineAtMs!,
           );
@@ -158,6 +150,18 @@ export function createSessionControllerWatchdog(params: {
             requestRecoveryAt ?? 0,
             resumedAt + SESSION_WATCHDOG_WARNING_MS,
           );
+        } else if (
+          wait.kind === "deferred_maintenance" &&
+          wait.releaseStartsSemanticWindow &&
+          wait.deadlineAtMs !== undefined &&
+          Number.isFinite(wait.deadlineAtMs) &&
+          wait.isCurrent() &&
+          !recovery
+        ) {
+          const at = now();
+          if (at < wait.deadlineAtMs) {
+            requestRecoveryAt = Math.max(requestRecoveryAt ?? 0, at + abortMs);
+          }
         }
       },
       updateDeadline(deadlineAtMs) {
@@ -195,12 +199,7 @@ export function createSessionControllerWatchdog(params: {
     if (
       isCurrent &&
       !recovery &&
-      currentWaits.some(
-        (wait) =>
-          wait.kind === "runtime_owned" &&
-          wait.releaseStartsSemanticWindow &&
-          wait.deadlineAtMs === undefined,
-      )
+      currentWaits.some((wait) => wait.kind === "runtime_owned" && wait.releaseStartsSemanticWindow)
     ) {
       runtimeOwnedThroughAt = Math.max(runtimeOwnedThroughAt ?? at, at);
     }

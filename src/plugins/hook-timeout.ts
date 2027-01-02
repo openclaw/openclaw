@@ -26,7 +26,7 @@ export const withHookTimeout = async <T>(
   const wait = signal?.aborted
     ? undefined
     : owner?.watchdog?.beginWait({
-        kind: "runtime_owned",
+        kind: "deferred_maintenance",
         releaseStartsSemanticWindow: true,
         deadlineAtMs: (start?.wallMs ?? Date.now()) + timeoutMs,
         isCurrent: () => !signal?.aborted && (owner.isCurrent?.() ?? true),

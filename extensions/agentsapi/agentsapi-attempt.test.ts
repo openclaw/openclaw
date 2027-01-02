@@ -557,6 +557,10 @@ it("delivers the native reply after an in-budget prompt hook outlasts the inacti
       await awaitGateBeforeSettlement(entered.promise, attempt, "Prompt hook was not invoked");
       await vi.advanceTimersByTimeAsync(420_000);
       expect(operation.abortSignal.aborted).toBe(false);
+      expect(operation.watchdog.snapshot().waits).toContainEqual({
+        kind: "deferred_maintenance",
+        deadlineAtMs: Date.now() + 60_000,
+      });
       finish.resolve();
       await awaitGateBeforeSettlement(
         creating.promise,

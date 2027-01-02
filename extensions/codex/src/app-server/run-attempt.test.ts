@@ -1945,7 +1945,7 @@ describe("runCodexAppServerAttempt", () => {
             );
             expect(attach).not.toHaveBeenCalled();
             expect(operation.watchdog.snapshot().waits).toContainEqual({
-              kind: "runtime_owned",
+              kind: "deferred_maintenance",
               deadlineAtMs: expect.any(Number),
             });
             const input = startup.mock.calls[0]?.[0];

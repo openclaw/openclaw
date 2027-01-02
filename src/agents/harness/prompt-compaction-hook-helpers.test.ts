@@ -130,6 +130,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       requestStop: () => "blocked",
       expireCleanup: () => "blocked",
     });
+    watchdog.progress("semantic", "tool:completed");
     const stallAt = watchdog.snapshot().semanticDeadlineAtMs;
     const first = createDeferredCore();
     const entered = createDeferredCore();
@@ -175,7 +176,7 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       expect(observeWaits).toHaveReturnedWith([]);
       expect(watchdog.decide(stallAt)).toMatchObject({
         action: "observe",
-        reason: "runtime_owned",
+        reason: "deferred_maintenance",
         deadlineAtMs: stallAt + 20,
       });
       caller.watchdogAttempt.setExecutionDeadline(stallAt + 1);
@@ -185,11 +186,15 @@ describe("resolveAgentHarnessBeforePromptBuildResult", () => {
       first.resolve();
       await authorized.promise;
       expect(watchdog.snapshot().waits).toEqual([
-        { kind: "runtime_owned", deadlineAtMs: stallAt + 7 },
+        { kind: "deferred_maintenance", deadlineAtMs: stallAt + 7 },
       ]);
       expect(watchdog.decide(stallAt + 7)).toMatchObject({
         reason: "progress",
         deadlineAtMs: 2 * stallAt,
+      });
+      expect(watchdog.snapshot()).toMatchObject({
+        semanticProgressAtMs: 0,
+        lastProgressReason: "tool:completed",
       });
       await vi.advanceTimersByTimeAsync(7);
       await expect(pending).resolves.toMatchObject({ prompt: "initial\n\nhello" });
