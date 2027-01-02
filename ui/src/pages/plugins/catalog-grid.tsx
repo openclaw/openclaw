@@ -13,7 +13,6 @@ import { observeDocumentRootAttributes } from "../../lib/reactive/document-root-
 import { createLayoutMeasurement } from "../../lib/reactive/layout-measurement.ts";
 import { observeResize } from "../../lib/reactive/observers.ts";
 
-/** Keep one keyed card list while row tracks limit layout to the visible catalog. */
 export function PluginCatalogGrid<T extends { id: string }>(props: {
   items: readonly T[];
   results?: boolean;
@@ -91,7 +90,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
   });
   const syncFocusedOffset = () => {
     const activeElement = document.activeElement;
-    // Native focus supersedes a pending clamped correction before _willUpdate can replay it.
     if (activeElement !== measuredFocus) {
       measuredFocus = activeElement;
       syncScrollOffset?.();
@@ -103,8 +101,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
     count: number,
     focusedId: string | undefined,
   ) => {
-    // Endpoints admit native Tab from either direction; neighboring tracks
-    // let focus keep advancing without measuring the grid again.
     const pinned = new Set([0, count - 1]);
     const focusedIndex = itemIndexes.get(focusedId ?? "");
     if (focusedIndex !== undefined) {
@@ -147,15 +143,23 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
   const resizeRows = (heights: Map<number, number>) => {
     sizingRows = true;
     try {
+      if (
+        scroller &&
+        scroller.scrollTop > 0 &&
+        Math.abs(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= 1
+      ) {
+        syncScrollOffset?.();
+        virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => true;
+      }
       for (const [index, height] of heights) {
         const offset = virtualizer.scrollOffset;
         virtualizer.resizeItem(index, height);
-        // A compensated scroll changes where the next row sits relative to the fold.
         if (virtualizer.scrollOffset !== offset) {
           virtualizer.getTotalSize();
         }
       }
     } finally {
+      virtualizer.shouldAdjustScrollPositionOnItemSizeChange = undefined;
       sizingRows = false;
     }
     publish();
@@ -163,7 +167,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
   onSettled(() => {
     const { _didMount: mountVirtualizer } = virtualizer;
     const release = mountVirtualizer();
-    // A settling template can still belong to an inert document before adoption.
     const stopStyles = observeDocumentRootAttributes(
       document,
       ["class", "style", "data-theme", "data-theme-id", "data-theme-mode"],
@@ -198,7 +201,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
           viewport.getBoundingClientRect().top +
           viewport.scrollTop
         : 0;
-      // Intrinsic content can shrink even while its card stretches to the row height.
       const firstContent = mounted.values().next().value?.element;
       const cardStyle = firstContent ? getComputedStyle(firstContent.parentElement!) : null;
       const inset = cardStyle
@@ -209,7 +211,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
             cardStyle.borderBottomWidth,
           ].reduce((sum, value) => sum + Number.parseFloat(value), 0)
         : 0;
-      // Measure the natural bootstrap rows together before positioning the window.
       for (const content of mounted.values()) {
         if (content.height === 0) {
           content.height = content.element.getBoundingClientRect().height;
@@ -219,7 +220,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
       const count = Math.ceil(next.items.length / nextColumns);
       return () => {
         scroller = viewport;
-        // Callback identity invalidates the virtualizer's measurement/range memos.
         const getItemKey =
           keyInput?.items === next.items && keyInput.columns === nextColumns
             ? virtualizer.options.getItemKey
@@ -252,7 +252,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
       };
     },
     {
-      // A preceding publisher group can move this grid without resizing it.
       targets: (next) =>
         next?.windowed
           ? [
@@ -261,7 +260,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
               ...(scroller ? [scroller] : []),
             ]
           : [],
-      // An empty target list releases measurements when the catalog shrinks.
       measureWithoutTarget: true,
       fonts: true,
     },
@@ -275,15 +273,11 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
     const rowCount = Math.ceil(props.items.length / columnCount);
     const visibleRows = new Set(view().rows.map((row) => row.index));
     const focusedIndex = indexes().get(focused() ?? "");
-    // Natural tracks keep the first rows stable while geometry is measured.
-    // Retain a focused row and its neighbor when crossing the windowing threshold.
     if (visibleRows.size === 0) {
       const focusedEnd =
         focusedIndex === undefined ? 0 : (Math.floor(focusedIndex / columnCount) + 2) * columnCount;
       return props.items.slice(0, Math.max(24, focusedEnd));
     }
-    // Data can move a focused card before the next measured frame. Keep its
-    // native focus and adjacent Tab destinations alive at their new positions.
     if (focusedIndex !== undefined) {
       const focusedRow = Math.floor(focusedIndex / columnCount);
       for (const row of [focusedRow - 1, focusedRow, focusedRow + 1]) {
@@ -302,8 +296,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
       const id = card.plugin().id;
       const geometry = { element: content, height: 0 };
       mounted.set(id, geometry);
-      // Resize delivery already measured the natural content. Re-reading every
-      // mounted card during scroll forces redundant geometry work.
       const release = observeResize([content], ([entry]) => {
         const height = entry!.borderBoxSize[0]?.blockSize ?? entry!.contentRect.height;
         if (height !== geometry.height) {
@@ -311,8 +303,6 @@ export function PluginCatalogGrid<T extends { id: string }>(props: {
           if (!windowed()) {
             return;
           }
-          // Consume delivered sizes once per frame, using the latest full-layout
-          // columns and inset without measuring the grid again.
           scheduleLayout(rowSizeKey, () => () => {
             syncFocusedOffset();
             resizeRows(rowHeights(indexes(), columns, blockInset));

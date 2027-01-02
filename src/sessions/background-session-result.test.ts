@@ -5,7 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { prepareSystemAgentRunAdmission } from "../agents/admitted-run-context.js";
+import { loadCliSessionPromptContext } from "../agents/cli-runner/session-history.js";
 import { sanitizeSessionHistory } from "../agents/embedded-agent-runner/replay-history.js";
+import { normalizeMessagesForLlmBoundary } from "../agents/embedded-agent-runner/run/attempt-llm-boundary.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import type { Agent } from "../agents/runtime/index.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -17,7 +22,12 @@ import {
 } from "../agents/sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { forkCliSessionBindings } from "../config/sessions/cli-session-binding.js";
+import {
+  forkSessionFromParentTranscript,
+  loadTranscriptEvents,
+  replaceSessionEntry,
+} from "../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   readTranscriptEventId,
@@ -49,7 +59,7 @@ import {
 import { commitBackgroundResultToSession } from "./background-session-result.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { getSessionMutationCount, runSessionMutation } from "./session-controller.lifecycle.js";
-import { onSessionTranscriptUpdate } from "./transcript-events.js";
+import { attachSessionTranscriptRunId, onSessionTranscriptUpdate } from "./transcript-events.js";
 
 registerAgentSessionLoopTestLifecycle();
 
@@ -81,7 +91,6 @@ async function createTarget() {
     commitBackgroundResultToSession({
       agentId: "main",
       sessionKey,
-      expectedLifecycleRevision: generation.lifecycleRevision,
       text: "Automation finished while the chat was active.",
       idempotencyKey: "cron-current-completion:cron:job-1:1000",
       provenance: { kind: "cron", jobId: "job-1", runId: "cron:job-1:1000" },
@@ -94,6 +103,13 @@ async function createTarget() {
 const lookupCall = { role: "assistant", content: [{ type: "toolCall", id: "lookup-call" }] };
 const lookupResult = { role: "toolResult", toolCallId: "lookup-call", isError: false };
 const automationResult = { role: "assistant", model: "automation-result" };
+const BACKGROUND_RESULT_LABEL = "[OpenClaw background result]";
+
+function dispatchThroughLlmBoundary(agent: Agent) {
+  const convert = agent.convertToLlm.bind(agent);
+  agent.convertToLlm = (messages) =>
+    convert(normalizeMessagesForLlmBoundary(messages, { includeTimestamp: false }));
+}
 
 it("deduplicates background output without breaking live or replayed tool results", async ({
   signal,
@@ -131,6 +147,7 @@ it("deduplicates background output without breaking live or replayed tool result
       },
     ],
   });
+  dispatchThroughLlmBoundary(session.agent);
   const updates: unknown[] = [];
   const turn = withSessionTurn(target, () => session.prompt("Run lookup"));
   try {
@@ -158,7 +175,7 @@ it("deduplicates background output without breaking live or replayed tool result
       { role: "user" },
       lookupCall,
       lookupResult,
-      automationResult,
+      { role: "user", content: expect.stringContaining(BACKGROUND_RESULT_LABEL) },
     ]);
     const reopened = await SessionManager.openAsync(target.scope);
     const stored = reopened.buildSessionContext().messages;
@@ -210,7 +227,10 @@ it("deduplicates background output without breaking live or replayed tool result
         content: [{ type: "text", text: "Actual lookup result" }],
         isError: false,
       },
-      automationResult,
+      {
+        role: "user",
+        content: [{ type: "text", text: expect.stringContaining(BACKGROUND_RESULT_LABEL) }],
+      },
       { role: "assistant" },
     ]);
     const call = transformed[1];
@@ -228,7 +248,6 @@ it("deduplicates background output without breaking live or replayed tool result
 
 it("places a GitHub publication receipt that lands during a tool call after the tool result", async () => {
   const target = await createTarget();
-  // The receipt writer resolves its session store through the runtime config.
   setRuntimeConfigSnapshot(target.config);
   const manager = await SessionManager.openAsync(target.scope);
   const requests: Message[][] = [];
@@ -286,6 +305,155 @@ it("places a GitHub publication receipt that lands during a tool call after the 
   expect(requests[1]).toMatchObject([{ role: "user" }, lookupCall, lookupResult, receipt]);
   const replay = (await SessionManager.openAsync(target.scope)).buildSessionContext().messages;
   expect(JSON.stringify(replay.slice(0, requests[1]!.length))).toBe(JSON.stringify(requests[1]));
+});
+
+it("hands results from a CLI turn to resumes and forks, with or without a built-in turn between", async ({
+  onTestFinished,
+}) => {
+  const target = await createTarget();
+  setRuntimeConfigSnapshot(target.config);
+  const manager = await SessionManager.openAsync(target.scope);
+  const entryId =
+    (await manager.appendMessageAsync({ role: "user", content: "Go", timestamp: 1 })) ?? null;
+  const admission = prepareSystemAgentRunAdmission({}, "cli-next", "main", "result-test");
+  onTestFinished(() => admission.close());
+  const admittedRunContext = await admission.admit("embedded");
+  const load = (params: Partial<Parameters<typeof loadCliSessionPromptContext>[0]>) =>
+    loadCliSessionPromptContext({
+      ...target.scope,
+      sessionTarget: target.scope,
+      admittedRunContext,
+      runId: "cli-next",
+      provider: "claude-cli",
+      ...params,
+    });
+  const transcriptCursor = { localSessionId: target.sessionId, entryId, runId: "cli-busy" };
+  const resume = (cursor = transcriptCursor) =>
+    load({
+      nativeSessionId: "native",
+      cliSessionBinding: { sessionId: "native", transcriptCursor: cursor },
+    });
+
+  await withSessionTurn(target, async () => {
+    await target.commit({ text: "Same result", idempotencyKey: "first" });
+    await target.commit({ text: "Same result", idempotencyKey: "second" });
+    await reportGitHubPublicationTranscript(
+      () => import("../gateway/session-utils.js"),
+      {
+        markReportedAsync: async () => {},
+        readReportLifecycleAsync: async () => target.generation.lifecycleRevision,
+      },
+      {
+        agentId: "main",
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        runId: transcriptCursor.runId,
+        result: {
+          requestId: "publication-during-cli",
+          status: "failed",
+          code: "github_rejected",
+          message: "Publication failed.",
+          nextAction: "Try again.",
+        },
+      },
+    );
+  });
+  const reopened = await SessionManager.openAsync(target.scope);
+  await reopened.appendMessageAsync(
+    attachSessionTranscriptRunId(
+      {
+        ...createAssistant({ ...testModel, provider: "claude-cli" }, "Done"),
+        __openclaw: {
+          importedFrom: "claude-cli",
+          cliSessionId: "native",
+          externalId: "completed-checkpoint",
+        },
+      },
+      transcriptCursor.runId,
+    ),
+  );
+
+  const count = (value: unknown) =>
+    ["Same result", "Publication failed"].map(
+      (text) => JSON.stringify(value ?? "").split(text).length - 1,
+    );
+  const replay = async () =>
+    (
+      await load({
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
+      })
+    ).reseedMessages;
+  let forks = 0;
+  const expectHandedOver = async () => {
+    const parentEntry = {
+      sessionId: target.sessionId,
+      updatedAt: 1,
+      cliSessionBindings: {
+        "claude-cli": {
+          sessionId: "native",
+          resumeCheckpointId: "completed-checkpoint",
+          transcriptCursor,
+        },
+      },
+    };
+    const sessionKey = `${target.sessionKey}-fork-${++forks}`;
+    const fork = await forkSessionFromParentTranscript({
+      ...target.scope,
+      parentEntry,
+      parentSessionKey: target.sessionKey,
+      sessionKey,
+    });
+    expect(fork.status).toBe("created");
+    if (fork.status !== "created") {
+      throw new Error("Expected a transcript fork");
+    }
+    const scope = { ...target.scope, sessionKey, sessionId: fork.transcript.sessionId };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const forked = await load({
+      ...scope,
+      sessionTarget: scope,
+      nativeSessionId: "native",
+      cliSessionBinding: forkCliSessionBindings(parentEntry, () => true, scope.sessionId)?.[
+        "claude-cli"
+      ],
+    });
+    expect(count(forked.resumeContext)).toEqual([2, 1]);
+    expect(forked.resumeContext).not.toContain('"content":"Go"');
+    expect(forked.resumeContext).not.toContain('"content":"Done"');
+    const continued = await load({
+      ...scope,
+      sessionTarget: scope,
+      nativeSessionId: "fork-native",
+      cliSessionBinding: { sessionId: "fork-native", transcriptCursor: forked.transcriptCursor },
+    });
+    expect(count(continued.resumeContext)).toEqual([0, 0]);
+    const next = await resume();
+    expect(count(next.resumeContext)).toEqual([2, 1]);
+    expect(count((await resume(next.transcriptCursor)).resumeContext)).toEqual([0, 0]);
+    const durable = await replay();
+    expect(count(durable)).toEqual([2, 1]);
+    return next.transcriptCursor!;
+  };
+  const afterHandover = await expectHandedOver();
+
+  streamMocks.streamSimple.mockImplementation((model) =>
+    createAssistantResultStream(createAssistant(model, "Built in")),
+  );
+  const { session } = await createTestSession({
+    sessionManager: await SessionManager.openAsync(target.scope),
+  });
+  await withSessionTurn(target, () => session.prompt("Check in"));
+  expect(await loadTranscriptEvents(target.scope)).toContainEqual(
+    expect.objectContaining({ customType: "openclaw.background-result-placement" }),
+  );
+  await expectHandedOver();
+
+  await withSessionTurn(target, () => target.commit({ text: "Late", idempotencyKey: "late" }));
+  expect(JSON.stringify(await replay())).toContain("Late");
+  const next = await resume(afterHandover);
+  expect(count(next.resumeContext)).toEqual([0, 0]);
+  expect(next.resumeContext).toContain("Late");
 });
 
 it.each(["tool", "stream"])(
@@ -358,6 +526,7 @@ it.each(["tool", "stream"])(
       },
     ];
     const { session } = await createTestSession({ sessionManager: manager, customTools });
+    dispatchThroughLlmBoundary(session.agent);
     const turn = withSessionTurn(target, () => session.prompt("Run two lookups"));
     if (arrival === "stream") {
       try {
@@ -377,6 +546,7 @@ it.each(["tool", "stream"])(
 
     const reopened = await SessionManager.openAsync(target.scope);
     const { session: next } = await createTestSession({ sessionManager: reopened, customTools });
+    dispatchThroughLlmBoundary(next.agent);
     next.agent.state.messages = await sanitizeSessionHistory({
       messages: next.messages,
       sessionManager: reopened,
@@ -418,9 +588,10 @@ it.each(["tool", "stream"])(
     expect(
       JSON.stringify(
         await captureInput(
-          reopened
-            .buildSessionContext()
-            .messages.filter(
+          normalizeMessagesForLlmBoundary(reopened.buildSessionContext().messages, {
+            includeTimestamp: false,
+          })
+            .filter(
               (message): message is Message =>
                 message.role === "user" ||
                 message.role === "assistant" ||
@@ -504,17 +675,13 @@ it.each(["live", "full", "bounded", "model", "bounded-model"] as const)(
 
 it("cancels a background result queued behind a mutation without retaining custody", async () => {
   const target = await createTarget();
-  const entered = createDeferred();
-  const finish = createDeferred();
+  const enteredGate = createEnteredGate();
   const prior = runSessionMutation({
     scope: target.storePath,
     identities: [target.sessionKey, target.sessionId],
-    run: async () => {
-      entered.resolve();
-      await finish.promise;
-    },
+    run: enteredGate.wait,
   });
-  await entered.promise;
+  await enteredGate.entered;
   const controller = new AbortController();
   const prepareDisplayContent = vi.fn(async () => undefined);
   const completion = target.commit({ signal: controller.signal, prepareDisplayContent });
@@ -522,12 +689,12 @@ it("cancels a background result queued behind a mutation without retaining custo
     controller.abort();
     await expect(completion).rejects.toMatchObject({ name: "AbortError" });
     expect(prepareDisplayContent).not.toHaveBeenCalled();
-    finish.resolve();
+    enteredGate.release();
     await prior;
     expect(getSessionMutationCount()).toBe(0);
     expect(await loadTranscriptEvents(target.scope)).toEqual([]);
   } finally {
-    finish.resolve();
+    enteredGate.release();
     await Promise.allSettled([completion, prior]);
   }
 });
@@ -536,15 +703,11 @@ it("releases background-result write custody during suspension while the turn ru
   signal,
 }) => {
   const target = await createTarget();
-  const started = createDeferred();
-  const finishTurn = createDeferred();
+  const startedGate = createEnteredGate();
   const committed = createDeferred();
   const finishCommit = createDeferred();
-  const turn = withSessionTurn(target, async () => {
-    started.resolve();
-    await finishTurn.promise;
-  });
-  await started.promise;
+  const turn = withSessionTurn(target, startedGate.wait);
+  await startedGate.entered;
   const completion = target.commit({
     onMessageCommitted: (_message, acceptCompletion) => {
       acceptCompletion(async () => {
@@ -592,7 +755,7 @@ it("releases background-result write custody during suspension while the turn ru
     expect(commitStop).toHaveBeenCalledOnce();
   } finally {
     finishCommit.resolve();
-    finishTurn.resolve();
+    startedGate.release();
     await Promise.allSettled([completion, turn]);
     if (suspensionId) {
       resumeGatewaySuspend(suspensionId);
@@ -669,20 +832,13 @@ it("does not commit when cancelled during display preparation", async () => {
   expect(await loadTranscriptEvents(target.scope)).toEqual([]);
 });
 
-it.each<[string, Partial<SessionEntry>, string]>([
-  ["archived conversation", { archivedAt: 2 }, "archived"],
-  [
-    "same-id lifecycle replacement",
-    { lifecycleRevision: "replacement-revision" },
-    "session rebound",
-  ],
-])("refuses %s", async (_, replacement, reason) => {
+it("refuses an archived conversation", async () => {
   const target = await createTarget();
-  await target.replace(replacement);
+  await target.replace({ archivedAt: 2 });
 
   await expect(target.commit()).resolves.toMatchObject({
     ok: false,
-    reason: expect.stringContaining(reason),
+    reason: expect.stringContaining("archived"),
   });
 
   await expect(loadTranscriptEvents(target.scope)).resolves.toEqual([]);
@@ -690,7 +846,6 @@ it.each<[string, Partial<SessionEntry>, string]>([
 
 it("follows a message edit to the conversation's current transcript", async () => {
   const target = await createTarget();
-  // Rewind and branch switch rotate the transcript id inside the same incarnation.
   await target.replace({ sessionId: "edited-session" });
 
   await expect(target.commit()).resolves.toMatchObject({ ok: true });
@@ -703,15 +858,51 @@ it("follows a message edit to the conversation's current transcript", async () =
   ).toContain(automationResult.model);
 });
 
-it("follows the conversation key through a reset when no revision is pinned", async () => {
+it("follows the conversation key through a reset", async () => {
   const target = await createTarget();
   await target.replace({ lifecycleRevision: "reset-revision" });
 
   await expect(
     target.commit({
-      expectedLifecycleRevision: undefined,
       idempotencyKey: "cron-current-completion:cron:job-key:5000",
       provenance: { kind: "cron", jobId: "job-key", runId: "cron:job-key:5000" },
     }),
   ).resolves.toMatchObject({ ok: true });
+});
+
+it("writes a display-only row while the producing turn holds the session", async () => {
+  const target = await createTarget();
+  await withSessionTurn(target, async () => {
+    await expect(target.commit({ displayOnly: true })).resolves.toEqual({ ok: true });
+    await expect(
+      target.commit({
+        text: "A foreign result while the turn runs.",
+        idempotencyKey: "cron-current-completion:cron:job-2:2000",
+        provenance: { kind: "cron", jobId: "job-2", runId: "cron:job-2:2000" },
+      }),
+    ).resolves.toEqual({ ok: true });
+  });
+  const rows = (await loadTranscriptEvents(target.scope)).flatMap((event) => {
+    const message = readTranscriptEventMessage(event) as Record<string, unknown> | undefined;
+    if (!message) {
+      return [];
+    }
+    return {
+      key: message?.idempotencyKey,
+      excludeFromContext: message?.excludeFromContext,
+      placement: message?.openclawModelPlacement,
+    };
+  });
+  expect(rows).toEqual([
+    {
+      key: "cron-current-completion:cron:job-1:1000",
+      excludeFromContext: true,
+      placement: undefined,
+    },
+    {
+      key: "cron-current-completion:cron:job-2:2000",
+      excludeFromContext: true,
+      placement: "pending",
+    },
+  ]);
 });

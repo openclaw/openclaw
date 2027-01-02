@@ -1,4 +1,3 @@
-/** Agent-run result projections shared by execution owners and diagnostic probes. */
 import {
   getReplyPayloadMetadata,
   isReplyPayloadTerminalContent,
@@ -7,7 +6,6 @@ import {
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "./agent-run-terminal-outcome.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 
-/** Only the transcript owner's receipt makes a final CLI reply durable. */
 export function hasCommittedCliFinalReply(result: EmbeddedAgentRunResult): boolean {
   return (
     result.meta.executionTrace?.runner === "cli" &&
@@ -23,14 +21,11 @@ export function hasCommittedCliFinalReply(result: EmbeddedAgentRunResult): boole
   );
 }
 
-/** Adds an owner-bounded, redacted diagnostic without discarding returned work. */
 export function appendAgentRunFailure(
   result: EmbeddedAgentRunResult,
   diagnostic: string,
 ): EmbeddedAgentRunResult {
   const primaryError = result.meta.error;
-  // Preserve interruptions and delivery evidence. A replacement also owns a fresh
-  // fallback classification rather than mutating an already-classified result.
   return {
     ...result,
     payloads: [...(result.payloads ?? []), { text: diagnostic, isError: true }],
@@ -41,7 +36,6 @@ export function appendAgentRunFailure(
         ...primaryError,
         kind: primaryError?.kind ?? "incomplete_turn",
         message: primaryError ? `${primaryError.message}\n${diagnostic}` : diagnostic,
-        // Incomplete-turn fallbackSafe otherwise overrides replayInvalid.
         fallbackSafe: false,
       },
     },
@@ -57,6 +51,7 @@ export type AgentRunResultView = {
     timeoutPhase?: EmbeddedAgentRunResult["meta"]["timeoutPhase"];
     providerStarted?: boolean;
     executionTrace?: { winnerProvider?: string; winnerModel?: string };
+    agentMeta?: { contextTokens?: number };
     finalAssistantVisibleText?: string;
     finalAssistantRawText?: string;
     livenessState?: string;

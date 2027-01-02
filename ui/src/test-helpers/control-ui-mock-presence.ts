@@ -22,20 +22,14 @@ export type ControlUiMockPresenceUser = {
 };
 
 export type ControlUiMockPresenceScenario = {
-  /** Online users included in hello and the full roster stream. The self entry
-   * adopts the connecting client's instanceId so presence surfaces resolve "you". */
   presenceUsers?: ControlUiMockPresenceUser[];
-  /** Disable to hold the full roster until an explicit presence event. */
   emitPresenceOnConnect?: boolean;
 };
 
-// Serialized into the browser with explicit runtime dependencies.
 export function createControlUiMockPresence(
   scenario: ControlUiMockPresenceScenario & { presenceUsers: ControlUiMockPresenceUser[] },
   isRecord: (value: unknown) => value is Record<string, unknown>,
 ) {
-  /** Presence slice of the connect snapshot. The self-flagged entry adopts the
-   * connecting client's instanceId so presence surfaces resolve "you". */
   function snapshot(connectParams: unknown): { presence?: unknown[] } {
     if (scenario.presenceUsers.length === 0) {
       return {};
@@ -95,7 +89,6 @@ export function createControlUiMockPresence(
       payload: unknown,
       seq: number,
     ) {
-      // Full-roster fixture inputs still use the negotiated presence wire format.
       const wirePayload =
         event === "presence" &&
         client.hasCapability("presence-deltas") &&

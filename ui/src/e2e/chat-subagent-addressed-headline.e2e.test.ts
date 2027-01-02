@@ -19,7 +19,7 @@ suite.define(() => {
     await suite.withPage(
       { locale: "en-US", viewport: { width: 1440, height: 900 } },
       async ({ page }) => {
-        await page.clock.setFixedTime(now);
+        await page.clock.install({ time: now });
         await page.addInitScript(
           (key) =>
             localStorage.setItem(key, JSON.stringify({ themeMode: "dark", navCollapsed: true })),
@@ -101,7 +101,6 @@ suite.define(() => {
                   toolCallId: "send-child",
                   kind: "tool",
                   name: "sessions_send",
-                  // The Gateway's shared progress text carries the key's short suffix.
                   title: "Send to session",
                   meta: "…7ef3",
                   phase: "start",

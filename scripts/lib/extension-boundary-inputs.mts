@@ -28,7 +28,6 @@ export const BOUNDARY_PLUGIN_UNITS = [
   ["whatsapp", "api"],
 ] as const;
 
-/** The hashed native compiler/API owns declaration bytes; Node's major fences its client. */
 export function boundaryRuntimeVersion() {
   return `node-${process.versions.node.split(".")[0]}`;
 }
@@ -46,7 +45,6 @@ export function sdkBoundaryUnit(roots?: string[]) {
   };
 }
 
-/** One request format seals both local preparation and transported SDK receipts. */
 export function boundaryPreparationArgs(
   rootDir: string,
   unit: { config: string; outDir: string; rootDir: string; roots?: string[] },
@@ -66,8 +64,6 @@ export function boundaryPreparationArgs(
 const GENERATOR_INPUTS = [
   "pnpm-lock.yaml",
   "package.json",
-  // Pnpm's manifest carries machine-local store metadata. Native membership,
-  // installed topology, and input bytes own dependency invalidation here.
   "scripts/lib/extension-boundary-inputs.mts",
   "scripts/lib/native-declaration-emitter.mts",
   "scripts/lib/native-declaration-filesystem.mts",
@@ -98,15 +94,14 @@ const GENERATOR_INPUTS = [
   "src/plugins/package-entrypoints.ts",
   "scripts/run-tsgo.mts",
 ];
-/** Successful bounded compiler membership feeds the shared snapshot policy. */
 export class BoundaryInputSnapshot extends CompilerInputSnapshot {
   private readonly boundary: ReturnType<typeof createDeclarationInputBoundary>;
   private readonly lookupFacts = new Map<string, DeclarationLookup>();
+  private readonly receiptPaths = new Set<string>();
 
   constructor(rootDir: string, generatorInputs: string[] = []) {
     const boundary = createDeclarationInputBoundary(rootDir);
     const assertInput = (file: string) => boundary.assert(file);
-    // Bind compiler identity to this checkout, never ambient cwd.
     const require = createRequire(path.join(boundary.root, "package.json"));
     const nativePackage = assertInput(require.resolve("typescript/package.json"));
     super(boundary.root, {
@@ -139,10 +134,14 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
       if (typeof file !== "string" || !file || path.isAbsolute(file)) {
         throw new Error(`Invalid bounded compiler lookup path: ${receipt}`);
       }
-      const normalized = portableRelativePath(this.rootDir, this.boundary.assert(file)) || ".";
-      if (normalized !== file) {
+      if (this.receiptPaths.has(file)) {
+        return file;
+      }
+      const normalized = portableRelativePath(this.rootDir, this.boundary.resolve(file)) || ".";
+      if (normalized !== file || normalized === ".." || normalized.startsWith("../")) {
         throw new Error(`Invalid bounded compiler lookup path: ${receipt}`);
       }
+      this.receiptPaths.add(file);
       return file;
     };
     const names = (value: unknown): value is string[] =>
@@ -221,11 +220,10 @@ export class BoundaryInputSnapshot extends CompilerInputSnapshot {
     const pending = lookups.filter(
       (lookup) => !this.lookupFacts.has(`${lookup.kind}\0${lookup.path}`),
     );
-    // Match byte/topology snapshot lifetime; a new snapshot probes again.
     if (pending.length) {
       const observed = replayDeclarationLookups(
         this.rootDir,
-        (file) => this.boundary.assert(file),
+        (file) => file,
         pending,
         this.readText,
       );

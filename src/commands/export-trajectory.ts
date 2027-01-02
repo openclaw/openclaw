@@ -54,7 +54,6 @@ function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajector
   }
   const opts: Partial<ExportTrajectoryCommandOptions> = {};
   for (const key of ["sessionKey", "output", "store", "agent", "workspace"] as const) {
-    // Blank selectors must reach command validation instead of choosing a default owner.
     const value =
       key === "store" || key === "agent"
         ? readStringValue(decoded[key])
@@ -83,7 +82,7 @@ export async function exportTrajectoryCommand(
   const sessionKey = resolvedOpts.sessionKey?.trim();
   if (!sessionKey) {
     throwExpectedCliError(
-      `--session-key is required. Run ${formatCliCommand("openclaw sessions")} to choose a session.`,
+      `--session-key is required. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to choose a session.`,
     );
   }
   const requestedAgent = resolvedOpts.agent?.trim();
@@ -121,7 +120,6 @@ export async function exportTrajectoryCommand(
       throwExpectedCliError(formatErrorMessage(error));
     }
   }
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
   const entry = loadSessionEntryReadOnly({
     agentId: targetAgentId,
     sessionKey,
@@ -129,7 +127,7 @@ export async function exportTrajectoryCommand(
   });
   if (!entry?.sessionId) {
     throwExpectedCliError(
-      `Session not found: ${sessionKey}. Run ${formatCliCommand("openclaw sessions")} to see available sessions.`,
+      `Session not found: ${sessionKey}. Run ${formatCliCommand("openclaw sessions list --all-agents --limit all --status-only --json")} to see available sessions.`,
     );
   }
 
@@ -184,7 +182,6 @@ export async function exportTrajectoryCommand(
       if (!isPathStrictlyInside(resolvedBase, outputDir)) {
         throw new Error("Output path must stay inside the workspace trajectory exports directory");
       }
-      // Prefix with `./` so normalized literal `~/...` names do not expand to HOME.
       await (await root(prepared.path)).resolve(`.${path.sep}${relative}`);
     }
     const bundle = await exportTrajectoryBundle({

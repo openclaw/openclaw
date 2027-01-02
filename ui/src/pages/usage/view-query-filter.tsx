@@ -8,7 +8,6 @@ import { UsageValuePicker, type UsageValueOption } from "./view-value-picker.tsx
 
 export type UsageQueryFilterKey = "channel" | "provider" | "model" | "tool";
 
-/** The selected `key:value` tokens of one field, as written in the query draft. */
 export function usageQueryFieldValues(
   terms: ReturnType<typeof extractQueryTerms>,
   filterKey: string,
@@ -20,8 +19,7 @@ export function usageQueryFieldValues(
     .filter(Boolean);
 }
 
-/** A field's values with their session counts, plus selected values the range no longer has. */
-export function usageQueryFieldOptions(
+function usageQueryFieldOptions(
   options: readonly string[],
   counts: Readonly<Record<string, number>> | undefined,
   selected: readonly string[],
@@ -39,8 +37,7 @@ export function usageQueryFieldOptions(
   ];
 }
 
-/** Toggles one value of a field in the query draft; the query applies with Filter or Enter. */
-export function toggleUsageQueryValue(
+function toggleUsageQueryValue(
   queryDraft: string,
   filterKey: string,
   selected: readonly string[],
@@ -56,8 +53,44 @@ export function toggleUsageQueryValue(
   );
 }
 
-export function usageQueryFilterSearchLabel(filterKey: UsageQueryFilterKey): string {
-  return t(`usage.filters.search.${filterKey}`);
+export function createUsageQueryField(source: {
+  key: () => UsageQueryFilterKey;
+  queryTerms: () => ReturnType<typeof extractQueryTerms>;
+  options: () => readonly string[];
+  counts: () => Readonly<Record<string, number>> | undefined;
+  draft: () => string;
+  callbacks: () => { onQueryDraftChange: (value: string) => void };
+}) {
+  const selected = createMemo(() => usageQueryFieldValues(source.queryTerms(), source.key()));
+  const selectedSet = createMemo(
+    () => new Set(selected().map((value) => normalizeLowercaseStringOrEmpty(value))),
+  );
+  const options = createMemo(() =>
+    usageQueryFieldOptions(source.options(), source.counts(), selected()),
+  );
+  const isSelected = (value: string) => selectedSet().has(normalizeLowercaseStringOrEmpty(value));
+  return {
+    selected,
+    multiple: true,
+    options,
+    isSelected,
+    searchLabel: () => t(`usage.filters.search.${source.key()}`),
+    onToggle: (value: string) =>
+      source
+        .callbacks()
+        .onQueryDraftChange(toggleUsageQueryValue(source.draft(), source.key(), selected(), value)),
+    onClear: () =>
+      source.callbacks().onQueryDraftChange(setQueryTokensForKey(source.draft(), source.key(), [])),
+    onSelectAll: (values: string[]) =>
+      source
+        .callbacks()
+        .onQueryDraftChange(
+          setQueryTokensForKey(source.draft(), source.key(), [
+            ...selected(),
+            ...values.filter((value) => !isSelected(value)),
+          ]),
+        ),
+  };
 }
 
 export function UsageQueryFilter(props: {
@@ -70,42 +103,23 @@ export function UsageQueryFilter(props: {
   onQueryDraftChange: (value: string) => void;
   placement?: OverlayPlacement;
 }) {
-  const selected = createMemo(() => usageQueryFieldValues(props.queryTerms, props.filterKey));
-  const selectedSet = createMemo(
-    () => new Set(selected().map((value) => normalizeLowercaseStringOrEmpty(value))),
-  );
-  const options = createMemo(() =>
-    usageQueryFieldOptions(props.options ?? [], props.counts, selected()),
-  );
-  // The pill renders before its options load so the filter row keeps its height.
+  const { selected, ...picker } = createUsageQueryField({
+    key: () => props.filterKey,
+    queryTerms: () => props.queryTerms,
+    options: () => props.options ?? [],
+    counts: () => props.counts,
+    draft: () => props.queryDraft,
+    callbacks: () => props,
+  });
   return (
     <UsageValuePicker
+      {...picker}
       id={props.filterKey}
       label={`${props.label} ${selected().length > 0 ? selected().length : t("usage.filters.all")}`}
       class="usage-filter-select"
       triggerClass="usage-filter-trigger"
       placement={props.placement ?? "bottom-start"}
-      multiple
-      options={options}
       optionsReady={() => props.options !== undefined}
-      isSelected={(value) => selectedSet().has(normalizeLowercaseStringOrEmpty(value))}
-      searchLabel={() => usageQueryFilterSearchLabel(props.filterKey)}
-      onToggle={(value) =>
-        props.onQueryDraftChange(
-          toggleUsageQueryValue(props.queryDraft, props.filterKey, selected(), value),
-        )
-      }
-      onClear={() =>
-        props.onQueryDraftChange(setQueryTokensForKey(props.queryDraft, props.filterKey, []))
-      }
-      onSelectAll={(values) =>
-        props.onQueryDraftChange(
-          setQueryTokensForKey(props.queryDraft, props.filterKey, [
-            ...selected(),
-            ...values.filter((value) => !selectedSet().has(normalizeLowercaseStringOrEmpty(value))),
-          ]),
-        )
-      }
       trigger={
         <>
           <span>{props.label}</span>

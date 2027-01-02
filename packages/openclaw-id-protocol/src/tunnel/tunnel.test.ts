@@ -104,7 +104,6 @@ describe("ingress headers", () => {
   });
 
   it("derives the spike-compatible synthetic peer address", async () => {
-    // Expected value produced by the spike ingress (iroh-ingress/src/headers.js peerAddress).
     expect(await syntheticPeerAddress(`iroh:${"ab".repeat(32)}`)).toBe(
       "fd69:726f:6800:271a:413b:d339:c570:9fdc",
     );

@@ -21,7 +21,7 @@ const pricingFingerprint = "synthetic-pricing";
 const dayStart = Date.UTC(2026, 8, 18);
 const utcDayBucket = { mode: "utc-offset", utcOffsetMinutes: 0 } as const;
 
-function createFile(name: string): UsageCostTranscriptFile {
+function createFile(name: string): UsageCostTranscriptFile & { kind: "jsonl" } {
   return {
     filePath: `/synthetic/${name}.jsonl`,
     sourcePath: `/synthetic/${name}.jsonl.gz`,
@@ -34,7 +34,7 @@ function createFile(name: string): UsageCostTranscriptFile {
 }
 
 function createRow(
-  file: UsageCostTranscriptFile,
+  file: UsageCostTranscriptFile & { kind: "jsonl" },
   contributions: Array<{ timestamp?: number; cost: number }>,
   scannedAt = 100,
   version = USAGE_COST_ROLLUP_VERSION,
@@ -182,7 +182,6 @@ describe("usage cache projections", () => {
       dayBucket: utcDayBucket,
     });
 
-    // Each cost-1 addition rounds away; grouping a pair would instead add 2.
     expect(result.totals).toMatchObject({ totalTokens: 6, totalCost: 1e16, inputCost: 1e16 });
     expect(result.daily).toMatchObject([
       { date: "2026-09-18", totalTokens: 6, totalCost: 1e16, inputCost: 1e16 },

@@ -16,8 +16,9 @@ import { projectGatewayUrlForDiagnostics } from "../gateway/connection-details.j
 import { ADMIN_SCOPE } from "../gateway/method-scopes.js";
 import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { probeGateway } from "../gateway/probe.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { quoteCliArg } from "./quote-cli-arg.js";
 
 const STATE_DIR_CHECK_TIMEOUT_MS = 3_000;
@@ -28,8 +29,10 @@ export type CliGatewayStateDirOutcome =
   | { kind: "warn"; message: string }
   | { kind: "refuse"; message: string };
 
-export const GATEWAY_SERVICE_PATHS_UNVERIFIED =
-  "Installed Gateway service state and config paths could not be verified. Inspect the service environment with `openclaw gateway status --deep` before repairing plugin state.";
+export function formatGatewayServicePathsUnverified() {
+  const status = formatRecoveryCommand("openclaw gateway status --deep");
+  return `Installed Gateway service state and config paths could not be verified. Inspect the service environment with \`${status}\` before repairing plugin state.`;
+}
 
 export async function inspectInstalledGatewayStatePaths(
   timeoutMs = STATE_DIR_CHECK_TIMEOUT_MS,
@@ -38,7 +41,6 @@ export async function inspectInstalledGatewayStatePaths(
 > {
   try {
     const serviceEnv = { ...process.env };
-    // CLI overrides select its store; only recorded service values describe the other store.
     delete serviceEnv.OPENCLAW_STATE_DIR;
     delete serviceEnv.OPENCLAW_CONFIG_PATH;
     delete serviceEnv.OPENCLAW_HOME;
@@ -76,7 +78,6 @@ export function compareCliGatewayStateDirs(params: {
   source: "live Gateway" | "installed Gateway service";
   mode: "refuse" | "warn";
   command?: string;
-  /** Inherited `KEY=value` that picked the installed service instead of this profile's own. */
   serviceSelector?: string;
 }): CliGatewayStateDirOutcome {
   const cliStateDir = resolveIdentityPathViaExistingAncestorSync(params.cliStateDir);
@@ -151,7 +152,6 @@ export async function checkCliGatewayStateDir(params: {
   } catch (error) {
     connectionError = error;
   }
-  // An interrupted read must not fall through to offline service diagnostics and their output.
   signal?.throwIfAborted();
   if (hello?.snapshot.stateDir) {
     return compareCliGatewayStateDirs({
@@ -168,13 +168,11 @@ export async function checkCliGatewayStateDir(params: {
   const servicePaths = await inspectInstalledGatewayStatePaths();
   signal?.throwIfAborted();
   if (servicePaths.kind === "unknown") {
-    return { kind: "warn", message: GATEWAY_SERVICE_PATHS_UNVERIFIED };
+    return { kind: "warn", message: formatGatewayServicePathsUnverified() };
   }
   if (servicePaths.kind === "known") {
-    // Name the active backend's selector only when clearing it would pick this profile's service.
     const conflict = resolveGatewayNativeServiceIdentityConflict(process.env);
     const selectorValue = conflict && process.env[conflict.envKey]?.trim();
-    // Systemd discovery also finds this profile's legacy unit name; clearing a selector for it changes nothing.
     const selectsLegacyUnit =
       conflict?.envKey === "OPENCLAW_SYSTEMD_UNIT" &&
       resolveGatewaySystemdServiceNameCandidates(process.env.OPENCLAW_PROFILE).some(

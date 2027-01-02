@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
@@ -7,16 +8,7 @@ import {
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
-import {
-  answerCliHistoryOwnerProbe,
-  cliHistoryWriterFacts,
-  getCliHistoryWriter,
-} from "./cli-history-boundary.js";
-import {
-  assertSessionGoalOperationTime,
-  prepareSessionTurnGoalMessage,
-} from "./goals-operation-policy.js";
-import { publishCommittedSessionIdentity } from "./session-accessor.sqlite-identity.js";
+import { holdsOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
 import {
@@ -30,14 +22,13 @@ import type {
   SessionTranscriptTurnMessageAppend,
   SessionTranscriptTurnWriteContext,
 } from "./session-accessor.types.js";
-import type {
-  SessionActorAuthority,
-  SessionActorAuthorityFacts,
-  SessionActorPhaseResults,
-} from "./session-actor-contract.js";
+import { sessionActorWriteKeys, transcriptWriteKeys } from "./session-actor-command.js";
+import type { SessionActorAuthority } from "./session-actor-contract.js";
 import type { SessionActorMemoryTurnReads } from "./session-actor-memory-turn-contract.js";
-import { runSessionActorCommand } from "./session-actor-scope.js";
-import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
+import {
+  runSessionEntryWorkerOperation,
+  runWithResolvedSessionWrite,
+} from "./session-entry-patch.js";
 import { getSessionInputActor, throwSessionInputActorFailure } from "./session-input-actor.js";
 import { prepareSessionInputFromReplica } from "./session-input-preparation.js";
 import type { SessionPendingInputAuthorityFacts } from "./session-pending-input-authority.js";
@@ -50,12 +41,12 @@ import {
   type SessionSourceValidation,
 } from "./session-source-authority.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
-import { buildSessionTranscriptTurnExpectedState } from "./session-transcript-turn-state.js";
 import { restoreSessionTurnColdTranscript } from "./session-turn-cold.js";
 import {
   acceptSessionTurnFreshAuthority,
   prepareSessionTurnMention,
 } from "./session-turn-fresh-authority.js";
+import { commitSessionTurnInGroup } from "./session-turn-group.js";
 import {
   completeSessionTurnPublication,
   publishCommittedSessionTurn,
@@ -68,6 +59,10 @@ import type {
 } from "./session-turn.types.js";
 
 type TurnResult = SqliteExpectedSessionTranscriptTurnResult | { kind: "restore-cold-transcript" };
+
+function sessionTurnSucceeded(value: SqliteExpectedSessionTranscriptTurnResult) {
+  return { ok: true as const, value };
+}
 
 export async function appendSessionTurnInWorker(
   requested: ResolvedTranscriptScope,
@@ -88,7 +83,6 @@ export async function appendSessionTurnInWorker(
   const execution = inputActor ? undefined : captureOpenClawAgentDatabaseExecution(database);
   const ownerSource = options.ownerSource;
   const custody = captureSessionPendingInputWorkerCustody();
-  const cliWriter = getCliHistoryWriter({ ...scope, storePath: scope.path });
   let custodyRequired = false;
   const freshCommitGuards = new Set<() => void>();
   const mentionCommitGuards: Array<(() => void) | undefined> = [];
@@ -100,11 +94,6 @@ export async function appendSessionTurnInWorker(
     execution?.assertCurrent();
     inputActor?.storageAuthority?.assertCurrent();
     options.assertCurrent?.();
-    options.sessionTurnMutation?.assertCurrent?.();
-    if (options.sessionTurnMutation) {
-      assertSessionGoalOperationTime(options.sessionTurnMutation.operation, Date.now());
-    }
-    cliWriter?.assertCurrent();
     for (const guard of freshCommitGuards) {
       guard();
     }
@@ -113,10 +102,10 @@ export async function appendSessionTurnInWorker(
     onMessageCommitted: _onMessageCommitted,
     onCommittedSource: _onCommittedSource,
     assertCurrent: _assertCurrent,
-    sessionTurnMutation,
     messages,
     config: _config,
     ownerSource: _ownerSource,
+    groupCommit,
     ...serializable
   } = options;
   const plan: SessionTurnPlan = {
@@ -128,17 +117,7 @@ export async function appendSessionTurnInWorker(
         ? structuredClone(options.initialSessionEntry)
         : undefined,
       messages: [],
-      sessionTurnMutation: sessionTurnMutation
-        ? {
-            kind: sessionTurnMutation.kind,
-            operation: sessionTurnMutation.operation,
-            runId: sessionTurnMutation.runId,
-            routingPredicate: sessionTurnMutation.routingPredicate,
-          }
-        : undefined,
     },
-    // The worker asks the host to confirm the owner inside its commit transaction.
-    cliWriter: cliWriter && cliHistoryWriterFacts(cliWriter),
     ownerSources: ownerSource?.checks.map(({ predicate }) => predicate),
     custody: custody?.facts,
     relocation: custody?.relocation,
@@ -164,13 +143,9 @@ export async function appendSessionTurnInWorker(
     plan.sessionKey = selected.sessionKey;
     plan.options = { ...plan.options, ...selection };
   };
-  let inputExpectedState = options.expectedSessionState;
   const fixedMessages =
     !actor &&
     !memory &&
-    !custody &&
-    !cliWriter &&
-    !options.sessionTurnMutation &&
     !options.sessionLifecyclePatch &&
     !options.initialSessionEntry &&
     messages.every(
@@ -181,16 +156,14 @@ export async function appendSessionTurnInWorker(
         !message.prepareMessageAfterIdempotencyCheck &&
         !message.beforeFreshMessageCommit &&
         !message.shouldAppendInTransaction &&
-        !message.predicate,
+        (!message.predicate || message.predicate.kind === "message-unsaved"),
     );
-  const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
-  // Observable append predicates and fixed voice commits retain eager restoration.
+  const fixedVoiceTranscript = fixedMessages && !custody && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
     !memory &&
     !fixedVoiceTranscript &&
     !messages.some((append) => append.shouldAppend) &&
     ((actor && options.resolveRuntimeTarget) ||
-      Boolean(sessionTurnMutation) ||
       messages.some(
         (append) =>
           append.workerPreparation ||
@@ -201,23 +174,31 @@ export async function appendSessionTurnInWorker(
   if (prepareColdTranscript) {
     plan.prepareColdTranscript = true;
   }
-  // Ordinary messages have no observable preparation. Let the locked append reject
-  // a cold transcript, then restore it through the existing owner and retry.
   const restoreOnCold =
     fixedMessages && !options.voiceTranscript && !prepareColdTranscript && messages.length > 0;
+  if (restoreOnCold) {
+    plan.custody = undefined;
+    plan.relocation = undefined;
+  }
+  const groupExecution =
+    groupCommit &&
+    restoreOnCold &&
+    !options.resolveRuntimeTarget &&
+    !options.onCommittedSource &&
+    !holdsOpenClawAgentWriteAdmission(database)
+      ? execution
+      : undefined;
   let outcome = await (async () => {
+    const resolveTarget = () =>
+      resolveSessionTranscriptRuntimeTarget({ ...scope, storePath: scope.path }, options.config, {
+        keyFormat: options.keyFormat,
+      });
     const restore = async () => {
       if (memory) {
         return undefined;
       }
       if (!actor && options.resolveRuntimeTarget) {
-        selectRuntimeTarget(
-          await resolveSessionTranscriptRuntimeTarget(
-            { ...scope, storePath: scope.path },
-            options.config,
-            { keyFormat: options.keyFormat },
-          ),
-        );
+        selectRuntimeTarget(await resolveTarget());
       }
       return restoreSessionTurnColdTranscript(
         scope,
@@ -227,6 +208,7 @@ export async function appendSessionTurnInWorker(
           assertOwnerCurrent();
         },
         plan.options.initialSessionEntry,
+        inputActor?.restoreSignal,
       );
     };
     if (!prepareColdTranscript && !restoreOnCold) {
@@ -237,6 +219,13 @@ export async function appendSessionTurnInWorker(
     }
     const operation = {
       database,
+      chatKeys:
+        !actor &&
+        (custody ||
+          options.resolveRuntimeTarget ||
+          messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit))
+          ? undefined
+          : sessionActorWriteKeys(scope.sessionKey, plan),
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
@@ -244,9 +233,6 @@ export async function appendSessionTurnInWorker(
       assertCurrent,
       candidateKind: "session-turn",
       onTransactionFacts(this: void, facts) {
-        if (answerCliHistoryOwnerProbe(facts, cliWriter)) {
-          return true;
-        }
         if (isRecord(facts) && facts.kind === "session-turn-owner") {
           if (!ownerSource) {
             throw new Error("Session turn omitted its owner source authority");
@@ -277,8 +263,7 @@ export async function appendSessionTurnInWorker(
         custodyRequired = true;
         return true;
       },
-      assertCandidate(candidate) {
-        // The transaction has supplied source facts; admit the real write once here.
+      assertCandidate(candidate: Pick<SessionTurnCommitted, "authority">) {
         assertOwnerCurrent();
         if (custodyRequired) {
           custody?.assertCurrent(candidate.authority, assertCurrent);
@@ -287,7 +272,6 @@ export async function appendSessionTurnInWorker(
       async run(prepareTurn, commit) {
         using phase = observeDiagnosticsTimelinePhases("persist.turn.prepare");
         if (fixedVoiceTranscript) {
-          // Fixed voice events keep transaction-local validation without a planning read.
           plan.options.messages = messages.map(({ config: _messageConfig, ...message }) => ({
             ...message,
             message:
@@ -311,12 +295,8 @@ export async function appendSessionTurnInWorker(
           if (ownerSource) {
             acceptSessionSourceValidation(ownerSource, prepared.ownerSourceValidation);
           }
-          if (actor) {
-            inputExpectedState ??= prepared.expectedSessionState;
-          }
           return prepared;
         };
-        // Selection must precede observable callbacks; ordinary turns validate in COMMIT.
         if (messages.some((append) => append.shouldAppend)) {
           const selected = await prepareOwnedTurn();
           assertCurrent();
@@ -346,10 +326,8 @@ export async function appendSessionTurnInWorker(
             ...append
           }) => append,
         );
-        // Keyed user messages may already own accepted bytes and skip host preparation.
         const needsPreparation =
           actor ||
-          sessionTurnMutation ||
           accepted.some(
             (append) =>
               append.workerPreparation ||
@@ -365,7 +343,6 @@ export async function appendSessionTurnInWorker(
         if (preparation?.coldArchive) {
           return { kind: "restore-cold-transcript" };
         }
-        // Select one adapter for the whole turn before any message preparer can have effects.
         phase.mark("persist.turn.authority");
         for (const [index, append] of accepted.entries()) {
           const hooks = append.workerPreparation;
@@ -399,7 +376,6 @@ export async function appendSessionTurnInWorker(
                   }
                 },
               };
-              // The foreign owner stays live; only local predicates enter this actor's writer.
               source.assertCurrent();
               sources[index] = source;
             }
@@ -418,7 +394,10 @@ export async function appendSessionTurnInWorker(
             }
           }
         }
-        plan.options.preparedGoalId = preparation?.goalId;
+        const saved = accepted.filter((_append, index) => preparation?.messages[index]?.existing);
+        if (options.atomicGroup && saved.length > 0 && saved.length < accepted.length) {
+          throw new Error("SQLite transcript batch was not wholly inserted or replayed");
+        }
         phase.mark("persist.turn.message");
         for (const [index, append] of plan.options.messages.entries()) {
           const hooks = accepted[index]!.workerPreparation;
@@ -426,11 +405,7 @@ export async function appendSessionTurnInWorker(
           const prepare =
             hooks?.prepareMessageAfterIdempotencyCheckAsync ??
             hooks?.prepareMessageAfterIdempotencyCheck;
-          let message = prepareSessionTurnGoalMessage(
-            append.message,
-            sessionTurnMutation,
-            preparation?.goalId,
-          );
+          let message = append.message;
           if (!facts?.pending && !facts?.existing && prepare) {
             if (hooks?.prepareMessageAfterIdempotencyCheckAsync) {
               append.preparationVersion = preparation?.version;
@@ -496,7 +471,6 @@ export async function appendSessionTurnInWorker(
     const run = () => {
       if (actor && inputActor) {
         let authorityFailure: unknown;
-        let previousEntry: SessionActorAuthorityFacts["entry"];
         const checkAuthority = (check: () => void) => {
           try {
             check();
@@ -515,14 +489,11 @@ export async function appendSessionTurnInWorker(
           assertCurrent: () => checkAuthority(assertCurrent),
           authorize(stage, state, publication) {
             checkAuthority(() => {
-              if (stage === "transaction" && publication === undefined) {
-                previousEntry = state.entry;
-              }
               inputActor.storageAuthority?.authorize(stage, state, publication);
               operation.onTransactionFacts(publication);
               if (isRecord(publication) && publication.kind === "session-turn") {
-                // SAFETY: the actor's typed phase kernel publishes this discriminated commit.
-                operation.assertCandidate(publication as SessionTurnCommitted);
+                // SAFETY: The paired actor publishes the transaction's pending-input custody facts.
+                operation.assertCandidate(publication as Pick<SessionTurnCommitted, "authority">);
               }
               assertCurrent();
             });
@@ -558,68 +529,48 @@ export async function appendSessionTurnInWorker(
               undefined,
               undefined,
               operation.onTransactionFacts,
+              undefined,
+              undefined,
+              "write",
+              undefined,
+              undefined,
+              authority.workspaceEvidence,
+              authority.readCustody,
+              operation.chatKeys,
             );
           },
           async () => {
-            let expectedState = inputExpectedState;
+            inputActor.assertCurrent();
             let candidate: SessionTurnCommitted | undefined;
-            const actorOutcome = await runSessionActorCommand<
-              SessionActorPhaseResults["acceptInput" | "adoptRun"]
-            >(
-              { ...actor, snapshot: (current) => inputActor.snapshot(current) },
-              authority,
-              async (snapshot) => {
-                // Metadata may advance; the writer checks the captured lifecycle at commit.
-                if (snapshot) {
-                  expectedState ??= buildSessionTranscriptTurnExpectedState(
-                    snapshot.entry ?? { sessionId: options.expectedSessionId, updatedAt: 0 },
-                  );
-                }
-                if (!expectedState) {
-                  throw new Error("Input preparation omitted its lifecycle expectation");
-                }
-                const record = (turn: SessionTurnCommitted | undefined) => {
-                  if (!turn) {
-                    throw new Error("Input actor omitted its committed turn");
-                  }
-                  candidate = turn;
-                  try {
-                    operation.onAcknowledged(turn);
-                  } finally {
-                    if (!memory && turn.result.sessionEntry && inputActor.target.readSource) {
-                      publishCommittedSessionIdentity(
-                        scope.agentId,
-                        inputActor.target.readSource.databaseIdentity,
-                        new Map(previousEntry ? [[scope.sessionKey, previousEntry]] : []),
-                        new Map([[scope.sessionKey, turn.result.sessionEntry]]),
-                      );
-                    }
-                  }
-                };
-                const phase = options.initialSessionEntry ? "acceptInput" : inputActor.phase;
-                const command = {
-                  commandId: randomUUID(),
-                  phaseId: `${phase}:${options.expectedSessionId}`,
-                  expectedState,
-                  lifecycle: {},
-                  turn: plan,
-                };
-                return phase === "acceptInput"
-                  ? actor.acceptInput(command, authority, {
-                      committed: (commit) => record(commit.value.turn),
-                    })
-                  : actor.adoptRun(
-                      {
-                        ...command,
-                        sessionId: options.expectedSessionId,
-                      },
-                      authority,
-                      {
-                        committed: (commit) => record(commit.value),
-                      },
-                    );
-              },
-            );
+            const record = (turn: SessionTurnCommitted | undefined) => {
+              if (!turn) {
+                throw new Error("Input actor omitted its committed turn");
+              }
+              candidate = turn;
+              operation.onAcknowledged(turn);
+            };
+            const phase = options.initialSessionEntry ? "acceptInput" : inputActor.phase;
+            const command = {
+              commandId: randomUUID(),
+              phaseId: `${phase}:${options.expectedSessionId}`,
+              expectedState: options.expectedSessionState,
+              lifecycle: {},
+              turn: plan,
+            };
+            const actorOutcome = await (phase === "acceptInput"
+              ? actor.acceptInput(command, authority, {
+                  committed: (commit) => record(commit.value.turn),
+                })
+              : actor.adoptRun(
+                  {
+                    ...command,
+                    sessionId: options.expectedSessionId,
+                  },
+                  authority,
+                  {
+                    committed: (commit) => record(commit.value),
+                  },
+                ));
             if (actorOutcome.kind !== "committed") {
               throwSessionInputActorFailure(actorOutcome, authorityFailure);
             }
@@ -635,19 +586,67 @@ export async function appendSessionTurnInWorker(
           },
         );
       }
-      return runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
-        ...operation,
-        run: (worker, commit) =>
-          operation.run(
-            () => worker.execute({ type: "session.turn.prepare", input: plan }),
-            () => commit(() => worker.execute({ type: "session.turn.commit", input: plan })),
-          ),
-      });
+      const runAlone = (prepared?: true) =>
+        runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
+          ...operation,
+          run: (worker, commit) => {
+            const commitTurn = () =>
+              commit(() => worker.execute({ type: "session.turn.commit", input: plan }));
+            return prepared
+              ? commitTurn()
+              : operation.run(
+                  () => worker.execute({ type: "session.turn.prepare", input: plan }),
+                  commitTurn,
+                );
+          },
+        });
+      return groupExecution
+        ? operation.run(
+            () => Promise.reject(new Error("Grouped session turn requires no preparation")),
+            () =>
+              commitSessionTurnInGroup<TurnResult>(database, {
+                plan,
+                execution: groupExecution,
+                workspaceEvidence: operation.workspaceEvidence,
+                readCustody: operation.readCustody,
+                assertCurrent,
+                assertOwnerCurrent,
+                acceptOwnerValidation(validation) {
+                  if (ownerSource) {
+                    acceptSessionSourceValidation(ownerSource, validation);
+                  }
+                },
+                publish: (turn) => operation.onAcknowledged(turn),
+                runAlone: () => runAlone(true),
+              }),
+          )
+        : runAlone();
+    };
+    const resolveAndRun = async () => {
+      if (actor || !options.resolveRuntimeTarget || !getDatabaseEngineInput("agent")) {
+        return run();
+      }
+      if (
+        custody ||
+        options.initialSessionEntry ||
+        messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)
+      ) {
+        return run();
+      }
+      return runWithResolvedSessionWrite(
+        operation,
+        transcriptWriteKeys(scope.sessionKey, plan.options.expectedSessionId),
+        async () => {
+          selectRuntimeTarget(await resolveTarget());
+          return sessionActorWriteKeys(scope.sessionKey, plan);
+        },
+        run,
+      );
     };
     for (let restorations = 0; ; restorations++) {
       let result: TurnResult;
       try {
-        result = await run();
+        result = await resolveAndRun();
       } catch (error) {
         if (
           !restoreOnCold ||
@@ -665,16 +664,12 @@ export async function appendSessionTurnInWorker(
       if (restorations === 2) {
         throw new SessionTranscriptColdError(scope.sessionId);
       }
-      // The refusal released FIFO; restoration uses its existing guarded writer.
       const rebound = await restore();
       if (rebound) {
         return rebound;
       }
     }
-  })().then(
-    (value) => ({ ok: true as const, value }),
-    (error: unknown) => ({ ok: false as const, error }),
-  );
+  })().then(sessionTurnSucceeded, (error: unknown) => ({ ok: false as const, error }));
   using settlementPhase = observeDiagnosticsTimelinePhases("persist.turn.completion");
   const completions = await Promise.allSettled(committedCompletions);
   const completionErrors = completions.flatMap((completion) =>

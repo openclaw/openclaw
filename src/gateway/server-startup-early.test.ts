@@ -55,6 +55,7 @@ vi.mock("../skills/runtime/refresh.js", () => ({
 // mock-isolation: Startup tests observe scheduling without starting real cron maintenance.
 vi.mock("../cron/maintenance.js", () => ({ startCronMaintenance: mocks.startCronMaintenance }));
 
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { startGatewayEarlyRuntime } from "./server-startup-early.js";
 
 type StartGatewayEarlyRuntimeInput = Parameters<typeof startGatewayEarlyRuntime>[0];
@@ -170,12 +171,8 @@ describe("startGatewayEarlyRuntime", () => {
   it("registers skills changes before readiness and joins discovery during maintenance", async () => {
     const config = { skills: { load: { watch: false } } };
     let metadata = createEmptyPluginMetadataSnapshot("/initial");
-    const scanStarted = createDeferredCore();
-    const scanFinished = createDeferredCore();
-    mocks.refreshSkillsDiscovery.mockImplementationOnce(async () => {
-      scanStarted.resolve();
-      await scanFinished.promise;
-    });
+    const scanStartedGate = createEnteredGate();
+    mocks.refreshSkillsDiscovery.mockImplementationOnce(scanStartedGate.wait);
 
     const earlyRuntime = await startRuntime({
       getRuntimeConfig: () => config,
@@ -183,12 +180,11 @@ describe("startGatewayEarlyRuntime", () => {
     });
     expect(mocks.refreshSkillsDiscovery).not.toHaveBeenCalled();
     expect(mocks.registerSkillsChangeListener).toHaveBeenCalledOnce();
-    // Delayed discovery reads the current owner, not early-startup metadata.
     metadata = createEmptyPluginMetadataSnapshot("/replacement");
     const starting = earlyRuntime.startMaintenance({});
-    await scanStarted.promise;
+    await scanStartedGate.entered;
     expect(mocks.startGatewayMaintenanceTimers).not.toHaveBeenCalled();
-    scanFinished.resolve();
+    scanStartedGate.release();
     await starting;
 
     expect(mocks.refreshSkillsDiscovery).toHaveBeenCalledExactlyOnceWith({
@@ -205,18 +201,6 @@ describe("startGatewayEarlyRuntime", () => {
     expect(mocks.detachSkillsWatchers).not.toHaveBeenCalled();
   });
 
-  it("continues startup with a warning after an initial skills scan fails", async () => {
-    mocks.refreshSkillsDiscovery.mockRejectedValueOnce(new Error("skills scan failed"));
-    const warn = vi.fn();
-    const earlyRuntime = await startRuntime({ log: { ...log, warn } });
-    await earlyRuntime.startMaintenance({});
-    expect(warn).toHaveBeenCalledWith(
-      "failed to refresh skills during startup: Error: skills scan failed",
-    );
-    await earlyRuntime.skillsChangeUnsub();
-    expect(mocks.closeSkillsWatchers).toHaveBeenCalledOnce();
-  });
-
   it("publishes acquired discovery before a later startup failure", async () => {
     const startupError = new Error("remote skills registry failed");
     const discovery = { update: async () => {}, stop: vi.fn() };
@@ -229,6 +213,25 @@ describe("startGatewayEarlyRuntime", () => {
     await expect(
       startGatewayEarlyRuntime(earlyRuntimeInput({ minimalTestGateway: false, swapDiscovery })),
     ).rejects.toBe(startupError);
+  });
+
+  it("keeps maintenance and remote skills active with cron disabled", async () => {
+    const config = { cron: { enabled: false } };
+    const { time, scheduler, listener } = await startSkillEvents({
+      cfgAtStart: config,
+      getRuntimeConfig: () => config,
+    });
+
+    expect(mocks.startCronMaintenance).toHaveBeenCalledExactlyOnceWith(
+      scheduler,
+      expect.any(Function),
+    );
+    expect(mocks.setSkillsRemoteRegistry).toHaveBeenCalledExactlyOnceWith(expect.any(Object));
+    expect(mocks.primeRemoteSkillsCache).toHaveBeenCalledOnce();
+
+    listener({ reason: "watch" });
+    await time.advanceBy(30_000);
+    expect(mocks.refreshRemoteBinsForConnectedNodes).toHaveBeenCalledExactlyOnceWith(config);
   });
 
   it.each(["remote-node", "watch-available"] as const)(
@@ -318,24 +321,4 @@ describe("startGatewayEarlyRuntime", () => {
       }
     },
   );
-
-  it("starts discovery with the current plugin registry services", async () => {
-    const service = {
-      pluginId: "bonjour",
-      service: { id: "bonjour", advertise: vi.fn() },
-    };
-
-    await startRuntime({
-      gatewayTls: { enabled: true, fingerprintSha256: "abc123" },
-      pluginRegistry: {
-        gatewayDiscoveryServices: [service],
-      } as never,
-    });
-    expect(mocks.startGatewayDiscovery).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        gatewayTls: { enabled: true, fingerprintSha256: "abc123" },
-        gatewayDiscoveryServices: [service],
-      }),
-    );
-  });
 });

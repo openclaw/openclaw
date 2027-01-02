@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { commandResult } from "../agents/github-identity.test-support.js";
 import {
   inspectGitHubOAuthRecord,
@@ -30,6 +30,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
+import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
 import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
@@ -112,6 +113,7 @@ import {
   installActiveGitHubOAuthLifecycle,
   requestCurrentGitHubOAuthRefresh,
 } from "./github-oauth-lifecycle.js";
+import { registerGitHubOAuthMaintenanceRetentionTests } from "./github-oauth-lifecycle.retention.test-support.js";
 import { registerGitHubOAuthRetirementTests } from "./github-oauth-lifecycle.retirement.test-support.js";
 import {
   ACCOUNT,
@@ -152,7 +154,7 @@ function holdTokenExchange<T>(mock: typeof mocks.pollDeviceToken) {
 const DEVICE_CODE = "d".repeat(40);
 const SETUP_FAILED = { status: "failed", reason: "setup_failed" };
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = createTempDirTracker();
 
 let currentConfig: OpenClawConfig;
 let stateDir: string;
@@ -267,8 +269,12 @@ beforeEach(() => {
 afterEach(async () => {
   await Promise.allSettled(lifecycleInstances.map(async (lifecycle) => await lifecycle.stop()));
   vi.restoreAllMocks();
-  closeOpenClawStateDatabaseForTest();
-  vi.unstubAllEnvs();
+  try {
+    await closeStateDatabaseForTest();
+    tempDirs.cleanup();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 it("offers only receipt observation after native configuration is authoritatively absent", async () => {
@@ -302,7 +308,6 @@ it("offers only receipt observation after native configuration is authoritativel
     { agents: { entries: { main: {}, publisher: { tools: { github: identity(OLD_PROFILE) } } } } },
   ];
   for (const config of configuredCases) {
-    // Missing/unhealthy profile files do not turn configured identities into absence.
     const configured = buildListing(config);
     expect(configured.find((tool) => tool.name === "github_publish")?.parameters).toMatchObject({
       properties: { action: { enum: expect.arrayContaining(["publish"]) } },
@@ -312,12 +317,15 @@ it("offers only receipt observation after native configuration is authoritativel
     "gh auth token",
     "gh auth status",
   ]);
+  await time.advanceBy(10 * 60_000);
+  expect(native).toHaveBeenCalledTimes(2);
+  clearNativeGitHubTokenCache();
   native.mockResolvedValue(commandResult("", 1));
-  await time.advanceBy(60_000);
   const unknown = buildListing();
   expect(unknown.find((tool) => tool.name === "github_publish")?.parameters).toMatchObject({
     properties: { action: { enum: expect.arrayContaining(["publish"]) } },
   });
+  await time.advanceBy(60_000);
   expect(native).toHaveBeenCalledTimes(4);
 });
 
@@ -888,21 +896,13 @@ describe("GitHub OAuth refresh and maintenance", () => {
     }
   });
 
-  it("refreshes overdue tokens after sleep and rebuilds their deadline after restart", async () => {
-    const { lifecycle } = await refreshFixture({ accessExpiresAtMs: NOW + 3_600_000 }, false);
-    lifecycle.start();
-    await time.wake();
-    expect(mocks.refreshToken).not.toHaveBeenCalled();
-    time.setTime(NOW + 3_600_000);
-    await time.wake();
-    expect(mocks.refreshToken).toHaveBeenCalledOnce();
-    await lifecycle.stop();
-    closeOpenClawStateDatabaseForTest();
-    time.setTime(NOW + 10 * 3_600_000);
-    const restarted = createLifecycle();
-    restarted.start();
-    await time.wake();
-    expect(mocks.refreshToken).toHaveBeenCalledTimes(2);
+  registerGitHubOAuthMaintenanceRetentionTests({
+    refreshFixture,
+    createLifecycle,
+    getContext: () => ({ currentConfig, time, refreshedTokens }),
+    selectedIdentity,
+    expectStoredOAuth,
+    mocks,
   });
 
   it("respects refresh skew and marks transient and terminal refresh failures", async () => {

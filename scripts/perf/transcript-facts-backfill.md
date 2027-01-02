@@ -1,5 +1,66 @@
 # Paced transcript-facts backfill owner proof
 
+Run the fixture commands with the repository's supported Node version. They use
+the built-in SQLite and Zstandard modules. Give each fixture a fresh name and keep
+its `-fixture.json` report next to its database. Use the same Node build and schema
+for each arm so SQLite and compression versions stay constant.
+
+The generator preserves the original payload sequence from
+`Random(696).randbytes(n).hex()[:n]`. It consumes the whole draw even though only
+half the bytes appear in each event. Finalization commits the first row, then
+reads and rewrites at most 1,000 rows at a time. Compare uncompressed payloads
+when testing across Zstandard versions.
+
+Choose `--schema-version 41` or `42` for the schema with active-event facts.
+The default, `40`, requires the older schema without that table. Use
+`--cover-message-facts` to prefill ordinary messages on versions 41 and 42.
+`--activity-epoch-ms` sets the reference time for synthetic session ages.
+Omit it to use timestamp 1 throughout.
+
+`--mode compact` uses small payloads throughout. Both `full` and `hybrid` create
+fragmented SQLite files. Budget disk space for the temporary rows, WAL and each
+active copy. `--file-bytes` grows the database with real rows, then drops them
+to leave free pages. The high-water mark may exceed the requested size.
+
+## Coverage-probe writer admission
+
+`transcript-facts-probe-measure.ts` measures the real background scheduler alongside
+foreground actor appends. Prepare an isolated, fragmented fixture with ordinary
+message facts already covered; custom dependency markers remain for real batches:
+
+```sh
+node scripts/perf/transcript-active-facts.mjs \
+  --output .local/facts-probe --schema src/state/openclaw-agent-schema.sql \
+  --name synthetic --rows 3200000 --mode full --schema-version 42 \
+  --longest-session-rows 49000 --finalize-long-sessions \
+  --file-bytes 37580963840 --cover-message-facts
+cp -c .local/facts-probe/synthetic.sqlite .local/facts-probe/active.sqlite
+node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-probe-measure.ts \
+  --fixture .local/facts-probe/active.sqlite --output .local/facts-probe/a1.json
+```
+
+Use a new native filesystem clone (macOS `cp -c`) or copy for every arm, outside
+measurement. Run identical harness bytes in pinned baseline and candidate checkouts.
+Five serial A1/A2/B groups use 20 warmup appends, warmed backfill transports, and
+1,000 measured actor appends with 1-ms arrival spacing. The backfill obeys every
+returned delay. Repeat A/A/B separately with `--allocations` for sampled host
+allocation; process CPU includes workers. `node --cpu-prof --cpu-prof-dir=<directory>`
+provides host profiles, including unmeasured startup and teardown. The existing
+`GatewayBenchWorkerProfiler` can collect worker profiles through its private
+inspector channel; retain its worker completion manifest alongside the profiles.
+Always join each process before removing its owned clone and SQLite sidecars.
+
+Acceptance: no discovery/probe writer reservations, successful foreground appends,
+and lower tail queue wait without a material CPU/allocation regression against
+both controls. Reports include raw reservation records, median/p95/p99/max append
+and queue times, admitted probe time, backfill ticks, CPU, allocation and host load.
+Sparse contention can leave p99 at zero; also compare total queued time and maximum
+wait from the raw records. Keep all controls and adverse results. This partial-pass
+owner workload does not prove Gateway readiness, btrfs commit latency, or complete
+database backfill; the scheduler regression tests prove completion and resumability.
+
+## Native batch and hydration
+
 Run only against a synthetic fixture. The harness executes the production discovery,
 transaction batch, and non-resident actor-hydration owners. It does not measure Gateway
 worker admission, concurrent foreground traffic, drain, or shutdown; those require the
@@ -16,7 +77,7 @@ for the 49,000-event path. Other paths supply storage and index cardinality.
 
 ```sh
 mkdir -p .local/facts-backfill
-python3 scripts/perf/transcript-active-facts.py \
+node scripts/perf/transcript-active-facts.mjs \
   --output .local/facts-backfill --schema src/state/openclaw-agent-schema.sql \
   --name ten-million --rows 10000000 --mode hybrid --schema-version 41 \
   --longest-session-rows 49000 --finalize-long-sessions
@@ -38,8 +99,8 @@ a second invocation starts discovery and its session cursor from scratch, so com
 facts remain covered without a persisted cursor. The default zero means finish the
 selected session. `--pause-ms` controls proof pacing only; it is not a runtime option.
 `--start-position N` starts at inclusive active position N, useful for preparing
-only the last512 rows through the real batch owner before taking a pristine
-snapshot. For the49k path use `--start-position 48488 --pause-ms 0
+only the last 512 rows through the real batch owner before taking a pristine
+snapshot. For the 49k path use `--start-position 48488 --pause-ms 0
 --skip-hydration --allocation-iterations 0`. Preparation is not a measurement.
 `--duty-ratio 20` delays by max(pause-ms,20×measured BEGIN-through-COMMIT wall).
 This is a native pacing model; the foreground probe separately consumes the
@@ -111,13 +172,14 @@ client open reopens SQLite, or measure payload batch cost or Gateway scheduling.
 
 ## Foreground contention
 
-Prepare one synthetic160-session cohort with600 alternating user/assistant messages
-per path, then checkpoint the fixture and make a pristine snapshot on the fixture
-volume. The helper only accepts synthetic10M fixture metadata under this checkout’s
-`.local` directory:
+Run this once on a synthetic database with at least ten million indexed events.
+It replaces 160 sessions in place with 600 alternating user and assistant messages
+each, then checkpoints the database. For sequential runs on disjoint cohorts, pass
+`--cohorts N` with N between 1 and 15. Keep the database and preparation output
+under this checkout’s `.local` directory. Take the pristine snapshot after preparation.
 
 ```sh
-python3 scripts/perf/transcript-facts-backfill-foreground.py \
+node scripts/perf/prepare-transcript-facts-foreground.mjs \
   --fixture .local/facts-backfill/ten-million.sqlite \
   --output .local/facts-backfill/cohort-preparation
 ```
@@ -135,19 +197,19 @@ node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-backfill-foregroun
 ```
 
 Predeclare four idle/idle A/A pairs, then idle/backfill/backfill/idle. Each arm
-warms160 append/read pairs, waits for host load<=40, and measures1,000 further pairs.
-The600-message cohorts are separate from the49k path sampled approximately seven
+warms 160 append/read pairs, waits for host load ≤ 40, and measures 1,000 further pairs.
+The 600-message cohorts are separate from the 49k path sampled approximately seven
 times per arm. Natural actor epoch changes prove nonresident append/read preimages;
 they do not prove OS-cold storage. The background must fill facts during the measured
-interval and remain on the49k path. Raw request samples, reservation diagnostics,
+interval and remain on the 49k path. Raw request samples, reservation diagnostics,
 returned maintenance delays, host load and actual coverage are retained.
 
 The owner probe drives the actual `runBatch()`/`close()` contract and obeys each
 returned delay. It does not prove Gateway readiness/live-run scheduling. For an
-explicit slower rate/queue curve, `--pause-multiplier 2` or4 multiplies returned
+explicit slower rate/queue curve, `--pause-multiplier 2` or 4 multiplies returned
 delays on fresh copies, never shortening the production delay. Report these as
 proof-only scheduling settings, not product configuration. If paired signs differ
-or baselines differ more than5×, retain all data and use one predeclared extra pair.
+or baselines differ more than 5×, retain all data and use one predeclared extra pair.
 
 The worker-client comparison accepts `--control-pairs 4 --iterations 10000` for
 longer untraced controls when the initial short comparison is noisy. Allocation

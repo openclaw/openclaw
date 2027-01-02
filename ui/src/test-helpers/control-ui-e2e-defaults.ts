@@ -1,4 +1,5 @@
 import type {
+  BackupStatusResult,
   ChannelsStatusResult,
   EnvironmentsListResult,
   UserProfile,
@@ -48,7 +49,6 @@ export const defaultControlUiFeatureMethods = [
   "sessions.patchMany",
   "sessions.branches.switch",
   "sessions.compact",
-  "sessions.companion.state",
   "sessions.create",
   "sessions.delete",
   "sessions.dispatch",
@@ -56,6 +56,7 @@ export const defaultControlUiFeatureMethods = [
   "sessions.groups.delete",
   "sessions.groups.defaults",
   "sessions.groups.list",
+  "sessions.groups.create",
   "sessions.groups.put",
   "sessions.groups.rename",
   "sessions.groups.update",
@@ -115,12 +116,15 @@ export function createControlUiDefaultResponses(scenario: {
   const now = new Date();
   const date = now.toISOString().slice(0, 10);
   return {
-    // Unbound catalog fixtures retain native identity; bound/error scenarios
-    // supply explicit outcomes without materializing sessions during a read.
     "sessions.catalog.resolve": null,
     "beam.owned.resolve": null,
+    "cron.listSuspended": { jobs: [] },
+    "mcp.authStatus": { servers: [] },
     "approval.history": { items: [] } satisfies ApprovalHistoryResult,
     "exec.approval.grants.list": { grants: [] } satisfies ExecApprovalGrantsListResult,
+    "openclaw.setup.options": {
+      __mockError: { code: "UNAVAILABLE", message: "setup options not mocked" },
+    },
     "openclaw.chat.history": { turns: [] } satisfies SystemAgentChatHistoryResult,
     "sessions.usage": {
       updatedAt: now.getTime(),
@@ -139,6 +143,7 @@ export function createControlUiDefaultResponses(scenario: {
         costDaily: [],
       },
     } satisfies SessionsUsageResult,
+    "environments.session.status": { attachment: null },
     "environments.list": {
       environments: [],
       profiles: [],
@@ -147,6 +152,7 @@ export function createControlUiDefaultResponses(scenario: {
       current: true,
       worktree: true,
     } satisfies ProjectsCheckoutOptionsResult,
+    "backup.status": { targets: [], schedules: [], locations: [] } satisfies BackupStatusResult,
     "doctor.memory.status": {
       agentId: "main",
       provider: "none",

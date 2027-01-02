@@ -52,7 +52,7 @@ const sessionKey = "agent:main:telegram:direct:123";
 type Options = Parameters<typeof exportTrajectoryCommand>[0];
 const encode = (request: unknown) =>
   Buffer.from(JSON.stringify(request), "utf8").toString("base64url");
-const run = (options: Options = {}) =>
+const run = (options: Options) =>
   exportTrajectoryCommand({ sessionKey, workspace, output: "export", ...options }, runtime);
 async function expectTrajectoryFailure(options: Options, message: string) {
   const execution = run(options);
@@ -98,7 +98,7 @@ beforeEach(() => {
 it("points missing session key users at the sessions command", async () => {
   await expectTrajectoryFailure(
     { sessionKey: undefined },
-    "--session-key is required. Run openclaw sessions to choose a session.",
+    "--session-key is required. Run openclaw sessions list --all-agents --limit all --status-only --json to choose a session.",
   );
   expectNoSessionLookup();
 });
@@ -190,7 +190,7 @@ it.each([
     name: "missing session",
     options: {},
     setup: () => mocks.loadSessionEntryReadOnly.mockReturnValueOnce(undefined),
-    message: `Session not found: ${sessionKey}. Run openclaw sessions to see available sessions.`,
+    message: `Session not found: ${sessionKey}. Run openclaw sessions list --all-agents --limit all --status-only --json to see available sessions.`,
     blocked: [mocks.resolveSessionTranscriptReadTarget, mocks.exportTrajectoryBundle],
   },
   {

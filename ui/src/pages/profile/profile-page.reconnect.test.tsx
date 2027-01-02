@@ -52,7 +52,6 @@ it("admits the canonical model-account profile, then Refresh updates its label a
   const accounts = page.querySelector("openclaw-model-accounts");
   expect(request).toHaveBeenCalledWith("users.listModelAccounts", { profileId: profile.id });
   const account = accounts?.querySelector(".profile-auth-account-picker");
-  // The sign-in panel names the person an added account would belong to.
   accounts?.querySelector<HTMLButtonElement>(".profile-auth-add-account")?.click();
   await waitForSolid(() => expect(accounts?.textContent).toContain("Ada"));
 
@@ -83,7 +82,7 @@ it("retains the name draft and loaded profile through a same-client blip, but re
     name: "Ada",
   });
   harness.emitHello(gatewayHelloForMethods([], ["operator.write"]));
-  const page = mountProfilePage(harness.context);
+  const page = mountProfilePage(harness.context, "settings-profile-identity");
   const input = () => page.querySelector<HTMLInputElement>(".identity-name-control input");
   const save = () => page.querySelector<HTMLButtonElement>(".identity-name-control button");
   await waitForSolid(() => expect(input()).toMatchObject({ value: "Ada", disabled: false }));
@@ -106,9 +105,11 @@ it("retains the name draft and loaded profile through a same-client blip, but re
     expect(input()?.value).toBe("Ada draft");
     expect(save()?.disabled).toBe(false);
   });
+  expect(page.textContent).toContain("You have unsaved changes");
   profile = { ...modelAccountProfile, id: "profile-2", displayName: "Grace" };
   harness.emitSnapshot({ selfUser: { id: "profile-2", name: "Grace" } });
   await waitForSolid(() => expect(input()?.value).toBe("Grace"));
+  expect(page.textContent).not.toContain("You have unsaved changes");
 });
 
 it.each(["operator.read", "operator.sessions.read", "operator.sessions.write"])(

@@ -19,7 +19,6 @@ export type DecodedUpdatePluginCohortSettlementInput = Omit<
 > & { executor: unknown };
 
 const base = {
-  // The delegated-executor owner admits this separately from the command's data.
   executor: z.unknown(),
   runId: z.string(),
   root: z.string(),
@@ -89,7 +88,6 @@ const pluginCohortCommitInput = z.strictObject({
     .refine((value) => path.isAbsolute(value)),
 });
 
-/** Decode command data once; transported identity never grants execution authority. */
 export function readUpdatePostCoreInput(value: unknown): DecodedUpdatePostCoreInput {
   return postCoreInput.parse(value);
 }

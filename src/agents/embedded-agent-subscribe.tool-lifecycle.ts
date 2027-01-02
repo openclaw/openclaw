@@ -1,8 +1,14 @@
+import { z } from "zod";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
+import { isAbortError } from "../infra/abort-signal.js";
+import { diagnosticLogger as diag } from "../logging/diagnostic-runtime.js";
+import { isIncognitoDiagnosticSession } from "../logging/diagnostic-session-state.js";
 import { prepareToolExecutionEnd } from "./embedded-agent-subscribe.handlers.tools.completion.js";
 import { handleToolExecutionStart } from "./embedded-agent-subscribe.handlers.tools.start.js";
 import type { EmbeddedAgentSubscribeContext } from "./embedded-agent-subscribe.handlers.types.js";
 import { recordEmbeddedToolTrajectoryEvent } from "./embedded-agent-subscribe.trajectory.js";
 import { buildToolLifecycleErrorResult, prepareToolResult } from "./embedded-agent-tool-results.js";
+import { hasModelFallbackStop } from "./failover-error.js";
 import type { AgentEvent } from "./runtime/index.js";
 import {
   consumeToolExecutionNotStarted as consumeTrustedToolNoStartError,
@@ -27,7 +33,6 @@ type EmbeddedToolLifecycleParams<T> = {
   replaySafe?: boolean;
   hideFromChannelProgress?: boolean;
   execute: (onImplementationStart: () => void) => Promise<T>;
-  /** Accept display activity before publication; false discards stale presentation only. */
   onTerminal?: (terminal: ToolTerminal) => void | false | Promise<void | false>;
 };
 
@@ -63,22 +68,47 @@ export function createEmbeddedToolLifecycleRunner(
       };
       const readSanitizedResult = prepareToolResult(result);
       recordEmbeddedToolTrajectoryEvent(ctx, endEvent, readSanitizedResult);
+      const record = async <R>(phase: string, run: () => R | Promise<R>) => {
+        try {
+          return await run();
+        } catch (error) {
+          if (
+            isAbortError(error) ||
+            error instanceof SessionTranscriptWriterClaimReboundError ||
+            hasModelFallbackStop(error)
+          ) {
+            throw error;
+          }
+          const { sessionId, sessionKey } = ctx.params;
+          if (!isIncognitoDiagnosticSession({ sessionId, sessionKey })) {
+            const issues =
+              error instanceof z.ZodError
+                ? ` issues=${error.issues.map((issue) => `${issue.path.join(".")}:${issue.code}`).join(",")}`
+                : "";
+            diag.error(
+              `tool_recording_failed: phase=${phase} tool=${toolParams.toolName} toolCallId=${toolParams.toolCallId} error=${error instanceof Error ? error.name : typeof error}${issues}`,
+            );
+          }
+          return undefined;
+        }
+      };
       const terminal = await prepareToolExecutionEnd(
         ctx,
         endEvent,
         readSanitizedResult,
-        // Nested callers must never inherit the identity of a same-name direct tool.
         toolParams.toolUsageId ?? null,
       );
-      const accepted = await toolParams.onTerminal?.({
-        result,
-        readSanitizedResult,
-        isError: terminal.isError,
-        executedArguments: terminal.executedArguments ?? toolParams.args,
-        effectReceipt: terminal.effectReceipt,
-      });
+      const accepted = await record("activity", () =>
+        toolParams.onTerminal?.({
+          result,
+          readSanitizedResult,
+          isError: terminal.isError,
+          executedArguments: terminal.executedArguments ?? toolParams.args,
+          effectReceipt: terminal.effectReceipt,
+        }),
+      );
       if (accepted !== false) {
-        await terminal.publishPresentation();
+        await record("presentation", () => terminal.publishPresentation());
       }
     };
     let completedResult: T;
@@ -92,7 +122,7 @@ export function createEmbeddedToolLifecycleRunner(
       if (trustedNoStart) {
         markToolExecutionNotStarted(result);
       }
-      await finishToolLifecycle(true, result);
+      await finishToolLifecycle(true, result).catch(() => undefined);
       throw error;
     }
     await finishToolLifecycle(false, completedResult);

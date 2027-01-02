@@ -7,7 +7,6 @@ import {
   NODE_RUNNER_INVENTORY_UPDATE_METHOD,
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   parseNodeRunnerInventoryDeclaration,
-  resolveNodeWorkerLaunchToolNames,
 } from "../infra/node-runner-inventory.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
 import { createNodeInvokeResponder } from "./client.js";
@@ -21,36 +20,6 @@ const launchDeclaration = (launchToolNames: unknown) => ({
   protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],
   workerHost: { enabled: true, capacity: { total: 2, available: 2 }, launchToolNames },
 });
-
-it.each([
-  {
-    declared: undefined,
-    expected:
-      "read write edit apply_patch exec process browser computer skill_workshop sessions_spawn sessions_send portal".split(
-        " ",
-      ),
-  },
-  {
-    declared: ["presence", "future_tool", "portal", "read"],
-    expected: ["presence", "future_tool", "portal", "read"],
-  },
-  { declared: [], expected: [] },
-])(
-  "preserves declared launch names or the published 2026.9.6 vocabulary ($declared)",
-  ({ declared, expected }) => {
-    const parsed = parseNodeRunnerInventoryDeclaration(launchDeclaration(declared));
-    if (!parsed || !("workerHost" in parsed)) {
-      throw new Error("Expected the supervisor declaration to parse");
-    }
-    const names = resolveNodeWorkerLaunchToolNames(parsed.workerHost);
-    expect(names).toEqual(expected);
-    if (!declared) {
-      expect(names).not.toContain("presence");
-      expect(resolveNodeWorkerLaunchToolNames(undefined)).toEqual(names);
-      expect(resolveNodeWorkerLaunchToolNames({ enabled: false })).toEqual(names);
-    }
-  },
-);
 
 it.each([
   { reason: "non-array", value: "read" },
@@ -144,6 +113,7 @@ function startConnectionFixture(
     cancelAll: vi.fn<() => Promise<void>>(async () => undefined),
     setLocalMcpAllowed: vi.fn(),
     tryPauseForUpdate: vi.fn(async () => true),
+    localAgentSessionConfig: () => undefined,
     resumeAfterUpdate: vi.fn(),
     updateGatewayConnection: vi.fn(),
     close: vi.fn().mockResolvedValue(undefined),
@@ -289,6 +259,20 @@ it.each(["disconnect", "close", "manifest"] as const)(
     expect(vi.getTimerCount()).toBe(0);
   },
 );
+
+it("sends machine details in the first sample to a Gateway that accepts them", async () => {
+  const detailed = { ...stats, cpuModel: "Fixture CPU", uptimeMs: 1000 };
+  vi.spyOn(hostStats, "sampleNodeHostStatsDetails").mockResolvedValue(detailed);
+  const { connection, publications } = startConnectionFixture();
+  connection.connect({
+    ...gateway,
+    capabilities: [GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(publications()).toEqual([
+    ["node.event", { event: NODE_HOST_STATS_EVENT, payloadJSON: JSON.stringify(detailed) }],
+  ]);
+});
 
 it("logs failures once per connection, redacts secrets, and waits for the next cadence", async () => {
   const { connection, request, publications, writeStderrLine } = startConnectionFixture();
@@ -515,6 +499,7 @@ it.each([
       GATEWAY_SERVER_CAPS.NODE_WORKER_NATIVE_INFERENCE,
       GATEWAY_SERVER_CAPS.NODE_WORKER_PROMPT_CONTEXT,
       GATEWAY_SERVER_CAPS.NODE_WORKER_CAPTURED_EXEC_POLICY,
+      GATEWAY_SERVER_CAPS.NODE_WORKER_EXEC_MEMORY_BOUNDARY,
       GATEWAY_SERVER_CAPS.NODE_WORKER_LAUNCH_TOOL_NAMES,
       GATEWAY_SERVER_CAPS.NODE_WORKER_STATUS_WAIT,
     ],
@@ -522,6 +507,7 @@ it.each([
     disabled: [GATEWAY_SERVER_CAPS.NODE_WORKER_HOST_DIAGNOSTICS],
     workspace: [
       GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT,
+      GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION,
       GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_QUIESCENCE,
     ],
     prepared: [GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_PREFETCH],
@@ -542,6 +528,7 @@ it.each([
         : {
             optional: {
               capturedExecPolicy: true,
+              execMemoryBoundary: true,
               nativeInference: 1,
               promptContext: 1,
               bundlePrefetch: 1,
@@ -552,6 +539,7 @@ it.each([
             disabled: { reason: disabledReason },
             workspace: {
               workspaceResultVersion: 2,
+              workspaceGitInspection: 1,
               publicationIntegration: 1,
               ...((platform === "linux" || platform === "win32") && !bun
                 ? { workspaceQuiescence: 1 }

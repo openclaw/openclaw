@@ -12,6 +12,10 @@ import type {
 import { applyStagedWorkerWorkspace } from "../gateway/worker-environments/workspace-reconcile-apply.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { runCommandBuffered } from "../process/exec.js";
+import {
+  withNodeWorkerFilesystemCommands,
+  type NodeWorkerCommandIsolation,
+} from "./node-worker-command-filesystem.js";
 import type {
   NodeWorkerPreparedWorkspaceRow,
   NodeWorkerPreparedWorkspaceStore,
@@ -27,7 +31,6 @@ export type NodeWorkerPreparedWorkspaceTransfer = {
   store: NodeWorkerPreparedWorkspaceStore;
 };
 
-/** Download only the eligible delta; absolute build paths and ignored output stay in place. */
 export async function prepareNodeWorkerWorkspaceOverlay(params: {
   prepared: NodeWorkerPreparedWorkspaceTransfer;
   manifest: WorkerWorkspaceManifest;
@@ -35,6 +38,7 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
   sourceOverlay: boolean;
   hashMemo?: WorkspaceHashMemo;
   signal?: AbortSignal;
+  isolation?: NodeWorkerCommandIsolation;
 }) {
   const { row, store } = params.prepared;
   const { manifest: source } = await readWorkspaceManifest(
@@ -55,6 +59,7 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
       baseManifestRef,
       hashMemo: params.hashMemo,
       signal: params.signal,
+      isolation: params.isolation,
     });
   const baseManifestRef = await capture(row.source_manifest_ref);
   const { manifest: base } = await readWorkspaceManifest(
@@ -86,34 +91,42 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
       ) {
         throw new Error("Prepared checkpoint source file differs from its immutable baseline");
       }
-      // Checkpoints carry C-vs-B blobs only. If setup changed B into P and the
-      // session restored B, recover those bytes locally without expanding its download token.
-      const result = await runCommandBuffered(
-        [
-          "git",
-          "--no-replace-objects",
-          "-c",
-          "protocol.allow=never",
-          "cat-file",
-          "blob",
-          `${source.baseCommit}:${entry.path}`,
-        ],
+      const result = await withNodeWorkerFilesystemCommands(
         {
-          cwd: row.workspace_dir,
-          baseEnv: {
-            PATH: process.env.PATH,
-            HOME: row.home_dir,
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_GLOBAL: gitNullConfigPath(),
-            GIT_NO_LAZY_FETCH: "1",
-            GIT_TERMINAL_PROMPT: "0",
-          },
+          isolation: params.isolation,
+          workspaceDir: row.workspace_dir,
+          homeDir: row.home_dir,
+          env: { PATH: process.env.PATH, HOME: row.home_dir },
           signal: params.signal,
-          timeoutMs: TRANSFER_TIMEOUT_MS,
-          killProcessTree: true,
-          maxOutputBytes: { stdout: entry.size + 1, stderr: 16 * 1024 },
-          maxCombinedOutputBytes: entry.size + 1 + 16 * 1024,
         },
+        () =>
+          runCommandBuffered(
+            [
+              "git",
+              "--no-replace-objects",
+              "-c",
+              "protocol.allow=never",
+              "cat-file",
+              "blob",
+              `${source.baseCommit}:${entry.path}`,
+            ],
+            {
+              cwd: row.workspace_dir,
+              baseEnv: {
+                PATH: process.env.PATH,
+                HOME: row.home_dir,
+                GIT_CONFIG_NOSYSTEM: "1",
+                GIT_CONFIG_GLOBAL: gitNullConfigPath(),
+                GIT_NO_LAZY_FETCH: "1",
+                GIT_TERMINAL_PROMPT: "0",
+              },
+              signal: params.signal,
+              timeoutMs: TRANSFER_TIMEOUT_MS,
+              killProcessTree: true,
+              maxOutputBytes: { stdout: entry.size + 1, stderr: 16 * 1024 },
+              maxCombinedOutputBytes: entry.size + 1 + 16 * 1024,
+            },
+          ),
       );
       if (
         result.termination !== "exit" ||
@@ -128,8 +141,6 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
     },
     apply: async (stagingRoot: string): Promise<string> => {
       params.signal?.throwIfAborted();
-      // The normal workspace fence holds throughout. After a crash this row is
-      // cleanup-only: no in-memory permit survives to resurrect a partial tree.
       const mutation = await store.beginMutation(row, {
         assertCurrent: () => params.signal?.throwIfAborted(),
       });
@@ -166,8 +177,6 @@ export async function prepareNodeWorkerWorkspaceOverlay(params: {
         );
         params.signal?.throwIfAborted();
         await mutation.complete();
-        // Acknowledge the accepted Gateway baseline; its next three-way reconciliation
-        // independently captures setup output retained in the verified remote target.
         return params.manifestRef;
       } catch (error) {
         if (

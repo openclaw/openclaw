@@ -1,8 +1,12 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeToolParameterSchema } from "@openclaw/ai/internal/tool-schema";
 import { runAgentLoop, type AgentEvent, type StreamFn } from "openclaw/plugin-sdk/agent-core";
+import { createReadTool } from "openclaw/plugin-sdk/agent-sessions";
 import { createAssistantMessageEventStream, validateToolArguments } from "openclaw/plugin-sdk/llm";
 import { Type, type TSchema } from "typebox";
-import { assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createShowWidgetTool } from "../canvas/widget-tool.js";
 import {
   isToolWrappedWithBeforeToolCallHook,
@@ -15,16 +19,19 @@ import {
   normalizeFileToolPathParam,
   wrapToolParamValidation,
 } from "./agent-tools.params.js";
+import { createOpenClawReadTool } from "./agent-tools.read.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import {
   getBeforeToolCallHookContext,
   getBeforeToolCallSourceTool,
 } from "./before-tool-call-metadata.js";
+import { createCoreCodingTools } from "./core-coding-tools.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createZeroUsageFixture } from "./test-helpers/usage-fixtures.js";
 
 const objectSchema = (properties: Record<string, TSchema>) => ({ type: "object", properties });
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 async function runToolCall(
   tool: AnyAgentTool,
@@ -77,7 +84,46 @@ async function runToolCall(
   return { messages, events, streamCalls };
 }
 
-describe("direct process tool schema", () => {
+describe("process tool schema", () => {
+  it("corrects a misplaced action before the registered lazy process tool executes", async () => {
+    const tool = createCoreCodingTools({
+      codingRoot: process.cwd(),
+      containmentRoot: process.cwd(),
+      includeBaseCodingTools: false,
+      shellTools: "full",
+      workspaceOnly: false,
+      readOnly: false,
+      applyPatchEnabled: false,
+      applyPatchWorkspaceOnly: true,
+      execDefaults: {},
+      processDefaults: {},
+    }).find((candidate) => candidate.name === "process");
+    assert.isDefined(tool);
+    const { events, messages } = await runToolCall(tool, { command: "log" }, "call-lazy-process");
+    expect(messages.find((message) => message.role === "toolResult")?.content).toMatchObject([
+      { type: "text", text: expect.stringContaining('Use action: "log" instead of command') },
+    ]);
+    expect(events.find((event) => event.type === "tool_execution_end")).toMatchObject({
+      executionStarted: false,
+      errorKind: "argument-validation",
+    });
+  });
+
+  it.each([
+    [{ command: "log", sessionId: "example-id" }, 'Use action: "log" instead of command'],
+    [{ command: "echo example-id" }, "To start a shell command, use exec if available"],
+    [
+      { action: "poll", session: "example-id", timeout: 300000 },
+      "Use sessionId instead of session",
+    ],
+  ] as const)("corrects misnamed process fields for %o without acting", async (args, hint) => {
+    const tool = createProcessTool();
+    const { messages } = await runToolCall(tool, args, "call-misnamed-process-field");
+    const result = messages.find((message) => message.role === "toolResult");
+    expect(result?.content).toMatchObject([{ type: "text", text: expect.stringContaining(hint) }]);
+    expect(JSON.stringify(result?.content)).not.toContain("example-id");
+  });
+
   it("rejects unknown process actions without starting execution", async () => {
     const processTool = createProcessTool();
     const execute = vi.spyOn(processTool, "execute");
@@ -311,6 +357,24 @@ describe("finalized tool parameter schemas", () => {
       isError: false,
     });
     expect(JSON.stringify(messages)).not.toContain("Validation failed for tool");
+  });
+
+  it("runs read optional: false through the agent loop as a required read", async () => {
+    const workspaceDir = tempDirs.make("openclaw-read-optional-");
+    await fs.writeFile(path.join(workspaceDir, "SKILL.md"), "present");
+    const read = createOpenClawReadTool(createReadTool(workspaceDir));
+    const resultFor = async (file: string) =>
+      (await runToolCall(read, { path: file, optional: false }, file)).messages.find(
+        (message) => message.role === "toolResult",
+      );
+
+    expect(await resultFor("SKILL.md")).toMatchObject({
+      isError: false,
+      content: [{ type: "text", text: "present" }],
+    });
+    const missing = await resultFor("missing.md");
+    expect(missing).toMatchObject({ isError: true });
+    expect(JSON.stringify(missing)).toContain("File not found");
   });
 });
 

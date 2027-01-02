@@ -5,7 +5,6 @@ import { getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 
 export const PROCESS_MACHINE_IDENTITY_KEY = "openclaw.processMachineIdentity";
 
-/** Machine identity cannot change within this process; retain failed probes too. */
 export function readProcessMachineIdentity(): string | null {
   // SAFETY: Only this owner publishes the fact; new workers inherit its structured clone.
   let machineIdentity = getEnvironmentData(PROCESS_MACHINE_IDENTITY_KEY) as
@@ -48,7 +47,6 @@ function probeMachineIdentity(): string | null {
     if (!identity || /^0+$/u.test(identity.replaceAll("-", ""))) {
       return null;
     }
-    // OS machine identifiers are confidential; retain only this purpose-specific digest.
     return createHmac("sha256", "openclaw:state-lease-process-owner:machine:v1")
       .update(`${process.platform}\0${identity}`)
       .digest("hex");

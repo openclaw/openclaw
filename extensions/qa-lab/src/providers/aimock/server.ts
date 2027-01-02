@@ -105,8 +105,6 @@ function boundRequestFacts(projection: AimockRequestProjection): AimockRequestPr
   const fields = Object.keys(facts) as Array<keyof AimockRequestFacts>;
   const omittedFields = projection.complete ? [] : [...projection.omittedFields];
   const reservedOmissions = [...omittedFields, ...fields];
-  // Reserve correlation facts before text: an older overflowing prompt must not
-  // redirect its tool result to a newer plan. Omission names share the byte budget.
   for (const field of fields) {
     const candidate = { ...retained, [field]: facts[field] };
     const diagnostic = {
@@ -150,8 +148,6 @@ function createDebugMount(): Mountable {
     setJournal(nextJournal) {
       journal = nextJournal;
       const addJournalEntry: AimockJournalAdd = journal.add.bind(journal);
-      // AIMock evicts its request journal FIFO. Assign cursors at insertion time
-      // so the debug boundary remains monotonic after retained entries rotate.
       journal.add = (entry, matchedFixture?: Fixture) => {
         const recorded = addJournalEntry(entry, matchedFixture);
         const body = entry.body;
@@ -159,8 +155,6 @@ function createDebugMount(): Mountable {
           return recorded;
         }
         const tools = extractToolFacts({ response: entry.response, body });
-        // Upstream keeps <=64 KiB bodies intact; only discarded bodies need an
-        // extra bounded projection. Weak entry ownership follows eviction/reset.
         observations.set(recorded, {
           cursor: nextRequestCursor++,
           ...(recorded.body === entry.body
@@ -201,8 +195,6 @@ function createDebugMount(): Mountable {
           return observation ? [{ cursor: observation.cursor, entry, observation }] : [];
         })
         .map((request, index) => Object.assign(request, { index }));
-      // Pair against retained tool facts before selecting a window: a result
-      // inside the window may belong to a plan before its cursor.
       const plannedToolCallIds = resolvePlannedToolCallIds(
         selected.map(({ observation }) =>
           observation.kind === "retained-body" ? observation.tools : observation.projection.facts,

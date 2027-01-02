@@ -3,7 +3,6 @@ import { vi } from "vitest";
 import * as fileLock from "../../src/infra/file-lock.js";
 import { createDeferred } from "./promise.js";
 
-/** Observe the real writer awaiting its held lock before changing external state. */
 export async function withContendedConfigMutation<T>(
   configPath: string,
   mutate: () => Promise<T>,

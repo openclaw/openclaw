@@ -1,4 +1,3 @@
-// Source-update lifecycle adapter. Both entry paths share the output transaction.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -38,8 +37,6 @@ import { preserveNativeCleanupFailure, runSourceUpdateBuild } from "./lib/source
 
 const PROBE_TIMEOUT_MS = 120_000;
 
-// The script deliberately accepts local build inputs. Runtime outputs and caches
-// remain with their existing owners rather than becoming candidate source inputs.
 const sourceInputExclusions = [".artifacts", "node_modules", "dist", "dist-runtime"];
 
 async function captureReferenceInputs(root: string, git: (args: string[]) => Promise<string>) {
@@ -58,7 +55,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
     return {
       kind: "external" as const,
       path: target,
-      // Directories remain operator-owned references, not recursive content snapshots.
       payload: payload
         ? {
             path: physicalTarget,
@@ -75,7 +71,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
   };
   const inspectLinkTarget = async (file: string, link: string) => {
     const target = path.resolve(path.dirname(file), link);
-    // Source-owned intermediate links must follow the candidate's Git revision.
     if (isPathInside(root, target)) {
       return { kind: "candidate" as const, relative: path.relative(root, target) };
     }
@@ -85,8 +80,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
     }
     return inspectExternalTarget(target, physicalTarget);
   };
-  // Retain the first external reference, so later checks survive candidate cleanup
-  // and still observe external link reroutes through the canonical resolver.
   const externalCandidateReference = async (candidate: string, target: string) => {
     let reference = target;
     const seen = new Set<string>();
@@ -140,8 +133,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
       .split("\0")
       .filter((name) => name && !name.split("/").some(isGitRuntimeStagingName))
       .toSorted();
-    // Only native, reciprocal registrations identify a separate checkout. An unknown
-    // nested repository is still a build input we cannot safely copy or ignore.
     let registrations: Promise<{ roots: Set<string>; common: string }> | undefined;
     const inspectWorktree = async (file: string) => {
       registrations ??= (async () => ({
@@ -192,8 +183,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
       ) {
         throw invalid();
       }
-      // Do not snapshot the other checkout's content/HEAD: unpublished edits stay
-      // operator-owned. Recheck just its registration and identity before stopping.
       return {
         admin,
         identity: `${adminStat.dev}:${adminStat.ino}`,
@@ -510,8 +499,6 @@ async function runReferenceSourceUpdate(
                         "Prepared source runtime could not be verified; the serving checkout is unchanged.",
                       );
                     }
-                    // The candidate owns migration compatibility. Refuse before stopping the
-                    // incumbent; this adapter has no installed-admission fallback.
                     const admission = await runUpdateCandidateAdmission({
                       candidateRoot: candidate,
                       env,
@@ -609,11 +596,9 @@ async function runReferenceSourceUpdate(
               assertRollbackSafe: assertSourceCurrent,
               restoreRuntime: async (guard) => {
                 guard();
-                // Git reconstructs tracked output bytes after the retained directories return.
                 await promotion!.restore(guard);
                 if (sourceChanged) {
                   await assertSourceCurrent();
-                  // Directory replacement invalidates the index stat cache used by --keep.
                   await git(["update-index", "--refresh"]);
                   await assertSourceCurrent();
                   await git(["reset", "--keep", beforeSha]);
@@ -645,7 +630,6 @@ async function runReferenceSourceUpdate(
                 throw new Error("Prepared source objects could not be imported.");
               }
               await assertSourceCurrent();
-              // Import can outlive the earlier service state. Observe at publication admission.
               await withCommandProcessScope(() =>
                 assertManagedGatewayArtifactPublication({
                   roots: [root],
@@ -661,8 +645,6 @@ async function runReferenceSourceUpdate(
                 await git(["reset", "--keep", candidateSha]);
                 expectedSha = candidateSha;
               } catch (error) {
-                // A joined Git refusal can leave the original source untouched.
-                // A partial or unrelated replacement must not authorize a restart.
                 try {
                   const actualHead = (await git(["rev-parse", "HEAD"])).trim();
                   if (actualHead === beforeSha) {
@@ -725,8 +707,6 @@ async function runReferenceSourceUpdate(
               }
               throw error;
             }
-            // Once restart is attempted a new process may serve the candidate. Keep its
-            // artifacts in place on failure; retained originals are for operator recovery.
             preserve = true;
             const restarted = await lifecycle(restartCommand);
             if (restarted !== 0) {
@@ -763,7 +743,6 @@ async function runReferenceSourceUpdate(
           cleanupErrors.push(cleanupError);
         }
       }
-      // Closing our pinned descriptor never removes retained recovery files.
       try {
         await transfer?.[Symbol.asyncDispose]();
       } catch (error) {
@@ -814,8 +793,6 @@ export async function runUpdateGatewayBuild(
       args: ["-c", command],
       cwd: root,
       stdio: "inherit",
-      // Service commands can intentionally leave a daemon running. Only build
-      // writers must join their whole process tree before output restoration.
     });
   const build = () =>
     runBuildAllSteps("full", {

@@ -33,7 +33,6 @@ describe("typeface presentation", () => {
     applyTypefaceOverrides();
   }
 
-  // Shared UI workers preserve document.head between files.
   beforeEach(resetTypefacePresentation);
   afterEach(resetTypefacePresentation);
 
@@ -46,8 +45,6 @@ describe("typeface presentation", () => {
     const faces = resolveTypefaces(theme);
     expect(faces).toEqual({ ui, chat });
     syncTypefaceStylesheets(faces);
-    // The mono face is always declared: base.css --mono promises JetBrains
-    // Mono for code spans on every theme; its woff2 still downloads lazily.
     expect(hrefs()).toEqual(
       [...new Set([ui, chat, "jetbrains-mono"])]
         .filter((face) => face !== "system")
@@ -105,6 +102,11 @@ describe("typeface presentation", () => {
     expect(style.getPropertyValue("--font-body")).toBe("");
     expect(style.getPropertyValue("--font-chat")).toBe("");
     expect(style.getPropertyValue("--mono")).toBe(mono);
+  });
+
+  it.each(Object.keys(TYPEFACES))("accepts the exact typeface ID %s", (id) => {
+    expect(normalizeTypefaceOverride(id)).toBe(id);
+    expect(normalizeTypefaceOverride(` ${id}`)).toBeUndefined();
   });
 
   it.each(["serif; color: red", null])("ignores invalid override %j", (value) => {

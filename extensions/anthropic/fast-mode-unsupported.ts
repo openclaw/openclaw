@@ -1,26 +1,53 @@
-/** The plugin-state operations this owner needs; the plugin passes its keyed store. */
 export type FastModeUnsupportedStore = {
   entries(): Promise<readonly { key: string }[]>;
   register(key: string, value: { learnedAt: number }): Promise<unknown>;
 };
 
-/**
- * Models Anthropic told us lack native fast mode. New Claude models are offered fast mode
- * by default; the first rejection falls back to standard speed and lands here, so the
- * model stops being offered fast mode in this process and, through plugin state, after
- * a restart.
- */
+export type FastModeUnsupportedAnswers = {
+  known: Set<string>;
+  unsaved: Set<string>;
+  saving: Set<string>;
+};
+
+export function createFastModeUnsupportedAnswers(): FastModeUnsupportedAnswers {
+  return {
+    known: new Set(),
+    unsaved: new Set(),
+    saving: new Set(),
+  };
+}
+
 export function createFastModeUnsupportedModels(params: {
+  answers: FastModeUnsupportedAnswers;
   openStore: () => FastModeUnsupportedStore;
   warn: (message: string) => void;
+  stopped?: () => boolean;
 }) {
-  const known = new Set<string>();
+  const { known, unsaved, saving } = params.answers;
   let store: FastModeUnsupportedStore | undefined;
   const open = () => (store ??= params.openStore());
   const warn = (error: unknown) =>
     params.warn(`anthropic: fast-mode capability state: ${String(error)}`);
-  // Loaded on first use so registration never touches plugin runtime state.
-  let loaded: Promise<void> | undefined;
+  const save = (modelId: string, onError: (error: unknown) => void) => {
+    if (saving.has(modelId)) {
+      return;
+    }
+    saving.add(modelId);
+    void Promise.resolve()
+      .then(() => open().register(modelId, { learnedAt: Date.now() }))
+      .then(() => unsaved.delete(modelId), onError)
+      .finally(() => saving.delete(modelId));
+  };
+  const live = () => {
+    try {
+      params.openStore();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  let loaded: Promise<boolean> | undefined;
+  let readFailed = false;
   const load = () =>
     (loaded ??= Promise.resolve()
       .then(() => open().entries())
@@ -28,25 +55,38 @@ export function createFastModeUnsupportedModels(params: {
         (rows) => {
           for (const row of rows) {
             known.add(row.key);
+            unsaved.delete(row.key);
           }
+          readFailed = false;
+          return true;
         },
-        (error: unknown) => warn(error),
+        (error: unknown) => {
+          loaded = undefined;
+          if (!readFailed && !params.stopped?.()) {
+            readFailed = true;
+            warn(error);
+          }
+          return false;
+        },
       ));
   return {
-    /** Resolves once stored answers are loaded; lookups before then use the in-process set. */
+    live,
     ready: load,
-    has: (modelId: string) => {
-      void load();
-      return known.has(modelId);
+    saveUnsaved: () => {
+      if (!params.stopped?.()) {
+        for (const modelId of unsaved) {
+          save(modelId, () => {});
+        }
+      }
     },
+    has: (modelId: string) => known.has(modelId),
     record: (modelId: string) => {
       if (known.has(modelId)) {
         return;
       }
       known.add(modelId);
-      void Promise.resolve()
-        .then(() => open().register(modelId, { learnedAt: Date.now() }))
-        .catch(warn);
+      unsaved.add(modelId);
+      save(modelId, warn);
     },
   };
 }

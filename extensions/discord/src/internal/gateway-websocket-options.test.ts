@@ -1,4 +1,3 @@
-// Discord tests cover gateway websocket transport options.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayPlugin } from "./gateway.js";
 

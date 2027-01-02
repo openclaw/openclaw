@@ -1,4 +1,3 @@
-// Slack-private authored text placement after block compilation.
 import type { LegacyInteractiveReply } from "openclaw/plugin-sdk/interactive-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -17,8 +16,6 @@ function isSlackAuthoredTextRepresentedInFragments(
     return true;
   }
   const [text] = plan;
-  // A legacy control can split plain prose at whitespace. Do not infer a split
-  // inside formatting or a native token; keep distinct authored content visible.
   if (plan.length !== 1 || !text || /[*_~`<]/u.test(text)) {
     return false;
   }
@@ -44,7 +41,6 @@ function isSlackAuthoredTextRepresentedInFragments(
   return false;
 }
 
-/** Resolve placement from producer facts, before accessibility text changes the payload text. */
 export function resolveSlackAuthoredTextPlacement(params: {
   text?: string;
   interactive?: LegacyInteractiveReply;

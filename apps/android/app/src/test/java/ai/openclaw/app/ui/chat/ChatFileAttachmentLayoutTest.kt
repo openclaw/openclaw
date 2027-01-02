@@ -1,12 +1,14 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayWireRequest
+import ai.openclaw.app.GatewayWireTestServer
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.gateway.GatewayEndpoint
+import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.app.Activity
@@ -14,6 +16,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -25,36 +28,34 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performFirstLinkClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.core.content.FileProvider
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.Response
-import okhttp3.WebSocket
-import okhttp3.WebSocketListener
-import okhttp3.mockwebserver.Dispatcher
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -72,7 +73,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
-import java.net.InetAddress
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
@@ -83,9 +83,11 @@ private const val FILE_CHAT = "agent:main:file-proof"
 private const val PDF_NAME = "release-report.pdf"
 private const val CSV_NAME = "release-metrics.csv"
 private const val FILE_READY_TIMEOUT_MS = 15_000L
-private const val DOWNLOAD_FAILURE = "Could not download. Try again or reconnect. If the file was removed or expired, ask for it to be sent again."
+private const val DOWNLOAD_FAILURE = "Download failed. Check your connection and try again."
 private const val VIEWER_FAILURE = "No app can open this file. Use Share to send it to another app."
+private const val CLIP_NAME = "release-clip.mp4"
 private val CSV_BYTES = "check,status\nbuild,passed\ntests,passed\n".toByteArray()
+private val CLIP_BYTES = ByteArray(4096) { (it % 241).toByte() }
 
 /** Real ChatScreen actions and runtime/RPC parsing; Android launches are observed, not simulated UI. */
 @RunWith(RobolectricTestRunner::class)
@@ -115,6 +117,7 @@ class ChatFileAttachmentLayoutTest {
   private var originalExports = emptySet<File>()
   private var exportRootExisted = false
   private var missingViewer = false
+  private lateinit var downloads: FakeDownloadsProvider
 
   @Before
   fun setUp() {
@@ -130,6 +133,9 @@ class ChatFileAttachmentLayoutTest {
         originalExports = it.listFiles().orEmpty().toSet()
       }
     assertTrue(ShadowContentResolver.getProvider(Uri.parse("content://${app.packageName}.fileprovider")) is FileProvider)
+    downloads = FakeDownloadsProvider(File(app.cacheDir, "fake-downloads").also { it.mkdirs() })
+    downloads.attachInfo(app, ProviderInfo().apply { authority = "media" })
+    ShadowContentResolver.registerProviderInternal("media", downloads)
     gateway = FileAttachmentGateway()
     val prefs = SecurePrefs(app, app.getSharedPreferences("file-proof-${UUID.randomUUID()}", Context.MODE_PRIVATE))
     prefs.setManualTls(false)
@@ -155,7 +161,7 @@ class ChatFileAttachmentLayoutTest {
       CompositionLocalProvider(LocalContext provides context) {
         ClawDesignTheme {
           Box(Modifier.fillMaxSize().background(ClawTheme.colors.canvas).testTag("file-proof-chat")) {
-            ChatScreen(model, false, true, {}, {}, {}, {})
+            ChatScreen(model, false, true, {}, {}, {}, {}, offlineNotice = ChatOfflineNoticeKind.None)
           }
         }
       }
@@ -172,70 +178,115 @@ class ChatFileAttachmentLayoutTest {
     }
     composeRule.onNodeWithText(PDF_NAME, useUnmergedTree = true).assertIsDisplayed()
     composeRule.onNodeWithText(CSV_NAME, useUnmergedTree = true).assertIsDisplayed()
-    assertTrue("Rendering history must not download its attachments", gateway.downloads.isEmpty())
+    assertEquals("Rendering history must not download its files", emptyList<String>(), gateway.fileDownloadIds())
     assertNull(shadowOf(activity).nextStartedActivity)
   }
 
   @Test
-  fun renderedDocumentsDownloadOnDemandAndOpenOrShareExactBytes() {
-    // Capture before the first new-action assertion so the unchanged baseline retains its image.
+  fun textIsReadInTheChatAndEveryFileOpensOrSharesItsExactBytes() {
     capture("ready")
-    gateway.holdNext.set(true)
-    composeRule
-      .onNodeWithContentDescription("Open $PDF_NAME")
-      .assertIsDisplayed()
-      .assertIsEnabled()
-      .performClick()
-    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
-    composeRule.onNodeWithText("Downloading…").assertIsDisplayed()
-    composeRule.onNodeWithContentDescription("Open $PDF_NAME").assertIsNotEnabled()
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsNotEnabled()
-    assertNull(shadowOf(activity).nextStartedActivity)
-    capture("loading")
-    gateway.releaseDownload()
-    val opened = awaitLaunch()
-    assertEquals(Intent.ACTION_VIEW, opened.action)
-    val pdfUri = checkExport(opened, checkNotNull(opened.data), "application/pdf", gateway.pdfBytes)
-    capture("downloaded")
-
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsEnabled().performClick()
-    val sharedPdf = shareIntent(awaitLaunch())
-    assertEquals(pdfUri, checkExport(sharedPdf, stream(sharedPdf), "application/pdf", gateway.pdfBytes))
-    assertEquals("Sharing a downloaded file reuses its immutable bytes", listOf("report"), gateway.downloadIds())
-
-    composeRule.onNodeWithContentDescription("Share $CSV_NAME").assertIsEnabled().performClick()
+    composeRule.onNodeWithText(CSV_NAME, useUnmergedTree = true).performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("build,passed", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithContentDescription("Share $CSV_NAME").performClick()
     val sharedCsv = shareIntent(awaitLaunch())
     checkExport(sharedCsv, stream(sharedCsv), "text/csv", CSV_BYTES)
-    assertEquals(listOf("report", "metrics"), gateway.downloadIds())
-    assertTrue(gateway.downloads.all { it["sessionKey"]?.jsonPrimitive?.content == FILE_CHAT && it["agentId"]?.jsonPrimitive?.content == "main" })
-    composeRule.onNodeWithText("The PDF summarizes the checks; the CSV contains the results.", useUnmergedTree = true).assertIsDisplayed()
-    capture("both-downloaded")
+    assertEquals("Sharing a file that was read does not download it again", listOf("metrics"), gateway.fileDownloadIds())
+    composeRule.onNodeWithContentDescription("Close").performClick()
+
+    composeRule.onNodeWithText(PDF_NAME, useUnmergedTree = true).performClick()
+    composeRule.onNodeWithText("Open").performClick()
+    val opened = awaitLaunch()
+    assertEquals(Intent.ACTION_VIEW, opened.action)
+    checkExport(opened, checkNotNull(opened.data), "application/pdf", gateway.pdfBytes)
+    missingViewer = true
+    composeRule.onNodeWithText("Open").performClick()
+    // The card behind the sheet says so too.
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText(VIEWER_FAILURE).fetchSemanticsNodes().isNotEmpty() }
+    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsDisplayed()
   }
 
   @Test
-  fun failedDownloadRetriesAndMissingViewerStillAllowsSharing() {
+  fun aFileNamedInTheTextIsReadInTheChat() {
+    composeRule.onNodeWithText("The PDF summarizes", substring = true).performFirstLinkClick()
+    awaitText("Doors open at noon.")
+    capture("linked-file")
+    composeRule.onNodeWithContentDescription("Close").performClick()
+    assertEquals("A linked file is not an attachment", emptyList<String>(), gateway.fileDownloadIds())
+  }
+
+  @Test
+  fun aFileIsSavedToDownloadsAfterCancelAndRetry() {
+    fun save() {
+      composeRule.onNodeWithContentDescription("Download $PDF_NAME").performClick()
+      composeRule.onNodeWithText("Downloads").assertIsDisplayed()
+      composeRule.onNodeWithText("Save").performClick()
+    }
+    gateway.holdNext.set(true)
+    save()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { gateway.hasHeldDownload() }
+    awaitText("Saving…")
+    capture("saving")
+    composeRule.onNodeWithText("Cancel").performClick()
+    composeRule.waitUntil(FILE_READY_TIMEOUT_MS) { composeRule.onAllNodesWithText("Saving…").fetchSemanticsNodes().isEmpty() }
+    gateway.releaseDownload()
+    assertTrue(downloads.items.isEmpty())
+
     gateway.failNext.set(true)
-    composeRule.onNodeWithContentDescription("Open $CSV_NAME").assertIsDisplayed().performClick()
+    save()
+    awaitText(DOWNLOAD_FAILURE)
+    capture("download-error")
+    composeRule.onNodeWithText("Retry").performClick()
+    awaitText("Saved to Downloads")
+    capture("saved")
+    composeRule.onNodeWithContentDescription("$PDF_NAME in Downloads").assertIsDisplayed()
+    val item = downloads.items.values.single()
+    assertEquals(PDF_NAME, item.name)
+    assertTrue(!item.pending)
+    assertArrayEquals(gateway.pdfBytes, item.file.readBytes())
+    composeRule.onNodeWithText("Open").performClick()
+    assertEquals(Intent.ACTION_VIEW, awaitLaunch().action)
+  }
+
+  @Test
+  fun holdingAVideoSavesOrSharesIt() {
+    openVideoMessageMenu()
+    capture("video-menu")
+    composeRule.onNodeWithText("Save to device").performClick()
+    awaitText("Saved to Downloads")
+    val item = downloads.items.values.single()
+    assertEquals("video/mp4", item.mimeType)
+    assertArrayEquals(CLIP_BYTES, item.file.readBytes())
+
+    openVideoMessageMenu()
+    composeRule.onNodeWithText("Share").performClick()
+    val shared = shareIntent(awaitLaunch())
+    checkExport(shared, stream(shared), "video/mp4", CLIP_BYTES)
+  }
+
+  @Test
+  fun retryingAFailedShareSendsEveryFileInOrder() {
+    gateway.failNext.set(true)
+    composeRule.onNodeWithText("The PDF summarizes", substring = true).performTouchInput { longClick(Offset(4f, 4f)) }
+    composeRule.onNodeWithText("Share").performClick()
     awaitText(DOWNLOAD_FAILURE)
     assertNull(shadowOf(activity).nextStartedActivity)
-    capture("download-error")
-    composeRule.onNodeWithText("Retry").assertIsEnabled().performClick()
-    val csv = awaitLaunch()
-    checkExport(csv, checkNotNull(csv.data), "text/csv", CSV_BYTES)
-    assertEquals(listOf("metrics", "metrics"), gateway.downloadIds())
+    composeRule.onNodeWithText("Retry").performClick()
+    val send = checkNotNull(awaitLaunch().getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java))
+    assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
+    val streams = checkNotNull(send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
+    assertEquals(listOf(PDF_NAME, CSV_NAME), streams.map { it.lastPathSegment })
+  }
 
-    missingViewer = true
-    composeRule.onNodeWithContentDescription("Open $PDF_NAME").assertIsEnabled().performClick()
-    awaitText(VIEWER_FAILURE)
-    assertNull(shadowOf(activity).nextStartedActivity)
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").assertIsEnabled()
-    capture("missing-viewer")
-    composeRule.onNodeWithContentDescription("Share $PDF_NAME").performClick()
-    val shared = shareIntent(awaitLaunch())
-    checkExport(shared, stream(shared), "application/pdf", gateway.pdfBytes)
-    assertEquals("Viewer failure does not discard a successful download", listOf("metrics", "metrics", "report"), gateway.downloadIds())
-    composeRule.onNodeWithText(VIEWER_FAILURE).assertDoesNotExist()
-    capture("recovered")
+  /** The video-only message is the topmost assistant bubble; long-press its padding, not the player. */
+  private fun openVideoMessageMenu() {
+    val bubbles = composeRule.onAllNodesWithContentDescription("OpenClaw")
+    val topmost =
+      bubbles
+        .fetchSemanticsNodes()
+        .withIndex()
+        .minBy { it.value.boundsInRoot.top }
+        .index
+    bubbles[topmost].performTouchInput { longClick(Offset(4f, 2f)) }
   }
 
   private fun awaitText(text: String) {
@@ -308,6 +359,7 @@ class ChatFileAttachmentLayoutTest {
             if (::gateway.isInitialized) gateway.close()
           } finally {
             restoreAnimatorScale?.invoke()
+            if (::app.isInitialized) File(app.cacheDir, "fake-downloads").deleteRecursively()
             exportRoot?.let { root ->
               root
                 .listFiles()
@@ -324,162 +376,156 @@ class ChatFileAttachmentLayoutTest {
 }
 
 private class FileAttachmentGateway : AutoCloseable {
-  private val server = MockWebServer()
   private val heldDownload = AtomicReference<(() -> Unit)?>(null)
   val holdNext = AtomicBoolean(false)
   val failNext = AtomicBoolean(false)
   val downloads = CopyOnWriteArrayList<JsonObject>()
   val pdfBytes = syntheticPdf()
-  val endpoint: GatewayEndpoint
-
-  init {
-    server.dispatcher =
-      object : Dispatcher() {
-        override fun dispatch(request: RecordedRequest): MockResponse =
-          if (request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
-            MockResponse().withWebSocketUpgrade(listener())
-          } else {
-            MockResponse().setResponseCode(404)
-          }
-      }
-    server.start(InetAddress.getByName("127.0.0.1"), 0)
-    endpoint = GatewayEndpoint.manual("127.0.0.1", server.port)
-  }
+  private val server = GatewayWireTestServer(prepareResponse = ::response)
+  val endpoint get() = server.endpoint
 
   fun hasHeldDownload(): Boolean = heldDownload.get() != null
 
   fun releaseDownload() = checkNotNull(heldDownload.getAndSet(null)).invoke()
 
-  fun downloadIds(): List<String> = downloads.map { it.getValue("artifactId").jsonPrimitive.content }
+  /** Leaves out the video, which draws its preview picture as soon as it appears. */
+  fun fileDownloadIds(): List<String> = downloads.map { it.getValue("artifactId").jsonPrimitive.content }.filterNot { it == "clip" }
 
-  private fun listener() =
-    object : WebSocketListener() {
-      override fun onOpen(
-        webSocket: WebSocket,
-        response: Response,
-      ) {
-        webSocket.send("""{"type":"event","event":"connect.challenge","payload":{"nonce":"file-proof","ts":1700000000123}}""")
-      }
+  private fun response(request: GatewayWireRequest): suspend () -> Unit {
+    val method = request.method
+    val params = request.params
 
-      override fun onMessage(
-        webSocket: WebSocket,
-        text: String,
-      ) {
-        val frame = Json.parseToJsonElement(text).jsonObject
-        if (frame["type"]?.jsonPrimitive?.content != "req") return
-        val id = frame.getValue("id")
-        val method = frame["method"]?.jsonPrimitive?.content
-        val params = frame["params"] as? JsonObject ?: JsonObject(emptyMap())
-
-        fun respond(payload: JsonElement?) {
-          webSocket.send(
-            buildJsonObject {
-              put("type", JsonPrimitive("res"))
-              put("id", id)
-              put("ok", JsonPrimitive(payload != null))
-              if (payload != null) {
-                put("payload", payload)
-              } else {
-                put(
-                  "error",
-                  buildJsonObject {
-                    put("code", JsonPrimitive("UNAVAILABLE"))
-                    put("message", JsonPrimitive("Synthetic file download failure"))
-                  },
-                )
-              }
-            }.toString(),
-          )
-        }
-        if (method == "artifacts.download") {
-          downloads += params
-          val artifact = params.getValue("artifactId").jsonPrimitive.content
-          val reply = {
-            if (failNext.getAndSet(false)) {
-              respond(null)
-            } else {
-              val pdf = artifact == "report"
-              respond(
-                buildJsonObject {
-                  put(
-                    "artifact",
-                    buildJsonObject {
-                      put("id", JsonPrimitive(artifact))
-                      put("type", JsonPrimitive("file"))
-                      put("mimeType", JsonPrimitive(if (pdf) "application/pdf" else "text/csv"))
-                    },
-                  )
-                  put("data", JsonPrimitive(Base64.getEncoder().encodeToString(if (pdf) pdfBytes else CSV_BYTES)))
-                },
-              )
-            }
-          }
-          if (holdNext.getAndSet(false)) {
-            check(heldDownload.compareAndSet(null, reply))
-          } else {
-            reply()
-          }
-          return
-        }
-        respond(
-          when (method) {
-            "connect" -> {
-              val role = params.getValue("role").jsonPrimitive.content
-              Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"file-proof","version":"proof"},"features":{"methods":["agents.list","artifacts.download","chat.history","chat.metadata","models.list","health","sessions.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
-            }
-
-            "agents.list" -> {
-              Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
-            }
-
-            "chat.history" -> {
-              buildJsonObject {
-                put("sessionId", JsonPrimitive("file-proof-transcript"))
-                put(
-                  "messages",
-                  Json.parseToJsonElement(
-                    """[
-            {"role":"user","content":"Please prepare the release report and metrics.","__openclaw":{"id":"file-question"}},
-            {"role":"assistant","content":[
-              {"type":"text","text":"Here are the release files."},
-              {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
-              {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
-              {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results."}
-            ],"__openclaw":{"id":"file-answer"}}
-          ]""",
-                  ) as JsonArray,
-                )
-              }
-            }
-
-            "chat.metadata" -> {
-              Json.parseToJsonElement("""{"commands":[]}""")
-            }
-
-            "models.list" -> {
-              Json.parseToJsonElement("""{"models":[]}""")
-            }
-
-            "sessions.list" -> {
-              Json.parseToJsonElement("""{"sessions":[]}""")
-            }
-
-            "health", "sessions.subscribe", "sessions.messages.subscribe" -> {
-              JsonObject(emptyMap())
-            }
-
-            else -> {
-              null
-            }
-          },
-        )
+    fun respond(payload: JsonElement?) {
+      if (payload != null) {
+        request.reply(payload.toString())
+      } else {
+        request.reject(ErrorShape("UNAVAILABLE", "Synthetic file download failure"))
       }
     }
+    if (method == "artifacts.download") {
+      downloads += params
+      val artifact = params.getValue("artifactId").jsonPrimitive.content
+      val reply = {
+        if (failNext.getAndSet(false)) {
+          respond(null)
+        } else {
+          val pdf = artifact == "report"
+          val clip = artifact == "clip"
+          respond(
+            buildJsonObject {
+              put(
+                "artifact",
+                buildJsonObject {
+                  put("id", JsonPrimitive(artifact))
+                  put("type", JsonPrimitive(if (clip) "video" else "file"))
+                  put(
+                    "mimeType",
+                    JsonPrimitive(
+                      if (pdf) {
+                        "application/pdf"
+                      } else if (clip) {
+                        "video/mp4"
+                      } else {
+                        "text/csv"
+                      },
+                    ),
+                  )
+                },
+              )
+              put(
+                "data",
+                JsonPrimitive(
+                  Base64.getEncoder().encodeToString(
+                    if (pdf) {
+                      pdfBytes
+                    } else if (clip) {
+                      CLIP_BYTES
+                    } else {
+                      CSV_BYTES
+                    },
+                  ),
+                ),
+              )
+            },
+          )
+        }
+      }
+      if (holdNext.getAndSet(false)) {
+        check(heldDownload.compareAndSet(null, reply))
+      } else {
+        reply()
+      }
+      return {}
+    }
+    respond(
+      when (method) {
+        "connect" -> {
+          val role = params.getValue("role").jsonPrimitive.content
+          Json.parseToJsonElement("""{"type":"hello-ok","protocol":3,"server":{"host":"file-proof","version":"proof"},"features":{"methods":["agents.list","artifacts.download","chat.history","chat.metadata","models.list","health","sessions.list"],"events":[],"capabilities":["session-scoped-model-catalog"]},"auth":{"role":"$role","scopes":${if (role == "operator") "[\"operator.read\",\"operator.write\"]" else "[]"}},"snapshot":{"sessionDefaults":{"mainSessionKey":"agent:main:main"}}}""")
+        }
 
-  override fun close() = server.shutdown()
+        "agents.list" -> {
+          Json.parseToJsonElement("""{"defaultId":"main","mainKey":"main","agents":[{"id":"main"}]}""")
+        }
+
+        "chat.history" -> {
+          buildJsonObject {
+            put("sessionId", JsonPrimitive("file-proof-transcript"))
+            put(
+              "messages",
+              Json.parseToJsonElement(
+                """[
+        {"role":"user","content":"Please prepare the release report and metrics.","__openclaw":{"id":"file-question"}},
+        {"role":"assistant","content":[
+          {"type":"video","artifactId":"clip","fileName":"$CLIP_NAME","mimeType":"video/mp4"}
+        ],"__openclaw":{"id":"clip-answer"}},
+        {"role":"user","content":"Now the documents, please.","__openclaw":{"id":"documents-question"}},
+        {"role":"assistant","content":[
+          {"type":"text","text":"Here are the release files."},
+          {"type":"file","artifactId":"report","fileName":"$PDF_NAME","mimeType":"application/pdf"},
+          {"type":"file","artifactId":"metrics","fileName":"$CSV_NAME","mimeType":"text/csv"},
+          {"type":"text","text":"The PDF summarizes the checks; the CSV contains the results. See [Launch notes.md](notes/launch.md)."}
+        ],"__openclaw":{"id":"file-answer"}}
+      ]""",
+              ) as JsonArray,
+            )
+          }
+        }
+
+        "sessions.files.get" -> {
+          Json
+            .parseToJsonElement("""{"sessionKey":"$FILE_CHAT","file":{"path":"notes/launch.md","name":"launch.md","kind":"read","missing":false,"content":"Doors open at noon.","contentEncoding":"utf8","mimeType":"text/markdown"}}""")
+            .takeIf { params["sessionKey"]?.jsonPrimitive?.content == FILE_CHAT && params["path"]?.jsonPrimitive?.content == "notes/launch.md" }
+        }
+
+        "chat.metadata" -> {
+          Json.parseToJsonElement("""{"commands":[]}""")
+        }
+
+        "models.list" -> {
+          Json.parseToJsonElement("""{"models":[]}""")
+        }
+
+        "sessions.list" -> {
+          Json.parseToJsonElement("""{"sessions":[]}""")
+        }
+
+        "health", "sessions.subscribe", "sessions.messages.subscribe" -> {
+          JsonObject(emptyMap())
+        }
+
+        else -> {
+          null
+        }
+      },
+    )
+    return {}
+  }
+
+  override fun close() = runBlocking { server.close() }
 }
 
-private fun syntheticPdf(): ByteArray {
+internal fun syntheticPdf(): ByteArray {
   val text = "BT /F1 14 Tf 36 100 Td (Release checks passed.) Tj ET\n"
   val objects =
     listOf(

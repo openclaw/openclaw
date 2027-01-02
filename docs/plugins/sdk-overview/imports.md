@@ -8,9 +8,7 @@ read_when:
   - You are deciding how to structure your plugin's internal imports
 ---
 
-Which `openclaw/plugin-sdk/*` subpath to import from, and how to organize a
-plugin's own public and internal barrels. Part of the
-[Plugin SDK overview](/plugins/sdk-overview).
+Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Import convention
 
@@ -26,70 +24,39 @@ import { defineChannelPluginEntry } from "openclaw/plugin-sdk/channel-core";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 ```
 
-Each subpath is a small, self-contained module. This keeps startup fast and
-prevents circular dependency issues. For channel-specific entry/build helpers,
-prefer `openclaw/plugin-sdk/channel-core`; keep `openclaw/plugin-sdk/core` for
-the broader umbrella surface and shared helpers such as
+For channel entry and build helpers, prefer `openclaw/plugin-sdk/channel-core`. Use
+`openclaw/plugin-sdk/core` for broader shared helpers such as
 `buildChannelConfigSchema`.
 
-For channel config, publish the channel-owned JSON Schema through
-`openclaw.plugin.json#channelConfigs`. The `plugin-sdk/channel-config-schema`
-subpath is for shared schema primitives and the generic builder. For example,
-`buildChannelAccountSchemaParts` includes a shared `groupDmShape`; compose it
-locally when a channel needs a different group identifier validator. OpenClaw's
-bundled plugins use `plugin-sdk/bundled-channel-config-schema` for retained
-bundled-channel schemas. That bundled schema subpath is not a pattern for new
-plugins.
+For channel config, publish your JSON Schema through
+`openclaw.plugin.json#channelConfigs`. `plugin-sdk/channel-config-schema` has shared
+schema primitives and the generic builder. For example,
+`buildChannelAccountSchemaParts` includes a shared `groupDmShape`; write your own
+when your channel needs a different group identifier. Do not use
+`plugin-sdk/bundled-channel-config-schema` in new plugins.
 
 <Warning>
-  Do not import provider- or channel-branded convenience interfaces (for example
-  `openclaw/plugin-sdk/slack`, `.../discord`, `.../signal`, `.../whatsapp`).
-  Bundled plugins compose generic SDK subpaths inside their own `api.ts` /
-  `runtime-api.ts` barrels; core consumers should either use those plugin-local
-  barrels or add a narrow generic SDK contract when a need is truly
-  cross-channel.
+  Do not import provider- or channel-branded subpaths (for example
+  `openclaw/plugin-sdk/slack`, `.../signal`, `.../whatsapp`). Those that still exist
+  are for bundled plugins only. Use generic SDK subpaths and injected runtime
+  helpers.
 
-A small set of bundled-plugin helper interfaces still appear in the generated export
-map when they have tracked owner usage. They exist for bundled-plugin
-maintenance only and are not recommended import paths for new third-party
-plugins.
-
-`openclaw/plugin-sdk/discord` and `openclaw/plugin-sdk/telegram-account` were
-removed with explicit SDK-owner approval on October 2, 2026. Use injected runtime
-helpers and generic channel SDK subpaths; see the
-[migration mappings](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades)
-before upgrading plugins that still import these facades.
+`openclaw/plugin-sdk/discord` and `openclaw/plugin-sdk/telegram-account` are
+removed. See the
+[migration mappings](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades).
 </Warning>
 
 For provider discovery that only needs credential values, use
-`openclaw/plugin-sdk/secret-input` for `readProviderEnvValue`,
-`resolveNonEnvSecretRefApiKeyMarker`, and SecretRef coercion/normalization.
-These helpers do not load profile stores, provider transports, or web-search
-execution. Use `provider-web-search-config-contract` to read plugin-owned
-web-search config. Keep full auth and search runtime imports in execution paths.
+`openclaw/plugin-sdk/secret-input` (`readProviderEnvValue`,
+`resolveNonEnvSecretRefApiKeyMarker`, and SecretRef normalization). To read
+plugin-owned web-search config, use `provider-web-search-config-contract`. Import
+full auth and search runtimes only where you execute requests.
 
 ## Subpath reference
 
-`openclaw/plugin-sdk/gateway-ingress` defines the optional service-owned
-[remote Control UI ingress](/plugins/sdk-gateway-ingress) capability. The host
-admits browser devices through its existing HTTP and WebSocket owners.
-
-The plugin SDK is exposed as a set of narrow subpaths grouped by area (plugin
-entry, channel, provider, auth, runtime, capability, memory, and reserved
-bundled-plugin helpers). For the full catalog — grouped and linked — see
-[Plugin SDK subpaths](/plugins/sdk-subpaths).
-
-The compiler entrypoint inventory lives in
-`scripts/lib/plugin-sdk-entrypoints.json`; typed public exports exclude the
-internal subpaths listed in
-`scripts/lib/plugin-sdk-private-local-only-subpaths.json`. Production entries
-on that list retain JavaScript-only host runtime exports for separately
-published official plugins, while test-only entries remain unexported. Run
-`pnpm plugin-sdk:surface` to audit the public export count. Deprecated public
-subpaths that are old enough and unused by bundled extension production code are
-tracked in `scripts/lib/plugin-sdk-deprecated-public-subpaths.json`; broad
-deprecated re-export barrels are tracked in
-`scripts/lib/plugin-sdk-deprecated-barrel-subpaths.json`.
+See [Plugin SDK subpaths](/plugins/sdk-subpaths) for the full catalog, grouped by
+area. For serving the Control UI remotely, see
+[Remote Control UI ingress](/plugins/sdk-gateway-ingress).
 
 ## Internal module convention
 
@@ -109,28 +76,16 @@ my-plugin/
   `./runtime-api.ts`. The SDK path is the external contract only.
 </Warning>
 
-Facade-loaded bundled plugin public surfaces (`api.ts`, `runtime-api.ts`,
-`index.ts`, `setup-entry.ts`, and similar public entry files) prefer the
-active runtime config snapshot when OpenClaw is already running. If no runtime
-snapshot exists yet, they fall back to the resolved config file on disk.
-Packaged bundled plugin facades should be loaded through OpenClaw's plugin
-facade loaders; direct imports from `dist/extensions/...` bypass the manifest
-and runtime sidecar checks that packaged installs use for plugin-owned code.
+Load packaged bundled plugins through OpenClaw's plugin facade loaders. Direct
+imports from `dist/extensions/...` skip the manifest and runtime checks.
 
-Provider plugins can expose a narrow plugin-local contract barrel when a
-helper is intentionally provider-specific and does not belong in a generic SDK
-subpath yet. Bundled examples:
-
-- **Anthropic**: public `api.ts` / `contract-api.ts` interface for Claude
-  beta-header and `service_tier` stream helpers.
-- **`@openclaw/openai-provider`**: `api.ts` exports provider builders,
-  default-model helpers, and realtime provider builders.
-- **`@openclaw/openrouter-provider`**: `api.ts` exports the provider builder
-  plus onboarding/config helpers.
+A provider-specific helper that does not belong in a generic SDK subpath can live
+in your plugin's own `api.ts` or `contract-api.ts`. For example,
+`@openclaw/openai-provider` and `@openclaw/openrouter-provider` export their
+provider builders from `api.ts`.
 
 <Warning>
-  Extension production code should also avoid `openclaw/plugin-sdk/<other-plugin>`
-  imports. If a helper is truly shared, promote it to a neutral SDK subpath
-  such as `openclaw/plugin-sdk/speech`, `.../provider-model-shared`, or another
-  capability-oriented surface instead of making two plugins depend on each other.
+  Do not import `openclaw/plugin-sdk/<other-plugin>` either. Move a truly shared
+  helper to a neutral SDK subpath such as `openclaw/plugin-sdk/speech` or
+  `.../provider-model-shared`.
 </Warning>

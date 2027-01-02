@@ -11,6 +11,7 @@ import {
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import * as hostTranscriptWriter from "../../config/sessions/session-accessor.sqlite-transcript-write.kernel.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { readPreparedSessionCompactionInWorker } from "../../config/sessions/session-compaction-prepared.js";
 import { readAgentToolUsageStatus } from "../../config/sessions/tool-usage.js";
 import {
   getOwnedSessionTranscriptActor,
@@ -26,8 +27,8 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createRunToolUsageRecorder } from "../tool-usage-recorder.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
 import * as actorAppend from "./session-manager-actor-append.js";
-import { sessionManagerOpenCompaction } from "./session-manager-core.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
+import * as metadataRuntime from "./session-manager-metadata-runtime.js";
 import * as persistenceReceipt from "./session-manager-persistence-error.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import type { SessionEntry } from "./session-manager-types.js";
@@ -209,7 +210,7 @@ it("awaits leaf, branch, raw persistence, and static transcript operations witho
     );
     const beforeStaleLeaf = await loadTranscriptEvents(target);
     await expect(manager.appendLeafControlAsync(selectedLeaf)).rejects.toThrow(
-      "SQLite transcript changed",
+      "Transcript changed",
     );
     expect(manager.getLeafId()).toBe(seed);
     expect(manager.getAppendParentId()).toBe(tail);
@@ -250,7 +251,6 @@ it("awaits leaf, branch, raw persistence, and static transcript operations witho
 
     const raw = { ...rawEntry("raw-entry-id", root), customType: "raw-entry", data: 7 };
     expect(await manager.persistAsync(raw)).toBeUndefined();
-    // Low-level persist retains its legacy contract: reload installs the recorded entry.
     await manager.reloadPersistedTranscriptAsync();
     expect(manager.getEntry(raw.id)).toEqual(raw);
     const staticId = await SessionManager.appendMessageToTranscriptAsync(target, {
@@ -310,7 +310,6 @@ it.each(["actor", "worker"] as const)(
               capture.mockRestore();
               actorCapture.mockRestore();
             }
-            // Raw persistence never adopts the returned history; explicit reload owns that change.
             expect(manager.getEntries()).toEqual(before);
             expect(manager.getEntry(entry.id)).toBeUndefined();
             expect(entry.parentId).toBe("history-0");
@@ -332,6 +331,57 @@ it.each(["actor", "worker"] as const)(
       JSON.stringify(receiptBytes),
     ).toBe(true);
     expect(Math.max(...receiptBytes) - Math.min(...receiptBytes)).toBeLessThan(128);
+  },
+);
+
+it.each(["actor", "worker"] as const)(
+  "appends through the %s while another row lands before every attempt",
+  async (backend) => {
+    await withFixture("overtaken-append", async ({ target, manager, seed, reopen }) => {
+      const run = async () => {
+        const other = await reopen();
+        const late: string[] = [];
+        let overtaking = false;
+        const overtake = async () => {
+          if (!overtaking) {
+            overtaking = true;
+            late.push(await other.appendCustomEntryAsync("late-row", { index: late.length }));
+            overtaking = false;
+          }
+        };
+        const appendActor = actorAppend.appendSessionManagerActor;
+        vi.spyOn(actorAppend, "appendSessionManagerActor").mockImplementation(async (input) => {
+          await overtake();
+          return appendActor(input);
+        });
+        const withWorker = metadataRuntime.withSessionMetadataWorker;
+        vi.spyOn(metadataRuntime, "withSessionMetadataWorker").mockImplementation(
+          (options, database, assertCurrent, operation, controls) =>
+            withWorker(
+              options,
+              database,
+              assertCurrent,
+              (worker) =>
+                operation({
+                  execute: async (command, commandOptions) => {
+                    if (command.type === "session.metadata.append") {
+                      await overtake();
+                    }
+                    return worker.execute(command, commandOptions);
+                  },
+                }),
+              controls,
+            ),
+        );
+        const append = manager.appendCustomEntryAsync("turn-metadata");
+        await expect(append).resolves.toEqual(expect.any(String));
+        const ids = [seed, ...late, await append];
+        expect(late).toHaveLength(1);
+        expect(manager.getBranch().map((entry) => entry.id)).toEqual(ids);
+        expect((await reopen()).getBranch().map((entry) => entry.id)).toEqual(ids);
+      };
+      await (backend === "actor" ? withSelectedTranscriptReader(target, run, true) : run());
+    });
   },
 );
 
@@ -387,9 +437,9 @@ it("propagates queued write revocation and user/custom commit failures without p
   });
 });
 
-it("prepares current compaction metadata and retained history in one worker read", async () => {
-  await withFixture("compaction-preparation", async ({ target, manager, seed: retained }) => {
-    const opaque = await manager.appendCustomEntryAsync("retained-plugin-data", { value: 42 });
+it("prepares current compaction facts in one native extraction after source custody probes", async () => {
+  await withFixture("compaction-preparation", async ({ target, manager }) => {
+    await manager.appendCustomEntryAsync("retained-plugin-data", { value: 42 });
     await replaceSessionEntry(target, {
       sessionId: target.sessionId,
       updatedAt: 2,
@@ -412,9 +462,17 @@ it("prepares current compaction metadata and retained history in one worker read
     );
     const sql = observeHostDataSql();
     try {
-      const prepared = await SessionManager[sessionManagerOpenCompaction](target);
+      const prepared = await readPreparedSessionCompactionInWorker(target, { kind: "preflight" });
+      if (prepared.status !== "preflight") {
+        throw new Error("expected preflight facts");
+      }
       await waitForDiagnosticEventsDrained();
-      expect(requests).toEqual(["task"]);
+      expect(requests).toEqual([
+        "session-target-prepare",
+        "session-store-target",
+        "compaction-preparation",
+      ]);
+      expect(prepared.reads.extractedRows).toBe(prepared.eventCount + 1);
       expect(sql.queries).toEqual([]);
       expect(prepared.sessionTarget).toEqual(target);
       expect(prepared.entry).toMatchObject({
@@ -423,10 +481,8 @@ it("prepares current compaction metadata and retained history in one worker read
         compactionCount: 3,
       });
       expect(prepared.runtimeEntry).toEqual(prepared.entry);
-      expect(prepared.sessionManager.getEntries()).toMatchObject([
-        { id: retained, type: "message", message: { content: "Seed" } },
-        { id: opaque, type: "custom", data: { value: 42 } },
-      ]);
+      expect(prepared).not.toHaveProperty("sessionManager");
+      expect(prepared.eventCount).toBeGreaterThan(0);
     } finally {
       sql.restore();
       unsubscribe();
@@ -447,19 +503,18 @@ it("keeps the requested entry separate from the persisted compaction window owne
       updatedAt: 2,
       label: "Alias metadata",
     });
-    // A newly created entry claims the shared window, so create its intended owner last.
     const target = sessionScope(requested.storePath, requested.sessionId);
     await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
     const manager = await SessionManager.openAsync(target, state.workspaceDir);
-    const retained = await manager.appendMessageAsync(makeUserMessage("Window-owned content", 1));
-    const prepared = await SessionManager[sessionManagerOpenCompaction](requested);
+    await manager.appendMessageAsync(makeUserMessage("Window-owned content", 1));
+    const prepared = await readPreparedSessionCompactionInWorker(requested, { kind: "preflight" });
+    if (prepared.status !== "preflight") {
+      throw new Error("expected preflight facts");
+    }
     expect(prepared.sessionTarget).toEqual(target);
     expect(prepared.entry).toMatchObject({ label: "Alias metadata" });
     expect(prepared.runtimeEntry?.label).toBeUndefined();
-    expect(prepared.sessionManager.getEntry(retained!)).toMatchObject({
-      type: "message",
-      message: { content: "Window-owned content" },
-    });
+    expect(prepared).not.toHaveProperty("sessionManager");
   });
 });
 

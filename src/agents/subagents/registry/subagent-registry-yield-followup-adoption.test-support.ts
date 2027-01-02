@@ -2,10 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi, type Mock } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { AgentEventPayload } from "../../../infra/agent-events.js";
-import { addSession } from "../../bash-process-registry.js";
-import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
-import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
-import { listYieldAwaitableExecs } from "../../bash-tools.exec-notify.js";
 import {
   createSessionEntry,
   mockGatewayMethods,
@@ -209,11 +205,7 @@ export function registerYieldFollowupAdoptionTests({
         );
       }
       const event = endedEvent(runId, 333);
-      if (killed) {
-        lifecycleHandler(event);
-      } else {
-        await settleLifecycle(event);
-      }
+      await settleLifecycle(event);
       const run = findRequesterRun(runId);
       if (killed) {
         expectUnpausedKill(run, { cleanupCompletedAt: killedCleanupAt });
@@ -323,7 +315,6 @@ export function registerYieldFollowupAdoptionTests({
 
     expect(findRequesterRun(pausedId)).toBeUndefined();
     const adopted = requireRun(followupId);
-    // The original audience and frozen batch must survive adoption.
     expect(adopted).toMatchObject({
       requesterSessionKey: "agent:main:main",
       task: "the remote job finished",
@@ -339,53 +330,6 @@ export function registerYieldFollowupAdoptionTests({
       expect(requireRun(followupId).execution.endedAt).toBe(444);
       expect(mocks.runSubagentAnnounceFlow).toHaveBeenCalled();
     });
-  });
-
-  it("moves the commands of the paused run to the follow-up that continues the task", async () => {
-    mockGatewayMethods(mocks.callGateway, {
-      "agent.wait": {
-        status: "ok",
-        startedAt: 111,
-        endedAt: 222,
-        stopReason: "end_turn",
-        livenessState: "paused",
-        yielded: true,
-      },
-    });
-    await registerPausedChild(requester, true);
-    await waitForFast(() =>
-      expect(requireRun(pausedId, requester).pauseReason).toBe("sessions_yield"),
-    );
-    // The paused run started this command and its yield awaited it. A different exit
-    // continues the task first, under a new run id.
-    const command = Object.assign(
-      createProcessSessionFixture({ id: "ci-waiter", backgrounded: true }),
-      {
-        sessionKey: childKey,
-        originRunId: pausedId,
-        exitWakeAfterYield: true as const,
-        resumesYieldedRun: true as const,
-        processActivity: {
-          deadlineAtMs: Date.now() + 60_000,
-          resultSettled: false,
-          lastOutputAtMs: Date.now(),
-        },
-      },
-    );
-    addSession(command);
-    try {
-      mockGatewayMethods(mocks.callGateway, {
-        "agent.wait": createDeferred<Record<string, unknown>>().promise,
-      });
-      expect(await getRegistry().adoptPausedSubagentRunForFollowUp({ ...followup })).toBe(true);
-
-      // The follow-up can yield on the command, and its exit names the run that the
-      // paused task row carries. Reply admission continues the task only for that run.
-      expect(listYieldAwaitableExecs(followupId)).toEqual([command]);
-      expect(command.originRunId).toBe(requireRun(followupId, requester).runId);
-    } finally {
-      resetProcessRegistryForTests();
-    }
   });
 
   it("hands the pause to a default follow-up admitted while the child was still yielding", async () => {
@@ -435,6 +379,7 @@ export function registerYieldFollowupAdoptionTests({
     await registerFollowUp(followUpRequester);
 
     await settleLifecycle(endedEvent(pausedId));
+    await getRegistry().testing.sweepOnceForTests();
 
     expect(findRequesterRun(pausedId, requester)).toMatchObject({
       pauseReason: "sessions_yield",
@@ -446,5 +391,41 @@ export function registerYieldFollowupAdoptionTests({
       expectsCompletionMessage: true,
       execution: { status: "running" },
     });
+  });
+
+  it("quietly settles a message wait once its requester sends a separate follow-up", async () => {
+    await arrangeYieldingChild();
+    await settleLifecycle(endedEvent(pausedId));
+    await getRegistry().testing.sweepOnceForTests();
+    expect(requireRun(pausedId, requester).pauseReason).toBe("sessions_yield");
+    expect(requireRun(pausedId, requester).requesterSettleWake?.pauseNotice).toBeUndefined();
+    const pauseNoticeWakes = wakeRequester.mock.calls.length;
+
+    vi.setSystemTime(333);
+    await registerFollowUp(requester);
+    await getRegistry().testing.sweepOnceForTests();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await getRegistry().testing.sweepOnceForTests();
+
+    const settled = requireRun(pausedId, requester);
+    expect(settled).toMatchObject({
+      execution: { status: "terminal", endedAt: 222, outcome: { status: "ok" } },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      expectsCompletionMessage: false,
+      completion: { required: false },
+    });
+    expect(settled.pauseReason).toBeUndefined();
+    expect(settled.requesterSettleWake).toBeUndefined();
+    expect(settled.completion?.resultText).toBe(
+      "The requester answered this wait with a separate follow-up, which carries its result.",
+    );
+    expect(requireRun(followupId, requester)).toMatchObject({
+      expectsCompletionMessage: true,
+      execution: { status: "running" },
+    });
+    expect(wakeRequester).toHaveBeenCalledTimes(pauseNoticeWakes);
+    expect(mocks.runSubagentAnnounceFlow).not.toHaveBeenCalledWith(
+      expect.objectContaining({ childRunId: pausedId }),
+    );
   });
 }

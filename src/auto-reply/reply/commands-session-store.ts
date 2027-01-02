@@ -17,6 +17,7 @@ import { persistReplySessionEntry } from "./session-entry-persistence.js";
 type CommandParams = Parameters<CommandHandler>[0];
 type PersistSessionEntryParams = Pick<
   CommandParams,
+  | "agentId"
   | "allowCreateSessionEntry"
   | "initialSessionEntry"
   | "sessionEntry"
@@ -25,7 +26,6 @@ type PersistSessionEntryParams = Pick<
   | "storePath"
 > & { touchedFields?: ReadonlyArray<keyof SessionEntry> };
 
-/** Resolves a command target entry through canonical and legacy session keys. */
 export function resolveCommandSessionEntryForKey(
   store: Record<string, SessionEntry> | undefined,
   sessionKey: string | undefined,
@@ -50,14 +50,11 @@ export async function persistCommandSession(params: PersistSessionEntryParams): 
   const sessionEntry = params.sessionEntry;
   const creatingSession = params.allowCreateSessionEntry === true;
   const initialEntry = params.initialSessionEntry ?? { ...sessionEntry };
-  // Keep command bookkeeping aligned with the pending-reset write boundary.
   sessionEntry.updatedAt = !creatingSession && initialEntry.updatedAt === 0 ? 0 : Date.now();
   params.sessionStore[params.sessionKey] = sessionEntry;
   if (params.storePath) {
-    // Slash commands mutate one known session entry; skipping global session
-    // maintenance avoids scanning the whole sessions directory for simple
-    // command-only writes.
     const persistence = await persistReplySessionEntry({
+      agentId: params.agentId,
       storePath: params.storePath,
       sessionKey: params.sessionKey,
       allowCreate: creatingSession,
@@ -110,7 +107,6 @@ export async function persistAbortTargetEntry(params: {
 
   entry.abortedLastRun = true;
   applyAbortCutoffToSessionEntry(entry, abortCutoff);
-  // Abort bookkeeping does not satisfy the pending reset.
   entry.updatedAt = entry.updatedAt === 0 ? 0 : Date.now();
   sessionStore[key] = entry;
 
@@ -135,7 +131,6 @@ export async function persistAbortTargetEntry(params: {
         fallbackEntry: entry,
         replaceEntry: true,
         skipMaintenance: true,
-        // Reassignment can leave the selected row unchanged across the patch await.
         ...sessionEntryCommitGuardOptions(
           params.isCurrent?.sessionSource ??
             (params.isCurrent &&

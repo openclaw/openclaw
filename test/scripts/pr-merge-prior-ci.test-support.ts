@@ -137,6 +137,7 @@ export function createPriorCiFixtureState(head: string) {
 }
 
 export const priorCiSecurityFixtureSource = String.raw`
+const securityFiles=()=>s.priorCi.security.dependencyApproval?[{filename:"pnpm-workspace.yaml"}]:[];
 const securityStatuses=()=>{
   const config=s.priorCi.security;
   const common={creator:{id:41898282,login:"github-actions[bot]",type:"Bot"},
@@ -146,16 +147,35 @@ const securityStatuses=()=>{
     created_at:"2026-09-20T00:00:30Z",updated_at:"2026-09-20T00:00:30Z"};
   const statuses=[combined,
     {...common,id:802,context:"openclaw/dependency-review",state:"success",description:"PR #123: "+(config.dependencyApproval?"Dependency review requirements satisfied.":"No dependency changes require review.")},
-    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")}];
-  if(config.fault==="missing-guard") statuses.pop();
+    {...common,id:803,context:"openclaw/security-sensitive-review",state:config.fault==="failed-guard"?"failure":"success",description:"PR #123: "+(config.approval?"Sensitive changes have maintainer authority":"No sensitive product changes")},
+    {...common,id:805,context:"openclaw/schema-floor-review",state:"success",description:"PR #123: No schema floor change requires review"}];
+  if(config.fault==="missing-guard") statuses.splice(2,1);
   if(config.fault==="missing-status") statuses.shift();
   if(config.fault==="foreign-publisher") combined.creator={id:999,login:"another-bot",type:"Bot"};
   if(config.fault==="stale-status") combined.created_at=combined.updated_at="2026-09-19T00:00:30Z";
   if(config.fault==="status-drift"&&config.statusReads>1) combined.id=804;
-  return statuses;
+  if(config.fault==="guard-actor") statuses.at(-1).creator={...common.creator,id:42};
+  return statuses.map(status=>({...status,node_id:"SC_"+status.id}));
 };
 const securityResponse=()=>{
   if(!s.priorCi.security.enabled||args[0]!=="api") return false;
+  if(args.includes("graphql")&&args.some(arg=>arg.includes("query RequiredStatus"))) {
+    const fault=s.priorCi.security.fault;
+    const node={__typename:"StatusContext",id:"SC_805",context:"openclaw/schema-floor-review",state:"SUCCESS",
+      isRequired:true,creator:{__typename:"Bot",login:"github-actions",databaseId:41898282},
+      commit:{oid:s.pr.headRefOid,repository:{databaseId:s.repoAuthority.id,nameWithOwner:s.repo.nameWithOwner,pullRequest:{headRefOid:s.pr.headRefOid}}}};
+    if(!args.includes("id="+node.id)||!args.includes("pr=123")) throw new Error("unexpected status query");
+    if(fault==="status-not-required") node.isRequired=false;
+    if(fault==="status-node") node.id="SC_804";
+    if(fault==="status-creator") node.creator.databaseId=15368;
+    if(fault==="status-repository") node.commit.repository.databaseId++;
+    if(fault==="status-head") node.commit.oid=s.priorCi.head;
+    if(fault==="status-pr") node.commit.repository.pullRequest.headRefOid=s.priorCi.head;
+    if(fault==="status-context") node.context="other";
+    if(fault==="status-state") node.state="FAILURE";
+    out({data:{node}});
+    return true;
+  }
   const endpoint=args.find(arg=>arg.startsWith("repos/fixture/repo/")||arg.startsWith("orgs/fixture/teams/openclaw-secops/memberships/"));
   if(!endpoint) return false;
   const config=s.priorCi.security;
@@ -175,6 +195,8 @@ const securityResponse=()=>{
     reply(config.fault==="missing-guard"?statuses:[...statuses,earlier]);
   } else if(endpoint.includes("/status?")) {
     const statuses=[...securityStatuses().map(({creator,...status})=>status),...nativeChecks().filter(check=>check.kind==="status").map((check,index)=>({id:900+index,context:check.name,state:check.state}))];
+    if(config.fault==="wrong-status-id") statuses.at(-1).id=806;
+    if(config.fault==="duplicate-status") statuses.push({...statuses.at(-1),id:806});
     const state=statuses.some(status=>["failure","error"].includes(status.state))?"failure":statuses.some(status=>status.state==="pending")?"pending":"success";
     reply({total_count:statuses.length,sha:s.pr.headRefOid,state,statuses});
   } else if(endpoint.startsWith("repos/fixture/repo/actions/runs/901")&&endpoint.includes("/jobs?")) {
@@ -196,8 +218,8 @@ const securityResponse=()=>{
       content:config.fault==="changed-workflow-bytes"?Buffer.from("different bytes").toString("base64"):bytes.toString("base64")});
   } else if(endpoint.startsWith("repos/fixture/repo/compare/")) {
     reply({base_commit:{sha:source},merge_base_commit:{sha:config.fault==="untrusted-publisher-source"?"0".repeat(40):source},status:endpoint.includes("..."+source+"?")?"identical":"ahead"});
-  } else if(endpoint==="repos/fixture/repo/pulls/152415") {
-    reply({number:152415,base:{ref:"main",repo:{full_name:s.repo.nameWithOwner}},state:"closed",merged:true,merged_at:"2026-09-01T00:00:00Z",merge_commit_sha:source});
+  } else if(endpoint.startsWith("repos/fixture/repo/pulls/123/files?")) {
+    reply(securityFiles());
   } else if(endpoint.includes("/collaborators/")) {
     reply({role_name:config.role});
   } else if(endpoint.startsWith("repos/fixture/repo/issues/123/comments?")&&args.includes("--include")) {
@@ -240,8 +262,6 @@ export function createPriorCiCandidateFactory(
     state.pr.mergeStateStatus = "BEHIND";
     f.save(state);
     writePendingGates(f);
-    // The fixture git helper trims output; this raw form terminates with NUL, so
-    // no bytes belonging to the delta are removed.
     const evidence = {
       version: 1,
       changeKind: "conflict-resolution",
@@ -295,7 +315,6 @@ export function createPriorCiCandidateFactory(
       steps: [],
     }));
     state.priorCi.jobs[1]!.check_run_url = "https://api.github.com/repos/fixture/repo/check-runs/1";
-    // Retained receipts still use the retired workflow's cancellation step.
     state.priorCi.jobs[2]!.steps = [
       {
         number: 2,

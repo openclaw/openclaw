@@ -1,4 +1,3 @@
-// Local media access tests cover workspace path authorization.
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -51,7 +50,6 @@ describe("assertLocalMediaAllowed", () => {
     await write(file);
     const roots = Promise.withResolvers<readonly string[]>();
     const excludedRoot = Promise.withResolvers<string>();
-    // Containment canonicalizes through native realpath(3); hold only the excluded root.
     const originalRealpath = nodeFs.realpath.native;
     let pendingRealpaths = 0;
     type RealpathCallback = (error: NodeJS.ErrnoException | null, resolved: string) => void;
@@ -257,10 +255,9 @@ describe("assertLocalMediaAllowed", () => {
         },
       });
 
-      await expect(
-        read(filePath, [], [path.join(base, "*", "Attachments")]),
-        // fs-safe 0.5.2 reports pre-open identity drift as path-mismatch.
-      ).rejects.toMatchObject({ code: "path-mismatch" });
+      await expect(read(filePath, [], [path.join(base, "*", "Attachments")])).rejects.toMatchObject(
+        { code: "path-mismatch" },
+      );
     },
   );
 
@@ -339,7 +336,6 @@ describe.runIf(process.platform !== "win32")(
     type Verdict = "ok" | "not-found" | "path-not-allowed";
     type Short = "ok" | "missing" | "deny";
     const full = { ok: "ok", missing: "not-found", deny: "path-not-allowed" } as const;
-    // [name, raw target (P = prefix, B = base; never path.join, which folds ".."), assert, read]
     const cases: [string, string, Short, Short][] = [
       ["inside / file exists", "P/workspace/exists.png", "ok", "ok"],
       ["inside / parent exists", "P/workspace/dir/missing.png", "ok", "missing"],

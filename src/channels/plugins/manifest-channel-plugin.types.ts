@@ -7,7 +7,6 @@ type ManifestChannelAccount = {
   config: Record<string, unknown>;
 };
 
-/** Metadata adapters expose account inspection without loading channel runtime contracts. */
 export type ManifestChannelPlugin = {
   id: string;
   meta: {

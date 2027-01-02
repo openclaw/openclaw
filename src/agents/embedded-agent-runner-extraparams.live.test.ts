@@ -1,4 +1,3 @@
-// Live verification for extra-params behavior against provider APIs.
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { streamSimple } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
@@ -17,8 +16,6 @@ const describeAnthropicLive = ANTHROPIC_LIVE && ANTHROPIC_KEY ? describe : descr
 
 describeLive("embedded agent extra params (live)", () => {
   it("applies config max_completion_tokens alias to openai streamFn", async () => {
-    // This is live because token-limit alias behavior is enforced by OpenAI's
-    // API, not just by local payload mutation.
     const model: Model<"openai-responses"> = {
       id: "gpt-5.4",
       name: "GPT-5.4",
@@ -37,7 +34,6 @@ describeLive("embedded agent extra params (live)", () => {
         defaults: {
           models: {
             "openai/gpt-5.4": {
-              // OpenAI Responses enforces a minimum max_output_tokens of 16.
               params: {
                 max_completion_tokens: 16,
               },
@@ -76,13 +72,10 @@ describeLive("embedded agent extra params (live)", () => {
 
     expect(stopReason).toBeTypeOf("string");
     expect(outputTokens).toBeTypeOf("number");
-    // Should respect max_completion_tokens from config (16) — allow a small buffer for provider rounding.
     expect(outputTokens ?? 0).toBeLessThanOrEqual(20);
   }, 30_000);
 
   it("verifies OpenAI fast-mode service_tier semantics against the live API", async () => {
-    // service_tier is provider-defined response metadata; mocked wrappers cannot
-    // prove that the live API accepts both values.
     const headers = {
       "content-type": "application/json",
       authorization: `Bearer ${OPENAI_KEY}`,
@@ -132,7 +125,7 @@ describeAnthropicLive("embedded agent extra params (anthropic live)", () => {
       headers,
       body: JSON.stringify({
         model: "claude-opus-5",
-        max_tokens: 32,
+        max_tokens: 128,
         fallbacks: "default",
         messages: [{ role: "user", content: "Reply with OK." }],
       }),

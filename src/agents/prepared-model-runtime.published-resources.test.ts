@@ -4,26 +4,37 @@ import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import {
+  writePlugin,
   cleanupPluginLoaderFixturesForTest,
   resetPluginLoaderTestStateForTest,
 } from "../plugins/loader.test-fixtures.js";
 import { cleanupNativeFixture } from "../plugins/native-resource.test-support.js";
+import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, type PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { clearActivePluginRegistry } from "../plugins/runtime.js";
+import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { createPluginRegistryOwner, clearActivePluginRegistry } from "../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
-import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
+import { getPluginRuntimeLoadContext } from "../plugins/runtime/load-context.js";
 import { createColdPluginFixture } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getSessionMcpRequestSignal } from "./agent-bundle-mcp-request-context.js";
-import { runBtwSideQuestion } from "./btw.js";
 import { makeModel } from "./embedded-agent-runner/model.test-harness.js";
 import { createContextEngineLogicalTurnLease } from "./harness/context-engine-logical-turn.js";
+import {
+  createPreparedInboundRegistryLoader,
+  prepareWorkspacePluginRegistries,
+} from "./prepared-model-runtime.inbound-registry.js";
 import {
   acquireReadOnlyPreparedModelRuntime,
   acquireAgentRunPreparedModelRuntime,
@@ -31,9 +42,13 @@ import {
   refreshPreparedModelRuntimeSnapshots,
   type PreparedModelRuntimeLease,
 } from "./prepared-model-runtime.js";
+import { prepareOwnedPluginLoadContext } from "./prepared-model-runtime.plugin-context.js";
+import { retainPreparedPluginRegistry } from "./prepared-model-runtime.plugin-lifetime.js";
+import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
 import { observeSettlement } from "./promise-settlement.test-support.js";
+import { runSessionSideFork } from "./session-side-fork.js";
 
 function fixtureProvider(name = "model", apiKey = "synthetic-test-key") {
   return {
@@ -64,7 +79,6 @@ const selectedSource = vi.hoisted<{
   acquisition?: { entered: () => void; completion: Promise<void> };
 }>(() => ({}));
 
-// Exercise BTW against an already-owned source without enabling configured producer disposal.
 vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   const runtime = await importOriginal<typeof import("./prepared-model-runtime.js")>();
   return {
@@ -85,9 +99,13 @@ vi.mock("./prepared-model-runtime.js", async (importOriginal) => {
   };
 });
 
-it.each(["BTW parent close", "BTW parent close during acquisition"])(
-  "retains an acquired SQLite source through %s and replacement",
-  async (mode) => {
+it.each([
+  { mode: "BTW parent close", limit: "read-only", toolCalls: "deny" },
+  { mode: "BTW parent close during acquisition", limit: "coding profile", toolCalls: "deny" },
+  { mode: "BTW parent close", limit: "none", toolCalls: undefined },
+])(
+  "retains an acquired SQLite source through $mode and replacement with tool limit $limit",
+  async ({ mode, limit, toolCalls }) => {
     await withOpenClawTestState(
       { label: "published-runtime-resources", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
       async (state) => {
@@ -122,6 +140,7 @@ it.each(["BTW parent close", "BTW parent close during acquisition"])(
           getRegistry: getPluginRuntimeGenerationRegistry,
           requestSignal,
           abortRegistry,
+          toolCalls: [] as unknown[],
           abortObserved: createDeferredCore(),
           entered: createDeferredCore(),
           finish: createDeferredCore(),
@@ -152,7 +171,8 @@ module.exports = {
       id: ${JSON.stringify(pluginId)}, label: "Fixture harness", authBootstrap: "harness",
       supports: () => ({ supported: true, priority: 100 }),
       runAttempt: async () => { throw new Error("Only side questions may run"); },
-      async runSideQuestion() {
+      async runSideQuestion(params) {
+        bridge.toolCalls.push(params.toolCalls);
         try {
           bridge.requestSignal.current = bridge.getRequestSignal();
           const observeAbort = () => {
@@ -176,6 +196,7 @@ module.exports = {
 `,
         );
         const config: OpenClawConfig = {
+          ...(limit === "coding profile" ? { tools: { profile: "coding" as const } } : {}),
           agents: {
             entries: { main: {} },
             defaults: {
@@ -213,7 +234,7 @@ module.exports = {
         const acquisitionEntered = createDeferredCore();
         const acquisitionFinish = createDeferredCore();
         const cancellationReason = new Error("BTW parent closed");
-        let sideQuestion: ReturnType<typeof runBtwSideQuestion> | undefined;
+        let sideQuestion: ReturnType<typeof runSessionSideFork> | undefined;
         try {
           first = await acquireReadOnlyPreparedModelRuntime(input, { catalogMode: "static" });
           const original = expectDefined(connections[0], "original provider registration");
@@ -225,7 +246,13 @@ module.exports = {
             };
           }
           sideQuestion = owner.track(() =>
-            runBtwSideQuestion({
+            runSessionSideFork({
+              owner: "btw",
+              prompt: "What is the answer?",
+              tools: [],
+              // Native tools cannot be narrowed to a list, so limited forks deny tool calls.
+              optionalTools: ["read"],
+              ...(limit === "read-only" ? { readOnly: true as const } : {}),
               cfg: config,
               agentId: "main",
               agentDir: input.agentDir,
@@ -276,6 +303,7 @@ module.exports = {
           expect(original.database.isOpen).toBe(true);
           bridge.cleanupFinish.resolve();
           expect(await sideQuestion).toEqual({ text: "42" });
+          expect(bridge.toolCalls).toEqual([toolCalls]);
           await bridge.abortObserved.promise;
           expect(bridge.abortRegistry.current === first.snapshot.pluginRegistry).toBe(true);
           await owner.drain();
@@ -310,7 +338,6 @@ const engineId = "stale-owner-engine";
 const providerId = "stale-owner-provider";
 type Retention = "gateway" | "direct";
 
-// Off-chain provider selection acquires an inspection borrowing the full-only Gateway engine.
 async function withStaleResourceFixture(
   retention: Retention,
   run: (fixture: {
@@ -491,4 +518,122 @@ it("preserves an unaffected agent's retained resources until that scope becomes 
     await expect.poll(() => donor.hasRetainedConsumers).toBe(false);
     await expect(donor.drain({ includeConsumers: true })).resolves.toMatchObject({ errors: [] });
   });
+});
+
+it("borrows global startup instances across workspaces without borrowing shadowed sources", async () => {
+  await withOpenClawTestState(
+    { label: "prepared-startup-shadow", env: { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } },
+    async (state) => {
+      const id = "global-startup-provider";
+      const plugin = writePlugin({
+        id,
+        dir: state.path("global-plugin"),
+        registration: 'api.registerProvider({ id: "selected", label: "Selected", auth: [] });',
+      });
+      const config: OpenClawConfig = {
+        agents: { defaults: { model: "selected/model" } },
+        plugins: {
+          allow: [id],
+          load: { paths: [plugin.file] },
+          slots: { memory: "none" },
+          entries: { [id]: { enabled: true } },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      await using cache = createPluginCache();
+      try {
+        await withPluginCache(cache, async () => {
+          const rootMetadata = loadPluginMetadataSnapshot({
+            config,
+            workspaceDir: path.join(state.workspaceDir, "first"),
+          });
+          const root = await loadAndActivateRootPluginRegistry({
+            config,
+            metadataSnapshot: rootMetadata,
+            onlyPluginIds: [id],
+            runtimeOptions: { allowGatewaySubagentBinding: true },
+            cache: false,
+            throwOnLoadError: true,
+          });
+          const gateway = createPluginRegistryOwner(root),
+            context = getPluginRuntimeLoadContext(root),
+            loadInbound = createPreparedInboundRegistryLoader();
+          try {
+            expect(rootMetadata.workspaceDir).toBe(path.join(state.workspaceDir, "first"));
+            expect(context?.workspaceDir).toBeUndefined();
+            await using resources = new PreparedModelRuntimeBuildResources(
+              retainPreparedPluginRegistry,
+            );
+            for (const agent of ["first", "second"]) {
+              const workspaceDir = path.join(state.workspaceDir, agent),
+                shadow = agent === "second";
+              const shadowPlugin = shadow
+                ? writePlugin({
+                    id,
+                    dir: path.join(workspaceDir, ".openclaw", "extensions", id),
+                    filename: "index.cjs",
+                    registration:
+                      'api.registerProvider({ id: "selected", label: "Workspace", auth: [] });',
+                  })
+                : undefined;
+              const selectedConfig = shadow
+                ? { ...config, plugins: { ...config.plugins, load: { paths: [] } } }
+                : config;
+              const metadata = shadow
+                ? loadPluginMetadataSnapshot({ config: selectedConfig, workspaceDir })
+                : rootMetadata;
+              const input = {
+                config: selectedConfig,
+                workspaceDir,
+                agentDir: state.workspaceDir,
+                allowGatewaySubagentBinding: true,
+                runtimePluginSelections: [
+                  { provider: "selected", modelId: "model", runtime: "openclaw" },
+                ],
+              };
+              const prepared = await withPluginRuntimeRegistryScope(root, () =>
+                prepareWorkspacePluginRegistries(
+                  input,
+                  metadata,
+                  (registry) => resources.retainRegistry(registry),
+                  loadInbound,
+                  true,
+                  undefined,
+                  () => [],
+                ),
+              );
+              prepareOwnedPluginLoadContext(
+                input,
+                process.env,
+                prepared.runtimePluginRegistry,
+                metadata,
+                true,
+                prepared.inboundPluginRegistry,
+              );
+              const record = prepared.runtimePluginRegistry?.plugins.find(
+                (entry) => entry.id === id,
+              );
+              expect(record?.status).toBe("loaded");
+              expect(record === root.plugins[0]).toBe(!shadow);
+              expect(record?.source).toBe(shadowPlugin?.file ?? plugin.file);
+              expect(prepared.runtimePluginRegistry?.providers[0]?.provider.label).toBe(
+                shadow ? "Workspace" : "Selected",
+              );
+              expect(getPluginRuntimeLoadContext(root)).toBe(context);
+              expect(getPluginRuntimeLoadContext(root)?.workspaceDir).toBeUndefined();
+            }
+          } finally {
+            await gateway.close();
+          }
+        });
+      } finally {
+        clearRuntimeConfigSnapshot();
+        await resetPreparedModelRuntimeSnapshotsForTest();
+        await clearActivePluginRegistry();
+        resetPluginLoaderTestStateForTest();
+        cleanupPluginLoaderFixturesForTest();
+        clearPluginMetadataLifecycleCaches();
+      }
+    },
+  );
 });

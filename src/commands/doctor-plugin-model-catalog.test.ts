@@ -1,4 +1,3 @@
-// Doctor preserves provider credentials while migrating released catalog sidecars to SQLite.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -242,7 +241,6 @@ describe("doctor generated plugin model catalog migration", () => {
         "UPDATE cache_entries SET value_json = ?, updated_at = 42 WHERE scope = ? AND key = ?",
       )
       .run(malformed, "plugin-model-catalog-v1", "nvidia");
-    // Inject the write rejection on Doctor's admitted connection without changing persisted schema.
     database.exec("CREATE TEMP TABLE catalog_repair_refresh (value_json TEXT NOT NULL)");
     database.prepare("INSERT INTO catalog_repair_refresh (value_json) VALUES (?)").run(refreshed);
     database.exec(`
@@ -405,8 +403,6 @@ describe("doctor generated plugin model catalog migration", () => {
 describe.each(["JSON", "JSONC"])(
   "doctor generated catalog copies in root models.json (%s)",
   (syntax) => {
-    // Shape an older writer left in root models.json: the anthropic discovery block copied under
-    // its claude-cli hook alias, with zero placeholders for models the catalog had not priced.
     const anthropicBlock = {
       baseUrl: "https://api.anthropic.com",
       api: "anthropic-messages",
@@ -511,5 +507,31 @@ describe.each(["JSON", "JSONC"])(
       expect(readRoot(editedDir)).toBe(editedRaw);
       expect(readRoot(configuredDir)).toBe(configuredRaw);
     });
+  },
+);
+
+it.each([
+  [{}, "openclaw doctor --fix"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work doctor --fix"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default doctor --fix"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo doctor --fix"],
+] as const)(
+  "keeps the CLI context %j in the pending model catalog note and fixHint",
+  async (extraEnv, expectedCommand) => {
+    const agentDir = createAgentDir();
+    writeLegacyCatalog(agentDir, "ollama", generatedCatalog("ollama"));
+    const reportFindings = vi.fn();
+    await maybeMigrateLegacyPluginModelCatalogs({
+      ...migrationParams([agentDir], false),
+      env: extraEnv,
+      reportFindings,
+    });
+    expect(terminalNote.note).toHaveBeenCalledWith(
+      expect.stringContaining(`Run ${expectedCommand} to verify and repair these catalogs.`),
+      "Plugin model catalogs",
+    );
+    expect(reportFindings.mock.calls.at(-1)?.[0]).toEqual([
+      expect.objectContaining({ fixHint: expect.stringContaining(expectedCommand) }),
+    ]);
   },
 );

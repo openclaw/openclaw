@@ -10,68 +10,58 @@ read_when:
 
 <AccordionGroup>
   <Accordion title="Is all data used with OpenClaw saved locally?">
-    No: **OpenClaw's own state is local**, but **external services still see what you send them**.
+    OpenClaw's **own data is local**, but model providers and chat apps **see what you send through them**.
 
-    - **Local by default**: sessions, memory files, config, and workspace live on the Gateway host (`~/.openclaw` plus your workspace directory).
-    - **Remote by necessity**: messages sent to model providers (Anthropic/OpenAI/etc.) go to their APIs, and chat platforms (Slack/Telegram/WhatsApp/etc.) store message data on their servers.
-    - **You control the footprint**: local models keep prompts on your machine, but channel traffic still goes through the channel's servers.
+    - **Local**: sessions, memory, config, and workspace, on the Gateway host.
+    - **Sent out**: messages go to your model provider and your chat platform. With a local model, only the chat platform sees them.
 
-    Related: [Agent workspace](/concepts/agent-workspace), [Memory](/concepts/memory).
+    For update checks and statistics, see [What does OpenClaw send to the Foundation?](/help/faq/what-is-openclaw#what-does-openclaw-send-to-the-foundation)
 
   </Accordion>
 
   <Accordion title="Where does OpenClaw store its data?">
-    Everything lives under `$OPENCLAW_STATE_DIR` (default: `~/.openclaw`):
+    Under `$OPENCLAW_STATE_DIR` (default: `~/.openclaw`):
 
-    | Path                                                               | Purpose                                                            |
-    | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
-    | `$OPENCLAW_STATE_DIR/openclaw.json`                                 | Main config (JSON5)                                                 |
-    | `$OPENCLAW_STATE_DIR/credentials/oauth.json`                        | Legacy OAuth migration source for `openclaw doctor --fix`           |
-    | `$OPENCLAW_STATE_DIR/state/openclaw.sqlite`                         | Shared SQLite state, including shared auth profiles                 |
-    | `$OPENCLAW_STATE_DIR/secrets.json`                                  | Optional file-backed secret payload for `file` SecretRef providers   |
-    | `$OPENCLAW_STATE_DIR/agents/<agentId>/agent/auth.json`              | Legacy auth migration source for `openclaw doctor --fix`             |
-    | `$OPENCLAW_STATE_DIR/credentials/`                                  | Provider state (for example `whatsapp/<accountId>/creds.json`)      |
-    | `$OPENCLAW_STATE_DIR/agents/`                                       | Per-agent state (agentDir + legacy/archive session artifacts)        |
-    | `$OPENCLAW_STATE_DIR/agents/<agentId>/agent/openclaw-agent.sqlite`  | Per-agent SQLite state, including local auth profiles, sessions, and transcripts |
-    | `$OPENCLAW_STATE_DIR/agents/<agentId>/sessions/`                    | Legacy session migration sources and archive/support artifacts      |
+    | Path                                            | Purpose                                                       |
+    | ----------------------------------------------- | ------------------------------------------------------------- |
+    | `openclaw.json`                                 | Main config (JSON5)                                           |
+    | `state/openclaw.sqlite`                         | Shared state, including shared auth profiles                  |
+    | `agents/<agentId>/agent/openclaw-agent.sqlite`  | One agent's sessions, transcripts, and own auth profiles      |
+    | `credentials/`                                  | Channel logins, such as `whatsapp/<accountId>/creds.json`     |
+    | `secrets.json`                                  | Optional file for `file` SecretRef providers                  |
+    | `skills/`                                       | Skills shared by all agents                                   |
+    | `logs/`                                         | Log files                                                     |
 
-    Legacy single-agent path `~/.openclaw/agent/*` is migrated by `openclaw doctor`.
+    Older installs can also have `auth-profiles.json`, `auth.json`, `credentials/oauth.json`, or `agents/<agentId>/sessions/`. Run `openclaw doctor --fix` to import them.
 
-    Legacy `auth-profiles.json` files are imported by `openclaw doctor --fix`;
-    new logins write SQLite. Agent-local profiles override the shared read-through
-    base. Older installs keep that shared store in the main agent's database until
-    doctor relocates it; see [Auth credential semantics](/auth-credential-semantics#agent-copy-portability).
-
-    Your **workspace** (AGENTS.md, memory files, skills, etc.) is separate, configured via `agents.defaults.workspace` (default: `~/.openclaw/workspace`).
+    The **workspace** holds AGENTS.md, memory files, and the agent's own skills. An agent's own `agents.entries.<agentId>.workspace` takes precedence over `agents.defaults.workspace`.
 
   </Accordion>
 
   <Accordion title="Where should AGENTS.md / SOUL.md / USER.md / MEMORY.md live?">
-    These live in the **agent workspace**, not `~/.openclaw`.
+    In the root of the **agent workspace**. Daily notes go in `memory/YYYY-MM-DD.md`. OpenClaw does not load a lowercase root `memory.md`. If both `memory.md` and `MEMORY.md` exist, `openclaw doctor --fix` can merge them. If you only have `memory.md`, rename it to `MEMORY.md` yourself. On a case-insensitive disk, rename it to a temporary name first, then to `MEMORY.md`.
 
-    - **Workspace (per agent)**: `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, `memory/YYYY-MM-DD.md`. Lowercase root `memory.md` is legacy repair input only; `openclaw doctor --fix` can merge it into `MEMORY.md` when both exist.
-    - **State dir (`~/.openclaw`)**: config, channel/provider state, auth profiles, sessions, logs, shared skills (`~/.openclaw/skills`).
+    On a standard install, the default workspace is `~/.openclaw/workspace`. Onboarding can save that same path in `agents.entries.main.workspace`. When it does, changing `agents.defaults.workspace` leaves `main` in the old folder, even if it's your only agent.
 
-    Default workspace is `~/.openclaw/workspace`, configurable:
+    To point `main` at a different folder, copy any files you want to keep there. On the Gateway host, match the Gateway's `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings if customized. Replace `work` with the Gateway's profile name in every command. Use `--profile default` to select the default profile explicitly.
 
-    ```json5
-    {
-      agents: { defaults: { workspace: "~/.openclaw/workspace" } },
-    }
+    First, run `openclaw --profile work config file`. If the printed path differs from the Gateway's config file, correct the profile or environment before writing.
+
+    ```bash
+    openclaw --profile work config set agents.entries.main.workspace ~/my-workspace
+    openclaw --profile work agents list
     ```
 
-    If the bot "forgets" after a restart, confirm the Gateway uses the same workspace on every launch (remote mode uses the **gateway host's** workspace, not your local laptop).
+    The listing shows the saved path. If `config set` asks you to restart the Gateway, restart it before using the new workspace. With automatic reload disabled, the running Gateway keeps the old path until restart.
 
-    Tip: for durable behavior or preference, ask the bot to **write it into AGENTS.md or MEMORY.md** rather than relying on chat history.
+    If the bot "forgets" after a restart, check that the Gateway uses the same workspace each time. In remote mode, that is the workspace on the **Gateway host**.
 
-    See [Agent workspace](/concepts/agent-workspace) and [Memory](/concepts/memory).
+    See [Agent workspace](/concepts/agent-workspace).
 
   </Accordion>
 
   <Accordion title="Can I make SOUL.md bigger?">
-    Yes. `SOUL.md` is one of the workspace bootstrap files injected into agent context. Default per-file injection limit is `20000` characters; total bootstrap budget across files is `60000` characters.
-
-    Change shared defaults:
+    Yes. By default, each file is cut at `20000` characters, and all startup files together at `60000`. `USER.md` has a fixed 4,000-character cap that these settings cannot raise. To raise the limits for other files:
 
     ```json5
     {
@@ -84,20 +74,14 @@ read_when:
     }
     ```
 
-    Or override one agent under `agents.entries.*.bootstrapMaxChars` / `bootstrapTotalMaxChars`.
-
-    Use `/context` to check raw vs injected sizes and whether truncation happened. Keep `SOUL.md` focused on voice, stance, and personality; put operating rules in `AGENTS.md` and durable facts in memory.
-
-    See [Context](/concepts/context) and [Agent config](/gateway/config-agents).
+    You can also set them for one agent under `agents.entries.*`. Use `/context` to see whether a file was cut. Keep `SOUL.md` about personality, and put rules in `AGENTS.md`.
 
   </Accordion>
 
   <Accordion title="Recommended backup strategy">
-    Put your **agent workspace** in a **private** git repo and back it up somewhere private (for example GitHub private). This captures memory plus AGENTS/SOUL/USER files and lets you restore the assistant's "mind" later.
+    Keep the **workspace** in a **private** git repo. It holds the memory and instruction files.
 
-    Do **not** commit anything under `~/.openclaw` (credentials, sessions, tokens, encrypted secrets payloads). For a full restore, back up the workspace and state directory separately.
-
-    Docs: [Agent workspace](/concepts/agent-workspace).
+    Do **not** commit anything under `~/.openclaw`; it contains credentials and sessions. For a full restore, back up that directory separately and keep it private. See [Agent workspace](/concepts/agent-workspace).
 
   </Accordion>
 
@@ -106,21 +90,19 @@ read_when:
   </Accordion>
 
   <Accordion title="Can agents work outside the workspace?">
-    Yes. The workspace is the **default cwd** and memory anchor, not a hard sandbox. Relative paths resolve inside the workspace; absolute paths can access other host locations unless sandboxing is enabled. For isolation, use [`agents.defaults.sandbox`](/gateway/sandboxing) or per-agent sandbox settings. To make a repo the default working directory, point that agent's `workspace` at the repo root - the OpenClaw repo itself is just source code, so keep the workspace separate unless you intentionally want the agent to work inside it.
+    Yes. The workspace is only the **default folder**. Without a sandbox, an agent can use absolute paths anywhere on the host. To prevent that, use [sandboxing](/gateway/sandboxing).
 
-    ```json5
-    {
-      agents: {
-        defaults: {
-          workspace: "~/path/to/my-repo",
-        },
-      },
-    }
+    To use a repo as the workspace for `main`, match the Gateway's `OPENCLAW_STATE_DIR` and `OPENCLAW_CONFIG_PATH` settings on the Gateway host. Replace `work` with the Gateway's profile name in both commands, using `--profile default` for the default profile.
+
+    Check that `openclaw --profile work config file` prints the Gateway's config path before you write. Follow any restart instructions from `config set`.
+
+    ```bash
+    openclaw --profile work config set agents.entries.main.workspace ~/path/to/my-repo
     ```
 
   </Accordion>
 
   <Accordion title="Remote mode: where is the session store?">
-    Session state is owned by the **gateway host**. In remote mode, the session store you care about is on the remote machine, not your local laptop. See [Session management](/concepts/session).
+    On the **Gateway host**, not on your laptop. See [Session management](/concepts/session).
   </Accordion>
 </AccordionGroup>

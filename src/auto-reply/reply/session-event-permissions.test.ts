@@ -3,16 +3,27 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { expect, it, type TestContext, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
+import {
+  readAdmittedRunOperatorAuthority,
+  readRunExecutionGrant,
+} from "../../agents/admitted-run-context.js";
+import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import * as inProcessGateway from "../../agents/tools/in-process-gateway.js";
+import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   replaceSessionEntry,
   loadSessionEntry,
@@ -24,8 +35,20 @@ import { SessionEntryLifecycleUpsertConflictError } from "../../config/sessions/
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { restartHandlers } from "../../gateway/server-methods/restart.js";
+import { sessionReader } from "../../gateway/server-methods/sessions-keyed-read.test-support.js";
+import {
+  identifiedClient,
+  listSessions,
+  profileSessionEntry,
+  requestContext,
+} from "../../gateway/server-methods/sessions-read-cache.test-support.js";
+import {
+  abortContext,
+  stopSession,
+} from "../../gateway/server-methods/sessions.abort-lifecycle.test-support.js";
 import type { GatewayRequestHandlerOptions } from "../../gateway/server-methods/types.js";
 import { createGatewayHookDispatcher } from "../../gateway/server/hooks.js";
+import { rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import * as restartCoordinator from "../../infra/restart-coordinator.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -35,23 +58,29 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { markPluginRegistryRetired } from "../../plugins/registry-lifecycle.js";
 import {
-  recordSessionStateEventAsync,
+  contextParams,
+  createRuntimeBuilder,
+} from "../../plugins/registry-runtime.channel-ingress.test-support.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  recordSessionHumanDirectMessage,
   registerSessionStateWatch,
 } from "../../sessions/session-state-events.js";
 import { readCursor } from "../../sessions/session-state-events.test-support.js";
+import { enqueueSessionStateNotice } from "../../sessions/session-state-notices.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import * as routedReplies from "./route-reply.js";
-import * as sessionEventHandoff from "./session-event-handoff.js";
-import {
-  captureSessionEventTargetForHost,
-  enqueueSessionEventForHost,
-} from "./session-event-handoff.js";
+import * as handoff from "./session-event-handoff.js";
+import { captureSessionEventTargetForHost } from "./session-event-handoff.js";
 import {
   configureEventState,
   openEventToolHost,
+  recordWatchEvents,
   runEventFixture,
   startEmbeddedTurn,
 } from "./session-event.test-support.js";
@@ -65,7 +94,6 @@ const runIsolatedHook = vi.hoisted(() =>
 // mock-isolation: Replace only the isolated hook model; terminal admission uses the real dispatcher.
 vi.mock("../../cron/isolated-agent.js", () => ({ runCronIsolatedAgentTurn: runIsolatedHook }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
-// Match Gateway startup: activate the real reply runtimes before timing turn authority.
 await Promise.all([
   import("../dispatch.js"),
   import("./get-reply-from-config.runtime.js").then((runtime) =>
@@ -73,35 +101,16 @@ await Promise.all([
   ),
 ]);
 
-type EventReceipt = ReturnType<typeof enqueueSessionEventForHost>;
+type EventReceipt = ReturnType<typeof handoff.enqueueSessionEventForHost>;
 function observeEnqueue(source: string | undefined, onReceipt: (receipt: EventReceipt) => void) {
-  const enqueue = sessionEventHandoff.enqueueSessionEventForHost;
-  return vi
-    .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
-    .mockImplementation((text, options) => {
-      const receipt = enqueue(text, options);
-      if (source === undefined || options.source === source) {
-        onReceipt(receipt);
-      }
-      return receipt;
-    });
-}
-
-async function recordWatchEvents(child: string, sessionId: string) {
-  const input = {
-    sessionKey: child,
-    sessionId,
-    agentId: "main",
-    kind: "human_direct_message" as const,
-    actorType: "human" as const,
-    summary: "Other actor changed the watched session",
-    watcherSessionKeys: [],
-  };
-  return {
-    child,
-    frozen: expectDefined(await recordSessionStateEventAsync(input), "frozen event"),
-    newer: expectDefined(await recordSessionStateEventAsync(input), "newer event"),
-  };
+  const enqueue = handoff.enqueueSessionEventForHost;
+  return vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation((text, options) => {
+    const receipt = enqueue(text, options);
+    if (source === undefined || options.source === source) {
+      onReceipt(receipt);
+    }
+    return receipt;
+  });
 }
 
 async function enqueueGuardedCliWatchdog(params: {
@@ -116,7 +125,7 @@ async function enqueueGuardedCliWatchdog(params: {
   const { prepareCliRunContext } = await import("../../agents/cli-runner/prepare.js");
   const { runPreparedCliAgent } = await import("../../agents/cli-runner.js");
   const processSupervisor = await import("../../process/supervisor/index.js");
-  const { resolveSessionFilePathCore, resolveSessionFilePathOptions, resolveSessionStorePathCore } =
+  const { resolveSessionFilePathCore, resolveSessionFilePathOptions } =
     await import("../../config/sessions/paths.js");
   const sessionTarget = {
     agentId: "main",
@@ -145,7 +154,7 @@ async function enqueueGuardedCliWatchdog(params: {
       },
     ],
   });
-  let receipt: ReturnType<typeof enqueueSessionEventForHost> | undefined;
+  let receipt: EventReceipt | undefined;
   const observer = observeEnqueue(undefined, (value) => {
     receipt = value;
   });
@@ -220,7 +229,7 @@ it.for([
       const scope = { agentId: "main", sessionKey: "agent:main:event-refusal" };
       await replaceSessionEntry(scope, { sessionId: "event-refusal", updatedAt: 1, ...entry });
       runEmbeddedAgentMock.mockReset();
-      const receipt = enqueueSessionEventForHost("Resume interrupted work", {
+      const receipt = handoff.enqueueSessionEventForHost("Resume interrupted work", {
         ...scope,
         source: "restart",
         abortSignal: signal,
@@ -265,10 +274,10 @@ it.for([
       skip("Windows cannot replace an open database file");
     }
     await runEventFixture("session-event-permissions", onTestFinished, async (state) => {
-      const channelDowngrade = change === "retained-channel-config-downgrade";
+      const configDowngrade = change.endsWith("config-downgrade");
       const config = await configureEventState(state, {
         tools: { profile: "coding", codeMode: false, toolSearch: false },
-        ...(channelDowngrade
+        ...(change === "retained-channel-config-downgrade"
           ? { channels: { discord: { enabled: true, actions: { stickers: true } } } }
           : {}),
       });
@@ -332,7 +341,7 @@ it.for([
           const { tools, close } = await openEventToolHost(params, "ordinary reply admission");
           let restoreDatabase: (() => void) | undefined;
           try {
-            observedMode = params.permissionMode;
+            observedMode = readRunExecutionGrant(params)?.permissionMode;
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -384,7 +393,7 @@ it.for([
                   fsSync.renameSync(database.path, foreignPath);
                   fsSync.renameSync(originalPath, database.path);
                 };
-              } else if (channelDowngrade) {
+              } else if (change === "retained-channel-config-downgrade") {
                 setRuntimeConfigSnapshot({
                   ...config,
                   channels: { discord: { enabled: true, actions: { stickers: false } } },
@@ -413,7 +422,13 @@ it.for([
                 if (!retainedDowngrade) {
                   throw error;
                 }
-                expect(String(error)).toMatch(/authority|permission|active|configuration changed/i);
+                if (change === "retained-database-replacement") {
+                  expect(error).toMatchObject({ code: "SESSION_DELIVERY_GENERATION_UNAVAILABLE" });
+                } else {
+                  expect(String(error)).toMatch(
+                    /authority|permission|active|configuration changed/i,
+                  );
+                }
                 retainedWriteRejected = true;
               }
             }
@@ -447,8 +462,8 @@ it.for([
                 return result;
               })
           : undefined;
-      let outcome: Awaited<ReturnType<typeof enqueueSessionEventForHost>["settled"]>;
-      let accepted: Awaited<ReturnType<typeof enqueueSessionEventForHost>["accepted"]>;
+      let outcome: Awaited<EventReceipt["settled"]>;
+      let accepted: Awaited<EventReceipt["accepted"]>;
       const route = toolOnly
         ? vi
             .spyOn(routedReplies, "routePreparedReply")
@@ -472,7 +487,7 @@ it.for([
                 entry: expectDefined(loadSessionEntry(scope), "full-permission destination"),
                 signal,
               })
-            : enqueueSessionEventForHost(text, {
+            : handoff.enqueueSessionEventForHost(text, {
                 ...scope,
                 source: fresh ? "plugin" : "exec",
                 abortSignal: AbortSignal.any([signal, cancellation.signal]),
@@ -537,7 +552,7 @@ it.for([
       expect(accepted).toEqual({ ok: true });
       const evidence = JSON.stringify(outcome);
       expect(await fs.readFile(filePath, "utf8"), evidence).toBe(
-        change === "new-session" || remapped || toolOnly || unrelatedConfig
+        change === "new-session" || remapped || toolOnly || unrelatedConfig || configDowngrade
           ? "completed\n"
           : "original\n",
       );
@@ -556,7 +571,7 @@ it.for([
       expect(attempted, evidence).toBe(
         change === "new-session" || retainedDowngrade || remapped || toolOnly || unrelatedConfig,
       );
-      expect(retainedWriteRejected).toBe(retainedDowngrade);
+      expect(retainedWriteRejected).toBe(retainedDowngrade && !configDowngrade);
       if (change === "new-session") {
         expect(loadSessionEntry(scope)?.sessionId).toBe(target.sessionId);
       } else {
@@ -574,6 +589,411 @@ it.for([
   },
 );
 
+function noticeGateway(config: OpenClawConfig) {
+  const context = requestContext(config);
+  Object.assign(context, abortContext(), { getRuntimeConfig: () => config });
+  context.resolveGatewayContext = () => context;
+  context.broadcastToConnIds = vi.fn();
+  return context;
+}
+
+const watcher = { agentId: "main", sessionKey: "agent:main:notice-watcher" };
+const watched = "agent:main:watched";
+
+async function flushNotices(signal: AbortSignal, produce: () => unknown, pending?: () => unknown) {
+  const captureTarget = handoff.captureSessionEventTargetForHost;
+  using capture = vi
+    .spyOn(handoff, "captureSessionEventTargetForHost")
+    .mockImplementationOnce((...args) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      return captureTarget(...args);
+    });
+  const enqueued = createDeferred<EventReceipt>();
+  using observer = observeEnqueue("session_state", enqueued.resolve);
+  const captures = () =>
+    capture.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
+  try {
+    await produce();
+    expect(capture).toHaveBeenCalled();
+    await Promise.all(captures());
+    signal.throwIfAborted();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(observer).not.toHaveBeenCalled();
+    await pending?.();
+    vi.advanceTimersByTime(1);
+    vi.useRealTimers();
+    return await withinTest(enqueued.promise, signal);
+  } finally {
+    await Promise.allSettled(captures());
+    vi.useRealTimers();
+  }
+}
+
+function produceNotice(config: OpenClawConfig, targetSessionKey = watched) {
+  enqueueSessionStateNotice({
+    watcherSessionKey: watcher.sessionKey,
+    watcherStorePath: resolveSessionStorePathCore(config.session?.store, {
+      agentId: watcher.agentId,
+    }),
+    targetSessionKey,
+    lastSeenSequence: 1,
+  });
+}
+
+async function withWatcher(
+  policy: OpenClawConfig,
+  onTestFinished: TestContext["onTestFinished"],
+  run: (config: OpenClawConfig, profileId: string) => Promise<void>,
+) {
+  const work = withOpenClawTestState(
+    { label: "notice-watcher", env: { OPENCLAW_TEST_FAST: "0" }, prepareProfileCatalog: true },
+    async (state) => {
+      const config = await configureEventState(state, {
+        ...policy,
+        tools: {
+          allow: ["read", "dashboard", "gateway", "sessions_create", "sessions_send"],
+          codeMode: false,
+          toolSearch: false,
+        },
+      });
+      const profileId = ensureProfileForEmail("watcher@example.test").id;
+      const endedAt = Date.now() - 10_000;
+      await replaceSessionEntry(watcher, {
+        ...profileSessionEntry("notice-watcher", endedAt, profileId),
+        endedAt,
+        status: "failed",
+        permissionMode: "full",
+      });
+      try {
+        await run(config, profileId);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    },
+  );
+  onTestFinished(async () => {
+    await Promise.allSettled([work]);
+  });
+  await work;
+}
+
+function silentNoticeReply() {
+  const { terminalReply } = prepareAgentRunTerminalReply({ rawText: "NO_REPLY" });
+  return { payloads: [], meta: { durationMs: 1, terminalReply } };
+}
+
+async function checkNoticeAuthority(
+  params: RunEmbeddedAgentParams,
+  context: ReturnType<typeof noticeGateway>,
+) {
+  const { admittedRunContext, tools, close } = await openEventToolHost(params, "notice admission", {
+    includeOpenClawTools: true,
+  });
+  try {
+    expect.soft(readAdmittedRunOperatorAuthority(admittedRunContext)).toBeUndefined();
+    expect.soft(params.senderIsOwner).toBe(false);
+    expect
+      .soft(tools.map((tool) => tool.name).toSorted())
+      .toEqual(["dashboard", "gateway", "read", "sessions_create", "sessions_send", "skills_read"]);
+    const tool = (name: string) =>
+      expectDefined(
+        tools.find((t) => t.name === name),
+        name,
+      );
+    for (const name of ["sessions_create", "sessions_send"]) {
+      expect.soft(tool(name).parameters).toHaveProperty("properties.user");
+      expect.soft(tool(name).description).not.toContain("as the owner");
+    }
+    await expect
+      .soft(tool("dashboard").execute("show", { action: "focus_tab", tabId: "main" }))
+      .rejects.toThrow("dashboard command unavailable outside gateway runtime");
+    expect.soft(context.broadcastToConnIds).not.toHaveBeenCalled();
+    using dispatch = vi
+      .spyOn(inProcessGateway, "callInProcessGatewayTool")
+      .mockRejectedValue(new Error("unexpected dispatch"));
+    await expect
+      .soft(tool("gateway").execute("owner-only", { action: "restart" }))
+      .resolves.toMatchObject({ details: { gated: true } });
+    expect.soft(dispatch).not.toHaveBeenCalled();
+  } finally {
+    close();
+  }
+}
+
+const scenarios = [
+  "failed",
+  "retired",
+  "two owners",
+  "same target",
+  "late owners",
+  "stop",
+  "followup",
+  "acknowledged",
+] as const;
+
+it.for(scenarios)("watch notice visibility: %s", async (scenario, { signal, onTestFinished }) => {
+  await withWatcher(rolePolicyConfig(), onTestFinished, async (config, profileId) => {
+    const key = watcher.sessionKey;
+    const client = identifiedClient(profileId);
+    const owner = noticeGateway(config);
+    const other = noticeGateway(config);
+    const sameTarget = scenario === "same target";
+    const lateOwners = scenario === "late owners";
+    const recordsChanges = sameTarget || lateOwners || scenario === "acknowledged";
+    const second =
+      scenario === "two owners" || sameTarget || lateOwners ? noticeGateway(config) : undefined;
+    let turn = 0;
+    const check = async (running: boolean) => {
+      if (running) {
+        turn++;
+      }
+      for (const context of second ? [owner, second, other] : [owner, other]) {
+        const { sessions } = await listSessions({
+          context,
+          client,
+          request: { agentId: "main" },
+        });
+        const expected =
+          running && context !== other
+            ? { key, hasActiveRun: true, status: "running" }
+            : {
+                key,
+                hasActiveRun: false,
+                activeRunIds: [],
+                status: expect.not.stringMatching(/^running$/u),
+              };
+        const role = context === owner ? "first" : context === other ? "other" : "second";
+        const phase = running ? "turn " + turn : "idle";
+        expect
+          .soft(
+            sessions.find((row) => row.key === key),
+            role + " list " + phase,
+          )
+          .toMatchObject(expected);
+        expect
+          .soft(await sessionReader(context, client, key)(), role + " describe " + phase)
+          .toMatchObject({ session: expected });
+      }
+    };
+    const started = createDeferred<AbortSignal>();
+    const release = createDeferred();
+    const active = vi.fn(() => check(true));
+    runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+      if (second) {
+        await checkNoticeAuthority(params, second);
+      } else {
+        await startEmbeddedTurn(params, "watch turn");
+      }
+      if (params.prompt.includes("First admitted work")) {
+        started.resolve(expectDefined(params.abortSignal, "first signal"));
+        await release.promise;
+        return { payloads: [{ text: "Observed" }], meta: { durationMs: 1 } };
+      }
+      await active();
+      if (scenario === "failed") {
+        throw new Error("notice inference failed");
+      }
+      if (scenario === "stop") {
+        const abort = expectDefined(params.abortSignal, "notice signal");
+        started.resolve(abort);
+        abort.addEventListener("abort", () => release.resolve(), { once: true });
+        await release.promise;
+      }
+      return silentNoticeReply();
+    });
+    let first: EventReceipt | undefined;
+    const pending: EventReceipt[] = [];
+    const waitForStart = (receipt: EventReceipt) =>
+      withinTest(
+        awaitGateBeforeSettlement(started.promise, receipt.settled, "turn settled before start"),
+        signal,
+      );
+    try {
+      if (scenario === "followup" || lateOwners) {
+        first = handoff.enqueueSessionEventForHost("First admitted work", {
+          ...watcher,
+          source: "task",
+          deliver: false,
+          abortSignal: signal,
+        });
+        pending.push(first);
+        await waitForStart(first);
+      }
+      if (recordsChanges) {
+        expect(
+          await registerSessionStateWatch({ watcherSessionKey: key, targetSessionKey: watched }),
+        ).toBe(true);
+      }
+      let retire: (() => void) | undefined;
+      let resolver = owner.resolveGatewayContext;
+      if (scenario === "retired") {
+        const channel = createRuntimeBuilder({
+          origin: "bundled",
+          gatewayContextResolver: resolver,
+        });
+        const ingress = await channel.resolveIngress("person-a");
+        const ctx = channel.buildContext(contextParams({ ingress }));
+        const scoped = expectDefined(
+          readChannelContextGatewayContextResolver(ctx),
+          "channel resolver",
+        );
+        resolver = scoped;
+        expect(scoped()).toBe(owner);
+        retire = () => {
+          markPluginRegistryRetired(channel.registryBuilder.registry);
+          expect(scoped()).toBeUndefined();
+        };
+      }
+      let firstSequence: number | undefined;
+      const recordChange = () =>
+        recordSessionHumanDirectMessage({
+          sessionKey: watched,
+          agentId: "main",
+          actor: { actorType: "human" },
+        });
+      const produce = async () => {
+        if (lateOwners) {
+          firstSequence = expectDefined(await recordChange(), "initial change").sequence;
+          return;
+        }
+        await withPluginRuntimeGatewayContextResolver(resolver, async () => {
+          if (recordsChanges) {
+            firstSequence = (await recordWatchEvents(watched, "watched")).frozen.sequence;
+          } else {
+            produceNotice(config);
+          }
+        });
+        if (second) {
+          await withPluginRuntimeGatewayContextResolver(second.resolveGatewayContext, async () => {
+            if (sameTarget) {
+              await recordWatchEvents(watched, "watched");
+            } else {
+              produceNotice(config, "agent:main:second");
+            }
+          });
+        }
+      };
+      const receipt = await flushNotices(signal, produce, () => {
+        retire?.();
+        return check(false);
+      });
+      pending.push(receipt);
+      if (first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      }
+      if (lateOwners) {
+        for (const gateway of [owner, expectDefined(second, "second gateway")]) {
+          const change = await withPluginRuntimeGatewayContextResolver(
+            gateway.resolveGatewayContext,
+            recordChange,
+          );
+          expect(change).toBeDefined();
+        }
+        expect(active).not.toHaveBeenCalled();
+        expect(peekSystemEventEntries(key)).toMatchObject([{ id: receipt.id }]);
+      }
+      const completePrecedingTurn = async () => {
+        if (first) {
+          expect(active).not.toHaveBeenCalled();
+          release.resolve();
+          const preceding = await first.settled;
+          expect(preceding, preceding.error).toMatchObject({ status: "completed" });
+        }
+        return receipt.settled;
+      };
+      const followup = recordsChanges
+        ? await flushNotices(signal, completePrecedingTurn, () => check(false))
+        : undefined;
+      if (followup) {
+        pending.push(followup);
+      }
+      if (!first) {
+        await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      } else if (!followup) {
+        await completePrecedingTurn();
+      }
+      if (scenario === "stop") {
+        const abort = await waitForStart(receipt);
+        const stop = async (context: typeof owner) => {
+          const respond = vi.fn();
+          const admin = { connect: { scopes: ["operator.admin"] } };
+          await stopSession(key, respond, context, {}, admin);
+          expect(respond.mock.calls[0]?.[0]).toBe(true);
+          return respond.mock.calls[0]?.[1];
+        };
+        await stop(other);
+        expect(abort.aborted).toBe(false);
+        await check(true);
+        expect.soft(await stop(owner)).toMatchObject({ status: "aborted" });
+        expect.soft(abort.aborted).toBe(true);
+        release.resolve();
+      }
+      const result = await withinTest(receipt.settled, signal);
+      expect(result, result.error).toMatchObject({
+        status: scenario === "failed" ? "failed" : scenario === "stop" ? "cancelled" : "completed",
+        executionStarted: true,
+      });
+      if (followup) {
+        await expect(followup.settled).resolves.toMatchObject({
+          status: "completed",
+          executionStarted: true,
+        });
+        expect(runEmbeddedAgentMock.mock.calls.at(-1)?.[0].prompt).toContain(
+          `changesSince ${firstSequence}`,
+        );
+      }
+      if (lateOwners) {
+        expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(3);
+      }
+      expect(active).toHaveResolvedTimes(followup ? 2 : 1);
+      await check(false);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(pending.map((notice) => notice.settled));
+    }
+  });
+});
+
+it.for(["owner rights", "restricted"] as const)(
+  "watch notice authority: %s",
+  async (kind, { signal, onTestFinished }) => {
+    const policy: OpenClawConfig = {
+      gateway: {
+        roles: {
+          default: "operator",
+          definitions: {
+            operator: {
+              agents: kind === "restricted" ? ["other"] : "*",
+              sessions: { others: "write" },
+              scopes: ["operator.admin", "operator.read", "operator.write"],
+            },
+          },
+        },
+      },
+    };
+    await withWatcher(policy, onTestFinished, async (config) => {
+      const context = noticeGateway(config);
+      if (kind === "owner rights") {
+        context.startupRequiredAgentId = "main";
+        context.isSessionOrchestrator = (id) => id === "main";
+      }
+      runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
+        await checkNoticeAuthority(params, context);
+        return silentNoticeReply();
+      });
+      const receipt = await flushNotices(signal, () =>
+        withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+          produceNotice(config),
+        ),
+      );
+      const result = await withinTest(receipt.settled, signal);
+      expect(result, result.error).toMatchObject({ status: "completed", executionStarted: true });
+      expect(runEmbeddedAgentMock).toHaveResolvedTimes(1);
+    });
+  },
+);
+
 it.for([
   { watchCount: 1, cancellation: "none" },
   { watchCount: 2, cancellation: "none" },
@@ -586,9 +1006,16 @@ it.for([
     await withOpenClawTestState(
       { label: "session-event-notice-adoption", env: { OPENCLAW_TEST_FAST: "0" } },
       async (state) => {
-        await configureEventState(state, {
+        const config = await configureEventState(state, {
           messages: { queue: { cap: watchCount, drop: "new" } },
         });
+        const record = (key: string, id: string) => {
+          const gateway = requestContext(config);
+          gateway.resolveGatewayContext = () => gateway;
+          return withPluginRuntimeGatewayContextResolver(gateway.resolveGatewayContext, () =>
+            recordWatchEvents(key, id),
+          );
+        };
         const scope = { agentId: "main", sessionKey: "agent:main:notice-watcher" };
         await replaceSessionEntry(scope, {
           sessionId: "notice-watcher",
@@ -619,10 +1046,16 @@ it.for([
               firstStarted.resolve();
               await releaseFirst.promise;
             }
-            return { payloads: [{ text: "Observed" }], meta: { durationMs: 1 } };
+            const prepared = prepareAgentRunTerminalReply({
+              rawText: starts.length === 2 && watchCount === 1 ? "NO_REPLY" : "Observed",
+            });
+            return {
+              payloads: prepared.text ? [{ text: prepared.text }] : [],
+              meta: { durationMs: 1, terminalReply: prepared.terminalReply },
+            };
           });
         const target = await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey);
-        const first = enqueueSessionEventForHost("First admitted work", {
+        const first = handoff.enqueueSessionEventForHost("First admitted work", {
           ...scope,
           source: "task",
           expectedTarget: target,
@@ -634,9 +1067,9 @@ it.for([
         const enqueued = createDeferred();
         const notices: EventReceipt[] = [];
         let captures = 0;
-        const capture = sessionEventHandoff.captureSessionEventTargetForHost;
+        const capture = handoff.captureSessionEventTargetForHost;
         const captureSpy = vi
-          .spyOn(sessionEventHandoff, "captureSessionEventTargetForHost")
+          .spyOn(handoff, "captureSessionEventTargetForHost")
           .mockImplementation(async (...args) => {
             const result = await capture(...args);
             if (++captures === 1) {
@@ -647,16 +1080,15 @@ it.for([
             }
             return result;
           });
-        const enqueueSpy = observeEnqueue("session", (receipt) => {
+        const enqueueSpy = observeEnqueue("session_state", (receipt) => {
           notices.push(receipt);
           enqueued.resolve();
         });
         try {
           await expect(first.accepted).resolves.toEqual({ ok: true });
           await withinTest(firstStarted.promise, signal);
-          // Advance notice timers without moving mailbox enqueue timestamps into the future.
           vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-          const observed = [await recordWatchEvents(child, "notice-child")];
+          const observed = [await record(child, "notice-child")];
           const assertCursor = (notice: (typeof observed)[number], consumed = false) => {
             expect(
               readCursor(
@@ -673,7 +1105,7 @@ it.for([
           if (watchCount === 2) {
             await withinTest(firstNoticeCaptured.promise, signal);
             await updateSessionEntry(scope, () => ({ permissionMode: "read-only" }));
-            observed.push(await recordWatchEvents(sibling, "notice-sibling"));
+            observed.push(await record(sibling, "notice-sibling"));
           }
           await withinTest(captured.promise, signal);
           await updateSessionEntry(scope, () => ({ permissionMode: "full" }));
@@ -706,7 +1138,7 @@ it.for([
               }),
               "retained overflow occurrence",
             );
-            const rejected = enqueueSessionEventForHost(retainedOverflow.text, {
+            const rejected = handoff.enqueueSessionEventForHost(retainedOverflow.text, {
               ...scope,
               source: "hook",
               expectedTarget: target,
@@ -723,7 +1155,6 @@ it.for([
             );
           }
           observed.forEach((notice) => assertCursor(notice));
-          // Subsequent queue execution uses real time; only the notice coalescing window was advanced.
           vi.useRealTimers();
           releaseFirst.resolve();
           await expect(first.settled).resolves.toMatchObject({ status: "completed" });
@@ -732,13 +1163,17 @@ it.for([
             expect(outcome, outcome.error).toMatchObject({
               status: "completed",
               executionStarted: true,
+              ...(watchCount === 1 ? { deliverySuppressionReason: "silent" } : {}),
             });
           }
           expect(starts).toHaveLength(cancelledBatch ? 1 : 2);
           if (!cancelledBatch) {
-            expect(runEmbeddedAgentMock.mock.calls[1]?.[0].permissionMode).toBe(
-              watchCount === 2 ? "read-only" : "full",
+            expect(runEmbeddedAgentMock.mock.calls[1]?.[0].terminalReplyExpectation).toBe(
+              "optional",
             );
+            expect(
+              readRunExecutionGrant(runEmbeddedAgentMock.mock.calls[1]?.[0] ?? {})?.permissionMode,
+            ).toBe(watchCount === 2 ? "read-only" : "full");
           }
           expect(starts[0]).toContain("First admitted work");
           for (const noticeState of observed) {
@@ -847,10 +1282,10 @@ const ownerRequesterOutcomes = {
   owner: { owner: true, restart: { ok: true }, requester: "456", scheduled: 1 },
   guest: { owner: false, restart: { gated: true }, requester: undefined, scheduled: 0 },
   "revoked-before-admission": { owner: false, restart: { gated: true }, scheduled: 0 },
-  // Revoking publishes config, which retires the admitted turn's tool host before the call.
   "revoked-after-admission": {
     owner: true,
-    restart: "agent harness host capability is no longer active",
+    requester: "456",
+    restart: "Gateway maintenance requires a current owner principal.",
     scheduled: 0,
   },
 };
@@ -867,7 +1302,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         setRuntimeConfigSnapshot({ ...config, commands: { ownerAllowFrom: ["789"] } });
       const scope = { agentId: "main", sessionKey: "agent:main:owner-requester" };
       await replaceSessionEntry(scope, { sessionId: "owner-requester", updatedAt: Date.now() });
-      // The host-owned exec caller supplies the requester; the producer only asks to retain it.
       const senderId = requester === "guest" ? "789" : "456";
       const target = await withGatewayToolCallerIdentity(
         { ...scope, requesterOrigin: { ...scope, messageProvider: "telegram", senderId } },
@@ -879,8 +1313,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       if (requester === "revoked-before-admission") {
         revoke();
       }
-      // Only the Gateway transport and final scheduler are stubbed; the real restart handler
-      // still rechecks the projected requester against current config.
       const scheduled = vi
         .spyOn(restartCoordinator, "scheduleSafeGatewayRestart")
         .mockReturnValue({ ok: true } as never);
@@ -892,6 +1324,7 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
         .mockImplementation(async (method, params) => {
           let response: unknown;
           await restartHandlers[method]!({
+            req: { type: "req", id: "owner-only-restart", method, params },
             params,
             context: { getRuntimeConfig: () => getRuntimeConfigSnapshot()! },
             respond: (ok, value, error) => {
@@ -909,7 +1342,6 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
       let senderIsOwner: boolean | undefined;
       let restart: unknown;
       runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
-        // The turn's assembled surface owns the owner-only gate for the model's call.
         const { tools, close } = await openEventToolHost(params, "completion admission", {
           includeOpenClawTools: true,
         });
@@ -927,7 +1359,7 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
           .finally(close);
         return { payloads: [{ text: "Completion observed" }], meta: { durationMs: 1 } };
       });
-      const receipt = enqueueSessionEventForHost("Background command finished.", {
+      const receipt = handoff.enqueueSessionEventForHost("Background command finished.", {
         ...scope,
         source: "exec",
         expectedTarget: target,
@@ -943,6 +1375,121 @@ it.for(Object.keys(ownerRequesterOutcomes) as Array<keyof typeof ownerRequesterO
           ?.requester?.senderId,
         scheduled: scheduled.mock.calls.length,
       }).toEqual(ownerRequesterOutcomes[requester]);
+    });
+  },
+);
+
+it.for([
+  { change: "same-session", writes: true },
+  { change: "restricted-sender", writes: false },
+  { change: "cross-session", writes: false },
+  { change: "revoked-before-write", writes: false },
+] as const)(
+  "bounds a same-session background completion's final effects: $change",
+  async ({ change, writes }, { signal, onTestFinished }) => {
+    await runEventFixture("session-event-scoped-effects", onTestFinished, async (state) => {
+      const config = await configureEventState(state, {
+        tools: { profile: "coding", codeMode: false, toolSearch: false },
+      });
+      await fs.mkdir(state.workspaceDir, { recursive: true });
+      const filePath = path.join(state.workspaceDir, "completion.txt");
+      await fs.writeFile(filePath, "original\n");
+      const scope = { agentId: "main", sessionKey: "agent:main:scoped-effects" };
+      const setMode = async (permissionMode: SessionEntry["permissionMode"]) =>
+        replaceSessionEntry(scope, {
+          sessionId: "scoped-effects",
+          lifecycleRevision: "same-generation",
+          updatedAt: Date.now(),
+          sessionStartedAt: Date.now(),
+          permissionMode,
+        });
+      await setMode("full");
+      const target = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: change === "cross-session" ? "agent:main:other-owner" : scope.sessionKey,
+          sessionEventToolsAllow: ["read"],
+          ...(change === "restricted-sender" ? {} : { sessionEventToolsAllowSessionScoped: true }),
+          receiptAuthority: () => true,
+        },
+        () => captureSessionEventTargetForHost(scope.agentId, scope.sessionKey),
+      );
+      let writeOffered = false;
+      let writeRejected = false;
+      runEmbeddedAgentMock
+        .mockReset()
+        .mockImplementation(async (params: RunEmbeddedAgentParams) => {
+          const { tools, close } = await openEventToolHost(params, "ordinary reply admission");
+          try {
+            const write = tools.find((tool) => tool.name === "write");
+            writeOffered = write !== undefined;
+            if (change === "revoked-before-write") {
+              await setMode("read-only");
+            }
+            if (write) {
+              await write.execute("write-completion", { path: filePath, content: "completed\n" });
+            }
+          } catch (error) {
+            expect(String(error)).toMatch(/authority|permission|active|configuration changed/i);
+            writeRejected = true;
+          } finally {
+            close();
+          }
+          return { payloads: [{ text: "Completion observed" }], meta: { durationMs: 1 } };
+        });
+      const receipt = handoff.enqueueSessionEventForHost("Process the event; record the result.", {
+        ...scope,
+        source: "exec",
+        abortSignal: signal,
+        expectedTarget: target,
+        deliver: false,
+      });
+      await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      await receipt.settled;
+      expect(config.tools?.profile).toBe("coding");
+      expect({ writeOffered, writeRejected }).toEqual({
+        writeOffered: change === "revoked-before-write" || writes,
+        writeRejected: change === "revoked-before-write",
+      });
+      expect(await fs.readFile(filePath, "utf8")).toBe(writes ? "completed\n" : "original\n");
+    });
+  },
+);
+
+it.for([
+  { permissionCeiling: "read-only", expected: "read-only" },
+  { permissionCeiling: undefined, expected: undefined },
+] as const)(
+  "keeps the turn settings saved with an event: $permissionCeiling",
+  async ({ permissionCeiling, expected }, { signal, onTestFinished }) => {
+    await runEventFixture("session-event-permission-ceiling", onTestFinished, async (state) => {
+      await configureEventState(state);
+      const scope = { agentId: "main", sessionKey: "agent:main:permission-ceiling" };
+      await replaceSessionEntry(scope, {
+        sessionId: "permission-ceiling",
+        updatedAt: Date.now(),
+        sessionStartedAt: Date.now(),
+      });
+      const grants: ReturnType<typeof readRunExecutionGrant>[] = [];
+      runEmbeddedAgentMock
+        .mockReset()
+        .mockImplementation(async (params: RunEmbeddedAgentParams) => {
+          await startEmbeddedTurn(params, "ceiling reply admission");
+          grants.push(readRunExecutionGrant(params));
+          return { payloads: [{ text: "Done" }], meta: { durationMs: 1 } };
+        });
+      const receipt = handoff.enqueueSessionEventForHost("Continue the work.", {
+        ...scope,
+        source: "exec",
+        abortSignal: signal,
+        expectedTarget: await captureSessionEventTargetForHost(scope.agentId, scope.sessionKey, {
+          permissionCeiling,
+        }),
+        deliver: false,
+      });
+      await expect(receipt.accepted).resolves.toEqual({ ok: true });
+      await receipt.settled;
+      expect(grants.map((grant) => grant?.permissionCeiling)).toEqual([expected]);
     });
   },
 );

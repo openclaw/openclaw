@@ -21,7 +21,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Each test gets one document-owned account module and an isolated browser storage owner.
 async function browser(initial = true) {
   vi.resetModules();
   const entries = new Map<string, string>(initial ? [[ACCOUNT, JSON.stringify(signedIn)]] : []);
@@ -134,7 +133,7 @@ it("another tab's sign-out clears the projection and fences an in-flight popup",
   });
   storage.removeItem(ACCOUNT);
   storage.setItem(EPOCH, "other-tab-signout");
-  expect(account.openClawIdAccount()).toBeNull(); // Frozen tab has not received its event yet.
+  expect(account.openClawIdAccount()).toBeNull();
   documentWindow.dispatchEvent(
     new StorageEvent("storage", { key: EPOCH, newValue: "other-tab-signout" }),
   );
@@ -176,6 +175,63 @@ it("clears local account even with malformed issuer metadata and no secure-conte
     message: expect.stringContaining("could not finish"),
   });
 });
+
+it.each([false, true])(
+  "completes native sign-in in the app without a browser popup (cancelled=%s)",
+  async (cancelled) => {
+    const { account, documentWindow, storage } = await browser(false);
+    const authorizationUrl = "https://id.example.test/authorize?state=native-state";
+    const postMessage = vi.fn(async () => {
+      if (cancelled) {
+        throw new Error("Sign-in was cancelled.");
+      }
+      return { state: "native-state", code: "native-code", error: null };
+    });
+    Object.assign(documentWindow, {
+      webkit: { messageHandlers: { openclawIdSignIn: { postMessage } } },
+    });
+    const open = vi.spyOn(window, "open");
+    const request = vi.fn(async (_method: string, params: { action: string }) =>
+      params.action === "account_begin"
+        ? { authorizationUrl, state: "native-state" }
+        : { account: signedIn, idToken: signedIn.idToken },
+    );
+    vi.useFakeTimers();
+    Object.assign(documentWindow, { setTimeout, clearTimeout });
+    try {
+      const pending = account
+        .signInWithOpenClawId({
+          client: { request } as unknown as GatewayBrowserClient,
+          basePath: "",
+        })
+        .then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }),
+        );
+      await Promise.resolve();
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ authorizationUrl });
+      expect(open).not.toHaveBeenCalled();
+      if (cancelled) {
+        expect(result).toEqual({ error: "Sign-in was cancelled." });
+        expect(account.openClawIdAccount()).toBeNull();
+        expect(request).toHaveBeenCalledTimes(1);
+      } else {
+        expect(result).toEqual({ value: signedIn });
+        expect(account.openClawIdAccount()).toEqual(signedIn);
+        expect(JSON.parse(storage.getItem(ACCOUNT)!)).toEqual(signedIn);
+        expect(request).toHaveBeenLastCalledWith("openclawId.authority", {
+          action: "account_complete",
+          state: "native-state",
+          code: "native-code",
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("rejects retained and delayed Make reachable link-code requests after another tab signs out", async () => {
   const { account, storage } = await browser();

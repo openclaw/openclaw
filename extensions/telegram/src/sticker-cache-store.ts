@@ -65,7 +65,6 @@ export async function cacheSticker(sticker: CachedSticker): Promise<void> {
 }
 
 export async function searchStickers(query: string, limit = 10): Promise<CachedSticker[]> {
-  // Canonical forms compare equal here; cached sticker records keep their original text.
   const queryLower = normalizeLowercaseStringOrEmpty(query).normalize("NFC");
   const queryWords = queryLower.split(/\s+/).filter(Boolean);
   const results: Array<{ sticker: CachedSticker; score: number }> = [];

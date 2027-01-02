@@ -17,7 +17,6 @@ const OTHER_THREAD_ID = "998877665544332211";
 describe("DiscordThreadDeleteListener session-store integration", () => {
   it("deletes matching sessions from every configured agent store", async () => {
     await withStateDirEnv("openclaw-discord-thread-delete-", async ({ tempRoot, stateDir }) => {
-      // macOS exposes os.tmpdir() through /var while SQLite resolves /private/var.
       await withEnvAsync({ OPENCLAW_STATE_DIR: await fs.realpath(stateDir) }, async () => {
         const cfg = {
           session: { store: path.join(await fs.realpath(tempRoot), "shared", "sessions.json") },

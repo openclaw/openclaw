@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# Keep the seeded set across update/Doctor phases: requested plugins may be absent
-# from a historical package, while seeded shared state must survive its replacement.
+
+
 seeded_plugin_dependency_ids=()
 
 plugin_deps_cleanup_enabled() {

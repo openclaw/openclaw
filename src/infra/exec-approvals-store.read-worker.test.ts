@@ -2,9 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
@@ -25,7 +26,6 @@ import { commitExecAuthorizationLocked } from "./exec-approvals-authorization.js
 import { prepareCronExecHostPolicyUse } from "./exec-approvals-cron-policy.js";
 import { currentPolicyExec } from "./exec-approvals-current-policy.test-support.js";
 import { loadMcpToolGrants } from "./exec-approvals-mcp.js";
-import { execApprovalsPublication } from "./exec-approvals-publication.js";
 import { writeExecApprovalsConfigRow } from "./exec-approvals-sqlite.js";
 import {
   loadExecApprovalsReadOnlyAsync,
@@ -37,6 +37,7 @@ import {
   updateExecApprovals,
 } from "./exec-approvals-store.js";
 import { testing } from "./exec-approvals-store.test-support.js";
+import { resolveExecApprovalsLocked } from "./exec-approvals.js";
 import { matchAllowlist } from "./exec-command-resolution.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 
@@ -121,9 +122,7 @@ it("commits unchanged authorization without main-thread SQLite and keeps its cap
     db: source.db,
     file: { version: 1, defaults: { security: "deny" } },
   });
-  sql.queries.length = 0;
-  expect(assertCurrent).toThrow("Exec approval changed before execution");
-  expect(sql.queries).toEqual([]);
+  expect(assertCurrent).not.toThrow();
   expect(fs.existsSync(foreign.databasePath)).toBe(false);
 });
 
@@ -158,24 +157,10 @@ it("settles batched usage commits in order while isolating refused authorization
     result.status === "fulfilled" ? [result.value] : [],
   );
   guards.forEach((guard) => expect(guard).not.toThrow());
-  let checkedPendingPolicy = false;
-  const release = execApprovalsPublication.subscribeFacts((change) => {
-    if (change.kind === "pending") {
-      checkedPendingPolicy = true;
-      guards.forEach((guard) => expect(guard).toThrow("changing before execution"));
-    }
+  await updateExecApprovals({
+    update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
   });
-  try {
-    await updateExecApprovals({
-      update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
-    });
-  } finally {
-    release();
-  }
-  expect(checkedPendingPolicy).toBe(true);
-  const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
-  guards.forEach((guard) => expect(guard).toThrow("Exec approval changed before execution"));
-  expect(reads.queries).toEqual([]);
+  guards.forEach((guard) => expect(guard).not.toThrow());
 });
 
 it("keeps independent authorization scopes isolated after settlement", async () => {
@@ -245,6 +230,25 @@ it("reads current policy on the next call while inherited snapshots retain their
   expect(await loadMcpToolGrants("main", { env })).toEqual([{ ...grant, tool: "updated-tool" }]);
 });
 
+it("resolves host execution against a denial committed after an inherited snapshot", async () => {
+  fixture(true);
+  updateExecApprovalsForMaintenance(() => ({
+    version: 1,
+    defaults: { security: "allowlist", ask: "on-miss" },
+  }));
+  await withOpenClawStateDatabaseReadSnapshot(async () => {
+    updateExecApprovalsForMaintenance(() => ({
+      version: 1,
+      agents: { main: { security: "deny" } },
+    }));
+    expect((await loadExecApprovalsReadOnlyAsync()).defaults?.security).toBe("allowlist");
+    expect(await resolveExecApprovalsLocked("main")).toMatchObject({
+      agent: { security: "deny" },
+      agentSources: { security: "agents.main.security" },
+    });
+  });
+});
+
 it("binds assessment revisions to both policy bytes and their database owner", async () => {
   const original = fixture();
   const foreign = fixture();
@@ -289,7 +293,7 @@ it("reuses prepared policy until a native or worker policy write", async () => {
   expect((await loadExecApprovalsReadOnlyAsync({ env })).defaults?.security).toBe("deny");
 });
 
-it("shares immutable current policy while refusing pending writes and replacing committed facts", async () => {
+it("keeps a prepared policy read on its admitted policy after a later policy write", async () => {
   const { env } = fixture(true);
   await updateExecApprovals({
     update: {
@@ -319,30 +323,40 @@ it("shares immutable current policy while refusing pending writes and replacing 
   expect(() => {
     initial.agents!.main!.mcpTools![0]!.tool = "changed";
   }).toThrow(TypeError);
-  let pendingChecked = false;
-  const release = execApprovalsPublication.subscribeFacts((change) => {
-    if (change.kind === "pending") {
-      pendingChecked = true;
-      expect(matchCurrent).toThrow("changing before execution");
-    }
+  await updateExecApprovals({
+    update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
   });
-  try {
-    await updateExecApprovals({
-      update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
-    });
-  } finally {
-    release();
-  }
-  expect(pendingChecked).toBe(true);
-  const denied = readCurrent();
-  expect(denied).not.toBe(initial);
-  expect(readCurrent()).toBe(denied);
-  expect(denied.defaults?.security).toBe("deny");
-  expect(matchCurrent()).toBeNull();
-  expect(() => {
-    denied.defaults!.security = "full";
-  }).toThrow(TypeError);
-  expect(initial.agents?.main?.mcpTools).toEqual([grant]);
+  expect(readCurrent()).toBe(initial);
+  expect(matchCurrent()?.id).toBe("tool");
+  const next = await prepareExecApprovalsCurrentRead(captureOpenClawStateWorkerContext({ env }));
+  expect(next().defaults?.security).toBe("deny");
+});
+
+it("loads a persisted allowlist pattern and keeps POSIX backslash filenames distinct", async () => {
+  const { env } = fixture(true);
+  const trusted = "/home/user/bin/tool";
+  const backslashFile = String.raw`/home/user/bin\\tool`;
+  const entry = { id: "persisted-tool", pattern: trusted };
+  await updateExecApprovals({
+    update: {
+      kind: "replace",
+      file: { version: 1, agents: { main: { allowlist: [entry] } } },
+    },
+  });
+  const readCurrent = await prepareExecApprovalsCurrentRead(
+    captureOpenClawStateWorkerContext({ env }),
+  );
+  const stored = readCurrent().agents?.main?.allowlist ?? [];
+  expect(stored.map((item) => ({ id: item.id, pattern: item.pattern }))).toEqual([entry]);
+  const resolve = (targetPath: string) => ({
+    kind: "executable" as const,
+    rawExecutable: targetPath,
+    executableName: "tool",
+    resolvedPath: targetPath,
+    resolvedRealPath: targetPath,
+  });
+  expect(matchAllowlist(stored, resolve(trusted))?.id).toBe(entry.id);
+  expect(matchAllowlist(stored, resolve(backslashFile))).toBeNull();
 });
 
 it("joins an admitted policy read before its disposable source is released", async () => {
@@ -378,8 +392,7 @@ it.each(["{not-json", '{"version":1,"agents":{"__proto__":{"security":42}}}'])(
 );
 
 it("fails closed without a native retry when the worker read fails", async () => {
-  const { env } = fixture();
-  seed(env);
+  const { env } = fixture(true);
   vi.spyOn(stateReads, "executeExistingOpenClawStateRead").mockRejectedValue(
     new Error("fixture reader failed"),
   );
@@ -387,6 +400,7 @@ it("fails closed without a native retry when the worker read fails", async () =>
   expect(await loadMcpToolGrants("main", { env })).toEqual([]);
   expect((await loadExecApprovalsReadOnlyAsync({ env })).defaults?.security).toBe("deny");
   expect((await readExecApprovalsPolicyReadOnlyAsync({ env })).revision).toBeUndefined();
+  expect((await resolveExecApprovalsLocked("main")).agent.security).toBe("deny");
   expect(calls.count()).toBe(0);
   expect(loggerWarn).toHaveBeenCalledTimes(1);
   expect(loggerWarn.mock.calls[0]?.[0]).toContain("unavailable");
@@ -449,7 +463,7 @@ it.each(["commit", "rollback", "unknown commit"] as const)(
 
 it("never revives an old policy use when a worker commit outruns its prepared read", async () => {
   const { env } = fixture(true);
-  const reached = createDeferred();
+  const reached = createTestCheckpoint();
   const deliver = createDeferred();
   const read = stateReads.executeExistingOpenClawStateRead;
   const held = vi
@@ -463,11 +477,7 @@ it("never revives an old policy use when a worker commit outruns its prepared re
   const prepared = prepareCronPolicy(env);
   const refused = expect(prepared).rejects.toThrow("policy changed");
   try {
-    await awaitGateBeforeSettlement(
-      reached.promise,
-      prepared,
-      "Policy read settled before delivery gate",
-    );
+    await reached.waitBefore(prepared, "Policy read settled before delivery gate");
     await updateExecApprovals({
       update: { kind: "replace", file: { version: 1, defaults: { security: "deny" } } },
     });

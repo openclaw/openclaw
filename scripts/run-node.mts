@@ -67,7 +67,6 @@ type RunNodeMainParams = {
   cwd?: string;
   args?: string[];
   env?: NodeJS.ProcessEnv;
-  // Publication must join an asynchronous writer before releasing build ownership.
   runRuntimePostBuild?: (
     params?: Parameters<typeof runRuntimePostBuild>[0],
   ) => void | Promise<void>;
@@ -158,7 +157,6 @@ const resolvePrivateQaRequiredDistEntries = (distRoot: string) => [
 ];
 const isExcludedSource = (filePath: string, sourceRoot: string, sourceRootName: string) => {
   const relativePath = normalizePath(path.relative(sourceRoot, filePath));
-  // A basename starting with ".." still belongs to the source root.
   if (relativePath === ".." || relativePath.startsWith("../")) {
     return false;
   }
@@ -246,8 +244,6 @@ const isImmutableGitDeployment = (deps: RunNodeRequirementDeps) => {
     const deployment = JSON.parse(
       deps.fs.readFileSync(path.join(deps.cwd, "deployment.json"), "utf8"),
     );
-    // Deployment ownership outranks source-checkout freshness. A mismatched
-    // checkout must fail closed instead of repairing manager-owned artifacts.
     return (
       deployment?.kind === "git" &&
       typeof deployment.sourceHead === "string" &&
@@ -470,7 +466,6 @@ const listRequiredCoreRuntimePostBuildOutputs = (deps: RunNodeRequirementDeps) =
 
 const hasMissingRequiredRuntimePostBuildOutput = (deps: RunNodeRequirementDeps) => {
   const builtPluginEntries = listBuiltBundledPluginEntries(deps);
-  // Keep discovery failures ahead of missing-output checks.
   const requiredOutputGroups = [
     listRequiredCoreRuntimePostBuildOutputs(deps),
     listRequiredOpenClawExtensionAliasOutputs(deps),
@@ -483,6 +478,87 @@ const hasMissingRequiredRuntimePostBuildOutput = (deps: RunNodeRequirementDeps) 
     ) || hasMissingBundledPluginRuntimeOverlayOutput(deps)
   );
 };
+
+function resolveGitInputReason<Reason extends string>(
+  deps: RunNodeRequirementDeps,
+  stamp: ReturnType<typeof readJsonStamp>,
+  options: { allowEquivalentInputs?: boolean; requireCleanInputs?: boolean },
+  check: { scope: "build" } | { scope: "runtime"; buildStamp: ReturnType<typeof readBuildStamp> },
+  reasons: {
+    unverified: Reason;
+    missingHead: Reason;
+    changed: Reason;
+    dirty: Reason;
+    missingOutput: Reason;
+  },
+): Reason | "git_head_changed" | "clean" | null {
+  const currentHead = resolveGitHead(deps);
+  if (
+    stamp.inputSignature === "" ||
+    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
+  ) {
+    return reasons.unverified;
+  }
+  if (currentHead && !stamp.head) {
+    return reasons.missingHead;
+  }
+  const immutableBuild = check.scope === "build" ? isImmutableGitDeployment(deps) : undefined;
+  if (!currentHead) {
+    return null;
+  }
+  const headChanged = currentHead !== stamp.head;
+  if (
+    headChanged &&
+    (!options.allowEquivalentInputs ||
+      (immutableBuild ?? isImmutableGitDeployment(deps)) ||
+      (check.scope === "runtime" && check.buildStamp.head !== stamp.head))
+  ) {
+    return "git_head_changed";
+  }
+
+  const dirty =
+    check.scope === "build" ? hasDirtySourceTree(deps) : hasDirtyRuntimePostBuildInputs(deps);
+  const hasMissingOutput =
+    check.scope === "build"
+      ? hasMissingBuiltBundledPluginRuntimeEntryOutput
+      : hasMissingRequiredRuntimePostBuildOutput;
+  const outputReason = (): Reason | "clean" =>
+    hasMissingOutput(deps) ? reasons.missingOutput : "clean";
+  if (
+    !headChanged &&
+    dirty === false &&
+    stamp.inputsClean === true &&
+    (!options.allowEquivalentInputs ||
+      isImmutableGitDeployment(deps) ||
+      stamp.inputSignature === null)
+  ) {
+    return outputReason();
+  }
+  if (stamp.inputSignature !== null && !(immutableBuild ?? isImmutableGitDeployment(deps))) {
+    return stamp.inputSignature === resolveRunNodeInputSignature(deps, check.scope)
+      ? outputReason()
+      : reasons.changed;
+  }
+  if (headChanged) {
+    return "git_head_changed";
+  }
+  if (dirty === true) {
+    return reasons.dirty;
+  }
+  if (dirty === null) {
+    return null;
+  }
+  if (hasMissingOutput(deps)) {
+    return reasons.missingOutput;
+  }
+  if (
+    (check.scope === "build" || options.requireCleanInputs !== false) &&
+    stamp.inputsClean !== true
+  ) {
+    return reasons.unverified;
+  }
+  return "clean";
+}
 
 export const resolveBuildRequirement = (
   deps: RunNodeRequirementDeps,
@@ -507,63 +583,21 @@ export const resolveBuildRequirement = (
     return { shouldBuild: true, reason: "missing_dist_entry" };
   }
 
-  const currentHead = resolveGitHead(deps);
-  if (
-    stamp.inputSignature === "" ||
-    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
-  ) {
-    return { shouldBuild: true, reason: "build_inputs_unverified" };
-  }
-  if (currentHead && !stamp.head) {
-    return { shouldBuild: true, reason: "build_stamp_missing_head" };
-  }
-  const headChanged = Boolean(currentHead && stamp.head && currentHead !== stamp.head);
-  const immutable = isImmutableGitDeployment(deps);
-  if (headChanged && (!options.allowEquivalentInputs || immutable)) {
-    return { shouldBuild: true, reason: "git_head_changed" };
-  }
-  if (currentHead) {
-    const dirty = hasDirtySourceTree(deps);
-    // Preserve the portable clean-artifact contract; fingerprints are needed
-    // for dirty inputs and test capsules whose private carrier HEAD changed.
-    if (
-      !headChanged &&
-      dirty === false &&
-      stamp.inputsClean === true &&
-      (!options.allowEquivalentInputs ||
-        isImmutableGitDeployment(deps) ||
-        stamp.inputSignature === null)
-    ) {
-      return hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)
-        ? { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" }
-        : { shouldBuild: false, reason: "clean" };
-    }
-    // Dirty inputs whose bytes match the stamp reuse dist: a co-located launcher
-    // must not republish outputs a running source Gateway executes. Without
-    // allowEquivalentInputs, a changed HEAD already returned above.
-    if (stamp.inputSignature !== null && !immutable) {
-      if (stamp.inputSignature !== resolveRunNodeInputSignature(deps, "build")) {
-        return { shouldBuild: true, reason: "build_inputs_changed" };
-      }
-      return hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)
-        ? { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" }
-        : { shouldBuild: false, reason: "clean" };
-    }
-    if (headChanged) {
-      return { shouldBuild: true, reason: "git_head_changed" };
-    }
-    if (dirty === true) {
-      return { shouldBuild: true, reason: "dirty_watched_tree" };
-    }
-    if (dirty === false) {
-      if (hasMissingBuiltBundledPluginRuntimeEntryOutput(deps)) {
-        return { shouldBuild: true, reason: "missing_bundled_plugin_dist_entry" };
-      }
-      if (stamp.inputsClean !== true) {
-        return { shouldBuild: true, reason: "build_inputs_unverified" };
-      }
-      return { shouldBuild: false, reason: "clean" };
-    }
+  const reason = resolveGitInputReason(
+    deps,
+    stamp,
+    options,
+    { scope: "build" },
+    {
+      unverified: "build_inputs_unverified",
+      missingHead: "build_stamp_missing_head",
+      changed: "build_inputs_changed",
+      dirty: "dirty_watched_tree",
+      missingOutput: "missing_bundled_plugin_dist_entry",
+    },
+  );
+  if (reason !== null) {
+    return { shouldBuild: reason !== "clean", reason };
   }
 
   for (const filePath of deps.configFiles) {
@@ -611,62 +645,21 @@ export const resolveRuntimePostBuildRequirement = (
     return { shouldSync: true, reason: "build_stamp_newer" };
   }
 
-  const currentHead = resolveGitHead(deps);
-  if (
-    stamp.inputSignature === "" ||
-    (!currentHead && stamp.inputSignature !== null && stamp.inputsClean !== true)
-  ) {
-    return { shouldSync: true, reason: "runtime_inputs_unverified" };
-  }
-  if (currentHead && !stamp.head) {
-    return { shouldSync: true, reason: "runtime_postbuild_stamp_missing_head" };
-  }
-  const headChanged = Boolean(currentHead && stamp.head && currentHead !== stamp.head);
-  if (
-    headChanged &&
-    (!options.allowEquivalentInputs ||
-      isImmutableGitDeployment(deps) ||
-      buildStamp.head !== stamp.head)
-  ) {
-    return { shouldSync: true, reason: "git_head_changed" };
-  }
-  if (currentHead) {
-    const dirty = hasDirtyRuntimePostBuildInputs(deps);
-    if (
-      !headChanged &&
-      dirty === false &&
-      stamp.inputsClean === true &&
-      (!options.allowEquivalentInputs ||
-        isImmutableGitDeployment(deps) ||
-        stamp.inputSignature === null)
-    ) {
-      return hasMissingRequiredRuntimePostBuildOutput(deps)
-        ? { shouldSync: true, reason: "missing_runtime_postbuild_output" }
-        : { shouldSync: false, reason: "clean" };
-    }
-    if (stamp.inputSignature !== null && !isImmutableGitDeployment(deps)) {
-      if (stamp.inputSignature !== resolveRunNodeInputSignature(deps, "runtime")) {
-        return { shouldSync: true, reason: "runtime_inputs_changed" };
-      }
-      return hasMissingRequiredRuntimePostBuildOutput(deps)
-        ? { shouldSync: true, reason: "missing_runtime_postbuild_output" }
-        : { shouldSync: false, reason: "clean" };
-    }
-    if (headChanged) {
-      return { shouldSync: true, reason: "git_head_changed" };
-    }
-    if (dirty === true) {
-      return { shouldSync: true, reason: "dirty_runtime_postbuild_inputs" };
-    }
-    if (dirty === false) {
-      if (hasMissingRequiredRuntimePostBuildOutput(deps)) {
-        return { shouldSync: true, reason: "missing_runtime_postbuild_output" };
-      }
-      if (options.requireCleanInputs !== false && stamp.inputsClean !== true) {
-        return { shouldSync: true, reason: "runtime_inputs_unverified" };
-      }
-      return { shouldSync: false, reason: "clean" };
-    }
+  const reason = resolveGitInputReason(
+    deps,
+    stamp,
+    options,
+    { scope: "runtime", buildStamp },
+    {
+      unverified: "runtime_inputs_unverified",
+      missingHead: "runtime_postbuild_stamp_missing_head",
+      changed: "runtime_inputs_changed",
+      dirty: "dirty_runtime_postbuild_inputs",
+      missingOutput: "missing_runtime_postbuild_output",
+    },
+  );
+  if (reason !== null) {
+    return { shouldSync: reason !== "clean", reason };
   }
 
   if (hasRuntimePostBuildInputMtimeChanged(stamp.mtime, deps)) {
@@ -941,22 +934,17 @@ const parsePositiveInteger = (value: unknown) => {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 };
 
-const listRunNodeCpuProfiles = (
-  deps: RunNodeDeps,
-  absoluteProfileDir: string,
-  commandName: string,
-) => {
+const listRunNodeCpuProfiles = (deps: RunNodeDeps, absoluteProfileDir: string) => {
   let entries;
   try {
     entries = deps.fs.readdirSync(absoluteProfileDir, { withFileTypes: true });
   } catch {
     return [];
   }
-  const prefix = `openclaw-${commandName}-`;
   return entries
     .filter(
       (entry) =>
-        entry.isFile() && entry.name.startsWith(prefix) && entry.name.endsWith(".cpuprofile"),
+        entry.isFile() && entry.name.startsWith("CPU.") && entry.name.endsWith(".cpuprofile"),
     )
     .flatMap((entry) => {
       const filePath = path.join(absoluteProfileDir, entry.name);
@@ -970,23 +958,17 @@ const listRunNodeCpuProfiles = (
     .toSorted((left, right) => left.mtimeMs - right.mtimeMs);
 };
 
-const pruneRunNodeCpuProfiles = (
-  deps: RunNodeDeps,
-  absoluteProfileDir: string,
-  commandName: string,
-) => {
+const pruneRunNodeCpuProfiles = (deps: RunNodeDeps, absoluteProfileDir: string) => {
   const maxFiles = parsePositiveInteger(deps.env[RUN_NODE_CPU_PROF_MAX_FILES_ENV]);
   if (!maxFiles) {
     return;
   }
-  const profiles = listRunNodeCpuProfiles(deps, absoluteProfileDir, commandName);
+  const profiles = listRunNodeCpuProfiles(deps, absoluteProfileDir);
   const deleteCount = Math.max(0, profiles.length - maxFiles + 1);
   for (const profile of profiles.slice(0, deleteCount)) {
     try {
       deps.fs.rmSync(profile.filePath, { force: true });
-    } catch {
-      // Best-effort artifact rotation; profiling should not fail the command.
-    }
+    } catch {}
   }
 };
 
@@ -997,18 +979,15 @@ const resolveRunNodeCpuProfileArgs = (deps: RunNodeDeps) => {
   }
 
   const absoluteProfileDir = path.resolve(deps.cwd, profileDir);
-  deps.fs.mkdirSync(absoluteProfileDir, { recursive: true });
   deps.env[RUN_NODE_CPU_PROF_DIR_ENV] = absoluteProfileDir;
 
   const commandName = sanitizeCpuProfileNamePart(deps.args[0]);
-  pruneRunNodeCpuProfiles(deps, absoluteProfileDir, commandName);
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const pid = Number.isInteger(deps.process.pid) && deps.process.pid > 0 ? deps.process.pid : "pid";
-  const profileName = `openclaw-${commandName}-${pid}-${timestamp}.cpuprofile`;
-  const profilePath = path.join(absoluteProfileDir, profileName);
-  const relativeProfilePath = path.relative(deps.cwd, profilePath) || profilePath;
-  logRunner(`Writing Node CPU profile to ${relativeProfilePath}.`, deps);
-  return ["--cpu-prof", `--cpu-prof-dir=${absoluteProfileDir}`, `--cpu-prof-name=${profileName}`];
+  const commandProfileDir = path.join(absoluteProfileDir, `openclaw-${commandName}`);
+  deps.fs.mkdirSync(commandProfileDir, { recursive: true });
+  pruneRunNodeCpuProfiles(deps, commandProfileDir);
+  const relativeProfileDir = path.relative(deps.cwd, commandProfileDir) || commandProfileDir;
+  logRunner(`Writing Node CPU profiles to ${relativeProfileDir}.`, deps);
+  return ["--cpu-prof", `--cpu-prof-dir=${commandProfileDir}`];
 };
 
 const resolveRunNodeDiagnosticArgs = (deps: RunNodeDeps) => {
@@ -1041,9 +1020,7 @@ const signalSpawnedProcess = (
   }
   try {
     childProcess.kill?.(signal);
-  } catch {
-    // Best-effort only. Exit handling still happens via the child "exit" event.
-  }
+  } catch {}
 };
 
 const waitForSpawnedProcess = async (
@@ -1059,8 +1036,6 @@ const waitForSpawnedProcess = async (
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
 
   const onMessage = (message: unknown) => {
-    // The child declares lifecycle needs before interruption; freezing this at
-    // the first signal prevents late messages from extending shutdown forever.
     if (forwardedSignal) {
       return;
     }
@@ -1129,8 +1104,6 @@ const getInterruptedSpawnOutcome = (
   platform: NodeJS.Platform,
 ): RunNodeExit | null => {
   if (res.exitSignal) {
-    // The child did not acknowledge completion. A numeric exit could let the
-    // watch parent retry after the owner of detached workers has disappeared.
     return platform === "win32" ? getSignalExitCode(res.exitSignal) : res.exitSignal;
   }
   if (res.forwardedSignal) {
@@ -1142,13 +1115,9 @@ const getInterruptedSpawnOutcome = (
 const runNodeChild = async (deps: RunNodeDeps, args: string[], execPath = deps.execPath) => {
   deps.cancellation.signal.throwIfAborted();
   const useProcessGroup = shouldUseRunNodeChildProcessGroup(deps);
-  // The source launcher must leave the Gateway time to drain and close under
-  // the same stop policy as an installed service. Other commands keep 5s.
   const shutdownGraceMs = isForegroundGatewayRunArgv([deps.execPath, "openclaw.mjs", ...deps.args])
     ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
     : RUN_NODE_DEFAULT_SHUTDOWN_GRACE_MS;
-  // The parent route grants lifecycle IPC; generic children must not extend
-  // the launcher's five-second force-kill boundary with a shaped message.
   const acceptShutdownGrace =
     getCommandArgsWithRootOptions([deps.execPath, "openclaw.mjs", ...deps.args], {
       commandPath: ["qa", "mantis", "run"],
@@ -1367,9 +1336,7 @@ export const acquireRunNodeBuildLock = async (
           )}\n`,
           "utf8",
         );
-      } catch {
-        // Owner metadata is diagnostic only; the directory itself is the lock.
-      }
+      } catch {}
       let released = false;
       const removeLockDir = () => {
         if (released) {
@@ -1378,10 +1345,7 @@ export const acquireRunNodeBuildLock = async (
         released = true;
         try {
           deps.fs.rmSync(lockDir, { recursive: true, force: true });
-        } catch {
-          // Best-effort cleanup; a follow-up waiter will fall back to staleness
-          // detection if the directory is still present.
-        }
+        } catch {}
       };
       deps.process.on("exit", removeLockDir);
       return () => {
@@ -1389,7 +1353,18 @@ export const acquireRunNodeBuildLock = async (
         removeLockDir();
       };
     } catch (error) {
-      if (!hasErrorCode(error, "EEXIST")) {
+      const code = error instanceof Error && "code" in error ? error.code : undefined;
+      if (code === "EACCES" || code === "EROFS") {
+        throw Object.assign(
+          new Error(
+            `Cannot prepare source-runner artifacts (${code}). The CLI command has not run. ` +
+              "Source development needs a writable checkout. For an installed release, use its installed `openclaw` command or run `node openclaw.mjs ...` from that built release.",
+            { cause: error },
+          ),
+          { code },
+        );
+      }
+      if (code !== "EEXIST") {
         throw error;
       }
       if (removeStaleBuildLock(deps, lockDir, staleMs)) {
@@ -1398,7 +1373,6 @@ export const acquireRunNodeBuildLock = async (
       if (consumeWaitLog()) {
         logRunner("Waiting for TypeScript/runtime artifact lock.", deps);
       }
-      // Cancellation must wake a contended wait, not only the next poll.
       await delay(pollMs, undefined, signal ? { signal } : undefined);
     }
   }
@@ -1445,14 +1419,12 @@ const withRunNodeRuntimePublication = async <T,>(deps: RunNodeDeps, publish: () 
 };
 
 const syncRuntimeArtifacts = async (deps: RunNodeDeps) => {
-  // Metadata sync prunes plugins outside its selection, and this refresh cannot
-  // recompile them. Keep the private QA plugins a private QA build compiled.
   const privateQaBuild = deps.privateQaRequiredDistEntries.every(
     (entry) => statMtime(entry, deps.fs) != null,
   );
   const env = privateQaBuild ? { ...deps.env, OPENCLAW_BUILD_PRIVATE_QA: "1" } : deps.env;
   try {
-    await deps.runRuntimePostBuild({ cwd: deps.cwd, env });
+    await deps.runRuntimePostBuild({ cwd: deps.cwd, env, signal: deps.cancellation.signal });
   } catch (error) {
     logRunner(`Failed to write runtime build artifacts: ${getErrorMessage(error)}`, deps);
     return false;
@@ -1585,8 +1557,6 @@ const canUseStampedGatewayClientDist = (deps: RunNodeDeps) => {
   ) {
     return false;
   }
-  // Remote clients intentionally use existing dist. Retain metadata/output checks
-  // without treating producer source cleanliness as a client rebuild requirement.
   return !resolveRuntimePostBuildRequirement(deps, {
     requireCleanInputs: false,
     allowEquivalentInputs: true,
@@ -1625,7 +1595,6 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   const args = params.args ?? process.argv.slice(2);
   const execPath = process.execPath;
   const env = params.env ? { ...params.env } : { ...process.env };
-  // Select this checkout's plugins over tracked installs without changing source/dist loading.
   env.OPENCLAW_DEV_SOURCE_ROOT ??= cwd;
   applyRunNodeCliProfile(args, env, execPath);
   const mutableState: RunNodeMutableState = {
@@ -1657,7 +1626,6 @@ function createRunNodeDeps(params: RunNodeMainParams) {
   };
 }
 
-/** Read-only build admission shared by explicit test preparation and the source runner. */
 export function resolveRunNodePreparation(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -1666,8 +1634,6 @@ export function resolveRunNodePreparation(
   const deps = createRunNodeDeps({ cwd, env, args: [] });
   let build = resolveBuildRequirement(deps, options).shouldBuild;
   let runtime = !build && resolveRuntimePostBuildRequirement(deps, options).shouldSync;
-  // A partial refresh must not relabel an older compiled generation while CLI
-  // and UI metadata still retain its identity. Reuse only a coherent generation.
   if (
     !build &&
     runtime &&
@@ -1695,8 +1661,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     );
   }
   deps.outputTee = createRunNodeOutputTee(deps);
-  // Children own signal forwarding; retain cancellation across in-process steps
-  // and join active work before releasing its locks.
   let interruptedSignal: NodeJS.Signals | undefined;
   const signalHandlers = FORWARDED_SIGNALS.map(
     (signal) =>
@@ -1715,7 +1679,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   let cleanupJoined = true;
   const finishRun = async (exitCode: RunNodeExit): Promise<RunNodeExit> => {
     const outcome = await closeRunNodeOutputTee(deps, exitCode);
-    // Keep cancellation live until custody is relinquished, then choose the status.
     const release = releaseCleanup;
     releaseCleanup = undefined;
     await release?.(cleanupJoined, true);
@@ -1725,7 +1688,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
   };
 
   try {
-    // This owner can detach children; its shim must wait for our signal cleanup.
     releaseCleanup = await acquireManagedCleanup(deps.cancellation.signal);
     let exitCode: RunNodeExit = 1;
     if (shouldFastPathExistingDist(deps)) {
@@ -1851,7 +1813,6 @@ export async function runNodeMain(params: RunNodeMainParams = {}): Promise<RunNo
     }
     throw error;
   } finally {
-    // Relinquish custody before callers may relay an uncatchable native signal.
     try {
       await releaseCleanup?.(cleanupJoined, true);
     } finally {

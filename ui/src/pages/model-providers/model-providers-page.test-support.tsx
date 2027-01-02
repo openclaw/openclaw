@@ -35,11 +35,11 @@ import {
   modelCatalogEventInvalidation,
   publishModelCatalogResult,
 } from "../../lib/model-catalog-cache.ts";
-import { peekModelCatalog } from "../../lib/model-catalog-store.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { updatePickers } from "../../test-helpers/select-picker.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { EMPTY_MODEL_PROVIDERS_DATA, type ModelProvidersData } from "./load.ts";
 import { createModelProviders, type ModelProvidersOwner } from "./model-providers-controller.ts";
@@ -94,31 +94,10 @@ export function modelPicker(
   return picker!;
 }
 
-export function chatModelPickers(page: Pick<ParentNode, "querySelector">): SelectPicker[] {
-  return (["primary", "utility", "fallback"] as const).map((role) => modelPicker(page, role));
-}
-
-export async function retryCatalog(page: ModelProvidersPageTestElement): Promise<void> {
-  await page.updateComplete;
-  const retry = page.querySelector<HTMLButtonElement>(".model-providers__catalog-progress button");
-  expect(retry?.textContent?.trim()).toBe("Retry");
-  retry!.click();
-  await page.updateComplete;
-}
-
 export async function drainPageUpdates(page: ModelProvidersPageTestElement): Promise<void> {
-  // Drain every promise continuation before checking that a retired result stayed absent.
   await setImmediate();
   await page.updateComplete;
   await updatePickers(page.renderRoot);
-}
-
-export function displayedCatalog(page: ModelProvidersPageTestElement) {
-  return peekModelCatalog(
-    page.context.gateway.snapshot.client!,
-    { agentId: page.context.settingsAgentSelection.state.selectedId ?? "" },
-    { allowStale: true },
-  );
 }
 
 export function publishCatalog(
@@ -183,7 +162,6 @@ export function createApiKeyProviderData(): ModelProvidersData {
   };
 }
 
-/** Opens a connected provider row so its accounts, messages and actions render. */
 export async function expandProvider(
   page: ModelProvidersPageTestElement,
   providerId: string,
@@ -212,17 +190,21 @@ export async function saveKey(page: ModelProvidersPageTestElement, value: string
 }
 
 export async function openApiKeyProvider(page: ModelProvidersPageTestElement, provider: string) {
-  await page.view.scope.onConnect();
   await page.updateComplete;
+  if (!page.querySelector("[data-models-catalog]")) {
+    page.view.props.onDiscover();
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
+  }
   const choice = page.querySelector<HTMLButtonElement>(
-    `[data-models-login-provider="${provider}"]`,
+    `[data-models-catalog-provider="account:${provider}"] button`,
   );
   expect(choice).not.toBeNull();
   choice!.click();
-  await page.updateComplete;
-  // A provider with only a key opens its form directly, without the method step.
-  page.querySelector<HTMLButtonElement>("[data-models-login-api-key]")?.click();
-  await page.updateComplete;
+  const input = "[data-models-key-dialog] input";
+  const method = "[data-models-login-api-key]";
+  await waitForSolid(() => expect(page.querySelector(`${input}, ${method}`)).not.toBeNull());
+  page.querySelector<HTMLButtonElement>(method)?.click();
+  await waitForSolid(() => expect(page.querySelector(input)).not.toBeNull());
 }
 
 export function createHarness(initialScopeId: string) {
@@ -400,7 +382,6 @@ export function createHarness(initialScopeId: string) {
       }
     },
     publishEvent: (event: GatewayEventFrame) => {
-      // The app invalidates shared facts before delivering publication events to pages.
       if (snapshot.client && modelAuthEventInvalidates(event)) {
         invalidateModelAuthStatusRequests(snapshot.client);
       }
@@ -461,7 +442,6 @@ export function focusDocument(): void {
 export function createEmptyModelProvidersRouteData(
   context: ApplicationContext,
 ): ModelProvidersRouteData {
-  // A loader completed before connection; the connected page now owns recovery.
   return {
     gateway: context.gateway,
     gatewaySnapshot: { ...context.gateway.snapshot, phase: "stopped", client: null },
@@ -547,7 +527,7 @@ export function createPage(context: ApplicationContext): ModelProvidersPageTestE
           });
           return <ModelProvidersContent controller={owner} />;
         },
-        { container: root },
+        { container: root, wrapper: createSolidApplicationContextProvider(page.context).wrapper },
       );
     },
     unmount: () => {
@@ -588,6 +568,9 @@ export function clickLoginChoice(page: ModelProvidersPageTestElement, label: str
 }
 
 export async function startSelectedLogin(page: ModelProvidersPageTestElement, label: string) {
+  await waitForSolid(() =>
+    expect(page.querySelector("[data-models-login-choice] button")).not.toBeNull(),
+  );
   clickLoginChoice(page, label);
   await waitForSolid(() =>
     expect(page.querySelector<HTMLInputElement>('input[name="wizard-text"]')?.disabled).toBe(false),
@@ -595,11 +578,6 @@ export async function startSelectedLogin(page: ModelProvidersPageTestElement, la
 }
 
 export async function submitCredential(page: ModelProvidersPageTestElement) {
-  const manual = page.querySelector<HTMLDetailsElement>(".wizard-step__manual-entry");
-  if (manual && !manual.open) {
-    manual.querySelector<HTMLElement>("summary")!.click();
-    expect(manual.open).toBe(true);
-  }
   const input = page.querySelector<HTMLInputElement>('input[name="wizard-text"]')!;
   input.value = "synthetic-test-credential";
   input.dispatchEvent(new Event("input", { bubbles: true }));

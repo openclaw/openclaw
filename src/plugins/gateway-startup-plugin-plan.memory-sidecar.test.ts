@@ -1,35 +1,66 @@
 import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveGatewayStartupMetadataPluginIds } from "./gateway-startup-plugin-metadata.js";
 import { resolveGatewayStartupPluginPlanFromRegistry } from "./gateway-startup-plugin-plan.js";
 import { createInstalledPluginIndexFixture } from "./gateway-startup.test-helpers.js";
 import { createPluginManifestRecordFixture } from "./plugin-metadata.test-support.js";
 
-it.each(["selected-memory", "Selected-Memory"])(
-  "retains the dreaming sidecar in startup and metadata scopes for %s",
-  (selectedId) => {
+const store = (expected: string[]) => ["memory-fusion", ...expected];
+it.each([
+  { owner: false, entry: { memoryBackend: true }, expected: store(["memory-store"]) },
+  { owner: false, entry: { memoryBackend: false }, expected: store([]) },
+  { owner: false, entry: {}, expected: store([]) },
+  { owner: true, entry: {}, expected: store(["memory-store"]) },
+  { owner: true, entry: { memoryBackend: false }, expected: store([]) },
+])(
+  "starts a non-owner memory plugin as a backend only when requested (owner $owner, $entry)",
+  ({ owner, entry, expected }) => {
     const manifestRegistry = {
-      plugins: ["memory-core", selectedId].map((id) =>
-        createPluginManifestRecordFixture({ id, kind: "memory" }),
-      ),
+      plugins: [
+        createPluginManifestRecordFixture({
+          id: "memory-fusion",
+          kind: "memory",
+          origin: "global",
+          ...(owner ? { memoryBackends: true } : {}),
+        }),
+        createPluginManifestRecordFixture({ id: "memory-store", kind: "memory", origin: "global" }),
+      ],
       diagnostics: [],
     };
     const index = createInstalledPluginIndexFixture(manifestRegistry);
     const config: OpenClawConfig = {
       channels: {},
       plugins: {
-        allow: [selectedId],
-        slots: { memory: selectedId },
+        slots: { memory: "memory-fusion" },
         entries: {
-          [selectedId]: { enabled: true, config: { dreaming: { enabled: true } } },
+          "memory-fusion": { enabled: true },
+          "memory-store": { enabled: true, ...entry },
         },
       },
     };
-    const expected = ["memory-core", selectedId];
     expect(
       resolveGatewayStartupPluginPlanFromRegistry({ config, env: {}, index, manifestRegistry })
         .pluginIds,
     ).toEqual(expected);
-    expect(resolveGatewayStartupMetadataPluginIds({ config, env: {}, index })).toEqual(expected);
   },
 );
+
+it.each([
+  { policy: {}, imports: true },
+  { policy: { allow: ["knowledge", "memory-core"] }, imports: true },
+  { policy: { allow: ["knowledge"] }, imports: false },
+  { policy: { deny: ["memory-core"] }, imports: false },
+  { policy: { entries: { "memory-core": { enabled: false } } }, imports: false },
+])("respects workspace import policy with Knowledge selected: $policy", ({ policy, imports }) => {
+  const manifestRegistry = {
+    plugins: ["knowledge", "memory-core"].map((id) =>
+      createPluginManifestRecordFixture({ id, kind: "memory", origin: "bundled" }),
+    ),
+    diagnostics: [],
+  };
+  const index = createInstalledPluginIndexFixture(manifestRegistry);
+  const config = { plugins: { slots: { memory: "knowledge" }, ...policy } };
+  expect(
+    resolveGatewayStartupPluginPlanFromRegistry({ config, env: {}, index, manifestRegistry })
+      .pluginIds,
+  ).toEqual(imports ? ["knowledge", "memory-core"] : ["knowledge"]);
+});

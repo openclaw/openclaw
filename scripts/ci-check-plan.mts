@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Materialize compiler and lint selections only after the check-planning job installs dependencies.
 import { appendFileSync, existsSync } from "node:fs";
 import { detectChangedLanes, detectChangedLanesForPaths } from "./changed-lanes.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
@@ -26,7 +25,7 @@ type StripeRow = {
   stripe: number;
   lint_selection_json?: string;
   shared_central_lint_selection_json?: string;
-  requires_sdk_declarations?: true;
+  requires_sdk_declarations?: boolean;
   type_graph_names_json?: string;
   root_type_stripe?: string;
 };
@@ -46,16 +45,15 @@ export type CiCheckPlanInput = {
   lintExtensionMatrix: Matrix<StripeRow>;
 };
 
-/** Narrow checks and pack complete extension fallback within the existing runner budget. */
 export async function createCiCheckPlan(input: CiCheckPlanInput) {
   const runs = (task: string) => input.checkMatrix.include.some((row) => row.task === task);
-  // PR lint consumers can be precise even when guards and types remain broad.
   const lintPlan =
     runs("lint") && (!input.preserveFullChecks || input.extensionLintMode === "affected")
       ? await (
           await import("./check-changed.mts")
         ).createChangedCiLintPlan(detectChangedLanes(input.changedPaths), {
           runnerProfile: input.runnerProfile,
+          baseRef: input.changedBaseRef,
         })
       : null;
   const started = performance.now();
@@ -89,7 +87,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
             input.typeGraphBoundaryOwner === "additional-checks" ? "additional-checks" : undefined,
         })
       : null;
-  // Full selection needs no discovery, but a boundary without another admitted owner stays here.
   if (
     typePlan?.mode === "full" &&
     input.typeGraphBoundaryOwner === "check-plan" &&
@@ -144,8 +141,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
   if (!input.preserveFullChecks && hosted && assignedCore.size !== coreTests.length) {
     throw new Error("Selected core compiler graphs have no preflight stripe template");
   }
-  // Reuse admitted rows only; small selections keep their serial central owner.
-  // Each root partition runs after its row's concurrent core compilers settle.
   if (
     !input.preserveFullChecks &&
     coreRows.length >= 4 &&
@@ -159,8 +154,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
     }
     other = other.filter(({ name }) => !rootNames.includes(name));
   }
-  // Pair singleton selections within the existing two-compiler worker budget.
-  // Full stripes and root partitions keep their own timeout/memory boundaries.
   if (hosted && typePlan?.mode === "changed") {
     const singletons = coreRows.filter(
       (row) => !row.root_type_stripe && JSON.parse(row.type_graph_names_json!).length === 1,
@@ -175,7 +168,20 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
       coreRows.splice(coreRows.indexOf(second), 1);
     }
   }
-  const checkRows = input.checkMatrix.include.flatMap((row) => {
+  const serialCentralTypes =
+    hosted &&
+    input.extensionLintMode !== undefined &&
+    (input.preserveFullChecks
+      ? coreRows.length === 5 &&
+        coreRows.every((row, index) => row.stripe === index + 1 && !row.type_graph_names_json)
+      : other.every(({ name }) => name === "extensions-test" || name === "scripts"));
+  const checkRows = input.checkMatrix.include.flatMap((template) => {
+    const row =
+      template.task === "test-types" &&
+      serialCentralTypes &&
+      template.runner_label === "blacksmith-4vcpu-ubuntu-2404"
+        ? { ...template, runner_label: "blacksmith-2vcpu-ubuntu-2404" }
+        : template;
     if (input.preserveFullChecks) {
       return [row];
     }
@@ -189,13 +195,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
         ? [
             {
               ...row,
-              // This capability excludes frozen/release targets; downsize only measured serial graphs.
-              ...(hosted &&
-              input.extensionLintMode !== undefined &&
-              row.runner_label === "blacksmith-4vcpu-ubuntu-2404" &&
-              other.every(({ name }) => name === "extensions-test" || name === "scripts")
-                ? { runner_label: "blacksmith-2vcpu-ubuntu-2404" }
-                : {}),
               core_type_graph_names_json: JSON.stringify(centralCore.map(({ name }) => name)),
               core_type_concurrency: !hosted && input.changedCoreTestPaths ? 2 : 1,
               type_graph_names_json: JSON.stringify(other.map(({ name }) => name)),
@@ -222,7 +221,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
   const extensionTemplates = lintPlan
     ? retainLintTemplates(input.lintExtensionMatrix, lintPlan.extensions)
     : input.lintExtensionMatrix.include;
-  // Complete hybrid fallback can share setup and SDK preparation without changing its chunks.
   const compactExtensions =
     input.runnerProfile === "hybrid" &&
     runs("lint") &&
@@ -239,7 +237,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
   }
   let centralLintSelection = lintPlan ? JSON.stringify(lintPlan.central) : "";
   let centralRequiresSdkDeclarations: boolean | undefined;
-  // Older targets omit this capability and retain their original full fallback.
   const extensionSelection =
     runs("lint") && input.extensionLintMode !== undefined
       ? await (
@@ -320,8 +317,7 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
       });
       centralLintSelection = JSON.stringify(central);
     } else if (hosted) {
-      // Reuse an admitted SDK consumer for the tail instead of preparing it again centrally.
-      const tailOwner = input.lintCoreMatrix.include.findLast(
+      const tailOwner = input.lintCoreMatrix.include.find(
         ({ stripe: stripeIndex }) => stripeIndex < 6 && selectedStripes.includes(stripeIndex),
       )?.stripe;
       coreLint = input.lintCoreMatrix.include.flatMap((template) => {
@@ -348,7 +344,7 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
           {
             ...template,
             lint_selection_json: JSON.stringify(withExtensions(selected, extensionStripes)),
-            ...(extensionStripes.length > 0 ? { requires_sdk_declarations: true as const } : {}),
+            requires_sdk_declarations: extensionStripes.length > 0,
           },
         ];
       });
@@ -364,8 +360,6 @@ export async function createCiCheckPlan(input: CiCheckPlanInput) {
       centralLintSelection = JSON.stringify(withExtensions(central, selectedStripes));
     }
   }
-  // Full hybrid stripe 1 already has the same 16-class setup. Keep larger central
-  // owners separate, and retain a check row for the existing required gate.
   const firstCoreLint = coreLint.find((row) => row.stripe === 1);
   const centralLintIndex = checkRows.findIndex((row) => row.task === "lint");
   const centralLintRow = checkRows[centralLintIndex];
