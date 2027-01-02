@@ -210,7 +210,7 @@ internal fun ChatScreen(
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
   val selectedActiveRun by viewModel.chatSelectedActiveRunPresentation.collectAsState()
   val healthOk by viewModel.chatHealthOk.collectAsState()
-  val healthPending by viewModel.chatHealthPending.collectAsState()
+  val photoHealthState by viewModel.chatPhotoHealthState.collectAsState()
   val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
   val operatorScopes by viewModel.operatorScopes.collectAsState()
   val permissionSettingsAvailable by viewModel.chatPermissionSettingsAvailable.collectAsState()
@@ -1108,7 +1108,7 @@ internal fun ChatScreen(
     streamingAssistant = streamingAssistant ?: disconnectedReply?.asStreamingAssistant(),
     refreshingReplies = refreshingReplies,
     healthOk = healthOk,
-    healthPending = healthPending,
+    photoHealthState = photoHealthState,
     gatewayOffline = gatewayOffline,
     showRecovery = offlineNotice == ChatOfflineNoticeKind.Panel,
     outboxItems = currentSessionOutboxItems.filterNot { it.id in renameWarnings || it.status == ChatOutboxStatus.Queued },

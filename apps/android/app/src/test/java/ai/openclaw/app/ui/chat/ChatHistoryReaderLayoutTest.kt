@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatHistoryPaging
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
@@ -96,9 +97,8 @@ class ChatHistoryReaderLayoutTest {
   @Test
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun connectedChatSwitchKeepsPhotoLoadingUntilHealthReady() {
-    var healthOk by mutableStateOf(false)
+    var photoHealthState by mutableStateOf(ChatController.PhotoHealthState.Pending)
     var gatewayOffline by mutableStateOf(false)
-    var healthPending by mutableStateOf(true)
     var fetches = 0
     val out = ByteArrayOutputStream()
     val bmp = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
@@ -108,6 +108,12 @@ class ChatHistoryReaderLayoutTest {
     composeRule.setContent {
       CompositionLocalProvider(LocalChatImageDecodeDispatcher provides Dispatchers.Unconfined) {
         ClawDesignTheme {
+          val effectivePhotoHealth =
+            if (gatewayOffline && photoHealthState == ChatController.PhotoHealthState.Pending) {
+              ChatController.PhotoHealthState.Unready
+            } else {
+              photoHealthState
+            }
           ChatBubble(
             messageId = "m1",
             entryId = "e1",
@@ -121,8 +127,8 @@ class ChatHistoryReaderLayoutTest {
             speechState = null,
             onToggleListen = { _, _ -> },
             inlineMediaPlaybackBlocked = false,
-            inlineWidgetResolverReady = healthOk,
-            photoWaitingForHealth = !healthOk && !gatewayOffline && healthPending,
+            inlineWidgetResolverReady = photoHealthState == ChatController.PhotoHealthState.Ready,
+            photoHealthState = effectivePhotoHealth,
             resolveInlineWidgetResource = { _, _ -> null },
             loadImageArtifact = {
               fetches += 1
@@ -140,16 +146,16 @@ class ChatHistoryReaderLayoutTest {
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
     composeRule.runOnIdle { gatewayOffline = false }
     composeRule.onNodeWithContentDescription("Loading image…").assertExists()
-    composeRule.runOnIdle { healthPending = false }
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Unready }
     composeRule.onNodeWithText("Image unavailable · Tap to retry").assertExists()
-    composeRule.runOnIdle { healthOk = true }
+    composeRule.runOnIdle { photoHealthState = ChatController.PhotoHealthState.Ready }
     composeRule.onNodeWithContentDescription("Switched photo").assertExists()
     assertEquals(1, fetches)
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
-  fun healthPendingStaysTrueAcrossHistoryPublicationAndClearsWhenHealthFails() =
+  fun photoHealthStateTransitionsDirectlyFromPendingToReadyAndClearsOnFailure() =
     runTest {
       val health = CompletableDeferred<String>()
       val gateway =
@@ -158,15 +164,45 @@ class ChatHistoryReaderLayoutTest {
           respond("health") { health.await() }
         }
       val (controller) = gateway
+      val observed = mutableListOf<ChatController.PhotoHealthState>()
+      val collector =
+        backgroundScope.launch(Dispatchers.Unconfined) {
+          controller.photoHealthState.collect { observed += it }
+        }
       controller.load("agent:main:alpha")
       runCurrent()
       assertFalse(controller.historyLoading.value)
       assertFalse(controller.healthOk.value)
-      assertTrue(controller.healthPending.value)
-      health.completeExceptionally(IllegalStateException("health failed"))
+      assertEquals(ChatController.PhotoHealthState.Pending, controller.photoHealthState.value)
+      health.complete("{}")
       runCurrent()
-      assertFalse(controller.healthOk.value)
-      assertFalse(controller.healthPending.value)
+      assertTrue(controller.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Ready, controller.photoHealthState.value)
+      assertEquals(
+        listOf(
+          ChatController.PhotoHealthState.Unready,
+          ChatController.PhotoHealthState.Pending,
+          ChatController.PhotoHealthState.Ready,
+        ),
+        observed,
+      )
+      collector.cancel()
+
+      val failingHealth = CompletableDeferred<String>()
+      val failingGateway =
+        backgroundScope.chatControllerTestSetup {
+          respond("chat.history", """{"sessionId":"s2","messages":[{"role":"user","content":"hi","__openclaw":{"id":"m2"}}]}""")
+          respond("health") { failingHealth.await() }
+        }
+      val (failingController) = failingGateway
+      failingController.load("agent:main:beta")
+      runCurrent()
+      assertFalse(failingController.historyLoading.value)
+      assertEquals(ChatController.PhotoHealthState.Pending, failingController.photoHealthState.value)
+      failingHealth.completeExceptionally(IllegalStateException("health failed"))
+      runCurrent()
+      assertFalse(failingController.healthOk.value)
+      assertEquals(ChatController.PhotoHealthState.Unready, failingController.photoHealthState.value)
     }
 
   @Test

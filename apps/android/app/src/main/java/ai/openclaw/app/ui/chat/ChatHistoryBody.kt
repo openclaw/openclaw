@@ -180,7 +180,8 @@ internal fun ChatMessageList(
   refreshingReplies: List<ChatController.ReplyRefresh>,
   healthOk: Boolean,
   gatewayOffline: Boolean,
-  healthPending: Boolean = false,
+  photoHealthState: ChatController.PhotoHealthState =
+    if (healthOk) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   showRecovery: Boolean,
   outboxItems: List<ChatOutboxItem>,
   recoveryOutboxItems: List<ChatOutboxItem>,
@@ -387,7 +388,12 @@ internal fun ChatMessageList(
                 inlineMediaPlaybackBlocked = inlineMediaPlaybackBlocked,
                 embedScriptsAllowed = embedScriptsAllowed,
                 inlineWidgetResolverReady = healthOk,
-                photoWaitingForHealth = !healthOk && !gatewayOffline && healthPending,
+                photoHealthState =
+                  if (gatewayOffline && photoHealthState == ChatController.PhotoHealthState.Pending) {
+                    ChatController.PhotoHealthState.Unready
+                  } else {
+                    photoHealthState
+                  },
                 resolveInlineWidgetResource = resolveInlineWidgetResource,
                 loadImageArtifact = loadImageArtifact,
                 loadMediaArtifact = loadMediaArtifact,

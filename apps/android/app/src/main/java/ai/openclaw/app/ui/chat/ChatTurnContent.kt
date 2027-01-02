@@ -1,6 +1,7 @@
 package ai.openclaw.app.ui.chat
 
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageReply
 import ai.openclaw.app.chat.ChatPeer
@@ -105,7 +106,8 @@ internal fun ChatBubble(
   onToggleListen: (String, String) -> Unit,
   inlineMediaPlaybackBlocked: Boolean,
   inlineWidgetResolverReady: Boolean,
-  photoWaitingForHealth: Boolean = false,
+  photoHealthState: ChatController.PhotoHealthState =
+    if (inlineWidgetResolverReady) ChatController.PhotoHealthState.Ready else ChatController.PhotoHealthState.Unready,
   resolveInlineWidgetResource: suspend (String, ChatWidgetResource?) -> ChatWidgetResource?,
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
@@ -280,8 +282,8 @@ internal fun ChatBubble(
           modifier = if (delivery?.mediaPending == true) Modifier.alpha(CHAT_PENDING_MEDIA_ALPHA) else Modifier,
           parts = parts,
           user = isUser && peer == null,
-          resolverReady = inlineWidgetResolverReady,
-          waitingForHealth = photoWaitingForHealth,
+          resolverReady = photoHealthState == ChatController.PhotoHealthState.Ready,
+          waitingForHealth = photoHealthState == ChatController.PhotoHealthState.Pending,
           inboundMediaBasePath = inboundMediaBasePath,
           loadImage = loadImageArtifact,
           photoSlots = photoSlots,

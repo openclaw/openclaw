@@ -1190,17 +1190,33 @@ class ChatController internal constructor(
     var claimed = false
   }
 
-  private val _healthPending = MutableStateFlow(false)
-  val healthPending: StateFlow<Boolean> = _healthPending.asStateFlow()
+  enum class PhotoHealthState {
+    Ready,
+    Pending,
+    Unready,
+  }
+
+  private val _photoHealthState = MutableStateFlow(PhotoHealthState.Unready)
+  val photoHealthState: StateFlow<PhotoHealthState> = _photoHealthState.asStateFlow()
   private var pendingHealthRefresh: HealthRefresh? = null
     set(value) {
       field = value
-      publishHealthPending()
+      publishPhotoHealthState()
     }
 
-  private fun publishHealthPending() {
+  private fun setHealthOk(ok: Boolean) {
+    _healthOk.value = ok
+    publishPhotoHealthState()
+  }
+
+  private fun publishPhotoHealthState() {
     val refresh = pendingHealthRefresh
-    _healthPending.value = refresh != null && (refresh.claimed || refresh.historyOwners > 0)
+    _photoHealthState.value =
+      when {
+        _healthOk.value -> PhotoHealthState.Ready
+        refresh != null && (refresh.claimed || refresh.historyOwners > 0) -> PhotoHealthState.Pending
+        else -> PhotoHealthState.Unready
+      }
   }
 
   private fun updateErrorText(
@@ -1352,7 +1368,7 @@ class ChatController internal constructor(
       restoreRunStateOnReconnect = true
       progressCardNeedsRetry = true
       pendingHealthRefresh = null
-      _healthOk.value = false
+      setHealthOk(false)
       _defaultModelRef.value = null
     }
     updateErrorText(null)
@@ -3941,7 +3957,7 @@ class ChatController internal constructor(
           disableSwarmProgress()
         }
         updateErrorText(null)
-        _healthOk.value = false
+        setHealthOk(false)
         liveHistoryMarker = null
         clearPendingRuns()
         clearLiveRunUi()
@@ -4290,7 +4306,7 @@ class ChatController internal constructor(
     // sweep leaves the row queued so reconnect flush owns delivery instead.
     outboxRecoveryJob.join()
     if (!recoverInterruptedOutboxSends()) {
-      _healthOk.value = false
+      setHealthOk(false)
       publishOutbox()
       return true
     }
@@ -4825,7 +4841,7 @@ class ChatController internal constructor(
     val persisted = updateOutboxStatusOrNull(row, status, lastError)
     if (persisted == null) {
       rearmOutboxRecovery()
-      if (direct) _healthOk.value = false
+      if (direct) setHealthOk(false)
     }
     publishOutbox()
     if (direct) kickFlushForRoutedBacklog()
@@ -5572,7 +5588,7 @@ class ChatController internal constructor(
     synchronized(gatewayScopeApplyLock) {
       if (refresh == null || pendingHealthRefresh !== refresh || refresh.historyGeneration != generation) return
       refresh.historyOwners -= 1
-      publishHealthPending()
+      publishPhotoHealthState()
     }
   }
 
@@ -5612,7 +5628,7 @@ class ChatController internal constructor(
               it.historyOwners = 0
             }
             it.historyOwners += 1
-            publishHealthPending()
+            publishPhotoHealthState()
           }
         }
       while (true) {
@@ -6907,7 +6923,6 @@ class ChatController internal constructor(
             }
           var applied = false
           publishGatewayState(lease, ::isCurrent) {
-            pendingHealthRefresh = null
             if (healthy == true) {
               if (historyGeneration != null) {
                 restoreRunStateOnReconnect = false
@@ -6915,8 +6930,9 @@ class ChatController internal constructor(
               }
               markHealthOk()
             } else if (healthy == false) {
-              _healthOk.value = false
+              setHealthOk(false)
             }
+            pendingHealthRefresh = null
             applied = true
           }
           if (!applied || lease?.isCurrent() != true || !synchronized(gatewayScopeApplyLock) { ownsSelection() }) return@async
@@ -6925,7 +6941,7 @@ class ChatController internal constructor(
         } finally {
           synchronized(gatewayScopeApplyLock) {
             refresh.claimed = false
-            publishHealthPending()
+            publishPhotoHealthState()
           }
         }
       }.await()
@@ -6934,7 +6950,7 @@ class ChatController internal constructor(
   // A healthy observation also releases work whose history waiter was cancelled after retirement.
   // The single-flight dispatcher rechecks branch readiness and connection ownership before sending.
   private fun markHealthOk() {
-    _healthOk.value = true
+    setHealthOk(true)
     requestOutboxFlush()
   }
 
@@ -7279,7 +7295,7 @@ class ChatController internal constructor(
     // storage failure stays retryable, but never lets younger queued work bypass an ambiguous send.
     outboxRecoveryJob.join()
     if (!recoverInterruptedOutboxSends()) {
-      _healthOk.value = false
+      setHealthOk(false)
       publishOutbox()
       return
     }
@@ -7588,7 +7604,7 @@ class ChatController internal constructor(
           // The park write failed; reporting a change anyway would spin confirm/park passes
           // against unavailable storage while the row's session stays blocked.
           rearmOutboxRecovery()
-          _healthOk.value = false
+          setHealthOk(false)
         } else {
           unconfirmedSightings.remove(row.id)
           acknowledgedRunIdByRowId.remove(row.id)
@@ -7714,7 +7730,7 @@ class ChatController internal constructor(
       val parked = updateOutboxStatusOrNull(queuedItem, ChatOutboxStatus.Failed, parkReason)
       if (parked == null) {
         rearmOutboxRecovery()
-        _healthOk.value = false
+        setHealthOk(false)
         return OutboxSendOutcome.Stop
       }
       publishOutbox()
@@ -7737,7 +7753,7 @@ class ChatController internal constructor(
     publishOutbox()
     if (claimed == null) {
       // Never bypass an older row when its claim could not be made durable.
-      _healthOk.value = false
+      setHealthOk(false)
       return OutboxSendOutcome.Stop
     }
     if (claimed == 0) return OutboxSendOutcome.Continue
@@ -7752,7 +7768,7 @@ class ChatController internal constructor(
         if (parked == null) rearmOutboxRecovery()
         publishOutbox()
         return if (parked == null) {
-          _healthOk.value = false
+          setHealthOk(false)
           OutboxSendOutcome.Stop
         } else {
           OutboxSendOutcome.Continue
@@ -7921,7 +7937,7 @@ class ChatController internal constructor(
       when (result) {
         OutboxSendResult.OwnerChanged -> {
           if (persist(ChatOutboxStatus.Failed, OUTBOX_OWNER_CHANGED_ERROR) != null) return OutboxSendOutcome.Continue
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
         }
 
@@ -7933,7 +7949,7 @@ class ChatController internal constructor(
 
         is OutboxSendResult.NotDispatched -> {
           persistUndispatched(result.error)
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
         }
 
@@ -7980,7 +7996,7 @@ class ChatController internal constructor(
           settleOutboxRun(checkNotNull(ackRunId), projection.owner, terminalSuccess = true)
         }
         if (persisted == null) {
-          _healthOk.value = false
+          setHealthOk(false)
           return OutboxSendOutcome.Stop
         }
         if (!accepted) return OutboxSendOutcome.Continue
@@ -8010,7 +8026,7 @@ class ChatController internal constructor(
           // The restart admission fence rejected before execution; preserve the same ID for reconnect.
           persistUndispatched(if (direct != null) err.message else err.message ?: "send failed")
           direct?.let { settleOutboxRun(item.id, it.projection.owner) }
-          if (direct == null || direct.gatewayScope == currentCacheScope()) _healthOk.value = false
+          if (direct == null || direct.gatewayScope == currentCacheScope()) setHealthOk(false)
           if (direct != null) publishOutbox()
           OutboxSendOutcome.Stop
         }
@@ -8052,7 +8068,7 @@ class ChatController internal constructor(
             settleOutboxRun(item.id, direct.projection.owner)
             if (!stopped && ownsDirectUi()) updateErrorText(err.message)
           } else if (persisted == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           }
           if (direct == null && persisted == null) OutboxSendOutcome.Stop else OutboxSendOutcome.Continue
         }
@@ -8066,7 +8082,7 @@ class ChatController internal constructor(
             if (awaitsReceipt) null else OUTBOX_DELIVERY_UNCONFIRMED_ERROR,
           )
           if (direct == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           } else {
             val projected =
               synchronized(gatewayScopeApplyLock) {
@@ -8086,7 +8102,7 @@ class ChatController internal constructor(
         else -> {
           persist(ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
           if (direct == null) {
-            _healthOk.value = false
+            setHealthOk(false)
           } else {
             settleOutboxRun(item.id, direct.projection.owner)
             if (ownsDirectUi()) updateErrorText(err.message)
@@ -9501,7 +9517,7 @@ class ChatController internal constructor(
     val persisted = updateOutboxStatusOrNull(row, ChatOutboxStatus.Failed, OUTBOX_DELIVERY_UNCONFIRMED_ERROR)
     if (persisted == null) {
       rearmOutboxRecovery()
-      _healthOk.value = false
+      setHealthOk(false)
     } else {
       acknowledgedRunIdByRowId.remove(row.id)
     }
