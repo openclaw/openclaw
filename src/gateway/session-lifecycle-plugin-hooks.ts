@@ -37,6 +37,8 @@ export function emitGatewaySessionEndPluginHook(params: {
   sessionId?: string;
   storePath: string;
   sessionFile?: string;
+  modelProvider?: string;
+  model?: string;
   agentId: string;
   workspaceDir?: string;
   reason: PluginHookSessionEndReason;
@@ -88,6 +90,8 @@ export function emitGatewaySessionEndPluginHook(params: {
     emitSessionAutoResetHook({
       cfg: params.cfg,
       ...hookParams,
+      modelProvider: params.modelProvider,
+      model: params.model,
       workspaceDir: params.workspaceDir,
       storePath: params.storePath,
     });

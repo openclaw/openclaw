@@ -5,8 +5,10 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
+import { setPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import {
@@ -120,6 +122,12 @@ describe("session-memory hook", () => {
       memoryTools: ["test_memory_remember"],
       saved: true,
     },
+    {
+      tools: { profile: "coding", deny: ["group:fs", "group:runtime"] },
+      memoryTools: ["test_memory_remember"],
+      saved: true,
+    },
+    { tools: { byProvider: { "test-provider": { allow: ["web_fetch"] } } }, saved: false },
   ] satisfies Array<{
     tools: NonNullable<OpenClawConfig["tools"]>;
     memoryTools?: string[];
@@ -153,11 +161,38 @@ describe("session-memory hook", () => {
           agents: { entries: { reader: { workspace: workspaceDir, tools } } },
           session: { store: path.join(workspaceDir, "sessions.json") },
         };
+        const metadataSnapshot = createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: "test-memory",
+              rootDir: path.join(workspaceDir, "plugin"),
+              contracts: { tools: names },
+              toolMetadata: Object.fromEntries(
+                names.map((name) => [name, { profiles: ["coding" as const] }] as const),
+              ),
+            },
+          ],
+        });
+        setPluginRuntimeLoadContext(registry, {
+          rawConfig: cfg,
+          config: cfg,
+          activationSourceConfig: cfg,
+          autoEnabledReasons: {},
+          workspaceDir,
+          env: {},
+          logger: console,
+          metadataSnapshot,
+          manifestRegistry: metadataSnapshot.manifestRegistry,
+        });
         const event = createHookEvent(boundary.type, boundary.action, "agent:reader:main", {
           agentId: "reader",
           cfg,
           workspaceDir,
-          sessionEntry: { sessionId: "policy-session" },
+          sessionEntry: {
+            sessionId: "policy-session",
+            modelProvider: "test-provider",
+            model: "test-model",
+          },
           previousSessionMemory: {
             status: "available",
             content: "user: Synthetic retained excerpt",

@@ -46,8 +46,8 @@ it("keeps reset work alive past requester closure and hook errors", async ({ sig
       throw new Error("synthetic hook failure");
     });
   });
-  registerInternalHook("session:auto-reset", async () => {
-    trailing();
+  registerInternalHook("session:auto-reset", async (event) => {
+    trailing(event.context.sessionEntry);
   });
   try {
     await root.run(async () =>
@@ -55,6 +55,8 @@ it("keeps reset work alive past requester closure and hook errors", async ({ sig
         emitSessionAutoResetHook({
           cfg: {},
           sessionId: "synthetic-session",
+          modelProvider: "test-provider",
+          model: "test-model",
           sessionKey: "agent:main:synthetic",
           reason: "daily",
           agentId: "main",
@@ -78,7 +80,12 @@ it("keeps reset work alive past requester closure and hook errors", async ({ sig
       interval: 10,
     });
   }
-  expect(trailing).toHaveBeenCalledExactlyOnceWith();
+  expect(trailing).toHaveBeenCalledExactlyOnceWith({
+    sessionId: "synthetic-session",
+    sessionFile: undefined,
+    modelProvider: "test-provider",
+    model: "test-model",
+  });
   expect(effect).toHaveBeenCalledExactlyOnceWith();
   expect(logs.error).toHaveBeenCalledExactlyOnceWith(
     "Hook error [session:auto-reset]: synthetic hook failure",

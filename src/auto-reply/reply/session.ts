@@ -898,6 +898,8 @@ async function initSessionStateAttemptLocked(
       cfg,
       sessionId: previousSessionEntry.sessionId,
       reason: previousSessionEndReason,
+      modelProvider: previousSessionEntry.modelProvider,
+      model: previousSessionEntry.model,
       nextSessionId: sessionId,
       nextSessionKey: sessionKey,
       workspaceDir: previousSessionEntry.spawnedWorkspaceDir,

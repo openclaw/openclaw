@@ -27,6 +27,7 @@ import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-work
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { getMemoryCapabilityRegistration } from "../../../plugins/memory-state.js";
 import { getPluginRegistryForContext } from "../../../plugins/runtime.js";
+import { getPluginRuntimeLoadContext } from "../../../plugins/runtime/load-context.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
   isIncognitoSessionKey,
@@ -348,8 +349,9 @@ const saveSessionToMemory: HookHandler = async (event) => {
   }
   const agentId = requireSessionMemoryAgentId(event);
   const cfg = context.cfg as OpenClawConfig | undefined;
+  const registry = getPluginRegistryForContext();
   const memory = getMemoryCapabilityRegistration();
-  const memoryTools = (getPluginRegistryForContext()?.tools ?? [])
+  const memoryTools = (registry?.tools ?? [])
     .filter((tool) => memory && tool.pluginId === memory.pluginId)
     .flatMap((tool) => tool.names);
   const permitted = projectConversationToolNames({
@@ -359,6 +361,7 @@ const saveSessionToMemory: HookHandler = async (event) => {
       sessionKey: event.sessionKey,
       modelProvider: sessionEntry?.modelProvider,
       modelId: sessionEntry?.model,
+      pluginMetadataSnapshot: getPluginRuntimeLoadContext(registry)?.metadataSnapshot,
     }),
     toolNames: ["write", "edit", "apply_patch", ...memoryTools],
     toolMeta: ({ name }) =>
