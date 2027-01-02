@@ -74,6 +74,7 @@ type ControlUiRequestOptions = Partial<GatewayHttpRequestAuthOptions> & {
   sessionEntryPath?: string;
   isSessionEntryCurrent?: () => boolean;
   onUnavailableDocument?: () => boolean;
+  declineUnmatchedFallback?: boolean;
 };
 
 const CONTROL_UI_NAMESPACE_PREFIX = "/__openclaw__/";
@@ -312,6 +313,9 @@ export async function handleControlUiHttpRequest(
 
   const rootState = opts?.root;
   if (!rootState || (rootState.kind !== "bundled" && rootState.kind !== "resolved")) {
+    if (opts?.declineUnmatchedFallback) {
+      return false;
+    }
     if (!opts?.onUnavailableDocument?.()) {
       respondControlUiAssetsUnavailable(res, rootState);
     }
@@ -328,6 +332,9 @@ export async function handleControlUiHttpRequest(
       throw error;
     }));
   if (!rootReal) {
+    if (opts?.declineUnmatchedFallback) {
+      return false;
+    }
     if (!opts?.onUnavailableDocument?.()) {
       respondControlUiAssetsUnavailable(res);
     }
@@ -415,6 +422,9 @@ export async function handleControlUiHttpRequest(
     ({ source, asset } = sibling);
   }
   if (!asset) {
+    if (opts?.declineUnmatchedFallback) {
+      return false;
+    }
     if (isControlUiStaticAssetExtension(path.extname(fileRel).toLowerCase())) {
       res.setHeader("Cache-Control", "no-store");
       respondControlUiNotFound(res);

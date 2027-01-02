@@ -5,10 +5,12 @@ import { isCoreCanvasHostEnabled } from "../canvas/config.js";
 import { isCanvasDocumentHttpPath } from "../canvas/constants.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { sendJsonNoStore } from "../infra/http-json.js";
 import { runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { readTailscaleWhoisIdentity } from "../infra/tailscale.js";
 import { parseDevicePairingJoinRequestPath } from "../pairing/join-code.js";
 import { getWebhookLegacyListener } from "../plugins/http-legacy-listener.js";
+import { getPluginHttpRouteCanonicalPath } from "../plugins/http-path.js";
 import { NODE_WORKER_BUNDLE_TRANSFER_PATH } from "../worker/node-bundle-install-protocol.js";
 import { resolveAssistantAgentId } from "./assistant-identity.js";
 import { parseBrowserPairRequestPath } from "./browser-pair-route.js";
@@ -251,6 +253,17 @@ export function createGatewayHttpRequestHandler(
         return undefined;
       }
 
+      const isUnclaimedA2aDescendantPath = (canonicalPath: string) =>
+        !remoteIngress &&
+        canonicalPath.startsWith("/a2a/v1/") &&
+        opts
+          .getPluginRouteRegistry?.()
+          .httpRoutes.some(
+            (route) =>
+              route.pluginId === "a2a" && getPluginHttpRouteCanonicalPath(route) === "/a2a/v1",
+          );
+      const shouldDeclineA2aControlUiFallback = (canonicalPath: string) =>
+        !controlUiRouteBasePath && isUnclaimedA2aDescendantPath(canonicalPath);
       const startup = probeKind === "outside" ? getStartup?.() : undefined;
       if (
         startup &&
@@ -258,7 +271,15 @@ export function createGatewayHttpRequestHandler(
         (!remoteIngress || remoteRoute === "document")
       ) {
         const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
-        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, options)) {
+        const startupCanonicalPath = resolvePluginRoutePathContext(requestPath).canonicalPath;
+        if (
+          await serveControlUiStartupRequest(req, res, startup, requestUrl, {
+            ...options,
+            ...(shouldDeclineA2aControlUiFallback(startupCanonicalPath)
+              ? { declineUnmatchedFallback: true }
+              : {}),
+          })
+        ) {
           return undefined;
         }
       }
@@ -359,6 +380,9 @@ export function createGatewayHttpRequestHandler(
           terminalEnabled: opts.isTerminalEnabled?.() ?? isTerminalConfigEnabled(configSnapshot),
           agentId: resolveAssistantAgentId(configSnapshot),
           root: controlUiRoot,
+          ...(shouldDeclineA2aControlUiFallback(pluginPathContext.canonicalPath)
+            ? { declineUnmatchedFallback: true }
+            : {}),
         }) ?? false;
       const handleStandaloneControlUiRequest = async () => {
         if (!controlUiEnabled || !(await handleControlUiRequest())) {
@@ -761,6 +785,11 @@ export function createGatewayHttpRequestHandler(
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Retry-After", "1");
         respondPlainText(res, 503, "Channel autostart is suppressed by crash-loop safe mode");
+        return undefined;
+      }
+
+      if (isUnclaimedA2aDescendantPath(pluginPathContext.canonicalPath)) {
+        sendJsonNoStore(res, 404, { error: "Not found" });
         return undefined;
       }
 

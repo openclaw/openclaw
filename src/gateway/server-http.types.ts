@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse, Server as HttpServer } from "node:http";
 import type { TlsOptions } from "node:tls";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginRegistry } from "../plugins/registry.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import type { PreparedReadinessChecker } from "./health/types.js";
@@ -34,6 +35,7 @@ export type GatewayHttpServerOptions = {
   handleMcpOAuthCallbackRequest?: GatewayHttpEndpointHandler;
   handleWatchNodeRequest?: GatewayHttpEndpointHandler;
   handlePluginRequest?: PluginHttpRequestHandler;
+  getPluginRouteRegistry?: () => PluginRegistry;
   shouldEnforcePluginGatewayAuth?: (pathContext: PluginRoutePathContext) => boolean;
   isPluginAuthenticatedRoute?: (pathContext: PluginRoutePathContext) => boolean;
   resolvePluginNodeCapabilityRoute?: ResolvePluginNodeCapabilityRoute;
