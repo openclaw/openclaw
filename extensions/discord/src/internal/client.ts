@@ -10,7 +10,7 @@ import { createPermitPool } from "openclaw/plugin-sdk/concurrency-runtime";
 import { asOptionalObjectRecord, asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { DiscordCommandDeployHashStore } from "../command-deploy-store.js";
 import { getGuild, getGuildMember } from "./api.guild.js";
-import { getChannel } from "./api.messages.js";
+import { getChannel, getThreadMember } from "./api.messages.js";
 import { getUser } from "./api.users.js";
 import type { BaseCommand, DiscordCommand } from "./commands.js";
 import { BaseMessageInteractiveComponent, parseCustomId } from "./components.base.js";
@@ -37,6 +37,9 @@ const CACHE_KIND_BY_EVENT = new Map<string, "channel" | "guild" | "guild-emojis"
   [GatewayDispatchEvents.ThreadUpdate, "channel"],
   [GatewayDispatchEvents.ThreadDelete, "channel"],
   [GatewayDispatchEvents.GuildUpdate, "guild"],
+  [GatewayDispatchEvents.GuildRoleCreate, "guild"],
+  [GatewayDispatchEvents.GuildRoleUpdate, "guild"],
+  [GatewayDispatchEvents.GuildRoleDelete, "guild"],
   [GatewayDispatchEvents.GuildEmojisUpdate, "guild-emojis"],
   [GatewayDispatchEvents.GuildMemberAdd, "member"],
   [GatewayDispatchEvents.GuildMemberRemove, "member"],
@@ -310,6 +313,12 @@ export class Client {
     });
   }
 
+  async fetchThreadMember(threadId: string, userId: string) {
+    return await this.fetchCachedEntity(`thread-member:${threadId}:${userId}`, () =>
+      getThreadMember(this.rest, threadId, userId),
+    );
+  }
+
   async fetchGuildEmojis<T>(guildId: string, fetcher: () => Promise<T>): Promise<T> {
     return await this.fetchCachedEntity(`guild-emojis:${guildId}`, fetcher);
   }
@@ -328,7 +337,7 @@ export class Client {
         this.entityEntries.delete(`user:${user.id}`);
       }
     } else {
-      const id = kind === "guild-emojis" ? raw.guild_id : raw.id;
+      const id = kind === "channel" ? raw.id : (raw.guild_id ?? raw.id);
       if (typeof id === "string") {
         this.entityEntries.delete(`${kind}:${id}`);
       }

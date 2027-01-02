@@ -1,3 +1,4 @@
+import { PermissionFlagsBits as P } from "discord-api-types/v10";
 import { createTestPluginServiceScheduler } from "openclaw/plugin-sdk/plugin-test-api";
 import { onTestFinished } from "vitest";
 import { createDiscordLivePolicyReader } from "../monitor/live-policy.js";
@@ -11,6 +12,14 @@ defineDiscordVoiceTests((h) => {
   const BOB = "100000000000000022";
   const ROLE = "400400400400400400";
   const listed = { users: [ALICE] };
+  const readable = P.ViewChannel | P.ReadMessageHistory;
+  const overwrite = (id: string, allow: bigint, deny = 0n) => ({
+    id,
+    type: 0,
+    allow: String(allow),
+    deny: String(deny),
+  });
+  const privateTo = (id: string) => [overwrite("g1", 0n, readable), overwrite(id, readable)];
 
   async function join(params: {
     target?: string;
@@ -19,10 +28,21 @@ defineDiscordVoiceTests((h) => {
     discord?: object;
     targetGuild?: string;
     mode?: "bidi";
+    overwrites?: ReturnType<typeof overwrite>[];
+    threadType?: number;
+    threadMembers?: string[];
   }) {
     const unavailable = new Set<string>();
     const roles = new Map<string, string[]>();
-    const client = h.createClient();
+    const access = { overwrites: params.overwrites ?? [] };
+    const client = Object.assign(h.createClient(), {
+      fetchThreadMember: async (_threadId: string, userId: string) => {
+        if (!params.threadMembers?.includes(userId)) {
+          throw new Error("Unknown Member");
+        }
+        return { user_id: userId };
+      },
+    });
     client.fetchChannel.mockImplementation(async (id) => {
       if (unavailable.has(id)) {
         throw new Error("Discord is unavailable");
@@ -31,9 +51,17 @@ defineDiscordVoiceTests((h) => {
         id,
         guildId: id === "1001" ? "g1" : (params.targetGuild ?? "g1"),
         ...(id === THREAD
-          ? { type: h.ChannelType.PublicThread, name: "topic", parentId: TARGET }
+          ? {
+              type: params.threadType ?? h.ChannelType.PublicThread,
+              name: "topic",
+              parentId: TARGET,
+            }
           : id === TARGET
-            ? { type: h.ChannelType.GuildText, name: "projects" }
+            ? {
+                type: h.ChannelType.GuildText,
+                name: "projects",
+                permission_overwrites: access.overwrites,
+              }
             : { type: h.ChannelType.GuildVoice, name: "lounge" }),
       } as never;
     });
@@ -83,6 +111,7 @@ defineDiscordVoiceTests((h) => {
     const resolve = (userId: string) =>
       manager["receive"].resolveDiscordVoiceIngressContext(entry, userId);
     return {
+      access,
       client,
       manager,
       roles,
@@ -210,6 +239,127 @@ defineDiscordVoiceTests((h) => {
       discord: { dmPolicy: "open", ...dm },
     });
     expect([await voice.chat(ALICE), await voice.chat(BOB)]).toEqual([alice, own]);
+  });
+
+  it.each<{
+    name: string;
+    overwrites: ReturnType<typeof overwrite>[];
+    channels?: Record<string, object>;
+    alice: string;
+    bob: string;
+  }>([
+    { name: "a private channel", overwrites: privateTo(ROLE), alice: shared, bob: own },
+    {
+      name: "a channel only the bot writes in",
+      overwrites: [overwrite("g1", 0n, P.SendMessages)],
+      alice: shared,
+      bob: shared,
+    },
+    {
+      name: "hidden history",
+      overwrites: [overwrite("g1", 0n, P.ReadMessageHistory), overwrite(ROLE, readable)],
+      alice: shared,
+      bob: own,
+    },
+    {
+      name: "a list that excludes someone who can read",
+      overwrites: [],
+      channels: { projects: { users: [BOB] } },
+      alice: own,
+      bob: shared,
+    },
+    {
+      name: "a list that includes someone who can't read",
+      overwrites: privateTo(ROLE),
+      channels: { projects: { users: [BOB] } },
+      alice: own,
+      bob: own,
+    },
+  ])("follows Discord's access with $name", async ({ overwrites, channels, alice, bob }) => {
+    const voice = await join({ overwrites, channels });
+    voice.roles.set(ALICE, [ROLE]);
+    expect([await voice.chat(ALICE), await voice.chat(BOB)]).toEqual([alice, bob]);
+  });
+
+  it("lets the server owner and administrators use a private target", async () => {
+    const voice = await join({ overwrites: [overwrite("g1", 0n, readable)] });
+    voice.roles.set(ALICE, [ROLE]);
+    voice.client.fetchGuild.mockResolvedValue({
+      id: "g1",
+      name: "Guild",
+      rawData: {
+        id: "g1",
+        owner_id: BOB,
+        roles: [
+          { id: "g1", permissions: String(readable) },
+          { id: ROLE, permissions: String(P.Administrator) },
+        ],
+      },
+    });
+    expect([await voice.chat(ALICE), await voice.chat(BOB)]).toEqual([shared, shared]);
+  });
+
+  it.each([
+    { name: "a member", threadMembers: [ALICE], overwrites: [], alice: true },
+    {
+      name: "a member without the parent channel",
+      threadMembers: [ALICE],
+      overwrites: privateTo(ROLE),
+      alice: false,
+    },
+    {
+      name: "Manage Threads",
+      threadMembers: [],
+      overwrites: [overwrite(ALICE, P.ManageThreads)],
+      alice: true,
+    },
+  ])("opens a private thread for $name", async ({ threadMembers, overwrites, alice }) => {
+    const voice = await join({
+      target: `channel:${THREAD}`,
+      threadType: h.ChannelType.PrivateThread,
+      threadMembers,
+      overwrites,
+    });
+    expect([await voice.chat(ALICE), await voice.chat(BOB)]).toEqual([
+      alice ? `discord:channel:${THREAD}` : own,
+      own,
+    ]);
+  });
+
+  it("follows access that is removed and restored during the call", async () => {
+    const voice = await join({ overwrites: privateTo(ROLE) });
+    voice.roles.set(ALICE, [ROLE]);
+    expect(await voice.chat(ALICE)).toBe(shared);
+    voice.access.overwrites = [overwrite("g1", 0n, readable)];
+    expect(await voice.chat(ALICE)).toBe(own);
+    voice.access.overwrites = privateTo(ROLE);
+    expect(await voice.chat(ALICE)).toBe(shared);
+  });
+
+  it("answers in the voice channel's chat while access can't be checked", async () => {
+    const voice = await join({});
+    voice.client.fetchGuild.mockRejectedValue(new Error("Discord is unavailable"));
+    expect(await voice.chat(ALICE)).toBe(own);
+    h.vi.useFakeTimers();
+    try {
+      voice.client.fetchGuild.mockReturnValue(new Promise(() => {}));
+      const chat = voice.chat(ALICE);
+      await h.vi.advanceTimersByTimeAsync(2_000);
+      expect(await chat).toBe(own);
+    } finally {
+      h.vi.useRealTimers();
+    }
+  });
+
+  it("registers voice selection for both chats", async () => {
+    const voice = await join({ mode: "bidi", channels: { projects: listed } });
+    expect(
+      h.registerRealtimeVoiceSelectionMock.mock.calls.map(([owner]) => owner.sessionKey),
+    ).toEqual([shared, own]);
+    await voice.manager.leave({ guildId: "g1" });
+    for (const { value } of h.registerRealtimeVoiceSelectionMock.mock.results) {
+      expect(value.unregister).toHaveBeenCalledOnce();
+    }
   });
 
   it("reconnects a realtime speaker whose chat changes", async () => {

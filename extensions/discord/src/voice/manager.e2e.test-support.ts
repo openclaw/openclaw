@@ -92,7 +92,15 @@ export function createDiscordVoiceTestHelpers(updateVoiceStateMock: ReturnType<t
       fetchChannel: vi.fn(async (channelId: string): Promise<VoiceChannelInfo | null> =>
         createVoiceChannelInfo(channelId),
       ),
-      fetchGuild: vi.fn(async (guildId: string) => ({ id: guildId, name: "Guild One" })),
+      fetchGuild: vi.fn(async (guildId: string) => ({
+        id: guildId,
+        name: "Guild One",
+        rawData: {
+          id: guildId,
+          owner_id: "u-server-owner",
+          roles: [{ id: guildId, permissions: "66560" }],
+        },
+      })),
       getPlugin: vi.fn((id?: string): unknown =>
         id === "gateway"
           ? {

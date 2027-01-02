@@ -5,6 +5,7 @@ import type { RealtimeVoiceSelectionHandle } from "openclaw/plugin-sdk/realtime-
 import { createSubsystemLogger, type RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import { resolveDiscordPolicyScope } from "../group-policy.js";
 import type { Client } from "../internal/discord.js";
 import {
@@ -17,12 +18,14 @@ import { resolveDiscordDmCommandAccess } from "../monitor/dm-command-auth.js";
 import { buildDiscordGroupSystemPrompt } from "../monitor/inbound-context.js";
 import type { DiscordLivePolicyReader } from "../monitor/live-policy.js";
 import { getDiscordRuntime } from "../runtime.js";
+import { canReadDiscordChannelHistory } from "../send.permissions.js";
 import { formatMention } from "../target-parsing.js";
 import { authorizeDiscordVoiceIngress } from "./access.js";
 import type { VoiceRealtimeSpeakerContext, VoiceSessionEntry } from "./session.js";
 import type { DiscordVoiceSpeakerContextResolver } from "./speaker-context.js";
 
 const DISCORD_VOICE_MESSAGE_PROVIDER = "discord-voice";
+const TARGET_ACCESS_WAIT_MS = 2_000;
 
 const logger = createSubsystemLogger("discord/voice");
 
@@ -51,7 +54,28 @@ export async function loadVoiceChannelName(client: Client, id?: string) {
   return channel?.name ?? undefined;
 }
 
-async function canWriteInTarget(
+async function canReadTarget(
+  client: Client,
+  { groupId = "", groupParentId, groupSpace = "" }: VoiceSessionEntry["agentSessionContext"],
+  userId: string,
+): Promise<boolean> {
+  const [source, parent, guild, member] = await Promise.all([
+    client.fetchChannel(groupId),
+    groupParentId ? client.fetchChannel(groupParentId) : undefined,
+    client.fetchGuild(groupSpace),
+    client.fetchMember(groupSpace, userId),
+  ]);
+  const channel = groupParentId === undefined ? source : parent;
+  if (!channel || !guild.rawData) {
+    return false;
+  }
+  return await canReadDiscordChannelHistory(
+    { guildId: groupSpace, userId, guild: guild.rawData, member, channel, source },
+    () => client.fetchThreadMember(groupId, userId),
+  );
+}
+
+async function canUseTarget(
   params: Parameters<typeof resolveDiscordVoiceIngressContext>[0],
   speaker: Awaited<ReturnType<DiscordVoiceSpeakerContextResolver["resolveIdentity"]>>,
 ): Promise<boolean> {
@@ -73,6 +97,16 @@ async function canWriteInTarget(
         })
       ).senderAccess.allowed
     );
+  }
+  const access = canReadTarget(params.client, session, userId);
+  const readable = await withTimeout(access, TARGET_ACCESS_WAIT_MS, "access check").catch(
+    (error: unknown) => {
+      logger.warn(`discord voice: target access unavailable: ${formatErrorMessage(error)}`);
+      return false;
+    },
+  );
+  if (!readable) {
+    return false;
   }
   if (!session.groupChannel && resolveDiscordPolicyScope({ ...params, ...session }).hasNameRules) {
     const name = await loadVoiceChannelName(params.client, groupParentId ?? groupId);
@@ -145,7 +179,7 @@ export async function resolveDiscordVoiceIngressContext(params: {
     return null;
   }
   const turn =
-    entry.voiceSession && !(await canWriteInTarget(params, speaker)) ? entry.voiceSession : entry;
+    entry.voiceSession && !(await canUseTarget(params, speaker)) ? entry.voiceSession : entry;
   const session = turn.agentSessionContext;
   const scope = resolveDiscordPolicyScope({ ...params, ...session });
   const needsName = session.groupSpace && scope.needsName;
