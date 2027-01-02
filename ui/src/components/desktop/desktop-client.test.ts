@@ -27,6 +27,7 @@ function createFakeRfb() {
     readonly disconnect = vi.fn();
     readonly sendKey = vi.fn();
     autoFirstImage = true;
+    readonly _cursor = { _canvas: document.createElement("canvas") };
     _display: NoVncFirstImageHost["_display"] = {
       width: 2,
       height: 2,
@@ -468,8 +469,11 @@ describe("DesktopClient", () => {
       credentials: { username: "operator", password: "secret" },
     });
 
+    const screen = document.createElement("canvas");
+    instances[0]!.target.append(screen);
     instances[0]!.dispatchEvent(new Event("connect"));
     expect(instances[0]?.viewOnly).toBe(false);
+    expect(screen.style.pointerEvents).toBe("");
     handle.setSizingMode("fit");
     expect(instances[0]?.scaleViewport).toBe(true);
     handle.sendKeyboardEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK" }));
@@ -484,6 +488,8 @@ describe("DesktopClient", () => {
 
     handle.disableInput();
     expect(instances[0]?.viewOnly).toBe(true);
+    expect(screen.style.pointerEvents).toBe("none");
+    expect(canvas.style.pointerEvents).toBe("");
     handle.disconnect();
     handle.disconnect();
     expect(instances[0]?.disconnect).toHaveBeenCalledOnce();

@@ -30,6 +30,17 @@ export function createRfbRawFrame(): number[] {
   return [...message];
 }
 
+export function createRfbCursor(): number[] {
+  const size = 32;
+  const message = Buffer.alloc(16 + size * size * 4 + (size / 8) * size, 255);
+  message.fill(0, 0, 16);
+  message.writeUInt16BE(1, 2);
+  message.writeUInt16BE(size, 8);
+  message.writeUInt16BE(size, 10);
+  message.writeInt32BE(-239, 12);
+  return [...message];
+}
+
 export function createRfbPngFrame(): number[] {
   const png = createSolidPngBuffer(96, 64, { r: 24, g: 180, b: 160 });
   const header = Buffer.alloc(16);

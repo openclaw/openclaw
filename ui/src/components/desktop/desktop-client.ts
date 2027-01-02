@@ -5,6 +5,7 @@ import { isApplePlatform } from "../../lib/keyboard-shortcut-contract.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { DesktopSizingMode } from "./desktop-panel-state.ts";
 import { openDesktopSocket } from "./desktop-socket.ts";
+import { keepNoVncCursorAboveFullscreen, type NoVncCursorHost } from "./novnc-cursor.ts";
 import { observeNoVncFirstImage, type NoVncFirstImageHost } from "./novnc-first-image.ts";
 
 export type DesktopDisconnectDetail = {
@@ -108,6 +109,7 @@ export type DesktopConnectionHandle = {
 };
 
 type RfbClient = EventTarget &
+  NoVncCursorHost &
   NoVncFirstImageHost & {
     background: string;
     disconnect(): void;
@@ -173,7 +175,14 @@ export class DesktopClient {
     }
     rfb.background = options.background ?? getComputedStyle(options.target).backgroundColor;
     // Authentication is not proof of a usable image; noVNC must not grab input yet.
-    rfb.viewOnly = true;
+    const setViewOnly = (value: boolean) => {
+      rfb.viewOnly = value;
+      const canvas = desktopCanvas(viewport.target);
+      if (canvas) {
+        canvas.style.pointerEvents = value ? "none" : "";
+      }
+    };
+    setViewOnly(true);
     rfb.resizeSession = false;
     let retired = false;
     let inputDisabled = false;
@@ -182,6 +191,7 @@ export class DesktopClient {
     let authenticated = false;
     let firstImage = false;
     let stopFirstImage = () => {};
+    let stopCursor = () => {};
     const canInput = () =>
       connected &&
       !retired &&
@@ -311,7 +321,7 @@ export class DesktopClient {
       clipboardText = undefined;
       inputDisabled = true;
       rfb.resizeSession = false;
-      rfb.viewOnly = true;
+      setViewOnly(true);
     };
     const applySizing = () => {
       rfb.resizeSession = false;
@@ -341,7 +351,7 @@ export class DesktopClient {
       }
       connected = true;
       clearTimeout(connectionTimer);
-      rfb.viewOnly = !presented || options.viewOnly;
+      setViewOnly(!presented || options.viewOnly);
       options.onConnect?.();
       applySizing();
     };
@@ -352,6 +362,7 @@ export class DesktopClient {
       disableInput();
       stopInputTracking();
       stopSocketClose();
+      stopCursor();
       stopRfb.forEach((stop) => stop());
       viewport.dispose();
     };
@@ -407,6 +418,7 @@ export class DesktopClient {
       }
     }, 30_000);
     try {
+      stopCursor = keepNoVncCursorAboveFullscreen(rfb, options.target);
       stopFirstImage = observeNoVncFirstImage(rfb, options.isCurrent, () => {
         firstImage = true;
         markConnected();
@@ -435,7 +447,7 @@ export class DesktopClient {
           releaseHeldKeys();
         }
         rfb.resizeSession = false;
-        rfb.viewOnly = !presented || options.viewOnly || !connected;
+        setViewOnly(!presented || options.viewOnly || !connected);
         applySizing();
         return true;
       },
