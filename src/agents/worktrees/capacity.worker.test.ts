@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { withExistingOpenClawStateSchema as withSchema } from "../../state/openclaw-state-db-schema-policy.js";
@@ -255,3 +256,33 @@ it.each([true, false])(
     expect(f.debts()).toEqual([]);
   },
 );
+
+it("counts pending reservations for zero-byte admission", async () => {
+  const f = fixture();
+  useInProcessWorktreeCapacityTransport();
+  const GiB = 1024 ** 3;
+  const stats = fs.statfsSync(f.root);
+  let available = 100 * GiB;
+  vi.spyOn(fs, "statfsSync").mockImplementation(() =>
+    createWorktreeCapacityStatfs(stats, available),
+  );
+  vi.spyOn(fsPromises, "statfs").mockImplementation(async () =>
+    createWorktreeCapacityStatfs(stats, available),
+  );
+  await withWorktreeMutationLease({ env: f.env, id: "first" }, async (first) => {
+    await reserve(first, f.root, 1024 ** 2, false);
+    const [held] = f.debts();
+    available = 4 * GiB;
+    await withWorktreeMutationLease({ env: f.env, id: "second" }, async (second) => {
+      await expect(reserve(second, f.root, 0, false)).rejects.toMatchObject({
+        name: WorktreeCapacityContentionError.name,
+        reservationKey: held?.lease_key,
+      });
+    });
+    available = 4 * GiB + 1024 ** 2;
+    await withWorktreeMutationLease({ env: f.env, id: "third" }, async (third) => {
+      await reserve(third, f.root, 0, false);
+    });
+  });
+  expect(f.debts()).toEqual([]);
+});

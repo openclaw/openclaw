@@ -135,7 +135,7 @@ If no remote default is available, repair `origin` or pass a base ref. A base co
 
 OpenClaw checks free space before creation:
 
-- 4 GiB on each volume, plus twice the size of the checkout and included files. Accelerated clones need less.
+- 4 GiB on each volume, plus twice the size of the checkout and included files. Accelerated clones need less, but a clone that writes no new data, such as a Btrfs snapshot of the template commit, still uses capacity admission, records a reserve claim, and may wait for peer capacity.
 - With a setup script, at least 4 GiB more.
 - Removal requires 128 MiB plus the snapshot size. Otherwise OpenClaw keeps the checkout.
 
