@@ -10,6 +10,7 @@ import { registerGitHubEnglish } from "../i18n/locales/en-github.ts";
 import { registerSessionProgressEnglish } from "../i18n/locales/en-session-progress.ts";
 import { formatNumber } from "../lib/reactive/format.ts";
 import { i18nRevision, registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
+import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { sessionOwnerInitials } from "../lib/session-owner.ts";
 import {
   displaySessionPullRequests,
@@ -389,6 +390,7 @@ function Header(props: SessionHovercardInput) {
   ]);
   const age = (suffix = false) => {
     i18nRevision();
+    readVisibleTime(1_000);
     return formatSessionAge(props.row?.createdAt, suffix);
   };
   return (

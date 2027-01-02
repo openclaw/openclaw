@@ -122,6 +122,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
     voices: XIAOMI_TTS_VOICES,
     resolveConfig: ({ rawConfig }) => normalizeXiaomiTtsProviderConfig(rawConfig),
     parseDirectiveToken,
+    resolveTalkOverrides: ({ params }) => readXiaomiTtsOptions(params),
     listVoices: async () => XIAOMI_TTS_VOICES.map((voice) => ({ id: voice, name: voice })),
     isConfigured,
     isConfiguredAsync: async (ctx) => isConfigured(ctx),
@@ -165,6 +166,7 @@ export function buildXiaomiSpeechProvider(): SpeechProviderPlugin {
           }),
         },
         timeoutMs: requestTimeoutMs,
+        signal: req.signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(config.baseUrl),
         auditContext: "xiaomi.tts",
       });

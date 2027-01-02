@@ -29,6 +29,7 @@ export type NodeEventContext = Pick<
       event: "exec.started" | "exec.finished" | "exec.denied";
     },
   ) => boolean | NonNullable<ReturnType<NodeRegistry["authorizeSystemRunEventWithState"]>>;
+  getRuntimeConfig?: GatewayRequestContext["getRuntimeConfig"];
   agentFinishedPushVersions?: NodeRegistry["agentFinishedPushVersions"];
   updateNodePresenceActivity?: (
     params: Omit<NodePresenceActivityUpdate, "observedAtMs">,

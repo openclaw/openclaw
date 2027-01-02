@@ -152,7 +152,9 @@ describe("LobsterdexPage discovery", () => {
     const { container } = mountLobsterdex();
     flush();
 
-    expect(container.querySelector(".lobsterdex-page__count")?.textContent).toBe("1/52 visited");
+    expect(
+      container.querySelector(".lobsterdex-page__count > :not([aria-hidden])")?.textContent,
+    ).toBe("1/52 visited");
 
     const seen = container.querySelector(".lobster-pet--palette-crimson")?.closest("article");
     const text = (part: string) => seen?.querySelector(`.lobsterdex-page__${part}`)?.textContent;

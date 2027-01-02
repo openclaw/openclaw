@@ -4,7 +4,7 @@ import { setVerbose } from "../../globals.js";
 import type { LogLevel } from "../../logging/levels.js";
 import { defaultRuntime } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
-import { isHelpOrVersionInvocation, resolveCliArgvInvocation } from "../argv-invocation.js";
+import { isHelpOrVersionInvocation } from "../argv-invocation.js";
 import { getVerboseFlag } from "../argv.js";
 import { CLI_NAME } from "../cli-name.js";
 import {
@@ -23,18 +23,6 @@ import { isCommandJsonOutputMode } from "./json-mode.js";
 import { isParentDefaultHelpAction } from "./parent-default-help.js";
 
 const HELP_OR_VERSION_FLAGS = new Set(["-h", "--help", "-V", "--version"]);
-
-function isBareParentDefaultHelpInvocation(actionCommand: Command, argv: string[]): boolean {
-  if (!isParentDefaultHelpAction(actionCommand)) {
-    return false;
-  }
-  const { commandPath } = resolveCliArgvInvocation(argv);
-  const [primary, extra] = commandPath;
-  if (extra !== undefined || !primary) {
-    return false;
-  }
-  return primary === actionCommand.name() || actionCommand.aliases().includes(primary);
-}
 
 async function runStateStoreGuard(commandPath: string[]): Promise<void> {
   if (resolveCliCommandPathPolicy(commandPath).stateStoreGuard !== "run") {
@@ -72,7 +60,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
     );
     if (
       (isHelpOrVersionInvocation(argv) && !helpOrVersionWasOptionValue) ||
-      isBareParentDefaultHelpInvocation(actionCommand, argv)
+      (isParentDefaultHelpAction(actionCommand) && actionCommand.args.length === 0)
     ) {
       return;
     }
@@ -141,6 +129,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
         runtime: defaultRuntime,
         commandPath,
         startupPolicy,
+        options,
       });
       return;
     }
@@ -176,6 +165,7 @@ export function registerPreActionHooks(program: Command, programVersion: string)
       commandPath,
       startupPolicy,
       allowInvalid,
+      options,
       ...(beforeStatePreparation ? { beforeStatePreparation } : {}),
       ...(refreshService ? { serviceRefresh: true } : {}),
     });

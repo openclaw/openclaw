@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelsProbeResult } from "../../api/types.ts";
 import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
@@ -8,6 +8,7 @@ import type { SelectPicker } from "../../components/select-picker.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
 import "../../lib/toast-host.tsx";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { getRenderedModalDialog } from "../../test-helpers/modal-dialog.ts";
 import { loginOption } from "../../test-helpers/model-providers.ts";
 import { choosePickerValue, openPicker, updatePickers } from "../../test-helpers/select-picker.ts";
@@ -46,10 +47,10 @@ function createProviderAddHarness() {
   return harness;
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+useMockCleanup({ clearBody: true, realTimers: true });
+
+beforeAll(async () => {
+  await Promise.all([import("./login-view.tsx"), import("./provider-catalog.tsx")]);
 });
 
 describe("ModelProvidersPage agent scope", () => {
@@ -118,13 +119,11 @@ describe("ModelProvidersPage agent scope", () => {
     page.loaderPending = true;
     mountPage(page);
     await page.updateComplete;
-    expect(page.querySelector("[data-models-login-discover]")).toBeNull();
+    expect(page.querySelector("[data-models-catalog]")).toBeNull();
 
     page.loaderPending = false;
 
-    await waitForSolid(() =>
-      expect(page.querySelector("[data-models-login-discover]")).not.toBeNull(),
-    );
+    await waitForSolid(() => expect(page.querySelector("[data-models-catalog]")).not.toBeNull());
   });
 
   it("does not readopt an old route snapshot when only loader pending changes", async () => {
@@ -196,7 +195,7 @@ describe("ModelProvidersPage agent scope", () => {
     search.dispatchEvent(new Event("input", { bubbles: true }));
     await page.updateComplete;
     const provider = page.querySelector<HTMLButtonElement>(
-      '[data-models-catalog-provider="anthropic"] button',
+      '[data-models-catalog-provider="account:anthropic"] button',
     )!;
     expect(provider.disabled).toBe(true);
     const reads = request.mock.calls.length;
@@ -534,9 +533,10 @@ describe("ModelProvidersPage agent scope", () => {
   });
 
   it.each([
+    ["skipped", "Not checked"],
     ["format", "Model, request, or response issue"],
     ["unknown", "Access check failed"],
-  ] as const)("shows %s as an inconclusive saved-key check", async (status, label) => {
+  ] as const)("shows the %s result after saving a key", async (status, label) => {
     const { context, request } = createHarness("main");
     const page = appendPage(context);
     await waitForProviders(page);
@@ -554,15 +554,24 @@ describe("ModelProvidersPage agent scope", () => {
       return originalRequest(method);
     });
     await saveKey(page, "synthetic-replacement");
-    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("warning"));
+    const kind = status === "skipped" ? "success" : "warning";
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe(kind));
 
     const row = await expandProvider(page, "openai");
-    expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
-    expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    if (status === "skipped") {
+      expect(row.textContent?.match(/Not checked/g)).toHaveLength(1);
+    } else {
+      expect(row.querySelector(".provider-row__status")?.textContent?.trim()).toBe(label);
+      expect(row.querySelector(".model-providers__probe-summary")?.textContent).toBe(label);
+    }
     expect(row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent).toBe(
       label,
     );
-    expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+    expect(row.textContent).toContain(
+      status === "skipped"
+        ? "API key saved."
+        : "API key saved, but the check didn’t finish. " + label,
+    );
   });
 
   it.each([
@@ -724,6 +733,7 @@ describe("ModelProvidersPage agent scope", () => {
     const button = () =>
       page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
     await waitForSolid(() => expect(button()?.textContent).toContain("Start a new chat"));
+    await waitForSolid(() => expect(document.activeElement === button()).toBe(true));
     button()!.click();
     await waitForSolid(() =>
       expect(context.navigate).toHaveBeenCalledWith("chat", {
@@ -739,6 +749,51 @@ describe("ModelProvidersPage agent scope", () => {
       expect.objectContaining({ agentId: "main" }),
     );
   });
+
+  it.each([false, true])(
+    "keeps a saved-key retry diagnostic after the primary model is removed: %s",
+    async (removePrimary) => {
+      const { context, request, runtimeConfig } = createProviderAddHarness();
+      const original = request.getMockImplementation()!;
+      let primaryRemoved = false;
+      let probes = 0;
+      request.mockImplementation(async (method, ...args) => {
+        if (primaryRemoved && method === "config.get") {
+          return { config: {}, valid: true, hash: "no-primary" };
+        }
+        if (method === "models.probe") {
+          return { provider: "anthropic", status: ++probes === 1 ? "unknown" : "ok", results: [] };
+        }
+        return original(method, ...args);
+      });
+      const page = appendPage(context);
+      await waitForProviders(page);
+      await openApiKeyProvider(page, "anthropic");
+      const submit = () =>
+        page.querySelector<HTMLButtonElement>("[data-models-key-dialog] button.primary");
+      page.view.props.onAddProviderKeyChange("synthetic-retry");
+      await waitForSolid(() => expect(submit()?.disabled).toBe(false));
+      submit()!.click();
+      await waitForSolid(() => expect(submit()?.textContent?.trim()).toBe("Test access"));
+      if (removePrimary) {
+        primaryRemoved = true;
+        await runtimeConfig.refresh();
+        await waitForSolid(() => expect(page.view.props.modelRequired).toBe(true));
+        expect(submit()?.textContent?.trim()).toBe("Test access");
+      }
+      submit()!.click();
+      await waitForSolid(() =>
+        expect(page.view.props.messages.anthropic?.text).toBe("Added anthropic. Access verified."),
+      );
+      expect(requestCount(request, "models.authSetApiKey")).toBe(1);
+      expect(probes).toBe(2);
+      expect(runtimeConfig.patch).not.toHaveBeenCalled();
+      expect(requestCount(request, "openclaw.setup.activate.start")).toBe(0);
+      expect(requestCount(request, "openclaw.setup.activate")).toBe(0);
+      expect(page.querySelector("[data-models-key-dialog]")).toBeNull();
+      expect(page.querySelector<HTMLElement>("[data-models-catalog]")?.hidden).toBe(false);
+    },
+  );
 
   it("keeps committed provider-add feedback visible when its refresh fails", async () => {
     const { context, runtimeConfig, request } = createProviderAddHarness();
@@ -908,6 +963,7 @@ describe("ModelProvidersPage agent scope", () => {
     await waitForProviders(page);
     const data = createApiKeyProviderData();
     const connectProfile = "openai:studio";
+    data.authStatus!.sharedApiKeyProviders = ["openai"];
     const original = request.getMockImplementation()!;
     request.mockImplementation(async (method) =>
       method === "models.authSetApiKey" ? { profileId: connectProfile } : original(method),
@@ -938,7 +994,11 @@ describe("ModelProvidersPage agent scope", () => {
     await page.updateComplete;
     expect(page.querySelector(editor)).toBeNull();
     publishRouteData(page, data);
-    await waitForSolid(() => expect(page.querySelector(editor)?.textContent).toContain("Studio"));
+    await waitForSolid(() =>
+      expect(page.querySelector(editor)?.textContent).toContain(
+        "Replace the API key for Studio · Only for Main",
+      ),
+    );
     page.view.props.onAddProviderKeyChange("synthetic-replacement");
     await page.updateComplete;
     page.querySelector<HTMLButtonElement>(`${editor} button.primary`)!.click();
@@ -1301,6 +1361,8 @@ it("applies provider navigation without replacing an edited search during revali
   const page = appendPage(context);
   const routeData = { ...createEmptyModelProvidersRouteData(context), provider: "openai" };
   page.routeData = routeData;
+  await waitForProviders(page);
+  page.view.props.onDiscover();
   const search = () => page.querySelector<HTMLInputElement>("[data-models-catalog-search]")!;
   await waitForSolid(() => expect(search()?.value).toBe("openai"));
 

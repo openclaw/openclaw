@@ -8,8 +8,15 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { getSqliteReadScopeRevision } from "../../infra/sqlite-schema-facts.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
+import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
+import { canFilterTranscriptEventId } from "./session-accessor.sqlite-history-navigation.js";
+import { resolveVisibleHistoryMessageSequenceAt } from "./session-accessor.sqlite-history-projection.js";
 import {
+  readCurrentProjectionSnapshot,
+  readProjectionTranscriptPayload,
+  readSnapshotEventRows,
+  readTranscriptIdentityByEventId,
   selectActiveTranscriptIdentityRows,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
@@ -21,6 +28,7 @@ import { parseSessionEntryJson } from "./session-accessor.sqlite-status.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { canonicalSessionValidationQuery } from "./session-canonical-key.js";
 import { validateCanonicalSessionRowEntry } from "./session-canonical-row.js";
+import { isConversationClear } from "./session-reset-boundary-event.js";
 import {
   retainTranscriptAppendPostimage,
   type TranscriptAppendPostimage,
@@ -51,6 +59,113 @@ export function readActiveTranscriptEntryIdentityInSnapshot(
       .where("identity.session_id", "=", projection.resolved.sessionId)
       .where("identity.event_id", "=", entryId)
       .limit(1),
+  );
+}
+
+function readTranscriptEntrySeqInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  entryId: string,
+): number | undefined {
+  if (isPostgresSqlConnection(database.db) && !canFilterTranscriptEventId(entryId)) {
+    return undefined;
+  }
+  return readTranscriptIdentityByEventId(database, resolved.sessionId, entryId)?.seq;
+}
+
+type TranscriptWriterActiveCounts = Readonly<{
+  activeEventCount: number;
+  activeMessageCount: number;
+}>;
+
+type DisplaySeqSource =
+  | TranscriptWriterActiveCounts
+  | ((anchor: TranscriptEntryAnchor) => number | undefined)
+  | null;
+
+function readCommittedDisplaySeq(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor,
+  source: DisplaySeqSource | undefined,
+): number | undefined {
+  if (source === null) {
+    return undefined;
+  }
+  const entry = {
+    rawSeq: anchor.rawSeq,
+    entryId: anchor.entryId,
+    messagePosition: anchor.activeMessagePosition,
+  };
+  if (typeof source === "function") {
+    return source(anchor);
+  }
+  if (source && source.activeEventCount === source.activeMessageCount) {
+    return anchor.activeMessagePosition + 1;
+  }
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) =>
+    resolveVisibleHistoryMessageSequenceAt(projection, entry),
+  );
+  return result.kind === "value" ? result.value : undefined;
+}
+
+export function stampCommittedTranscriptEntryAnchor(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ResolvedTranscriptScope,
+  anchor: TranscriptEntryAnchor | undefined,
+  committed: { timestamp?: string; message: unknown },
+  displaySeqSource?: DisplaySeqSource,
+): TranscriptEntryAnchor | undefined {
+  if (!anchor) {
+    return undefined;
+  }
+  const recordTimestampMs =
+    committed.timestamp === undefined ? Number.NaN : Date.parse(committed.timestamp);
+  const activity = readNestedToolActivity(committed.message)?.details;
+  const activityAfterRawSeq =
+    activity === undefined
+      ? undefined
+      : activity.afterEntryId === null
+        ? null
+        : readTranscriptEntrySeqInTransaction(database, resolved, activity.afterEntryId);
+  const displaySeq = readCommittedDisplaySeq(database, resolved, anchor, displaySeqSource);
+  return Object.freeze({
+    ...anchor,
+    ...(Number.isFinite(recordTimestampMs) ? { recordTimestampMs } : {}),
+    ...(activityAfterRawSeq !== undefined ? { activityAfterRawSeq } : {}),
+    ...(displaySeq !== undefined ? { displaySeq } : {}),
+  });
+}
+
+export function isClearedAfterInProjection(
+  projection: CurrentTranscriptProjection,
+  entryId: string | null,
+): boolean {
+  const entry =
+    entryId === null || entryId === projection.state.leafEventId
+      ? undefined
+      : readActiveTranscriptEntryIdentityInSnapshot(projection, entryId);
+  if (!entry) {
+    return false;
+  }
+  const resets = executeSqliteQuerySync(
+    projection.database.db,
+    selectActiveTranscriptIdentityRows(projection.database)
+      .select("identity.seq")
+      .where("identity.session_id", "=", projection.resolved.sessionId)
+      .where("identity.event_type", "=", "reset")
+      .where("identity.seq", ">", entry.seq),
+  ).rows;
+  return (
+    resets.length > 0 &&
+    readSnapshotEventRows(
+      projection,
+      resets.map((row) => row.seq),
+    ).some((row) =>
+      isConversationClear(
+        JSON.parse(readProjectionTranscriptPayload(projection, row, row.seq)) as unknown,
+      ),
+    )
   );
 }
 

@@ -3,49 +3,127 @@ package ai.openclaw.app.ui
 import ai.openclaw.app.GatewayHealthLogsSummary
 import ai.openclaw.app.GatewayLogEntry
 import ai.openclaw.app.MainViewModel
+import ai.openclaw.app.R
 import ai.openclaw.app.VoiceCaptureMode
-import ai.openclaw.app.gatewayConnectionStatusForDisplay
 import ai.openclaw.app.i18n.nativeString
+import ai.openclaw.app.i18n.resolveNativeTextResource
 import ai.openclaw.app.takeUtf16Safe
-import ai.openclaw.app.ui.design.ClawListPanel
+import ai.openclaw.app.ui.design.ClawPlainIconButton
 import ai.openclaw.app.ui.design.ClawStatus
-import ai.openclaw.app.ui.design.ClawStatusPill
-import ai.openclaw.app.ui.design.ClawStatusRow
+import ai.openclaw.app.ui.design.ClawStatusStrip
 import ai.openclaw.app.ui.design.ClawTheme
+import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.unit.dp
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private const val RECENT_LOG_LIMIT = 12
+private const val LOG_TITLE_LIMIT = 120
+private const val RAW_LOG_LIMIT = 4_000
 
 /** Settings health screen for gateway/node status and recent gateway logs. */
 @Composable
 internal fun HealthLogsSettingsScreen(
   viewModel: MainViewModel,
   onBack: () -> Unit,
+  onOpenGateway: () -> Unit = {},
 ) {
-  val gatewayConnectionDisplay by viewModel.gatewayConnectionDisplay.collectAsState()
-  val isConnected = gatewayConnectionDisplay.isConnected
+  val activeGatewayStableId by viewModel.activeGatewayStableId.collectAsState()
+  val isConnected by viewModel.isConnected.collectAsState()
+  // A log entry belongs to the Gateway it came from.
+  var selectedEntry by remember(activeGatewayStableId) { mutableStateOf<GatewayLogEntry?>(null) }
+  SettingsRefreshOnConnect(isConnected) { viewModel.refreshHealthLogs() }
+  BackHandler(enabled = selectedEntry != null) { selectedEntry = null }
+
+  rememberSaveableStateHolder().SaveableStateProvider(if (selectedEntry == null) "home" else "entry") {
+    val entry = selectedEntry
+    if (entry == null) {
+      HealthLogsPage(viewModel, onLogClick = { selectedEntry = it }, onOpenGateway = onOpenGateway, onBack = onBack)
+    } else {
+      LogEntryPage(entry, onBack = { selectedEntry = null })
+    }
+  }
+}
+
+@Composable
+private fun HealthLogsPage(
+  viewModel: MainViewModel,
+  onLogClick: (GatewayLogEntry) -> Unit,
+  onOpenGateway: () -> Unit,
+  onBack: () -> Unit,
+) {
+  val isConnected by viewModel.isConnected.collectAsState()
   val isNodeConnected by viewModel.isNodeConnected.collectAsState()
+  val logsState by viewModel.healthLogsState.collectAsState()
+  val gatewayName = rememberActiveGatewayName(viewModel)
+
+  SettingsPage(
+    title = nativeString("Health & logs"),
+    onBack = onBack,
+    actions = {
+      ClawPlainIconButton(
+        icon = ImageVector.vectorResource(R.drawable.ic_symbol_refresh),
+        contentDescription = nativeString("Refresh"),
+        onClick = viewModel::refreshHealthLogs,
+        enabled = isConnected && !logsState.refreshing,
+      )
+    },
+  ) {
+    if (isConnected) {
+      ReadinessGroup(viewModel, isNodeConnected)
+      logsState.errorText?.let { error ->
+        ClawStatusStrip(
+          text = error.resolveNativeTextResource(),
+          modifier = Modifier.settingsPageStrip(),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_error),
+          status = ClawStatus.Danger,
+          actionLabel = nativeString("Retry"),
+          onAction = viewModel::refreshHealthLogs,
+        )
+      }
+      logsState.summary?.let { RecentLogs(it, onLogClick) }
+    } else {
+      GatewayOfflineStrip(gatewayName, onRetry = viewModel::refreshGatewayConnection)
+      SettingsGroup(nativeString("This phone")) {
+        SettingsRow(title = nativeString("Node"), value = if (isNodeConnected) nativeString("Online") else nativeString("Waiting"))
+        SettingsRow(
+          title = nativeString("Gateway"),
+          icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns),
+          detail = gatewayName,
+          onClick = onOpenGateway,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun ReadinessGroup(
+  viewModel: MainViewModel,
+  isNodeConnected: Boolean,
+) {
   val chatHealthOk by viewModel.chatHealthOk.collectAsState()
-  val modelCount by viewModel.modelCatalog.collectAsState()
+  val models by viewModel.modelCatalog.collectAsState()
   val pendingRunCount by viewModel.pendingRunCount.collectAsState()
   val voiceCaptureMode by viewModel.voiceCaptureMode.collectAsState()
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
@@ -53,62 +131,33 @@ internal fun HealthLogsSettingsScreen(
   val talkModeSpeaking by viewModel.talkModeSpeaking.collectAsState()
   val talkAwaitingAgent by viewModel.talkAwaitingAgent.collectAsState()
   val talkStatus by viewModel.talkModeStatusText.collectAsState()
-  val logsState by viewModel.healthLogsState.collectAsState()
-  var selectedLogEntry by remember { mutableStateOf<GatewayLogEntry?>(null) }
-
-  SettingsRefreshOnConnect(isConnected) { viewModel.refreshHealthLogs() }
-
-  selectedLogEntry?.let { entry ->
-    GatewayLogDetailSettingsScreen(entry = entry, onBack = { selectedLogEntry = null })
-    return
-  }
-
-  SettingsDetailFrame(
-    subtitle = nativeString("Gateway status, phone node readiness, and recent log stream."),
-    route = SettingsRoute.Health,
-    onBack = onBack,
-  ) {
-    SettingsMetricPanel(
-      rows =
-        listOf(
-          SettingsMetric(nativeString("Gateway"), if (isConnected) nativeString("Online") else nativeString("Offline")),
-          SettingsMetric(nativeString("Node"), if (isNodeConnected) nativeString("Online") else nativeString("Waiting")),
-          SettingsMetric(nativeString("Models"), modelCount.size.toString()),
-          SettingsMetric(
-            nativeString("Logs"),
-            logsState.summary
-              ?.entries
-              ?.size
-              ?.toString() ?: "—",
-          ),
-        ),
+  val voiceActive =
+    voiceRuntimeReady(
+      voiceCaptureMode = voiceCaptureMode,
+      talkModeEnabled = talkModeEnabled,
+      talkModeListening = talkModeListening,
+      talkModeSpeaking = talkModeSpeaking,
+      talkAwaitingAgent = talkAwaitingAgent,
     )
-    val healthRows =
-      listOf(
-        HealthStatus(nativeString("Gateway"), gatewayConnectionStatusForDisplay(gatewayConnectionDisplay.statusText), isConnected),
-        HealthStatus(nativeString("Phone Node"), if (isNodeConnected) nativeString("Online") else nativeString("Waiting"), isNodeConnected),
-        HealthStatus(nativeString("Chat"), if (chatHealthOk) nativeString("Ready") else nativeString("Not ready"), chatHealthOk),
-        HealthStatus(nativeString("Models"), nativeString("\${modelCount.size} available", modelCount.size), modelCount.isNotEmpty()),
-        HealthStatus(
-          nativeString("Voice"),
-          nativeString(talkStatus),
-          voiceRuntimeReady(
-            voiceCaptureMode = voiceCaptureMode,
-            talkModeEnabled = talkModeEnabled,
-            talkModeListening = talkModeListening,
-            talkModeSpeaking = talkModeSpeaking,
-            talkAwaitingAgent = talkAwaitingAgent,
-          ),
-        ),
-        HealthStatus(nativeString("Runs"), if (pendingRunCount > 0) nativeString("\$pendingRunCount active", pendingRunCount) else nativeString("Idle"), true),
-      )
-    ClawListPanel(items = healthRows, dividerColor = ClawTheme.colors.border) { row ->
-      ClawStatusRow(title = row.title, value = row.value, healthy = row.healthy)
-    }
-    SettingsRefreshControls(isConnected, logsState.refreshing, logsState.errorText, viewModel::refreshHealthLogs, label = nativeString("Refresh Logs"))
-    SettingsSummaryContent(logsState, isConnected, nativeString("Connect the gateway to load recent logs.")) { summary ->
-      GatewayLogsPanel(summary = summary, onLogClick = { selectedLogEntry = it })
-    }
+  SettingsGroup(nativeString("Readiness")) {
+    SettingsRow(title = nativeString("Gateway"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_dns), value = nativeString("Online"))
+    SettingsRow(
+      title = nativeString("Node"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_smartphone),
+      value = if (isNodeConnected) nativeString("Online") else nativeString("Waiting"),
+    )
+    SettingsRow(
+      title = nativeString("Chat"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_chat),
+      value = if (chatHealthOk) nativeString("Ready") else nativeString("Not ready"),
+    )
+    SettingsRow(title = nativeString("Models"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_view_in_ar), value = models.size.toString())
+    SettingsRow(
+      title = nativeString("Voice"),
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_mic),
+      value = if (voiceActive) nativeString(talkStatus) else nativeString("Off"),
+    )
+    SettingsRow(title = nativeString("Active runs"), icon = ImageVector.vectorResource(R.drawable.ic_symbol_play_arrow), value = pendingRunCount.toString())
   }
 }
 
@@ -126,109 +175,84 @@ internal fun voiceRuntimeReady(
     talkAwaitingAgent
 
 @Composable
-private fun GatewayLogDetailSettingsScreen(
-  entry: GatewayLogEntry,
-  onBack: () -> Unit,
-) {
-  BackHandler(onBack = onBack)
-  SettingsDetailFrame(
-    title = nativeString("Log Entry"),
-    subtitle = nativeString("Readable gateway log detail."),
-    route = SettingsRoute.Health,
-    onBack = onBack,
-  ) {
-    SettingsMetricPanel(
-      rows =
-        listOf(
-          SettingsMetric(nativeString("Time"), compactLogTime(entry.time)),
-          SettingsMetric(nativeString("Level"), entry.level?.uppercase() ?: "LOG"),
-          SettingsMetric(nativeString("Subsystem"), entry.subsystem ?: nativeString("Unknown")),
-        ),
-    )
-    SettingsMessagePanel(title = nativeString("Message"), text = entry.message, color = ClawTheme.colors.text, spacing = 6.dp)
-    SettingsMessagePanel(title = nativeString("Raw"), text = entry.raw.takeUtf16Safe(4_000), textStyle = ClawTheme.type.caption, spacing = 6.dp)
-  }
-}
-
-internal data class HealthStatus(
-  val title: String,
-  val value: String,
-  val healthy: Boolean,
-)
-
-@Composable
-private fun GatewayLogsPanel(
+private fun RecentLogs(
   summary: GatewayHealthLogsSummary,
   onLogClick: (GatewayLogEntry) -> Unit,
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-      Text(text = nativeString("RECENT LOGS"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
-      summary.fileName?.let { fileName ->
-        Text(text = fileName, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-    }
-    if (summary.entries.isEmpty()) {
-      SettingsMessagePanel(text = nativeString("No recent log entries."))
-    } else {
-      ClawListPanel(items = summary.entries.takeLast(12), contentPadding = PaddingValues(0.dp), dividerColor = ClawTheme.colors.border) { entry ->
-        GatewayLogRow(entry = entry, onClick = { onLogClick(entry) })
-      }
-    }
-    if (summary.truncated) {
-      Text(text = nativeString("Showing the latest log chunk."), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle)
+  if (summary.entries.isEmpty()) {
+    SettingsNote(nativeString("No recent logs."))
+    return
+  }
+  SettingsGroup(nativeString("Recent logs")) {
+    summary.entries.takeLast(RECENT_LOG_LIMIT).asReversed().forEach { entry ->
+      SettingsRow(
+        title = logEntryTitle(entry.message),
+        detail = listOfNotNull(rememberLogTime(entry.time), logLevelLabel(entry.level)).joinToString(" · "),
+        onClick = { onLogClick(entry) },
+        trailing = {
+          Icon(
+            ImageVector.vectorResource(R.drawable.ic_symbol_article),
+            contentDescription = null,
+            modifier = Modifier.size(20.dp),
+            tint = ClawTheme.colors.textMuted,
+          )
+        },
+      )
     }
   }
 }
 
 @Composable
-private fun GatewayLogRow(
+private fun LogEntryPage(
   entry: GatewayLogEntry,
-  onClick: () -> Unit,
+  onBack: () -> Unit,
 ) {
-  Row(
-    modifier =
-      Modifier
-        .fillMaxWidth()
-        .clickable(onClickLabel = nativeString("Open log entry"), onClick = onClick)
-        .padding(horizontal = 10.dp, vertical = 7.dp),
-    verticalAlignment = Alignment.Top,
-    horizontalArrangement = Arrangement.spacedBy(9.dp),
-  ) {
-    Text(text = compactLogTime(entry.time), style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle, modifier = Modifier.weight(0.72f), maxLines = 1)
-    Column(modifier = Modifier.weight(2.7f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-      Text(text = entry.message, style = ClawTheme.type.caption, color = ClawTheme.colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-      entry.subsystem?.let { subsystem ->
-        Text(text = subsystem, style = ClawTheme.type.caption, color = ClawTheme.colors.textSubtle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
+  SettingsPage(title = nativeString("Log entry"), onBack = onBack) {
+    SettingsGroup {
+      SettingsRow(title = entry.message, icon = ImageVector.vectorResource(R.drawable.ic_symbol_article))
+      SettingsRow(title = nativeString("Time"), value = rememberLogTime(entry.time) ?: nativeString("Unknown"))
+      SettingsRow(title = nativeString("Level"), value = logLevelLabel(entry.level) ?: nativeString("Unknown"))
+      SettingsRow(title = nativeString("Subsystem"), value = entry.subsystem ?: nativeString("Unknown"))
     }
-    ClawStatusPill(text = entry.level?.uppercase() ?: "LOG", status = logLevelStatus(entry.level))
-    Icon(
-      imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-      contentDescription = null,
-      tint = ClawTheme.colors.textSubtle,
-    )
+    SettingsDisclosure(nativeString("Raw log")) { SettingsCode(remember(entry.raw) { readableRawLog(entry.raw) }) }
   }
 }
 
-private fun compactLogTime(value: String?): String {
-  val raw = value?.trim().orEmpty()
-  if (raw.isEmpty()) return "--:--"
-  // Gateway log timestamps may be ISO strings or already-compact fragments;
-  // keep only the HH:mm portion when present.
-  val time =
-    raw
-      .substringAfter('T', raw)
-      .substringBefore('.')
-      .substringBefore('+')
-      .substringBefore('Z')
-  return time.takeIf { it.length >= 5 }?.take(5) ?: raw.take(5)
+private fun logEntryTitle(message: String): String = if (message.length <= LOG_TITLE_LIMIT) message else message.takeUtf16Safe(LOG_TITLE_LIMIT).trimEnd() + "…"
+
+private val rawLogJson = Json { prettyPrint = true }
+
+private fun readableRawLog(raw: String): String =
+  runCatching { rawLogJson.encodeToString(JsonElement.serializer(), rawLogJson.parseToJsonElement(raw)) }
+    .getOrDefault(raw)
+    .takeUtf16Safe(RAW_LOG_LIMIT)
+
+@Composable
+private fun rememberLogTime(value: String?): String? {
+  val use24Hour = DateFormat.is24HourFormat(LocalContext.current)
+  val locale = LocalConfiguration.current.locales[0]
+  return remember(value, use24Hour, locale) { logTimeLabel(value, use24Hour, locale) }
 }
 
-private fun logLevelStatus(level: String?): ClawStatus =
+/** Gateway timestamps are ISO strings with or without an offset; anything else is shown as sent. */
+internal fun logTimeLabel(
+  value: String?,
+  use24Hour: Boolean,
+  locale: Locale,
+  zone: ZoneId = ZoneId.systemDefault(),
+): String? {
+  val raw = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
+  val instant = runCatching { OffsetDateTime.parse(raw).toInstant() }.recoverCatching { Instant.parse(raw) }.getOrNull() ?: return raw
+  return instant.atZone(zone).format(DateTimeFormatter.ofPattern(if (use24Hour) "HH:mm:ss" else "h:mm:ss a", locale))
+}
+
+private fun logLevelLabel(level: String?): String? =
   when (level?.lowercase()) {
-    "error", "fatal" -> ClawStatus.Danger
-    "warn" -> ClawStatus.Warning
-    "info" -> ClawStatus.Success
-    else -> ClawStatus.Neutral
+    "trace" -> nativeString("Trace")
+    "debug" -> nativeString("Debug")
+    "info" -> nativeString("Info")
+    "warn" -> nativeString("Warning")
+    "error" -> nativeString("Error")
+    "fatal" -> nativeString("Fatal")
+    else -> null
   }

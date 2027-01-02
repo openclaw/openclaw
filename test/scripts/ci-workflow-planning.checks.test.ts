@@ -54,6 +54,18 @@ const {
   runCheckShardFixture,
 } = createCiWorkflowPlanningFixtures(afterEach, afterAll);
 
+function expectDistributedTypeChecks(calls: ReturnType<typeof runCheckShardFixture>["typeCalls"]) {
+  const expected: typeof calls = [];
+  for (const stripe of [1, 2, 3, 4, 5]) {
+    const row = `core-${stripe}`;
+    expected.push({ row, command: `node --stripe ${stripe}/5 --concurrency 2`, localCheck: null });
+    if (stripe > 1) {
+      expected.push({ row, command: `node --root-stripe ${stripe - 1}/4`, localCheck: "0" });
+    }
+  }
+  expect(calls.filter((call) => call.command.startsWith("node "))).toEqual(expected);
+}
+
 describe("ci workflow guards", () => {
   it.each(
     ["restore-main", "save-main", "publish-run", "restore-run"].flatMap((mode) =>
@@ -450,7 +462,7 @@ describe("ci workflow guards", () => {
       "cache-hit": "${{ steps.extension-package-boundary-cache.outputs.cache-hit }}",
     });
     const sdkSave = requiredWorkflowStep(hostedCoreJob.steps, "Save hosted SDK boundary cache");
-    const extensionJob = readCiWorkflow().jobs["check-lint-hosted-extension-shard"];
+    const extensionJob = workflow.jobs["check-lint-hosted-extension-shard"];
     expect(extensionJob.steps.find((step: WorkflowStep) => step.name === sdkSave.name)).toEqual(
       sdkSave,
     );
@@ -471,18 +483,19 @@ describe("ci workflow guards", () => {
       );
       expect(saveIndex).toBeGreaterThan(lintIndex);
     }
+    const mainCacheOutputs = () => ({
+      candidate_trust: "main",
+      cache_write_allowed: "true",
+      cache_mode: "restore",
+      frozen_target: "false",
+      compatibility_target: "false",
+    });
     const sdkContext: Parameters<typeof evaluateWorkflowExpression>[1] = {
       ...planningContext("schedule"),
       ref: "refs/heads/main",
       runnerEnvironment: "github-hosted",
       matrix: { stripe: 1 },
-      preflightOutputs: {
-        candidate_trust: "main",
-        cache_write_allowed: "true",
-        cache_mode: "restore",
-        frozen_target: "false",
-        compatibility_target: "false",
-      },
+      preflightOutputs: mainCacheOutputs(),
       steps: {
         "extension-boundary-inputs": { outputs: { enabled: "true", fingerprint: "a".repeat(40) } },
         "sdk-boundary-cache": { outputs: { "cache-hit": "false" } },
@@ -534,13 +547,7 @@ describe("ci workflow guards", () => {
       ...planningContext("schedule"),
       ref: "refs/heads/main",
       matrix: { group: "extension-package-boundary" },
-      preflightOutputs: {
-        candidate_trust: "main",
-        cache_write_allowed: "true",
-        cache_mode: "restore",
-        frozen_target: "false",
-        compatibility_target: "false",
-      },
+      preflightOutputs: mainCacheOutputs(),
       steps: {
         "extension-boundary-inputs": { outputs: { enabled: "true" } },
         "extension-package-boundary-cache": { outputs: { "cache-hit": "false" } },
@@ -852,19 +859,21 @@ describe("ci workflow guards", () => {
       { expected: main, options: { ...primary, eventName: "push" as const } },
     ];
 
+    const { jobs } = readCiWorkflow();
+    const writer = requiredWorkflowStep(
+      jobs["check-additional-shard"].steps,
+      "Save compiled extension package boundary artifacts",
+    );
+    const sdkWriter = requiredWorkflowStep(
+      jobs["check-lint-hosted-extension-shard"].steps,
+      "Save hosted SDK boundary cache",
+    );
+
     for (const testCase of cases) {
       const ref = "refs/heads/main";
       const result = runCandidateTrustClassification({ ...testCase.options, ref });
       expect(result.status, result.output).toBe(0);
       expect(result.outputs).toMatchObject(testCase.expected);
-      const writer = requiredWorkflowStep(
-        readCiWorkflow().jobs["check-additional-shard"].steps,
-        "Save compiled extension package boundary artifacts",
-      );
-      const sdkWriter = requiredWorkflowStep(
-        readCiWorkflow().jobs["check-lint-hosted-extension-shard"].steps,
-        "Save hosted SDK boundary cache",
-      );
       const context: Parameters<typeof evaluateWorkflowExpression>[1] = {
         ...planningContext(testCase.options.eventName),
         releaseGate: "releaseGate" in testCase.options && testCase.options.releaseGate,
@@ -956,6 +965,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -990,6 +1000,7 @@ describe("ci workflow guards", () => {
         scripts: [
           "check:doctor-deprecation-registry",
           "check:browser-inspect-script:swift",
+          "check:ios-theme-palettes:swift",
           "check:temp-path-guardrails",
           "check:coercion-helpers",
         ],
@@ -1052,6 +1063,7 @@ describe("ci workflow guards", () => {
     const requiredScripts = [
       "check:doctor-deprecation-registry",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:coercion-helpers",
     ];
     const current = runCheckShardFixture({
@@ -1064,6 +1076,7 @@ describe("ci workflow guards", () => {
       "tool-display:check",
       "check:host-env-policy:swift",
       "check:browser-inspect-script:swift",
+      "check:ios-theme-palettes:swift",
       "check:temp-path-guardrails",
       "dup:check",
       "check:coercion-helpers",
@@ -1381,6 +1394,64 @@ describe("ci workflow guards", () => {
     },
   );
 
+  it("keeps frozen targets without distributed root support on paired core rows", () => {
+    const { outputs } = runBundledManifest({
+      eventName: "workflow_dispatch",
+      runnerProfile: "github",
+      targetContextCompatibility: true,
+      historicalCompatibility: false,
+      changedPaths: [],
+    });
+    expect(outputs.pair_core_type_stripes).toBe("true");
+    expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual([
+      { stripe: 1 },
+      { stripe: 2 },
+    ]);
+  });
+
+  it.each([
+    ["github", true],
+    ["hybrid", true],
+    ["github", false],
+  ] as const)(
+    "distributes each compiler partition once on a capable frozen %s target (release context %s)",
+    (profile, targetContextCompatibility) => {
+      const { outputs } = runBundledManifest({
+        eventName: "workflow_dispatch",
+        historicalCompatibility: false,
+        targetContextCompatibility,
+        releaseGate: false,
+        runnerProfile: profile,
+        changedCoreTestSupport: true,
+        changedPaths: [],
+      });
+      expect(outputs.frozen_target).toBe("true");
+      expect(outputs.compatibility_target).toBe(String(targetContextCompatibility));
+      expect(outputs.pair_core_type_stripes).toBe("false");
+      expect(readJsonOutput(outputs, "core_type_matrix").include).toEqual(
+        [1, 2, 3, 4, 5].map((stripe) => ({ stripe })),
+      );
+      const result = runCheckShardFixture({
+        task: "test-types",
+        scripts: ["tsgo:scripts", "tsgo:test:root"],
+        frozenTarget: true,
+        types: {
+          compose: true,
+          profile,
+          rootStripeSupport: true,
+          preflightOutputs: outputs,
+          failStripe: profile === "hybrid" ? "2/5" : undefined,
+        },
+      });
+      expect(result.status, result.output).toBe(profile === "hybrid" ? 17 : 0);
+      expect(result.rows.filter((row) => row.status !== 0).map((row) => row.name)).toEqual(
+        profile === "hybrid" ? ["core-2"] : [],
+      );
+      expectDistributedTypeChecks(result.typeCalls);
+      expect(result.calls).toEqual(["tsgo:extensions:test", "tsgo:scripts"]);
+    },
+  );
+
   it.each([
     { failStripe: "1/5", frozenTarget: false },
     { failStripe: "5/5", frozenTarget: false },
@@ -1588,11 +1659,15 @@ describe("ci workflow guards", () => {
 
   it.each([
     ["node", ["src/process/terminal-pty-node.test.ts"], true],
+    ["node", ["test/scripts/local-workspace-btrfs-probes.test.ts"], true],
+    ["node", ["test/scripts/projection-write-cost.test.ts"], true],
+    ["node", ["test/scripts/sandbox-container-burst-measure.test.ts"], true],
+    ["node", ["test/scripts/sandbox-tmpfs-retention-measure.test.ts"], true],
     ["node", ["src/process/terminal-pty-node.failure.test.ts"], false],
     ["node", undefined, true],
     ["dual-all", ["src/process/terminal-pty-node.test.ts"], true],
   ] as const)(
-    "provisions Bun with %s for the Node PTY shard selecting %j: %s",
+    "provisions Bun with %s for the Node shard selecting %j: %s",
     (policy, files, requiresBun) => {
       const manifest = runBundledManifest({
         bunTestRuntime: true,
@@ -1668,12 +1743,13 @@ describe("ci workflow guards", () => {
       "checks-node-runtime-proof",
       "checks-node-runtime-proof",
     ]);
+    const { jobs } = readCiWorkflow();
+    const job = jobs["checks-node-core-test-nondist-shard"];
+    const run = requiredWorkflowStep(job.steps, "Run Node test shard");
     for (const row of rows) {
       expect(row).toMatchObject({ targets, timeout_minutes: 20, test_runtime_policy: policy });
       expect(row.requires_bun).toBe(row.test_runtime === "bun");
-      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
       expect(job.strategy["fail-fast"]).toBe(false);
-      const run = requiredWorkflowStep(job.steps, "Run Node test shard");
       expect(
         evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME, {
           matrix: row,
@@ -1682,7 +1758,7 @@ describe("ci workflow guards", () => {
       ).toBe(row.test_runtime);
     }
     expect(readJsonOutput(manifest.outputs, "ui_test_matrix").include).toHaveLength(3);
-    const gate = readCiWorkflow().jobs["ci-gate"];
+    const gate = jobs["ci-gate"];
     expect(gate.needs).toContain("checks-node-core-test-nondist-shard");
     expect(gate.needs).toContain("checks-ui");
   });
@@ -1744,7 +1820,8 @@ describe("ci workflow guards", () => {
       expect(rows[0]).toMatchObject({ test_runtime_policy: policy });
       expect(rows[0].requires_bun === undefined ? false : rows[0].requires_bun).toBe(bun);
       expect(manifest.outputs.ui_test_runtime_policy).toBe(uiPolicy);
-      const job = readCiWorkflow().jobs["checks-node-core-test-nondist-shard"];
+      const { jobs } = readCiWorkflow();
+      const job = jobs["checks-node-core-test-nondist-shard"];
       const context = {
         ...planningContext(eventName),
         matrix: rows[0],
@@ -1758,7 +1835,7 @@ describe("ci workflow guards", () => {
       expect(evaluateWorkflowExpression(run.env.OPENCLAW_CI_TEST_RUNTIME_POLICY, context)).toBe(
         policy,
       );
-      const ui = readCiWorkflow().jobs["checks-ui"];
+      const ui = jobs["checks-ui"];
       const uiContext = {
         ...context,
         preflightOutputs: manifest.outputs,
@@ -1773,6 +1850,18 @@ describe("ci workflow guards", () => {
       );
     },
   );
+
+  function shouldRunStartupCorpus(preflightOutputs: Record<string, string>) {
+    const step = requiredWorkflowStep(
+      readCiWorkflow().jobs["checks-fast-core"].steps,
+      "Check startup corpus",
+    );
+    return evaluateWorkflowCondition(step.if, {
+      ...planningContext("pull_request"),
+      matrix: { task: "startup-corpus" },
+      preflightOutputs,
+    });
+  }
 
   it("runs the selected startup corpus once when a canonical PR admits every selected Node file", () => {
     const revision = "a".repeat(40);
@@ -1796,17 +1885,9 @@ describe("ci workflow guards", () => {
     expect(readJsonOutput(manifest.outputs, "checks_fast_core_matrix").include).not.toContainEqual(
       expect.objectContaining({ task: "startup-corpus" }),
     );
-    const step = requiredWorkflowStep(
-      readCiWorkflow().jobs["checks-fast-core"].steps,
-      "Check startup corpus",
+    expect(shouldRunStartupCorpus({ ...manifest.outputs, checkout_revision: revision })).toBe(
+      false,
     );
-    expect(
-      evaluateWorkflowCondition(step.if, {
-        ...planningContext("pull_request"),
-        matrix: { task: "startup-corpus" },
-        preflightOutputs: { ...manifest.outputs, checkout_revision: revision },
-      }),
-    ).toBe(false);
     for (const result of ["failure", "skipped"]) {
       expect(
         runCiGateFixture(
@@ -1816,6 +1897,27 @@ describe("ci workflow guards", () => {
     }
   });
 
+  function startupCorpusShards(name: string, includePatterns: string[]) {
+    return [
+      {
+        checkName: name,
+        shardName: name,
+        requiresDist: false,
+        configs: [],
+        runner: "ubuntu-24.04",
+        groups: [
+          {
+            shard_name: "core-runtime-config",
+            requiresDist: false,
+            runner: "ubuntu-24.04",
+            configs: ["test/vitest/vitest.runtime-config.config.ts"],
+            includePatterns,
+          },
+        ],
+      },
+    ];
+  }
+
   it.each<
     { label: string; startupRow?: boolean } & Partial<Parameters<typeof runCiManifestFixture>[0]>
   >([
@@ -1823,24 +1925,9 @@ describe("ci workflow guards", () => {
     {
       label: "directly edited state wrapper missing from Node coverage",
       changedPaths: ["src/config/state-startup-corpus.part-2.test.ts"],
-      nodeTestShards: [
-        {
-          checkName: "config-corpus-only",
-          shardName: "config-corpus-only",
-          requiresDist: false,
-          runner: "ubuntu-24.04",
-          configs: [],
-          groups: [
-            {
-              shard_name: "core-runtime-config",
-              requiresDist: false,
-              runner: "ubuntu-24.04",
-              configs: ["test/vitest/vitest.runtime-config.config.ts"],
-              includePatterns: ["src/config/config-startup-corpus.test.ts"],
-            },
-          ],
-        },
-      ],
+      nodeTestShards: startupCorpusShards("config-corpus-only", [
+        "src/config/config-startup-corpus.test.ts",
+      ]),
     },
     { label: "different source tree", scopeEnv: { OPENCLAW_CI_WORKFLOW_REVISION: "b".repeat(40) } },
     {
@@ -1859,30 +1946,14 @@ describe("ci workflow guards", () => {
     },
   ])(
     "retains the startup corpus without a coverage receipt: $label",
-    ({ label: _label, startupRow = true, ...options }) => {
+    ({ label: _label, startupRow = true, nodeTestShards, ...options }) => {
       const manifest = runBundledManifest({
         startupCorpusCoverage: true,
         eventName: "pull_request",
         changedPaths: ["scripts/lib/ci-node-test-plan.mts"],
         scopeEnv: { OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40) },
-        nodeTestShards: [
-          {
-            checkName: "complete-corpus",
-            shardName: "complete-corpus",
-            requiresDist: false,
-            configs: [],
-            runner: "ubuntu-24.04",
-            groups: [
-              {
-                shard_name: "core-runtime-config",
-                requiresDist: false,
-                runner: "ubuntu-24.04",
-                configs: ["test/vitest/vitest.runtime-config.config.ts"],
-                includePatterns: startupCorpusTestFiles,
-              },
-            ],
-          },
-        ],
+        nodeTestShards:
+          nodeTestShards ?? startupCorpusShards("complete-corpus", startupCorpusTestFiles),
         ...options,
       });
       expect(manifest.outputs.startup_corpus_node_revision).toBe("");
@@ -1897,18 +1968,10 @@ describe("ci workflow guards", () => {
   it.each(["", "b".repeat(40)])(
     "retains the startup corpus for an unbound receipt %j",
     (revision) => {
-      const step = requiredWorkflowStep(
-        readCiWorkflow().jobs["checks-fast-core"].steps,
-        "Check startup corpus",
-      );
       expect(
-        evaluateWorkflowCondition(step.if, {
-          ...planningContext("pull_request"),
-          matrix: { task: "startup-corpus" },
-          preflightOutputs: {
-            startup_corpus_node_revision: revision,
-            checkout_revision: "a".repeat(40),
-          },
+        shouldRunStartupCorpus({
+          startup_corpus_node_revision: revision,
+          checkout_revision: "a".repeat(40),
         }),
       ).toBe(true);
     },
@@ -2181,18 +2244,16 @@ describe("ci workflow guards", () => {
     );
   });
 
-  it("starts Node fanout after preflight while repository checks remain required by the final gate", () => {
+  it("starts Node fanout after preflight while ratchets remain required by the final gate", () => {
     const workflow = readCiWorkflow();
     const nodeJob = workflow.jobs["checks-node-core-test-nondist-shard"];
     expect(nodeJob.needs).toEqual(["preflight"]);
     expect(workflow.jobs["checks-fast-core"].needs).toEqual(["preflight"]);
-    const repositoryChecks = workflow.jobs["checks-repository-checks"];
-    expect(
-      repositoryChecks.steps.some((step: WorkflowStep) => step.name === "Check startup corpus"),
-    ).toBe(false);
-    expect(repositoryChecks.env.CHECKOUT_BASE_SHA).toBe(
-      "${{ needs.preflight.outputs.diff_base_revision }}",
+    const ratchet = workflow.jobs["checks-baseline-ratchets"];
+    expect(ratchet.steps.some((step: WorkflowStep) => step.name === "Check startup corpus")).toBe(
+      false,
     );
+    expect(ratchet.env.CHECKOUT_BASE_SHA).toBe("${{ needs.preflight.outputs.diff_base_revision }}");
     for (const selected of ["true", "false"]) {
       for (const result of ["success", "failure", "cancelled", "skipped", "in_progress"]) {
         for (const nodeSelected of ["true", "false"]) {
@@ -2200,10 +2261,10 @@ describe("ci workflow guards", () => {
             const admitted = evaluateWorkflow(nodeJob.if, {
               cancelled,
               preflightOutputs: {
-                run_repository_checks: selected,
+                run_baseline_ratchets: selected,
                 run_checks_node_core_nondist: nodeSelected,
               },
-              jobResults: { "checks-repository-checks": result },
+              jobResults: { "checks-baseline-ratchets": result },
             });
             expect(admitted).toBe(!cancelled && nodeSelected === "true");
           }
@@ -2212,32 +2273,46 @@ describe("ci workflow guards", () => {
     }
     expect(
       evaluateWorkflow(nodeJob.if, {
-        preflightOutputs: { run_repository_checks: "true", run_checks_node_core_nondist: "true" },
+        preflightOutputs: { run_baseline_ratchets: "true", run_checks_node_core_nondist: "true" },
         jobResults: { preflight: "failure" },
       }),
     ).toBe(false);
-    const repositoryContext = {
-      preflightOutputs: { run_repository_checks: "true", shared_sdk_declarations: "false" },
+    const ratchetContext = {
+      preflightOutputs: { run_baseline_ratchets: "true", shared_sdk_declarations: "false" },
       additionalNeeds: {
         "check-extension-package-boundary": { result: "success" as const, outputs: {} },
       },
     };
-    expect(runCiGateFixture(renderCiGateEnvironment(repositoryContext)).status).toBe(0);
+    expect(runCiGateFixture(renderCiGateEnvironment(ratchetContext)).status).toBe(0);
     for (const result of ["failure", "cancelled", "skipped"]) {
       expect(
         runCiGateFixture(
-          renderCiGateEnvironment(repositoryContext, { "checks-repository-checks": result }),
+          renderCiGateEnvironment(ratchetContext, { "checks-baseline-ratchets": result }),
         ).status,
       ).toBe(1);
     }
   });
 
-  it("runs all repository checks against the exact tested tree", () => {
+  it("compares release candidate docs with their checkout ancestor when planning uses a merge tree", () => {
+    const workflow = readCiWorkflow();
+    const context = {
+      ...planningContext("workflow_dispatch"),
+      preflightOutputs: {
+        diff_base_revision: "a".repeat(40),
+        checkout_base_revision: "b".repeat(40),
+      },
+    };
+    expect(
+      evaluateWorkflowExpression(workflow.jobs["check-docs"].env.CHECKOUT_BASE_SHA, context),
+    ).toBe("b".repeat(40));
+  });
+
+  it("runs all baseline ratchets against the exact tested tree", () => {
     const workflow = readCiWorkflow();
     const checksFastJob = workflow.jobs["checks-fast-core"];
     const checksFastSteps = checksFastJob.steps;
-    const repositoryJob = workflow.jobs["checks-repository-checks"];
-    const repositoryRun = requiredWorkflowStep(repositoryJob.steps, "Run repository checks");
+    const ratchetJob = workflow.jobs["checks-baseline-ratchets"];
+    const ratchetRun = requiredWorkflowStep(ratchetJob.steps, "Run baseline ratchets");
     const checkout = requiredWorkflowStep(checksFastSteps, "Checkout");
     const checksFastRun = requiredWorkflowStep(
       checksFastSteps,
@@ -2245,7 +2320,7 @@ describe("ci workflow guards", () => {
     );
     const releaseGateMerge = requiredWorkflowStep(
       checksFastSteps,
-      "Prepare release-gate merge tree",
+      "Prepare release-gate ratchet merge tree",
     );
     expect(
       checksFastSteps.some((step: WorkflowStep) => step.name === "Resolve manual protocol base"),
@@ -2278,13 +2353,17 @@ describe("ci workflow guards", () => {
     expect(checksFastRun.run).toContain(
       'elif [[ "${{ needs.preflight.outputs.frozen_target }}" != "true" ]]; then',
     );
-    expect(repositoryRun.env.CHECK_PR_HEAD_SHA).toBe(
+    expect(ratchetRun.run).toContain(
+      "for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do",
+    );
+    expect(ratchetRun.run).toContain('has_package_script "$required_script"');
+    expect(ratchetRun.env.RATCHET_PR_HEAD_SHA).toBe(
       "${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}",
     );
-    expect(repositoryRun.env).not.toHaveProperty("CHECK_EVENT_BASE_SHA");
-    expect(repositoryRun.env).not.toHaveProperty("CHECK_MANUAL_TARGET_SHA");
-    expect(repositoryRun.env).not.toHaveProperty("GH_TOKEN");
-    expect(repositoryRun.env).not.toHaveProperty("PROTOCOL_MANUAL_BASE_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("RATCHET_EVENT_BASE_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("RATCHET_MANUAL_TARGET_SHA");
+    expect(ratchetRun.env).not.toHaveProperty("GH_TOKEN");
+    expect(ratchetRun.env).not.toHaveProperty("PROTOCOL_MANUAL_BASE_SHA");
     expect(checksFastRun.env.PROTOCOL_SINCE_BASE_SHA).toBe(
       "${{ needs.preflight.outputs.diff_base_revision }}",
     );
@@ -2296,7 +2375,7 @@ describe("ci workflow guards", () => {
     );
     expect(releaseGateMerge.run).toContain("for attempt in {1..6}");
     expect(releaseGateMerge.run).toContain(
-      '"+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-check-merge"',
+      '"+refs/pull/${PULL_REQUEST_NUMBER}/merge:refs/remotes/origin/ci-ratchet-merge"',
     );
     expect(releaseGateMerge.run).toContain('"$merge_head" == "$TARGET_SHA"');
     expect(releaseGateMerge.run).toContain('git show -s --format=%P "$merge_sha"');
@@ -2306,36 +2385,48 @@ describe("ci workflow guards", () => {
     expect(releaseGateMerge.run).not.toContain(".base.sha");
     expect(releaseGateMerge.run).toContain('--git 0 checkout --detach "$merge_sha"');
     expect(releaseGateMerge.run).toContain(
-      'echo "CHECK_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"',
+      'echo "RATCHET_BASE_REF=${frozen_base_sha}" >> "$GITHUB_ENV"',
     );
     expect(checksFastRun.run).not.toContain("PROTOCOL_MANUAL_BASE_SHA");
     expect(checksFastRun.run).not.toContain("protocol-since-base");
     expect(checksFastRun.run).toContain(
-      'test "$(git rev-parse refs/remotes/origin/ci-check-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"',
+      'test "$(git rev-parse refs/remotes/origin/ci-ratchet-base^{commit})" = "$PROTOCOL_SINCE_BASE_SHA"',
     );
-    expect(repositoryRun.run).toContain(
-      'base_ref="${CHECK_BASE_REF:-refs/remotes/origin/ci-check-base}"',
+    expect(ratchetRun.run).toContain(
+      'base_ref="${RATCHET_BASE_REF:-refs/remotes/origin/ci-ratchet-base}"',
     );
-    expect(repositoryRun.run).toContain('git cat-file -e "${base_ref}^{commit}"');
-    expect(repositoryRun.run).toContain(
+    expect(ratchetRun.run).toContain('git cat-file -e "${base_ref}^{commit}"');
+    expect(ratchetRun.run).toContain(
       "mapfile -t merge_parents < <(git cat-file -p HEAD | sed -n 's/^parent //p')",
     );
-    expect(repositoryRun.run).toContain('"${#merge_parents[@]}" != "2"');
-    expect(repositoryRun.run).toContain('"${merge_parents[1]:-}" != "$CHECK_PR_HEAD_SHA"');
-    expect(repositoryRun.run).toContain('prepared_base="$(git rev-parse "$base_ref")"');
-    expect(repositoryRun.run).toContain('"${merge_parents[0]}" != "$prepared_base"');
-    expect(repositoryRun.run).not.toContain("ci-check-target^");
-    expect(repositoryRun.run).not.toContain("resolve_manual_merge_base");
-    expect(repositoryRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-check-base");
-    expect(repositoryRun.run).toContain(
-      'pnpm check:repository-checks --base "$base_ref" --no-merge-base',
+    expect(ratchetRun.run).toContain('"${#merge_parents[@]}" != "2"');
+    expect(ratchetRun.run).toContain('"${merge_parents[1]:-}" != "$RATCHET_PR_HEAD_SHA"');
+    expect(ratchetRun.run).toContain('prepared_base="$(git rev-parse "$base_ref")"');
+    expect(ratchetRun.run).toContain('"${merge_parents[0]}" != "$prepared_base"');
+    expect(ratchetRun.run).not.toContain("ci-ratchet-target^");
+    expect(ratchetRun.run).not.toContain("resolve_manual_merge_base");
+    expect(ratchetRun.run).not.toContain("+${merge_base}:refs/remotes/origin/ci-ratchet-base");
+    expect(ratchetRun.run).toContain('prepare_ratchet_base_args "$base_ref"');
+    expect(ratchetRun.run).toContain('pnpm check:env-var-count "${ratchet_base_args[@]}"');
+    expect(ratchetRun.run).toContain('pnpm check:assertion-safety "${ratchet_base_args[@]}"');
+    expect(ratchetRun.run).toContain(
+      'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
     );
-    const mainPushChecks = requiredWorkflowStep(
+    expect(ratchetRun.run).toContain('pnpm check:test-mock-exports "${ratchet_base_args[@]}"');
+    const mainPushRatchets = requiredWorkflowStep(
       workflow.jobs["security-fast"].steps,
-      "Check main push repository and protocol checks",
+      "Check main push ratchets and protocol additions",
     );
-    expect(mainPushChecks.env.PROTOCOL_SINCE_BASE_SHA).toBe("${{ steps.diff_base.outputs.sha }}");
-    expect(mainPushChecks.run).toBe("source scripts/ci-main-push-checks.sh repository-checks");
+    expect(mainPushRatchets.env.BASE_SHA).toBe("${{ steps.diff_base.outputs.sha }}");
+    expect(mainPushRatchets.run).toBe("source scripts/ci-main-push-checks.sh ratchets");
+    const mainPushChecks = readFileSync("scripts/ci-main-push-checks.sh", "utf8");
+    expect(mainPushChecks).toContain('prepare_ratchet_base_args "$BASE_SHA"');
+    expect(mainPushChecks).toContain('pnpm check:source-comments "${ratchet_base_args[@]}"');
+    expect(mainPushChecks).toContain(
+      'pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"',
+    );
+    expect(ratchetRun.run).toContain("pnpm config:docs:check");
+    expect(ratchetRun.run).toContain("pnpm plugins:inventory:check");
     expect(checksFastRun.run).toContain(
       '--only=core --split-core --core-stripe="${stripe}/5" --threads=1',
     );
@@ -2434,7 +2525,7 @@ describe("ci workflow guards", () => {
         scopeEnv: { ...scopeEnv, OPENCLAW_CI_DOCS_CHANGED: "false" },
       });
       for (const flag of [
-        "run_repository_checks",
+        "run_baseline_ratchets",
         "run_check",
         "run_check_additional",
         "run_checks_node_core_nondist",
@@ -2583,7 +2674,7 @@ describe("shared test-source check execution", () => {
       expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix").include).toEqual([]);
       expect(rows.some(({ task }: { task: string }) => task === "prod-types")).toBe(false);
     }
-    expect(manifest.outputs.run_repository_checks).toBe("true");
+    expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     expect(manifest.outputs.run_pr_madge_import_cycles).toBe("true");
     expect(manifest.outputs.run_pr_kysely_guardrails).toBe("true");
     expect(
@@ -2750,24 +2841,7 @@ describe("extension lint PR admission", () => {
               "central",
             ]);
             if (hostedCore) {
-              for (let stripe = 1; stripe <= 5; stripe++) {
-                expect(result.typeCalls.filter((call) => call.row === `core-${stripe}`)).toEqual([
-                  {
-                    row: `core-${stripe}`,
-                    command: `node --stripe ${stripe}/5 --concurrency 2`,
-                    localCheck: null,
-                  },
-                  ...(stripe >= 2
-                    ? [
-                        {
-                          row: `core-${stripe}`,
-                          command: `node --root-stripe ${stripe - 1}/4`,
-                          localCheck: "0",
-                        },
-                      ]
-                    : []),
-                ]);
-              }
+              expectDistributedTypeChecks(result.typeCalls);
             }
           }
           const failed = runCheckShardFixture({

@@ -1,3 +1,4 @@
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { IMAGE_BLOCK_TOKENS } from "../../../packages/agent-core/src/harness/compaction/compaction-cut-point.js";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
@@ -15,6 +16,7 @@ import {
 import type { ContextEngineRuntimeContext } from "../../context-engine/types.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveContextTokensForModel } from "../context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { requireCompactionWriterEntry } from "../embedded-agent-runner/compaction-successor.js";
 import { log } from "../embedded-agent-runner/logger.js";
@@ -57,8 +59,23 @@ export function bindBoundedSeed(
   ) {
     return undefined;
   }
+  const modelTokenBudget =
+    input.contextTokenBudget === undefined
+      ? floorPositiveFiniteNumber(
+          resolveContextTokensForModel({
+            cfg: config,
+            provider: input.provider,
+            model: input.modelId,
+            modelContextWindow: input.modelContextWindow,
+            allowAsyncLoad: false,
+            allowUnscopedModelLookup: false,
+          }),
+        )
+      : undefined;
   const hostTokenBudget =
-    floorPositiveFiniteNumber(input.contextTokenBudget) || DEFAULT_CONTEXT_TOKENS;
+    floorPositiveFiniteNumber(input.contextTokenBudget) ||
+    Math.min(DEFAULT_CONTEXT_TOKENS, modelTokenBudget || DEFAULT_CONTEXT_TOKENS);
+  const enforceTokenBudget = modelTokenBudget === hostTokenBudget;
   const sessionTarget = { ...target, agentId, sessionId, sessionKey, storePath };
   const attempt = {
     ...input,
@@ -135,6 +152,7 @@ export function bindBoundedSeed(
           seed: {
             maxBytes: maxSeedBytes,
             tokenBudget,
+            enforceTokenBudget,
             admittedKey,
             beforeAdmittedUser: Boolean(handoff),
           },
@@ -202,7 +220,9 @@ export function bindBoundedSeed(
       let remainingTokens = tokenBudget - activeTokens;
       let bytes = Math.min(maxBytes, remainingTokens * 4);
       const boundHistory = () =>
-        boundContextEngineAssembly(bounded, bytes, remainingTokens, additionalBytes).messages;
+        boundContextEngineAssembly(bounded, bytes, remainingTokens, additionalBytes, {
+          enforceTokenBudget,
+        }).messages;
       let retained = boundHistory();
       cut = seedFacts.omittedCount + history.length - retained.length;
       if (cut) {
@@ -269,10 +289,13 @@ export function bindBoundedSeed(
       attachCompactionAccountingRecorder(runtimeContext, {
         pendingRequestState: "unresolved",
         pendingUserEntryId: admission?.entryId,
-        requestBudget: createCompactionRequestBudget({
-          contextWindow: retainedInputTokens + retainedHistoryTokens,
-          reserveTokens: 0,
-        }),
+        requestBudget: {
+          ...createCompactionRequestBudget({
+            contextWindow: retainedInputTokens + retainedHistoryTokens,
+            reserveTokens: 0,
+          }),
+          replacementOnly: true,
+        },
       });
       const { compactEmbeddedAgentSessionDirect } =
         await import("../embedded-agent-runner/compact.js");
@@ -333,6 +356,9 @@ export function bindBoundedSeed(
     }
     assert();
     if (cut) {
+      log.warn(
+        `Older history omitted from new runtime thread: sessionId=${sessionId} sessionKey=${redactIdentifier(sessionKey)}`,
+      );
       await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
     }
     return bounded;

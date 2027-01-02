@@ -1,4 +1,9 @@
 import {
+  keepsLearning,
+  learningProgress,
+  type LearningProgress,
+} from "../../agents/knowledge-scribe-scope.js";
+import {
   AGENT_RUN_RESTART_ABORT_ERROR_CODE,
   resolveAgentRunAbortLifecycleFields,
 } from "../../agents/run-termination.js";
@@ -12,6 +17,7 @@ import {
   isCronActiveJobMarkerCurrent,
 } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
+import { settleLearningReport } from "../conversation-learning.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { createCronRunDiagnosticsFromError } from "../run-diagnostics.js";
@@ -48,6 +54,7 @@ import { resolveDeliveryState } from "./timer-trigger.js";
 
 type CronRunTimeout = { timeoutMs: number; reason: string };
 type CronCoreRunOptions = {
+  progress?: CronRunProgress;
   manualRun?: boolean;
   migrationPending?: boolean;
   idleAdmission?: CronIdleAdmissionSource;
@@ -83,7 +90,8 @@ async function deliverPrimaryWebhook(
   if (
     plan.mode !== "webhook" ||
     result.triggerEval?.fired === false ||
-    (result.status !== "error" && result.executionStarted === false)
+    (result.executionStarted === false &&
+      (result.status !== "error" || (job.trigger && !result.triggerEval)))
   ) {
     return result;
   }
@@ -236,11 +244,12 @@ async function deliverPrimaryWebhook(
 async function executeJobCoreWithTimeoutUnfinalized(
   state: CronServiceState,
   job: CronJob,
+  progress: CronRunProgress,
   opts?: CronCoreRunOptions,
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
-  const progress: CronRunProgress = {};
   let hadPotentialSideEffects = false;
+  let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -250,15 +259,22 @@ async function executeJobCoreWithTimeoutUnfinalized(
       throw new Error("Gateway restarting.");
     }
   };
-  const deliveryAttemptFence = opts?.runReceipt
-    ? createCronCompletionDeliveryFence({
-        state,
-        job,
-        handle: opts.runReceipt,
-        activeJobMarker: opts.activeJobMarker,
-        signal: runAbortController.signal,
-      })
-    : undefined;
+  const createDeliveryFence = (signal: AbortSignal) =>
+    opts?.runReceipt
+      ? createCronCompletionDeliveryFence({
+          state,
+          job,
+          handle: opts.runReceipt,
+          activeJobMarker: opts.activeJobMarker,
+          signal,
+          onAttempt: () => {
+            progress.deliveryMayHaveStarted = true;
+          },
+        })
+      : undefined;
+  const deliveryAttemptFence = createDeliveryFence(runAbortController.signal);
+  const timeoutReportController = new AbortController();
+  const timeoutReportFence = createDeliveryFence(timeoutReportController.signal);
   const operatorCancellationMarker = Symbol("cron-operator-cancelled");
   const operatorCancellation = createDeferredCore<typeof operatorCancellationMarker>();
   const createInterruptionOutcome = async (
@@ -350,15 +366,19 @@ async function executeJobCoreWithTimeoutUnfinalized(
     runId: opts?.runId ?? `cron-active:${job.id}`,
     controller: runAbortController,
     activeJobMarker: opts?.activeJobMarker,
-    onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
+    onCancel: (reason) => {
+      timeoutReportController.abort(reason);
+      operatorCancellation.resolve(operatorCancellationMarker);
+    },
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
-  const onIdleSourceAbort = () => {
+  const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
-      runAbortController.abort(opts?.idleAdmission?.signal.reason);
+      runAbortController.abort(reason);
       operatorCancellation.resolve(operatorCancellationMarker);
     }
   };
+  const onIdleSourceAbort = () => cancelRun(opts?.idleAdmission?.signal.reason);
   try {
     opts?.idleAdmission?.signal.addEventListener("abort", onIdleSourceAbort, { once: true });
     if (opts?.idleAdmission?.signal.aborted) {
@@ -425,8 +445,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onSessionAbort: cancelRun,
       onPotentialSideEffects: () => {
         hadPotentialSideEffects = true;
+        progress.deliveryMayHaveStarted = true;
+        reportEffect?.();
       },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
@@ -458,10 +481,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
       },
     };
     watchdog?.start();
-    const corePromise = executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const learning: LearningProgress | undefined = keepsLearning(job) ? {} : undefined;
+    const execute = () => executeJobCore(state, job, runAbortController.signal, coreOptions);
+    const corePromise = learning ? learningProgress.run(learning, execute) : execute();
     commandSettlement = job.payload.kind === "command" ? corePromise : undefined;
     const runPromise = trackAsyncWork(async () => {
       const result = await corePromise;
+      if (learning) {
+        if (hadPotentialSideEffects) {
+          result.hadPotentialSideEffects = true;
+        }
+        settleLearningReport(result, learning);
+      }
       progress.completedCoreResult = result;
       return await deliverPrimaryWebhook(
         state,
@@ -488,48 +519,85 @@ async function executeJobCoreWithTimeoutUnfinalized(
       }
     });
     let executionPending = true;
+    const deliveryNotStarted = () =>
+      opts?.runReceipt !== undefined && !progress.deliveryMayHaveStarted;
     const executionSettlement = runPromise.then(
       (result) => {
         executionPending = false;
         hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
         return {
           hadPotentialSideEffects,
+          deliveryNotStarted: !hadPotentialSideEffects && deliveryNotStarted(),
+          usage: result.usage,
           sessionId: result.sessionId,
           sessionKey: result.sessionKey,
         };
       },
       () => {
         executionPending = false;
-        return { hadPotentialSideEffects };
+        return { hadPotentialSideEffects, deliveryNotStarted: deliveryNotStarted() };
       },
     );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
-      if (first === operatorCancellationMarker) {
-        const cancelled = await createInterruptionOutcome(
-          "cancelled",
-          watchdog?.activeExecution() ?? untimedExecution,
-        );
-        return {
-          ...cancelled,
-          sessionId: settledRestartSessionId(cancelled, progress.completedCoreResult),
-          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          ...(executionPending ? { executionSettlement } : {}),
-          ...(hadPotentialSideEffects ? { hadPotentialSideEffects: true } : {}),
-        };
+      const cancelled = first === operatorCancellationMarker;
+      const completed = !cancelled && "status" in first;
+      let result = completed
+        ? first
+        : await createInterruptionOutcome(
+            cancelled ? "cancelled" : first,
+            watchdog?.activeExecution() ?? untimedExecution,
+            watchdog,
+          );
+      if (
+        !cancelled &&
+        !completed &&
+        result.status === "error" &&
+        result.deliveryState?.status === "not-delivered" &&
+        !progress.webhookDelivery?.rejected
+      ) {
+        const reportDeadline = setTimeout(() => {
+          const error = new Error("cron timeout webhook delivery deadline exceeded");
+          error.name = "TimeoutError";
+          timeoutReportController.abort(error);
+        }, 10_000);
+        try {
+          result = await deliverPrimaryWebhook(
+            state,
+            job,
+            result,
+            timeoutReportController.signal,
+            {},
+            undefined,
+            opts?.activeJobMarker,
+            timeoutReportFence,
+          );
+        } finally {
+          clearTimeout(reportDeadline);
+        }
       }
-      const result =
-        "status" in first
-          ? first
-          : {
-              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              ...(executionPending ? { executionSettlement } : {}),
-            };
-      const outcome =
-        result.status === "error" && hadPotentialSideEffects
-          ? { ...result, hadPotentialSideEffects: true }
-          : result;
-      return { ...outcome, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
+      const pending = !completed && executionPending;
+      const effectReported =
+        pending &&
+        result.status === "error" &&
+        !result.hadPotentialSideEffects &&
+        !hadPotentialSideEffects
+          ? createDeferredCore()
+          : undefined;
+      reportEffect = effectReported?.resolve;
+      return {
+        ...result,
+        ...(cancelled && {
+          sessionId: settledRestartSessionId(result, progress.completedCoreResult),
+        }),
+        usage: result.usage ?? progress.completedCoreResult?.usage,
+        remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
+        ...(pending && { executionSettlement }),
+        ...(effectReported && { effectReported: effectReported.promise }),
+        ...((cancelled || result.status === "error") && hadPotentialSideEffects
+          ? { hadPotentialSideEffects: true }
+          : {}),
+      };
     } finally {
       watchdog?.dispose();
     }
@@ -543,7 +611,6 @@ export function authorCronRunCompletion<
   T extends Pick<
     CronJobRunResult,
     | "status"
-    | "error"
     | "deliveryError"
     | "deliverySuppressionReason"
     | "deliveryState"
@@ -551,7 +618,7 @@ export function authorCronRunCompletion<
     | "delivered"
     | "deliveryAttempted"
   >,
->(job: CronJob, result: T) {
+>(job: CronJob, result: T, deliveryNotStarted = false) {
   const deliveryState =
     result.deliveryState ??
     resolveDeliveryState({
@@ -560,8 +627,9 @@ export function authorCronRunCompletion<
       delivery: result.delivery,
       delivered: result.delivered,
       deliveryAttempted: result.deliveryAttempted,
-      error: result.deliveryError ?? result.error,
+      error: result.deliveryError,
       deliverySuppressionReason: result.deliverySuppressionReason,
+      deliveryNotStarted,
     });
   return {
     ...result,
@@ -580,7 +648,8 @@ export async function executeJobCoreWithTimeout(
   job: CronJob,
   opts?: CronCoreRunOptions,
 ) {
-  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, opts);
+  const progress = opts?.progress ?? {};
+  let result = await executeJobCoreWithTimeoutUnfinalized(state, job, progress, opts);
   if (
     job.payload.kind === "script" &&
     result.interruptedByRestart &&
@@ -624,5 +693,12 @@ export async function executeJobCoreWithTimeout(
       clearTimeout(timeout);
     }
   }
-  return authorCronRunCompletion(job, result);
+  return authorCronRunCompletion(
+    job,
+    result,
+    opts?.runReceipt !== undefined &&
+      !result.executionSettlement &&
+      !progress.deliveryMayHaveStarted &&
+      !result.hadPotentialSideEffects,
+  );
 }

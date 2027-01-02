@@ -369,6 +369,36 @@ it("preserves row-discovered groups when the gateway catalog lags", async () => 
   ]);
 });
 
+it.each([
+  { chat: "new", active: [], shown: false },
+  { chat: "fork with one current tip", active: [true], shown: false },
+  { chat: "rewound to the beginning", active: [false], shown: true },
+  { chat: "with an alternative", active: [true, false], shown: true },
+])("offers Versions only for a known alternative in a chat $chat", async ({ active, shown }) => {
+  const { pane, state } = createMountedPanes([]);
+  vi.spyOn(state.sessions, "listBranches").mockResolvedValue(
+    active.map((current, i) => ({
+      leafEntryId: String(i),
+      headline: "Message",
+      messageCount: 1,
+      active: current,
+    })),
+  );
+  const hasVersions = () =>
+    pane.renderPaneHeader(
+      createPaneHeaderWorkspaceFixture(state),
+      row({ key: state.sessionKey }),
+      false,
+      undefined,
+      false,
+      null,
+    ).header.hasVersions;
+  const loading = loadChatBranches(state);
+  expect(hasVersions()).toBeUndefined();
+  await loading;
+  expect(hasVersions()).toBe(shown);
+});
+
 it.each([false, true])("closes Versions on account replacement, compact=%s", async (compact) => {
   const { pane, state } = createMountedPanes([]);
   getPaneTestRuntime(pane).viewport = { narrow: compact };

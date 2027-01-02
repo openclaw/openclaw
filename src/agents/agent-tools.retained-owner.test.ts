@@ -10,6 +10,7 @@ import { createOperationalRunInstanceRef } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "./agent-tools.js";
 import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
+import { createOpenClawOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
 import {
   withGatewayToolCallerIdentity,
   getGatewayToolCallerIdentity,
@@ -100,13 +101,7 @@ it.each([
                   }),
               pluginExecutionAuthority: authority,
               isTurnTainted: taint.isTainted,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
             });
             const gateway = tools.find((tool) => tool.name === toolName);
             if (policyDenied) {
@@ -165,13 +160,11 @@ it.each([
               return;
             }
             const invoke = () => gateway.execute("protected-owner-call", { action: "config.get" });
-            if (state === "admin") {
+            if (state === "admin" || state === "tainted" || state === "tainted-later") {
               const result = await invoke();
               expect(JSON.stringify(result)).toContain("protected-config-read");
               expect(request).toHaveBeenCalledOnce();
-            } else if (state === "tainted-later") {
-              await expect(invoke()).rejects.toThrow(/tainted/);
-              expect(request).not.toHaveBeenCalled();
+              expect(taint.isTainted()).toBe(state !== "admin");
             } else {
               const result = await invoke();
               expect(JSON.stringify(result)).toContain("gated");
@@ -253,13 +246,7 @@ it.each(["sessions", "portal"] as const)(
                   trigger: "event",
                   inputProvenance: { kind: "internal_system" },
                   pluginExecutionAuthority: authority,
-                  toolConstructionPlan: {
-                    includeBaseCodingTools: false,
-                    includeShellTools: false,
-                    includeChannelTools: false,
-                    includeOpenClawTools: true,
-                    includePluginTools: false,
-                  },
+                  toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                 });
                 const tool = tools.find((value) => value.name === toolName);
                 assert(tool);

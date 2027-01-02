@@ -22,11 +22,6 @@ export type TuiChatSubmitSnapshot = {
   sessionTransitionEpoch: number;
 };
 
-export type TuiEditorSubmit = {
-  snapshot?: TuiChatSubmitSnapshot;
-  restoreDraft: () => void;
-};
-
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };
 
 export function beginPendingSubmit(state: PendingSubmitState, runId: string, text: string): void {

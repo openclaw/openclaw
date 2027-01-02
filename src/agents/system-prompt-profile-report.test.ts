@@ -27,6 +27,27 @@ function readSaved(modelProfile: unknown) {
 }
 
 describe("admitted profile diagnostics", () => {
+  it("reports the selected presentation and workspace budget without values", () => {
+    const profile = resolveBuiltInModelProfile({
+      runtime: "embedded",
+      task: "chat",
+      modelSizeClass: "tiny",
+    });
+    const report = buildModelProfileReport(profile);
+    expect(report).toMatchObject({ profileId: "openclaw/small", selectionSource: "size" });
+    expect(
+      report.origins
+        .filter((origin) => origin.profileId === "openclaw/small")
+        .map((origin) => origin.field),
+    ).toEqual([
+      toolPath + "catalog",
+      "/openclaw.ai/embedded/chat/defaults/workspaceContext",
+      "/behavior/chat/prompt/sectionReplacements/execution_bias",
+    ]);
+    expect(readSaved(report)).toEqual(report);
+    expect(JSON.stringify(report)).not.toMatch(/AGENTS\.md|11500|Follow the request/);
+  });
+
   it("distinguishes inherited embedded owner origins from common prompt origins", () => {
     const profile = resolveBuiltInModelProfile(context, {
       agent: "openclaw/gpt-5",

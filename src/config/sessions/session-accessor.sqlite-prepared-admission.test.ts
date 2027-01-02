@@ -475,13 +475,12 @@ it("reacquires the split lifecycle writer after archive materialization with ret
   expect(admission.count()).toBe(1);
 });
 
-function maintenanceFixture(native = false) {
+function maintenanceFixture() {
   const f = fixture();
   const stale = { ...f.input, sessionKey: "agent:main:subagent:maintenance-old", sessionId: "old" };
   replaceEntry(stale, {
     sessionId: stale.sessionId,
     updatedAt: 1,
-    ...(native ? { agentHarnessId: "maintenance-native", lifecycleRevision: "generation-1" } : {}),
   });
   const events = [{ type: "session", id: "old", content: "retained maintenance history" }];
   replaceTranscriptEventsSync(stale, events);

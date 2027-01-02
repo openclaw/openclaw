@@ -2,6 +2,7 @@ import { chromium, type Browser } from "playwright";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { applyMergePatch } from "../../../src/config/merge-patch.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
   canRunPlaywrightChromium,
   defaultControlUiFeatureMethods,
@@ -24,6 +25,7 @@ import {
 } from "./model-catalog-fixtures.test-support.ts";
 import {
   requestRaw,
+  installProviderFromCatalog,
   resolveConfigMutation,
   providerConfig,
   expandProvider,
@@ -150,7 +152,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       ).toHaveLength(0);
       expect(await gateway.getRequests("models.list")).toHaveLength(2);
 
-      await page.locator('[data-models-catalog-provider="openai"] button').click();
+      await installProviderFromCatalog(page, "openai");
       await page.locator(".model-provider-login").waitFor();
       expect(new URL(page.url()).pathname).toBe("/settings/model-providers");
     } finally {
@@ -539,7 +541,7 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
       expect(await modelPickerValue(primary)).toBe("anthropic/claude-sonnet-4-5");
       expect(await page.locator(".model-providers__defaults .callout.success").count()).toBe(0);
 
-      await page.locator('[data-models-catalog-provider="google"] button').click();
+      await installProviderFromCatalog(page, "google");
       const addSection = page.locator("[data-models-key-dialog]");
       await addSection.getByLabel("API key").fill(googleInputValue);
       const savedConfig = {
@@ -647,6 +649,16 @@ describeControlUiE2e("Control UI Models mocked Gateway E2E", () => {
         });
         await expect.poll(() => modelPickerValue(utility)).toBe(choice.value);
         await page.reload();
+        await expect
+          .poll(() =>
+            evaluateControlUiContext(
+              page,
+              (application) =>
+                Boolean(application.runtimeConfig.state.configSnapshot) &&
+                !application.runtimeConfig.state.configLoading,
+            ),
+          )
+          .toBe(true);
         const moreSettings = defaults.locator("[data-models-more-settings]");
         await moreSettings.waitFor();
         if ((await moreSettings.getAttribute("aria-expanded")) !== "true") {

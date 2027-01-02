@@ -443,7 +443,8 @@ action made Solid retain runtime initializers; the generated boot groups
 initially put them beside Markdown code, which pulled that entire chunk into
 startup even though cron stayed lazy. The chunking owner keeps these small
 runtime modules together. Do not fix grouping by importing private package
-internals.
+internals. The measured startup ratchet owns the budget; later pages must not
+increase a boot surface beyond its build-variance allowance.
 
 ## Reveal sibling regions
 

@@ -30,6 +30,16 @@ import {
 import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils.js";
 import * as gatewayFixture from "./test-helpers.e2e.js";
 
+// Load lazy RPC and reply code before timing the six-turn restart and account changes.
+// Do not start a session, probe credentials, or populate account state here.
+await Promise.all([
+  import("./server-methods/chat-send-external-entry.js"),
+  import("./server-methods/agent.js"),
+  import("../auto-reply/reply/get-reply-from-config.runtime.js").then((runtime) =>
+    runtime.prewarmConfigDrivenReplyRuntime(),
+  ),
+]);
+
 const savedCredential = {
   type: "token",
   provider: "anthropic",
@@ -337,8 +347,8 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
     const healthyStore = await loadAuthProfileStoreForRuntimeAsync(state.agentDir("native"));
     expect(healthyStore.usageStats?.["anthropic:pasted"]?.lastUsed).toBeGreaterThan(0);
     let beforeRevocation: number[] = [];
-    const originalMemory = cliSessions.ensureCliLiveSessionMemory;
-    const revokeBeforeLaunch: typeof originalMemory = async (context, runSignal) => {
+    const originalAdmission = cliSessions.prepareCliLiveSessionStart;
+    const revokeBeforeLaunch: typeof originalAdmission = async (...args) => {
       for (const agentId of ["main", "native"]) {
         expect(
           await removeAuthProfilesAcrossOwnerStores({
@@ -354,10 +364,10 @@ async function executeHookAuthCase(fixture: CliAuthFixture, signal: AbortSignal)
       expect(revokedStore.profiles["anthropic:pasted"]).toBeUndefined();
       await settleCatalogs();
       beforeRevocation = [await launches(), requests.length];
-      return originalMemory(context, runSignal);
+      return originalAdmission(...args);
     };
     using gate = vi
-      .spyOn(cliSessions, "ensureCliLiveSessionMemory")
+      .spyOn(cliSessions, "prepareCliLiveSessionStart")
       .mockImplementationOnce(revokeBeforeLaunch);
     const terminalEvents: unknown[] = [];
     const stopEvents = onAgentEvent((event) => {

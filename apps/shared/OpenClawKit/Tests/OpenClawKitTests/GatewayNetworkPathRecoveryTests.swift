@@ -297,6 +297,38 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
+    @Test(arguments: ["chat.send", "sessions.create", "agents.list", "sessions.branches.list"])
+    func `a silent chat send reports socket loss without replaying the message`(method: String) async throws {
+        try await withPathRecoveryFixture { fixture in
+            await fixture.channel.setKeepaliveSleep(PathRecoverySleep())
+            try await fixture.channel.connect()
+            let socket = try #require(fixture.session.latestTask())
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            socket.holdPongs()
+            let sending = Task {
+                try await GatewayChannelActor.$preparingChatSend
+                    .withValue(!["chat.send", "sessions.create"].contains(method)) {
+                        try await fixture.channel.request(
+                            method: method,
+                            params: nil,
+                            timeoutMs: 0,
+                            ifCurrentConnectionGeneration: generation,
+                            reportSocketLoss: true)
+                    }
+            }
+            for _ in 0..<1000 where socket.snapshotPingCount() == 0 {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(socket.snapshotPingCount() == 1)
+            socket.finishPongs(error: URLError(.timedOut))
+            await #expect(throws: GatewayRequestSocketLost.self) { try await sending.value }
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            #expect(socket.sentRequestCount(method: method) == 1)
+            #expect(fixture.session.latestTask()?.sentRequestCount(method: method) == 0)
+        }
+    }
+
     @Test
     func `healthy pong preserves the connected socket`() async throws {
         try await withPathRecoveryFixture { fixture in
@@ -473,7 +505,7 @@ struct GatewayNetworkPathRecoveryTests {
         }
     }
 
-    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, duringAdmission }
+    private enum RecoveryWake: Sendable, CaseIterable { case none, beforeNonce, afterLateNonce, app, duringAdmission }
 
     @Test(arguments: RecoveryWake.allCases)
     private func `a late challenge or readiness wake restores a shared keepalive reconnect`(
@@ -484,7 +516,7 @@ struct GatewayNetworkPathRecoveryTests {
         let disconnected = PathRecoveryEvents<UInt64>()
         let admission = PathRecoverySleep()
         let admissions = PathRecoveryEvents<UInt64>()
-        let helloDelay: UInt64 = wake == .afterLateNonce ? 1_000_000_000 : 0
+        let helloDelay: UInt64 = wake == .afterLateNonce || wake == .app ? 1_000_000_000 : 0
         try await withPathRecoveryFixture(helloDelayNanoseconds: helloDelay, onAdmission: { generation in
             admissions.record(generation)
             if wake == .duringAdmission, admissions.values.count == 2 { try? await admission.sleep(.seconds(30)) }
@@ -510,14 +542,15 @@ struct GatewayNetworkPathRecoveryTests {
                 if wake != .none {
                     if wake == .duringAdmission {
                         await admission.started.wait(forCount: 1)
-                    } else if wake == .afterLateNonce {
+                    } else if helloDelay > 0 {
                         let stalled = try #require(fixture.session.latestTask())
                         await stalled.waitForSentRequests(method: "connect", count: 1)
                     } else {
                         try await Task.sleep(for: .seconds(7))
                     }
                     fixture.session.delayChallenge(nanoseconds: 0)
-                    await fixture.channel.clearConnectFailureBackoff()
+                    if helloDelay > 0 { await fixture.channel.recoverAfterSuspension(replacing: nil) }
+                    if wake != .app { await fixture.channel.clearConnectFailureBackoff() }
                     if wake == .duringAdmission {
                         #expect(admission.cancelled.values.isEmpty)
                         admission.release()
@@ -536,6 +569,51 @@ struct GatewayNetworkPathRecoveryTests {
             #expect(fixture.session.snapshotMakeCount() == (wake == .beforeNonce || wake == .afterLateNonce ? 3 : 2))
             #expect(fixture.session.latestTask()?.sentRequestCount(method: "connect") == 1)
         }
+    }
+
+    @Test
+    func `returning to the app replaces an unresponsive socket without a retry delay`() async throws {
+        try await withPathRecoveryFixture { fixture in
+            try await fixture.channel.connect()
+            let generation = try #require(await fixture.channel.currentConnectionGeneration())
+            let oldSocket = try #require(fixture.session.latestTask())
+            let missed = Task { try await fixture.channel.request(method: "health", params: nil, timeoutMs: 0) }
+            await oldSocket.waitForSentRequests(method: "health", count: 1)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.session.waitForTasks(count: 2)
+            try await fixture.channel.connect()
+            await #expect(throws: (any Error).self) { try await missed.value }
+            #expect(oldSocket.state == .canceling)
+
+            await fixture.channel.recoverAfterSuspension(replacing: generation)
+            await fixture.channel.recoverAfterSuspension(replacing: nil)
+            #expect(fixture.session.snapshotMakeCount() == 2)
+        }
+    }
+
+    @Test
+    func `returning to the app restarts only a handshake that stalled before it`() async throws {
+        let session = ScriptedGatewaySession { index in
+            index == 0
+                ? FakeGatewayWebSocketTask(challenge: (30_000_000_000, "nonce-1"))
+                : FakeGatewayWebSocketTask()
+        }
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: nil,
+            session: WebSocketSessionBox(session: session),
+            networkPathUpdates: nil)
+        let connecting = Task { try await channel.connect() }
+        await session.made.wait(forCount: 1)
+        await channel.recoverAfterSuspension(replacing: nil)
+        #expect(session.task(1) == nil)
+
+        try await Task.sleep(for: .milliseconds(1100))
+        await channel.recoverAfterSuspension(replacing: nil)
+        await session.made.wait(forCount: 2)
+        try await connecting.value
+        await channel.shutdown()
     }
 
     @Test

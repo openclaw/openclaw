@@ -3,8 +3,9 @@ import { t } from "../../i18n/index.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
@@ -24,8 +25,10 @@ import { releaseChatMediaResourceOwner } from "./components/chat-message-media.t
 import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
+  retireSessionWorkspaceFileLinks,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { goalEditDrafts } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -41,11 +44,6 @@ import {
 } from "./render-lifecycle.ts";
 import { hasDirectSessionRun } from "./run-lifecycle.ts";
 import { cancelChatScroll, scheduleCommittedChatScroll } from "./scroll.ts";
-
-const goalEditDrafts = new WeakMap<
-  ChatGoalDraftMode,
-  Pick<ChatPageHost, "chatMessage" | "chatMentions" | "chatInputRecall" | "chatAttachments">
->();
 
 type ChatRenderLifecycleScope = Set<() => void>;
 
@@ -268,7 +266,7 @@ export function createChatState<TState extends ChatPageHost>(
           schedulePendingScroll(false);
         }
       });
-      const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
+      const releaseStateEffects = presentation.subscribeNonText(() => publishStateEffects("run"));
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
         const captions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
@@ -385,6 +383,13 @@ export function createChatState<TState extends ChatPageHost>(
       reads,
       readSignal,
       callbacks: {
+        recordingTarget: () => {
+          const sessionId = state.currentSessionId;
+          const leaf = state.chatDisplayedLeafEntryId;
+          return sessionId && leaf !== undefined
+            ? { runId: generateUUID(), sessionId, leaf }
+            : undefined;
+        },
         getAttachments: () => state.chatAttachments,
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {
@@ -410,7 +415,10 @@ export function createChatState<TState extends ChatPageHost>(
 
   function privateDraftSource(state: TState, draft = chatDraftForPersistence(state)) {
     if (
-      isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
       (draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||
@@ -533,9 +541,9 @@ export function createChatState<TState extends ChatPageHost>(
     }
   }
 
-  function publishStateEffects(): void {
+  function publishStateEffects(source: "composer" | "run" = "composer"): void {
     abortStalePrivateDraftReview();
-    composerPersistence.persistChangedState();
+    composerPersistence.persistChangedState(source);
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
@@ -703,6 +711,7 @@ export function createChatState<TState extends ChatPageHost>(
       }
       clearSessionWorkspacePreviews(state);
       clearWorkspaceTimer(state.sessionWorkspaceState);
+      retireSessionWorkspaceFileLinks(state.sessionWorkspaceState);
       stopChatRealtimeTalk(state);
       state.resetToolStream?.();
     }

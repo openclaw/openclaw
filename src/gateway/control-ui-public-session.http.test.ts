@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import type { Server } from "node:http";
 import nodePath from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
   buildPublicSessionPlayerAssetPath,
   buildControlUiPublicSessionSharePath,
@@ -219,6 +220,7 @@ describe("anonymous public session HTTP boundary", () => {
         "The public viewer is ready.",
         `href="${basePath}/fonts/instrument-sans.css"`,
       );
+      expect(html).not.toContain("<video");
       expect(html).not.toMatch(/agent:demo|séssion\.123|new WebSocket|openclaw-app/);
       expect(responseHeader(response, "Cache-Control")).toBe("no-store");
       expect(responseHeader(response, "Referrer-Policy")).toBe("no-referrer");
@@ -328,6 +330,7 @@ describe("anonymous public session HTTP boundary", () => {
     try {
       const response = await send(server);
       expectText(response.getBody(), 'name="twitter:card" content="summary_large_image"');
+      expect(response.getBody()).not.toContain("<video");
       expect(handler).toHaveBeenCalledOnce();
       finish();
       now.mockReturnValue(Date.now() + 1_001);
@@ -385,7 +388,9 @@ describe("anonymous public session HTTP boundary", () => {
         'name="twitter:site" content="@example"',
         'property="og:video"',
         'name="twitter:player:stream"',
-        "/control/share/session/poster.png",
+        '<video controls playsinline muted preload="none" data-public-preview',
+        `poster="${asset("poster.png").replaceAll("&", "&amp;")}"`,
+        `src="${asset("clip.mp4").replaceAll("&", "&amp;")}"`,
         revision,
       );
       expect(handler).toHaveBeenCalledWith(
@@ -403,12 +408,17 @@ describe("anonymous public session HTTP boundary", () => {
         "Sample pull request",
         "/control/share/session/clip.mp4",
       );
-      expect(player.getBody()).not.toContain("<script");
+      const playerCsp = responseHeader(player, "Content-Security-Policy");
+      const scriptHashes = computeInlineScriptHashes(player.getBody());
+      expect(scriptHashes).toHaveLength(1);
+      expectText(playerCsp, `script-src '${scriptHashes[0]}'`, "media-src 'self'");
       expect(responseHeader(player, "Content-Security-Policy")).toContain(
         "frame-ancestors https://x.com",
       );
-      expect(responseHeader(document, "Content-Security-Policy")).toContain(
+      expectText(
+        responseHeader(document, "Content-Security-Policy"),
         "frame-ancestors 'none'",
+        "media-src 'self'",
       );
       const staticImage = await send(server, { path: cardPath("/control") });
       expect(staticImage.end).toHaveBeenCalledWith(poster);
@@ -607,15 +617,53 @@ describe("anonymous public session HTTP boundary", () => {
     const first = await send(server);
     expect(first.res.statusCode).toBe(200);
     const etag = responseHeader(first, "ETag");
-    for (const validator of [etag!, `W/${etag}`, `"stale", W/${etag}`, "*"]) {
+    for (const validator of [etag!, `"stale", ${etag}`, "*"]) {
       const unchanged = await send(server, { headers: { "if-none-match": validator } });
       expect([unchanged.res.statusCode, unchanged.getBody()]).toEqual([304, ""]);
+      expect(responseHeader(unchanged, "Vary")).toBe("Accept-Encoding");
     }
     expect(reader).toHaveBeenCalledTimes(1);
     shareActive.mockReturnValue(false);
     const revoked = await send(server, { headers: { "if-none-match": "*" } });
     expect(revoked.res.statusCode).toBe(404);
     expect(revoked.getBody()).not.toContain("The public viewer is ready");
+  });
+
+  it("compresses public pages for accepting clients and keeps a weak shared validator", async () => {
+    const server = createPublicGateway();
+    const compressed = await send(server, { headers: { "accept-encoding": "br" } });
+    expect(compressed.res.statusCode).toBe(200);
+    expect(responseHeader(compressed, "Content-Encoding")).toBe("br");
+    expect(responseHeader(compressed, "Vary")).toBe("Accept-Encoding");
+    const compressedEtag = responseHeader(compressed, "ETag");
+    expect(compressedEtag).toMatch(/^W\/"/u);
+    const compressedBody = compressed.end.mock.calls.at(-1)?.[0] as Buffer;
+    expect(Buffer.isBuffer(compressedBody)).toBe(true);
+    const compressedHtml = brotliDecompressSync(compressedBody).toString();
+    expect(compressedHtml).toContain("The public viewer is ready.");
+    const plain = await send(server, { headers: { "accept-encoding": "identity" } });
+    expect(plain.res.statusCode).toBe(200);
+    expect(responseHeader(plain, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(plain, "Vary")).toBe("Accept-Encoding");
+    expect(responseHeader(plain, "ETag")).toBe(compressedEtag);
+    expect(plain.getBody()).toBe(compressedHtml);
+    const gzip = await send(server, { headers: { "accept-encoding": "gzip" } });
+    expect(responseHeader(gzip, "Content-Encoding")).toBe("gzip");
+    expect(gunzipSync(gzip.end.mock.calls.at(-1)?.[0] as Buffer).toString()).toBe(compressedHtml);
+    const rejected = await send(server, { headers: { "accept-encoding": "identity;q=0, *;q=0" } });
+    expect(rejected.res.statusCode).toBe(200);
+    expect(responseHeader(rejected, "Content-Encoding")).toBeUndefined();
+    expect(responseHeader(rejected, "Vary")).toBe("Accept-Encoding");
+    expect(rejected.getBody()).toBe(compressedHtml);
+    expect(reader).toHaveBeenCalledTimes(1);
+    shareActive.mockReturnValue(false);
+    const revoked = await send(server, {
+      headers: { "accept-encoding": "br", "if-none-match": compressedEtag! },
+    });
+    expect(revoked.res.statusCode).toBe(404);
+    expect(revoked.getBody()).toBe("This public session is unavailable.");
+    expect(revoked.getBody()).not.toContain("The public viewer is ready");
+    expect(responseHeader(revoked, "Content-Encoding")).toBeUndefined();
   });
 
   it("serves a public transcript when its subagent completes during the read", async () => {

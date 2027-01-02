@@ -10,8 +10,6 @@ export type CostBreakdown = Partial<Usage["cost"]>;
 export type UsageCostTranscriptFile = {
   filePath: string;
   sourcePath: string;
-  kind: "jsonl" | "sqlite";
-  size: number;
   mtimeMs: number;
   sessionId?: string;
   device?: number;
@@ -19,8 +17,9 @@ export type UsageCostTranscriptFile = {
   eventCount?: number;
   maxSeq?: number;
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   cold?: boolean;
-};
+} & ({ kind: "jsonl"; size: number } | { kind: "sqlite"; size: number | undefined });
 
 export type ParsedTranscriptEntry = {
   role?: "user" | "assistant";
@@ -74,6 +73,7 @@ export type CostUsageSummary = {
     refreshedAt?: number;
     partial?: { reason: "aggregate-boundary"; message: string };
   };
+  partial?: { reason: "time-budget"; message: string };
 };
 
 export type UsageCacheStatus = NonNullable<CostUsageSummary["cacheStatus"]>;

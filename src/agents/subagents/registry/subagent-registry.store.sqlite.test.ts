@@ -387,6 +387,24 @@ describe("subagent registry sqlite store", () => {
     }
   });
 
+  it("keeps only the Gateway stop reason in the compact outcome after a restart", () => {
+    const failed = (runId: string, error: string) => {
+      const run = createRun({ runId, childSessionKey: `agent:main:subagent:${runId}` });
+      return createRun({
+        ...run,
+        execution: { ...run.execution, outcome: { status: "error", error } },
+      });
+    };
+    saveRuns(failed("stopped", "Gateway stopped"), failed("broken", "Model unavailable"));
+    reopen();
+    const compact = readCompact();
+    expect(compact.get("stopped")?.execution.outcome).toEqual({
+      status: "error",
+      error: "Gateway stopped",
+    });
+    expect(compact.get("broken")?.execution.outcome).toEqual({ status: "error" });
+  });
+
   it("trims compact identities without changing stored identities", () => {
     const run = createRun({
       delivery: {
@@ -489,6 +507,31 @@ describe("subagent registry sqlite store", () => {
     closeOpenClawStateDatabaseForTest();
     expectCanonical(loadSubagentRegistryFromSqlite().get(run.runId));
   });
+
+  it.each(["expired", "task-missing"] as const)(
+    "restores v2026.12.16 discarded results without reviving stale waits (%s)",
+    (discardReason) => {
+      const legacy = `{
+        "runId":"old", "childSessionKey":"agent:main:subagent:old", "requesterSessionKey":"agent:main:main",
+        "requesterDisplayKey":"main", "task":"saved work", "cleanup":"keep", "createdAt":100,
+        "expectsCompletionMessage":true, "execution":{"status":"terminal","endedAt":250},
+        "completion":{"required":true,"resultText":"saved result"},
+        "delivery":{"status":"discarded","discardReason":"${discardReason}","discardedAt":300},
+        "pauseReason":"sessions_yield", "waitForMessage":true, "requesterSettleWake":{"status":"pending","attemptCount":0}
+      }`;
+      saveRuns(createRun({ runId: "old", childSessionKey: "agent:main:subagent:old" }));
+      writePayload("old", legacy);
+      const runs = loadSubagentRegistryFromSqlite(reopen());
+      expect(runs.get("old")).toMatchObject({
+        ...JSON.parse(legacy),
+        pauseReason: undefined,
+        waitForMessage: undefined,
+        requesterSettleWake: undefined,
+      });
+      saveSubagentRegistryToSqlite(runs);
+      expect(loadSubagentRegistryFromSqlite(reopen())).toEqual(runs);
+    },
+  );
 
   it("upgrades v2026.11.10 retire intent from either location to the row fact", () => {
     const fromWake = createRun({

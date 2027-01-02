@@ -66,11 +66,11 @@ export { isSessionBindingError } from "./session-binding-errors.js";
 export type SessionBindingService = {
   bind: (input: SessionBindingBindInput) => Promise<SessionBindingRecord>;
   getCapabilities: (params: SessionBindingScope) => SessionBindingCapabilities;
-  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use listBySessionAsync; removal is pending until published plugins have migrated. */
   listBySession: (targetSessionKey: string) => SessionBindingRecord[];
-  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use resolveByConversationAsync; removal is pending until published plugins have migrated. */
   resolveByConversation: (ref: ConversationRef) => SessionBindingRecord | null;
-  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use touchAsync; removal is pending until published plugins have migrated. */
   touch: (bindingId: string, at?: number, scope?: SessionBindingScope) => void;
   unbind: (input: SessionBindingUnbindInput) => Promise<SessionBindingRecord[]>;
 };
@@ -133,7 +133,7 @@ const ADAPTERS_BY_CHANNEL_ACCOUNT = resolveGlobalMap<string, SessionBindingAdapt
   SESSION_BINDING_ADAPTERS_KEY,
 );
 
-/** @deprecated Use registerSessionBindingAdapterV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use registerSessionBindingAdapterV2; removal is pending until published plugins have migrated. */
 export function registerSessionBindingAdapter(adapter: SessionBindingAdapter): void {
   warnPluginSdkDeprecation({
     family: "conversation-bindings",
@@ -188,20 +188,30 @@ export function isSessionBindingAdapterCurrent(adapter: SessionBindingAdapter): 
   return registration?.adapter === adapter;
 }
 
-function assertAdapterSelectionCurrent(
+function assertAdapterRegistrationCurrent(
   ref: SessionBindingScope,
   adapter: SessionBindingAdapter | null,
 ) {
   if (adapter && isAsyncAdapter(adapter)) {
     adapter.assertCurrent();
   }
-  if (
-    resolveAdapterForChannelAccount(ref) !== adapter ||
-    (!adapter && requiresRegisteredSessionBindingAdapter(ref))
-  ) {
+  if (resolveAdapterForChannelAccount(ref) !== adapter) {
     throw new SessionBindingError(
       "BINDING_ADAPTER_UNAVAILABLE",
       `Session binding owner changed for ${ref.channel}:${ref.accountId}`,
+    );
+  }
+}
+
+function assertAdapterSelectionCurrent(
+  ref: SessionBindingScope,
+  adapter: SessionBindingAdapter | null,
+) {
+  assertAdapterRegistrationCurrent(ref, adapter);
+  if (!adapter && requiresRegisteredSessionBindingAdapter(ref)) {
+    throw new SessionBindingError(
+      "BINDING_ADAPTER_UNAVAILABLE",
+      `Session binding adapter unavailable for ${ref.channel}:${ref.accountId}`,
     );
   }
 }
@@ -299,7 +309,7 @@ export async function listSessionBindingsBySessionAsync(
   );
 }
 
-/** @deprecated Use inspectSessionBindingByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+/** @deprecated Use inspectSessionBindingByConversationAsync; removal is pending until published plugins have migrated. */
 export function inspectSessionBindingByConversation(
   ref: ConversationRef,
 ): SessionBindingInspection {
@@ -363,7 +373,7 @@ function inspectSessionBindingsByConversations(
 export function prepareSessionBindingInspections(refs: readonly ConversationRef[]) {
   return prepareSessionBindingSelection(refs, {
     resolveAdapterForChannelAccount,
-    assertAdapterSelectionCurrent,
+    assertAdapterRegistrationCurrent,
     isAsyncAdapter,
     availableBindingInspection,
   });
@@ -523,7 +533,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
       : (getGenericCurrentConversationBindingCapabilities(params) ??
           resolveAdapterCapabilities(null));
   },
-  /** @deprecated Use listBySessionAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use listBySessionAsync; removal is pending until published plugins have migrated. */
   listBySession: (targetSessionKey) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",
@@ -542,7 +552,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     results.push(...listGenericCurrentConversationBindingsBySession(key));
     return dedupeBindings(results).filter((record) => routableBinding(record));
   },
-  /** @deprecated Use resolveByConversationAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use resolveByConversationAsync; removal is pending until published plugins have migrated. */
   resolveByConversation: (ref) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",
@@ -578,7 +588,7 @@ const DEFAULT_SESSION_BINDING_SERVICE: SessionBindingServiceV2 = {
     assertAdapterSelectionCurrent(normalized, adapter);
     return routableBinding(binding);
   },
-  /** @deprecated Use touchAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
+  /** @deprecated Use touchAsync; removal is pending until published plugins have migrated. */
   touch: (bindingId, at, scope) => {
     warnPluginSdkDeprecation({
       family: "conversation-bindings",

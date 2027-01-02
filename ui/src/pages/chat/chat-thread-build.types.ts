@@ -1,10 +1,16 @@
 import type { QuestionPrompt } from "../../app/question-prompt.ts";
-import type { ChatGuardianNotice, ChatItem, ChatStreamSegment } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatGuardianNotice,
+  ChatItem,
+  ChatRunError,
+  ChatStreamSegment,
+} from "../../lib/chat/chat-types.ts";
 import type { AutomationProjection } from "./chat-automation-projection-loader.ts";
 import type { ChatMessageRecovery } from "./chat-message-recovery.ts";
 import type { ChatThreadDisplayProps } from "./chat-thread-display.ts";
 import type { ChatInputPlacementProps } from "./chat-thread-inputs.ts";
-import type { CompactionStatus } from "./tool-stream-contract.ts";
+import type { PendingSteeringInput } from "./chat-unread-steers.ts";
+import type { ChatContextHandoff, CompactionStatus } from "./tool-stream-contract.ts";
 
 export type BuildChatItemsProps = ChatInputPlacementProps &
   ChatThreadDisplayProps & {
@@ -18,11 +24,14 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     toolMessages: unknown[];
     projectAutomations?: AutomationProjection;
     guardianNotices?: ChatGuardianNotice[];
+    /** The in-flight turn's handoff, shown until its saved reply records it. */
+    liveContextHandoff?: ChatContextHandoff | null;
+    fallbackRunError?: ChatRunError;
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;
     revealedMessageKeys?: ReadonlySet<string>;
     runFinalizing?: boolean;
-    runActive?: boolean;
+    steeringInputs?: readonly PendingSteeringInput[];
     subagentWait?: { startedAt: number; runId: string };
     questionPrompts?: readonly QuestionPrompt[];
     loading?: boolean;

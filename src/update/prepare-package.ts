@@ -9,8 +9,7 @@ import { resolveNodeRuntimeExecutableAsync } from "../infra/node-runtime-executa
 import { applyNpmFreshnessBypassEnv } from "../infra/npm-install-env.js";
 import { renameStagedNpmPackageRoot } from "../infra/package-update-filesystem.js";
 import { retryAsync } from "../infra/retry.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
-import { readPackageManagerProbeValue } from "../infra/update-npm-prefix.js";
+import { readPackageManagerProbeValue, resolveNpmCliPath } from "../infra/update-npm-prefix.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { checkNodeEngine, runsOnBun } from "./preflight.js";
 import type { PrepareResult } from "./prepare-git.js";
@@ -51,9 +50,10 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  let npm = params.npm;
   const npmArgs = ["--no-dry-run", "--pack-destination=.", "--heading=npm"];
   const runNpm = (args: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run([...params.npm, ...args, ...npmArgs], cwd, commandEnv), {
+    retryAsync(() => run([...npm, ...args, ...npmArgs], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
@@ -68,6 +68,12 @@ export async function preparePackage(params: {
   let reason = "package-install-failed";
   try {
     await params.onStep?.("pack", "in_progress");
+    const npmCli =
+      bun || process.platform === "win32" ? undefined : await resolveNpmCliPath(npm[0]!, env);
+    const exitHang = ">=24.0.0 <25.0.0 || >=26.0.0 <26.15.1";
+    if (npmCli && !(await checkNodeEngine(params.node, exitHang, { baseEnv: env }, remaining()))) {
+      npm = [params.node, "--no-maglev", "--no-concurrent-sparkplug", npmCli, ...npm.slice(1)];
+    }
     let archivePath = params.archivePath;
     if (!archivePath) {
       await runNpm(["pack", params.spec, "--ignore-scripts", "--quiet"], params.staging);
@@ -195,14 +201,13 @@ export async function preparePackage(params: {
         path.join(prefix, "node_modules", "openclaw"),
         releaseRoot,
         process.platform,
-        deadline,
+        { deadlineAtMs: deadline },
       );
       await fs.rm(prefix, { recursive: true });
     }
     await fs.rm(archivePath);
     await params.onStep?.("install", "completed");
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   }

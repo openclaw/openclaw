@@ -14,6 +14,7 @@ import {
   runOpenClawAgentPreparedWriteAdmission,
 } from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
+import { transcriptOrderKey } from "./session-actor-command.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
 import type { PreparedSessionEntryWorkerRead } from "./session-entry-read-runtime.types.js";
@@ -29,11 +30,10 @@ export async function readSessionTranscriptCohort<T, R>(
   assertCurrent: () => void,
   signal: AbortSignal | undefined,
   caller: "history.hydration" | "history.model-context",
+  readBeforeWriteSettlement = false,
 ): Promise<R> {
-  const writeScopes = [
-    ...(scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : []),
-    sqliteSessionIdWriteScope(scope.sessionId),
-  ];
+  const chatKeys = scope.sessionKey ? collectSessionEntryLookupKeys(scope.sessionKey) : [];
+  const writeScopes = [...chatKeys, sqliteSessionIdWriteScope(scope.sessionId)];
   const assertActive = () => {
     signal?.throwIfAborted();
     assertCurrent();
@@ -66,11 +66,20 @@ export async function readSessionTranscriptCohort<T, R>(
         return value;
       },
       true,
-      { signal, caller },
+      {
+        signal,
+        caller,
+        admissionScope: {
+          chatKeys: chatKeys.length ? [...chatKeys, transcriptOrderKey(scope.sessionId)] : chatKeys,
+        },
+      },
     );
-  const captureMutationWitness = (identity: DatabasePathIdentity) => {
+  const captureMutationWitness = (identity: DatabasePathIdentity, requireToken = false) => {
     const token = readWriteToken(database.path, writeScopes, identity);
-    const assertNative = captureSessionEntryNativeMutationWitness([database]);
+    if (requireToken && token === undefined) {
+      throw new SessionEntryChangedDuringReadError();
+    }
+    const assertNative = captureSessionEntryNativeMutationWitness([database], writeScopes);
     return (currentIdentity: DatabasePathIdentity) => {
       if (readWriteToken(database.path, writeScopes, currentIdentity) !== token) {
         throw new SessionEntryChangedDuringReadError();
@@ -81,10 +90,11 @@ export async function readSessionTranscriptCohort<T, R>(
   for (let attempt = 0; ; attempt++) {
     let assertUnchanged: (currentIdentity: DatabasePathIdentity) => void;
     let value: T;
+    const writeReserved = hasActiveOpenClawAgentWriteReservation(database);
     if (
       attempt === 0 &&
       !getOpenClawAgentDatabaseIfOpen(database)?.db.isTransaction &&
-      !hasActiveOpenClawAgentWriteReservation(database)
+      (!writeReserved || readBeforeWriteSettlement)
     ) {
       let optimistic:
         | {
@@ -98,10 +108,10 @@ export async function readSessionTranscriptCohort<T, R>(
         assertActive();
         const identity = await prepare();
         assertActive();
-        assertUnchanged = captureMutationWitness(identity);
+        assertUnchanged = captureMutationWitness(identity, writeReserved);
         value = await read();
         assertActive();
-        if (hasActiveOpenClawAgentWriteReservation(database)) {
+        if (writeReserved || hasActiveOpenClawAgentWriteReservation(database)) {
           needsAdmittedValidation = true;
         } else {
           const currentIdentity = await prepare();

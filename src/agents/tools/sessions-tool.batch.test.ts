@@ -15,6 +15,7 @@ import type {
   RespondFn,
 } from "../../gateway/server-methods/types.js";
 import { gatewayConnect } from "../../gateway/server/client-fixtures.test-support.js";
+import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsTool } from "./sessions-tool.js";
@@ -22,8 +23,10 @@ import { createSessionsTool } from "./sessions-tool.js";
 const currentKey = "agent:main:main";
 const targetKeys = ["agent:main:dashboard:first", "agent:main:dashboard:second"];
 const session = (sessionKey: string) => loadSessionEntry({ agentId: "main", sessionKey });
-const values = (field: "category" | "archivedAt", keys = [...targetKeys, currentKey]) =>
-  keys.map((key) => session(key)?.[field]);
+const values = (
+  field: "category" | "archivedAt" | "sidebarRoot",
+  keys = [...targetKeys, currentKey],
+) => keys.map((key) => session(key)?.[field]);
 function createTool(
   callGateway: AgentToolGatewayRequestCaller,
   config: OpenClawConfig = {},
@@ -56,6 +59,7 @@ function createStoredSessionTool(config: OpenClawConfig = {}) {
     getSessionEventSubscriberConnIds: () => new Set(),
     broadcastToConnIds: vi.fn(),
     dedupe: new Map(),
+    trackExecution: trackAsyncWork,
   } as unknown as GatewayRequestContext;
   const callGateway: AgentToolGatewayRequestCaller = async <T>(
     request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -125,13 +129,29 @@ describe("sessions tool batch patch", () => {
       expect(values("category")).toEqual(["Done", "Replacement", undefined]);
     }));
 
-  it("continues valid archives after missing identity and current-session targets", () =>
+  it("continues valid promotions and archives after missing identity and current-session targets", () =>
     withStoredTool(async (tool) => {
+      const targets = [
+        { sessionKey: targetKeys[0] },
+        { sessionKey: targetKeys[1], expectedSessionId: "target-2" },
+      ];
+      expect(Value.Check(tool.parameters, { action: "patch", targets, sidebarRoot: true })).toBe(
+        true,
+      );
+      const promoted = await tool.patch({ targets, sidebarRoot: true });
+      expect(promoted.details).toMatchObject({
+        status: "partial",
+        succeeded: [1],
+        failed: [0],
+        errors: [{ index: 0, message: expect.stringContaining("durable session identity") }],
+      });
+      expect(values("sidebarRoot")).toEqual([undefined, true, undefined]);
+
       const result = await tool.patch({
         targets: [
-          { sessionKey: targetKeys[0] },
+          targets[0],
           { sessionKey: currentKey, expectedSessionId: "current-session" },
-          { sessionKey: targetKeys[1], expectedSessionId: "target-2" },
+          targets[1],
         ],
         archived: true,
       });

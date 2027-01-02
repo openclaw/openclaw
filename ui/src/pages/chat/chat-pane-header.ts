@@ -16,7 +16,10 @@ import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.t
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { resolveGatewayStatus } from "../../lib/gateway-status.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiConfiguredMainKey,
+} from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
 import {
   canLoadChatBranches,
@@ -124,7 +127,11 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     },
     changes: () => this.headerWorkspace?.onOpenDiff?.(),
     files: () => this.headerWorkspace?.onToggleCollapsed(),
-    companion: () => this.requestSessionRail("toggle"),
+    companion: () => {
+      if (this.state) {
+        void this.openSessionCompanion(this.state, "");
+      }
+    },
   };
   private readonly onHeaderBoardSelect = (value: string) => this.headerBoardMenu?.onSelect(value);
 
@@ -206,7 +213,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const currentLayout = sidebarLayout ?? this.state?.sidebarLayout;
     const sidePanelOpen = currentLayout?.open === true && !currentLayout.expanded;
     const toggleSidePanel = () => this.setChatSidePanelOpen(!sidePanelOpen, sidebarLayout);
-    const sessionRailVisible = isPanelVisible("companion");
     const subagentsVisible = isPanelVisible("subagents");
     const processesVisible = isPanelVisible("processes");
     const panelMenuActions = this.headerPanelsMemo.read(
@@ -218,7 +224,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         discussion?.active,
         Boolean(sessionWorkspace.onOpenDiff),
         sessionWorkspace.collapsed,
-        sessionRailVisible,
         subagentsVisible,
         processesVisible,
         catalog,
@@ -306,9 +311,8 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         ) {
           addPanelAction("companion", {
             id: "session-companion",
-            label: t(sessionRailVisible ? "chat.rail.collapse" : "chat.rail.show"),
-            icon: "spark",
-            active: sessionRailVisible,
+            label: t("chat.rail.show"),
+            icon: "sideChat",
             onActivate: callbacks.companion,
           });
         }
@@ -465,7 +469,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const branchQuery = this.state ? getChatBranchesQueryState(this.state) : undefined;
     const hasVersions =
       branchQuery?.status === "ready"
-        ? displayedChatSessionBranches(this.state!).length > 1
+        ? displayedChatSessionBranches(this.state!).some((tip) => !tip.active)
         : cachedChrome?.hasVersions || undefined;
     if (!catalog && row && !cachedPending && this.state?.client?.recoveryScopeReady) {
       this.cacheSessionState({
@@ -496,6 +500,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           onSettingsChange: this.onHeaderSettingsChange,
         }
       : undefined;
+    const parentSession = this.displayedParentSession(row);
     const header: ChatPaneHeaderProps = {
       onHeaderRef: this.registerHeaderElement,
       paneId: this.paneId,
@@ -510,9 +515,6 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
             lastError: sharingSnapshot.lastError,
             onRetry: this.context.gateway.connect,
           }),
-      savedConversation: Boolean(
-        this.state && !this.state.connected && this.state.chatMessages.length,
-      ),
       title,
       titlePending: !catalog && !title ? true : undefined,
       agent:
@@ -542,7 +544,14 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         token: this.context.gateway.connection.token,
         password: this.context.gateway.connection.password,
       }),
-      parentSession: this.displayedParentSession(row),
+      parentSession:
+        parentSession &&
+        this.viewport?.shownSessionKeys?.some((shownKey) =>
+          areUiSessionKeysEquivalent(shownKey, parentSession.key),
+        )
+          ? null
+          : parentSession,
+      sideChats: this.sideChatSwitcher(row),
       branch,
       branches: this.state ? displayedChatSessionBranches(this.state) : [],
       branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,

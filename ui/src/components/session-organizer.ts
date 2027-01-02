@@ -1,9 +1,12 @@
-import { isCronSessionDisplayKey } from "../../../src/shared/session-list-visibility.ts";
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
+import {
+  beginControlUiInteraction,
+  classifyControlUiErrorOutcome,
+} from "../app/interaction-timing.ts";
 import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import {
   readSessionDragData,
@@ -16,15 +19,9 @@ import {
 } from "../lib/sessions/drag.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
-import {
-  areUiSessionKeysEquivalent,
-  resolveUiSessionRowAgentId,
-  canToggleSessionPin,
-} from "../lib/sessions/session-key.ts";
-import {
-  resolveUiSessionPlacementParentKey,
-  canPromoteSidebarSession,
-} from "../lib/sessions/sidebar-placement.ts";
+import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import { canNestSidebarSession } from "../lib/sessions/sidebar-move.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { findSidebarSessionInTree } from "./app-sidebar-session-navigation-logic.ts";
 import {
   loadStoredCollapsedSessionSections,
@@ -121,15 +118,43 @@ export class SessionOrganizer {
     patch: SidebarSessionPatch,
     options: { sessionScope?: boolean } = {},
   ): Promise<SidebarSessionMutationResult> => {
-    const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
-    if (!scope) {
-      return "stale";
+    const editTiming = beginControlUiInteraction("session_edit");
+    try {
+      const scope = this.deps.sessionData.beginSessionMutation(isSessionDeferredPatch(patch));
+      if (!scope) {
+        editTiming?.cancel();
+        return "stale";
+      }
+      const operations = await this.loadOperations(scope);
+      if (!operations) {
+        const result = this.deps.sessionData.isSessionMutationScopeCurrent(scope)
+          ? "failed"
+          : "stale";
+        if (result === "failed") {
+          editTiming?.finish("error");
+        } else {
+          editTiming?.cancel();
+        }
+        return result;
+      }
+      const result = await operations.patchSession(this.deps, session, patch, scope, options);
+      if (result === "completed") {
+        editTiming?.finish("ok");
+      } else if (result === "failed") {
+        editTiming?.finish("error");
+      } else {
+        editTiming?.cancel();
+      }
+      return result;
+    } catch (err) {
+      const outcome = classifyControlUiErrorOutcome(err);
+      if (outcome) {
+        editTiming?.finish(outcome);
+      } else {
+        editTiming?.cancel();
+      }
+      throw err;
     }
-    const operations = await this.loadOperations(scope);
-    if (!operations) {
-      return this.deps.sessionData.isSessionMutationScopeCurrent(scope) ? "failed" : "stale";
-    }
-    return operations.patchSession(this.deps, session, patch, scope, options);
   };
 
   archiveSessionWithUndo(session: SidebarRecentSession, exitFrom?: HTMLElement): Promise<void> {
@@ -228,16 +253,9 @@ export class SessionOrganizer {
     const drop = event.type === "drop";
     const allowed =
       eligible &&
-      !isCronSessionDisplayKey(source.key) &&
-      !isCronSessionDisplayKey(target.key) &&
-      !source.snapshot &&
-      !source.archived &&
-      !source.incognito &&
-      source.sessionId &&
-      resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "") &&
-      !areUiSessionKeysEquivalent(source.key, target.key) &&
-      !areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(source), target.key) &&
-      !findSidebarSessionInTree(source.children, (row) => row.key === target.key);
+      canNestSidebarSession(source, target, () =>
+        Boolean(findSidebarSessionInTree(source.children, (row) => row.key === target.key)),
+      );
     data.dropEffect = allowed ? "move" : "none";
     if (allowed) {
       event.preventDefault();

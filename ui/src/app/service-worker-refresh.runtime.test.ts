@@ -54,7 +54,7 @@ describe("Control UI service-worker reconnect refresh", () => {
     Object.assign(navigator, { connection: Object.assign(new EventTarget(), connection) });
     await refreshControlUiServiceWorker();
     expect(worker.postMessage).toHaveBeenCalledWith(
-      { type: "sw-version-probe", offlinePrecache: connection },
+      { type: "sw-version-probe", signedIn: false, offlinePrecache: connection },
       expect.any(Array),
     );
   });
@@ -109,7 +109,7 @@ describe("Control UI service-worker reconnect refresh", () => {
       Object.assign(connection, preferences);
       connection.dispatchEvent(new Event("change"));
       expect(worker.postMessage).toHaveBeenLastCalledWith(
-        { type: "sw-version-probe", offlinePrecache: preferences },
+        { type: "sw-version-probe", signedIn: false, offlinePrecache: preferences },
         [],
       );
     }

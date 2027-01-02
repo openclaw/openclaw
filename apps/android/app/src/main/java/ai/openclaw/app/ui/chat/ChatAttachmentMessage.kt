@@ -11,14 +11,7 @@ import ai.openclaw.app.chat.ChatOutboxAttachment
 internal data class ChatAttachmentMessageParts(
   val content: List<ChatMessageContent>,
   val transcript: String?,
-) {
-  /**
-   * Text the link preview scans: the author's text first, then the transcript, so a URL
-   * spoken in the voice note still previews after the transcript moves out of the text.
-   */
-  val linkPreviewContent: List<ChatMessageContent>
-    get() = if (transcript == null) content else content + ChatMessageContent(type = "text", text = transcript)
-}
+)
 
 /**
  * The Gateway's default transcript echo, `📝 "{transcript}"` (`DEFAULT_ECHO_TRANSCRIPT_FORMAT`

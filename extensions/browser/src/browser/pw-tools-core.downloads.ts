@@ -1,6 +1,7 @@
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
+  fileExists,
   isPrivateNetworkAllowedByPolicy,
   normalizeHostname,
 } from "openclaw/plugin-sdk/security-runtime";
@@ -8,7 +9,11 @@ import { readNonBlankString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 import type { Frame, Page } from "playwright-core";
 import { DEFAULT_BROWSER_DOWNLOAD_TIMEOUT_MS } from "./constants.js";
-import type { BrowserDownloadCandidate, BrowserDownloadResult } from "./download-types.js";
+import type {
+  BrowserDownloadCandidate,
+  BrowserDownloadResult,
+  PendingBrowserDownload,
+} from "./download-types.js";
 import {
   assertBrowserNavigationAllowed,
   assertBrowserNavigationResultAllowed,
@@ -17,11 +22,12 @@ import {
   parseBrowserNavigationUrl,
 } from "./navigation-guard.js";
 import { resolveStrictExistingUploadPaths } from "./paths.js";
-import { createDownloadCaptureForPage } from "./pw-download-capture.js";
+import { createDownloadCaptureForPage, DownloadGoneError } from "./pw-download-capture.js";
 import {
   armObservedDialogResponseOnPage,
   ensurePageState,
   getPageForTargetId,
+  isPolicyDenyNavigationError,
   refLocator,
   respondToObservedDialogOnPage,
   restoreRoleRefsForTarget,
@@ -63,22 +69,31 @@ function createExplicitDownloadCapture(
     page: Page;
     state: ReturnType<typeof ensurePageState>;
     timeoutMs: number;
+    callerTimeoutMs?: number;
+    browserFilesystemLocal?: boolean;
     outPath?: string;
     rootDir?: string;
     signal?: AbortSignal;
     beforeSave?: (download: BrowserDownloadCandidate) => Promise<void> | void;
+    pendingDownload?: PendingBrowserDownload;
   },
 ) {
-  params.state.armIdDownload = bumpDownloadArmId();
+  const pending = params.pendingDownload;
+  if (!pending) {
+    params.state.armIdDownload = bumpDownloadArmId();
+  }
   const armId = params.state.armIdDownload;
   return createDownloadCaptureForPage(params.page, params.state, params.timeoutMs, {
     mode: "explicit",
+    pendingDownload: params.pendingDownload,
+    callerTimeoutMs: params.callerTimeoutMs,
+    browserFilesystemLocal: params.browserFilesystemLocal,
     outputPath: params.outPath,
     outputRoot: params.rootDir,
     signal: params.signal,
     cancelOnBeforeSaveError: () => params.state.armIdDownload === armId,
-    beforeSave: async (download) => {
-      if (params.state.armIdDownload !== armId) {
+    beforeSave: async (download, signal = params.signal) => {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
       if (params.ssrfPolicy !== undefined || params.browserProxyMode !== undefined) {
@@ -86,11 +101,11 @@ function createExplicitDownloadCapture(
           url: download.url,
           ssrfPolicy: params.ssrfPolicy,
           browserProxyMode: params.browserProxyMode,
-          signal: params.signal,
+          signal,
         });
       }
       await params.beforeSave?.(download);
-      if (params.state.armIdDownload !== armId) {
+      if (!pending && params.state.armIdDownload !== armId) {
         throw new Error("Download was superseded by another waiter");
       }
     },
@@ -313,38 +328,74 @@ export async function waitForDownloadViaPlaywright(
   const signal = opts.signal
     ? AbortSignal.any([opts.signal, policyDenial.signal])
     : policyDenial.signal;
+  let pendingDownload: PendingBrowserDownload | undefined;
+  let retirePendingDownload = false;
   const waitForCapture = async () => {
     if (opts.assertCurrent) {
       await assertInteractionCurrent(opts);
+    }
+    signal.throwIfAborted();
+    pendingDownload = state.unreportedDownloads?.find((download) => !download.claimed);
+    if (pendingDownload) {
+      pendingDownload.claimed = true;
     }
     const capture = createExplicitDownloadCapture({
       page,
       state,
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
+      browserFilesystemLocal: opts.browserFilesystemLocal,
       outPath: opts.path,
       rootDir: opts.path?.trim() ? opts.rootDir : (opts.rootDir ?? resolveImplicitDownloadRoot()),
       signal,
       ...navigationPolicy,
+      pendingDownload,
     });
-    return await capture.promise;
+    return await capture.promise.catch((error: unknown) => {
+      retirePendingDownload =
+        !signal.aborted &&
+        (isPolicyDenyNavigationError(error) || error instanceof DownloadGoneError);
+      throw error;
+    });
   };
-  if (!hasInteractionNavigationPolicy(navigationPolicy)) {
-    return await waitForCapture();
-  }
-  return await withPageNavigationRequestGuard({
-    page,
-    ...navigationPolicy,
-    onPolicyDenied: (event) => {
-      if (event.state === "detected") {
-        policyDenial.abort(
-          event.error instanceof Error
-            ? event.error
-            : new Error("Browser navigation blocked by policy", { cause: event.error }),
-        );
+  try {
+    const result = !hasInteractionNavigationPolicy(navigationPolicy)
+      ? await waitForCapture()
+      : await withPageNavigationRequestGuard({
+          page,
+          ...navigationPolicy,
+          failOnDeniedSubframe: true,
+          onPolicyDenied: (event) => {
+            if (event.state === "detected") {
+              policyDenial.abort(
+                event.error instanceof Error
+                  ? event.error
+                  : new Error("Browser navigation blocked by policy", { cause: event.error }),
+              );
+            }
+          },
+          action: waitForCapture,
+        });
+    if (pendingDownload) {
+      signal.throwIfAborted();
+      retirePendingDownload = true;
+      if (!fileExists(result.path)) {
+        throw new Error("Saved download is no longer available");
       }
-    },
-    action: waitForCapture,
-  });
+    }
+    return result;
+  } finally {
+    if (pendingDownload) {
+      if (retirePendingDownload) {
+        const index = state.unreportedDownloads?.indexOf(pendingDownload) ?? -1;
+        if (index >= 0) {
+          state.unreportedDownloads?.splice(index, 1);
+        }
+      } else {
+        pendingDownload.claimed = false;
+      }
+    }
+  }
 }
 
 export async function downloadViaPlaywright(
@@ -374,6 +425,8 @@ export async function downloadViaPlaywright(
     page,
     state,
     timeoutMs: timeout,
+    callerTimeoutMs: opts.timeoutMs && timeout,
+    browserFilesystemLocal: opts.browserFilesystemLocal,
     outPath,
     rootDir: opts.rootDir,
     signal: opts.signal,
@@ -385,7 +438,7 @@ export async function downloadViaPlaywright(
     const locator = refLocator(page, ref);
     await runCancellablePageInteraction(
       page,
-      opts,
+      { ...opts, failOnDeniedSubframe: true },
       async (signal) => await locator.click({ timeout, signal }),
       ref,
     );
@@ -464,6 +517,8 @@ export async function downloadCurrentDocumentViaPlaywright(
       page,
       state: ensurePageState(page),
       timeoutMs: timeout,
+      callerTimeoutMs: opts.timeoutMs && timeout,
+      browserFilesystemLocal: opts.browserFilesystemLocal,
       rootDir: opts.rootDir ?? resolveImplicitDownloadRoot(),
       signal,
       beforeSave: async (download) => {

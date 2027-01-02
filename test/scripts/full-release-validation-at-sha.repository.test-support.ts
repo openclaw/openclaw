@@ -46,8 +46,12 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
     mkdirSync(dirname(destination), { recursive: true });
     writeFileSync(destination, content);
   };
-  const writePackage = (path: string, name: string, dependencies: Record<string, string>) =>
-    write(path, JSON.stringify({ name, version: "2026.8.1", dependencies }) + "\n");
+  const writePackage = (
+    path: string,
+    name: string,
+    dependencies: Record<string, string>,
+    scripts?: Record<string, string>,
+  ) => write(path, JSON.stringify({ name, version: "2026.8.1", dependencies, scripts }) + "\n");
   const commit = (message: string) => {
     runGit(checkout, ["add", "."]);
     runGit(checkout, ["commit", "-m", message]);
@@ -104,10 +108,16 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
     const { dependencies } = JSON.parse(readFileSync("package.json", "utf8")) as {
       dependencies: { yaml: string };
     };
-    writePackage("package.json", "openclaw", {
-      "@openclaw/ai": "workspace:*",
-      yaml: dependencies.yaml,
-    });
+    writePackage(
+      "package.json",
+      "openclaw",
+      {
+        "@openclaw/ai": "workspace:*",
+        yaml: dependencies.yaml,
+      },
+      { "check:test-mock-exports": "node scripts/check-test-mock-exports.mts" },
+    );
+    write("config/test-mock-exports-baseline.txt", "# No grandfathered factories.\n");
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",

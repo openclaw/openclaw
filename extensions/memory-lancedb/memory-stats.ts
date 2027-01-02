@@ -1,5 +1,6 @@
 import {
   resolveRuntimeWorkerArgv,
+  resolveRuntimeWorkerEnv,
   resolveRuntimeWorkerUrl,
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
@@ -27,6 +28,7 @@ export async function readMemoryTable(
   const result = await runUtf8CommandWithTimeout(
     [process.execPath, ...resolveRuntimeWorkerArgv(moduleUrl)],
     {
+      env: resolveRuntimeWorkerEnv(moduleUrl, {}),
       input: JSON.stringify({
         ...source,
         page,

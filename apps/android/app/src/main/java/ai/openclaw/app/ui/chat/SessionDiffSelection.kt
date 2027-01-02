@@ -18,45 +18,20 @@ internal data class SessionDiffSelection(
 
   fun contains(index: Int): Boolean = index in minOf(anchor, extent)..maxOf(anchor, extent) && number(view.lines[index]) != null
 
-  fun extend(index: Int) = copy(extent = index.coerceIn(bounds))
-
-  val firstIndex: Int
-    get() = (minOf(anchor, extent)..maxOf(anchor, extent)).first { number(view.lines[it]) != null }
-
-  val lastIndex: Int
-    get() = (minOf(anchor, extent)..maxOf(anchor, extent)).last { number(view.lines[it]) != null }
-
-  fun moveEdge(
-    index: Int,
-    start: Boolean,
-  ): SessionDiffSelection =
-    if (start) {
-      val target = index.coerceIn(bounds.first, lastIndex)
-      copy(anchor = (target..lastIndex).first { number(view.lines[it]) != null }, extent = lastIndex)
-    } else {
-      val target = index.coerceIn(firstIndex, bounds.last)
-      copy(anchor = firstIndex, extent = (firstIndex..target).last { number(view.lines[it]) != null })
-    }
-
-  fun stepEdge(
-    start: Boolean,
-    delta: Int,
-  ): SessionDiffSelection {
-    val candidates = bounds.filter { number(view.lines[it]) != null }
-    val current = candidates.indexOf(if (start) firstIndex else lastIndex)
-    return moveEdge(candidates[(current + delta).coerceIn(candidates.indices)], start)
-  }
+  /** Moves the end of the range. A line on the other side or in another hunk starts a new range instead. */
+  fun select(index: Int): SessionDiffSelection? = if (index in bounds && number(view.lines[index]) != null) copy(extent = index) else start(view, index)
 
   private val lines: List<SessionDiffLine>
     get() = view.lines.slice(minOf(anchor, extent)..maxOf(anchor, extent)).filter { number(it) != null }
 
-  val reference: String
-    get() {
-      val selected = lines
-      return "$path:${number(selected.first())}-${number(selected.last())}"
-    }
+  val firstLine: Int
+    get() = checkNotNull(number(lines.first()))
 
-  fun chatReference(): String {
+  val lastLine: Int
+    get() = checkNotNull(number(lines.last()))
+
+  /** [source] tells the agent which version these lines come from. */
+  fun chatReference(source: String): String {
     val side = if (before) "Before" else "After"
     val code = text
     // A selected Markdown fence must not close the surrounding code block.
@@ -68,7 +43,7 @@ internal data class SessionDiffSelection(
         .lowercase()
         .takeIf { it.matches(Regex("[a-z0-9]+")) }
         .orEmpty()
-    return "$reference ($side | Uncommitted)\n$fence$language\n$code\n$fence"
+    return "$path:$firstLine-$lastLine ($side | $source)\n$fence$language\n$code\n$fence"
   }
 
   val text: String

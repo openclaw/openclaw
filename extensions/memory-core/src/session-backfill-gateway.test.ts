@@ -1,3 +1,4 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,14 @@ import { executeSessionBackfillBatch } from "./session-backfill.js";
 vi.mock("./session-backfill.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-backfill.js")>()),
   executeSessionBackfillBatch: vi.fn(),
+}));
+vi.mock("openclaw/plugin-sdk/gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/gateway-runtime")>()),
+  runWithLocalStateMutationOwner: (
+    _ownerId: string,
+    _invocation: GatewayRequestHandlerOptions,
+    run: (assertCurrent: () => void) => Promise<unknown>,
+  ) => run(() => {}),
 }));
 
 type RegisteredMethod = {
@@ -38,7 +47,7 @@ function mockBatch(
   });
 }
 
-function createHarness(config?: Record<string, unknown>) {
+function createHarness(config?: OpenClawConfig) {
   const methods = new Map<string, RegisteredMethod>();
   const runtimeConfig = config ?? {
     agents: { entries: { main: { workspace: "/tmp/main-workspace" } } },
@@ -61,19 +70,30 @@ function createHarness(config?: Record<string, unknown>) {
     },
   } as unknown as OpenClawPluginApi;
   registerSessionBackfillGatewayMethods(api);
-  return { methods };
+  return { methods, runtimeConfig };
 }
 
-async function invoke(methods: Map<string, RegisteredMethod>, operation: string, params: unknown) {
+async function invoke(
+  methods: Map<string, RegisteredMethod>,
+  operation: string,
+  params: unknown,
+  runtimeConfig?: OpenClawConfig,
+) {
   const respond = vi.fn();
-  await methods
-    .get(`memory.sessionBackfill.${operation}`)!
-    .handler({ params, respond } as unknown as GatewayRequestHandlerOptions);
+  await methods.get(`memory.sessionBackfill.${operation}`)!.handler({
+    params,
+    respond,
+    context: { getRuntimeConfig: () => runtimeConfig },
+  } as unknown as GatewayRequestHandlerOptions);
   return respond;
 }
 
 function expectInvalid(respond: Awaited<ReturnType<typeof invoke>>, message: string) {
-  expect(respond.mock.calls[0]?.[2]).toMatchObject({ code: "INVALID_REQUEST", message });
+  expect(respond.mock.calls[0]?.[2]).toMatchObject({
+    code: "INVALID_REQUEST",
+    message,
+    details: { mutationAccepted: false },
+  });
 }
 
 describe("session backfill gateway methods", () => {
@@ -145,11 +165,14 @@ describe("session backfill gateway methods", () => {
     });
   });
 
+  const unknownAgent = "Agent not found. Use a configured agent ID";
   it.each([
     ["preview", { from: "2026-08-01", to: "2026-07-01" }, "from must not be after to."],
     ["preview", { archiveFiles: [] }, "unexpected parameter: archiveFiles"],
     ["rollback.markdown", { from: "2026-07-01" }, "unexpected parameter: from"],
-    ["preview", { agentId: "missing" }, 'Unknown agent id "missing".'],
+    ["preview", { agentId: "missing" }, unknownAgent],
+    ["rollback.markdown", { agentId: "客服" }, unknownAgent],
+    ["apply.markdown", { agentId: "main 客服" }, unknownAgent],
   ] as const)("rejects %s params %j before executing", async (operation, params, message) => {
     const { methods } = createHarness();
     const respond = await invoke(methods, operation, { agentId: "main", ...params });
@@ -161,7 +184,7 @@ describe("session backfill gateway methods", () => {
     const { methods } = createHarness({ agents: { entries: { main: {}, tester: {} } } });
     mockBatch([], { agentId: "tester", workspaceDir: "/tmp/tester-workspace" });
 
-    const respond = await invoke(methods, "preview", { agentId: "tester" });
+    const respond = await invoke(methods, "preview", { agentId: " TESTER " });
 
     expect(executeBatchMock).toHaveBeenCalledWith({
       agentId: "tester",
@@ -169,6 +192,47 @@ describe("session backfill gateway methods", () => {
       workspaceDir: "/tmp/tester-workspace",
     });
     expect(respond.mock.calls[0]?.[0]).toBe(true);
+  });
+
+  it.each([
+    { systemAgentId: "ops", label: "uses the configured system agent" },
+    { systemAgentId: undefined, label: "requires selection without a system agent" },
+  ])("CLI owner preview $label when agentId is omitted", async ({ systemAgentId }) => {
+    const { methods, runtimeConfig } = createHarness({
+      agents: {
+        ownership: "explicit",
+        entries: { alpha: {}, ops: {} },
+        ...(systemAgentId ? { defaults: { systemAgent: { agentId: systemAgentId } } } : {}),
+      },
+    });
+    mockBatch([], { agentId: "ops", workspaceDir: "/tmp/ops-workspace" });
+
+    const respond = await invoke(
+      methods,
+      "preview.markdown.owner",
+      { cliResult: true, expectedOwnerId: "current" },
+      runtimeConfig,
+    );
+
+    if (systemAgentId) {
+      expect(executeBatchMock).toHaveBeenCalledWith(
+        expect.objectContaining({ agentId: "ops", workspaceDir: "/tmp/ops-workspace" }),
+      );
+      expect(respond).toHaveBeenCalledWith(true, {
+        execution: expect.objectContaining({ result: expect.objectContaining({ agentId: "ops" }) }),
+        ownerId: "current",
+      });
+    } else {
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: "INVALID_REQUEST",
+          message: expect.stringContaining("Multiple agents are configured"),
+        }),
+      );
+      expect(executeBatchMock).not.toHaveBeenCalled();
+    }
   });
 
   it("applies a chunk with cursor progress and rolls back by agent", async () => {

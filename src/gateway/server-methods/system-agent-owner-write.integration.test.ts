@@ -6,6 +6,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
 import { createAgentTurnTaintState } from "../../agents/embedded-agent-runner/run/turn-taint-state.js";
 import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createSystemAgentTool } from "../../agents/tools/system-agent-tool.js";
 import * as configValidation from "../../cli/config-cli-validation.js";
@@ -147,13 +148,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     senderIsOwner: state !== "non-owner",
                     pluginExecutionAuthority: authority,
                     isTurnTainted: taint.isTainted,
-                    toolConstructionPlan: {
-                      includeBaseCodingTools: false,
-                      includeShellTools: false,
-                      includeChannelTools: false,
-                      includeOpenClawTools: true,
-                      includePluginTools: false,
-                    },
+                    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                   });
                   const tool = tools.find((entry) => entry.name === "openclaw");
                   assert(tool);

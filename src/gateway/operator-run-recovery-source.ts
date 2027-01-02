@@ -12,10 +12,10 @@ import { restartResumeSkipReason } from "../config/sessions/session-run-lifecycl
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../infra/device-pairing-store-readonly.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { InputProvenance } from "../sessions/input-provenance.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
+import type { DeliveryContext } from "../utils/delivery-context.types.js";
 import { isBrowserOperatorUiClient } from "../utils/message-channel.js";
 import { captureGatewayAuthPolicy, resolveGatewayAuthPolicyGrant } from "./auth-policy.js";
 import {
@@ -28,38 +28,98 @@ import {
 import { isGatewayUiAdmin } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 
+export function isRecoverableChatInput(
+  provenance: InputProvenance | undefined,
+  entry: SessionEntry | undefined,
+): boolean {
+  return (
+    !provenance ||
+    provenance.kind === "external_user" ||
+    (provenance.kind === "inter_session" && entry?.createdIndependently === true)
+  );
+}
+
 export function captureChatRunRecoveryStart(params: {
   runId: string;
   sessionKey: string;
   entry: SessionEntry | undefined;
   authority: AdmittedRunOperatorAuthority | undefined;
-  originatingChannel: string | undefined;
+  permissionCeiling?: QueuedOperatorRecoverySource["permissionCeiling"];
+  sourcePolicy?: unknown;
+  route?: DeliveryContext & { replyToId?: string };
   memoryImport?: unknown;
 }) {
-  if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
-    return undefined;
-  }
   const memoryImport = isMemoryScribeSelection(params.memoryImport)
     ? params.memoryImport
     : undefined;
-  const sessionKind = parseAgentSessionKey(params.sessionKey)?.rest.split(":", 1)[0];
-  if (
-    !memoryImport &&
-    ((sessionKind !== "task" && sessionKind !== "dashboard") ||
-      restartResumeSkipReason(params.sessionKey, params.entry, false))
-  ) {
+  if (!memoryImport && restartResumeSkipReason(params.sessionKey, params.entry, false)) {
     return undefined;
   }
-  const admittedSource = captureQueuedOperatorRecoverySource(params.authority);
-  return admittedSource?.kind === "gateway"
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
+  return admittedSource && admittedSource.kind !== "unavailable"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
-          admittedSource,
+          admittedSource: params.permissionCeiling
+            ? { ...admittedSource, permissionCeiling: params.permissionCeiling }
+            : admittedSource,
+          sourcePolicy: params.sourcePolicy,
+          route: params.route,
           ...(memoryImport && { memoryImport }),
         }),
       }
     : undefined;
+}
+
+export function captureOwnerRelaySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  caller: {
+    agentId: string;
+    sessionKey: string;
+    workerMessageOwner?: string;
+    runtimePolicySessionKey?: string;
+    senderPermissionMode?: QueuedOperatorRecoverySource["permissionCeiling"];
+  },
+): QueuedOperatorRecoverySource {
+  const ownerRelay = {
+    agentId: caller.agentId,
+    sessionKey: caller.sessionKey,
+    ...(caller.runtimePolicySessionKey && {
+      runtimePolicySessionKey: caller.runtimePolicySessionKey,
+    }),
+  };
+  if (
+    authority?.grant.owner &&
+    !authority.participationCeiling &&
+    authority.profileId === caller.workerMessageOwner
+  ) {
+    const source = captureOrdinaryOperatorRecoverySource(authority);
+    if (source?.kind === "gateway" || source?.kind === "local-owner") {
+      return {
+        ...source,
+        ownerRelay,
+        ...(caller.senderPermissionMode && { permissionCeiling: caller.senderPermissionMode }),
+      };
+    }
+  }
+  return { kind: "unavailable", reason: "no-source", ownerRelay };
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
 }
 
 export function captureQueuedOperatorRecoverySource(
@@ -106,7 +166,6 @@ export function captureQueuedOperatorRecoverySource(
       snapshot: {
         reference: source.reference,
         profileId: authority.profileId,
-        requesterBound: authority.requesterBound,
         scopes: [...authority.scopes],
         modelPolicy,
       },
@@ -128,7 +187,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   client: GatewayClient;
   authority: Pick<
     AdmittedRunOperatorAuthority,
-    "profileId" | "requesterBound" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
+    "profileId" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
   >;
   modelPolicy: PreparedOperatorModelPolicy | undefined;
   identity: Awaited<ReturnType<typeof prepareUserProfileIdentity>>;
@@ -203,7 +262,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     const profile = identity.readCurrentProfile();
     const snapshot = normalizeGatewayOperatorRecoverySnapshot({
       profileId: authority.profileId,
-      requesterBound: authority.requesterBound,
       openclawIdPrincipal: authority.openclawIdPrincipal,
       scopes: [...authority.scopes],
       assignedRole: profile.assignedRole,
@@ -242,7 +300,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   const profile = identity.readCurrentProfile();
   const source = {
     profileId: authority.profileId,
-    requesterBound: authority.requesterBound,
     openclawIdPrincipal: authority.openclawIdPrincipal,
     scopes: [...authority.scopes],
     assignedRole: profile.assignedRole,

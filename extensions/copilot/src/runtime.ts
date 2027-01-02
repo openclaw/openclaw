@@ -6,6 +6,7 @@ import {
   normalizeCopilotHome,
   type ClientCreateOptions,
 } from "./client-options.js";
+import { withoutReportNetwork } from "./report-network.js";
 import { loadCopilotSdk } from "./sdk-loader.js";
 
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -48,7 +49,12 @@ export function createCopilotClientPool(options: CopilotClientPoolOptions = {}) 
     options.sdkFactory ??
     (async (clientOptions: CopilotClientOptions) => {
       const sdk = await loadCopilotSdk();
-      return new sdk.CopilotClient(clientOptions);
+      class GatewayCopilotClient extends sdk.CopilotClient {
+        override start(): Promise<void> {
+          return withoutReportNetwork(() => super.start());
+        }
+      }
+      return new GatewayCopilotClient(clientOptions);
     });
   const idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
   const entries = new Map<string, PoolEntry>();

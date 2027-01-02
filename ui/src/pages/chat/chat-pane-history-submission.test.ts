@@ -5,23 +5,20 @@ import {
   createNativeShowEarlierPane,
   nativeHistoryMessage,
 } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { readChatSessionSnapshot } from "./session-message-cache.ts";
 import * as tasks from "./yield-chat-task.ts";
 
 describe("chat pane history submission reconciliation", () => {
   it("replaces a retained follow-up when its canonical user arrives in older history", async () => {
-    const canonical = {
-      role: "user",
-      content: "land PR",
-      __openclaw: {
-        id: "land-input",
-        seq: 1,
-        idempotencyKey: "land-submission:user",
-        runId: "land-execution",
-        senderName: "Author",
-      },
-    };
+    const canonical = untimedMessage("user", "land PR", {
+      id: "land-input",
+      seq: 1,
+      idempotencyKey: "land-submission:user",
+      runId: "land-execution",
+      senderName: "Author",
+    });
     const peer = {
       ...canonical,
       __openclaw: {
@@ -46,11 +43,10 @@ describe("chat pane history submission reconciliation", () => {
       reduceChatSessionProjection(state, {
         type: "sendPending",
         runId,
-        message: {
-          role: "user",
-          content: "land PR",
-          __openclaw: { idempotencyKey: `${runId}:user`, senderName: "Author" },
-        },
+        message: untimedMessage("user", "land PR", {
+          idempotencyKey: `${runId}:user`,
+          senderName: "Author",
+        }),
       });
     }
     const unrelated = state.chatMessages.at(-1);
@@ -72,15 +68,18 @@ describe("chat pane history submission reconciliation", () => {
 it.each(["incoming", "switch", "cursor"])(
   "rechecks the active transcript after yielding an older page: %s",
   async (event) => {
-    const messages = Array.from({ length: 1000 }, (_, i) => nativeHistoryMessage(i + 1));
+    const messages = Array.from({ length: 70 }, (_, i) => nativeHistoryMessage(i + 931));
     const { pane, state } = createNativeShowEarlierPane(
       vi.fn(async () => ({
         messages,
         hasMore: false,
+        sessionId: "session-id",
         totalMessages: 1002,
       })),
       1001,
     );
+    state.currentSessionId = "session-id";
+    state.chatMessagesBySession = new Map();
     const tail = [...state.chatMessages];
     const live = nativeHistoryMessage(1003);
     using pause = vi.spyOn(tasks, "yieldChatTask").mockImplementationOnce(async () => {
@@ -90,10 +89,19 @@ it.each(["incoming", "switch", "cursor"])(
         state.chatHistoryPagination = { hasMore: true, nextOffset: 3, olderCursor: "changed" };
       } else {
         reduceChatSessionProjection(state, { type: "messagePersisted", message: live });
+        state.chatHistoryPagination = { ...state.chatHistoryPagination, totalMessages: 1003 };
       }
     });
     await pane.loadOlderMessages(true);
     expect(pause).toHaveBeenCalledOnce();
     expect(state.chatMessages).toEqual(event !== "incoming" ? tail : [...messages, ...tail, live]);
+    if (event === "incoming") {
+      expect(state.chatHistoryPagination.totalMessages).toBe(1003);
+      expect(
+        readChatSessionSnapshot(state.chatMessagesBySession, state, {
+          sessionKey: state.sessionKey,
+        })?.pagination.totalMessages,
+      ).toBe(1003);
+    }
   },
 );

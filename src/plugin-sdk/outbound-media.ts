@@ -10,6 +10,7 @@ export {
   resolveOutboundMediaAccess,
   resolveOutboundMediaAccessForConfig,
 } from "../media/load-options.js";
+export { readMediaDurationMs } from "../media/media-duration.js";
 
 export type OutboundMediaLoadOptions = {
   maxBytes?: number;

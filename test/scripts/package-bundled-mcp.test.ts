@@ -65,6 +65,27 @@ it.each(VERSIONS)("accepts the intact %s contract", (version) => {
   expect(errors(fixture(version))).toEqual([]);
 });
 
+it("requires the extended-stable MCP patch for 2026.11.34 through 2026.11.37 only", () => {
+  const patch = {
+    "build/src/third_party/index.js":
+      "e1752f75684b672362dc3ae77a399407c509b76471fca08f967fc44fe2cb267b",
+    "build/src/OPENCLAW_PATCH_NOTICE.md":
+      "c490fb032360cf26141c4a8d72c6ab4587613051619aa88c346662eaaa6daee5",
+    "build/src/tools/input.js": "7a095481e38a300e8b4688697fd94ba7eebdb0e6110d357278428d43c2e00567",
+  };
+  const hashes: Record<string, string> = { ...currentHashes, ...patch };
+  const input = { ...fixture(), sha256: (file: string) => hashes[file] };
+  const mismatches = Object.keys(patch).map(
+    (file) => "bundled chrome-devtools-mcp has unpatched or changed runtime entry " + file,
+  );
+  for (const rootVersion of ["2026.11.34", "2026.11.35", "2026.11.36", "2026.11.37"]) {
+    expect(errors({ ...input, rootVersion })).toEqual([]);
+    expect(errors({ ...fixture(), rootVersion })).toEqual(mismatches);
+  }
+  expect(errors({ ...input, rootVersion: "2026.11.38" })).toEqual(mismatches);
+  expect(errors({ ...fixture(), rootVersion: "2026.11.38" })).toEqual([]);
+});
+
 it("rejects changed runtime bytes even with artifact-supplied replacement hashes", () => {
   const input = fixture();
   expect(

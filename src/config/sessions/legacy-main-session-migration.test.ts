@@ -262,7 +262,7 @@ describe("legacy main session migration", () => {
     expect(outcomeKinds(unreadableResult)).toContain("store-unreadable");
     expect(unreadableResult.warnings.join("\n")).toContain(unreadablePath);
     await expect(migrate(unreadable, "doctor-fix")).rejects.toThrow(
-      `cannot read legacy session store ${unreadablePath}`,
+      /^cannot read legacy session store for agent ops: .*ENOENT.*; store .*sessions\.sqlite$/u,
     );
   });
 });
@@ -297,7 +297,6 @@ it.each(["doctor-fix", "detect"] as const)(
         ]);
         return;
       }
-      expect(transcriptReads.length).toBeGreaterThan(0);
       expect(new Set(transcriptReads.flatMap((read) => read.parameters))).toEqual(
         new Set(["agent:main:two", "agent:ops:two"]),
       );

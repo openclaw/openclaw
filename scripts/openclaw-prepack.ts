@@ -13,6 +13,7 @@ import { preparePackageChangelog } from "./package-changelog.mjs";
 import { preparePackageDocsMap } from "./package-docs-map.mjs";
 import { preparePackageManifest } from "./package-manifest.mjs";
 import { preparePackagedPluginAssets } from "./package-plugin-assets.mts";
+import { preparePackagedSandboxRuntime } from "./package-sandbox-runtime.mts";
 import { preparePackagedWorkerBundle } from "./package-worker-bundle.mts";
 import { createPnpmRunnerSpawnSpec } from "./pnpm-runner.mts";
 const requiredPreparedPathGroups = [
@@ -260,8 +261,9 @@ export async function preparePrepackArtifacts(env: NodeJS.ProcessEnv = process.e
   run(process.execPath, ["--import", "tsx", "scripts/test-built-bundled-channel-entry-smoke.mts"]);
   await preparePackageDocsMap(process.cwd());
   try {
-    await preparePackagedWorkerBundle(process.cwd());
+    await preparePackagedWorkerBundle(process.cwd(), "zstd");
     await preparePackagedPluginAssets(process.cwd());
+    await preparePackagedSandboxRuntime(process.cwd());
     await writePackageDistInventoryForPublish(process.cwd());
     await preparePackageManifest(process.cwd());
     await preparePackageChangelog(process.cwd(), {

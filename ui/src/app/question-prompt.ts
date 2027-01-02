@@ -11,6 +11,7 @@ import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { formatUiError } from "../lib/format-error.ts";
+import { pendingReconnectDispatch } from "./connection-bootstrap.ts";
 import {
   invalidateQuestionList,
   registerQuestionClientOwner,
@@ -49,6 +50,8 @@ export type QuestionPromptState = QuestionClientResolutionOwner & {
   revision: number;
   expiryTimer: ReturnType<typeof globalThis.setTimeout> | null;
   refreshRetryTimer: ReturnType<typeof globalThis.setTimeout> | null;
+  refreshGeneration: number;
+  refreshing: boolean;
   onChange: () => void;
   subscribe: (listener: () => void) => () => void;
 };
@@ -99,6 +102,8 @@ export function createQuestionPromptState(onChange: () => void = () => {}): Ques
     client: null,
     ownerClient: null,
     clientGeneration: 0,
+    refreshGeneration: 0,
+    refreshing: false,
     prompts: new Map(),
     get snapshot() {
       return snapshot;
@@ -270,6 +275,22 @@ export function handleQuestionPromptEvent(
     state.onChange();
     return true;
   }
+  if (event.event === "sessions.changed") {
+    const payload = isRecord(event.payload) ? event.payload : {};
+    const { sessionKey } = payload;
+    const moved = !sessionKey || payload.catalogChanged === true;
+    const retired = payload.archived === true || payload.reason === "delete";
+    const affected = [...state.prompts.values()].some(
+      (prompt) =>
+        prompt.status === "pending" &&
+        (moved || (retired && prompt.requesterSessionKey === sessionKey)),
+    );
+    if (state.client && (affected || (moved && state.refreshing))) {
+      invalidateQuestionList(state.client, event);
+      refreshPendingQuestionsWithRetry(state, state.client);
+    }
+    return false;
+  }
   if (event.event !== "question.resolved") {
     return false;
   }
@@ -398,8 +419,12 @@ export function refreshPendingQuestionsWithRetry(
   isCurrentClient: () => boolean = () => state.client === client,
 ): void {
   const clientGeneration = state.clientGeneration;
+  const refreshGeneration = ++state.refreshGeneration;
   const refreshIsCurrent = () =>
-    state.client === client && state.clientGeneration === clientGeneration && isCurrentClient();
+    state.client === client &&
+    state.clientGeneration === clientGeneration &&
+    state.refreshGeneration === refreshGeneration &&
+    isCurrentClient();
   let retryIndex = 0;
   const run = async () => {
     if (!refreshIsCurrent()) {
@@ -407,11 +432,16 @@ export function refreshPendingQuestionsWithRetry(
     }
     let complete: boolean;
     try {
+      state.refreshing = true;
       complete = await refreshPendingQuestions(state, client, refreshIsCurrent);
     } catch {
       complete = false;
     }
-    if (complete || !refreshIsCurrent()) {
+    if (!refreshIsCurrent()) {
+      return;
+    }
+    state.refreshing = !complete;
+    if (complete) {
       return;
     }
     const delayMs = REFRESH_RETRY_DELAYS_MS[retryIndex];
@@ -421,7 +451,19 @@ export function refreshPendingQuestionsWithRetry(
       void run();
     }, delayMs);
   };
-  void run();
+  const dispatch =
+    state.prompts.size === 0 &&
+    state.unmatchedResolutions.size === 0 &&
+    pendingReconnectDispatch(client);
+  if (dispatch) {
+    void dispatch.ready.then((resume) => {
+      if (resume) {
+        void run();
+      }
+    });
+  } else {
+    void run();
+  }
 }
 
 export function setQuestionPromptClient(
