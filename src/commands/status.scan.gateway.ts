@@ -89,7 +89,7 @@ export async function scanStatusJsonGateway(
       configSnapshot: null,
     };
   }
-  if (opts.splitOnly) {
+  if (opts.splitOnly && !summary.unavailable?.length) {
     return { gatewaySnapshot };
   }
   const agentNames = new Map(cliProjection?.agents.rows.map((agent) => [agent.id, agent.name]));
@@ -250,5 +250,5 @@ export async function scanStatusJsonGateway(
       ],
     },
   });
-  return { scan };
+  return { scan, gatewaySnapshot };
 }

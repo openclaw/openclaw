@@ -33,6 +33,31 @@ const TRANSPORT_ERROR_CODE_RE =
   /^(?:E(?:AI_|CONN|NET|HOST|ADDR|PIPE|TIMEDOUT|SOCKET)|UND_ERR_|ERR_(?:NETWORK|HTTP2|QUIC|TLS|SSL))/;
 const UNPROVEN_ERROR_BRANCH = "unproven delivery error branch";
 
+export function createDeliveryReaderLog(label: string) {
+  let blocked = false;
+  return {
+    failure(error: unknown, report: () => void) {
+      const readerFailure = collectErrorGraphCandidates(error).some(
+        (candidate) =>
+          candidate instanceof Error && candidate.message.includes("PostgreSQL reader blocked:"),
+      );
+      if (readerFailure) {
+        if (blocked) {
+          return;
+        }
+        blocked = true;
+      }
+      report();
+    },
+    recovered(log: { info(message: string): void }) {
+      if (blocked) {
+        blocked = false;
+        log.info(label + ": PostgreSQL reader recovered");
+      }
+    },
+  };
+}
+
 export type DeliveryRecoverySummary = {
   recovered: number;
   failed: number;

@@ -32,7 +32,7 @@ import { appendStatusReportLines, appendStatusReportTable } from "./status-all/t
 import { resolveStatusDatabaseEngines } from "./status-database-engines.js";
 import { buildStatusCommandOverviewRows } from "./status-overview-rows.ts";
 import { formatPromptCacheCompact, formatTokensCompact } from "./status.format.js";
-import type { StatusScanResult } from "./status.scan-result.ts";
+import type { StatusJsonScanResult } from "./status.scan-result.ts";
 import { formatUpdateAvailableHint } from "./status.update.js";
 import { shortenText } from "./text-format.js";
 
@@ -47,11 +47,12 @@ export async function buildStatusCommandReportLines(
     Parameters<typeof buildStatusCommandOverviewRows>[0],
     "backupFreshness" | "osLabel"
   > & {
-    publish?: StatusScanResult["publish"];
+    publish?: StatusJsonScanResult["publish"];
     opts: { deep?: boolean; verbose?: boolean };
     osSummary: ReturnType<typeof resolveOsSummary>;
     securityAudit?: SecurityAuditReport;
     usageLines?: string[];
+    localHistoryBlocked?: boolean;
     channels: {
       rows: Array<Parameters<typeof buildStatusChannelsTableRows>[0]["rows"][number]>;
     };
@@ -70,7 +71,9 @@ export async function buildStatusCommandReportLines(
     input.surface.cfg,
     input.summary.databaseStores,
   );
-  const backupFreshness = await readBackupRunFreshness(input.env);
+  const backupFreshness = input.localHistoryBlocked
+    ? undefined
+    : await readBackupRunFreshness(input.env);
   const published = input.publish?.();
   const params = {
     ...input,
@@ -145,6 +148,8 @@ export async function buildStatusCommandReportLines(
     securityAuditLines.push(
       theme.muted(`Deep check: ${formatCliCommand("openclaw security audit --deep")}`),
     );
+  } else if (params.opts.deep && params.localHistoryBlocked) {
+    securityAuditLines = [theme.warn("Security audit: unavailable (PostgreSQL reader)")];
   } else {
     securityAuditLines = [
       theme.muted(
@@ -246,12 +251,11 @@ export async function buildStatusCommandReportLines(
     Tokens: formatTokensCompact(sess),
     ...(params.opts.verbose ? { Cache: formatPromptCacheCompact(sess) || theme.muted("—") } : {}),
   }));
-  const systemEventsRows =
-    params.summary.queuedSystemEvents.length === 0
-      ? undefined
-      : params.summary.queuedSystemEvents.slice(0, 5).map((event) => ({ Event: event }));
+  const systemEventsRows = !params.summary.queuedSystemEvents?.length
+    ? undefined
+    : params.summary.queuedSystemEvents.slice(0, 5).map((event) => ({ Event: event }));
   const systemEventsTrailer =
-    params.summary.queuedSystemEvents.length > 5
+    params.summary.queuedSystemEvents?.length > 5
       ? theme.muted(`… +${params.summary.queuedSystemEvents.length - 5} more`)
       : null;
   const healthColumns = params.health ? statusHealthColumns : undefined;
@@ -376,8 +380,20 @@ export async function buildStatusCommandReportLines(
   }
   appendStatusReportLines(report, "Security audit", securityAuditLines);
   for (const [title, columns, rows, emptyMessage] of [
-    ["Channels", channelsColumns, channelsRows, "No channels configured"],
-    ["Sessions", sessionsColumns, sessionsRows, "No sessions"],
+    [
+      "Channels",
+      channelsColumns,
+      channelsRows,
+      params.summary.unavailable?.includes("channelSummary")
+        ? "Channel summary unavailable"
+        : "No channels configured",
+    ],
+    [
+      "Sessions",
+      sessionsColumns,
+      sessionsRows,
+      params.summary.unavailable?.includes("sessions") ? "Sessions unavailable" : "No sessions",
+    ],
   ] as const) {
     if (rows.length === 0) {
       appendStatusReportLines(report, title, [theme.muted(emptyMessage)]);

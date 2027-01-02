@@ -19,6 +19,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/restart-unavailable.js";
 import { getRuntimeConfig } from "../../../config/io.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
+import { withPostgresStartup } from "../../../infra/database-engine/writer-operation.js";
 import {
   withDevicePairingWaitObservation,
   type DevicePairingWaitObservation,
@@ -505,23 +506,29 @@ export function attachGatewayWsMessageHandler(params: GatewayWsMessageHandlerPar
           () =>
             withDevicePairingWaitObservation(pairingWait, async () => {
               try {
-                connectPhase = "auth";
-                const authenticated = await authenticateGatewayConnect(phaseContext);
-                if (!authenticated) {
+                const attached = await withPostgresStartup(async () => {
+                  connectPhase = "auth";
+                  const authenticated = await authenticateGatewayConnect(phaseContext);
+                  if (!authenticated) {
+                    return false;
+                  }
+                  const deviceStartedAt = performance.now();
+                  connectPhase = "device";
+                  const deviceAuthorized = await authorizeGatewayConnectDevice(
+                    phaseContext,
+                    authenticated,
+                  );
+                  phaseContext.recordAttachTiming("deviceAuthorizationMs", deviceStartedAt);
+                  if (!deviceAuthorized) {
+                    return false;
+                  }
+                  connectPhase = "attach";
+                  await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
+                  return true;
+                });
+                if (!attached) {
                   return;
                 }
-                const deviceStartedAt = performance.now();
-                connectPhase = "device";
-                const deviceAuthorized = await authorizeGatewayConnectDevice(
-                  phaseContext,
-                  authenticated,
-                );
-                phaseContext.recordAttachTiming("deviceAuthorizationMs", deviceStartedAt);
-                if (!deviceAuthorized) {
-                  return;
-                }
-                connectPhase = "attach";
-                await attachAuthenticatedGatewayConnect(phaseContext, deviceAuthorized);
                 runDetachedConnectWork(
                   () =>
                     publishConnectModelCatalog(

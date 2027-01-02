@@ -1,6 +1,6 @@
 import { createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
-import { computeBackoffMs } from "./delivery-recovery.shared.js";
+import { computeBackoffMs, createDeliveryReaderLog } from "./delivery-recovery.shared.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "./gateway-scheduler.js";
 import {
   drainPendingSessionDelivery,
@@ -23,6 +23,7 @@ type SessionDeliveryRuntime = {
   deliver: DeliverSessionDeliveryFn;
   log: SessionDeliveryRecoveryLogger;
   onSettled?: SettleSessionDeliveryFn;
+  readerLog?: ReturnType<typeof createDeliveryReaderLog>;
 };
 
 const RUNTIME_RELOAD_RETRY_MS = 1_000;
@@ -30,6 +31,7 @@ type ActiveSessionDeliveryRuntime = Omit<SessionDeliveryRuntime, "scheduler"> & 
   scheduler: GatewaySchedulerScope;
   runningEntries: Set<string>;
   pendingSchedules: Set<Promise<void>>;
+  readerLog: ReturnType<typeof createDeliveryReaderLog>;
 };
 let runtime: ActiveSessionDeliveryRuntime | undefined;
 
@@ -125,6 +127,7 @@ export function startSessionDeliveryRuntime(params: SessionDeliveryRuntime): () 
   runtime?.scheduler.beginClose();
   const activeRuntime = {
     ...params,
+    readerLog: params.readerLog ?? createDeliveryReaderLog("session delivery"),
     scheduler: params.scheduler.scope(),
     runningEntries: new Set<string>(),
     pendingSchedules: new Set<Promise<void>>(),
@@ -198,10 +201,15 @@ export async function schedulePendingSessionDeliveries(): Promise<void> {
     try {
       entries = await loadPendingSessionDeliveries(activeRuntime.queueContext);
     } catch (error) {
-      activeRuntime.log.error(`session delivery: failed to scan pending entries: ${String(error)}`);
+      activeRuntime.readerLog.failure(error, () =>
+        activeRuntime.log.error(
+          `session delivery: failed to scan pending entries: ${String(error)}`,
+        ),
+      );
       armPendingScan(activeRuntime);
       return;
     }
+    activeRuntime.readerLog.recovered(activeRuntime.log);
     for (const entry of entries) {
       armSessionDelivery(entry, activeRuntime);
     }

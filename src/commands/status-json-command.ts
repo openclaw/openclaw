@@ -14,6 +14,7 @@ import {
   resolveStatusUsageSummary,
 } from "./status-runtime-shared.ts";
 import type { StatusGatewayProbeBudget } from "./status.gateway-probe-budget.js";
+import { isLocalStatusHistoryBlocked } from "./status.scan-result.js";
 
 type StatusJsonCommandOptions = {
   deep?: boolean;
@@ -55,8 +56,7 @@ export async function runStatusJsonCommand(params: {
   if (!scan) {
     return;
   }
-  const readerBlocked =
-    scan.summary.databaseReader?.routing === "blocked" && Boolean(scan.summary.unavailable?.length);
+  const readerBlocked = await isLocalStatusHistoryBlocked(scan);
   const updateRunStatus = readerBlocked ? {} : await readUpdateRunStatus();
   const includeSecurityAudit = opts.all === true || opts.deep === true;
   const inspectionReason = "Local plugin inspection is not collected in online status.";

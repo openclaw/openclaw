@@ -7,7 +7,7 @@ import {
   resolveDeliveryQueueStateEnv,
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-sqlite.js";
-import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
+import { computeBackoffMs, createDeliveryReaderLog } from "../infra/delivery-recovery.shared.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
@@ -254,6 +254,7 @@ function startPendingOutboundDeliveryRecovery(params: {
   log: GatewayRuntimeServiceLogger;
 }): () => Promise<void> {
   const recoveryContext = captureDeliveryQueueStateContext();
+  const readerLog = createDeliveryReaderLog("outbound delivery");
   const scheduler = params.scheduler.scope();
   const { signal } = scheduler;
   let initialPass = true;
@@ -353,8 +354,13 @@ function startPendingOutboundDeliveryRecovery(params: {
         for (const result of settled) {
           if (result.status === "rejected") {
             schedule();
-            params.log.error(`Delivery recovery failed: ${String(result.reason)}`);
+            readerLog.failure(result.reason, () =>
+              params.log.error(`Delivery recovery failed: ${String(result.reason)}`),
+            );
           }
+        }
+        if (settled.every((result) => result.status === "fulfilled")) {
+          readerLog.recovered(recoveryLog);
         }
         return;
       }
@@ -368,9 +374,10 @@ function startPendingOutboundDeliveryRecovery(params: {
         deliver,
         recoveryContext,
       );
+      readerLog.recovered(recoveryLog);
     }, "runtime:delivery-recovery").catch((err: unknown) => {
       pending = true;
-      params.log.error(`Delivery recovery failed: ${String(err)}`);
+      readerLog.failure(err, () => params.log.error(`Delivery recovery failed: ${String(err)}`));
     });
     const settled: Promise<void> = recovery.finally(() => {
       inFlight = null;
@@ -432,6 +439,7 @@ function startPendingSessionDeliveryRuntime(params: {
   resolveGatewayContext?: GatewayContextResolver;
 }): () => Promise<void> {
   const queueContext = captureOpenClawStateWorkerContext();
+  const readerLog = createDeliveryReaderLog("session delivery");
   const scheduler = params.scheduler.scope();
   const { signal } = scheduler;
   const runDelivery = createScheduledGatewayRunner(
@@ -455,6 +463,7 @@ function startPendingSessionDeliveryRuntime(params: {
           }
           const logRecovery = params.log.child("session-delivery-recovery");
           stopRuntime = startSessionDeliveryRuntime({
+            readerLog,
             scheduler: params.scheduler,
             queueContext,
             deliver: (entry, { queueContext: deliveryContext }) =>
@@ -492,7 +501,9 @@ function startPendingSessionDeliveryRuntime(params: {
           signal.aborted &&
           (err === signal.reason || (err instanceof Error && err.cause === signal.reason));
         if (!ownedCancellation && !isGatewayRestartDrainError(err)) {
-          params.log.error(`Session delivery recovery failed: ${String(err)}`);
+          readerLog.failure(err, () =>
+            params.log.error(`Session delivery recovery failed: ${String(err)}`),
+          );
         }
       }),
   });

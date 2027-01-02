@@ -272,6 +272,38 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         const { createUpdateRun, finishUpdateRun, recordUpdateRunStep } =
           await import("../infra/update-run-ledger.js");
         const warning = "split-history-fixture";
+        if (mode === "gateway run installation") {
+          const { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } =
+            await import("../infra/device-identity.js");
+          const { requestDevicePairing } = await import("../infra/device-pairing.js");
+          const { approveDevicePairing } = await import("../infra/device-pairing-approval.js");
+          const { storeDeviceAuthToken } = await import("../infra/device-auth-store.js");
+          const identity = loadOrCreateDeviceIdentity({ env: current.env });
+          const scopes = ["operator.read"];
+          const pending = await requestDevicePairing({
+            deviceId: identity.deviceId,
+            publicKey: publicKeyRawBase64UrlFromPem(identity.publicKeyPem),
+            platform: process.platform,
+            role: "operator",
+            scopes,
+            silent: true,
+          });
+          const approved = await approveDevicePairing(pending.request.requestId, {
+            callerScopes: scopes,
+          });
+          const token =
+            approved?.status === "approved" ? approved.device.tokens?.operator?.token : undefined;
+          if (!token) {
+            throw new Error("Missing test pairing approval");
+          }
+          await storeDeviceAuthToken({
+            deviceId: identity.deviceId,
+            role: "operator",
+            token,
+            scopes,
+            env: current.env,
+          });
+        }
         if (mode === "agents add retained") {
           const { openOpenClawAgentDatabase } = await import("../state/openclaw-agent-db.js");
           withEngineStoreAdmission(() =>
@@ -338,21 +370,17 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           expect(instance.readiness.at(-1)?.outcome).toBe("ready");
           expect(instance.logs()).toContain("PostgreSQL reader: unreachable (blocked)");
           expect(instance.logs()).toContain("Device pairing preload deferred");
-          const status = await instance.cli(["gateway", "call", "status", "--json"], {
-            execPath: node,
-            timeoutMs: 30000,
-          });
-          expect(status.code).toBe(0);
-          expect(JSON.parse(status.stdout)).toMatchObject({
-            partial: true,
-            databaseReader: { reason: "unreachable" },
-            sessions: { count: null },
-            heartbeat: { defaultAgentId: null },
-            unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
-            channelSummary: null,
-            queuedSystemEvents: null,
-          });
           if (mode.endsWith("installation")) {
+            const { probeGateway } = await import("./probe.js");
+            const paired = await probeGateway({
+              url: instance.url,
+              env: current.env,
+              timeoutMs: 10000,
+              detailLevel: "presence",
+              auth: { token: instance.gatewayToken },
+            });
+            expect.soft(paired.error).toBeNull();
+            expect.soft(paired.ok).toBe(true);
             const json = await instance.cli(["status", "--json"], {
               execPath: node,
               timeoutMs: 60000,
@@ -372,6 +400,14 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
                 unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
               });
             }
+            const deep = await instance.cli(["status", "--deep"], {
+              execPath: node,
+              timeoutMs: 60000,
+            });
+            expect.soft(deep.code).toBe(0);
+            expect.soft(deep.stdout).toContain("Security audit");
+            expect.soft(deep.stdout).toMatch(/Health|Checks/);
+            expect(deep.stdout).toMatch(/PostgreSQL reader.*unreachable/i);
             const report = await instance.cli(["status"], { execPath: node, timeoutMs: 60000 });
             expect.soft(report.code).toBe(0);
             expect.soft(report.stdout).toMatch(/PostgreSQL reader.*unreachable/i);
@@ -384,6 +420,20 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
               expect(report.stdout).toContain(section + ": unavailable");
             }
           }
+          const status = await instance.cli(["gateway", "call", "status", "--json"], {
+            execPath: node,
+            timeoutMs: 30000,
+          });
+          expect(status.code).toBe(0);
+          expect(JSON.parse(status.stdout)).toMatchObject({
+            partial: true,
+            databaseReader: { reason: "unreachable" },
+            sessions: { count: null },
+            heartbeat: { defaultAgentId: null },
+            unavailable: ["sessions", "heartbeat", "channelSummary", "queuedSystemEvents"],
+            channelSummary: null,
+            queuedSystemEvents: null,
+          });
           await instance.stopGateway();
         } else {
           const result = await instance.cli(["doctor", "--fix", "--non-interactive"], {

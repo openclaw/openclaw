@@ -115,7 +115,7 @@ function buildStatusDegradationRows(
 
 export function buildStatusCommandOverviewRows(params: {
   env: NodeJS.ProcessEnv;
-  backupFreshness: BackupRunFreshness;
+  backupFreshness: BackupRunFreshness | undefined;
   opts: {
     deep?: boolean;
   };
@@ -126,8 +126,8 @@ export function buildStatusCommandOverviewRows(params: {
   lastHeartbeat: HeartbeatEventPayload | null;
   agentStatus: {
     defaultId?: string | null;
-    bootstrapPendingCount: number;
-    totalSessions: number;
+    bootstrapPendingCount: number | null;
+    totalSessions: number | null;
     agents: AgentLocalStatus[];
   };
   memory: MemoryStatusSnapshot | null;
@@ -137,15 +137,18 @@ export function buildStatusCommandOverviewRows(params: {
   updateRows?: Array<{ Item: string; Value: string }>;
 }) {
   const pending =
-    params.agentStatus.bootstrapPendingCount > 0
+    (params.agentStatus.bootstrapPendingCount ?? 0) > 0
       ? `${params.agentStatus.bootstrapPendingCount} bootstrap file${params.agentStatus.bootstrapPendingCount === 1 ? "" : "s"} present`
       : "no workspaces bootstrapping";
   const def = params.agentStatus.agents.find((a) => a.id === params.agentStatus.defaultId);
   const defActive = def?.lastActiveAgeMs != null ? formatTimeAgo(def.lastActiveAgeMs) : "unknown";
   const defSuffix = def ? ` · default ${def.id} active ${defActive}` : "";
-  const agentsValue = `${params.agentStatus.agents.length} · ${pending} · sessions ${params.agentStatus.totalSessions}${defSuffix}`;
-  const eventsValue =
-    params.summary.queuedSystemEvents.length > 0
+  const agentsValue = params.summary.unavailable?.includes("sessions")
+    ? theme.warn("unavailable")
+    : `${params.agentStatus.agents.length} · ${pending} · sessions ${params.agentStatus.totalSessions}${defSuffix}`;
+  const eventsValue = params.summary.unavailable?.includes("queuedSystemEvents")
+    ? theme.warn("unavailable")
+    : params.summary.queuedSystemEvents.length > 0
       ? `${params.summary.queuedSystemEvents.length} queued`
       : "none";
   const startupPhase = params.surface.gatewayProbe?.startupPhase;
@@ -165,7 +168,11 @@ export function buildStatusCommandOverviewRows(params: {
     }
     return `${agent.every} (${agent.agentId})`;
   });
-  const heartbeatValue = heartbeatParts.length > 0 ? heartbeatParts.join(", ") : "disabled";
+  const heartbeatValue = params.summary.unavailable?.includes("heartbeat")
+    ? theme.warn("unavailable")
+    : heartbeatParts.length > 0
+      ? heartbeatParts.join(", ")
+      : "disabled";
   let lastHeartbeatValue: string | null;
   if (!params.opts.deep) {
     lastHeartbeatValue = null;
@@ -318,12 +325,14 @@ export function buildStatusCommandOverviewRows(params: {
       { Item: "Events", Value: eventsValue },
       {
         Item: "Backups",
-        Value: buildBackupStatusValue({
-          freshness: params.backupFreshness,
-          formatTimeAgo,
-        }),
+        Value: !params.backupFreshness
+          ? theme.warn("unavailable")
+          : buildBackupStatusValue({
+              freshness: params.backupFreshness,
+              formatTimeAgo,
+            }),
       },
-      ...(params.backupFreshness.latestOffsite
+      ...(params.backupFreshness?.latestOffsite
         ? [
             {
               Item: "Offsite backup",
@@ -340,7 +349,9 @@ export function buildStatusCommandOverviewRows(params: {
       ...(lastHeartbeatValue ? [{ Item: "Last heartbeat", Value: lastHeartbeatValue }] : []),
       {
         Item: "Sessions",
-        Value: `${sessions.count} stored · default ${sessions.defaults.model ?? "unknown"}${defaultCtx} · ${storeLabel}`,
+        Value: params.summary.unavailable?.includes("sessions")
+          ? theme.warn("unavailable")
+          : `${sessions.count} stored · default ${sessions.defaults.model ?? "unknown"}${defaultCtx} · ${storeLabel}`,
       },
     ],
     gatewayAuthWarningValue: params.surface.gatewayProbeAuthWarning
@@ -357,8 +368,8 @@ export function buildStatusAllOverviewRows(params: {
   secretDiagnosticsCount: number;
   updateRows?: Array<{ Item: string; Value: string }>;
   agentStatus: {
-    bootstrapPendingCount: number;
-    totalSessions: number;
+    bootstrapPendingCount: number | null;
+    totalSessions: number | null;
     agents: Array<{
       id: string;
       lastActiveAgeMs?: number | null;
@@ -380,7 +391,10 @@ export function buildStatusAllOverviewRows(params: {
       { Item: "Security", Value: `Run: ${formatCliCommand("openclaw security audit --deep")}` },
       ...buildStatusDegradationRows(params.summary),
     ],
-    agentsValue: `${params.agentStatus.agents.length} total · ${params.agentStatus.bootstrapPendingCount} bootstrapping · ${countActiveStatusAgents({ agentStatus: params.agentStatus })} active · ${params.agentStatus.totalSessions} sessions`,
+    agentsValue:
+      params.agentStatus.totalSessions === null || params.agentStatus.bootstrapPendingCount === null
+        ? theme.warn("unavailable")
+        : `${params.agentStatus.agents.length} total · ${params.agentStatus.bootstrapPendingCount} bootstrapping · ${countActiveStatusAgents({ agentStatus: params.agentStatus })} active · ${params.agentStatus.totalSessions} sessions`,
     suffixRows: [
       ...buildStatusResourceRows(params.summary.resources),
       ...(params.surface.databaseEngines?.source !== "unavailable"
