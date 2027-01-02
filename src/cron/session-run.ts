@@ -306,6 +306,7 @@ export async function runCronSessionTurn(
         deliveryAttemptFence:
           requestedChat && (route || conversationDelivery)
             ? {
+                standingGrantAuthority: params.deliveryAttemptFence?.standingGrantAuthority,
                 recordWithheld: params.deliveryAttemptFence?.recordWithheld,
                 prepare: async () => {
                   await checkDelivery();

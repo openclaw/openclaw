@@ -133,7 +133,9 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
   let execPolicy: ReturnType<typeof resolveCronStreamExecPolicy>;
   let capture: ReturnType<typeof resolveCronCreatorAuthorityCapture>;
   try {
-    assertCronModelJobAllowed(client, cfg, jobCreate);
+    assertCronModelJobAllowed(client, cfg, jobCreate, {
+      messageEditTargets: jobCreate.messageEditTargets,
+    });
     capture = resolveCronCreatorAuthorityCapture(callerScope);
     execPolicy = resolveCronStreamExecPolicy(
       client,
@@ -188,7 +190,9 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
     assertMutationCurrent();
     capture?.assertCurrent();
     assertPersonalModelSelectionCurrent?.();
-    assertCronModelJobAllowed(client, cfg, jobCreate);
+    assertCronModelJobAllowed(client, cfg, jobCreate, {
+      messageEditTargets: jobCreate.messageEditTargets,
+    });
     creator.assertCurrent();
     execPolicy?.assertCurrentSource?.();
   };

@@ -611,6 +611,7 @@ export type ChannelMessageActionContext = {
   deliveryRetryOwner?: "caller";
   onPlatformSendDispatch?: () => Promise<void>;
   assertDirectAdapterHandoff?: () => void;
+  assertScheduledMessageEdit?: (target: { target: string; messageId: string }) => void;
   abortSignal?: AbortSignal;
   skipQueue?: boolean;
 };

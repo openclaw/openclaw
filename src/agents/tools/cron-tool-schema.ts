@@ -4,6 +4,7 @@ import {
   AutomationOutcomeSchema,
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
+import { CronMessageEditTargetsSchema } from "../../../packages/gateway-protocol/src/schema/cron-shared.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { AutomationChecksSchema } from "../../cron/automation-checks-schema.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
@@ -420,6 +421,12 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
     Type.Object(
       {
         name: Type.Optional(Type.String({ description: "Job name" })),
+        messageEditTargets: Type.Optional(
+          Type.Union([CronMessageEditTargetsSchema, Type.Null()], {
+            description:
+              "Owner-authorized exact message edits for this agentTurn job. Use the channel's canonical target identifier. Null or [] revokes. Does not authorize send/delete/pin.",
+          }),
+        ),
         enabled: Type.Optional(
           Type.Boolean({
             description: "Omit on add to run on schedule. False pauses automatic runs.",

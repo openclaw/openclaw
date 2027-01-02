@@ -9,6 +9,7 @@ import {
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { CronMessageEditTarget } from "../cron/message-edit-targets.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import {
@@ -29,6 +30,10 @@ const MAX_ACTIVE_CAPABILITIES = 4096;
 type ScheduledMessageActionAuthority = {
   policy: ScheduledToolPolicyContext;
   discordReadAccountFor?: DiscordReadAccountFor;
+  messageEdits?: {
+    targets: readonly CronMessageEditTarget[];
+    assertOwnerCurrent: () => void;
+  };
   assertCurrent: SessionSourceAssertion;
   assertSourceCurrent?: SessionSourceAssertion;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -215,6 +220,14 @@ export function mintMessageActionTurnCapability(params: MessageActionTurnInput):
     capability.scheduled = {
       policy: structuredClone(scheduled.policy),
       discordReadAccountFor: scheduled.discordReadAccountFor,
+      ...(scheduled.messageEdits
+        ? {
+            messageEdits: {
+              targets: structuredClone(scheduled.messageEdits.targets),
+              assertOwnerCurrent: scheduled.messageEdits.assertOwnerCurrent,
+            },
+          }
+        : {}),
       ...(scheduled.channelRequester
         ? { channelRequester: structuredClone(scheduled.channelRequester) }
         : {}),

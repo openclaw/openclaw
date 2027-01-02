@@ -8,10 +8,17 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
-import { hasProviderObservedTelegramThreadBinding } from "./message-cache-codec.js";
+import {
+  hasProviderObservedTelegramThreadBinding,
+  isTelegramMessageFromCurrentBot,
+} from "./message-cache-codec.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramSendThreadSpec } from "./thread-spec.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+import { resolveTelegramToken } from "./token.js";
+import { buildTelegramConversationId, resolveTelegramTargetThread } from "./topic-conversation.js";
 
 type ConversationReadInvocationOrigin = NonNullable<
   ChannelMessageActionContext["conversationReadOrigin"]
@@ -21,6 +28,7 @@ export type TelegramMessageMutationContext = {
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   requesterAccountId?: string | null;
   toolContext?: ChannelThreadingToolContext;
+  assertScheduledMessageEdit?: ChannelMessageActionContext["assertScheduledMessageEdit"];
 };
 
 const TOPIC_BINDING_ERROR =
@@ -103,12 +111,23 @@ export function resolveTelegramConversationReadChatId(params: {
 export async function resolveTelegramMessageMutationChatId(params: {
   chatId: string | number;
   messageId: number;
+  action?: "edit";
   cfg: OpenClawConfig;
   accountId?: string | null;
   context?: TelegramMessageMutationContext;
 }): Promise<string | number> {
   const target = parseTelegramTarget(String(params.chatId));
-  if (params.context?.conversationReadOrigin === "direct-operator") {
+  const assertScheduledEdit =
+    params.action === "edit" ? params.context?.assertScheduledMessageEdit : undefined;
+  const editTarget = {
+    target: buildTelegramConversationId({
+      chatId: target.chatId,
+      thread: resolveTelegramTargetThread(target),
+    }),
+    messageId: String(params.messageId),
+  };
+  assertScheduledEdit?.(editTarget);
+  if (!assertScheduledEdit && params.context?.conversationReadOrigin === "direct-operator") {
     return target.messageThreadId === undefined ? params.chatId : target.chatId;
   }
 
@@ -116,23 +135,26 @@ export async function resolveTelegramMessageMutationChatId(params: {
     params.context?.toolContext,
     target.chatId,
   );
-  const selectedAccountId = resolveMatchingTelegramRequesterAccount(params);
-  if (!selectedAccountId || !currentConversation.matchesChat) {
+  const selectedAccountId = assertScheduledEdit
+    ? normalizeOptionalAccountId(params.accountId ?? resolveDefaultTelegramAccountId(params.cfg))
+    : resolveMatchingTelegramRequesterAccount(params);
+  if (!selectedAccountId || (!assertScheduledEdit && !currentConversation.matchesChat)) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
 
-  const threadId = target.messageThreadId ?? currentConversation.threadId;
-  if (threadId === undefined) {
+  const threadId =
+    target.messageThreadId ?? (assertScheduledEdit ? undefined : currentConversation.threadId);
+  if (threadId === undefined && !assertScheduledEdit) {
     return target.chatId;
   }
-  if (currentConversation.threadId !== threadId) {
+  if (!assertScheduledEdit && currentConversation.threadId !== threadId) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
 
   const currentMessageId = parseStrictPositiveInteger(
     params.context?.toolContext?.currentMessageId,
   );
-  if (currentMessageId === params.messageId) {
+  if (!assertScheduledEdit && currentMessageId === params.messageId) {
     return target.chatId;
   }
 
@@ -151,8 +173,37 @@ export async function resolveTelegramMessageMutationChatId(params: {
     chatId: target.chatId,
     messageId: String(params.messageId),
   });
-  if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
-    throw new Error(TOPIC_BINDING_ERROR);
+  assertScheduledEdit?.(editTarget);
+  const threadSpec = resolveTelegramSendThreadSpec({
+    targetMessageThreadId: target.messageThreadId,
+    targetDirectMessagesTopicId: target.directMessagesTopicId,
+    chatType: target.chatType,
+  }) ?? { scope: "none" };
+  const hasBinding = assertScheduledEdit
+    ? cached?.threadBinding?.kind === "provider-observed-v1" &&
+      cached.threadBinding.threadSpec.scope === threadSpec.scope &&
+      cached.threadBinding.threadSpec.id === threadSpec.id
+    : hasProviderObservedTelegramThreadBinding(cached, threadId);
+  if (!hasBinding) {
+    throw new Error(
+      assertScheduledEdit
+        ? "Scheduled Telegram edits require a provider-observed binding to this exact account, topic and message. Reply to the original bot message in that Telegram topic using this account, then retry the automation."
+        : TOPIC_BINDING_ERROR,
+    );
+  }
+  if (assertScheduledEdit) {
+    const botUserId = resolveTelegramBotUserIdFromToken(
+      resolveTelegramToken(params.cfg, { accountId: selectedAccountId }).token,
+    );
+    if (
+      botUserId === undefined ||
+      !cached ||
+      !isTelegramMessageFromCurrentBot(cached.sourceMessage, botUserId)
+    ) {
+      throw new Error(
+        "Scheduled Telegram edits require a provider-observed message authored by the current bot.",
+      );
+    }
   }
   return target.chatId;
 }

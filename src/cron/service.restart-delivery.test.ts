@@ -510,6 +510,59 @@ it("records a rejected durable attempt as not delivered before webhook dispatch"
   }
 });
 
+it.each(["narrow", "clear"] as const)(
+  "revokes retained message authority after a committed target %s",
+  async (change) => {
+    const { storePath } = await makeStorePath();
+    setRuntimeConfigSnapshot({});
+    const first = {
+      channel: "telegram",
+      accountId: "default",
+      target: "-1001:topic:1",
+      messageId: "42",
+    };
+    const second = {
+      channel: "telegram",
+      accountId: "default",
+      target: "-1002:topic:1",
+      messageId: "73",
+    };
+    const job = makeCronJob({
+      agentId: "main",
+      payload: { kind: "agentTurn", message: "update existing messages", toolsAllow: ["message"] },
+      scheduledToolPolicy: { version: 1, mode: "trusted" },
+      messageEditTargets: [first, second],
+      delivery: { mode: "none" },
+    });
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimCronRunReceiptForTest(storePath, job, Date.now());
+    const { cron, state } = createCronServiceWithStateForTest(
+      cronTestDeps({ storePath, cronEnabled: false }),
+    );
+    await cron.readJob(job.id);
+    const marker = markCronJobActive(job.id);
+    const fence = createCronCompletionDeliveryFence({
+      state,
+      job,
+      handle: receipt,
+      activeJobMarker: marker,
+      signal: new AbortController().signal,
+    });
+    const retained = fence.standingGrantAuthority!.assertCurrent;
+    try {
+      expect(retained).not.toThrow();
+      await cron.update(job.id, { messageEditTargets: change === "narrow" ? [first] : null });
+      expect(marker?.messageSourceAuthorityRevoked).toBe(true);
+      expect(retained).toThrow("cron message source authority revoked");
+      expect(fence.assertCurrent).not.toThrow();
+    } finally {
+      clearCronJobActive(job.id, marker);
+      cron.stop();
+      await cron.waitForIdle();
+    }
+  },
+);
+
 it("records a retired cron follow-up without replay", () =>
   withOpenClawTestState({ label: "withheld-cron-followup" }, async (fixture) => {
     setRuntimeConfigSnapshot({});

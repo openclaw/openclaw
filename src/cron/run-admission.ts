@@ -143,6 +143,22 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
+                ...(scheduledToolPolicy.messageEditTargets
+                  ? {
+                      messageEdits: {
+                        targets: scheduledToolPolicy.messageEditTargets,
+                        assertOwnerCurrent: () => {
+                          const execution = params.scheduledExecution.current();
+                          if (!execution?.assertOwnerCurrent) {
+                            throw new Error(
+                              "Scheduled messageEditTargets requires a current owner-authorized run.",
+                            );
+                          }
+                          execution.assertOwnerCurrent();
+                        },
+                      },
+                    }
+                  : {}),
                 discordReadAccountFor:
                   params.channelRequester || operatorAuthority?.participationCeiling
                     ? undefined

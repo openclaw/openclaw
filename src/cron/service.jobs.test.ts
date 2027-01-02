@@ -4,6 +4,7 @@ import type { CronConfig } from "../config/types.cron.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../test-utils/session-conversation-registry.js";
 import { clearCronJobActive, markCronJobActive } from "./active-jobs.js";
+import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "./human-owner.js";
 import { normalizeCronJobPatch } from "./normalize.js";
 import { DEFAULT_CRON_SCRIPT_TIMEOUT_SECONDS } from "./script-payload.js";
 import { cronTestInput, cronTestJob } from "./service.fixture-builders.test-support.js";
@@ -16,6 +17,10 @@ import {
 } from "./service/jobs-scheduling.js";
 import { recomputeNextRunsForMaintenance } from "./service/jobs-scheduling.test-support.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "./service/jobs.js";
+import {
+  resolveCronJobGrantDefinitionRevision,
+  stripJobRuntimeFields,
+} from "./store/job-config-codec.js";
 import { planCronJobMutation } from "./store/job-mutations.js";
 import type { CronJob, CronJobCreate, CronJobPatch } from "./types.js";
 
@@ -50,6 +55,48 @@ const createTestJob = (jobInput = input(), opts?: Parameters<typeof createJob>[2
   createJob({ deps: { nowMs: () => NOW } }, jobInput, opts);
 
 const convergence = { enabledExplicit: true, nowMs: NOW };
+
+it("preserves an explicit message-edit scope through create, storage, update, and revocation", () => {
+  const targets = [
+    { channel: "telegram", accountId: "default", target: "-1001:topic:1", messageId: "42" },
+    { channel: "telegram", accountId: "default", target: "-1002:topic:1", messageId: "73" },
+  ];
+  const current = createTestJob(agentInput({ messageEditTargets: targets }));
+  expect(current.messageEditTargets).toEqual(targets);
+  expect(current.messageEditTargets).not.toBe(targets);
+  expect(stripJobRuntimeFields(current).messageEditTargets).toEqual(targets);
+  const revision = resolveCronJobGrantDefinitionRevision(current);
+  const patch = normalizeCronJobPatch({ messageEditTargets: targets.slice(0, 1) });
+  if (!patch) {
+    throw new Error("expected normalized edit scope");
+  }
+  applyJobPatch(current, patch);
+  expect(current.messageEditTargets).toEqual([targets[0]]);
+  expect(resolveCronJobGrantDefinitionRevision(current)).not.toBe(revision);
+  applyJobPatch(current, { messageEditTargets: null });
+  expect(current.messageEditTargets).toBeUndefined();
+  expect(stripJobRuntimeFields(current)).not.toHaveProperty("messageEditTargets");
+});
+
+it.each([clearCronOwnerAccountPins, retireTransferredCronAuthority])(
+  "does not transfer message-edit authorization through %s",
+  (retire) => {
+    const current = createTestJob(
+      agentInput({
+        messageEditTargets: [
+          {
+            channel: "telegram",
+            accountId: "default",
+            target: "-1001:topic:1",
+            messageId: "42",
+          },
+        ],
+      }),
+    );
+    retire(current);
+    expect(current.messageEditTargets).toBeUndefined();
+  },
+);
 
 it.each([
   agentPayload({ message: "Synthetic reminder" }),

@@ -19,6 +19,7 @@ import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-
 import type { HookExternalContentSource } from "../security/external-content.js";
 import type { AutomationChecks } from "./automation-checks-schema.js";
 import type { CronCompletionStatus } from "./completion-status.js";
+import type { CronMessageEditTarget } from "./message-edit-targets.js";
 import type {
   PluginCommandSchedule,
   PluginCommandScheduleBinding,
@@ -406,6 +407,7 @@ export type CronJob = CronJobBase<
     accountId?: string;
   };
   scheduledToolPolicy?: CronScheduledToolPolicy;
+  messageEditTargets?: CronMessageEditTarget[];
   trigger?: CronTrigger;
   state: CronJobState;
 };
@@ -538,6 +540,7 @@ export type CronJobPatch = Partial<
     | "idleOnly"
     | "cyberAccessProgram"
     | "trigger"
+    | "messageEditTargets"
   >
 > & {
   displayName?: string | null;
@@ -546,6 +549,7 @@ export type CronJobPatch = Partial<
   idleOnly?: boolean | null;
   cyberAccessProgram?: CronJob["cyberAccessProgram"] | null;
   trigger?: CronTrigger | null;
+  messageEditTargets?: CronMessageEditTarget[] | null;
   payload?: CronPayloadPatch;
   delivery?: CronDeliveryPatch;
   failureAlert?: CronFailureAlertPatch | false | null;

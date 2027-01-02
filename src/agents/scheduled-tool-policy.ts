@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { CronMessageEditTarget } from "../cron/message-edit-targets.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   normalizeCronScheduledToolPolicy,
@@ -21,6 +22,7 @@ export type ScheduledToolPolicyContext = (
 ) & {
   execTarget?: { host: "gateway"; ask?: "always" };
   ownerSender?: ScheduledOwnerSender;
+  messageEditTargets?: readonly CronMessageEditTarget[];
 };
 
 export function resolveScheduledToolCallerContext(params: {
@@ -51,6 +53,7 @@ export function resolveScheduledToolPolicyContext(params: {
   callerOrigin?: unknown;
   execTarget?: unknown;
   ownerSender?: ScheduledOwnerSender;
+  messageEditTargets?: readonly CronMessageEditTarget[];
 }): ScheduledToolPolicyContext | undefined {
   if (params.toolsAllow === undefined) {
     return undefined;
@@ -84,7 +87,10 @@ export function resolveScheduledToolPolicyContext(params: {
           },
         }
       : {};
-  const owner = params.ownerSender ? { ownerSender: params.ownerSender } : {};
+  const owner = {
+    ...(params.ownerSender ? { ownerSender: params.ownerSender } : {}),
+    ...(params.messageEditTargets ? { messageEditTargets: params.messageEditTargets } : {}),
+  };
   if (policy.mode === "trusted") {
     return { ...policy, ...pinned, ...owner };
   }

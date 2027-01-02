@@ -7,6 +7,15 @@ export const CronDateTimestampMsSchema = Type.Integer({
   maximum: MAX_DATE_TIMESTAMP_MS,
 });
 
+export const CronMessageEditTargetsSchema = Type.Array(
+  closedObject({
+    channel: Type.String({ minLength: 1, pattern: "\\S" }),
+    accountId: Type.String({ minLength: 1, pattern: "\\S" }),
+    target: Type.String({ minLength: 1, pattern: "\\S" }),
+    messageId: Type.String({ minLength: 1, pattern: "\\S" }),
+  }),
+);
+
 export function cronAgentTurnPayloadSchema<
   TMessage extends TSchema,
   TModel extends TSchema,

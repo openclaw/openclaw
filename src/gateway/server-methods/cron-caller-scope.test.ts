@@ -15,6 +15,7 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import {
+  assertCronModelJobAllowed,
   cronJobMatchesCallerScope,
   readCronCallerScope,
   resolveCronCreatorAuthorityCapture,
@@ -25,6 +26,32 @@ import {
   createCronJob,
   cronAccountPolicy,
 } from "./cron.validation.test-support.js";
+
+it("requires host management authority to add an exact edit scope but allows explicit removal", () => {
+  const client = createCronCallerClient("main", "default");
+  const job = createCronJob({
+    payload: { kind: "agentTurn", message: "update existing messages" },
+    messageEditTargets: [
+      {
+        channel: "telegram",
+        accountId: "default",
+        target: "-1001:topic:1",
+        messageId: "42",
+      },
+    ],
+  });
+  expect(() => assertCronModelJobAllowed(client, {}, job)).not.toThrow();
+  expect(() => assertCronModelJobAllowed(client, {}, job, { name: "renamed" })).not.toThrow();
+  expect(() =>
+    assertCronModelJobAllowed(client, {}, job, { messageEditTargets: job.messageEditTargets }),
+  ).toThrow("requires current automation owner authorization");
+  expect(() =>
+    assertCronModelJobAllowed(null, {}, job, { messageEditTargets: job.messageEditTargets }),
+  ).not.toThrow();
+  expect(() =>
+    assertCronModelJobAllowed(client, {}, job, { messageEditTargets: null }),
+  ).not.toThrow();
+});
 
 function readScope(overrides: Partial<AgentRuntimeIdentity>) {
   const client = createCronCallerClient("main", "work");

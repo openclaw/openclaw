@@ -138,6 +138,40 @@ it("binds a recorded caller origin to executable inputs but not display metadata
     }),
   ).toBe(false);
 });
+it.each(["trusted", "account"] as const)(
+  "invalidates %s message authority when an edit target is removed",
+  (mode) => {
+    const job: CronStoredJob = {
+      ...toolJob(["message"]),
+      payload: { kind: "agentTurn", message: "update existing messages", toolsAllow: ["message"] },
+      owner: { sessionKey: "agent:main:telegram:group:-1001:topic:1", accountId: "default" },
+      scheduledToolPolicy:
+        mode === "trusted"
+          ? { version: 1, mode }
+          : {
+              version: 1,
+              mode,
+              ownerSessionKey: "agent:main:telegram:group:-1001:topic:1",
+              ownerAccountId: "default",
+            },
+      messageEditTargets: [
+        {
+          channel: "telegram",
+          accountId: "default",
+          target: "-1001:topic:1",
+          messageId: "42",
+        },
+      ],
+    };
+    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, messageEditTargets: [] })).toBe(
+      false,
+    );
+    expect(cronJobMessageActionAuthorityInputsEqual(job, { ...job, displayName: "Renamed" })).toBe(
+      true,
+    );
+  },
+);
+
 it("uses its owner's tools instead of a stale automatic tool snapshot", () => {
   const job = toolJob(["read"]);
   job.payload = { kind: "agentTurn", message: "post", toolsAllow: ["read"] };

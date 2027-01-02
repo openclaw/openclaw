@@ -92,6 +92,7 @@ export function resolveCronOwnerTransferError(
 }
 
 export function clearCronOwnerAccountPins(job: CronStoredJob): void {
+  delete job.messageEditTargets;
   delete job.inferenceBinding;
   delete job.systemEventAccount;
   if (job.payload.kind !== "agentTurn") {
@@ -108,6 +109,7 @@ export function clearCronOwnerAccountPins(job: CronStoredJob): void {
 }
 
 export function retireTransferredCronAuthority(job: CronStoredJob): void {
+  delete job.messageEditTargets;
   if (job.runtimeAuthority) {
     job.runtimeAuthorityRecoveryRequired = true;
   }

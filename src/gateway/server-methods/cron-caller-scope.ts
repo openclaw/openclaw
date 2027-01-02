@@ -60,9 +60,20 @@ import type { GatewayClient, GatewayRequestHandlerOptions } from "./types.js";
 export function assertCronModelJobAllowed(
   client: GatewayClient | null,
   config: OpenClawConfig,
-  job: Pick<CronJobCreate, "payload" | "schedule">,
+  job: Pick<CronJobCreate, "payload" | "schedule" | "messageEditTargets">,
   patch?: CronJobPatch,
 ): void {
+  const editTargets = patch?.messageEditTargets;
+  const identity = client?.internal?.agentRuntimeIdentity;
+  if (editTargets?.length && identity) {
+    const assertOwner = getCronManagementAuthority(identity);
+    if (!assertOwner) {
+      throw new TypeError(
+        "Saving messageEditTargets requires current automation owner authorization.",
+      );
+    }
+    assertOwner();
+  }
   if (
     client?.internal?.agentRuntimeIdentity &&
     config.tools?.gatewayPolicy?.automations?.allowCommandJobs === false &&
