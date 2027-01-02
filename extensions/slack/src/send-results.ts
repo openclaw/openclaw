@@ -9,15 +9,25 @@ import {
   SLACK_QUESTION_FINALIZATION_BLOCKS,
 } from "./reply-action-ids.js";
 
+export type SlackPreparedRoute = Readonly<{
+  requestedTo: string;
+  recipientKind: "user" | "channel";
+  recipientId: string;
+  channelId: string;
+  teamId?: string;
+  threadTs?: string;
+}>;
+
 export type SlackSendResult = {
   messageId: string;
   channelId: string;
   receipt: MessageReceipt;
   threadTs?: string;
   meta?: {
-    slackQuestionActionIds: string[];
+    slackQuestionActionIds?: string[];
     slackQuestionMessageId?: string;
     [SLACK_QUESTION_FINALIZATION_BLOCKS]?: (Block | KnownBlock)[];
+    slackPreparedRoute?: SlackPreparedRoute;
   };
 };
 
@@ -33,6 +43,7 @@ export function annotateSlackPostResult(
   teamId?: string,
   blocks?: (Block | KnownBlock)[],
   acceptedText?: string,
+  preparedRoute?: SlackPreparedRoute,
 ): SlackSendResult {
   const parts: SlackPostPart[] = result.receipt.parts;
   for (const part of parts) {
@@ -44,13 +55,18 @@ export function annotateSlackPostResult(
     }
   }
   const slackQuestionActionIds = resolveSlackQuestionActionIds(blocks);
-  return slackQuestionActionIds.length
+  return slackQuestionActionIds.length || preparedRoute
     ? {
         ...result,
         meta: {
           ...result.meta,
-          slackQuestionActionIds,
-          [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+          ...(slackQuestionActionIds.length
+            ? {
+                slackQuestionActionIds,
+                [SLACK_QUESTION_FINALIZATION_BLOCKS]: blocks,
+              }
+            : {}),
+          ...(preparedRoute ? { slackPreparedRoute: preparedRoute } : {}),
         },
       }
     : result;
@@ -119,18 +135,38 @@ export function mergeSlackSendResults(results: readonly SlackSendResult[]): Slac
     return lastResult;
   }
   const receipt = createSlackSendReceiptFromResults(results);
-  const questionResult = results.find((result) => result.meta?.slackQuestionActionIds.length);
+  const questionResult = results.find((result) => result.meta?.slackQuestionActionIds?.length);
+  const preparedRoutes = results
+    .map((result) => result.meta?.slackPreparedRoute)
+    .filter((route): route is SlackPreparedRoute => Boolean(route));
+  const sharedPreparedRoute =
+    preparedRoutes.length > 0 &&
+    preparedRoutes.every(
+      (route) =>
+        route.requestedTo === preparedRoutes[0]?.requestedTo &&
+        route.recipientKind === preparedRoutes[0]?.recipientKind &&
+        route.recipientId === preparedRoutes[0]?.recipientId &&
+        route.channelId === preparedRoutes[0]?.channelId &&
+        route.teamId === preparedRoutes[0]?.teamId,
+    )
+      ? preparedRoutes[0]
+      : undefined;
+  const mergedMeta =
+    questionResult?.meta || sharedPreparedRoute
+      ? {
+          ...questionResult?.meta,
+          ...(questionResult?.meta
+            ? {
+                slackQuestionMessageId:
+                  questionResult.meta.slackQuestionMessageId ?? questionResult.messageId,
+              }
+            : {}),
+          ...(sharedPreparedRoute ? { slackPreparedRoute: sharedPreparedRoute } : {}),
+        }
+      : undefined;
   return {
     ...lastResult,
     receipt,
-    ...(questionResult?.meta
-      ? {
-          meta: {
-            ...questionResult.meta,
-            slackQuestionMessageId:
-              questionResult.meta.slackQuestionMessageId ?? questionResult.messageId,
-          },
-        }
-      : {}),
+    ...(mergedMeta ? { meta: mergedMeta } : {}),
   };
 }
