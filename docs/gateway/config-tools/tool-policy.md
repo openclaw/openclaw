@@ -60,8 +60,8 @@ Notes on groups:
 - `transcripts` is in no group. Allow it by name or use `full`.
 - `pdf` is also in `group:openclaw`, so denying that group removes it.
 
-`suggest_task` proposes follow-up work that you can start or dismiss. It appears in the
-Control UI and the Gateway-backed TUI, not in channels. Suggestions are lost when the
+`suggest_task` proposes follow-up work that you can start or dismiss. It works in the
+Gateway-backed TUI, not in the Control UI or in channels. Suggestions are lost when the
 Gateway restarts.
 
 ## MCP and plugin tools inside sandbox tool policy

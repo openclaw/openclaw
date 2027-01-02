@@ -369,16 +369,51 @@ it("names the run limit that fired and how to raise it", async () => {
   expect(text).toContain("`agents.defaults.timeoutSeconds`");
 });
 
-it("keeps idle timeout settings in the log, not the reply", async () => {
-  const text =
-    "The AI service did not answer, so this reply is not finished. Ask again to continue.";
+it.each([
+  [0, false, "Nothing was lost. Send your message again to retry."],
+  [0, true, "The steps it had already finished are saved in this chat. Ask it to continue."],
+  [2, false, "The steps it had already finished are saved in this chat. Ask it to continue."],
+])("says what a silent model left behind (%i calls, started: %s)", async (calls, started, rest) => {
+  const text = `The model didn't answer before this request's time limit. ${rest}`;
   const warn = vi.spyOn(log, "warn");
-  const { result } = await resolveTerminal({
-    terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },
+  const usageAccumulator = Object.assign(createUsageAccumulator(), {
+    toolSummary: { calls, tools: calls ? ["read"] : [], failures: 0 },
   });
+  const { result } = await resolveTerminal(
+    {
+      terminal: { kind: "timeout", phase: "prompt", source: "idle", aborted: true },
+      toolMetas: [],
+      replayMetadata: { hadPotentialSideEffects: started, replaySafe: !started },
+    },
+    { usageAccumulator },
+  );
   expect(result.payloads?.find((payload) => payload.isError)?.text).toBe(text);
   expect(result.meta.error?.message).toBe(text);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("timeoutSeconds"));
+});
+
+it.each([
+  ["request timed out", "The model didn't answer before this request's time limit."],
+  ["Request timed out. Rate limit exceeded.", "rate limit"],
+])("shows one message when the provider itself reports %s", async (errorMessage, text) => {
+  const assistant = buildEmbeddedRunnerAssistant({
+    stopReason: "error",
+    errorMessage,
+    content: [],
+  });
+  const { result } = await resolveTerminal({
+    terminal: { kind: "ok" },
+    lastAssistant: assistant,
+    currentAttemptAssistant: assistant,
+    currentAttemptCompletedAssistant: assistant,
+    replayMetadata: { hadPotentialSideEffects: false, replaySafe: true },
+  });
+  expect(result.payloads).toEqual([
+    expect.objectContaining({
+      text: expect.stringMatching(new RegExp(text, "i")),
+      isError: true,
+    }),
+  ]);
 });
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {

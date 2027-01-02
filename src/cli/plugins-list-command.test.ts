@@ -100,6 +100,7 @@ it("does not import human list renderers for JSON output", async () => {
     {
       workspaceDir: "/workspace",
       workspaceScope: "selected",
+      runtimeChecked: false,
       registry: { source: "config", diagnostics: [] },
       plugins: [{ id: "demo", enabled: true, commands: ["demo"] }],
       diagnostics: [],

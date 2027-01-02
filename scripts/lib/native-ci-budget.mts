@@ -8,40 +8,29 @@ export class NativeCiBudget {
 
   constructor(started: string) {
     this.started = started;
-    if (!Number.isFinite(Number(started)) || Number(started) <= 0) {
+    const start = Number(started);
+    if (!Number.isFinite(start) || start <= 0 || !/^[+\d.eE-]+$/u.test(started.trim())) {
       throw new Error("Missing native job monotonic start");
     }
     const before = performance.now();
-    const sample = JSON.parse(
+    const uptime = Number(
       execFileSync(
-        "python3",
-        [
-          "-I",
-          "-S",
-          "-c",
-          [
-            "import json,sys,time",
-            "assert sys.version_info >= (3,10), 'Python 3.10+ monotonic clock required'",
-            "started=float(sys.argv[1]); now=time.monotonic()",
-            "assert 0 < started <= now, 'Invalid native job clock'",
-            "print(json.dumps([started+27*60-now,started+30*60-now]))",
-          ].join("\n"),
-          started,
-        ],
-        { encoding: "utf8", timeout: 5_000, maxBuffer: 1024 },
+        "ruby",
+        ["--disable=gems", "-e", "puts Process.clock_gettime(Process::CLOCK_UPTIME_RAW)"],
+        {
+          encoding: "utf8",
+          env: { PATH: process.env.PATH },
+          timeout: 5_000,
+          maxBuffer: 1024,
+        },
       ),
     );
-    if (
-      !Array.isArray(sample) ||
-      sample.length !== 2 ||
-      sample.some((x) => typeof x !== "number" || !Number.isFinite(x)) ||
-      sample[0] <= 0 ||
-      Math.abs(sample[1] - sample[0] - 180) > 1e-9
-    ) {
+    const elapsed = uptime - start;
+    if (!Number.isFinite(elapsed) || elapsed < 0 || elapsed >= 27 * 60) {
       throw new Error("Invalid or exhausted native job clock");
     }
-    this.workEnd = before + sample[0] * 1000;
-    this.cleanupEnd = before + sample[1] * 1000;
+    this.workEnd = before + (27 * 60 - elapsed) * 1000;
+    this.cleanupEnd = this.workEnd + 3 * 60_000;
   }
 
   timeout(ceiling: number, cleanup = false): number {
