@@ -308,8 +308,10 @@ extension OpenClawChatViewModel {
     }
 
     private func holdsChangedRow(_ change: OpenClawChatSessionsChangedEvent) -> Bool {
-        guard self.openChatRowKey != nil, let row = change.session, !row.isArchived else { return false }
-        return self.sessions.contains { $0.key == change.sessionKey ?? row.key }
+        guard self.openChatRowKey != nil, let row = change.session, row.sessionId != nil, row.kind != nil,
+              !row.isArchived, (change.sessionKey ?? row.key) == row.key else { return false }
+        return self.sessions.contains { $0.key == row.key } &&
+            !self.sessions.contains { $0.parentSessionKey == row.key || $0.spawnedBy == row.key }
     }
 
     func applySessionChangeProjection(

@@ -204,10 +204,10 @@ struct ChatOpenRowRefreshTests {
     }
 
     @Test(arguments: [
-        (#""updatedAt":2"#, false),
-        (#""updatedAt":2,"parentSessionKey":"\#(open)""#, true),
-        (#""updatedAt":2,"spawnedBy":"\#(open)""#, true),
-        (#""updatedAt":2,"parentSessionKey":"\#(open)","createdSurface":"side-chat""#, false),
+        ("", false),
+        (#","parentSessionKey":"\#(open)""#, true),
+        (#","spawnedBy":"\#(open)""#, true),
+        (#","parentSessionKey":"\#(open)","createdSurface":"side-chat""#, false),
     ])
     func `a reply in another chat reads the open chat only for a helper`(
         fields: String, isHelper: Bool) async throws
@@ -218,37 +218,40 @@ struct ChatOpenRowRefreshTests {
         ])
         await model.fetchSessions(limit: 50)
         let helpers = model.activityChildrenRequest
-        let changed = try JSONDecoder().decode(
-            OpenClawChatSessionEntry.self,
-            from: Data(#"{"key":"\#(Self.other)","model":"atlas",\#(fields)}"#.utf8))
-        for phase in ["start", "end"] {
+        for (phase, updatedAt) in [("start", 2.0), ("end", 3.0)] {
+            let changed = try JSONDecoder().decode(
+                OpenClawChatSessionEntry.self,
+                from: Data(#"{"key":"\#(Self.other)","model":"atlas","updatedAt":\#(updatedAt)\#(fields)}"#.utf8))
             await model.handleTransportEvent(.sessionsChanged(.init(
                 sessionKey: Self.other, reason: "lifecycle", phase: phase, runId: "run", session: changed)))?.value
+            #expect(model.sessions.first { $0.key == Self.other }?.updatedAt == updatedAt)
         }
 
         let read = "5 \(Self.open)"
         #expect(await gateway.requests == ["50 all"] + (isHelper ? [read, read] : []))
         #expect((model.activityChildrenRequest != helpers) == isHelper)
-        #expect(model.sessions.first { $0.key == Self.other }?.updatedAt == 2)
     }
 
     @Test(arguments: [
-        (other, #","label":"Renamed""#, false),
-        (other, #","archived":true"#, true),
-        ("agent:main:unlisted", "", true),
+        (other, #""kind":"direct","sessionId":"s","label":"Renamed""#, "null", false),
+        (other, #""kind":"direct","sessionId":"s","archived":true"#, "null", true),
+        (other, #""label":"Renamed""#, "null", true),
+        (other, #""kind":"direct","sessionId":"s""#, #""\#(other)""#, true),
+        ("agent:main:unlisted", #""kind":"direct","sessionId":"s""#, "null", true),
     ])
-    func `a change to another chat reads the list only when a chat comes or goes`(
-        key: String, fields: String, readsList: Bool) async throws
+    func `a change to another chat reads the list only when its row is not the whole change`(
+        key: String, fields: String, parentOfOpen: String, readsList: Bool) async throws
     {
         let (model, gateway) = try self.model([
-            Self.row(Self.open, model: "atlas"),
+            JSONDecoder().decode(
+                OpenClawChatSessionEntry.self,
+                from: Data(#"{"key":"\#(Self.open)","model":"atlas","parentSessionKey":\#(parentOfOpen)}"#.utf8)),
             Self.row(Self.other, model: "atlas"),
         ])
         await model.fetchSessions(limit: 50)
         let changed = try JSONDecoder().decode(
             OpenClawChatSessionEntry.self,
-            from: Data(#"{"key":"\#(key)","kind":"direct","sessionId":"s","updatedAt":2,"model":"atlas"\#(fields)}"#
-                .utf8))
+            from: Data(#"{"key":"\#(key)","updatedAt":2,"model":"atlas",\#(fields)}"#.utf8))
         await model.handleTransportEvent(.sessionsChanged(.init(
             sessionKey: key, reason: "patch", session: changed)))?.value
         for _ in 0..<10000 where await gateway.requests.count < 2 {
