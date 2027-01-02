@@ -48,7 +48,7 @@ export function prepareRestartCompletionCustody(
       owed.push(child);
     }
   }
-  let reading: { runId?: string; turn: Promise<unknown> } | undefined;
+  const readingTurns = new Map<string | undefined, Promise<unknown>>();
   const goOn = (child: SubagentRunRecord) => {
     if (
       !signal.aborted &&
@@ -61,14 +61,15 @@ export function prepareRestartCompletionCustody(
   return {
     assertCurrent,
     holdReadBy: (runId: string | undefined, turn: Promise<unknown>) => {
-      reading = { runId, turn };
+      readingTurns.set(runId, turn);
     },
     resume: () => {
       signal.throwIfAborted();
       for (const child of owed) {
         const readBy = subagentRuns.get(child.runId)?.delivery?.readByRunId;
-        if (readBy && readBy === reading?.runId) {
-          void Promise.allSettled([reading.turn]).then(() => goOn(child));
+        const turn = readBy && readingTurns.get(readBy);
+        if (turn) {
+          void Promise.allSettled([turn]).then(() => goOn(child));
         } else {
           goOn(child);
         }
