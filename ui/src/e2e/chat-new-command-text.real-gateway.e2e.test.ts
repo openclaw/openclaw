@@ -326,8 +326,11 @@ suite.define(() => {
                 const image = new Blob([new Uint8Array(png)], { type: "image/png" });
                 await navigator.clipboard.write([new ClipboardItem({ "image/png": image })]);
                 const [item] = await navigator.clipboard.read();
-                const pasted = await item.getType("image/png");
-                return [...new Uint8Array(await pasted.arrayBuffer())];
+                if (!item) {
+                  throw new Error("Clipboard did not retain the screenshot");
+                }
+                const screenshot = await item.getType("image/png");
+                return [...new Uint8Array(await screenshot.arrayBuffer())];
               },
               [...later],
             );
