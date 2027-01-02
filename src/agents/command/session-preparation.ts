@@ -101,12 +101,18 @@ export async function prepareEmbeddedSessionState(params: {
 
   assertAgentRunLifecycleGenerationCurrent(params.lifecycleGeneration);
   if (params.sessionKey || params.suppressVisibleSessionEffects) {
+    const source = params.opts.inputProvenance;
     registerAgentRunContext(params.runId, {
       ...(params.sessionKey ? { sessionKey: params.sessionKey, sessionId: params.sessionId } : {}),
       agentId: params.sessionAgentId,
       lifecycleGeneration: params.lifecycleGeneration,
       verboseLevel: resolvedVerboseLevel,
       wakeSource: readHiddenWakeSource(params.opts.inputProvenance),
+      ...(params.opts.senderIsOwner === false &&
+      source?.sourceTool === "sessions_send" &&
+      source.jobId
+        ? { cronReport: { jobId: source.jobId, runId: source.runId } }
+        : {}),
       isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
       ...(privateConversationWork ? { projectSessionMessages: false } : {}),
       projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,

@@ -15,6 +15,7 @@ import type { CronDelivery } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { readCronReport } from "../../infra/agent-run-registry.automation.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../../infra/exec-approvals-core.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import {
@@ -124,19 +125,31 @@ function assertCronSelfRemoveScope(
   params: Record<string, unknown>,
 ) {
   const selfRemoveOnlyJobId = readCronSelfRemoveOnlyJobId(opts);
-  if (!selfRemoveOnlyJobId || action === "status" || action === "list") {
+  const report = readCronReport(opts?.runId);
+  if (!selfRemoveOnlyJobId || (!report && (action === "status" || action === "list"))) {
     return;
   }
   const invocationAction = ["next_check", "scratch_get", "scratch_set", "record_result"].includes(
     action,
   );
-  if (invocationAction || ["get", "remove", "runs"].includes(action)) {
+  if (
+    report
+      ? !report.withdrawn && action === "remove"
+      : invocationAction || ["get", "remove", "runs"].includes(action)
+  ) {
+    if (report && params.id === undefined) {
+      params.jobId ??= selfRemoveOnlyJobId;
+    }
     const id = readToolStringParam(params, "jobId") ?? readToolStringParam(params, "id");
     if (id === selfRemoveOnlyJobId || (invocationAction && !id)) {
       return;
     }
   }
-  throw new Error(CRON_SELF_REMOVE_SCOPE_ERROR);
+  throw new Error(
+    report && !report.withdrawn
+      ? "This turn allows only remove, and only for the automation that sent the message. No ID is needed."
+      : CRON_SELF_REMOVE_SCOPE_ERROR,
+  );
 }
 
 export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
@@ -303,7 +316,7 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
         const readTarget = async (id: string) => {
           if (
             !getGatewayToolCallerIdentity()?.sessionKey ||
-            readCronSelfRemoveOnlyJobId(opts) === id
+            (readCronSelfRemoveOnlyJobId(opts) === id && !readCronReport(opts?.runId))
           ) {
             return undefined;
           }
