@@ -1,6 +1,31 @@
 {
   "cases": [
     {
+      "id": "unpinned-openai",
+      "source": {
+        "talk": {
+          "realtime": {
+            "provider": "openai",
+            "mode": "realtime"
+          }
+        }
+      },
+      "config": {
+        "talk": {
+          "realtime": {
+            "provider": "openai",
+            "mode": "realtime"
+          }
+        },
+        "clientHints": {
+          "realtime": {
+            "modelSource": "gateway"
+          }
+        }
+      },
+      "realtime": true
+    },
+    {
       "id": "subscription",
       "source": {
         "talk": {

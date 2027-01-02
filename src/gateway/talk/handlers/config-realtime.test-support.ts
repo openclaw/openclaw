@@ -70,7 +70,6 @@ export function defineRealtimeConfigProjectionTests(
     expect(response.config?.clientHints).toEqual({
       realtime: {
         modelSource: "gateway",
-        gatewayRelaySupported: false,
       },
     });
   });
