@@ -104,9 +104,6 @@ export async function handleDiscordMessageSendAction(ctx: DiscordMessagingAction
         if (asVoice) {
           throw new Error("Discord components cannot be sent as voice messages.");
         }
-        if (embeds?.length) {
-          throw new Error("Discord components cannot include embeds.");
-        }
         const normalizedContent = content?.trim() ? content : undefined;
         const payload = componentSpec.text
           ? componentSpec
