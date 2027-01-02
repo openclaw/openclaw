@@ -1,4 +1,6 @@
 import { normalizeEnvVarKey } from "../../infra/host-env-security.js";
+import { omitGatewayAgentCliPath } from "../../infra/openclaw-cli-shim.js";
+import { normalizePathPrepend } from "../../infra/path-prepend.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 
 export { shellEscape };
@@ -7,8 +9,16 @@ export function buildRemoteCommand(argv: string[]): string {
   return argv.map(shellEscape).join(" ");
 }
 
-export function remoteExecEnvironment(env: Record<string, string>) {
-  for (const [key, value] of Object.entries(env)) {
+export function remoteExecEnvironment(env: Record<string, string>, pathPrepend?: string[]) {
+  const prefixes = omitGatewayAgentCliPath(normalizePathPrepend(pathPrepend));
+  const exportedEnv =
+    prefixes.length > 0 || (Boolean(pathPrepend?.length) && Object.hasOwn(env, "PATH"))
+      ? {
+          ...env,
+          PATH: normalizePathPrepend([...prefixes, ...(env.PATH ?? "").split(":")]).join(":"),
+        }
+      : env;
+  for (const [key, value] of Object.entries(exportedEnv)) {
     if (normalizeEnvVarKey(key, { portable: true }) !== key) {
       throw new Error(
         `Invalid sandbox environment variable name ${JSON.stringify(key)}; use a POSIX variable name.`,
@@ -21,7 +31,10 @@ export function remoteExecEnvironment(env: Record<string, string>) {
     }
   }
 
-  return Object.entries(env).map(([key, value]) => `export ${key}=${shellEscape(value)}`);
+  return Object.entries(exportedEnv).map(([key, value]) => {
+    const inheritedPath = key === "PATH" && !Object.hasOwn(env, "PATH") ? '"${PATH:+:$PATH}"' : "";
+    return `export ${key}=${shellEscape(value)}${inheritedPath}`;
+  });
 }
 
 type ExecCommandQuoteState = "plain" | "single" | "double";

@@ -5,8 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
+import {
+  clearGatewayAgentCliShim,
+  mergeGatewayAgentCliPath,
+  prepareGatewayAgentCliShim,
+} from "../../infra/openclaw-cli-shim.js";
 import { spawnCommand } from "../../process/exec.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { resolvePreparedExecEnvironment } from "../bash-tools.exec-request-preparation.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
@@ -28,7 +34,10 @@ import { admitSandboxSkillRuntime, canRunReleasedSkill } from "./skill-runtime.j
 type RemoteShellUploadParams = Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0];
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  clearGatewayAgentCliShim();
+  vi.unstubAllEnvs();
+});
 
 function sandboxConfig(workspaceRoot: string, scope?: "session") {
   const sandbox = {
@@ -756,6 +765,78 @@ const sessionFor = (
     buildCommand: ({ remoteCommand }) => ({ argv: argv(remoteCommand), env, cwd: root }),
   });
 
+it
+  .runIf(process.platform !== "win32")
+  .each(["default", "prefix", "override", "per-call", "automatic-override", "automatic-per-call"])(
+  "resolves remote commands with the SSH %s PATH",
+  async (mode) => {
+    const root = await fs.realpath(tempDirs.make("remote-exec-path-"));
+    const workspace = path.join(root, "source");
+    const bin = path.join(root, "remote bin");
+    await fs.mkdir(workspace);
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, "remote-command"), '#!/bin/sh\nprintf "remote\\n"\n', {
+      mode: 0o755,
+    });
+    const remotePath = bin + ":/usr/bin:/bin";
+    const cfg = sandboxConfig(path.join(root, "remote"));
+    const override = `/usr/bin: ${bin} :/bin::/usr/bin`;
+    const automaticOnly = mode.startsWith("automatic-");
+    const perCall = mode.endsWith("per-call");
+    const explicitPath = mode === "override" || perCall || automaticOnly;
+    if (explicitPath) {
+      cfg.docker.env = { PATH: perCall ? "/usr/bin:/bin" : override };
+    }
+    if (automaticOnly) {
+      vi.stubEnv("OPENCLAW_STATE_DIR", root);
+      await prepareGatewayAgentCliShim();
+    }
+    const backend = await createBackend(
+      workspace,
+      async () => sessionFor(root, undefined, { PATH: remotePath }),
+      { cfg, skillsWorkspaceDir: undefined },
+    );
+    const prefix = explicitPath ? path.join(root, "addons") : bin;
+    const pathPrepend = automaticOnly
+      ? (mergeGatewayAgentCliPath() ?? [])
+      : mode === "default"
+        ? []
+        : [prefix];
+    const command = 'set -e; remote-command; printf "%s\\n" "$PATH"';
+    const { env } = resolvePreparedExecEnvironment({
+      execParams: { command, ...(perCall ? { env: { PATH: override } } : {}) },
+      host: "sandbox",
+      defaultPathPrepend: pathPrepend,
+      warnings: [],
+      sandbox: {
+        backendId: backend.id,
+        containerName: backend.runtimeId,
+        containerWorkdir: backend.workdir,
+        workspaceDir: workspace,
+        env: backend.env,
+      },
+    });
+    const prepared = await backend.buildExecSpec({ command, env, pathPrepend, usePty: false });
+    try {
+      const result = await spawnCommand(prepared.argv, {
+        baseEnv: prepared.env,
+        cwd: prepared.cwd,
+      });
+      const expectedPath = explicitPath
+        ? `${automaticOnly ? "" : prefix + ":"}/usr/bin:${bin}:/bin`
+        : (mode === "prefix" ? bin + ":" : "") + remotePath;
+      expect(result.stdout).toBe("remote\n" + expectedPath);
+    } finally {
+      await backend.finalizeExec?.({
+        token: prepared.finalizeToken,
+        status: "completed",
+        exitCode: 0,
+        timedOut: false,
+      });
+    }
+  },
+);
+
 it.runIf(process.platform === "linux" || process.platform === "darwin").each([false, true])(
   "checks SSH helpers in the seeded workspace without uploading skills (exec prefix=%s)",
   async (configured) => {
@@ -777,7 +858,7 @@ it.runIf(process.platform === "linux" || process.platform === "darwin").each([fa
     const upload = vi.spyOn(session, "uploadDirectory");
     const runCommand = vi.spyOn(session, "runCommand");
     const cfg = sandboxConfig(path.join(root, "remote"));
-    cfg.docker.env = { PATH: root, CHECK_ENV: "ssh-exec" };
+    cfg.docker.env = { ...(configured ? { PATH: root } : {}), CHECK_ENV: "ssh-exec" };
     const createSession = vi
       .fn<() => Promise<RemoteShellSandboxSession>>()
       .mockResolvedValueOnce(bootstrap)

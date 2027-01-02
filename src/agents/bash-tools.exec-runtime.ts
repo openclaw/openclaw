@@ -572,6 +572,7 @@ export async function runExecProcess({
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
         command: execCommand,
+        pathPrepend: opts.pathPrepend,
         workdir: opts.containerWorkdir ?? opts.sandbox.containerWorkdir,
         env: cleanup?.env ?? shellRuntimeEnv,
         usePty: opts.usePty,
