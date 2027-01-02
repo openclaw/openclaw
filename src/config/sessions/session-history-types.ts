@@ -202,6 +202,7 @@ export type SessionConversationBinding = Pick<
 >;
 
 export type ChatHistoryMessageParams = ChatHistoryPageParams & {
+  expectedReadWindow?: TranscriptReadWindow;
   sessionId: string;
   messageId: string;
 };

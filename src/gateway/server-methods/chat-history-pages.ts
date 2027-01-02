@@ -61,6 +61,7 @@ export async function readChatHistoryMessageById(input: ChatHistoryMessageParams
     const readers = memory ? createSessionActorTranscriptReader(memory) : sessionTranscriptReaders;
     const result = await readers.readSessionMessageByIdAsync(scope, captured.messageId, {
       allowResetArchiveFallback: true,
+      expectedReadWindow: captured.expectedReadWindow,
       historyVisibility: { sessionStartedAt: captured.entry?.sessionStartedAt },
     });
     memory?.assertCurrent();

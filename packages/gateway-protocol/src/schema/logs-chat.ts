@@ -348,18 +348,33 @@ export const ChatToolTitlesResultSchema = closedObject({
 });
 export type ChatToolTitlesResult = Static<typeof ChatToolTitlesResultSchema>;
 
+const TranscriptReadWindowSchema = closedObject({
+  source: Type.Optional(NonEmptyString),
+  latestResetRawSeq: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  anchor: Type.Optional(
+    closedObject({
+      rawSeq: Type.Integer({ minimum: 0 }),
+      seq: Type.Integer({ minimum: 1 }),
+    }),
+  ),
+});
+
 export const ChatMessageGetParamsSchema = closedObject({
   sessionKey: NonEmptyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   messageId: NonEmptyString,
   maxChars: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_MESSAGE_MAX_CHARS })),
+  expectedReadWindow: Type.Optional(TranscriptReadWindowSchema),
 });
 
 export const ChatMessageGetResultSchema = closedObject({
   ok: Type.Boolean(),
   message: Type.Optional(Type.Unknown()),
-  unavailableReason: Type.Optional(stringLiteralUnion(["not_found", "oversized", "not_visible"])),
+  readWindow: Type.Optional(TranscriptReadWindowSchema),
+  unavailableReason: Type.Optional(
+    stringLiteralUnion(["not_found", "oversized", "not_visible", "window_reset"]),
+  ),
 });
 export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 

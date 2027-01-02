@@ -332,6 +332,34 @@ describe("memory actor history", () => {
     });
     expect(after.windowReset).toBeUndefined();
     expect(after.messages).toContainEqual(expect.objectContaining({ content: "Current" }));
+    expect(
+      await read("by-id", {
+        messageId: "current",
+        options: { expectedReadWindow: current.readWindow },
+      }),
+    ).toMatchObject({
+      found: true,
+      readWindow: current.readWindow,
+      message: { content: "Current" },
+    });
+    for (const messageId of ["new-answer", "old-user"]) {
+      expect(
+        await read("by-id", { messageId, options: { expectedReadWindow: current.readWindow } }),
+      ).toMatchObject({ found: false });
+    }
+    const staleWindow = { ...current.readWindow, source: "replaced", latestResetRawSeq: null };
+    expect(
+      await read("by-id", {
+        messageId: "current",
+        options: { expectedReadWindow: staleWindow },
+      }),
+    ).toEqual({ found: false, oversized: false, windowReset: true });
+    const staleBatch = await read("by-ids", {
+      batch: { messageIds: ["current"], options: { expectedReadWindow: staleWindow } },
+    });
+    expect([...staleBatch.groups()].flat()).toEqual([
+      { found: false, oversized: false, windowReset: true },
+    ]);
   });
 
   it("sizes pages before copying and makes progress past oversized history", async () => {

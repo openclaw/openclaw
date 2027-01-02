@@ -29,9 +29,8 @@ type ConversationWindow = {
   restarted?: boolean;
   complete?: boolean;
   exhausted?: boolean;
-  exhaustedOffset?: number;
   refusedOffset?: number;
-  truncatedCount?: number;
+  piece?: { snapshot: object; end: number; cursor: string };
   released?: boolean;
   hasMessages?: boolean;
 };
@@ -40,7 +39,6 @@ type PublicationMetadata = {
   recoverOnly?: true;
   through?: number;
   listedAt?: number;
-  truncatedCount?: number;
   partialBefore?: number;
   coveredFrom?: number;
 };
@@ -114,7 +112,6 @@ export class ConversationScribeWork {
   private readonly writing = new Set<string>();
   private learned = 0;
   private refreshed = 0;
-  private truncated = 0;
   private planned = false;
   private remaining?: number;
   private snapshot?: {
@@ -424,10 +421,7 @@ export class ConversationScribeWork {
       if (!outstanding(window) || (!reset && error)) {
         return;
       }
-      const exhaustedAtOffset =
-        !reset && typeof data.offset === "number" && data.offset === window.exhaustedOffset;
-      window.exhaustedOffset = undefined;
-      if (reset || data.offset === 0) {
+      if (reset || (data.offset === 0 && (!read?.piece || read.piece.start === 0))) {
         window.complete = false;
         window.through =
           window.cursor?.partialBefore !== undefined || this.needsWiderCoverage(window.cursor)
@@ -446,7 +440,7 @@ export class ConversationScribeWork {
           window.restarted = true;
         }
         window.hasMessages = false;
-        window.truncatedCount = undefined;
+        window.piece = undefined;
       }
       if (reset || !Array.isArray(data.messages)) {
         return;
@@ -455,16 +449,28 @@ export class ConversationScribeWork {
         return;
       }
       window.refusedOffset = undefined;
-      let truncated = false;
       if (
         data.contentTruncated === true ||
         (data.truncated === true && data.contentTruncated !== false)
       ) {
-        if (!exhaustedAtOffset) {
-          window.state = "incomplete";
+        window.state = "incomplete";
+        return;
+      }
+      const piece = read?.piece;
+      if (piece) {
+        if (piece.start === 0) {
+          window.piece = undefined;
+        }
+        if (
+          piece.start !== (window.piece?.end ?? 0) ||
+          (window.piece && piece.snapshot !== window.piece.snapshot) ||
+          piece.end <= piece.start ||
+          piece.end > piece.total
+        ) {
           return;
         }
-        truncated = true;
+      } else if (window.piece) {
+        return;
       }
       const activity = read?.activity;
       if (
@@ -491,6 +497,13 @@ export class ConversationScribeWork {
       if (this.refusedRead === data.sessionKey) {
         this.refusedRead = undefined;
       }
+      if (piece && piece.end < piece.total) {
+        if (piece.cursor) {
+          window.piece = { snapshot: piece.snapshot, end: piece.end, cursor: piece.cursor };
+        }
+        return;
+      }
+      window.piece = undefined;
       if (
         data.hasMore === true &&
         typeof data.nextOffset === "number" &&
@@ -502,9 +515,6 @@ export class ConversationScribeWork {
         window.complete = true;
       } else {
         return;
-      }
-      if (truncated) {
-        window.truncatedCount = (window.truncatedCount ?? 0) + 1;
       }
       if (read?.bounded === true && this.defaultAfter !== undefined) {
         if (
@@ -560,9 +570,6 @@ export class ConversationScribeWork {
         this.published++;
         if (!data.alreadyPublished) {
           this.learned++;
-          if (window.truncatedCount) {
-            this.truncated += window.truncatedCount;
-          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -589,6 +596,7 @@ export class ConversationScribeWork {
         scan: this.inventoryScan,
         history: window.history,
         restarted: window.restarted,
+        probing: window.probing,
         activity: validActivity(activity) ? activity : null,
       });
     }
@@ -626,7 +634,8 @@ export class ConversationScribeWork {
   recoveryExhausted(key: string, offset: number) {
     const window = this.windows.get(key);
     if (window && outstanding(window) && offset === (window.nextOffset ?? 0)) {
-      window.exhaustedOffset = offset;
+      window.state = "incomplete";
+      window.exhausted = true;
     }
   }
 
@@ -839,6 +848,12 @@ export class ConversationScribeWork {
       ) {
         throw error;
       }
+      if (window.piece) {
+        throw new Error(
+          `${error.message} Continue sessions_history with messageCursor: ${JSON.stringify(window.piece.cursor)} and conversationOnly: true.`,
+          { cause: error },
+        );
+      }
       const offset = window.nextOffset ?? 0;
       this.refusedRead = key;
       if (window.refusedOffset === offset) {
@@ -880,10 +895,7 @@ export class ConversationScribeWork {
       window?.coveredFrom ??
       (!this.needsWiderCoverage(window?.cursor) ? window?.cursor?.coveredFrom : undefined);
     const verified =
-      this.trackingBatch &&
-      window?.complete &&
-      window.oldestThrough !== undefined &&
-      !window.truncatedCount;
+      this.trackingBatch && window?.complete && window.oldestThrough !== undefined && !window.piece;
     if (
       !partial &&
       window?.state === "published" &&
@@ -901,6 +913,7 @@ export class ConversationScribeWork {
         (this.batch > 0 && this.published >= this.batch) ||
         window?.released ||
         window?.state !== "pending" ||
+        window.piece !== undefined ||
         window.complete ||
         window.nextOffset === undefined ||
         !window.hasMessages ||
@@ -929,6 +942,7 @@ export class ConversationScribeWork {
       (this.batch > 0 && this.published >= this.batch) ||
       window?.released ||
       window?.state !== "pending" ||
+      window.piece !== undefined ||
       !window.complete ||
       window.through === undefined ||
       (window.through !== through && !verified)
@@ -937,11 +951,10 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    if (window.through !== through || window.truncatedCount || effectiveCoveredFrom !== undefined) {
+    if (window.through !== through || effectiveCoveredFrom !== undefined) {
       return {
         ...(window.through !== through ? { through: window.through } : {}),
         ...(window.updatedAt !== undefined ? { listedAt: window.updatedAt } : {}),
-        ...(window.truncatedCount ? { truncatedCount: window.truncatedCount } : {}),
         ...(effectiveCoveredFrom !== undefined ? { coveredFrom: effectiveCoveredFrom } : {}),
       };
     }
@@ -1001,8 +1014,7 @@ export class ConversationScribeWork {
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
-    const truncated = this.truncated ? `, ${this.truncated} truncated` : "";
-    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${truncated}${scope}`;
+    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
     const progress = learningProgress.getStore();
     if (progress) {
       Object.assign(progress, {
@@ -1060,7 +1072,9 @@ export class ConversationScribeWork {
         if (window.released || window.state !== "pending") {
           continue;
         }
-        if (window.through === undefined || !window.complete) {
+        if (window.piece) {
+          hint = `Continue sessions_history for ${JSON.stringify(key)} with messageCursor: ${JSON.stringify(window.piece.cursor)} and conversationOnly: true before saving any lessons from this message.`;
+        } else if (window.through === undefined || !window.complete) {
           hint =
             "Call sessions_history on the next unread planned source: " +
             JSON.stringify(key) +

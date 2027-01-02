@@ -380,6 +380,16 @@ export function readSessionActorMemoryProjection(
         selection.kind === "by-id"
           ? { messageIds: [selection.messageId], options: selection.options }
           : selection.batch;
+      const readWindow = options?.expectedReadWindow;
+      if (change(readWindow)) {
+        const result = { found: false, oversized: false, windowReset: true };
+        return selection.kind === "by-id"
+          ? result
+          : new MemoryHistoryBatch(
+              messageIds.map(() => result),
+              readMemoryVisibilityInputs(navigation, new Set()),
+            );
+      }
       const remaining = new Set(messageIds);
       const matches = new Map<string, ReadSessionMessageByIdResult>();
       let currentIndex = 0;
@@ -405,7 +415,11 @@ export function readSessionActorMemoryProjection(
         if (typeof id !== "string" || !remaining.delete(id)) {
           continue;
         }
-        if (current || (closed && !options?.currentOnly)) {
+        if (
+          readWindow
+            ? current && readWindow.anchor && seq <= readWindow.anchor.seq
+            : current || (closed && !options?.currentOnly)
+        ) {
           const serializedBytes = row.serializedBytes - 1;
           matches.set(
             id,
@@ -432,7 +446,10 @@ export function readSessionActorMemoryProjection(
           break;
         }
       }
-      const lookup = (id: string) => matches.get(id) ?? { found: false, oversized: false };
+      const lookup = (id: string) => ({
+        ...(matches.get(id) ?? { found: false, oversized: false }),
+        ...(readWindow ? { readWindow } : {}),
+      });
       if (selection.kind === "by-id") {
         return lookup(selection.messageId);
       }

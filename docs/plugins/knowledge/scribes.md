@@ -101,13 +101,13 @@ memories** to copy them too.
 
 ### Scribe progress
 
-Scribes remember what they have read, so later runs skip it. A mail thread
-or Notion page is read again only when it changes.
-Keep the original and numbered **Learn from conversations** checkpoint notes
-active. Archiving them can make chat history appear unread again.
+Scribes skip unchanged sources. Chat learning saves only fully read messages,
+delivering long messages in pieces. Unavailable text stays incomplete while other
+chats continue. Retries do not duplicate saved lessons.
 
-Other scribes that import an older checkpoint note into private store progress
-no longer need that note after import.
+Keep original and numbered **Learn from conversations** checkpoint notes active;
+archiving them can make history appear unread. Other scribes no longer need
+checkpoint notes after importing their progress.
 
 ### The Granola plugin
 

@@ -2089,6 +2089,10 @@
               "minimum": 1,
               "type": "integer"
             },
+            "messageCursor": {
+              "description": "Continue an unfinished learning message with the returned cursor; omit other pagination fields.",
+              "type": "string"
+            },
             "messageId": {
               "description": "Anchor message ID.",
               "minLength": 1,

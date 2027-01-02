@@ -98,7 +98,13 @@ owner's time zone).
    A page's `through` includes empty rows omitted from `messages`. Count it
    toward the newest read timestamp, even if the page has no text. Continue
    through empty pages and save `lessons: []` if only empty rows were read.
-   Follow each returned `nextOffset` until `hasMore: false` or the saved
+   When `messageCursor` is returned, continue with that cursor, the same
+   `sessionKey` and `conversationOnly: true`, without other pagination fields.
+   These are consecutive pieces of one message, not separate messages. Read all
+   pieces before saving any lessons from it. Only the final piece advances the
+   history offset and `through`. An interruption rereads the unfinished message;
+   keep already-published lessons and checkpoints unchanged.
+   Otherwise follow each returned `nextOffset` until `hasMore: false` or the saved
    checkpoint is reached. Never compute an offset from the number of visible
    messages or use an anchored read as proof that the whole window was read.
    Tool/noise filtering is intentional.
@@ -110,12 +116,12 @@ owner's time zone).
    Replace only the incomplete page. For scheduled batches, return to `limit: 200`
    at the next offset and on the next chat. The 80 KiB result budget still applies:
    reducing the count again cannot recover an oversized placeholder or clipped text.
-   After that targeted `limit: 1`, `maxChars: 64000` retry at the affected offset
-   still returns an oversized placeholder or clipped text, continue paging the
-   remaining offsets for that conversation so normal messages can be learned and
-   the checkpoint can advance with a recorded truncation note. If an offset fails
-   without that retry, leave the source's checkpoint unchanged, count it as
-   incomplete, and continue with the next pending source.
+   If that targeted retry still returns an oversized placeholder or clipped text,
+   leave the source's checkpoint unchanged, count it as incomplete, and continue
+   with the next pending source. Never treat exhausted retries as a complete read.
+   If the reader reports a changed transcript, discard that chat's earlier pages,
+   evidence and unsaved lessons and follow its restart instruction. Preserve
+   visibility, redaction and refusals; never use another reader to bypass them.
    If this key's entry in `previousCursors` has `recoverBoundary: true` and the
    complete read returns only the message at its saved `through` timestamp,
    call `knowledge_finish_conversation` with that `sessionKey`, the same `through`
@@ -123,15 +129,11 @@ owner's time zone).
    learn from that message again. Go directly to step 5. The cursor alone
    is not enough: skip a history with neither messages nor a page `through`.
    Make required corrections and subject-page updates only after the entire new
-   window is readable (aside from single-message offsets already retried at
-   `limit: 1`, `maxChars: 64000`). Never advance past an unretried gap or
-   unresolved write.
+   window is readable. Never advance past unread text or an unresolved write.
 4. **Publish the window.** Call `knowledge_finish_conversation` with the exact
    listed `sessionKey`, `through` (the last processed message timestamp in
-   milliseconds, not the session activity time), and `lessons`. A complete walk
-   that advanced past an exhausted `limit: 1`, `maxChars: 64000` offset still
-   calls `knowledge_finish_conversation` so readable messages publish and the
-   checkpoint records the truncation count. Each lesson
+   milliseconds, not the session activity time), and `lessons`. Every message
+   in the window must be completely read, including all its pieces. Each lesson
    has its exact supporting `excerpt`, claim `kind` and `text`; include its
    subject and dates when known. No new lessons after reading means an empty
    array. Never call it for an unread or missing source. A source whose complete

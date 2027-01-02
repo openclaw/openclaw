@@ -3,6 +3,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "../config/sessions/session-accessor.sqlite-active-events-read.js";
 import {
   resolveLogicalMessagePosition,
+  resolveHistoryReadWindowChange,
+  resolveVisibleHistoryProjection,
   resolveVisibleHistoryEventCount,
 } from "../config/sessions/session-accessor.sqlite-history-projection.js";
 import {
@@ -306,12 +308,13 @@ export async function filterSessionMessageHistoryVisibility(
       visibility.sessionStartedAt,
     ).includes(result.message)
   ) {
-    return { found: false, oversized: false, historyHidden: true };
+    return { found: false, oversized: false, historyHidden: true, readWindow: result.readWindow };
   }
   if (result.oversized) {
     return {
       found: true,
       oversized: true,
+      readWindow: result.readWindow,
       ...(result.seq === undefined ? {} : { seq: result.seq }),
     };
   }
@@ -357,7 +360,7 @@ export async function filterSessionMessageHistoryVisibility(
       (message) => readChatHistoryMessageId(message) === messageId,
     );
     if (!projectedMessage) {
-      return { found: false, oversized: false, historyHidden: true };
+      return { found: false, oversized: false, historyHidden: true, readWindow: result.readWindow };
     }
     return { ...result, message: projectedMessage };
   }
@@ -373,7 +376,7 @@ export async function filterSessionMessageHistoryVisibility(
     );
     return message
       ? { ...result, message }
-      : { found: false, oversized: false, historyHidden: true };
+      : { found: false, oversized: false, historyHidden: true, readWindow: result.readWindow };
   }
   return result;
 }
@@ -401,12 +404,35 @@ function readExactGroup(
   projection: CurrentTranscriptProjection,
   select: ExactHistoryRead,
   start: number,
-  visibility: SessionTranscriptMessageByIdOptions["historyVisibility"],
+  options: SessionTranscriptMessageByIdOptions,
+  remaining: number,
 ): ReadSessionMessageByIdResult[] {
+  const readWindow = options.expectedReadWindow;
+  if (
+    readWindow &&
+    resolveHistoryReadWindowChange(
+      projection,
+      resolveVisibleHistoryProjection(projection),
+      readWindow,
+    )
+  ) {
+    return Array.from({ length: remaining }, () => ({
+      found: false,
+      oversized: false,
+      windowReset: true,
+    }));
+  }
+  const visibility = options.historyVisibility;
   const results: ReadSessionMessageByIdResult[] = [];
   for (const event of select(projection, start)) {
-    if (!event) {
-      results.push({ found: false, oversized: false });
+    if (
+      !event ||
+      (readWindow &&
+        (!readWindow.anchor ||
+          event.seq > readWindow.anchor.seq ||
+          (readWindow.latestResetRawSeq !== null && event.eventSeq < readWindow.latestResetRawSeq)))
+    ) {
+      results.push({ found: false, oversized: false, ...(readWindow ? { readWindow } : {}) });
       continue;
     }
     const result: ReadSessionMessageByIdResult = {
@@ -414,6 +440,7 @@ function readExactGroup(
       message: sqliteMessageEventWithSeq(event),
       oversized: false,
       seq: event.seq,
+      ...(readWindow ? { readWindow } : {}),
     };
     if (visibility) {
       result.historyContext = event.preceding
@@ -594,12 +621,16 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
                 )
             : undefined,
         );
-        return readExactGroup(projection, select, start, visibility);
+        return readExactGroup(projection, select, start, options, messageIds.length - start);
       });
       if (!group) {
         for (const id of messageIds.slice(start)) {
           missing.push(id);
-          results.push({ found: false, oversized: false });
+          results.push({
+            found: false,
+            oversized: false,
+            ...(options.expectedReadWindow ? { windowReset: true } : {}),
+          });
         }
         break;
       }
@@ -611,11 +642,15 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
         results.push(await project(result, id));
       }
     }
-    if (options.allowResetArchiveFallback && !options.currentOnly && missing.length) {
+    const archiveIds = options.expectedReadWindow
+      ? messageIds.filter((_, index) => results[index]?.windowReset)
+      : missing;
+    if (options.allowResetArchiveFallback && !options.currentOnly && archiveIds.length) {
       const archived = await archivedTranscriptReader(target).readByIds(
-        missing,
+        archiveIds,
         visibility,
         project,
+        options.expectedReadWindow,
       );
       for (const [index, id] of messageIds.entries()) {
         const original = archived.get(id);

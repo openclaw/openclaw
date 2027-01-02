@@ -29,7 +29,11 @@ import { readChatHistoryPageKernel } from "./chat-history-page-kernel.js";
 import { prepareChatHistoryResponsePage } from "./chat-history-response-page.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import * as claudeSource from "./cli-session-history.claude-snapshot.js";
-import { prepareCliSessionHistoryReader, type CliHistoryReaders } from "./cli-session-history.js";
+import {
+  prepareCliSessionHistoryReader,
+  readChatHistoryMessageFromReaders,
+  type CliHistoryReaders,
+} from "./cli-session-history.js";
 import { claudeUser, cliMeta, withClaudeProjectsDir } from "./cli-session-history.test-support.js";
 import { createReadonlySessionHistoryReader } from "./session-history-readonly-reader.js";
 import { readChatHistoryMessageId, readChatHistoryMessageSeq } from "./session-history-tail.js";
@@ -628,6 +632,42 @@ it.each(modes)("reads each original indexed CLI turn once (%s)", async (mode) =>
     expect(work.publicationWindow(key, count)).toEqual(
       mode === "silent tail" ? { through: 7, listedAt: 8 } : 7,
     );
+  });
+});
+
+it("binds exact CLI and local messages to the merged retained window", async () => {
+  await withPagingHistory("cli-exact-window", async (fixture) => {
+    const { scope, entry, readers, filePath } = fixture;
+    await fixture.setEvents([local("local", null, "Local", 0, "user")]);
+    await fs.writeFile(filePath, native("imported", "Imported", 1, "user"));
+    const params = historyParams({ scope, entry }, fixture.homeDir);
+    await fixture.owner.run(fixture.target.database, async () => {
+      const expectedReadWindow = expectDefined(
+        (await readNativePage(params, readers)).readWindow,
+        "merged window",
+      );
+      const get = (messageId: string) =>
+        readChatHistoryMessageFromReaders(
+          {
+            ...params,
+            sessionId: scope.sessionId,
+            messageId,
+            expectedReadWindow,
+          },
+          readers,
+        );
+      await fs.appendFile(filePath, "\n" + native("later", "Later", 2, "user"));
+      for (const id of ["local", "imported"]) {
+        expect(await get(id)).toMatchObject({ found: true, readWindow: expectedReadWindow });
+      }
+      expect(await get("later")).toMatchObject({ found: false });
+      await fs.writeFile(filePath, native("imported", "Replacement", 1, "user"));
+      for (const id of ["local", "imported"]) {
+        const result = await get(id);
+        expect(result).toMatchObject({ found: false, windowReset: true });
+        expect(result.message).toBeUndefined();
+      }
+    });
   });
 });
 

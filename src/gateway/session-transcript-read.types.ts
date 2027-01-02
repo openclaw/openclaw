@@ -41,7 +41,10 @@ export type ReadSessionMessagesAsyncOptions =
 export type SessionTranscriptMessageByIdOptions = (
   | { currentOnly?: false; maxBytes?: never }
   | { currentOnly: true; maxBytes: number }
-) & { historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean } };
+) & {
+  expectedReadWindow?: TranscriptReadWindow;
+  historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean };
+};
 
 export type SessionTranscriptMessageBatch = {
   messageIds: readonly string[];
@@ -72,6 +75,8 @@ export type ReadSessionMessagesResult = {
 };
 
 export type ReadSessionMessageByIdResult = {
+  readWindow?: TranscriptReadWindow;
+  windowReset?: boolean;
   historyHidden?: true;
   historyContext?: { precedingMessage?: unknown; transcriptPath?: string; displaySource?: string };
   message?: unknown;
