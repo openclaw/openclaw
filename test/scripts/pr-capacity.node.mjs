@@ -386,7 +386,7 @@ function harness(entries, number = entries.at(-1).pr.number, action = "opened") 
           });
         },
         getBranch: async ({ branch }) =>
-          data({ name: branch, protection: { enabled: h.classicProtection } }),
+          data({ name: branch, protected: true, protection: { enabled: h.classicProtection } }),
         getCollaboratorPermissionLevel: async () =>
           data({ permission: "read", role_name: "read", user: author }),
         listCommitStatusesForRef: async ({ ref }) =>
@@ -4796,10 +4796,15 @@ describe("protected contributor capacity", () => {
     }
   });
 
-  for (const visibility of ["absent", "hidden-null", "denied", "unknown"]) {
+  for (const visibility of ["absent", "unprotected-omitted", "hidden-null", "denied", "unknown"]) {
     it(`distinguishes absent classic policy from unreadable policy: ${visibility}`, async () => {
       const h = harness(inventory(21, 1));
       h.classicProtection = visibility === "unknown" ? undefined : visibility !== "absent";
+      if (visibility === "unprotected-omitted") {
+        h.github.rest.repos.getBranch = async ({ branch }) => ({
+          data: { name: branch, protected: false, protection: {} },
+        });
+      }
       const read = h.github.graphql;
       h.github.graphql = async (query, vars) => {
         if (vars.branch) {
@@ -4813,86 +4818,115 @@ describe("protected contributor capacity", () => {
         }
         return read(query, vars);
       };
-      assert.equal((await h.read()).status, visibility === "absent" ? "admit" : "reconcile");
+      assert.equal(
+        (await h.read()).status,
+        ["absent", "unprotected-omitted"].includes(visibility) ? "admit" : "reconcile",
+      );
       await h.run();
       assert.deepEqual(closed(h), []);
     });
   }
 
-  it("includes classic branch requirements and rechecks them before admission", async () => {
-    const h = harness(inventory(21, 1));
-    h.classicProtection = true;
-    const read = h.github.graphql;
-    let rule = {
-      requiresConversationResolution: false,
-      requiresCommitSignatures: false,
-      requiresDeployments: false,
-      requiresStatusChecks: true,
-      requiresStrictStatusChecks: false,
-      requiredStatusChecks: [{ context: "classic-check", app: { databaseId: 15368 } }],
-    };
-    h.github.graphql = async (query, vars) =>
-      vars.branch
-        ? {
-            rateLimit: { remaining: 5000, cost: 1 },
-            repository: { ref: { branchProtectionRule: rule } },
-          }
-        : read(query, vars);
-    assert.equal((await h.read()).status, "reconcile");
-    const check = {
-      ...h.state.get(1).runs[0],
-      id: 905,
-      name: "classic-check",
-      conclusion: "failure",
-    };
-    h.state.get(1).runs.push(check);
-    assert.equal((await h.read()).status, "restrict");
-    check.conclusion = "success";
-    assert.equal((await h.read()).status, "admit");
-    h.state.get(1).runs[0].conclusion = "failure";
-    assert.equal((await h.read()).status, "restrict");
-    h.state.get(1).runs[0].conclusion = "success";
-    rule.requiresDeployments = true;
-    assert.equal((await h.read()).status, "reconcile");
-    rule.requiresDeployments = false;
-    rule.requiresCommitSignatures = true;
-    assert.equal((await h.read()).status, "reconcile");
-    rule.requiresCommitSignatures = false;
-    const classicRule = rule;
-    rule = {
-      requiresConversationResolution: false,
-      requiresCommitSignatures: false,
-      requiresDeployments: true,
-      requiresStatusChecks: false,
-      requiredStatusChecks: null,
-    };
-    assert.equal((await h.read()).status, "reconcile");
-    rule.requiresDeployments = false;
-    rule.requiresCommitSignatures = true;
-    assert.equal((await h.read()).status, "reconcile");
-    rule.requiresCommitSignatures = false;
-    assert.equal((await h.read()).status, "admit");
-    rule = classicRule;
-    let reads = 0;
-    h.github.graphql = async (query, vars) => {
-      if (vars.branch && ++reads === 2) {
-        rule = {
-          ...rule,
-          requiredStatusChecks: [
-            ...rule.requiredStatusChecks,
-            { context: "new-classic", app: null },
-          ],
-        };
+  for (const enabled of [true, undefined]) {
+    it(`includes classic branch requirements with enabled=${enabled} and rechecks admission`, async () => {
+      const h = harness(inventory(21, 1));
+      h.classicProtection = true;
+      const getBranch = h.github.rest.repos.getBranch;
+      h.github.rest.repos.getBranch = async (params) => {
+        const response = await getBranch(params);
+        if (enabled === undefined) {
+          delete response.data.protection.enabled;
+        }
+        return response;
+      };
+      const read = h.github.graphql;
+      let rule = {
+        requiresConversationResolution: false,
+        requiresCommitSignatures: false,
+        requiresDeployments: false,
+        requiresStatusChecks: true,
+        requiresStrictStatusChecks: false,
+        requiredStatusChecks: [{ context: "classic-check", app: { databaseId: 15368 } }],
+      };
+      h.github.graphql = async (query, vars) =>
+        vars.branch
+          ? {
+              rateLimit: { remaining: 5000, cost: 1 },
+              repository: { ref: { branchProtectionRule: rule } },
+            }
+          : read(query, vars);
+      assert.equal((await h.read()).status, "reconcile");
+      const check = {
+        ...h.state.get(1).runs[0],
+        id: 905,
+        name: "classic-check",
+        conclusion: "failure",
+      };
+      h.state.get(1).runs.push(check);
+      assert.equal((await h.read()).status, "restrict");
+      check.conclusion = "success";
+      assert.equal((await h.read()).status, "admit");
+      const validBranch = h.github.rest.repos.getBranch;
+      for (const branch of [
+        null,
+        {},
+        { name: "other", protected: true },
+        { name: "main", protected: "yes" },
+        { name: "main", protected: true, protection: { enabled: "yes" } },
+        { name: "main", protected: true, protection: { enabled: null } },
+      ]) {
+        h.github.rest.repos.getBranch = async () => ({ data: branch });
+        assert.equal((await h.read()).status, "reconcile");
+        await h.run();
+        assert.equal(h.writes.length, 0);
       }
-      return vars.branch
-        ? {
-            rateLimit: { remaining: 5000, cost: 1 },
-            repository: { ref: { branchProtectionRule: rule } },
-          }
-        : read(query, vars);
-    };
-    assert.equal((await h.read()).status, "reconcile");
-  });
+      h.github.rest.repos.getBranch = validBranch;
+      assert.equal((await h.read()).status, "admit");
+      h.state.get(1).runs[0].conclusion = "failure";
+      assert.equal((await h.read()).status, "restrict");
+      h.state.get(1).runs[0].conclusion = "success";
+      rule.requiresDeployments = true;
+      assert.equal((await h.read()).status, "reconcile");
+      rule.requiresDeployments = false;
+      rule.requiresCommitSignatures = true;
+      assert.equal((await h.read()).status, "reconcile");
+      rule.requiresCommitSignatures = false;
+      const classicRule = rule;
+      rule = {
+        requiresConversationResolution: false,
+        requiresCommitSignatures: false,
+        requiresDeployments: true,
+        requiresStatusChecks: false,
+        requiredStatusChecks: null,
+      };
+      assert.equal((await h.read()).status, "reconcile");
+      rule.requiresDeployments = false;
+      rule.requiresCommitSignatures = true;
+      assert.equal((await h.read()).status, "reconcile");
+      rule.requiresCommitSignatures = false;
+      assert.equal((await h.read()).status, "admit");
+      rule = classicRule;
+      let reads = 0;
+      h.github.graphql = async (query, vars) => {
+        if (vars.branch && ++reads === 2) {
+          rule = {
+            ...rule,
+            requiredStatusChecks: [
+              ...rule.requiredStatusChecks,
+              { context: "new-classic", app: null },
+            ],
+          };
+        }
+        return vars.branch
+          ? {
+              rateLimit: { remaining: 5000, cost: 1 },
+              repository: { ref: { branchProtectionRule: rule } },
+            }
+          : read(query, vars);
+      };
+      assert.equal((await h.read()).status, "reconcile");
+    });
+  }
 
   for (const incomplete of [
     null,

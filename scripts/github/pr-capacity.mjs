@@ -563,11 +563,15 @@ async function requiredCapacityChecks(io, github, checksGithub, branch) {
     { branch },
     "checks",
   );
-  if (branchInfo.name !== branch || typeof branchInfo.protection?.enabled !== "boolean") {
+  const classicEnabled =
+    branchInfo?.protection?.enabled === undefined
+      ? branchInfo?.protected
+      : branchInfo.protection.enabled;
+  if (branchInfo?.name !== branch || typeof classicEnabled !== "boolean") {
     throw new Error("Classic branch-protection visibility is unknown");
   }
   let classic = null;
-  if (branchInfo.protection.enabled) {
+  if (classicEnabled) {
     const response = await io.graphql(
       `query($owner:String!,$repo:String!,$branch:String!){rateLimit{remaining resetAt cost} repository(owner:$owner,name:$repo){ref(qualifiedName:$branch){branchProtectionRule{requiresCommitSignatures requiresConversationResolution requiresDeployments requiresStatusChecks requiresStrictStatusChecks requiredStatusChecks{context app{databaseId}}}}}}`,
       { branch: `refs/heads/${branch}` },
