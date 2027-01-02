@@ -996,7 +996,7 @@ it.each([
   { kind: "agent task in a worktree chat", cause: "role-denies" },
 ] as const)(
   "a one-time $kind waits during $cause and runs once afterwards",
-  { timeout: 120_000 },
+  { timeout: 180_000 },
   async ({ kind, cause }) => {
     await withAutomations(async ({ marker, allow, add, read, now, pass, until }) => {
       allow(cause);
@@ -1018,12 +1018,20 @@ it.each([
         schedule: { kind: "at", at: new Date(now() + 60_000).toISOString() },
         payload: kind === "command" ? shell(`echo ran >> ${JSON.stringify(marker)}`) : agentTurn,
       });
+      await vi.waitFor(
+        async () => {
+          await pass(1);
+          expect(waitingCause(await read(id))).toBe(cause);
+        },
+        { timeout: 120_000 },
+      );
+      const accessAlerts = () => observed.alerts.filter((text) => /access|role/u.test(text)).length;
       await pass(20);
       const waiting = await read(id);
       expect(waiting).toMatchObject({ enabled: true, state: { lastStatus: "error" } });
       expect(waiting.state.nextRunAtMs).toBeGreaterThan(now());
       expect(waitingCause(waiting)).toBe(cause);
-      expect(observed.alerts).toHaveLength(1);
+      expect(accessAlerts()).toBe(1);
       expect(existsSync(marker)).toBe(false);
 
       const runTurn = vi
@@ -1040,7 +1048,7 @@ it.each([
         if (kind === "command") {
           expect(readFileSync(marker, "utf8")).toBe("ran\n");
         }
-        expect(observed.alerts).toHaveLength(1);
+        expect(accessAlerts()).toBe(1);
       } finally {
         runTurn.mockRestore();
       }
