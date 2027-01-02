@@ -12,6 +12,7 @@ import {
   OPENAI_GPT_6_ASTRA_MODEL_IDS,
   OPENAI_GPT_6_ASTRA_PROFILE_CLASS,
 } from "../extensions/openai/model-route-contract.ts";
+import { MODEL_PROFILE_PROMPT_BUDGET_BYTES } from "../src/agents/system-prompt-manifest.ts";
 import {
   resolvePluginRuntimeFormat,
   toPackageRuntimeEntry,
@@ -1225,14 +1226,19 @@ function resolvePluginLeaf(profile, prepared, association) {
 /**
  * @param {import("agentprofiles").AgentProfileV2Chat["prompt"]} prompt
  * @param {boolean} allowed
+ * @param {string} profileId
  */
-function inlineChatInstructions(prompt, allowed) {
+function inlineChatInstructions(prompt, allowed, profileId) {
   if (!allowed || prompt === undefined) {
     return undefined;
   }
   const text = prompt?.instructions?.text;
   if (typeof text !== "string" || !text.trim()) {
-    throw new Error("Expected non-empty inline chat instructions");
+    throw new Error(`Expected non-empty inline chat instructions: ${profileId}`);
+  }
+  const limit = MODEL_PROFILE_PROMPT_BUDGET_BYTES.instructions;
+  if (Buffer.byteLength(text) > limit) {
+    throw new Error(`Chat instructions exceed ${limit} UTF-8 bytes: ${profileId}`);
   }
   return { prompt: { instructions: { text } } };
 }
@@ -1248,6 +1254,7 @@ function checkDirectChatDefault(resolved, path, value, defaults, inlineInstructi
   const instructions = inlineChatInstructions(
     resolved.common?.behavior?.chat?.prompt,
     inlineInstructions,
+    resolved.profileId,
   );
   const chat = { defaults, ...instructions };
   const paths = instructions ? [path, "/behavior/chat/prompt/instructions"] : [path];
@@ -1462,7 +1469,7 @@ function checkHostChatSource(profile, exportStem, inlineInstructions) {
   } else {
     chat = {
       defaults: { reasoning: { level: defaults?.reasoning?.level } },
-      ...inlineChatInstructions(prompt, inlineInstructions),
+      ...inlineChatInstructions(prompt, inlineInstructions, resourceId(profile)),
     };
   }
   const parent = exportStem === "OPENAI_GPT5" ? "openclaw/gpt-5" : "openclaw/base";

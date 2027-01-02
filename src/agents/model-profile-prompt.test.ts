@@ -52,21 +52,33 @@ function resolveAuthoredPrompt(prompt: Record<string, unknown>) {
 
 describe("model profile prompt projection", () => {
   it.each([
-    ["anthropic", "claude-opus-5-5", "anthropic-opus-5-5", "medium", "Wait for the tool result"],
+    [
+      "anthropic",
+      "claude-opus-5-5",
+      "anthropic-opus-5-5",
+      "medium",
+      "Wait for the tool result before using it in another call.",
+    ],
     [
       "google",
       "gemini-3.8-flash",
       "google-gemini-3-8-flash",
       "medium",
-      "Pass arrays and objects directly",
+      "Pass native arrays and objects where the schema requires them; keep string fields as strings.",
     ],
-    ["qwen", "qwen3.8-max", "qwen-3-8-max", "xhigh", "Use the native tool call"],
+    [
+      "qwen",
+      "qwen3.8-max",
+      "qwen-3-8-max",
+      "xhigh",
+      "Use the native tool call, not a text imitation.",
+    ],
     [
       "qwen-token-plan",
       "qwen3.8-max",
       "qwen-token-plan-qwen-3-8-max",
       "xhigh",
-      "Use the native tool call",
+      "Use the native tool call, not a text imitation.",
     ],
   ])(
     "renders the %s/%s tool guidance once without changing reasoning",
@@ -84,6 +96,7 @@ describe("model profile prompt projection", () => {
         toolNames: ["exec"],
         promptContribution: prompt.contribution,
       });
+      expect(prompt.contribution?.stablePrefix).toBe(phrase);
       expect(rendered.split(phrase)).toHaveLength(2);
     },
   );

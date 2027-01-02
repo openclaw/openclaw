@@ -17,4 +17,4 @@ spec:
             level: medium
         prompt:
           instructions:
-            text: "Pass arrays and objects directly, not as JSON strings."
+            text: "Pass native arrays and objects where the schema requires them; keep string fields as strings."

@@ -405,6 +405,26 @@ it.each([
   },
 );
 
+it.each([
+  "extensions/anthropic/model-profiles/opus-5-5.yml",
+  "extensions/google/model-profiles/gemini-3-8-flash.yml",
+])("checks the inclusive UTF-8 instruction budget for %s", async (source) => {
+  files.clear();
+  const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
+  const setText = (text: string) => {
+    const chat = { ...profile.spec.common?.behavior?.chat, prompt: { instructions: { text } } };
+    put(source, { ...profile, spec: { ...profile.spec, common: { behavior: { chat } } } });
+  };
+  const limit = "é".repeat(4096);
+  setText(limit);
+  const outputs = await generateModelProfileModules();
+  expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(limit);
+  setText(`${limit}x`);
+  await expect(generateModelProfileModules()).rejects.toThrow(
+    `Chat instructions exceed 8192 UTF-8 bytes: openclaw/${profile.metadata.name}`,
+  );
+});
+
 it("omits source citations from the compiled profile inventory", async () => {
   files.clear();
   const outputs = await generateModelProfileModules();
