@@ -3,6 +3,7 @@ import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
+import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
 import {
@@ -361,4 +362,37 @@ it("omits incognito-only section metadata and counts while preserving existing e
     "pinned",
   ]);
   expect(JSON.stringify(admitted)).not.toContain("private");
+});
+
+it("keeps a moved-only expanded parent placement-aware after a snapshot restore", () => {
+  const parent = projectSidebarSession({
+    key: "agent:main:reading",
+    childSessions: [],
+    sidebarMoves: { added: ["agent:main:paint"], removed: [] },
+  });
+  expect(parent.hasSidebarMoves).toBe(true);
+  const saved = parse({ pinnedSessions: structuredClone(snapshotSessions([parent])) });
+  expect(saved).not.toBeNull();
+  const restored = restoreSnapshotSession(saved!.pinnedSessions[0]!);
+  const moved = new Set<string>();
+  new SidebarSessionProjection().childSessionParents(
+    [restored],
+    {
+      sidebarAgentsMode: "chip",
+      expandedAgentId: () => "main",
+      sidebarRouteSelection: () => ({ highlightedKey: undefined }),
+      sessionData: {
+        childSessionRowsByParent: {},
+        loadedChildSessionKeys: new Set<string>(),
+        loadingChildSessionKeys: new Set<string>(),
+        childSessionErrorsByParent: new Map<string, string>(),
+      },
+      isSessionChildrenExpanded: () => true,
+      mainSessionRow: () => null,
+      getSessionNavigationState: () => undefined,
+      projectHomeSession: () => ({ childLoadParentKeys: [] }),
+    } as never,
+    moved,
+  );
+  expect([...moved]).toEqual(["agent:main:reading"]);
 });

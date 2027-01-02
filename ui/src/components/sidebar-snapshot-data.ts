@@ -76,6 +76,7 @@ const sessionFields = {
   archived: optionalBoolean,
   snoozedUntil: optionalNumber,
   isChild: json.boolean,
+  hasSidebarMoves: optionalBoolean,
   category: optionalText,
   boardFace: json.optional(json.enumeration(["chat", "dashboard"])),
   incognito: json.optional(json.literal(false)),

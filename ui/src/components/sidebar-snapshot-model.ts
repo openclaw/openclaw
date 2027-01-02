@@ -105,6 +105,7 @@ export function snapshotSessions(
         color: row.color,
         pinned: row.pinned,
         isChild: row.isChild,
+        hasSidebarMoves: row.hasSidebarMoves || undefined,
         category: row.category,
         archived: row.archived,
         snoozedUntil: row.snoozedUntil,
