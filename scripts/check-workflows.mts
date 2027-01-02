@@ -436,14 +436,25 @@ function runActionlint(
 
 type PreCommitRunner = { command: string; args: string[] };
 
-function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined {
+function installedPreCommit(
+  env: NodeJS.ProcessEnv,
+  stock?: HookCache["tool"],
+): PreCommitRunner | undefined {
   return [
     { command: "pre-commit", args: [] },
     { command: "python3", args: ["-m", "pre_commit"] },
-  ].find(
-    ({ command, args }) =>
-      spawnSync(command, [...args, "--version"], { env, stdio: "ignore" }).status === 0,
-  );
+  ].find(({ command, args }) => {
+    const result = spawnSync(command, [...args, "--version"], {
+      env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    // A warm store can outlive the runner. Only the pinned actionlint hook requires pre-commit 3.
+    return (
+      result.status === 0 &&
+      (stock !== "actionlint" || Number(/^pre-commit (\d+)\./mu.exec(result.stdout)?.[1]) >= 3)
+    );
+  });
 }
 
 function bootstrapPreCommit(
@@ -570,7 +581,7 @@ function installedStockRunner(plan: StockPlan, env: NodeJS.ProcessEnv, warmOnly 
   if (warmOnly && !inherited) {
     return undefined;
   }
-  const runner = installedPreCommit(env);
+  const runner = installedPreCommit(env, plan.tool);
   return runner && { runner, inherited };
 }
 

@@ -518,8 +518,9 @@ bytes. A wrong version or a failed scan stops the command.
 
 If a pre-commit store is group-writable, the checker won't run actionlint
 directly from it. When Go can't build the pin and a matching installation exists,
-an installed pre-commit can still use its own store, including with a cold
-prek installation. The same applies to a stock zizmor fallback. The runner
+pre-commit 3 or later can still use its own store, even with a cold prek
+installation. [The pinned actionlint hook](https://raw.githubusercontent.com/rhysd/actionlint/011a6d15e749bb3f2d771eed9c7aa0e7e3e10ee7/.pre-commit-hooks.yaml)
+requires version 3.0.0 or later. Stock zizmor has no such minimum. The runner
 receives a config containing only the selected pinned scanner, so unrelated
 hook updates don't require a download. Use a store you trust, just as when
 running pre-commit yourself.

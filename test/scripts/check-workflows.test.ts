@@ -313,7 +313,7 @@ describe("check-workflows", () => {
       }
       if (!acquire && store !== "installed-private-no-runner") {
         writeCommand(bin, "pre-commit", [
-          'if [ "$1" = "--version" ]; then exit 0; fi',
+          'if [ "$1" = "--version" ]; then echo "pre-commit 4.7.0"; exit 0; fi',
           'if [ -n "$RETAINED" ] && [ "$PRE_COMMIT_HOME" = "$RETAINED" ]; then echo retained >> calls; exit 13; fi',
           "echo fallback >> calls",
         ]);
@@ -473,7 +473,7 @@ describe("check-workflows", () => {
       }
       writeCommand(bin, "node", ["exit 0"]);
       writeCommand(bin, "pre-commit", [
-        'if [ "$1" = --version ]; then exit 0; fi',
+        'if [ "$1" = --version ]; then echo "pre-commit 4.7.0"; exit 0; fi',
         'test "$1 $2 $4 $5" = "run --config actionlint --files" || exit 21',
         'test "$#" -gt 5 || exit 22',
         'line="$*"',
@@ -497,21 +497,59 @@ describe("check-workflows", () => {
   );
 
   it.skipIf(process.platform === "win32").each([
-    { runner: "pre-commit", tool: "actionlint", explicit: false, local: false, status: 0 },
-    { runner: "python3", tool: "actionlint", explicit: true, local: true, status: 13 },
-    { runner: "pre-commit", tool: "zizmor", explicit: true, local: false, status: 0 },
+    {
+      runner: "pre-commit",
+      tool: "actionlint",
+      explicit: false,
+      local: false,
+      version: "4.7.0",
+      status: 0,
+    },
+    {
+      runner: "python3",
+      tool: "actionlint",
+      explicit: true,
+      local: true,
+      version: "3.0.0",
+      status: 13,
+    },
+    {
+      runner: "pre-commit",
+      tool: "zizmor",
+      explicit: true,
+      local: false,
+      version: "2.21.0",
+      status: 0,
+    },
     {
       runner: "pre-commit",
       tool: "actionlint",
       explicit: true,
       local: true,
+      version: "4.7.0",
       status: 42,
       cloneOnly: true,
     },
+    {
+      runner: "pre-commit",
+      tool: "actionlint",
+      explicit: true,
+      local: true,
+      version: "2.21.0",
+      status: 42,
+    },
+    {
+      runner: "python3",
+      tool: "actionlint",
+      explicit: true,
+      local: true,
+      version: "2.21.0",
+      status: 42,
+    },
   ])(
-    "checks for an installed stock $tool before inheriting the $runner store (exit $status)",
+    "checks the stock $tool installation and $runner $version before inheriting its store (exit $status)",
     (scenario) => {
-      const { runner, tool, explicit, local, status } = scenario;
+      const { runner, tool, explicit, local, status, version } = scenario;
       const cloneOnly = "cloneOnly" in scenario && scenario.cloneOnly;
       const { temp, config } = workflowFixture();
       const base = realpathSync(temp);
@@ -558,7 +596,7 @@ describe("check-workflows", () => {
       }
       writeCommand(bin, runner, [
         ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
-        'if [ "$1" = --version ]; then exit 0; fi',
+        `if [ "$1" = --version ]; then echo "pre-commit ${version}"; exit 0; fi`,
         'test "$PRE_COMMIT_HOME" = "$ORIGINAL" || exit 23',
         'test "$1 $2 $4 $5 $6" = "run --config $TOOL --files .github/workflows/a.yaml" || exit 24',
         'echo "$3" > config-used',
@@ -589,7 +627,7 @@ describe("check-workflows", () => {
         },
       );
       expect(result.status, result.stderr).toBe(status);
-      if (cloneOnly) {
+      if (status === 42) {
         expect(readFileSync(path.join(base, "calls"), "utf8")).toBe("install\ncold\n");
         return;
       }
@@ -618,7 +656,7 @@ describe("check-workflows", () => {
     writeCommand(bin, command, [
       ...(command === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 22', "shift 2"] : []),
       'test -z "$SKIP$PREK_SKIP$PREK_BINARY" || exit 23',
-      'if [ "$1" = --version ]; then echo probe >> commands; exit 0; fi',
+      'if [ "$1" = --version ]; then echo probe >> commands; echo "pre-commit 3.0.0"; exit 0; fi',
       'test "$1 $2" = "run --config" && test -f "$3" && test -d "$PRE_COMMIT_HOME" || exit 24',
       "shift 3",
       'printf "%s\\n" "$@" >> commands',
@@ -3343,7 +3381,7 @@ describe("check-workflows", () => {
       writeCommand(bin, "node", ["echo post >> calls"]);
       writeCommand(bin, runner, [
         ...(runner === "python3" ? ['test "$1 $2" = "-m pre_commit" || exit 21', "shift 2"] : []),
-        'if [ "$1" = "--version" ]; then exit 0; fi',
+        'if [ "$1" = "--version" ]; then echo "pre-commit 4.7.0"; exit 0; fi',
         'test "$1 $2" = "run --config" && test -f "$3" || exit 22',
         'test "$5 $6" = "--files .github/workflows/a.yaml" && test "$#" = 6 || exit 23',
         'echo "$4" >> calls',
