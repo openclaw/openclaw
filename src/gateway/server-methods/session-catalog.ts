@@ -125,7 +125,7 @@ async function authorizeSessionCatalogThread(
     fallbackAgentId: agentId,
     hostId: request.hostId,
     list: async (listRequest) => {
-      listing ??= prepareSessionCatalogListing();
+      listing ??= prepareSessionCatalogListing(listRequest.hostIds);
       const listProvider = await listing;
       return listProvider(provider, { ...listRequest, agentId });
     },

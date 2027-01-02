@@ -1173,6 +1173,56 @@ describe("processGatewayAllowlist", () => {
     ).rejects.toThrow("exec denied: allowlist miss");
   });
 
+  it.skipIf(process.platform === "win32").each([true, false])(
+    "distinguishes a deferred verifier refusal from the same command output (refused=%s)",
+    async (refused) => {
+      const runtime = await vi.importActual<typeof import("./bash-tools.exec-runtime.js")>(
+        "./bash-tools.exec-runtime.js",
+      );
+      runExecProcessMock.mockImplementation(runtime.runExecProcess);
+      const supervisor = createProcessSupervisor();
+      startupCancellationMocks.spawn.mockImplementation(supervisor.spawn.bind(supervisor));
+      approvalDecisionMock.mockResolvedValueOnce("allow-once");
+      const observe = vi.fn();
+      const approvalFollowup = vi.fn<ExecApprovalFollowupFactory>(() => undefined);
+      try {
+        await runDetached({
+          command:
+            'echo "The Gateway shell changed or could not be verified. Check the installation and retry." >&2; exit 1',
+          shellBinding: {
+            config: { shell: "/bin/sh", args: ["-c"], commandTransport: "argv" },
+            revision: "unchanged",
+            assertCurrent: async () => {},
+            assertRequest: async () => {},
+            assertPinned: () => fs.statSync(refused ? "/bin/echo" : "/bin/sh", { bigint: true }),
+          },
+          admitShellDispatch: async () => observe,
+          approvalFollowup,
+        });
+        await waitForFollowup();
+        expect(startupCancellationMocks.spawn).toHaveBeenCalledOnce();
+        expect(observe).toHaveBeenCalledExactlyOnceWith(
+          refused ? { kind: "not-dispatched" } : { kind: "exited", exitCode: 1 },
+        );
+        expect(approvalFollowup).toHaveBeenCalledTimes(refused ? 0 : 1);
+        const text = requireSentFollowupText();
+        expect(text).toContain(refused ? "Exec not dispatched (gateway id=" : "code 1");
+        expect(text).toContain("retry");
+      } finally {
+        await supervisor.shutdown();
+      }
+    },
+  );
+
+  it("leaves a timed-out deferred command without a terminal receipt", async () => {
+    const observe = vi.fn();
+    mockApprovedDetachedExec({ ...completedOutcome(), exitCode: 1, timedOut: true });
+    await runDetached({ admitShellDispatch: async () => observe });
+    await waitForFollowup();
+    expect(observe).not.toHaveBeenCalled();
+    expect(requireSentFollowupText()).not.toContain("Exec not dispatched");
+  });
+
   it("keeps a completed detached outcome terminal when agent follow-up registration fails", async () => {
     const unhandledRejections = captureProcessUnhandledRejections();
     const outcome = completedOutcome("completed output");

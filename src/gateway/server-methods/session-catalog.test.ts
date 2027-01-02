@@ -408,12 +408,14 @@ describe("session catalog Gateway methods", () => {
       });
       const catalog = provider("claude", {
         audience: "gateway-operators",
-        list: async ({ cursors }) => {
+        list: async ({ cursors, hostIds }) => {
           paths.push(getShellPathFromLoginShell({ env: process.env, assertShell }));
           return [
-            cursors
-              ? catalogHost({ sessions: [catalogSession("visible")] })
-              : catalogHost({ nextCursor: "next" }),
+            catalogHost({
+              hostId: hostIds?.[0],
+              kind: hostIds?.[0]?.startsWith("node:") ? "node" : "gateway",
+              ...(cursors ? { sessions: [catalogSession("visible")] } : { nextCursor: "next" }),
+            }),
           ];
         },
       });
@@ -428,16 +430,15 @@ describe("session catalog Gateway methods", () => {
           },
         },
       };
-      const read = (threadId: string, scope = "operator.read") =>
-        call(
-          "sessions.catalog.read",
-          { catalogId: "claude", hostId: "gateway:local", threadId },
-          config,
-          {
-            connect: gatewayConnect([scope]),
-          },
-        );
-      await read("visible", "operator.admin");
+      const read = (threadId: string, hostId = "gateway:local", scope = "operator.read") =>
+        call("sessions.catalog.read", { catalogId: "claude", hostId, threadId }, config, {
+          connect: gatewayConnect([scope]),
+        });
+      await read("visible", "gateway:local", "operator.admin");
+      await read("visible", "node:paired");
+      expectRpcError(await read("hidden", "node:paired"), { code: ErrorCodes.FORBIDDEN });
+      expect(paths).toEqual([null, null, null, null]);
+      paths.length = 0;
       expect(hoisted.prepareShellPathFromLoginShell).not.toHaveBeenCalled();
       hoisted.prepareShellPathFromLoginShell
         .mockResolvedValueOnce(null)
@@ -447,9 +448,17 @@ describe("session catalog Gateway methods", () => {
       expect(assertShell).not.toHaveBeenCalled();
       expect(paths).toEqual([null, null, "/login", "/login"]);
       expectRpcError(await read("hidden"), { code: ErrorCodes.FORBIDDEN });
-      expect(catalog.read).toHaveBeenCalledTimes(3);
+      expect(catalog.read).toHaveBeenCalledTimes(4);
     },
   );
+
+  it("skips login discovery only for node-only catalog lists", async () => {
+    useCatalogs(provider("opencode"));
+    await listCatalogs({ hostIds: ["node:a", "node:b"] });
+    expect(hoisted.prepareShellPathFromLoginShell).not.toHaveBeenCalled();
+    await listCatalogs({ hostIds: ["node:a", "gateway"] });
+    expect(hoisted.prepareShellPathFromLoginShell).toHaveBeenCalledOnce();
+  });
 
   it("keeps differently ordered host filters distinct when sharing lists", async () => {
     const observedHostIds: Array<string[] | undefined> = [];

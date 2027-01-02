@@ -56,13 +56,18 @@ const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
 
-export async function prepareSessionCatalogListing(): Promise<typeof listSessionCatalogProvider> {
+export async function prepareSessionCatalogListing(
+  hostIds: readonly string[] | undefined,
+): Promise<typeof listSessionCatalogProvider> {
   let loginPath: string | null | GatewayShellError;
   try {
-    loginPath = await prepareShellPathFromLoginShell({
-      env: process.env,
-      prepareShell: prepareLoginShellCheck,
-    });
+    loginPath =
+      hostIds?.length && hostIds.every((id) => id.startsWith("node:"))
+        ? null
+        : await prepareShellPathFromLoginShell({
+            env: process.env,
+            prepareShell: prepareLoginShellCheck,
+          });
   } catch (error) {
     if (!(error instanceof GatewayShellError)) {
       throw error;
@@ -335,7 +340,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        const listProvider = await prepareSessionCatalogListing();
+        const listProvider = await prepareSessionCatalogListing(request.hostIds);
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {

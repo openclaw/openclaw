@@ -1024,6 +1024,7 @@ export async function processGatewayAllowlist(
         return;
       }
 
+      let shellRefused = false;
       let admitted:
         | { status: "started"; run: Awaited<ReturnType<typeof runExecProcess>> }
         | { status: "approval-state-write-failed" }
@@ -1066,6 +1067,9 @@ export async function processGatewayAllowlist(
               title: params.title,
               execCommand: approvalDecision.execCommandOverride,
               shellBinding: params.shellBinding,
+              settleShell: async (refused) => {
+                shellRefused = await refused;
+              },
               workdir: params.workdir,
               env: params.env,
               shellPathBaseline: params.shellPathBaseline,
@@ -1142,6 +1146,14 @@ export async function processGatewayAllowlist(
       const { run } = admitted;
 
       const outcome = await run.promise;
+      if (shellRefused) {
+        await recordOutcome?.({ kind: "not-dispatched" });
+        await sendExecApprovalFollowupResult(
+          followupTarget,
+          `Exec not dispatched (gateway id=${approvalId}, not-dispatched)\n${GatewayShellError.unverified().message}`,
+        );
+        return;
+      }
       if (!outcome.timedOut && isShellCleanupCertain(run.session) && hasObservedExit(outcome)) {
         await recordOutcome?.({ kind: "exited", exitCode: outcome.exitCode });
       }
