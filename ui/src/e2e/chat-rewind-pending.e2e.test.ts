@@ -8,12 +8,17 @@ import {
   navigateToControlUiSession,
 } from "../test-helpers/control-ui-e2e.ts";
 import {
+  FAKE_MEDIA_LAUNCH_OPTIONS,
+  installTalkBrowserFixtures,
+} from "./browser-talk-start-stop.fixtures.ts";
+import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
 } from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI chat rewind while the response is pending",
+  browserLaunchOptions: FAKE_MEDIA_LAUNCH_OPTIONS,
   startServerBeforeBrowser: true,
   unavailableMessage: (executablePath) => `Playwright Chromium is unavailable at ${executablePath}`,
 });
@@ -36,7 +41,11 @@ const isUncovered = (target: Locator) =>
 
 async function openChatWithHeldRewind(
   page: Page,
-  options: { maxPayload?: number; goal?: SessionGoal } = {},
+  options: {
+    maxPayload?: number;
+    goal?: SessionGoal;
+    methodResponses?: Record<string, unknown>;
+  } = {},
 ) {
   const prefix = [
     { role: "user", content: firstText, __openclaw: { id: "rewind-first", seq: 1 } },
@@ -58,6 +67,7 @@ async function openChatWithHeldRewind(
       },
     ],
     methodResponses: {
+      ...options.methodResponses,
       "sessions.list": {
         count: 1 + otherSessions.length,
         defaults: { contextTokens: null, model: "gpt-5.5", modelProvider: "openai" },
@@ -221,12 +231,19 @@ suite.define(() => {
     },
   );
 
-  it.each(["before", "after"] as const)(
-    "keeps the offer when the rewind finishes %s visiting three other chats",
-    async (finished) => {
+  it.each([
+    { finished: "before", draft: "N" },
+    { finished: "after", draft: "N" },
+    { finished: "away", draft: "" },
+    { finished: "after", draft: "" },
+  ])(
+    'keeps the message when the rewind finishes $finished visiting three other chats (draft "$draft")',
+    async ({ finished, draft }) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
         const chat = await openChatWithHeldRewind(page);
-        await chat.composer.fill("N");
+        if (draft) {
+          await chat.composer.fill(draft);
+        }
         if (finished === "before") {
           await chat.finish();
           await chat.offer.waitFor();
@@ -240,13 +257,18 @@ suite.define(() => {
           await expect.poll(() => chat.offer.count()).toBe(0);
         }
         await expect.poll(() => original!.evaluate((pane) => pane.isConnected)).toBe(false);
+        if (finished === "away") {
+          await chat.finish(false);
+        }
         await navigateToControlUiSession(page, rewoundSession);
-        await expect.poll(() => chat.composer.inputValue()).toBe("N");
+        await expect.poll(() => chat.composer.inputValue()).toBe(draft);
         if (finished === "after") {
           await chat.finish(false);
         }
         await chat.offer.click();
-        await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+        await expect
+          .poll(() => chat.composer.inputValue())
+          .toBe([draft, earlierText].filter(Boolean).join("\n\n"));
         await expect.poll(() => chat.images.count()).toBe(2);
       });
     },
@@ -375,6 +397,85 @@ suite.define(() => {
       await expect.poll(() => chat.composer.inputValue()).toBe("N");
       await chat.offer.click();
       await expect.poll(() => chat.composer.inputValue()).toBe(`N\n\n${earlierText}`);
+    });
+  });
+
+  it("holds the offer back while the conversation is archived", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const chat = await openChatWithHeldRewind(page);
+      await chat.composer.fill("N");
+      await chat.finish();
+      await chat.offer.waitFor();
+      const setArchived = async (archived: boolean) => {
+        const row = {
+          ...(await chat.gateway.getSessionRow(rewoundSession)),
+          archived,
+          updatedAt: archived ? 3 : 4,
+        };
+        await chat.gateway.setSessionsListResponse({ sessions: [row] });
+        await chat.gateway.emitGatewayEvent("sessions.changed", {
+          ...row,
+          agentId: "main",
+          sessionKey: rewoundSession,
+          reason: "patch",
+        });
+      };
+      const banner = page.locator(
+        'openclaw-chat-pane[aria-hidden="false"] .agent-chat__disabled-banner',
+      );
+      await setArchived(true);
+      await banner.waitFor();
+      await expect.poll(() => chat.offer.count()).toBe(0);
+      await setArchived(false);
+      await banner.waitFor({ state: "detached" });
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toContain(earlierText);
+      await expect.poll(() => chat.images.count()).toBe(2);
+    });
+  });
+
+  it("holds the offer back during dictation", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installTalkBrowserFixtures(page, "dictation");
+      const chat = await openChatWithHeldRewind(page, {
+        methodResponses: {
+          "talk.catalog": {
+            transcription: { ready: true, providers: [] },
+            realtime: { providers: [] },
+            speech: { providers: [] },
+            modes: [],
+            transports: [],
+            brains: [],
+          },
+          "talk.session.create": {
+            sessionId: "rewind-dictation",
+            transcriptionSessionId: "rewind-dictation",
+            audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
+          },
+        },
+      });
+      await chat.composer.fill("N");
+      await chat.finish();
+      await chat.offer.waitFor();
+      await page.getByRole("button", { name: "Dictation", exact: true }).click();
+      await chat.gateway.waitForRequest("talk.session.create");
+      await expect.poll(() => chat.offer.count()).toBe(0);
+      await page.getByRole("button", { name: "Stop and keep text", exact: true }).click();
+      await chat.gateway.emitGatewayEvent("talk.event", {
+        transcriptionSessionId: "rewind-dictation",
+        type: "transcript",
+        text: "spoken",
+        final: true,
+      });
+      await chat.gateway.emitGatewayEvent("talk.event", {
+        transcriptionSessionId: "rewind-dictation",
+        type: "close",
+        reason: "completed",
+      });
+      await expect.poll(() => chat.composer.inputValue()).toMatch(/^N\s+spoken$/);
+      await chat.offer.click();
+      await expect.poll(() => chat.composer.inputValue()).toMatch(/spoken\n\n/);
+      await expect.poll(() => chat.composer.inputValue()).toContain(earlierText);
     });
   });
 

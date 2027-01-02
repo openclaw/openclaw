@@ -609,7 +609,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       disabledReasonAction: catalogReason?.action,
       error: providerPaused ? state.pausedError : state.lastError,
       errorDetail: state.lastErrorDetail,
-      rewindNotice: this.readRewindNotice(state),
+      rewindNotice: this.readRewindNotice(state, composerAvailability.canCompose),
       diskSpace: placementComposer.diskSpace,
       workerRuntimeInstall: placementComposer.workerRuntimeInstall,
       runError:

@@ -693,16 +693,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     }
   }
 
-  protected readRewindNotice(state: ChatPageHost): ChatRewindNotice | undefined {
+  private canAddRewindToDraft(state: ChatPageHost): boolean {
+    return (
+      !state.chatGoalDraftMode &&
+      !getChatComposerState(this.presentationId).dictation?.locksComposer
+    );
+  }
+
+  protected readRewindNotice(
+    state: ChatPageHost,
+    canCompose: boolean,
+  ): ChatRewindNotice | undefined {
     const notice = rewindRecoveriesForPane(this.context, this.paneId).notice(state, (result) =>
       this.addRewindToDraft(result),
     );
-    return notice?.status === "kept" && state.chatGoalDraftMode ? undefined : notice;
+    const held = !canCompose || !this.canAddRewindToDraft(state);
+    return notice?.status === "kept" && held ? undefined : notice;
   }
 
   private addRewindToDraft(result: SessionsRewindResult): boolean {
     const state = this.state;
-    if (!state || state.chatGoalDraftMode) {
+    if (!state || !this.canAddRewindToDraft(state)) {
       return false;
     }
     const { draft, attachments, editorAttachmentsIncomplete } = restoreChatEditorDraft(result);

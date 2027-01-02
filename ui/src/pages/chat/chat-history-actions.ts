@@ -113,6 +113,7 @@ type RewindChatHistoryState = ChatHistoryHost &
   Parameters<typeof persistChatComposerState>[0] &
   Parameters<typeof scheduleChatScroll>[0] & {
     handleChatDraftChange: (next: string, mentions?: ChatState["chatMentions"]) => void;
+    canRestoreComposer?: () => boolean;
     sessions: Pick<SessionCapability, "rewind">;
   };
 
@@ -258,7 +259,12 @@ export async function rewindChatHistory(
       finishChange(history);
       await Promise.all([history, refreshChatBranches(state)]);
     };
-    if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
+    if (
+      state.canRestoreComposer?.() === false ||
+      !connectionIsCurrent() ||
+      !ownsComposer() ||
+      readComposer() !== composerSignature
+    ) {
       if (editorText || result.editorAttachments?.length || result.editorAttachmentsIncomplete) {
         onRewound?.(result);
       }
