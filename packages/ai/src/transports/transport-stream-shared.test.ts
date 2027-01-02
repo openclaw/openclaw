@@ -5,6 +5,7 @@ import { makeStallingStream } from "../providers/provider-stream.test-support.js
 import { projectProviderError } from "../utils/provider-error.js";
 import { linkProviderFailure } from "../utils/provider-failure.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-internal.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import {
   assignTransportErrorDetails,
   failTransportStream,
@@ -83,6 +84,17 @@ it.each(["error", "data"] as const)(
     expect(JSON.stringify(logWarn.mock.calls)).not.toMatch(/PRIVATE (?:OUTPUT|PROMPT|CAUSE)/u);
   },
 );
+
+it("does not log a local prompt-cache prewarm refusal as a provider failure", () => {
+  const logWarn = vi.fn();
+  configureAiTransportHost({ ...initialHost, isLogEnabled: () => true, logWarn });
+  const output = createOpenAIResponsesAssistantOutput(model);
+
+  assignTransportErrorDetails(output, promptCachePrewarmRefusal("budget thinking"));
+
+  expect(logWarn).not.toHaveBeenCalled();
+  expect(output.stopReason).toBe("error");
+});
 
 it("does not collect log-only failure labels when warnings are disabled", () => {
   const name = vi.fn(() => "Error");
