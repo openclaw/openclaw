@@ -96,6 +96,7 @@ function qrEncoder(env) {
       continue;
     }
   }
+  return undefined;
 }
 
 export function ownerLogin(env, terminal = process.stderr) {
