@@ -227,7 +227,9 @@ it.each([
       requestParams.runId,
       {
         operationalRunInstance: requesterAuthority.operationalRunInstance,
-        ...(route.handedOver ? {} : { questionRequester: requester }),
+        questionRequester: route.handedOver
+          ? { agentId: "main", sessionKey: "agent:main:sender" }
+          : requester,
       },
       { sessionKey: requestParams.sessionKey, sessionId: f.entry.sessionId, agentId: "main" },
     );
