@@ -657,7 +657,8 @@ it.each([true, false])(
       "Plain helper",
     );
     const rawSessionKey = "agent:main:upgrade";
-    const backend = { ...guest("existing"), id: "fixture-mirror" };
+    const runShellCommand = vi.fn<SandboxBackendHandle["runShellCommand"]>();
+    const backend = { ...guest("existing"), id: "fixture-mirror", runShellCommand };
     const config: OpenClawConfig = {
       ...f.config,
       agents: {
@@ -712,7 +713,7 @@ it.each([true, false])(
       expect(current?.sourceRevision).toBe(f.revision);
       expect(await fs.readFile(current!.readPath, "utf8")).toContain("'/usr/bin/node'");
       expect(await fs.readFile(helper)).toEqual(original);
-      expect(backend.runShellCommand).not.toHaveBeenCalled();
+      expect(runShellCommand).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
     }
