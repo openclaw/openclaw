@@ -10,6 +10,7 @@ import {
 } from "./diagnostic-events.js";
 import { runGitReadOperation } from "./git-read-cache.js";
 import type { GitReadOperations } from "./git-read-operations.js";
+import type { GitWorkerOperations } from "./git-worker-contract.js";
 import { runGitWorkerOperation } from "./git-worker.js";
 
 vi.mock("./git-worker.js", () => ({ runGitWorkerOperation: vi.fn() }));
@@ -71,7 +72,7 @@ function contextRead(root: string) {
   return { type: "checkout.context" as const, input: { root } };
 }
 
-function workerCalls(type: keyof GitReadOperations) {
+function workerCalls(type: keyof GitWorkerOperations) {
   return vi.mocked(runGitWorkerOperation).mock.calls.filter(([command]) => command.type === type);
 }
 
@@ -931,6 +932,22 @@ describe("typed Git read ownership", () => {
     await expect(runGitReadOperation(operation)).resolves.toEqual(fresh);
   });
 
+  it("shares the branch comparison between two folders of one checkout unless GIT_DIR is relative", async () => {
+    const operation = (sourceCwd: string) => ({
+      type: "pull-request.branch-facts" as const,
+      input: { root: "/shared-comparison-checkout", sourceCwd, branch: "feature", mergedHeads: [] },
+    });
+    await runGitReadOperation(operation("/shared-comparison-checkout/packages/web"));
+    await runGitReadOperation(operation("/shared-comparison-checkout/packages/docs"));
+    expect(workerCalls("pull-request.branch-facts")).toHaveLength(2);
+    expect(workerCalls("pull-request.branch-comparison")).toHaveLength(1);
+
+    vi.stubEnv("GIT_DIR", ".git/modules/checkout");
+    await runGitReadOperation(operation("/shared-comparison-checkout/packages/web"));
+    await runGitReadOperation(operation("/shared-comparison-checkout/packages/docs"));
+    expect(workerCalls("pull-request.branch-comparison")).toHaveLength(3);
+    vi.unstubAllEnvs();
+  });
   it.each(["checkout.diff", "checkout.revision"] as const)(
     "one cancelled subscriber cannot terminate a peer's %s operation",
     async (phase) => {

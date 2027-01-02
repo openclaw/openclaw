@@ -14,6 +14,7 @@ import {
   readGitBranchTrackingRemotes,
   readGitRefs,
 } from "../infra/git-root.js";
+import { untrackedListing } from "../infra/git-untracked-listing.js";
 import {
   canReadGitFilesystemRefs,
   gitFilesystemEnvironmentRevision,
@@ -376,13 +377,11 @@ async function untrackedFileAdditions(root: string, filePath: string): Promise<n
   }
 }
 
-async function untrackedStats(root: string): Promise<{ additions: number; files: number }> {
-  const listing = await runPullRequestGit(root, [
-    "ls-files",
-    "--others",
-    "--exclude-standard",
-    "-z",
-  ]);
+async function untrackedStats(
+  root: string,
+  cwd: string,
+): Promise<{ additions: number; files: number }> {
+  const listing = await runPullRequestGit(root, (await untrackedListing(root, cwd)).args);
   const output = requireGitCommandOutput("git ls-files", listing);
   let additions = 0;
   let files = 0;
@@ -448,6 +447,7 @@ function hasPromisorRepository(root: string): boolean {
 
 async function diffStatsAgainst(
   root: string,
+  cwd: string,
   base: string,
   refreshIndex: boolean,
 ): Promise<{ additions: number; deletions: number; changedFiles: number } | null> {
@@ -468,7 +468,7 @@ async function diffStatsAgainst(
       ]);
       const raw = requireGitCommandOutput("git diff --raw", inventory);
       if (raw.length === 0) {
-        const untracked = await untrackedStats(root);
+        const untracked = await untrackedStats(root, cwd);
         return {
           additions: untracked.additions,
           deletions: 0,
@@ -512,7 +512,7 @@ async function diffStatsAgainst(
         "--no-textconv",
         base,
       ]),
-      untrackedStats(root),
+      untrackedStats(root, cwd),
     ]);
     const summary = requireGitCommandOutput("git diff --shortstat", result).trim();
     return {
@@ -556,7 +556,12 @@ export async function readPullRequestBranchFacts(
 ): Promise<GitReadOperations["pull-request.branch-facts"]["output"]> {
   const { comparison } = input;
   const stats = comparison.statsBase
-    ? await diffStatsAgainst(input.root, comparison.statsBase, input.refreshIndex === true)
+    ? await diffStatsAgainst(
+        input.root,
+        input.sourceCwd ?? input.root,
+        comparison.statsBase,
+        input.refreshIndex === true,
+      )
     : null;
   const creatable = comparison.creatable && !(stats !== null && comparison.equalPushedTips);
   return !creatable && !(stats && stats.changedFiles > 0) ? undefined : { creatable, stats };

@@ -1,4 +1,3 @@
-import path from "node:path";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import type {
@@ -143,18 +142,12 @@ async function resolveSessionBranch(
       createUrl: branchCreateUrl(context, context.branch),
     };
   }
-  const relativeBinding =
-    sourceCwd &&
-    sourceCwd !== root &&
-    [process.env.GIT_DIR, process.env.GIT_WORK_TREE].some(
-      (value) => value && !path.isAbsolute(value),
-    );
   const facts = await runGitReadOperation(
     {
       type: "pull-request.branch-facts",
       input: {
         root,
-        ...(relativeBinding ? { sourceCwd } : {}),
+        ...(sourceCwd && sourceCwd !== root ? { sourceCwd } : {}),
         branch: context.branch,
         defaultBranch: context.defaultBranch,
         mergedHeads,

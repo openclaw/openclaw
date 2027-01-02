@@ -40,6 +40,19 @@ export function makeTempDir(tempDirs: TempDirCollection, prefix: string, root?: 
   return dir;
 }
 
+export function keepsCaseDistinct(root: string = resolveCanonicalSystemTempRoot()): boolean {
+  const directory = fs.mkdtempSync(path.join(root, "case-probe-"));
+  try {
+    fs.mkdirSync(path.join(directory, "probe"));
+    fs.mkdirSync(path.join(directory, "PROBE"));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
+  }
+}
+
 export function cleanupTempDirs(tempDirs: TempDirCollection): void {
   const dirs = [...tempDirs];
   const errors: unknown[] = [];

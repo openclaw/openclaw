@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keepsCaseDistinct } from "../../../test/helpers/temp-dir.js";
 import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
 import * as worktreeGit from "../../agents/worktrees/git.js";
 import * as worktreeRegistryRead from "../../agents/worktrees/registry-read.js";
@@ -112,6 +113,10 @@ describe("loadSessionDiff", () => {
     runGitReadOperation({ type: "checkout.context", input: { root } }, { refresh: true });
   const write = (name: string, data: string | Buffer) =>
     fs.writeFileSync(path.join(repoRoot, name), data);
+  const writeCreatingFolders = (name: string, data: string) => {
+    fs.mkdirSync(path.dirname(path.join(repoRoot, name)), { recursive: true });
+    write(name, data);
+  };
   const append = (name: string, data: string) => fs.appendFileSync(path.join(repoRoot, name), data);
   const commitFiles = (message = "init", files = ".") => {
     repoGit("add", files);
@@ -2607,6 +2612,152 @@ describe("loadSessionDiff", () => {
       truncated: true,
     });
   });
+
+  it("leaves runtime scratch out of the diff and the baseline, but not the same names in another folder or a file under the build lock", async () => {
+    initRepo(repoRoot);
+    writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+    writeCreatingFolders(".artifacts/dist-artifacts.lock/notes.txt", "kept\n");
+    writeCreatingFolders("nested/.openclaw/tmp/notes.txt", "kept\n");
+    write("notes.txt", "kept\n");
+    const kept = [
+      ".artifacts/dist-artifacts.lock/notes.txt",
+      "nested/.openclaw/tmp/notes.txt",
+      "notes.txt",
+    ];
+    expect(filePaths(await readDiff())).toEqual(kept);
+    expect(filePaths(await baseline())).toEqual(kept);
+  });
+
+  it("leaves a subfolder session's runtime scratch out of the diff and the baseline", async () => {
+    const nested = path.join(repoRoot, "nested");
+    initRepo(repoRoot);
+    for (let index = 0; index <= 100; index++) {
+      writeCreatingFolders(`nested/.openclaw/tmp/run/out-${index}.txt`, "scratch output\n");
+    }
+    write("nested/z-notes.txt", "kept\n");
+    mockSession(nested);
+    const kept = ["nested/z-notes.txt"];
+    expect(filePaths(await readDiff())).toEqual(kept);
+    expect(filePaths(await baseline("s1", nested))).toEqual(kept);
+  });
+
+  it.skipIf(!keepsCaseDistinct(os.tmpdir()))(
+    "prunes bulk scratch when Git distinguishes the non-ASCII parent names",
+    async () => {
+      seedRepo({ "tracked.txt": "base\n" });
+      repoGit("config", "core.ignoreCase", "true");
+      const nested = path.join(repoRoot, "Équipe");
+      for (let index = 0; index <= 100; index++) {
+        writeCreatingFolders(`Équipe/.openclaw/tmp/run/out-${index}.txt`, "scratch output\n");
+      }
+      const note = "Équipe/z-notes.txt";
+      const sibling = "équipe/.openclaw/tmp/kept.txt";
+      write(note, "kept\n");
+      writeCreatingFolders(sibling, "kept\n");
+      mockSession(nested);
+      for (const result of [await readDiff(), await baseline("s1", nested)]) {
+        expect(filePaths(result)?.toSorted()).toEqual([note, sibling]);
+        expect(result?.truncated).toBeUndefined();
+      }
+    },
+  );
+
+  it("keeps showing a tracked edit below the scratch root next to bulk scratch", async () => {
+    fs.mkdirSync(path.join(repoRoot, ".openclaw", "tmp"), { recursive: true });
+    seedRepo({ ".openclaw/tmp/fixture.txt": "base\n" });
+    writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+    expect(filePaths(await useBaseline())).toEqual([]);
+    write(".openclaw/tmp/fixture.txt", "edited\n");
+    write("notes.txt", "kept\n");
+    const result = await readDiff();
+    expect(filePaths(result)).toEqual([".openclaw/tmp/fixture.txt", "notes.txt"]);
+  });
+
+  it("keeps an ordinary file at a runtime path in the diff and the baseline", async () => {
+    initRepo(repoRoot);
+    writeCreatingFolders(".openclaw/tmp", "not a folder\n");
+    write("notes.txt", "kept\n");
+    const kept = [".openclaw/tmp", "notes.txt"];
+    expect(filePaths(await readDiff())).toEqual(kept);
+    expect(filePaths(await baseline())).toEqual(kept);
+  });
+
+  it
+    .skipIf(!keepsCaseDistinct(os.tmpdir()))
+    .each([".openclaw/TMP/notes.txt", ".OPENCLAW/tmp/notes.txt"])(
+    "leaves runtime scratch to Git when %s differs from it only by case",
+    async (kept) => {
+      seedRepo({ ".gitignore": "/Build.log\n" });
+      repoGit("config", "core.ignoreCase", "true");
+      writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+      writeCreatingFolders(kept, "kept\n");
+      write("build.log", "ignored through case folding\n");
+      const listed = [kept, ".openclaw/tmp/run/out.txt"];
+      expect(filePaths(await readDiff())).toEqual(listed);
+      expect(filePaths(await baseline())).toEqual(listed);
+    },
+  );
+
+  it.skipIf(!keepsCaseDistinct(os.tmpdir()))(
+    "reads the case setting where the listing reads it, not from GIT_CONFIG",
+    async () => {
+      seedRepo({ ".gitignore": "/Build.log\n" });
+      repoGit("config", "core.ignoreCase", "true");
+      const other = path.join(repoRoot, ".git", "ignore-case.config");
+      fs.writeFileSync(other, "[core]\n\tignoreCase = false\n");
+      writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+      writeCreatingFolders(".openclaw/TMP/notes.txt", "kept\n");
+      vi.stubEnv("GIT_CONFIG", other);
+      const listed = [".openclaw/TMP/notes.txt", ".openclaw/tmp/run/out.txt"];
+      expect(filePaths(await readDiff())).toEqual(listed);
+      expect(filePaths(await baseline())).toEqual(listed);
+    },
+  );
+
+  it.skipIf(!keepsCaseDistinct(os.tmpdir())).each(["file", "symbolic link"] as const)(
+    "keeps pruning scratch beside a %s that differs from the scratch root only by case",
+    async (kind) => {
+      seedRepo({ ".gitignore": "/Build.log\n" });
+      repoGit("config", "core.ignoreCase", "true");
+      writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+      if (kind === "file") {
+        write(".openclaw/TMP", "kept\n");
+      } else {
+        fs.symlinkSync("../.gitignore", path.join(repoRoot, ".openclaw", "TMP"));
+      }
+      expect(filePaths(await readDiff())).toEqual([".openclaw/TMP"]);
+      expect(filePaths(await baseline())).toEqual([".openclaw/TMP"]);
+    },
+  );
+
+  it.skipIf(!keepsCaseDistinct(os.tmpdir()))(
+    "keeps pruning scratch when a folder differs from the scratch root's parent only by case and holds no scratch",
+    async () => {
+      initRepo(repoRoot);
+      repoGit("config", "core.ignoreCase", "true");
+      writeCreatingFolders(".openclaw/tmp/run/out.txt", "scratch output\n");
+      writeCreatingFolders(".OPENCLAW/notes.txt", "kept\n");
+      expect(filePaths(await readDiff())).toEqual([".OPENCLAW/notes.txt"]);
+      expect(filePaths(await baseline())).toEqual([".OPENCLAW/notes.txt"]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps reading the diff when a runtime root cannot be read",
+    async () => {
+      initRepo(repoRoot);
+      const unreadable = path.join(repoRoot, ".openclaw");
+      fs.mkdirSync(unreadable);
+      fs.chmodSync(unreadable, 0o000);
+      try {
+        write("notes.txt", "kept\n");
+        expect(filePaths(await readDiff())).toEqual(["notes.txt"]);
+        expect(filePaths(await baseline())).toEqual(["notes.txt"]);
+      } finally {
+        fs.chmodSync(unreadable, 0o700);
+      }
+    },
+  );
 
   it.each([100, 101, 10_000])(
     "bounds untracked filename materialization for a %i-path inventory",
