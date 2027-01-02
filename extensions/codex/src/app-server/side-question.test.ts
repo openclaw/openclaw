@@ -35,6 +35,8 @@ import { CodexEphemeralTurn } from "./ephemeral-turn.js";
 import { CodexNativeToolLifecycleProjector } from "./event-projector-native-tool-lifecycle.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { rememberCodexRateLimitsRead } from "./rate-limit-cache.js";
+import { CodexAppServerRpcError } from "./rpc-error.js";
 import { createSandboxContext } from "./sandbox-exec-server.test-helpers.js";
 import { createCodexTestBindingStore } from "./session-binding.test-helpers.js";
 import {
@@ -1783,12 +1785,12 @@ describe("runCodexAppServerSideQuestion", () => {
     harness.client.close();
   });
 
-  it.each(["missing", "stale"] as const)(
+  it.each(["missing", "stale", "unloaded supervision parent"] as const)(
     "returns a clear setup error for a %s Codex parent thread",
     async (parent) => {
       if (parent === "missing") {
         readBinding.mockReturnValue(undefined);
-      } else {
+      } else if (parent === "stale") {
         const client = createFakeClient({ completeTurn: false });
         client.request.mockImplementation(async (method: string) => {
           if (method === "thread/fork") {
@@ -1797,16 +1799,72 @@ describe("runCodexAppServerSideQuestion", () => {
           return {};
         });
         acquireClient.mockResolvedValue(client);
+      } else {
+        supervisedParent();
+        const client = useClient({ completeTurn: false });
+        scriptRequests(client, {
+          "thread/read": () => {
+            throw new CodexAppServerRpcError(
+              { code: -32_600, message: "thread not loaded: parent-thread" },
+              "thread/read",
+            );
+          },
+        });
       }
 
-      await expect(runSide({})).rejects.toThrow(
-        "Codex /btw needs an active Codex thread. Send a normal message first, then try /btw again.",
-      );
+      await expect(
+        runSide(
+          {},
+          parent === "unloaded supervision parent"
+            ? { pluginConfig: { supervision: { enabled: true } } }
+            : undefined,
+        ),
+      ).rejects.toMatchObject({
+        code: "CODEX_SIDE_QUESTION_NO_CONTEXT",
+        message:
+          "Codex /btw needs an active Codex thread. Send a normal message first, then try /btw again.",
+      });
       if (parent === "missing") {
         expect(acquireClient).not.toHaveBeenCalled();
       }
     },
   );
+  it.each([true, false])(
+    "preserves quota recovery facts with a known reset: %s",
+    async (hasReset) => {
+      const { client, turnStarted } = pendingSide();
+      if (hasReset) {
+        rememberCodexRateLimitsRead(
+          client as unknown as Parameters<typeof rememberCodexRateLimitsRead>[0],
+          {
+            primary: { usedPercent: 100, resetsAt: Math.floor(Date.now() / 1000) + 3600 },
+          },
+        );
+      }
+      const run = runSide();
+      await waitForTurn(turnStarted.promise, run);
+      client.emit({
+        method: "turn/completed",
+        params: {
+          threadId: "side-thread",
+          turn: {
+            id: "turn-1",
+            status: "failed",
+            items: [],
+            error: { message: "Synthetic quota response", codexErrorInfo: "usageLimitExceeded" },
+          },
+        },
+      });
+      await expect(run).rejects.toMatchObject({
+        code: "CODEX_SIDE_QUESTION_USAGE_LIMIT",
+        hasRetryTime: hasReset,
+        message: expect.stringContaining(
+          hasReset ? "Wait until the reset time" : "Check the active account's usage",
+        ),
+      });
+    },
+  );
+
   it("executes inherited Gateway shell tools through the side run's host authority", async () => {
     const workspaceDir = tempDirs.make();
     const config = { tools: { exec: { host: "gateway" as const, mode: "full" as const } } };
