@@ -1574,10 +1574,12 @@ extension OpenClawChatViewModel {
                 case .continueFlush:
                     break
                 case let .continueAndReconcile(target):
-                    if !command.startsConversation {
-                        confirmationTargets[target, default: []].insert(command.id)
-                    } else if let commands = await outbox.loadCommandsIfAvailable() {
+                    if command.startsConversation, let commands = await outbox.loadCommandsIfAvailable(),
+                       commands.first(where: { $0.id == command.id })?.startsConversation != false
+                    {
                         self.confirmStartingChats(in: commands, routeLease: routeLease)
+                    } else {
+                        confirmationTargets[target, default: []].insert(command.id)
                     }
                 case .stop:
                     isStopped = true

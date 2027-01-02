@@ -309,11 +309,6 @@ extension ChatViewModelOutboxTests {
             key = try await self.queueNewChat([first, "second"], in: store, nextModel: nextModel)
         } else {
             key = "agent:main:main"
-            try #require(await store.enqueueCommand(outboxTestCommand(
-                id: "old", text: "/reset Old", createdAt: Date().timeIntervalSince1970 - 1)))
-            let old = try #require(await store.claimNextCommand())
-            try #require(await store.markCommandFailedIfPresent(
-                id: old.id, attemptVersion: old.attemptVersion, retryCount: 0, lastError: "refused") == .updated)
             for (index, text) in [first, "second"].enumerated() {
                 try #require(await store.enqueueCommand(OpenClawChatOutboxCommand(
                     id: text,
@@ -353,7 +348,12 @@ extension ChatViewModelOutboxTests {
         ("/reset@bot soft Plan", false), ("/resets", false), ("Use /reset Plan", false),
     ])
     func `only a command that starts the chat over holds later messages`(text: String, resets: Bool) {
-        #expect(OpenClawChatOutboxCommand.resetsConversation(text) == resets)
+        for status in [OpenClawChatOutboxCommand.Status.sending, .awaitingConfirmation, .failed] {
+            let command = OpenClawChatOutboxCommand(
+                id: "reset", sessionKey: "main", text: text, thinking: "off",
+                createdAt: 0, status: status, retryCount: 0, lastError: nil)
+            #expect(command.startsConversation == (resets && status != .failed))
+        }
     }
 
     @Test @MainActor func `a delivered message in another chat stops showing as failed`() async throws {
