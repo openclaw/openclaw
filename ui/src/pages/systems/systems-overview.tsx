@@ -64,11 +64,7 @@ export function FleetSkeleton(props: { controller: Systems; compact?: boolean })
           </div>
         </div>
       </Show>
-      <div class="systems-cards">
-        <For each={[0, 1, 2, 3]}>
-          {() => <div class="systems-card systems-card--skeleton skeleton" aria-hidden="true" />}
-        </For>
-      </div>
+      <div class="systems-cards" aria-hidden="true" />
     </div>
   );
 }
@@ -198,7 +194,14 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
                 range: t(`systems.rangeLong.${controller().state.range}`),
               })}
             </span>
-            <Show when={peak()}>
+            <Show
+              when={peak()}
+              fallback={
+                <Show when={online().some((row) => controller().telemetryLoading(row))}>
+                  <span class="skeleton skeleton-line" style={fleetSkeletonBar("110px")} />
+                </Show>
+              }
+            >
               {(point) => (
                 <span class="systems-num">
                   {t("systems.peak", {
@@ -318,7 +321,7 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
             facts().chip ? systemPlatform(props.row) : undefined,
           ]
             .filter(Boolean)
-            .join(" · ")}
+            .join(" · ") || "\u00a0"}
         </p>
         <div class="systems-card__busy">
           <Show

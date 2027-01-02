@@ -122,6 +122,11 @@ export function createSystems(context: ApplicationContext) {
 
   const connected = () => current() && context.gateway.snapshot.phase === "connected";
 
+  const connecting = () =>
+    current() &&
+    context.gateway.snapshot.phase === "connecting" &&
+    !context.gateway.snapshot.offlineStable;
+
   const needsInventoryRefresh = () =>
     state.inventory === null ||
     refreshQueued !== undefined ||
@@ -531,6 +536,7 @@ export function createSystems(context: ApplicationContext) {
     sampledAtMs,
     current,
     connected,
+    connecting,
     needsInventoryRefresh,
     loading,
     telemetryLoading: (row: SystemsInventoryRow) =>

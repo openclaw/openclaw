@@ -454,7 +454,10 @@ suite.define(() => {
               .evaluate((element) => element.getBoundingClientRect().y);
           const initialY = await position();
           const skeletonTop = await fleetTop();
-          const skeletonCardTop = await firstCardTop();
+          const skeletonCardTop = await skeleton
+            .locator(".systems-cards")
+            .evaluate((element) => element.getBoundingClientRect().y);
+          expect(await skeleton.locator(".systems-card").count()).toBe(0);
           await expect
             .poll(() =>
               page.evaluate(() =>

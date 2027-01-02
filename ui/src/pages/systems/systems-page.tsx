@@ -174,6 +174,7 @@ function SystemsWorkspace(props: {
   const overview = () => controller().overviewSelected();
   const inventoryKnown = () => controller().state.inventory !== null;
   const listsDevices = nativeEmbedHost()?.platform === "android";
+  const loadingOverview = () => !listsDevices && overview() && controller().connecting();
   const toggleScreen = () => {
     if (listsDevices) {
       openDesktopFocus(controller().context.basePath, controller().state.selectedId);
@@ -198,7 +199,7 @@ function SystemsWorkspace(props: {
         ? systemName(row()!)
         : t("systems.missingTitle");
   const subtitle = (): JSX.Element => {
-    if (!controller().connected()) {
+    if (!controller().connected() && !loadingOverview()) {
       return t("systems.offlineGateway");
     }
     if (overview()) {
@@ -240,7 +241,12 @@ function SystemsWorkspace(props: {
         title={title()}
         subtitle={subtitle()}
         actions={
-          <Show when={controller().connected() && (!inventoryKnown() || overview() || row())}>
+          <Show
+            when={
+              loadingOverview() ||
+              (controller().connected() && (!inventoryKnown() || overview() || row()))
+            }
+          >
             <div class="systems-actions">
               <RangeControl controller={controller()} />
               <Show when={!overview() && controller().canViewScreen(row())}>
@@ -291,7 +297,7 @@ function SystemsWorkspace(props: {
             when={inventoryKnown()}
             fallback={
               <Show
-                when={controller().connected()}
+                when={controller().connected() || loadingOverview()}
                 fallback={<p class="systems-state">{t("systems.offlineGateway")}</p>}
               >
                 <FleetSkeleton controller={controller()} compact={listsDevices || !overview()} />
