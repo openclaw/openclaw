@@ -74,6 +74,7 @@ type ModelCatalogCache = {
 };
 
 export type ModelCatalogRead = {
+  startedAt: number;
   client: ModelCatalogClient;
   cache: ModelCatalogCache;
   scope?: ModelsListParams;
@@ -132,6 +133,7 @@ export function beginModelCatalogRead(
 ): ModelCatalogRead {
   const scope = options && modelCatalogParams(options);
   return {
+    startedAt: Date.now(),
     client,
     cache: getModelCatalogCache(client),
     scope,
@@ -142,10 +144,15 @@ export function beginModelCatalogRead(
 }
 
 /** Bootstrap owns one read before connected views can request the same projection. */
-export function beginModelCatalogSnapshot(client: ModelCatalogClient, scope?: ModelsListParams) {
+export function beginModelCatalogSnapshot(
+  client: ModelCatalogClient,
+  scope?: ModelsListParams,
+  startedAt = Date.now(),
+) {
   const { promise, resolve } = Promise.withResolvers<void>();
   const timer = setTimeout(resolve, 1000);
   const snapshot = Object.assign(beginModelCatalogRead(client, scope), {
+    startedAt,
     promise,
     release() {
       clearTimeout(timer);
@@ -179,6 +186,22 @@ export function modelCatalogKey(params: ModelsListParams): string {
     keys.push(...Object.keys(projection.recordingTarget));
   }
   return JSON.stringify(projection, keys.toSorted());
+}
+
+export function anchorModelListings(read: ModelCatalogRead, result: ModelCatalogResult) {
+  if (!result.models.some((row) => row.listingValidForMs !== undefined)) {
+    return result;
+  }
+  return {
+    ...result,
+    models: result.models.map((model) => {
+      if (model.listingValidForMs === undefined) {
+        return model;
+      }
+      const { listingValidForMs, ...row } = model;
+      return { ...row, listingValidUntil: read.startedAt + listingValidForMs };
+    }),
+  };
 }
 
 export function currentModelListings(

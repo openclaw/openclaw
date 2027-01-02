@@ -40,10 +40,26 @@ export function projectModelFastModeCatalog<
     !client ||
     isSyntheticGatewayCaller(client) ||
     hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_LISTING_EXPIRY);
-  const visible = (models?: ModelChoice[]) =>
-    !supportsExpiry && models?.some((row) => row.listingValidUntil !== undefined)
-      ? models.filter((row) => row.listingValidUntil === undefined)
-      : models;
+  const relative = hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.MODEL_LISTING_TTL);
+  const now = Date.now();
+  const visible = (models?: ModelChoice[]) => {
+    if (!models?.some((row) => row.listingValidUntil !== undefined)) {
+      return models;
+    }
+    return models.flatMap((model) => {
+      if (model.listingValidUntil === undefined) {
+        return [model];
+      }
+      const { listingValidUntil, ...row } = model;
+      if (listingValidUntil <= now) {
+        return [];
+      }
+      if (relative) {
+        return [{ ...row, listingValidForMs: listingValidUntil - now }];
+      }
+      return supportsExpiry ? [model] : [];
+    });
+  };
   const models = visible(payload.models);
   const decisionModels = visible(payload.decisionModels);
   if (

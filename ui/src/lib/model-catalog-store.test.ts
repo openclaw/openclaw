@@ -24,6 +24,27 @@ const prepared = { id: "prepared", name: "Prepared", provider: "example" };
 const published = { id: "published", name: "Published", provider: "example" };
 
 describe("model catalog display cache", () => {
+  it("rejects a listing consumed entirely in transit even when the response fails", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = createDeferred<ModelCatalogResult>();
+      const client = createTestGatewayClient(
+        createGatewayRequestMock().mockReturnValueOnce(pending.promise),
+      );
+      const read = loadModelCatalog(client, {});
+      await vi.advanceTimersByTimeAsync(1_200);
+      pending.resolve({
+        models: [prepared, { ...published, listingValidForMs: 1_000 }],
+        refreshFailed: true,
+        refreshFailures: [{ acquisition: "provider", provider: "other" }],
+      });
+      expect((await read).models).toEqual([prepared]);
+      expect(peekModelCatalog(client, {}, { allowStale: true })?.models).toEqual([prepared]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("retires account listings on expiry even in stale reads and retries the wire", async () => {
     vi.useFakeTimers();
     try {

@@ -606,6 +606,98 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
+it("renews only an expired selected account once across concurrent picker reads", async () => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
+  assert(bundled.ok);
+  const metadata = createPluginMetadataSnapshotFixture({ plugins: [bundled.manifest] });
+  const provider = "xai";
+  const profileId = "xai:selected";
+  const stable = "grok-4.7";
+  const beta = "grok-5-beta";
+  const route = { api: "openai-responses" as const, baseUrl: "https://api.x.ai/v1" };
+  const entries = [{ provider, id: stable, name: stable, ...route }];
+  const snapshot = { entries, routeVariants: entries };
+  const cfg: OpenClawConfig = { agents: { defaults: { models: { "xai/*": {} } } } };
+  const preparedAuthStore = modelAuthStore({
+    [profileId]: { type: "api_key", provider, key: "fixture" },
+  });
+  const accountCatalog = createPreparedAccountCatalogAccess(() => true);
+  const { createEmptyPluginRegistry } = await import("../../plugins/registry-empty.js");
+  const pluginRegistry = createEmptyPluginRegistry();
+  let entitled = true;
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+  onTestFinished(() => {
+    now.mockRestore();
+  });
+  const discover = vi.fn(async () => {
+    const ids = entitled ? [stable, beta] : [stable];
+    return {
+      provider: { ...route, models: ids.map((id) => configuredModel(id)) },
+      outcomes: [
+        {
+          provider,
+          profileId,
+          status: "ready" as const,
+          listedModelIds: ids,
+          ...(entitled ? { listingValidUntil: Date.now() + 60_000 } : {}),
+        },
+      ],
+    };
+  });
+  pluginRegistry.providers.push({
+    pluginId: provider,
+    source: "fixture",
+    provider: { id: provider, label: "xAI", auth: [], catalog: { run: discover } },
+  });
+  const read = async (refresh = false, preparedOnly = false) => {
+    const projector = createModelCatalogDecisions({
+      cfg,
+      agentId: "main",
+      snapshot,
+      metadataSnapshot: metadata,
+      preparedAuthStore,
+      preferredProfileId: profileId,
+      accountCatalog,
+      pluginRegistry,
+      isCurrent: () => true,
+    });
+    if (refresh) {
+      await projector.prepareSelectedAccountCatalog(() => {}, { refresh: true });
+    }
+    const result = await buildModelsListResult({
+      ...preloaded(cfg, snapshot, projector, false),
+      preloadedOnly: false,
+      source: {
+        kind: "gateway",
+        context: createModelsListTestContext({
+          cfg,
+          catalog: entries,
+          preparedAuthStore,
+          metadataSnapshot: metadata,
+        }),
+      },
+      params: { view: "configured", authProfileId: profileId, preparedOnly },
+      agentId: "main",
+    });
+    expect(result.models.some((model) => model.id === stable)).toBe(true);
+    return result.models.some((model) => model.id === beta);
+  };
+  expect(await read()).toBe(false);
+  expect(discover).not.toHaveBeenCalled();
+  expect(await read(true)).toBe(true);
+  expect(await read()).toBe(true);
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await read(false, true)).toBe(false);
+  expect(discover).toHaveBeenCalledOnce();
+  expect(await Promise.all([read(), read()])).toEqual([true, true]);
+  expect(discover).toHaveBeenCalledTimes(2);
+  entitled = false;
+  now.mockReturnValue(Date.now() + 60_001);
+  expect(await read()).toBe(false);
+  expect(await read()).toBe(false);
+  expect(discover).toHaveBeenCalledTimes(3);
+});
+
 it("projects selected-account definitions on switch, capability change and revocation", async () => {
   const bundled = loadPluginManifest(path.resolve("extensions", "xai"), false);
   assert(bundled.ok);

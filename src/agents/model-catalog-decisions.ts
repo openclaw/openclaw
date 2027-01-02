@@ -52,7 +52,7 @@ import {
 } from "./model-catalog-view.js";
 import { resolveLogicalModelCatalogEntryState } from "./model-catalog-visibility.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
+import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
@@ -67,6 +67,25 @@ import { resolveProviderIdForAuth } from "./provider-auth-aliases.js";
 
 export type { ModelCatalogDecisionParams } from "./model-catalog-decisions.types.js";
 export { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
+
+const LISTING_RENEWAL_LEAD_MS = 5_000;
+
+function selectedListingRenewalAt(
+  profileId: string,
+  outcomes: ModelCatalogSnapshot["providerOutcomes"],
+) {
+  let deadline = Infinity;
+  for (const outcome of outcomes ?? []) {
+    if (
+      outcome.profileId === profileId &&
+      outcome.status === "ready" &&
+      outcome.listingValidUntil
+    ) {
+      deadline = Math.min(deadline, outcome.listingValidUntil);
+    }
+  }
+  return deadline - LISTING_RENEWAL_LEAD_MS;
+}
 
 export async function prepareModelCatalogDecisions(
   params: ModelCatalogDecisionParams,
@@ -493,15 +512,17 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     assertCurrent: () => void,
     options: {
       refresh?: boolean;
+      renewListings?: boolean;
       withCurrent?: CurrentReadAuthority["withCurrent"];
       beforeRequest?: () => void;
     },
-  ): Promise<void> => {
+  ): Promise<number> => {
     const accountCatalog = params.accountCatalog;
     if (!accountCatalog) {
-      return;
+      return Infinity;
     }
     const authority = { assertCurrent, withCurrent: options.withCurrent };
+    let listingRenewalAt = Infinity;
     const selections = new Map(
       [...preferredProfilesByProvider].map(([provider, profile]) => [profile, provider]),
     );
@@ -544,7 +565,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
             providerId,
             profileId,
             authStore,
-            refresh: options.refresh,
+            refresh: request.refresh,
             config: params.cfg,
             agentDir: params.agentDir ?? resolveAgentDir(params.cfg, params.agentId),
             workspaceDir,
@@ -558,11 +579,29 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
           );
         },
       };
-      const acquired = await withCurrentReadAuthority(authority, () =>
-        accountCatalog.acquire(request),
-      );
+      const acquired = await withCurrentReadAuthority(authority, () => {
+        if (
+          options.renewListings &&
+          !options.refresh &&
+          selectedListingRenewalAt(
+            profileId,
+            accountCatalog.readPublishedOutcomes(profileId, credential) ?? providerOutcomes,
+          ) <= Date.now()
+        ) {
+          request.refresh = true;
+          request.allowDiscovery = true;
+        }
+        return accountCatalog.acquire(request);
+      });
       await withCurrentReadAuthority(authority, () => {
         accountObservations.push(acquired.isCurrent);
+        listingRenewalAt = Math.min(
+          listingRenewalAt,
+          selectedListingRenewalAt(
+            profileId,
+            acquired.hasPublishedCatalog ? acquired.outcomes : providerOutcomes,
+          ),
+        );
         if (
           !acquired.hasPublishedCatalog ||
           !accountOutcomes.replace(providerId, profileId, acquired.outcomes)
@@ -597,6 +636,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
         projectedCatalog = undefined;
       });
     }
+    return listingRenewalAt;
   };
   let projectedCatalog: ModelCatalogEntry[] | undefined;
   return {

@@ -99,6 +99,7 @@ type StatedRuntimeModelChoice = ModelChoice & {
 };
 
 type PreparedModelsListResult = {
+  listingRenewalAt?: number;
   read: () => ModelsListResult;
   isCurrent: () => boolean;
 };
@@ -285,8 +286,9 @@ export async function prepareModelsListResult({
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
       : await prepareModelCatalogDecisions(projectorParams, authority, params.bindAccountLinks);
+    let listingRenewalAt: number | undefined;
     if (view !== "provider-config") {
-      await projector.prepareSelectedAccountCatalog(
+      listingRenewalAt = await projector.prepareSelectedAccountCatalog(
         () => {
           draft?.assertCurrent();
           publicationScope?.assertCurrent?.();
@@ -298,6 +300,7 @@ export async function prepareModelsListResult({
         },
         {
           refresh: refresh && !params.preloadedOnly && !params.params.preparedOnly,
+          renewListings: !params.preloadedOnly && !params.params.preparedOnly,
           withCurrent: authority?.withCurrent,
           beforeRequest: publicationScope?.beforeRequest,
         },
@@ -783,6 +786,7 @@ export async function prepareModelsListResult({
     );
 
     return {
+      listingRenewalAt,
       isCurrent: () => isCurrent() && projector.isCurrent(),
       read: () => {
         const currentCatalog = readCatalog();

@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ModelChoice } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
 import { projectOperatorModelRead } from "./operator-model-presentation.js";
 import type { GatewayClient } from "./server-methods/types.js";
@@ -60,6 +60,32 @@ it("only sends expiring rows to clients that enforce listing expiry", () => {
         connect: { ...connect, caps: [...caps, "model-listing-expiry"] },
       }),
     ).toEqual(catalog);
+  }
+});
+
+it("sends only remaining validity to relative clients and never revives expired rows", () => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+  try {
+    const stable = { id: "grok-4.7", provider: "xai", name: "Stable" };
+    const beta = { ...stable, id: "grok-5-beta", listingValidUntil: Date.now() + 32_000 };
+    const catalog = { models: [stable, beta], decisionModels: [beta] };
+    const project = (...caps: string[]) =>
+      projectModelFastModeCatalog(catalog, {
+        connect: { ...gatewayConnect(["operator.read"]), caps },
+      });
+    const relative = { ...stable, id: beta.id, listingValidForMs: 32_000 };
+    expect(project("model-listing-ttl")).toEqual({
+      models: [stable, relative],
+      decisionModels: [relative],
+    });
+    expect(project("model-listing-expiry")).toEqual(catalog);
+    expect(project()).toEqual({ models: [stable], decisionModels: [] });
+    now.mockReturnValue(beta.listingValidUntil);
+    for (const cap of ["model-listing-ttl", "model-listing-expiry"]) {
+      expect(project(cap)).toEqual({ models: [stable], decisionModels: [] });
+    }
+  } finally {
+    now.mockRestore();
   }
 });
 

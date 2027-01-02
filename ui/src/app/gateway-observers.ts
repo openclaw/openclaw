@@ -16,6 +16,7 @@ import {
 } from "../lib/model-auth-request-state.ts";
 import {
   clearModelCatalogCache,
+  anchorModelListings,
   beginModelCatalogSnapshot,
   modelCatalogKey,
   modelCatalogParams,
@@ -114,6 +115,7 @@ export function createGatewayMetadataObserver(
   isCurrent: (snapshot: ApplicationGatewaySnapshot) => boolean,
 ) {
   let target: ModelCatalogTarget | undefined;
+  let startedAt: number;
   let read: ReturnType<typeof beginModelCatalogSnapshot> | undefined;
   let held:
     | {
@@ -132,6 +134,9 @@ export function createGatewayMetadataObserver(
     Object.values(value).every((field) => field === undefined || typeof field === "string");
   return {
     captureTarget(value: ModelCatalogTarget | undefined) {
+      if (!target) {
+        startedAt = Date.now();
+      }
       target = value;
       offered = undefined;
       return value;
@@ -181,7 +186,7 @@ export function createGatewayMetadataObserver(
                 ? resolveUiConversationIdentity({ hello }, target.sessionKey, target.agentId)
                 : {}
               : undefined;
-          read = target ? beginModelCatalogSnapshot(client, scope) : undefined;
+          read = target ? beginModelCatalogSnapshot(client, scope, startedAt) : undefined;
         }
       }
       return true;
@@ -243,9 +248,10 @@ export function createGatewayMetadataObserver(
                     catalog: structuredClone(catalog),
                   }
                 : undefined;
-          if (publishModelCatalogResult(currentRead, scope, catalog)) {
+          const anchored = anchorModelListings(currentRead, catalog);
+          if (publishModelCatalogResult(currentRead, scope, anchored)) {
             held = nextReceipt;
-            return { ...event, payload: { target: publication.target, scope, catalog } };
+            return { ...event, payload: { target: publication.target, scope, catalog: anchored } };
           }
         }
       }

@@ -14,6 +14,7 @@ import {
 } from "./gateway-availability.ts";
 import {
   invalidateModelCatalogCache,
+  anchorModelListings,
   currentModelListings,
   peekModelCatalogByKey,
   isModelCatalogRetired,
@@ -213,8 +214,9 @@ export async function loadModelCatalog(
   };
   void request()
     .then(
-      (result) =>
+      (response) =>
         settle(() => {
+          const result = anchorModelListings(read, response);
           if (!pending.retired) {
             publishModelCatalogResult(
               read,
