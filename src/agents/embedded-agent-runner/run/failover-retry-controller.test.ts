@@ -33,6 +33,7 @@ vi.mock("../../../infra/backoff.js", async () => {
 
 import type { Model } from "../../../llm/types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
+import { getSessionControllerEntryForOperation } from "../../../sessions/session-controller.identity.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { retireSessionControllerInput } from "../../../sessions/session-controller.mailbox-source.js";
 import { reserveSessionControllerSource } from "../../../sessions/session-controller.mailbox.js";
@@ -214,6 +215,7 @@ it.each([
   { from: "a person", writtenByPerson: true, takesOver: true },
   { from: "a person, held for a command result", writtenByPerson: true, held: true },
   { from: "a person who is deleting it", writtenByPerson: true, withdrawing: true },
+  { from: "a person, sent before the running one", writtenByPerson: true, older: true },
   { from: "group chatter or an internal result", writtenByPerson: false },
 ])("lets only a ready message take over from a silent model: $from", async (message) => {
   const key = `agent:main:takeover-${randomUUID()}`;
@@ -228,6 +230,10 @@ it.each([
   input.writtenByPerson = message.writtenByPerson;
   input.chatAwaitsResult = () => message.held === true;
   input.withdrawalHolds = message.withdrawing ? 1 : 0;
+  const { mailbox } = getSessionControllerEntryForOperation(operation);
+  mailbox!.claim = {
+    inputs: [{ sequence: input.sequence + (message.older ? 1 : -1) }],
+  } as never;
   const advance = clock();
   sleep.mockImplementation(async (ms) => advance(ms));
   controller = createRetryController({
@@ -246,6 +252,7 @@ it.each([
     expect(operation.abortSignal.aborted).toBe(message.takesOver === true);
   } finally {
     input.withdrawalHolds = 0;
+    mailbox!.claim = undefined;
     retireSessionControllerInput(input);
     operation.complete();
   }

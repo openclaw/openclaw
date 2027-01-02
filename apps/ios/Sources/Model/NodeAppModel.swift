@@ -611,6 +611,7 @@ final class NodeAppModel {
     @ObservationIgnored private(set) var controlUIAppearanceTask: Task<Void, Never>?
     private var focusedChatSessionKey: String?
     private var chatSessionPreview: ChatSessionPreview?
+    @ObservationIgnored private var openedMessageID: String?
     var selectedAgentId: String?
     /// The app's one toast. Views post through the environment; model code posts here.
     let toasts = OpenClawToastPresenter(assistiveTechnologyRunning: {
@@ -626,6 +627,7 @@ final class NodeAppModel {
     // that destination cannot replay a request that the prior view already handled.
     @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
+    private(set) var archivedOpenChatCount = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
     private(set) var pendingAgentDeepLinkPrompt: AgentDeepLinkPrompt?
@@ -1876,11 +1878,16 @@ final class NodeAppModel {
             // Permission prompts and Settings changes return through activation.
             self.refreshMediaAuthorizationSnapshot()
             if let clientDatabases, !self.isResettingClientDatabases {
-                let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
-                self.resolvePendingChatOfflineRemovals(clientDatabases, registeredGatewayIDs: registeredGatewayIDs)
                 let justImported = self.launchRestoredClientDatabases
                 self.launchRestoredClientDatabases = false
-                if !justImported || clientDatabases.hasUnreadLegacyDatabase {
+                let needsPendingRemovalRetry = !justImported || clientDatabases.hasUnfinishedGatewayRemovals
+                if needsPendingRemovalRetry || clientDatabases.hasUnreadLegacyDatabase {
+                    let registeredGatewayIDs = GatewaySettingsStore.loadGatewayRegistry().entries.map(\.stableID)
+                    if needsPendingRemovalRetry {
+                        self.resolvePendingChatOfflineRemovals(
+                            clientDatabases,
+                            registeredGatewayIDs: registeredGatewayIDs)
+                    }
                     clientDatabases.retryLegacyImport(registeredGatewayIDs: registeredGatewayIDs)
                 }
             } else {
@@ -3931,19 +3938,27 @@ extension NodeAppModel {
 
     /// `preview` is the list row that was tapped. The chat header shows its title until the
     /// opened chat loads its own copy of the row, instead of a placeholder.
-    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil) {
+    func openChat(sessionKey: String?, preview: OpenClawChatSessionEntry? = nil, messageID: String? = nil) {
+        self.openedMessageID = messageID
+        self.chatPresentation.viewModel?.openedMessage = nil
         self.chatSessionPreview = preview.map {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
         self.cancelCompletionLaunch()
         if let current = self.chatPresentation.viewModel,
-           focusChanged || current.sessionKey != self.chatSessionKey,
+           focusChanged || current.sessionKey != self.chatSessionKey || messageID != nil,
            self.chatSessionRoutingContract != nil
         {
             self.chatPresentation.sync(appModel: self)
         }
         self.openChatRequestID &+= 1
+    }
+
+    func handOpenedMessage(to viewModel: OpenClawChatViewModel) {
+        guard let messageID = self.openedMessageID else { return }
+        self.openedMessageID = nil
+        viewModel.openedMessage = (self.chatSessionKey, messageID)
     }
 
     /// The tapped row for this chat, when it came from the same Gateway.
@@ -3995,6 +4010,11 @@ extension NodeAppModel {
                 kind: .error,
                 action: .tryAgain { [weak self] in self?.requestLiveVoiceStart() }))
         }
+    }
+
+    func openChatWasArchived() {
+        guard self.chatPresentation.viewModel?.isAttachmentOwnerPinned != true else { return }
+        self.archivedOpenChatCount &+= 1
     }
 
     func requestNewChat() {

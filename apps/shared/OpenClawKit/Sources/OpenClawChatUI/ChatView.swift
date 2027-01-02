@@ -847,6 +847,7 @@ extension OpenClawChatView {
             self.scrollCommand.cancel()
         }
         #if os(iOS)
+        .task(id: self.openedMessage) { await self.revealOpenedMessage() }
         .onChange(of: self.viewModel.isShowingCachedTranscript) { _, cached in
             guard !cached, self.hasPerformedInitialScroll, self.scroll.followTarget == nil,
                   self.searchMessageID == nil else { return }
@@ -942,6 +943,7 @@ extension OpenClawChatView {
         if chatReaderScrollReleasesFollow(phase, keyboardTransition: keyboardTransition) {
             #if os(iOS)
             self.scroll.pinHistory(from: self.viewModel)
+            if self.viewModel.openedMessage != nil { self.viewModel.openedMessage = nil }
             #endif
             self.scrollCommand.cancel()
             self.scroll.isUserScrolling = true
@@ -1489,12 +1491,14 @@ extension OpenClawChatView {
                 onToggleUserMessageExpanded: { self.expandedUserMessageIDs.formSymmetricDifference([item.id]) },
                 inlineWidgetScope: self.inlineWidgetScope,
                 mediaPlaybackAllowed: self.mediaPlaybackAllowed)
+                .equatable()
                 .environment(\.openClawChatForwardedRun, true)
             if let error = self.viewModel.error(of: item.sent) {
                 Text(verbatim: error)
                     .font(OpenClawChatTypography.footnote)
                     .foregroundStyle(OpenClawChatTheme.placeholder)
             }
+            ChatSendAgainButton(viewModel: self.viewModel, sent: item.sent, sentAt: item.message.timestamp)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2181,6 +2185,33 @@ extension OpenClawChatView {
             anchor: anchor,
             sessionTarget: self.viewModel.currentSessionTarget)
     }
+
+    #if os(iOS)
+    private struct OpenedMessage: Equatable {
+        let id: String
+        let session: OpenClawChatSessionTarget
+    }
+
+    private var openedMessage: OpenedMessage? {
+        guard self.hasPerformedInitialScroll, !self.viewModel.isLoading,
+              let id = self.viewModel.openedMessageID else { return nil }
+        return OpenedMessage(id: id, session: self.viewModel.currentSessionTarget)
+    }
+
+    private func revealOpenedMessage() async {
+        guard let opened = self.openedMessage else { return }
+        let followTarget = self.scroll.followTarget
+        let messageID = await self.viewModel.loadHistory(through: opened.id)
+        guard !Task.isCancelled, self.openedMessage == opened else { return }
+        self.viewModel.openedMessage = nil
+        guard let messageID, self.scroll.followTarget == followTarget else { return }
+        if self.viewModel.messages.contains(where: { $0.id == messageID && $0.isInheritedContext }) {
+            self.expandedContextKey = self.viewModel.sessionKey
+        }
+        self.expandedUserMessageIDs.insert(messageID)
+        self.revealReplyOriginal(messageID)
+    }
+    #endif
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {

@@ -18,10 +18,20 @@ beforeEach(() => {
   cleanup.silenceCleanupCommandRuntime(runtime);
 });
 
+it("explains what a running Gateway keeps after a config-only reset", async () => {
+  await run("config");
+
+  expect(cleanup.cleanupCommandLogMessages(runtime)).toContain(
+    "Config-only reset does not stop a running Gateway or clear its loaded settings.",
+  );
+  expect(cleanup.gatewayService.stop).not.toHaveBeenCalled();
+});
+
 it("previews config removal without confirmation", async () => {
   await resetCommand(runtime, { scope: "config", dryRun: true });
 
   expect(confirm).not.toHaveBeenCalled();
+  expect(cleanup.cleanupCommandLogMessages(runtime).join("\n")).not.toContain("loaded settings");
   expect(cleanup.removePath).toHaveBeenCalledWith(expect.any(String), runtime, {
     configFile: true,
     dryRun: true,
@@ -95,4 +105,5 @@ it("reports a failed config-only removal", async () => {
   await expectIncomplete("config");
 
   expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("retry reset"));
+  expect(cleanup.cleanupCommandLogMessages(runtime).join("\n")).not.toContain("loaded settings");
 });
