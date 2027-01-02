@@ -460,6 +460,36 @@ describe("splitTelegramRichBlocks", () => {
     },
   );
 
+  it.each([2, 3])("preserves closed details around %i complete paragraphs", (count) => {
+    const summary = "s".repeat(17_000);
+    const paragraphs = Array.from({ length: count }, (_, i) => paragraph(String(i).repeat(12_000)));
+    const wrap = (blocks: InputRichBlock[]): InputRichBlock => ({
+      type: "details",
+      summary,
+      blocks,
+    });
+    const chunks = splitTelegramRichBlocks([wrap(paragraphs)], { textLimit: 32_768 });
+
+    expectBudget(chunks, "chars", 32_768);
+    expect(chunks).toEqual(paragraphs.map((part) => [wrap([part])]));
+  });
+
+  it("sends a nearly full summary once and uses the last available character", () => {
+    const summary = "s".repeat(32_767);
+    const blocks = Array.from({ length: 100 }, (_, i) => paragraph(String(i % 10)));
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary), paragraph("0")], blocks.slice(1)]);
+  });
+
+  it("keeps a short list whole when a summary leaves only one character", () => {
+    const summary = "s".repeat(32_767);
+    const blocks: InputRichBlock[] = [{ type: "list", items: [{ blocks: [paragraph("ab")] }] }];
+    const pages = splitTelegramRichBlocks([{ type: "details", summary, blocks }]);
+    expect(pages.length).toBe(2);
+    expect(pages).toEqual([[paragraph(summary)], blocks]);
+  });
+
   it("paginates plain details using the remaining local text budget", () => {
     const wrap = (text: string): InputRichBlock => ({
       type: "details",

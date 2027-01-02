@@ -162,10 +162,14 @@ function splitOversizedRichBlock(block: InputRichBlock, target: RichBlockLimits)
     const remainingText = textLimit - wrapperChars;
     const textCapacity = limits.textCapacity - wrapperChars;
     const minimumPages = Math.max(1, Math.ceil(size.media / TELEGRAM_RICH_MEDIA_LIMIT));
+    const bodyChars = size.chars - wrapperChars;
     const fragmentsBody =
       block.type === "details" &&
       wrapperChars > textCapacity &&
-      size.chars - wrapperChars > minimumPages * textCapacity;
+      bodyChars > minimumPages * textCapacity &&
+      (size.media > 0 ||
+        block.blocks.some((child) => child.type === "list") ||
+        bodyChars > 2 * Math.ceil(size.chars / limits.textCapacity) * textCapacity);
     const pieces =
       textCapacity > 0 && !fragmentsBody
         ? splitNormalizedRichBlocks(block.blocks, {
