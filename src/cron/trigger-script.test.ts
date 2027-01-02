@@ -264,8 +264,35 @@ it("keeps an uncanonicalized alias-name cap fail-closed for exec", async () => {
     scheduledToolPolicy: { version: 1, mode: "trusted" },
   });
 
-  expect(result).toMatchObject({ kind: "error", code: "internal_error" });
-  expect(result.kind === "error" ? result.error : "").toContain("exec is not defined");
+  expect(result).toEqual({
+    kind: "error",
+    code: "invalid_input",
+    error:
+      "Trigger cannot use exec: payload.toolsAllow does not grant it. Add exec to payload.toolsAllow or remove the call.",
+  });
+});
+
+it("names the job grant when an empty toolsAllow leaves out exec", async () => {
+  const evaluate = execEvaluator("gateway");
+  const script = 'await exec({ command: "printf must-not-run" }); return { fire: false };';
+
+  await expect(evaluate({ ...INPUT, script, toolsAllow: [] })).resolves.toEqual({
+    kind: "error",
+    code: "invalid_input",
+    error:
+      "Trigger cannot use exec: payload.toolsAllow is empty. Add exec to payload.toolsAllow or remove the call.",
+  });
+  await expect(
+    evaluate({
+      ...INPUT,
+      script: "await not_a_tool({}); return { fire: false };",
+      toolsAllow: [],
+    }),
+  ).resolves.toMatchObject({
+    kind: "error",
+    code: "internal_error",
+    error: expect.stringContaining("not_a_tool is not defined"),
+  });
 });
 
 it.each(["root", "parent", "off"])("keeps trigger exec under its tool span: %s", async (mode) => {

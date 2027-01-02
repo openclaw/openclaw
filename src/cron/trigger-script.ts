@@ -84,6 +84,7 @@ import { cronScriptReferencesMcp, resolveCronRunToolsAllow } from "./tools-allow
 import { createCronScriptToolExecutor, triggerStateNamespace } from "./trigger-script-headless.js";
 import { acquireCronScriptMcpTools, type CronScriptMcpTools } from "./trigger-script-mcp.js";
 import {
+  excludedToolGrantFailure,
   parseScriptPayloadResult,
   parseTriggerResult,
   scriptFailure,
@@ -646,6 +647,15 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
           signal: evaluationScope.signal,
         });
         if (result.status === "failed") {
+          const excluded = excludedToolGrantFailure({
+            error: result.error,
+            toolsAllow: request.toolsAllow,
+            availableToolNames: tools.map((tool) => tool.name),
+            subject: params.label === "cron script payload" ? "Script" : "Trigger",
+          });
+          if (excluded) {
+            return excluded;
+          }
           return scriptFailure(
             mcpUnavailable ? `${result.error} (${mcpUnavailable})` : result.error,
             result.code,

@@ -1,7 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CodeModeHeadlessResult } from "../agents/code-mode.js";
+import { CORE_TOOL_DEFINITIONS } from "../agents/core-tool-facts.js";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { formatErrorMessageWithCode } from "../infra/errors.js";
+import { type ToolGrant, toolGrantNames } from "../shared/tool-grant.js";
 import { isAutomationChecks, parseAutomationResult } from "./automation-result.js";
 import type {
   CronRunOutcome,
@@ -33,6 +35,36 @@ export function scriptFailure(
   code: CronTriggerFailureCode = "internal_error",
 ): CronScriptFailure {
   return { kind: "error", code, error };
+}
+
+const CORE_TOOL_IDS = new Set<string>(CORE_TOOL_DEFINITIONS.map((tool) => tool.id));
+const MISSING_BINDING = /\bReferenceError: ([A-Za-z_$][\w$]*) is not defined\b/u;
+
+/**
+ * A script that calls a built-in tool its job grant leaves out fails with a bare
+ * ReferenceError. Report that as a configuration problem that names the grant,
+ * and leave every other failure, unknown identifiers included, unchanged.
+ */
+export function excludedToolGrantFailure(params: {
+  error: string;
+  toolsAllow: ToolGrant | undefined;
+  availableToolNames: readonly string[];
+  subject: string;
+}): CronScriptFailure | undefined {
+  if (params.toolsAllow === undefined) {
+    return undefined;
+  }
+  const name = MISSING_BINDING.exec(params.error)?.[1];
+  if (!name || !CORE_TOOL_IDS.has(name) || params.availableToolNames.includes(name)) {
+    return undefined;
+  }
+  const granted = toolGrantNames(params.toolsAllow);
+  const reason =
+    granted.length === 0 ? "payload.toolsAllow is empty" : "payload.toolsAllow does not grant it";
+  return scriptFailure(
+    `${params.subject} cannot use ${name}: ${reason}. Add ${name} to payload.toolsAllow or remove the call.`,
+    "invalid_input",
+  );
 }
 
 export function parseTriggerResult(
