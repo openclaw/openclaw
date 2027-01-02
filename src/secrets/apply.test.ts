@@ -1107,6 +1107,13 @@ describe("secrets apply", () => {
     },
   );
 
+  it("rejects an unrepresentable agentId without replacing the main agent's key", async () => {
+    await writeProfiles({ "openai:default": apiKey("sk-before-apply") });
+    const before = persisted();
+    await expect(apply(targetPlan(createAuthTarget("客服")))).rejects.toThrow("Invalid agentId");
+    expect(persisted()).toEqual(before);
+  });
+
   it("preserves unrelated oauth profiles while applying auth-profile key ref targets", async () => {
     const profiles = {
       "openai:static": apiKey("sk-openai-static"), // pragma: allowlist secret
