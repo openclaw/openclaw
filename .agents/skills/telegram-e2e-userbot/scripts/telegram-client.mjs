@@ -1,0 +1,115 @@
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+let prepared;
+
+export function proofAuthority({ env = process.env, parentPid, deadlineUnixMs } = {}) {
+  const parent = env.TELEGRAM_PROOF_PARENT_PID;
+  const file = env.TELEGRAM_PROOF_AUTHORITY_FILE;
+  if ((parentPid === undefined) !== (deadlineUnixMs === undefined)) {
+    throw new Error("Proof parent and deadline must be supplied together");
+  }
+  if (parent === undefined && file === undefined && parentPid === undefined) return () => {};
+  const wall = Date.now();
+  const monotonic = performance.now();
+  let failure;
+  function reject(reason) {
+    failure = new Error(reason);
+    throw failure;
+  }
+  // setpriv arms the Linux parent-death signal before exec. Recheck the parent
+  // before loading TDLib to close the race if the controller exited earlier.
+  if (
+    process.platform !== "linux" ||
+    process.ppid <= 1 ||
+    parent !== String(process.ppid) ||
+    (parentPid !== undefined &&
+      (parentPid !== process.ppid ||
+        !Number.isSafeInteger(deadlineUnixMs) ||
+        wall >= deadlineUnixMs))
+  ) {
+    reject("Trusted proof owner is no longer active");
+  }
+  return () => {
+    if (failure) throw failure;
+    if (String(process.ppid) !== parent) reject("Trusted proof owner is no longer active");
+    let expires;
+    if (file !== undefined) {
+      let value;
+      try {
+        value = readFileSync(file, "utf8").trim();
+      } catch {
+        reject("Trusted review authority expired.");
+      }
+      expires = Number(value);
+      if (!/^\d+$/u.test(value) || !Number.isSafeInteger(expires))
+        reject("Trusted review authority expired.");
+    }
+    // A paused worker can resume before a timeout callback. Expiry at the
+    // request boundary is final, even if the controller later renews its file.
+    const now = Math.max(Date.now(), wall + (performance.now() - monotonic));
+    if (expires !== undefined && now >= expires) reject("Trusted review authority expired.");
+    if (deadlineUnixMs !== undefined && now >= deadlineUnixMs)
+      reject("Trusted proof action deadline expired.");
+  };
+}
+
+function preparedTdlib(check) {
+  check();
+  if (!prepared) {
+    // A detached skill uses only its own pinned package, just like the pre-lease probe.
+    const prebuilt = require("../runtime/node_modules/prebuilt-tdlib");
+    const tdl = require("../runtime/node_modules/tdl");
+    const path = prebuilt.getTdjson();
+    check();
+    tdl.configure({ tdjson: path, useOldTdjsonInterface: true, verbosityLevel: 0 });
+    const result = tdl.execute({ _: "getOption", name: "version" });
+    if (result._ !== "optionValueString" || result.value !== prebuilt.getTdlibInfo().version) {
+      throw new Error("TDLib version differs from the prepared package");
+    }
+    prepared = { path, version: result.value, tdl };
+  }
+  return prepared;
+}
+
+export function probeTelegramRuntime() {
+  const { path, version } = preparedTdlib(proofAuthority());
+  return { path, version };
+}
+
+export function openTelegramClient(options) {
+  const check = proofAuthority(options);
+  const { tdl } = preparedTdlib(check);
+  check();
+  // The bare client sends immediately. Automatic login would queue requests
+  // and could release them after the last authority check.
+  const native = tdl.createBareClient();
+  const errors = new AbortController();
+  native.on("error", () => errors.abort(new Error("TDLib client error")));
+  let requests = 0;
+  let closing;
+  return {
+    get requestCount() {
+      return requests;
+    },
+    signal: errors.signal,
+    isClosed: () => native.isClosed(),
+    on(event, listener) {
+      native.on(event, listener);
+    },
+    off: (event, listener) => native.off(event, listener),
+    iterUpdates: () => native.iterUpdates(),
+    invoke(request) {
+      errors.signal.throwIfAborted();
+      if (closing || native.isClosed()) throw new Error("TDLib client is closed");
+      check();
+      requests++;
+      return native.invoke(request);
+    },
+    close() {
+      closing ??= native.close();
+      return closing;
+    },
+  };
+}
