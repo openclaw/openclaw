@@ -343,41 +343,44 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
       assert(receipt);
       try {
         const custody = receipt.run(capture)!.facts;
-        await using owner = await actorFor(b);
-        const { version: expected } = await owner.actor.read(authority);
+        await using owner = mode.startsWith("append") ? undefined : await actorFor(b);
+        const expected = (await owner?.actor.read(authority))?.version;
         using held = mode.endsWith("SQL")
           ? undefined
           : await reserve(mode === "source" ? b : chat());
         const blocked = held ? pending(storePath) : await hold();
         await gate?.query("select pg_advisory_xact_lock_shared($1)", [b.key]);
-        const messages = [{ message: receipt.message }];
-        const options = { expectedSessionId: sessionId, sessionFile: sessionKey, messages };
-        const turn = {
-          agentId,
-          sessionKey,
-          options,
-          custody,
-          relocation: custody.transcriptInputId,
-        };
-        const command = {
-          commandId: randomUUID(),
-          phaseId: "move",
-          expected,
-          lifecycle: {},
-          turn,
-          sessionId,
-        };
-        const result = mode.startsWith("append")
-          ? track(firstAppend(b, custody).then((id) => expect(id).toBe(receipt.inputId)))
-          : track(
-              owner.actor
-                .adoptRun(command, authority)
-                .then((outcome) => expect(outcome).toMatchObject({ kind: "committed" })),
-            );
+        const result = owner
+          ? track(
+              owner.actor.adoptRun(
+                {
+                  commandId: randomUUID(),
+                  phaseId: "move",
+                  expected,
+                  lifecycle: {},
+                  sessionId,
+                  turn: {
+                    agentId,
+                    sessionKey,
+                    custody,
+                    relocation: custody.transcriptInputId,
+                    options: {
+                      expectedSessionId: sessionId,
+                      sessionFile: sessionKey,
+                      messages: [{ message: receipt.message }],
+                    },
+                  },
+                },
+                authority,
+              ),
+            )
+          : track(firstAppend(b, custody));
         await poll(() => blocked()).toBe(1);
         held?.release();
         await gate?.query("ROLLBACK");
-        await result;
+        expect(await result).toEqual(
+          owner ? expect.objectContaining({ kind: "committed" }) : receipt.inputId,
+        );
         expect(await ids(b)).toEqual([receipt.inputId]);
       } finally {
         receipt.finish("interrupted", "failed");
