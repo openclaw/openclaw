@@ -154,7 +154,7 @@ classification and transcript filename parsing) and `node-crypto-runtime`
     | `plugin-sdk/channel-plugin-common` | Shared channel plugin prelude exports |
     | `plugin-sdk/allowlist-config-edit` | Allowlist config edit/read helpers |
     | `plugin-sdk/interactive-runtime` | Semantic message presentation, delivery, and legacy interactive reply helpers. See [Message Presentation](/plugins/message-presentation) |
-    | `plugin-sdk/question-gateway-runtime` | Resolve runtime-authored `ask_user` choices through the Gateway from channel interaction handlers |
+    | `plugin-sdk/question-gateway-runtime` | Resolve runtime-authored choices; the Discord adapter can submit a single-use host-issued credential form ticket with the authenticated account and sender, never an arbitrary question ID |
     | `plugin-sdk/channel-inbound` | Event classification, context building, formatting, roots, debounce, mention matching and policy, and inbound logging |
     | `plugin-sdk/channel-inbound-debounce` | Keyed inbound batching with `resolveDebounceMs`, optional `canAppend` batch boundaries, and `maxWaitMs` (default five initial quiet windows). `shouldBuffer(item)` checks before `enqueue(item)`. Cancellation covers waiting batches, not active work |
     | `plugin-sdk/channel-streaming-config` | Light config readers (`getChannelStreamingConfigObject`, `resolveChannelStreamingNativeTransport`) that do not load the reply pipeline |

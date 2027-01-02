@@ -1,5 +1,6 @@
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import { createLazyRuntimeMethod, createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { resolveAskUserQuestionOptionIndices } from "openclaw/plugin-sdk/reply-payload";
 import { readDiscordComponentSpec, type DiscordComponentMessageSpec } from "./components.js";
 
@@ -137,7 +138,11 @@ export async function resolveDiscordComponentSpec(
   payload: OutboundPayload,
 ): Promise<DiscordComponentMessageSpec | undefined> {
   const discordData = payload.channelData?.discord as
-    | { components?: unknown; presentationComponents?: DiscordComponentMessageSpec }
+    | {
+        credentialTicket?: unknown;
+        components?: unknown;
+        presentationComponents?: DiscordComponentMessageSpec;
+      }
     | undefined;
   const rawComponentSpec =
     discordData?.presentationComponents ??
@@ -146,6 +151,25 @@ export async function resolveDiscordComponentSpec(
     !Array.isArray(discordData.components)
       ? readDiscordComponentSpec(discordData.components)
       : null);
+  // Only a host-issued pending question can attach private form metadata.
+  // Generic application components are parsed without this field.
+  const ticket = discordData?.credentialTicket;
+  if (ticket !== undefined) {
+    const questionId = questionGatewayRuntime.readAskUserQuestionId(payload);
+    if (
+      !questionId ||
+      typeof ticket !== "string" ||
+      !rawComponentSpec?.modal ||
+      rawComponentSpec.modal.callbackData ||
+      !questionGatewayRuntime.isDiscordCredentialForm(questionId, ticket)
+    ) {
+      throw new Error("Discord credential form is not active");
+    }
+    return addPayloadTextFallback(
+      { ...rawComponentSpec, modal: { ...rawComponentSpec.modal, credentialTicket: ticket } },
+      payload,
+    );
+  }
   if (rawComponentSpec) {
     return addPayloadTextFallback(rawComponentSpec, payload);
   }

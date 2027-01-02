@@ -7,7 +7,7 @@ read_when:
 title: "Secrets"
 ---
 
-`secrets` lets the agent ask you for a credential without seeing it. You type the value into a
+`secrets` lets the agent ask you for a credential without seeing it. By default, you type the value into a
 masked prompt, and the Gateway saves it in the shared secret store. The value never appears in
 the chat, the transcript, or the model's context. The agent gets only the entry's name,
 details, and SecretRef.
@@ -42,7 +42,7 @@ Never type a credential into the normal chat composer.
 | Control UI                                           | A prompt above the composer. You can edit the allowed hosts before you submit.                                                                                      |
 | iOS, macOS, Android                                  | The same card with a masked field.                                                                                                                                  |
 | TUI connected to a Gateway                           | A masked prompt. The host list is read-only. **Skip** declines. Esc closes the prompt, and `/question` reopens it.                                                  |
-| Telegram, Discord, and similar                       | A link to the Control UI prompt. A reply in the chat is not accepted. Links need the Control UI and `gateway.publicOrigin`; without them, the request is cancelled. |
+| Telegram, Discord (default), and similar             | A link to the Control UI prompt. A reply in the chat is not accepted. Links need the Control UI and `gateway.publicOrigin`; without them, the request is cancelled. |
 | Local mode (`openclaw chat`, `openclaw tui --local`) | Not supported. Run `openclaw secrets store`, or use the Control UI with a running Gateway.                                                                          |
 
 For credentials with several lines, use the CLI's `--value-file`.
@@ -62,6 +62,23 @@ suggested.
 
 Creating a request requires `operator.admin` and a live agent run. Answering needs only the
 question scope and access to the session.
+
+### Optional Discord entry
+
+Only if you trust Discord to process credentials, set
+`OPENCLAW_DISCORD_CREDENTIAL_FORMS=1` on the hosted Gateway.
+**Discord receives the raw value, and the field is not masked.** Only the
+confirmation is ephemeral. Prefer a trusted OpenClaw client when possible.
+
+For requests with a verified Discord sender and account, the optional form
+shows whether it creates or replaces a shared secret and lists its allowed
+hosts in the channel before entry. Configured Control UI links remain available.
+If the host list cannot be displayed safely, use a trusted client instead.
+Only the original requester can submit through the same Discord account.
+Dismiss and reopen the form as needed before submitting. Submission is
+single-use and expires with the pending request. If runtime refresh fails
+after a save, retry `secrets.reload`, not the submission. For an unknown
+outcome, check the store in a trusted client first.
 
 ## Using a stored credential
 

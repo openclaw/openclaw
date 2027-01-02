@@ -274,6 +274,7 @@ export function buildDiscordComponentMessage(params: {
         title: params.spec.modal.title,
         fields,
         callbackData: params.spec.modal.callbackData,
+        credentialTicket: params.spec.modal.credentialTicket,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         accountId: params.accountId,

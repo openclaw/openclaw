@@ -9,6 +9,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { ENV_SECRET_REF_ID_RE, type SecretRef } from "../../config/types.secrets.js";
 import { ADMIN_SCOPE } from "../../gateway/operator-scopes.js";
+import { registerDiscordCredentialForm } from "../../infra/discord-credential-form.js";
 import { resolveDefaultSecretProviderAlias } from "../../secrets/ref-contract.js";
 import { QUESTION_COMPOSER_REPLACEMENT_GUIDANCE } from "../../shared/question-composer-replacement.js";
 import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
@@ -156,6 +157,9 @@ export function createSecretsTool(params: {
   sessionKey?: string;
   runId?: string;
   gatewayCall?: GatewayQuestionCall;
+  agentChannel?: string;
+  agentAccountId?: string;
+  requesterSenderId?: string | null;
   questionPrompt?: QuestionPromptDelivery;
 }): AnyAgentTool {
   const gatewayCall: GatewayQuestionCall = params.gatewayCall ?? callGatewayTool;
@@ -223,6 +227,7 @@ export function createSecretsTool(params: {
                   questionId,
                   questions: request.questions,
                   config: params.config,
+                  messageChannel: params.questionPrompt?.messageChannel,
                   send: publishOwnPrompt,
                   signal: prompt.signal,
                 }),
@@ -231,6 +236,7 @@ export function createSecretsTool(params: {
       });
       const timeoutMs = request.timeoutSeconds * 1_000;
       let registered = false;
+      let releaseForm: (() => void) | undefined;
       const cancelPendingQuestion = createGatewayQuestionCanceller({
         gatewayCall: questionGatewayCall,
         questionId: delivery.questionId,
@@ -266,6 +272,11 @@ export function createSecretsTool(params: {
         if (registration?.id !== delivery.questionId) {
           throw new Error("question.request returned an unexpected question id");
         }
+        // The optional Discord route must never displace the trusted client fallback.
+        releaseForm = await registerDiscordCredentialForm({
+          ...params,
+          questionId: delivery.questionId,
+        }).catch(() => undefined);
         signal?.addEventListener("abort", cancelOnAbort, { once: true });
         if (signal?.aborted) {
           cancelOnAbort();
@@ -378,6 +389,7 @@ export function createSecretsTool(params: {
         }
         throw error;
       } finally {
+        releaseForm?.();
         signal?.removeEventListener("abort", cancelOnAbort);
         delivery.release();
       }

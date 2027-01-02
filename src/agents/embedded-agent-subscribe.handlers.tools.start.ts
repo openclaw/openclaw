@@ -444,6 +444,7 @@ export function handleToolExecutionStart(
             questionId,
             questions,
             config: ctx.params.config,
+            messageChannel: ctx.params.messageChannel,
             send: publishPrompt,
           });
         })

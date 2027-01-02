@@ -1,6 +1,10 @@
 import { readAskUserQuestionId, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { MessagePresentation } from "../interactive/payload.js";
 import { renderMessagePresentationFallbackText } from "../interactive/payload.js";
+import {
+  readDiscordCredentialForm,
+  submitDiscordCredentialForm,
+} from "./discord-credential-form.js";
 import { registerQuestionChannelDelivery } from "./question-channel-runtime.js";
 import {
   resolveQuestionOverGateway,
@@ -243,6 +247,9 @@ export function createQuestionReactionTargetStore<TIdentity, TMetadata = undefin
 
 export const questionGatewayRuntime = {
   resolveOption: resolveQuestionOverGateway,
+  isDiscordCredentialForm: (id: string, ticket: string) =>
+    readDiscordCredentialForm(id)?.ticket === ticket,
+  submitDiscordCredentialForm,
   reactionEmojis: QUESTION_REACTION_EMOJIS,
   prepareReactionPayloadForDelivery: prepareQuestionReactionPayloadForDelivery,
   readAskUserQuestionId,
