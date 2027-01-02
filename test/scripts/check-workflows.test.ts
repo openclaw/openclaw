@@ -1745,6 +1745,7 @@ describe("check-workflows", () => {
     { phase: "venv", status: 12, calls: ["venv"] },
     { phase: "pip", status: 14, calls: ["venv", "pip"] },
     { phase: "hook", status: 13, calls: ["venv", "pip", "hook"] },
+    { phase: "python310", status: 0, calls: ["venv", "pip", "hook"] },
     { phase: "success", status: 0, calls: ["venv", "pip", "hook"] },
   ])("cleans up the configured pre-commit bootstrap after $phase", ({ phase, status, calls }) => {
     const { temp, config, configPath } = workflowFixture();
@@ -1764,7 +1765,7 @@ describe("check-workflows", () => {
       '  /bin/mkdir "$3/bin" && /bin/cp "$0" "$3/bin/python"',
       "  exit $?",
       "fi",
-      'if [ "$*" = "-m pip install --disable-pip-version-check pre-commit==4.7.0" ]; then',
+      'if [ "$*" = "-m pip install --disable-pip-version-check pre-commit==$PIN" ]; then',
       "  echo pip >> calls",
       '  if [ "$PHASE" = pip ]; then exit 14; fi',
       "  exit 0",
@@ -1789,7 +1790,8 @@ describe("check-workflows", () => {
         SKIP: "actionlint",
         PREK_BINARY: "ignored",
         PHASE: phase,
-        VERSION: phase === "old" ? "3.9.20" : "3.10.0",
+        VERSION: phase === "old" ? "3.9.20" : phase === "python310" ? "3.10.20" : "3.11.0",
+        PIN: phase === "python310" ? "4.6.2" : "4.7.0",
       },
     });
     expect(result.status, result.stderr).toBe(status);

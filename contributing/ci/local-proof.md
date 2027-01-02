@@ -401,8 +401,10 @@ the command.
 
 For customized hooks the checker tries `pre-commit`, an installed
 `python3 -m pre_commit` module, then prek 0.6.2. If none is installed and
-`python3` is 3.10 or newer with `venv` support, it installs pre-commit 4.7.0
-in a private temporary environment. This can require a package download.
+`python3` has `venv` support, the checker installs pre-commit in a private
+temporary environment. It uses [4.6.2](https://pypi.org/project/pre-commit/4.6.2/)
+on Python 3.10 and [4.7.0](https://pypi.org/project/pre-commit/4.7.0/) on
+Python 3.11 or newer. This can require a package download.
 The checker removes the environment on success or failure. A hook failure
 stops the check. The standard configuration needs no Python installation.
 

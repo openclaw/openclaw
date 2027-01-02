@@ -492,7 +492,6 @@ function runActionlint(
   runManagedHook(plan, regular);
 }
 
-const PRE_COMMIT_VERSION = "4.7.0";
 type PreCommitRunner = { command: string; args: string[] };
 
 function installedPreCommit(env: NodeJS.ProcessEnv): PreCommitRunner | undefined {
@@ -549,8 +548,9 @@ function bootstrapPreCommit(
   }
   const version = /Python (\d+)\.(\d+)/u.exec(probe.stdout + probe.stderr);
   if (version && (Number(version[1]) < 3 || (version[1] === "3" && Number(version[2]) < 10))) {
-    throw new Error(`${version[0]} cannot install pre-commit ${PRE_COMMIT_VERSION}. ${missing}`);
+    throw new Error(`${version[0]} cannot install pre-commit. ${missing}`);
   }
+  const release = version?.[1] === "3" && version[2] === "10" ? "4.6.2" : "4.7.0";
   const staged = withPreCommitStage((stage) => {
     const venv = runChecked("python3", ["-m", "venv", stage], undefined, env);
     if (venv) {
@@ -559,7 +559,7 @@ function bootstrapPreCommit(
     const python = join(stage, process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
     run(
       python,
-      ["-m", "pip", "install", "--disable-pip-version-check", `pre-commit==${PRE_COMMIT_VERSION}`],
+      ["-m", "pip", "install", "--disable-pip-version-check", `pre-commit==${release}`],
       env,
     );
     invoke({ command: python, args: ["-m", "pre_commit"] });
