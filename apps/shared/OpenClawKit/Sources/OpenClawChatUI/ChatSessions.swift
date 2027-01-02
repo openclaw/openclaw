@@ -392,6 +392,7 @@ public struct OpenClawChatSendTarget: Hashable, Sendable {
     /// The recorded message this one replies to.
     public internal(set) var replyToId: String?
     public internal(set) var expectedLeafEntryID: String?
+    public internal(set) var expectedSessionID: String?
     /// People the message names, picked in the composer; only a live send carries them.
     public internal(set) var mentions: [OpenClawChatHumanMention] = []
 

@@ -177,7 +177,8 @@ extension OpenClawChatViewModel {
             composerSessionKey: self.visibleComposerKey,
             composerRevision: self.composerRevision(for: session.key),
             optimisticMessageID: nil,
-            isDraftStored: false)
+            isDraftStored: false,
+            offlineSessionID: self.offlineSessionID)
         draft.isSeparate = true
         draft.attachmentSourceMessageID = sourceID
         self.isSubmittingDraft = true
@@ -411,6 +412,7 @@ extension OpenClawChatViewModel {
         let optimisticMessageID: UUID?
         /// The composer had a stored draft at the tap; without one its text lives only in memory.
         let isDraftStored: Bool
+        let offlineSessionID: String?
         var onLocalAcceptance: (@MainActor () -> Void)?
         var isRecalled = false
         var isSeparate = false
@@ -639,6 +641,11 @@ extension OpenClawChatViewModel {
         self.sessionPresence.mentionPicks = restoredPicks
     }
 
+    private var offlineSessionID: String? {
+        guard !self.healthOK else { return nil }
+        return self.sessionId ?? (self.hasAppliedLiveHistory ? nil : self.currentSessionEntry()?.sessionId)
+    }
+
     private func captureSendDraft(
         queueMode: OpenClawChatQueueMode?,
         onLocalAcceptance: (@MainActor () -> Void)?) -> SendDraft?
@@ -684,7 +691,8 @@ extension OpenClawChatViewModel {
             optimisticMessageID: !self.isAwaitingSessionOpen &&
                 (localSessionCommands.contains(trimmed.lowercased()) || self.newChatMessage(in: trimmed) != nil)
                 ? nil : UUID(),
-            isDraftStored: composerDraftKey != nil)
+            isDraftStored: composerDraftKey != nil,
+            offlineSessionID: self.offlineSessionID)
         let workingDraft = self.inputHistoriesBySession[draft.composerSessionKey]?.stashedDraft
         draft.isRecalled = workingDraft != nil
         draft.onLocalAcceptance = (workingDraft ?? "").isEmpty ? onLocalAcceptance : nil
@@ -823,6 +831,7 @@ extension OpenClawChatViewModel {
             draftAttachments: draft.attachments,
             queueMode: draft.queueMode,
             replyToId: draft.replyToID,
+            expectedSessionID: draft.offlineSessionID,
             session: draft.session)
         if accepted {
             self.settleOptimisticSend(draft)
