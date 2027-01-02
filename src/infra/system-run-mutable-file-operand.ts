@@ -200,6 +200,23 @@ const NODE_BARE_FLAGS = new Set([
     "interpreted-frames-native-stack",
     "jitless",
     "lazy",
+    "log",
+    "log-all",
+    "log-code",
+    "log-code-disassemble",
+    "log-colour",
+    "log-deopt",
+    "log-feedback-vector",
+    "log-function-events",
+    "log-ic",
+    "log-internal-timer-events",
+    "log-maps",
+    "log-maps-details",
+    "log-or-trace-osr",
+    "log-source-code",
+    "log-source-position",
+    "log-timer-events",
+    "logfile-per-isolate",
     "opt",
     "perf-basic-prof",
     "perf-basic-prof-only-functions",
@@ -227,6 +244,7 @@ const NODE_RUNTIME_FLAGS = new Set([
   "--experimental-wasi-unstable-preview1",
   "--experimental-wasm-modules",
   "--experimental-worker",
+  "--logfile",
   "--napi-modules",
   "--node-memory-debug",
   "--print-builtin-code-filter",
@@ -562,8 +580,8 @@ function readNodeOptions(argv: string[], inspectStart?: number) {
   while (next.startsWith("-")) {
     const option = parseInlineOptionToken(next);
     const name = option.name.replaceAll("_", "-");
-    if (name === "--test" && inspectStart === undefined) {
-      test = true;
+    if ((name === "--test" || name === "--no-test") && inspectStart === undefined) {
+      test = name === "--test";
       index++;
     } else if (NODE_RUNTIME_VALUE_OPTIONS.has(name)) {
       const value = option.hasInlineValue ? option.inlineValue : argv[index + 1];

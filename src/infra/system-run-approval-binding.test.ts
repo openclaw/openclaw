@@ -1245,6 +1245,10 @@ describe("mutable file operand binding", () => {
             "report.js",
           ],
           ["bash -lc 'node --check ./report.js >lint.txt'", "report.js"],
+          ["bash -lc 'node --log-ic ./report.js >report.log'", "report.js"],
+          ["bash -lc 'node --log_ic --logfile=other.js ./report.js >out'", "report.js"],
+          ["bash -lc 'node --logfile other.js ./report.js >out'", "other.js"],
+          ["bash -lc 'node --test --no-test ./report.js >report.log'", "report.js"],
           ["bash -lc 'node --test ./report.test.js > report.tap'", "report.test.js"],
           ["bash -lc 'node --test=true ./report.test.js >report.log'", "report.test.js"],
           [
@@ -1555,6 +1559,7 @@ describe("mutable file operand binding", () => {
         for (const options of [
           "--test",
           "--test=true",
+          "--test --no-test --test",
           "--test --no-warnings=true",
           "--test --test-force-exit",
           "--test --",
@@ -1564,6 +1569,13 @@ describe("mutable file operand binding", () => {
             ["one.test.js", "two.test.js"],
           );
         }
+        await checkFiles(
+          {
+            kind: "shell",
+            text: "bash -lc 'node --test --no-test --log-ic report.js extra.test.js >out'",
+          },
+          ["report.js"],
+        );
         await checkFiles(
           {
             kind: "argv",
@@ -2863,6 +2875,9 @@ describe("mutable file operand binding", () => {
           ["bash -lc 'node --test --no-experimental-test-snapshots app.ts >out'", interpreter],
           ["bash -lc 'node --test --no-warnings-other=true app.ts >out'", interpreter],
           ["bash -lc 'node --test --trace-opt=false app.ts >out'", interpreter],
+          ["bash -lc 'node --log-ic=false app.ts >out'", interpreter],
+          ["bash -lc 'node --log-ic-extra app.ts >out'", interpreter],
+          ["bash -lc 'node --test --no-test --require loader.js app.ts >out'", interpreter],
           [
             "bash -lc 'node --trace-turbo-filter=app.ts --require loader.js app.ts >out'",
             interpreter,
