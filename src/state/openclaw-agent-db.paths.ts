@@ -1,4 +1,5 @@
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { probePathSuffixAliasesSync, resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
@@ -354,6 +355,77 @@ function canonicalPathForRegistryBoundary(pathname: string): string {
   return unresolvedSegments.includes("..")
     ? identity.parentRealPath
     : path.join(identity.parentRealPath, ...unresolvedSegments);
+}
+
+const AGENT_SQLITE_BASENAME = "openclaw-agent.sqlite";
+export const AUTH_PROBE_TEMP_DIR_PREFIX = "openclaw-auth-probe-";
+export const AUTH_PROBE_MARKER_FILENAME = ".openclaw-auth-probe";
+
+function hasAuthProbeParentPrefix(lexicalPath: string): boolean {
+  return (
+    path.basename(lexicalPath) === AGENT_SQLITE_BASENAME &&
+    path.basename(path.dirname(lexicalPath)).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX)
+  );
+}
+
+export function hasAuthProbeDatabasePathCandidate(pathname: string): boolean {
+  return hasAuthProbeParentPrefix(path.resolve(pathname));
+}
+
+export function resolveActiveAuthProbeTempRoot(env: NodeJS.ProcessEnv = process.env): string {
+  const keys =
+    process.platform === "win32"
+      ? (["TEMP", "TMP"] as const)
+      : (["TMPDIR", "TMP", "TEMP"] as const);
+  for (const key of keys) {
+    const value = env[key];
+    if (value) {
+      return path.resolve(value);
+    }
+  }
+  return path.resolve(os.tmpdir());
+}
+
+export function isAuthProbeOwnedAgentDatabasePath(pathname: string): boolean {
+  const lexicalPath = path.resolve(pathname);
+  if (!hasAuthProbeParentPrefix(lexicalPath)) {
+    return false;
+  }
+  try {
+    return lstatSync(path.join(path.dirname(lexicalPath), AUTH_PROBE_MARKER_FILENAME)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isDirectChildOfRoot(candidate: string, tempRoot: string): boolean {
+  const parentDir = path.dirname(candidate);
+  return (
+    path.basename(parentDir).startsWith(AUTH_PROBE_TEMP_DIR_PREFIX) &&
+    path.dirname(parentDir) === tempRoot
+  );
+}
+
+export function isMissingAuthProbeRegistryPath(
+  pathname: string,
+  tempRoot: string = resolveActiveAuthProbeTempRoot(process.env),
+): boolean {
+  const lexicalPath = path.resolve(pathname);
+  if (!hasAuthProbeParentPrefix(lexicalPath)) {
+    return false;
+  }
+  const lexicalRoot = path.resolve(tempRoot);
+  if (isDirectChildOfRoot(lexicalPath, lexicalRoot)) {
+    return true;
+  }
+  try {
+    return isDirectChildOfRoot(
+      canonicalPathForRegistryBoundary(lexicalPath),
+      canonicalPathForRegistryBoundary(lexicalRoot),
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function isPersistentOpenClawAgentDatabasePath(
