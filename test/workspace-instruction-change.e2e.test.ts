@@ -2,7 +2,10 @@ import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { startGatewayWithClient } from "../src/gateway/test-helpers.e2e.js";
+import {
+  disconnectGatewayClient,
+  startGatewayWithClient,
+} from "../src/gateway/test-helpers.e2e.js";
 import { waitForGatewayActiveWork } from "../src/infra/gateway-active-work.js";
 import { captureEnv, deleteTestEnvValue } from "../src/test-utils/env.js";
 import {
@@ -22,6 +25,16 @@ const HEADER =
 const FRAMED_UPDATE = `OpenClaw runtime context:\n${HEADER}`;
 
 const createFixture = useRuntimeProofFixture(afterEach);
+
+const rules = (rule: string) =>
+  [
+    "# Rules",
+    `- ${rule}`,
+    ...Array.from({ length: 40 }, (_, index) => `- KEPT-RULE-${index}: keep the archive tidy.`),
+    "",
+  ].join("\n");
+const ALPHA = "ALPHA-RULE: withhold the daily report.";
+const BRAVO = "BRAVO-RULE: share the daily report.";
 
 const messageText = (message: string): string => {
   const parsed = JSON.parse(message) as { content?: unknown };
@@ -71,14 +84,16 @@ it.each<FakeTransport>(["anthropic-messages", "openai-responses"])(
       deleteTestEnvValue("OPENCLAW_BUNDLED_PLUGINS_DIR");
       const provider = buildFakeProvider(api, await listenProofProvider(server));
       const agents = path.join(fixture.workspaceDir, "AGENTS.md");
-      await fs.writeFile(agents, "# Rules\n- ALPHA-RULE: withhold the daily report.\n");
-      gateway = await startGatewayWithClient({
-        cfg: fixture.config(provider, {}, { tools: { codeMode: { enabled: false } } }),
-        configPath: fixture.configPath,
-        token: TOKEN,
-        clientDisplayName: "instruction-change",
-      });
-      const client = gateway.client;
+      await fs.writeFile(agents, rules(ALPHA));
+      const start = () =>
+        startGatewayWithClient({
+          cfg: fixture.config(provider, {}, { tools: { codeMode: { enabled: false } } }),
+          configPath: fixture.configPath,
+          token: TOKEN,
+          clientDisplayName: "instruction-change",
+        });
+      gateway = await start();
+      let client = gateway.client;
       const send = async (message: string) => {
         const started = await client.request<{ runId?: string }>("chat.send", {
           sessionKey: TARGET,
@@ -101,7 +116,7 @@ it.each<FakeTransport>(["anthropic-messages", "openai-responses"])(
       expect(first.system).toContain("ALPHA-RULE");
       expect(updates(first)).toEqual([]);
 
-      await fs.writeFile(agents, "# Rules\n- BRAVO-RULE: share the daily report.\n");
+      await fs.writeFile(agents, rules(BRAVO));
       const edited = await send("SECOND turn after the operator edit");
       expect(edited.system, "the edit keeps the cached system prompt").toBe(first.system);
       expect(edited.tools).toBe(first.tools);
@@ -109,6 +124,8 @@ it.each<FakeTransport>(["anthropic-messages", "openai-responses"])(
       const [update, ...extra] = updates(edited);
       expect(extra, "the edit arrives as one update").toEqual([]);
       expect(update, "the edited rule arrives in its own framed message").toContain("BRAVO-RULE");
+      expect(update).toContain(`Removed: - ${ALPHA}`);
+      expect(update, "unchanged rules are not sent again").not.toContain("KEPT-RULE-20");
       expect(update).not.toContain("SECOND turn");
       expect(latestInput(edited)).toContain("SECOND turn after the operator edit");
       expect(
@@ -128,6 +145,39 @@ it.each<FakeTransport>(["anthropic-messages", "openai-responses"])(
       expect(pasted.messages.slice(0, unchanged.messages.length)).toEqual(unchanged.messages);
       expect(updates(pasted), "pasted text is not an update").toEqual([update]);
       expect(latestInput(pasted)).toContain("CHARLIE-RULE");
+
+      const expectCurrent = (request: WireRequest, current: string, old: string) => {
+        const seen = [request.system, ...updates(request)];
+        const lastWith = (text: string) => seen.findLastIndex((part) => part.includes(text));
+        expect(lastWith(`- ${current}`)).toBeGreaterThanOrEqual(0);
+        expect(lastWith(`- ${current}`)).toBeGreaterThanOrEqual(lastWith(`- ${old}`));
+        expect(lastWith(`Removed: - ${current}`)).toBeLessThan(lastWith(`- ${current}`));
+        expect(seen.join("\n").split("KEPT-RULE-20:")).toHaveLength(2);
+      };
+      for (const [current, old] of [
+        [ALPHA, BRAVO],
+        [BRAVO, ALPHA],
+        [ALPHA, BRAVO],
+      ] as const) {
+        await fs.writeFile(agents, rules(current));
+        expectCurrent(await send(`Edited to ${current.slice(0, 10)}`), current, old);
+      }
+      await disconnectGatewayClient(client);
+      await gateway.server.close();
+      gateway = await start();
+      client = gateway.client;
+      expectCurrent(await send("After the restart"), ALPHA, BRAVO);
+      await fs.writeFile(agents, rules(BRAVO));
+      expectCurrent(await send("Edited after the restart"), BRAVO, ALPHA);
+      const compaction = await client.request<{ compacted: boolean }>(
+        "sessions.compact",
+        { key: TARGET },
+        { timeoutMs: 60_000 },
+      );
+      expect(compaction.compacted).toBe(true);
+      expectCurrent(await send("After the compaction"), BRAVO, ALPHA);
+      await fs.writeFile(agents, rules(ALPHA));
+      expectCurrent(await send("Edited after the compaction"), ALPHA, BRAVO);
     } finally {
       await fixture.close(gateway, server, true);
       bundledPlugins.restore();
