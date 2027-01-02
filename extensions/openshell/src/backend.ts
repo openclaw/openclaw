@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
@@ -929,12 +929,11 @@ class OpenShellSandboxBackendImpl {
         return [
           `test -f ${name} || exit 1`,
           `test ${file.executable ? "" : "! "}-x ${name} || exit 1`,
-          `test "$(stat -c %s ${name})" = ${file.bytes.length} || exit 1`,
           "if command -v sha256sum >/dev/null; then",
           `  actual=$(sha256sum < ${name}) || exit 1`,
           `  test "\${actual%% *}" = ${shellEscape(file.sha256)} || exit 1`,
           "else",
-          `  compare emit${i} ${name} || exit 1`,
+          `  compare emit${i} ${name} ${file.bytes.length} || exit 1`,
           "fi",
         ];
       }),
@@ -990,7 +989,11 @@ class OpenShellSandboxBackendImpl {
       "}",
       "compare() {",
       '  if command -v cmp >/dev/null; then "$1" | cmp -s - "$2";',
-      '  else test "$(read_text < "$2")" = "$("$1"; printf .)"; fi',
+      "  else",
+      // Shell variables drop NUL bytes, so text comparison also needs a byte count.
+      '    size=$(stat -c %s "$2" 2>/dev/null) || size=$(wc -c < "$2") || return 1',
+      '    test "$size" -eq "$3" && test "$(read_text < "$2")" = "$("$1"; printf .)"',
+      "  fi",
       "}",
     ];
     const paths = [...directories, ...files.map((file) => file.path)].map((name) =>
@@ -1000,15 +1003,19 @@ class OpenShellSandboxBackendImpl {
       'at_target() { test ! -L "$3" && test ! -L "$2" && test .. -ef "$2" && test ! -L "$2/$1" && test . -ef "$2/$1"; }',
       "stamp_here() (",
       'at_target "$@" || exit 1',
+      // Renaming the directory changes its ctime alone. Keep that field
+      // separate so the post-rename check still covers every descendant.
+      'if [ -z "${4:-}" ]; then stat -c %z . || exit 1; fi',
       "stat -c %d:%i .. || exit 1",
-      `stat -c '%d:%i:%f:%h:%u:%g:%s:%y:%z' . ${paths.join(" ")} || exit 1`,
+      "stat -c '%d:%i:%f:%h:%u:%g:%s:%y' . || exit 1",
+      `stat -c '%d:%i:%f:%h:%u:%g:%s:%y:%z' ${paths.join(" ")} || exit 1`,
       'at_target "$@"',
       ")",
       "stamp() (",
       'check_root "$@" || exit 1',
       'test ! -L "$1" && cd "$1" || exit 1',
       'if [ -n "${4:-}" ]; then test "$4" = "$(stat -c %d:%i .)" || exit 1; fi',
-      'stamp_here "$@"',
+      'stamp_here "$1" "$2" "$3"',
       ")",
     ];
     const fingerprint = (state: string) =>
@@ -1032,6 +1039,10 @@ class OpenShellSandboxBackendImpl {
       if (state === "occupied" || fingerprint(state) !== receipt) {
         return "occupied";
       }
+      // Editors can replace a file at the old public path even after the
+      // last reader exits. Detach the directory first, then check its identity
+      // and contents again before removing anything from our working directory.
+      const movedState = state.trimEnd().split("\n").slice(1).join("\n");
       const retired = await run([
         ...compare,
         ...stamp,
@@ -1042,12 +1053,22 @@ class OpenShellSandboxBackendImpl {
         'actual=$(stamp_here "$@") || exit 1',
         `if [ "$actual" != ${shellEscape(state.trimEnd())} ]; then printf occupied; exit 0; fi`,
         'at_target "$@" || exit 1',
+        `held=.retiring-${randomUUID()}`,
+        'if test -e "../$held" || test -L "../$held" || ! mv -nT "../$1" "../$held"; then printf occupied; exit 0; fi',
+        'if ! actual=$(stamp_here "$held" "$2" "$3" moved) ||',
+        `   [ "$actual" != ${shellEscape(movedState)} ] ||`,
+        '   ! verify . "$2/$held" "$3"; then',
+        '  if ! test -e "../$1" && ! test -L "../$1"; then mv -nT "../$held" "../$1" || exit 1; fi',
+        '  if test -e "../$held" || test -L "../$held"; then echo "Changed skill retained at $2/$held" >&2; exit 1; fi',
+        "  printf occupied; exit 0",
+        "fi",
+        'at_target "$held" "$2" "$3" || exit 1',
         `rm ${files.map((file) => shellEscape("./" + file.path)).join(" ")}`,
         ...Array.from(directories)
           .toReversed()
           .map((dir) => "rmdir " + shellEscape("./" + dir)),
-        'at_target "$@" || exit 1',
-        'rmdir "$2/$1"',
+        'at_target "$held" "$2" "$3" || exit 1',
+        'rmdir "../$held"',
         "printf verified",
       ]);
       if (retired !== "verified" && retired !== "occupied") {
@@ -1061,7 +1082,8 @@ class OpenShellSandboxBackendImpl {
       "owner=",
       "umask 077",
       'if mkdir "$1" 2>/dev/null; then',
-      'owner=$(stat -c %d:%i "$1") || exit 1',
+      // Minimal images may verify bytes but cannot provide a deletion receipt.
+      'owner=$(stat -c %d:%i "$1" 2>/dev/null) || owner=',
       "(",
       'test ! -L "$1"',
       'cd "$1"',

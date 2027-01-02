@@ -1111,6 +1111,32 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(await fs.readFile(path.join(root, "swapped/SKILL.md"), "utf8")).toBe("operator");
     expect(await fs.readFile(path.join(guest, "original/SKILL.md"), "utf8")).toBe("approved");
 
+    for (const stage of ["remove", "move"]) {
+      const racing = await publish(stage);
+      // Interleave an editor's write at the original public path with the
+      // transition into private custody and with the first unlink.
+      const edit = [
+        'public="$2/$1"',
+        "edit() {",
+        '  mkdir -p "$public"',
+        '  printf operator > "$public/SKILL.md"',
+        "}",
+        stage === "move"
+          ? 'mv() { if test -d "$public"; then edit; fi; command mv "$@"; }'
+          : 'rm() { edit; command rm "$@"; }',
+        "",
+      ].join("\n");
+      sdkMocks.runSshSandboxCommand
+        .mockImplementationOnce(ssh)
+        .mockImplementationOnce((params) => ssh({ ...params, stdin: edit + String(params.stdin) }));
+      await second.transport.retire!(racing);
+      expect(await fs.readFile(path.join(root, stage, "SKILL.md"), "utf8")).toBe("operator");
+      expect((await fs.readdir(path.join(root, stage))).toSorted()).toEqual(
+        stage === "move" ? ["SKILL.md", "scripts"] : ["SKILL.md"],
+      );
+    }
+    expect((await fs.readdir(root)).filter((name) => name.startsWith("."))).toEqual([]);
+
     for (const mutation of ["edited", "extra", "empty-dir", "mode", "replaced"]) {
       const copy = await publish(mutation);
       const target = path.join(root, mutation);
@@ -1317,7 +1343,7 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     );
 
     const tools = await createWorkspace("minimal-image");
-    for (const utility of ["mkdir", "find", "stat", "chmod"]) {
+    for (const utility of ["mkdir", "find", "stat", "chmod", "wc"]) {
       const command = execFileSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
         encoding: "utf8",
       }).trim();
@@ -1341,6 +1367,16 @@ it.runIf(process.platform === "linux").each(["ro", "none"] as const)(
     expect(await fs.readFile(sample, "utf8")).toBe("one\\two\n\nthree's $PATH\n\n");
     await fs.writeFile(sample, "one\\two\n\nother's $PATH\n\n");
     await expect(g.publish!(minimal)).resolves.toBe("occupied");
+
+    await fs.unlink(path.join(tools, "stat"));
+    await fs.writeFile(path.join(tools, "stat"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const unowned = { ...minimal, destination: "no-formatted-stat" };
+    await expect(g.publish!(unowned)).resolves.toBe("verified");
+    await expect(g.publish!(unowned)).resolves.toBe("verified");
+    const published = path.join(guest, "skills", unowned.destination);
+    expect(await fs.readFile(path.join(published, "SKILL.md"), "utf8")).toBe("approved");
+    await fs.appendFile(path.join(published, "SKILL.md"), "\0");
+    await expect(g.publish!(unowned)).resolves.toBe("occupied");
   },
 );
 
