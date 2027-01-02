@@ -340,6 +340,7 @@ export class SessionManager extends SessionManagerBranching {
 
   async prepareTranscriptRewriteAsync(options?: { [sessionManagerReplayFrom]: string }) {
     const assertNavigation = this.captureTranscriptNavigationAssertion();
+    const replayFrom = options?.[sessionManagerReplayFrom];
     return withSessionManagerRewrite(this, async (writeAdmission) => {
       this.assertTranscriptWriteActive();
       assertNavigation();
@@ -357,7 +358,12 @@ export class SessionManager extends SessionManagerBranching {
             throw new Error("Session transcript changed before rewrite publication");
           }
         };
-        const rewrite = this.prepareTranscriptRewriteView(undefined, undefined, assertPrepared);
+        const rewrite = this.prepareTranscriptRewriteView(
+          undefined,
+          undefined,
+          assertPrepared,
+          replayFrom !== undefined,
+        );
         return {
           ...rewrite,
           commit: async (ids: ReadonlyMap<string, string>) => {
@@ -388,7 +394,6 @@ export class SessionManager extends SessionManagerBranching {
       if (!loadedVersion) {
         throw new Error("Session transcript changed before rewrite publication");
       }
-      const replayFrom = options?.[sessionManagerReplayFrom];
       const suffix =
         this.boundedContextIncomplete && replayFrom
           ? await this.readRewriteSuffix(target, loadedVersion, replayFrom, assertCurrent)
@@ -465,6 +470,7 @@ export class SessionManager extends SessionManagerBranching {
           });
         },
         undefined,
+        replayFrom !== undefined,
         suffix,
       );
       return {
@@ -524,6 +530,7 @@ export class SessionManager extends SessionManagerBranching {
     ) => void,
     publishAsync?: (...args: Parameters<NonNullable<typeof publish>>) => Promise<void>,
     assertBeforeCommit?: () => void,
+    automaticReplay = false,
     suffix?: TranscriptRewriteSuffix,
   ) {
     const prepared = SessionManager.inMemory(this.cwd);
@@ -680,7 +687,10 @@ export class SessionManager extends SessionManagerBranching {
               });
             }
           }
+          // Automatic copies keep transcript-only notices out of the prompt.
+          // A staged SDK replacement owns its own visibility.
           if (
+            automaticReplay &&
             original?.type === "custom_message" &&
             entry.type === "custom_message" &&
             original.excludeFromContext !== undefined

@@ -10,6 +10,7 @@ import {
 } from "../../../test/helpers/session-manager-file-fixture.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
+  appendSessionTranscriptReport,
   appendTranscriptMessage,
   appendTranscriptMessageSync,
   loadTranscriptEvents,
@@ -309,6 +310,58 @@ it("remaps the boundary itself when a checkpoint keeps no earlier messages", asy
   expect(boundary.id).not.toBe("checkpoint");
   expect(boundary).toMatchObject({ type: "compaction", firstKeptEntryId: boundary.id });
 });
+
+it.each(["resident", "bounded"])(
+  "keeps custom notices hidden on replay and honors visible SDK replacements (%s)",
+  async (mode) => {
+    const { target, directory } = await persistedTarget("rewrite-custom-" + mode);
+    const seed = await SessionManager.openAsync(target, directory);
+    const first = expectDefined(
+      await seed.appendMessageAsync(makeUserMessage("before", 1)),
+      "first",
+    );
+    const customType = "transcript-notice";
+    await expect(
+      appendSessionTranscriptReport(target, {
+        kind: "custom",
+        customTypes: [customType],
+        selectReport: () => ({
+          customType,
+          display: true,
+          content: "hidden",
+          excludeFromContext: true,
+        }),
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    await waitForSessionTranscriptProjection(target);
+    const view = await SessionManager.openAsync(
+      target,
+      directory,
+      mode === "bounded" ? boundedOptions : undefined,
+    );
+    await expect(rewrite(view, first, makeUserMessage("edited", 1))).resolves.toMatchObject({
+      changed: true,
+    });
+    const custom = (reader: SessionManager) =>
+      reader.buildSessionContext().messages.filter((message) => message.role === "custom");
+    const full = await SessionManager.openAsync(target, directory);
+    const copied = expectDefined(full.getBranch().at(-1), "copied notice");
+    expect(copied).toMatchObject({
+      type: "custom_message",
+      content: "hidden",
+      excludeFromContext: true,
+    });
+    expect(custom(full)).toEqual([]);
+    const staged = await full.prepareTranscriptRewriteAsync();
+    const writer = staged.sessionManager;
+    await writer.branchAsync(expectDefined(copied.parentId ?? undefined, "rewritten parent"));
+    const replacement = await writer.appendCustomMessageEntryAsync(customType, "visible", true);
+    await staged.commit(new Map([[copied.id, replacement]]));
+    for (const reader of [full, await SessionManager.openAsync(target, directory)]) {
+      expect(custom(reader)).toMatchObject([{ content: "visible" }]);
+    }
+  },
+);
 
 it.each(["before", "after"])(
   "keeps only retained turns when editing %s a hidden compaction start",
