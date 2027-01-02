@@ -31,7 +31,11 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
       string,
       StoreWriterQueue & {
         postgresWriters?: PostgresWriterPool;
-        holders?: { timing: AgentDatabaseWriteTiming; keys?: readonly string[] }[];
+        holders?: {
+          timing: AgentDatabaseWriteTiming;
+          keys?: readonly string[];
+          sharedKeys?: readonly string[];
+        }[];
       }
     >;
     acquisition?: Promise<void>;

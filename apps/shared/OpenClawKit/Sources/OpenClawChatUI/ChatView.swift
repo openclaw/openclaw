@@ -1347,6 +1347,11 @@ extension OpenClawChatView {
             allowsYouTubePlayback: { [weak viewModel] in
                 await viewModel?.transport.loadEmbedScriptsPermission() ?? false
             },
+            imageScope: { [weak viewModel] in
+                guard let viewModel else { return nil }
+                return (viewModel.transport as? any OpenClawChatImageTransport)?
+                    .imageScope(sessionKey: viewModel.sessionKey)
+            },
             displayImage: { [weak viewModel] id, variant, receive in
                 guard let viewModel, let transport = viewModel.transport as? any OpenClawChatImageTransport,
                       OpenClawChatMediaKind.image.acceptsManagedArtifactID(id) || OpenClawChatInboundMedia

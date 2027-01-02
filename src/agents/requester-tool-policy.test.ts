@@ -491,6 +491,7 @@ describe("resolveRequesterToolPolicies", () => {
     saved?: string;
     named?: string;
     standard?: string;
+    assigned?: string[];
     byPlugin?: boolean;
     limits: string;
     denied: boolean;
@@ -512,14 +513,26 @@ describe("resolveRequesterToolPolicies", () => {
     { saved: "off", standard: "off", limits: "off", denied: false },
     { saved: "default", standard: "work", limits: "default", denied: true },
     { saved: "default", standard: "work", limits: "work", denied: false },
+    { saved: "gone", assigned: ["gone"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone"], standard: "work", limits: "default", denied: false },
+    { saved: "gone", assigned: ["gone", "work"], limits: "work", denied: true },
+    { saved: "gone", assigned: ["gone", "off", "work"], limits: "default", denied: false },
+    { saved: "gone", assigned: ["env", "work"], limits: "default", denied: true },
+    { saved: "gone", assigned: ["env", "work"], limits: "work", denied: false },
+    { saved: "work", assigned: ["default", "work"], limits: "work", denied: true },
+    { saved: "work", assigned: ["default", "work"], limits: "default", denied: false },
+    { saved: "env", assigned: ["env"], limits: "default", denied: false },
   ])(
-    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, default=$standard, limits=$limits)",
+    "uses a saved bot's rules only while it runs (saved=$saved, named=$named, assigned=$assigned, default=$standard, limits=$limits)",
     async (row) => {
+      const assignedIds = (cfg: OpenClawConfig) =>
+        (cfg.bindings ?? []).flatMap(({ match }) => match.accountId ?? []);
       const plugin = createChannelTestPluginBase({
         id: "telegram",
         config: {
-          listAccountIds: () => ["default", "work", "off"],
-          defaultAccountId: () => row.standard ?? "default",
+          listAccountIds: (cfg) => ["default", "work", "off", "env", ...assignedIds(cfg)],
+          defaultAccountId: (cfg) => assignedIds(cfg)[0] ?? row.standard ?? "default",
         },
       });
       const groupRules: ChannelPlugin["groups"] = {
@@ -557,6 +570,10 @@ describe("resolveRequesterToolPolicies", () => {
               },
             },
           },
+          bindings: row.assigned?.map((accountId) => ({
+            agentId: "main",
+            match: { channel: "telegram", accountId },
+          })),
         }),
         sessionKey: parentRoom,
         requesterOrigin: {
