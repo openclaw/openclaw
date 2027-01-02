@@ -534,6 +534,11 @@ test("keeps runtime phase parents explicit when observations arrive under anothe
         name: "sessions.catalog.list.unbound",
         trace: createChildDiagnosticTraceContext(createDiagnosticTraceContext(callerIds)),
       });
+      emit({
+        ...phase,
+        name: "sessions.catalog.list.copied",
+        trace: createDiagnosticTraceContext(structuredClone(requestTrace)),
+      });
       emitDiagnosticEvent({ ...phase, name: "startup.fixture", cpuTotalMs: 10 });
       await waitForDiagnosticEventsDrained();
     });
@@ -544,9 +549,11 @@ test("keeps runtime phase parents explicit when observations arrive under anothe
     const planning = phaseNamed("sessions.catalog.list.planning");
     const delivery = phaseNamed("sessions.catalog.list.delivery");
     const startup = phaseNamed("startup.fixture");
-    const unbound = phaseNamed("sessions.catalog.list.unbound");
-    expect(unbound.parentSpanContext).toBeUndefined();
-    expect(unbound.attributes["openclaw.parent_missing"]).toBe(true);
+    for (const name of ["sessions.catalog.list.unbound", "sessions.catalog.list.copied"]) {
+      const unbound = phaseNamed(name);
+      expect(unbound.parentSpanContext).toBeUndefined();
+      expect(unbound.attributes["openclaw.parent_missing"]).toBe(true);
+    }
     expect(provider.parentSpanContext?.spanId).toBe(caller.spanContext().spanId);
     expect(provider.spanContext().traceId).toBe(caller.spanContext().traceId);
     expect(provider.endTime).toEqual([

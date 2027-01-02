@@ -242,11 +242,7 @@ export function createDiagnosticsTraceRuntime(
   };
   const labelTurnKey = (traceId: string, spanId: string) => `label:${traceId}:${spanId}`;
   const explicitParentAfterMiss = (evt: DiagnosticEventPayload, metadata: TraceMetadata) => {
-    if (
-      metadata.trusted &&
-      evt.type !== "diagnostic.phase.completed" &&
-      metadata.traceHandoff?.parent?.kind !== "remote"
-    ) {
+    if (metadata.trusted && metadata.traceHandoff?.parent?.kind !== "remote") {
       return null;
     }
     return internalOrTrustedExplicitParentContext(evt, metadata) ?? null;
