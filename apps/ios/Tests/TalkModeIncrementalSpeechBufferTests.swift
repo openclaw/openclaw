@@ -45,6 +45,22 @@ struct TalkModeIncrementalSpeechBufferTests {
         #expect(buffer.ingest(text: "The price is 12.50", isFinal: true) == ["The price is 12.50"])
     }
 
+    @Test func `speaks a corrected sentence from its start`() {
+        var buffer = IncrementalSpeechBuffer()
+
+        #expect(buffer.ingest(text: "Hello. ", isFinal: false) == ["Hello."])
+        #expect(buffer.ingest(text: "Hello. The total is 12. It", isFinal: false) == ["The total is 12."])
+        #expect(buffer.ingest(text: "Hello. The total is 15. It is paid.", isFinal: true) ==
+            ["The total is 15. It is paid."])
+    }
+
+    @Test func `a dropped line break does not repeat the sentence`() {
+        var buffer = IncrementalSpeechBuffer()
+
+        #expect(buffer.ingest(text: "Done.\n", isFinal: false) == ["Done."])
+        #expect(buffer.ingest(text: "Done.", isFinal: true).isEmpty)
+    }
+
     @Test func `a number can end the reply`() {
         var buffer = IncrementalSpeechBuffer()
 

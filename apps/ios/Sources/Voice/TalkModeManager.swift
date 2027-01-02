@@ -3358,6 +3358,8 @@ final class TalkModeManager {
             }
             if let text = OpenClawChatEventText.assistantText(from: chatEvent) {
                 latestAssistantText = text
+            } else if chatEvent.replace == true {
+                latestAssistantText = nil
             }
             switch chatEvent.state {
             case "final":
@@ -3791,8 +3793,7 @@ final class TalkModeManager {
 
     private func ingestIncrementalSpeech(_ text: String, isFinal: Bool) {
         let unspoken = [self.incrementalSpeechUpNext].compactMap(\.self) + self.incrementalSpeechQueue
-        let segments = self.incrementalSpeechBuffer.ingest(
-            text: text, isFinal: isFinal, unspokenStarts: unspoken.map(\.start))
+        let segments = self.incrementalSpeechBuffer.ingest(text: text, isFinal: isFinal)
         if let corrected = self.incrementalSpeechBuffer.correctedFrom {
             if let prefetched = self.incrementalSpeechPrefetch?.segment,
                unspoken.contains(where: { $0.start >= corrected && $0.text == prefetched })
@@ -3810,6 +3811,14 @@ final class TalkModeManager {
         }
     }
 
+    private func withdrawIncrementalSpeech() {
+        self.incrementalSpeechBuffer = IncrementalSpeechBuffer()
+        self.incrementalSpeechQueue.removeAll()
+        self.incrementalSpeechUpNext = nil
+        self.incrementalSpeechPrefetch?.task.cancel()
+        self.incrementalSpeechPrefetch = nil
+    }
+
     private func startUpNextSegment(speechGeneration: Int) -> Bool {
         guard self.isCurrentSpeechGeneration(speechGeneration) else { return false }
         defer { self.incrementalSpeechUpNext = nil }
@@ -3818,7 +3827,9 @@ final class TalkModeManager {
 
     private func enqueueIncrementalSpeech(_ text: String) {
         guard let trimmed = text.trimmedNonEmpty else { return }
-        self.incrementalSpeechQueue.append(.init(text: trimmed, start: self.incrementalSpeechBuffer.segmentStart))
+        self.incrementalSpeechQueue.append(.init(
+            text: trimmed,
+            start: self.incrementalSpeechBuffer.segmentStarts.last ?? 0))
         self.incrementalSpeechUsed = true
         if self.incrementalSpeechTask == nil {
             self.startIncrementalSpeechTask()
@@ -4048,7 +4059,10 @@ final class TalkModeManager {
             }
             guard chatEvent.runId == runId else { continue }
             guard chatEvent.state == "delta" || chatEvent.state == "final" else { continue }
-            guard let text = OpenClawChatEventText.assistantText(from: chatEvent) else { continue }
+            guard let text = OpenClawChatEventText.assistantText(from: chatEvent) else {
+                if chatEvent.replace == true { self.withdrawIncrementalSpeech() }
+                continue
+            }
             self.ingestIncrementalSpeech(text, isFinal: false)
             if let lang = incrementalSpeechBuffer.directive?.language {
                 self.incrementalSpeechLanguages = TalkSpeechLocale.resolvedLanguages(

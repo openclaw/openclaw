@@ -11,16 +11,16 @@ struct IncrementalSpeechBuffer {
 
     private(set) var latestText: String = ""
     private(set) var directive: TalkDirective?
-    private(set) var segmentStart: Int = 0
+    private(set) var segmentStarts: [Int] = []
     private(set) var correctedFrom: Int?
     private var spokenOffset: Int = 0
     private var inCodeBlock = false
 
-    mutating func ingest(text: String, isFinal: Bool, unspokenStarts: [Int] = []) -> [String] {
+    mutating func ingest(text: String, isFinal: Bool) -> [String] {
         self.correctedFrom = nil
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
         guard let usable = stripDirectiveIfReady(from: normalized, isFinal: isFinal) else { return [] }
-        self.updateText(usable, unspokenStarts: unspokenStarts)
+        self.updateText(usable)
         return self.extractSegments(isFinal: isFinal)
     }
 
@@ -46,15 +46,17 @@ struct IncrementalSpeechBuffer {
         return parsed.stripped
     }
 
-    private mutating func updateText(_ newText: String, unspokenStarts: [Int]) {
+    private mutating func updateText(_ newText: String) {
         if !newText.hasPrefix(self.latestText) {
-            // A correction can only retain the spoken portion shared by both versions.
             let commonPrefix = self.latestText.hasPrefix(newText)
                 ? newText.count
                 : Self.commonPrefixCount(self.latestText, newText)
-            if commonPrefix < self.spokenOffset {
-                self.spokenOffset = unspokenStarts.last { $0 <= commonPrefix } ?? commonPrefix
-                self.correctedFrom = self.spokenOffset
+            let emitted = self.latestText.prefix(self.spokenOffset).reversed().drop(while: \.isWhitespace).count
+            if commonPrefix < emitted {
+                let start = self.segmentStarts.last { $0 <= commonPrefix } ?? commonPrefix
+                self.segmentStarts.removeAll { $0 >= start }
+                self.spokenOffset = start
+                self.correctedFrom = start
             }
         }
         self.latestText = newText
@@ -68,7 +70,7 @@ struct IncrementalSpeechBuffer {
     private mutating func extractSegments(isFinal: Bool) -> [String] {
         let chars = Array(latestText)
         guard self.spokenOffset < chars.count else { return [] }
-        self.segmentStart = self.spokenOffset
+        let start = self.spokenOffset
         var idx = self.spokenOffset
         var lastBoundary: Int?
         var inCodeBlock = self.inCodeBlock
@@ -103,6 +105,7 @@ struct IncrementalSpeechBuffer {
         if let boundary = lastBoundary {
             self.spokenOffset = boundary
             self.inCodeBlock = false
+            self.segmentStarts.append(start)
             let trimmed = bufferAtBoundary.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? [] : [trimmed]
         }
@@ -110,6 +113,7 @@ struct IncrementalSpeechBuffer {
         guard isFinal else { return [] }
         self.spokenOffset = chars.count
         self.inCodeBlock = inCodeBlock
+        self.segmentStarts.append(start)
         let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? [] : [trimmed]
     }

@@ -33,11 +33,16 @@ final class TalkTranscriptCompletionTests: XCTestCase {
         try await self.checkTranscriptCompletion(.correctedWhileFetching)
     }
 
+    func testAWithdrawnReplyIsNotSpoken() async throws {
+        try await self.checkTranscriptCompletion(.withdrawn)
+    }
+
     private enum Outcome: Sendable {
         case finalBeforeAcknowledgement
         case aborted
         case corrected
         case correctedWhileFetching
+        case withdrawn
         case streamed
         case stop
         case disconnect
@@ -123,12 +128,14 @@ final class TalkTranscriptCompletionTests: XCTestCase {
 
             let runID = try await requests.runID()
             var sequence = 0
-            func stream(_ text: String, state: String = "delta", until reached: () -> Bool) async throws {
+            func stream(
+                _ text: String, state: String = "delta", replace: Bool = false, until reached: () -> Bool) async throws
+            {
                 let deadline = ContinuousClock.now + .seconds(5)
                 while !reached(), ContinuousClock.now < deadline {
                     sequence += 1
                     try socket.emitReceiveSuccess(.data(Self.chatEvent(
-                        runID: runID, state: state, text: text, sequence: sequence)))
+                        runID: runID, state: state, text: text, sequence: sequence, replace: replace)))
                     try await Task.sleep(for: .milliseconds(20))
                 }
             }
@@ -140,6 +147,14 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                 try await stream("The list is fixed. I also") { !player.payloads.isEmpty }
                 try socket.emitReceiveSuccess(.data(Self.chatEvent(
                     runID: runID, state: "aborted", text: "The list is fixed. I also", sequence: sequence + 1)))
+            case .withdrawn:
+                synthesizer.holdsNext = true
+                try await stream("Checking. Now") { synthesizer.texts.count == 1 }
+                try await stream("Checking. Looking. Now") { manager._test_queuedSpeechSegmentCount() == 1 }
+                try await stream("", replace: true) { manager._test_queuedSpeechSegmentCount() == 0 }
+                synthesizer.release()
+                try await Task.sleep(for: .milliseconds(100))
+                try await stream("", state: "aborted") { manager._test_finishingPushToTalkCaptureId() == nil }
             case .correctedWhileFetching:
                 synthesizer.holdsNext = true
                 try await stream("The total is 12. It") { synthesizer.texts.count == 1 }
@@ -202,6 +217,8 @@ final class TalkTranscriptCompletionTests: XCTestCase {
                     synthesizer.texts,
                     ["Here is the result.", "The total is 12.", "The total is 15. It is paid."])
                 XCTAssertEqual(player.spokenTexts, ["Here is the result.", "The total is 15. It is paid."])
+            } else if outcome == .withdrawn {
+                XCTAssertEqual(player.spokenTexts, [])
             } else if outcome == .correctedWhileFetching {
                 XCTAssertEqual(player.spokenTexts, ["The total is 15. It is paid."])
             } else if outcome == .streamed {
@@ -235,11 +252,13 @@ final class TalkTranscriptCompletionTests: XCTestCase {
     }
 
     private nonisolated static func chatEvent(
-        runID: String, state: String, text: String, sequence: Int) throws -> Data
+        runID: String, state: String, text: String, sequence: Int, replace: Bool = false) throws -> Data
     {
         try JSONSerialization.data(withJSONObject: [
             "type": "event", "event": "chat", "seq": sequence,
-            "payload": ["runId": runID, "sessionKey": "main", "state": state, "message": text],
+            "payload": [
+                "runId": runID, "sessionKey": "main", "state": state, "message": text, "replace": replace,
+            ],
         ])
     }
 }
