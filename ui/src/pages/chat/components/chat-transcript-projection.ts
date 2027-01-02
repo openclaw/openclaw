@@ -4,6 +4,7 @@ import { currentThemeBranding } from "../../../app/theme-branding.ts";
 import { i18n } from "../../../i18n/index.ts";
 import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-avatar.ts";
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
+import { isRealUserInput } from "../../../lib/chat/message-normalizer.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
@@ -601,19 +602,30 @@ export function projectChatTranscript(
   }
   const tail = rows.at(-1);
   const next = props.queue[0];
-  if (
+  const waitingLocally =
     next &&
     !next.queueMode &&
     !next.localCommandName &&
     !next.sendError &&
-    (!next.sendState || next.sendState === "waiting-idle") &&
+    (!next.sendState || next.sendState === "waiting-idle");
+  if (
     (!props.runWorking || props.runFinalizing) &&
     !props.fallbackRunError &&
     !searchFiltering &&
     tail?.kind === "item" &&
     tail.item.kind === "agent-run-frame" &&
     (tail.item.outcome.kind === "completed" ||
-      (tail.item.outcome.kind === "active" && props.runFinalizing))
+      (tail.item.outcome.kind === "active" && props.runFinalizing)) &&
+    (waitingLocally ||
+      props.pendingInputs?.some(
+        (input) =>
+          input.queued &&
+          input.state === "queued" &&
+          !input.steerNow &&
+          !input.paused &&
+          !input.stuck &&
+          isRealUserInput(input.message),
+      ))
   ) {
     if (state.queuedReply?.key !== tail.key) {
       const indicator = transcript.messageElements.workingIndicators.values().next().value;

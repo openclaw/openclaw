@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
+import { pendingText } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { rememberLiveTerminalRun } from "../terminal-message-identity.ts";
 import { createChatThreadHarness } from "./chat-message-native.test-support.tsx";
@@ -302,7 +303,9 @@ describe("chat transcript entry lifecycle", () => {
     expect(getComputedStyle(row).minHeight).toBe("122.5px");
     view.set({ typingActors: [] });
     expect(getComputedStyle(row).minHeight).toBe("122.5px");
-    view.set({ queue: [] });
+    view.set({ queue: [], pendingInputs: [{ ...pendingText("B", 4_100), queued: true }] });
+    expect(getComputedStyle(row).minHeight).toBe("122.5px");
+    view.set({ pendingInputs: [] });
     expect(getComputedStyle(row).minHeight).not.toBe("122.5px");
     view.remount();
     expect(entering(view.container)).toHaveLength(0);
