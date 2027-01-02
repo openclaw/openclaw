@@ -63,6 +63,21 @@ function wrapModel(model: Model, streamFn?: StreamFn, sourceApi?: Model["api"]) 
   ).wrapStreamFn?.({ provider: model.provider, modelId: model.id, model, streamFn, sourceApi });
 }
 
+it.each([
+  "https://api.fireworks.ai:8443/inference/v1",
+  "http://api.fireworks.ai/inference/v1",
+  "https://api.fireworks.ai/inference/v1/other",
+  "https://api.fireworks.ai/inference/v1?route=other",
+  "not a URL",
+])("does not apply native capabilities to %s", async (baseUrl) => {
+  const provider = await registerSingleProviderPlugin(plugin);
+  const model = createModel({ id: glmId, baseUrl });
+  expect(
+    provider.normalizeResolvedModel?.({ provider: model.provider, modelId: model.id, model }),
+  ).toBe(model);
+  expect(wrapModel(model)).toBeUndefined();
+});
+
 type SavedOptOut = {
   id: string;
   provider?: string;
@@ -74,6 +89,19 @@ type SavedOptOut = {
 it.each<[string, SimpleStreamOptions, Partial<Model<"openai-completions">>, string?, SavedOptOut?]>(
   [
     ["default router session affinity", { cacheRetention: "long" }, {}, "synthetic-session"],
+    [
+      "native router with an explicit default HTTPS port",
+      {},
+      { baseUrl: "https://api.fireworks.ai:443/inference/v1" },
+      "synthetic-session",
+    ],
+    [
+      "catalog opt-out across equivalent native endpoints",
+      {},
+      {},
+      "synthetic-session",
+      { id: glmId, baseUrl: "https://API.FIREWORKS.AI:443/inference/v1/" },
+    ],
     ["explicit Kimi key", { promptCacheKey: "cache-key" }, { id: kimiId }, "cache-key"],
     ["synthesized router", {}, { id: customId }, "synthetic-session"],
     ["templated router", {}, { id: customId, compat: {} }, "synthetic-session"],
