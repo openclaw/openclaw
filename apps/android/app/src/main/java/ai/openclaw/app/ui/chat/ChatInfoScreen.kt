@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.R
+import ai.openclaw.app.chat.ChatSessionDevice
 import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.operatorScopesAllowWrite
@@ -81,6 +82,9 @@ internal data class ChatInfoState(
   val archived: Boolean = false,
   val canManage: Boolean = false,
   val contextUsage: ChatContextUsage? = null,
+  val device: ChatSessionDevice? = null,
+  val deviceName: String? = null,
+  val connected: Boolean = false,
   /** Zero on a Gateway that only one person uses. */
   val people: Int = 0,
   val changes: ChatInfoChanges = ChatInfoChanges.None,
@@ -91,6 +95,7 @@ internal class ChatInfoActions(
   val onRename: () -> Unit,
   val onOpenContext: () -> Unit,
   val onOpenPeople: () -> Unit,
+  val onOpenDevice: () -> Unit,
   val onOpenDashboard: () -> Unit,
   val onOpenChanges: () -> Unit,
   val onRetryChanges: () -> Unit,
@@ -139,6 +144,9 @@ internal fun ChatInfoScreen(
 
   val people by viewModel.chatPeople.collectAsState()
   var peopleOpen by remember(owner) { mutableStateOf(false) }
+  var deviceOpen by remember(owner) { mutableStateOf(false) }
+  val deviceName = rememberChatDeviceName(viewModel, owner, session?.device, connection.isConnected)
+  val pendingRuns by viewModel.pendingRunCount.collectAsState()
   val reviewDiff = rememberChatPicker(viewModel)
   rememberWindowDisplayFeatureState { publication -> reviewDiff.publishFeatures(publication) }
   SideEffect { reviewDiff.refreshTarget() }
@@ -156,6 +164,9 @@ internal fun ChatInfoScreen(
         archived = session?.archived == true,
         canManage = session != null && canManageChat(session, scopes),
         contextUsage = resolveChatContextUsage(sessionKey, mainSessionKey, sessions),
+        device = session?.device,
+        deviceName = deviceName,
+        connected = connection.isConnected,
         people = people.people.size,
         changes = changes,
       ),
@@ -165,6 +176,7 @@ internal fun ChatInfoScreen(
         onRename = { session?.let(sessionActions::rename) },
         onOpenContext = { contextOpen = true },
         onOpenPeople = { peopleOpen = true },
+        onOpenDevice = { deviceOpen = true },
         onOpenDashboard = { onOpenDashboard(sessionKey) },
         onOpenChanges = { reviewDiff.open(owner, sessionKey) },
         onRetryChanges = { changesRefresh++ },
@@ -174,6 +186,18 @@ internal fun ChatInfoScreen(
   )
 
   if (contextOpen) ChatInfoContextSheet(viewModel, resolveChatContextUsage(sessionKey, mainSessionKey, sessions)) { contextOpen = false }
+  if (deviceOpen) {
+    SessionDeviceSheet(
+      viewModel = viewModel,
+      owner = owner,
+      device = session?.device,
+      name = deviceName,
+      connected = connection.isConnected,
+      canStop = session != null && canManageChat(session, scopes),
+      replying = pendingRuns > 0 || session?.hasActiveRun == true,
+      onDismiss = { deviceOpen = false },
+    )
+  }
   if (peopleOpen) ChatSharingSheet(viewModel, ChatSharingPage.People, onDismiss = { peopleOpen = false })
   val context = LocalContext.current
   reviewDiff.visible?.let { opening ->
@@ -310,6 +334,15 @@ private fun ChatInfoControls(
       title = nativeString("People"),
       value = state.people.toString(),
       onClick = actions.onOpenPeople,
+    )
+  }
+  state.device?.let { device ->
+    ClawRow(
+      icon = ImageVector.vectorResource(R.drawable.ic_symbol_computer),
+      title = nativeString("Session device"),
+      detail = state.deviceName,
+      value = chatDeviceStatus(device, state.connected),
+      onClick = actions.onOpenDevice,
     )
   }
   ClawRow(icon = ImageVector.vectorResource(R.drawable.ic_symbol_dashboard), title = nativeString("Dashboard"), onClick = actions.onOpenDashboard)

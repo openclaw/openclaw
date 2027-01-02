@@ -829,6 +829,16 @@ class SecurePrefs(
     plainPrefs.edit { remove("gateway.tls.$stableId") }
   }
 
+  /** Who this device last signed in as, so its own messages stay recognizable without a connection. */
+  internal fun loadGatewayProfileId(stableId: String): String? = plainPrefs.getString("gateway.profile.$stableId", null)
+
+  internal fun saveGatewayProfileId(
+    stableId: String,
+    profileId: String?,
+  ) {
+    plainPrefs.edit { putString("gateway.profile.$stableId", profileId) }
+  }
+
   fun clearNotificationForwardingSessionKey(stableId: String) {
     plainPrefs.edit { remove(notificationForwardingSessionKeyKey(stableId)) }
   }

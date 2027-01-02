@@ -55,6 +55,7 @@ import ai.openclaw.app.gateway.GatewayProxyPrincipal
 import ai.openclaw.app.gateway.GatewayProxySaveResult
 import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
+import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.gateway.GatewayUpdateAvailableSummary
 import ai.openclaw.app.gateway.browserOrigin
 import ai.openclaw.app.gateway.gatewayProxyDestination
@@ -388,20 +389,6 @@ class MainViewModel internal constructor(
   private val chatDraftState = MutableStateFlow<ChatDraft?>(null)
   internal val chatDraft: StateFlow<ChatDraft?> = chatDraftState
   private val chatDraftLock = Any()
-  private val chatBrowserDismissalsState = MutableStateFlow<Map<ChatComposerOwner, List<String>>>(emptyMap())
-  internal val chatBrowserDismissals = chatBrowserDismissalsState.asStateFlow()
-
-  internal fun dismissChatBrowser(
-    owner: ChatComposerOwner,
-    presentation: List<String>,
-  ) {
-    chatBrowserDismissalsState.update { it + (owner to presentation) }
-  }
-
-  internal fun reopenChatBrowser(owner: ChatComposerOwner) {
-    chatBrowserDismissalsState.update { it - owner }
-  }
-
   private var attachedComposerRuntime: NodeRuntime? = null
   private var removeChatSessionDeletionListener: (() -> Unit)? = null
 
@@ -758,6 +745,12 @@ class MainViewModel internal constructor(
   internal val chatMessageReactions: StateFlow<Map<String, List<ChatReactionSummary>>> = runtimeState(initial = emptyMap()) { it.chat.messageReactions }
   internal val chatCanReact: StateFlow<Boolean> = runtimeState(initial = false) { it.chat.canReact }
   internal val chatReactionViewerId: StateFlow<String?> = runtimeState(initial = null) { it.chat.reactionViewerId }
+
+  /** The person reading. Unlike [chatReactionViewerId], it stays known while disconnected. */
+  internal val chatReaderId: StateFlow<String?> =
+    combine(chatReactionViewerId, activeGatewayStableId) { live, gateway -> live ?: gateway?.let(prefs::loadGatewayProfileId) }
+      .stateIn(viewModelScope, SharingStarted.Eagerly, activeGatewayStableId.value?.let(prefs::loadGatewayProfileId))
+
   internal val chatPeople: StateFlow<ChatPeople> = runtimeState(initial = ChatPeople()) { it.chatPeople.state }
 
   internal fun showChatPeople(
@@ -934,7 +927,6 @@ class MainViewModel internal constructor(
     // Repeat after suspending share cleanup. Any callback that raced the first tombstone is
     // serialized with this final token-and-attachment purge before cleanup returns.
     chatComposerState.removeMediaOwners(matches)
-    chatBrowserDismissalsState.update { dismissals -> dismissals.filterKeys { !matches(it) } }
   }
 
   internal val signedInBrowserOrigins = nodeApp.browserSessions.signedInOrigins
@@ -2063,6 +2055,12 @@ class MainViewModel internal constructor(
       !runtime.chat.sessionBranchesLoading.value &&
       runtime.chat.sessionBranches.value
         .any { it.leafEntryId == leafEntryId && !it.active }
+  }
+
+  /** Null once another chat or Gateway is open. */
+  internal fun chatRequestLease(owner: ChatComposerOwner): GatewaySession.RequestLease? {
+    if (!isCurrentChatComposerOwner(owner)) return null
+    return runtimeRef.value?.captureChatRequestLease(owner.gatewayStableId ?: return null)
   }
 
   suspend fun loadSessionDiff(

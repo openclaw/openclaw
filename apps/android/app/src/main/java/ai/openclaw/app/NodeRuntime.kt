@@ -5886,6 +5886,7 @@ class NodeRuntime internal constructor(
           prefs.clearGatewayCustomHeaders(normalized)
           prefs.clearGatewayTlsFingerprint(normalized)
           prefs.clearNotificationForwardingSessionKey(normalized)
+          prefs.saveGatewayProfileId(normalized, null)
         }.onFailure { err ->
           runCatching { clientDatabases.cancelGatewayRemoval(normalized) }
           Log.e("OpenClawRuntime", "Failed to retire forgotten gateway authentication", err)
@@ -7320,7 +7321,10 @@ class NodeRuntime internal constructor(
           ?.get("id")
           .asStringOrNull()
       lease.commitIfCurrent {
-        publishGatewayData(gatewayScope) { chat.setReactionViewerId(profileId) }
+        publishGatewayData(gatewayScope) {
+          prefs.saveGatewayProfileId(gatewayScope.stableId, profileId)
+          chat.setReactionViewerId(profileId)
+        }
       }
       profileId
     } catch (cancelled: CancellationException) {
@@ -7430,6 +7434,21 @@ class NodeRuntime internal constructor(
     if (written && key == "ui.accent") refreshBrandingFromGateway()
     return written
   }
+
+  /** One connection for a chat detail, so a reconnect never redirects its answer or its action. */
+  internal fun captureChatRequestLease(gatewayStableId: String): GatewaySession.RequestLease? =
+    when (mode) {
+      NodeRuntimeMode.Live -> {
+        operatorSession.captureRequestLease(gatewayStableId)
+      }
+
+      NodeRuntimeMode.ScreenshotFixture -> {
+        GatewaySession.RequestLease(endpointStableId = AndroidScreenshotFixture.gatewayId) { method, paramsJson, _, withEnqueue ->
+          withEnqueue {}
+          screenshotRequester(method, paramsJson)
+        }
+      }
+    }
 
   /** Loads the bounded uncommitted checkout snapshot for the native Review viewer. */
   suspend fun loadSessionDiff(
