@@ -610,6 +610,27 @@ it("ignores fenced Settings examples and recovers scopes after explanatory text"
   );
   expect(fencedInside?.requiredAfter()).toBe(cutoff);
   expect(fencedInside?.batch).toBe(2);
+  const nestedFence = [
+    "Example of a wider schedule:",
+    "````markdown",
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "```",
+    "````",
+  ].join("\n");
+  const nested = declared(`${nestedFence}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(nested?.requiredAfter()).toBe(cutoff);
+  expect(nested?.batch).toBe(2);
+  const colonIntro = "Date range for this project:";
+  const introduced = declared(`Settings:\n${colonIntro}\n${scope}\n${eachRun}\n\n${steps}`);
+  expect(introduced?.requiredAfter()).toBe(cutoff);
+  expect(introduced?.batch).toBe(2);
+  expect(
+    declared(
+      `Settings:\r\n${colonIntro}\r\n${scope}\r\n${eachRun}\r\n\r\n${steps.replaceAll("\n", "\r\n")}`,
+    )?.requiredAfter(),
+  ).toBe(cutoff);
   const prose = "Only review recent chats for this project.";
   const withProse = declared(`Settings:\n${prose}\n${scope}\n${eachRun}\n\n${steps}`);
   expect(withProse?.requiredAfter()).toBe(cutoff);
@@ -622,6 +643,19 @@ it("ignores fenced Settings examples and recovers scopes after explanatory text"
   expect(declared(`Settings:\n${prose}\n${unreadable}\n\n${steps}`)).toBeUndefined();
   expect(declared(`Settings:\n${eachRun}\n\n${steps}\n${scope}`)).toBeUndefined();
   expect(declared(`${fencedExample}\n\n${steps}`)).toBeUndefined();
+  expect(declared(`Settings:\n${colonIntro}\n${eachRun}\n\n${steps}\n${scope}`)).toBeUndefined();
+  expect(
+    declared(`Settings:\n${eachRun}\n\nSettings:\n- Conversations: active only, from any time.`),
+  ).toBeUndefined();
+  const trailingCloser = [
+    "```text",
+    "  Settings:",
+    "  - Conversations: active only, from any time.",
+    "``` still inside the example",
+  ].join("\n");
+  expect(
+    declared(`${trailingCloser}\n\nSettings:\n${scope}\n${eachRun}\n\n${steps}`),
+  ).toBeUndefined();
 });
 
 it.each([false, true, "unstamped", "stale", "lost"])("slots: %s", async (emptyRefill) => {

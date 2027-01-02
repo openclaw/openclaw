@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
@@ -155,20 +156,20 @@ export class ConversationScribeWork {
     const scopeLine =
       /^[ \t]*- Conversations: (active only|active and archived), (from any time|from the last (30|90) days|from today on \(new conversations only\))\.[ \t]*$/;
     const lines = prompt.split("\n").map((line) => line.replace(/\r$/, ""));
+    const unindented = lines.map((line) => line.replace(/^[ \t]+/, ""));
+    const starts: number[] = [];
+    let offset = 0;
+    for (const line of unindented) {
+      starts.push(offset);
+      offset += line.length + 1;
+    }
     const fenced = lines.map(() => false);
-    let fence: string | undefined;
-    for (let i = 0; i < lines.length; i++) {
-      const marker = /^[ \t]*(`{3,}|~{3,})/.exec(lines[i]!);
-      if (marker) {
-        fenced[i] = true;
-        if (!fence) {
-          fence = marker[1]![0];
-        } else if (marker[1]![0] === fence) {
-          fence = undefined;
+    for (const span of scanFenceSpans(unindented.join("\n")).spans) {
+      for (let i = 0; i < lines.length; i++) {
+        if (span.start <= starts[i]! + unindented[i]!.length && starts[i]! <= span.end) {
+          fenced[i] = true;
         }
-        continue;
       }
-      fenced[i] = fence !== undefined;
     }
     let settings: RegExpExecArray | null = null;
     const headerIndex = lines.findIndex(
@@ -193,7 +194,7 @@ export class ConversationScribeWork {
           }
           continue;
         }
-        if (/^[ \t]*[A-Za-z][A-Za-z0-9 ()/_-]*:[ \t]*$/.test(line)) {
+        if (/^[ \t]*(Settings|Steps):[ \t]*$/.test(line)) {
           break;
         }
       }
