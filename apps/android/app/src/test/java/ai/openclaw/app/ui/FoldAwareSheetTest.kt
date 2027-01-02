@@ -15,12 +15,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -123,6 +126,18 @@ class FoldAwareSheetTest {
   }
 
   @Test
+  fun sheetFollowsItsContentDownAndUp() {
+    contentHeight = 500.dp
+    show()
+    val tall = checkNotNull(surfacePixels())
+    composeRule.runOnIdle { contentHeight = 144.dp }
+    val short = checkNotNull(surfacePixels())
+    assertEquals(Rect(tall.left, tall.top + 356, tall.right, 1000), short)
+    composeRule.runOnIdle { contentHeight = 500.dp }
+    assertEquals(tall, surfacePixels())
+  }
+
+  @Test
   fun terminalOmissionCannotRedrawOnRecoveryOrChildRemeasure() {
     show()
     val dialog = dialog()
@@ -183,6 +198,40 @@ class FoldAwareSheetTest {
     assertSurfaceInside(Rect(510, 0, 1000, 1000))
     composeRule.onNodeWithText("Select").assertIsDisplayed().performClick()
     assertEquals(1, actions)
+  }
+
+  @Test
+  fun sheetOpensEvenWhenItShrinksDuringTheAnimation() {
+    Settings.Global.putFloat(RuntimeEnvironment.getApplication().contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    var opening by mutableIntStateOf(0)
+    composeRule.mainClock.autoAdvance = false
+    composeRule.setContent {
+      key(opening) {
+        val native = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        SideEffect { sheetState = native }
+        AppModalBottomSheet({}, native, Color(SURFACE), Color.Black) {
+          Column(Modifier.fillMaxWidth().height(contentHeight)) { Text("Select") }
+        }
+      }
+    }
+    val hidden =
+      (1..60).filter { frame ->
+        contentHeight = 400.dp
+        opening = frame
+        repeat(frame) { nextFrame() }
+        repeat(4) {
+          contentHeight -= 40.dp
+          nextFrame()
+        }
+        repeat(120) { nextFrame() }
+        sheetState.currentValue != SheetValue.Expanded
+      }
+    assertEquals(emptyList<Int>(), hidden)
+  }
+
+  private fun nextFrame() {
+    composeRule.mainClock.advanceTimeByFrame()
+    composeRule.waitForIdle()
   }
 
   private fun show() {

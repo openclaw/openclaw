@@ -13,13 +13,6 @@ export function retireRemovedOutboxPayloads(
     return;
   }
   try {
-    if (
-      [target.legacyKey, target.previousKey, target.blobKey].some(
-        (key) => storage.getItem(key) !== null,
-      )
-    ) {
-      return;
-    }
     const references = (value: unknown) => {
       if (value === null) {
         return [];

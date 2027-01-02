@@ -1,6 +1,9 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
-import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
+import {
+  AgentSelectionRequiredError,
+  resolveAgentOperationAgentId,
+} from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type {
@@ -141,10 +144,13 @@ async function searchMemory(options: GatewayRequestHandlerOptions, assertCurrent
   let agentId = requestedAgentId;
   if (!agentId) {
     try {
-      agentId = resolveDefaultAgentId(cfg, {
+      const selectionContext = {
         surface: "memory search",
         hint: "Pass agentId to select a configured agent.",
-      });
+      };
+      agentId = assertCurrent
+        ? resolveAgentOperationAgentId(cfg, undefined, selectionContext)
+        : resolveDefaultAgentId(cfg, selectionContext);
     } catch (error) {
       if (!(error instanceof AgentSelectionRequiredError)) {
         throw error;

@@ -3,6 +3,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { t } from "../i18n/index.ts";
 import { clampText } from "../lib/format.ts";
 import { showToast } from "../lib/toast.ts";
+import { grantsForSession } from "./approval-presentation.ts";
 import {
   APPROVAL_OUTCOME_LABELS,
   describeUnsavedDecision,
@@ -27,16 +28,26 @@ export function createOverlayReadback(host: {
   const unsettledApprovals = new Map<string, UnsettledApproval>();
 
   const present = ({ approval, error }: UnsettledApproval, outcome: ApprovalOutcome | null) => {
-    if (outcome === "pending") {
+    if (outcome?.status === "pending") {
       host.state.execApprovalErrors.set(approval.id, describeUnsavedDecision(error));
       return;
     }
     host.settle(approval.id);
     if (outcome) {
+      const always = outcome.status === "allowed" && outcome.decision === "allow-always";
+      const label = !always
+        ? APPROVAL_OUTCOME_LABELS[outcome.status]
+        : grantsForSession(approval.request.scope)
+          ? "execApproval.allowedForSession"
+          : approval.request.scope?.kind === "standing-grant"
+            ? "execApproval.allowedForLaterRuns"
+            : approval.kind === "exec"
+              ? "execApproval.allowedAlways"
+              : APPROVAL_OUTCOME_LABELS.allowed;
       showToast({
         severity: "info",
         message: t("execApproval.decisionRequest", {
-          decision: t(APPROVAL_OUTCOME_LABELS[outcome]),
+          decision: t(label),
           command: clampText(approval.request.command, 80),
         }),
       });
@@ -91,6 +102,14 @@ export function createOverlayReadback(host: {
       const unsettled = { approval, error };
       unsettledApprovals.set(approval.id, unsettled);
       return readBack(unsettled);
+    },
+    record(approvalId: string, outcome: ApprovalOutcome) {
+      const unsettled = unsettledApprovals.get(approvalId);
+      if (unsettled) {
+        unsettledApprovals.delete(approvalId);
+        present(unsettled, outcome);
+        host.publish();
+      }
     },
     async check(approvalId: string) {
       const unsettled = unsettledApprovals.get(approvalId);

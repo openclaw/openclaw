@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="960"
+    android:viewportHeight="960">
+    <path
+        android:fillColor="@android:color/black"
+        android:pathData="M480 771Q455 771 437.5 753.5Q420 736 420 711Q420 686 437.5 668.5Q455 651 480 651Q505 651 522.5 668.5Q540 686 540 711Q540 736 522.5 753.5Q505 771 480 771ZM480 540Q455 540 437.5 522.5Q420 505 420 480Q420 455 437.5 437.5Q455 420 480 420Q505 420 522.5 437.5Q540 455 540 480Q540 505 522.5 522.5Q505 540 480 540ZM480 309Q455 309 437.5 291.5Q420 274 420 249Q420 224 437.5 206.5Q455 189 480 189Q505 189 522.5 206.5Q540 224 540 249Q540 274 522.5 291.5Q505 309 480 309Z" />
+</vector>

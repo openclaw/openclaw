@@ -131,6 +131,7 @@ export async function runSessionMutation<T>(
   params: {
     requiredSessionId?: string;
     diagnosticLabel?: SessionLifecycleDiagnosticLabel;
+    allowPendingInputs?: boolean;
     diagnosticSubphaseDurationsMs?: Readonly<SessionLifecycleDiagnosticWaitDurations>;
     prepare?: (owner: {
       closeWorkAdmissions: (reason: Error) => void;
@@ -236,6 +237,7 @@ export async function runSessionMutation<T>(
     const finishedAt = diagnostic ? performance.now() : undefined;
     diagnostic?.mark("release");
     mutation.phase = "released";
+    mutation.pendingInputBarrier?.resolve();
     releaseBindings();
     for (const entry of entries) {
       const queue = lifecycle(entry).mutations;
@@ -287,6 +289,17 @@ export async function runSessionMutation<T>(
     const runObserved = () => {
       stopCompetitionWait?.();
       diagnostic?.mark("run");
+      if (
+        params.allowPendingInputs &&
+        params.kind === "compaction" &&
+        params.policy === "preempt" &&
+        params.preempt.waitingInputs === "keep"
+      ) {
+        mutation.pendingInputBarrier = createDeferredCore();
+        for (const entry of entries) {
+          notify(entry);
+        }
+      }
       return run();
     };
     try {
@@ -420,6 +433,7 @@ export async function beginSessionEffect(
     resolveGatewayContext?: GatewayContextResolver;
     operation?: ReplyOperation;
     sourceInput?: SessionControllerInput;
+    deferInputUntil?: (ready: Promise<void>) => void;
     assertAllowed?: (signal: AbortSignal) => Promise<void> | void;
     revalidateAllowed?: () => Promise<void> | void;
     onInterrupt?: SessionEffectInterrupt;
@@ -591,7 +605,15 @@ export async function beginSessionEffect(
       interruptSessionEffect(effect, closure.reason);
       throw closure.reason;
     }
-    while (!admission().allowed) {
+    for (;;) {
+      const decision = admission();
+      if (decision.allowed) {
+        break;
+      }
+      if (decision.pendingInputBarrier && params.deferInputUntil) {
+        params.deferInputUntil(decision.pendingInputBarrier);
+        break;
+      }
       const pendingClosure = state.closures.values().next().value;
       if (pendingClosure) {
         interruptSessionEffect(effect, pendingClosure.reason);

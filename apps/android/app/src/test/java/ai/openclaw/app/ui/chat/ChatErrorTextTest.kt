@@ -7,7 +7,7 @@ class ChatErrorTextTest {
   @Test
   fun notConnectedErrorPointsToFixActionsOnlyWhenGatewayIsOffline() {
     assertEquals(
-      "Gateway is offline. Fix the connection below or copy diagnostics.",
+      "The Gateway is offline. Check the connection and try again.",
       userFacingChatError(error = "not connected", gatewayConnected = false),
     )
   }

@@ -183,7 +183,11 @@ export function createRelayAgentRunRegistration(
         if (run.detached) {
           return message;
         }
-        if (transcriptSession && isTalkAgentConsultFinalMessage(message)) {
+        if (
+          transcriptSession &&
+          isTalkAgentConsultFinalMessage(message) &&
+          Reflect.get(message, "endTurn") !== false
+        ) {
           const answer = structuredClone(message);
           session.unspokenAnswers ??= new Map();
           const admitted = transcriptSession;

@@ -3,6 +3,7 @@ import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
 import { invitedSessionAccess } from "../../app/operator-access.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   scopedAgentParamsForSession,
   type SessionScopeHost,
@@ -15,16 +16,19 @@ import {
 export type ChatAbortTargetState = SessionScopeHost & {
   sessionKey: string;
   chatRunId?: string | null;
+  chatQueue?: readonly ChatQueueItem[];
   sessionsResult?: SessionsListResult | null;
   sessionsResultAgentId?: string | null;
 };
 
 type ChatAbortIntentBase = {
+  activeRunIds?: readonly string[];
   sourceClient: GatewayBrowserClient;
   recoveryScope: string;
   sessionKey: string;
   agentId?: string;
   sessionId?: string;
+  sessionStop?: true;
   readonly conversation: Readonly<ReturnType<typeof resolveUiConversationIdentity>>;
 };
 
@@ -36,18 +40,24 @@ export type PendingChatAbort = ChatAbortIntentBase & {
 export type ChatAbortIntent = PendingChatAbort | (ChatAbortIntentBase & { runId: null });
 
 export type ChatAbortRequestResult =
-  | { ok: true; refreshHistory: boolean; stopped: boolean }
+  | { ok: true; refreshHistory: boolean; stopped: boolean; queueNotPaused?: true }
   | { ok: false; error: unknown; errorKind?: "state_contention" };
 
 export async function requestChatAbort(
   client: GatewayBrowserClient,
   intent: { sessionKey: string; agentId?: string; userInitiated?: true } & (
-    | { runId: string; sessionAbortable?: boolean; discardPendingInput?: true }
-    | { runId: null }
+    | {
+        runId: string;
+        sessionAbortable?: boolean;
+        discardPendingInput?: true;
+        pauseQueued?: boolean;
+      }
+    | { runId: null; pauseQueued?: boolean }
   ),
 ): Promise<ChatAbortRequestResult> {
   try {
-    const sessionAbort = intent.runId === null || intent.sessionAbortable === true;
+    const sessionAbort =
+      intent.runId === null || intent.sessionAbortable === true || intent.pauseQueued === true;
     const response = asOptionalRecord(
       await client.request(sessionAbort ? "sessions.abort" : "chat.abort", {
         [sessionAbort ? "key" : "sessionKey"]: intent.sessionKey,
@@ -59,6 +69,7 @@ export async function requestChatAbort(
               ...(intent.discardPendingInput ? { discardPendingInput: true } : {}),
             }
           : {}),
+        ...(intent.pauseQueued ? { pauseQueued: true } : {}),
       }),
     );
     return {
@@ -68,6 +79,7 @@ export async function requestChatAbort(
         response?.status === "no-active-run" ||
         (sessionAbort && response?.abortedRunId === null),
       stopped: response?.aborted !== false && response?.status !== "no-active-run",
+      ...(response?.queuePaused === false ? { queueNotPaused: true as const } : {}),
     };
   } catch (err) {
     return {
@@ -96,9 +108,24 @@ export function chatAbortTargetSession(
   );
 }
 
+export function chatAbortRunIds(
+  state: ChatAbortTargetState,
+  activeRunIds?: readonly string[],
+): readonly string[] {
+  if (state.chatRunId && !activeRunIds?.includes(state.chatRunId)) {
+    return [state.chatRunId, ...(activeRunIds ?? [])];
+  }
+  if (activeRunIds?.length) {
+    return activeRunIds;
+  }
+  const sending = state.chatQueue?.find((item) => item.sendState === "sending" && item.sendRunId);
+  return sending?.sendRunId ? [sending.sendRunId] : [];
+}
+
 export function currentChatAbortIntent(
   state: ChatAbortTargetState,
   sourceClient: GatewayBrowserClient,
+  scope?: "session",
 ): ChatAbortIntent {
   const runId = state.chatRunId;
   const target = {
@@ -110,7 +137,13 @@ export function currentChatAbortIntent(
   };
   const session = chatAbortTargetSession(state, target);
   const sessionId = session?.sessionId;
-  const base = { ...target, ...(sessionId ? { sessionId } : {}) };
+  const base = {
+    ...target,
+    ...(sessionId ? { sessionId } : {}),
+    ...(scope || !runId
+      ? { activeRunIds: chatAbortRunIds(state, session?.activeRunIds).slice() }
+      : {}),
+  };
   return runId
     ? {
         ...base,

@@ -641,6 +641,7 @@ extension SettingsProTab {
         switch route {
         case .deviceSettings, .voiceAndTalk, .notifications, .liveActivities, .permissions, .accessories:
             Self.deviceTitle(for: route)
+        case .appearance: String(localized: "Appearance")
         case .chatPreferences: String(localized: "Chat")
         case .coding: String(localized: "Coding")
         case .storage: String(localized: "Storage")
