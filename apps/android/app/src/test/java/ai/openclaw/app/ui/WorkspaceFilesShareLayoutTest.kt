@@ -9,7 +9,6 @@ import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.gateway.ErrorShape
-import ai.openclaw.app.ui.chat.chatReadableTextChunks
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.app.Activity
 import android.content.ActivityNotFoundException
@@ -305,21 +304,6 @@ class WorkspaceFilesShareLayoutTest {
     assertNull(shadowOf(activity).nextStartedActivity)
     assertEquals(published, exportRoot.listFiles().orEmpty().toSet())
     assertArrayEquals(bytes, readExport(first))
-  }
-
-  @Test
-  fun chunksReadableTextPreservingBlankLinesAndLongSingleLines() {
-    assertEquals(emptyList<String>(), chatReadableTextChunks(""))
-    val multiLine = "\n" + (1..95).joinToString("\n") { if (it == 41) "" else "line-$it" }
-    val lineChunks = chatReadableTextChunks(multiLine)
-    assertTrue(lineChunks.size >= 3)
-    assertEquals(multiLine, lineChunks.joinToString("\n"))
-
-    val longSingleLine = "x".repeat(9_000)
-    val longChunks = chatReadableTextChunks(longSingleLine)
-    assertTrue(longChunks.size >= 3)
-    assertTrue(longChunks.all { it.length <= 4_096 })
-    assertEquals(longSingleLine, longChunks.joinToString(""))
   }
 
   // Text opens in a sheet over the folder, images on a page of their own.

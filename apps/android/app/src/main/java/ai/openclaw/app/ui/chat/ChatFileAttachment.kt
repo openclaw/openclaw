@@ -31,17 +31,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -302,23 +298,13 @@ private fun ChatDocumentReader(
       }
 
       source != null -> {
-        val chunks = remember(source) { chatReadableTextChunks(source) }
-        val textStyle = if (markdown) ClawTheme.type.mono.copy(fontWeight = FontWeight.Medium) else ClawTheme.type.body
-        SelectionContainer(Modifier.weight(1f).fillMaxWidth()) {
-          LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
-          ) {
-            itemsIndexed(chunks, key = { index, _ -> index }) { _, chunk ->
-              Text(
-                text = chunk,
-                modifier = Modifier.fillMaxWidth(),
-                style = textStyle,
-                color = ClawTheme.colors.text,
-              )
-            }
-          }
-        }
+        ChatReadableTextBody(
+          text = source,
+          style = if (markdown) ClawTheme.type.mono.copy(fontWeight = FontWeight.Medium) else ClawTheme.type.body,
+          color = ClawTheme.colors.text,
+          modifier = Modifier.weight(1f).fillMaxWidth(),
+          contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
+        )
       }
 
       failed -> {
