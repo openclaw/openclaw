@@ -274,8 +274,12 @@ vi.mock("../gateway/call.js", () => ({
     const kind = (value as { kind?: unknown }).kind;
     return kind === "closed" || kind === "timeout";
   },
-  randomIdempotencyKey: () => "idem-1",
+  randomIdempotencyKey: () => `idem-${(idempotencyKeyCount.value += 1)}`,
 }));
+const idempotencyKeyCount = vi.hoisted(() => ({ value: 0 }));
+beforeEach(() => {
+  idempotencyKeyCount.value = 0;
+});
 vi.mock("./agent.js", () => {
   agentModuleLoadCount();
   return { agentCommand };
@@ -881,7 +885,7 @@ it.each([
   { earlier: "accepted", reconnect: createGatewayRefusedError },
   { earlier: "accepted", reconnect: createGatewayRestartUpgradeError },
 ] as const)(
-  "stops retrying a $reconnect.name reconnect and never resends a $earlier turn",
+  "gives up on a $reconnect.name reconnect after a $earlier turn",
   async ({ earlier, reconnect }) => {
     vi.useFakeTimers();
     const error = reconnect();
@@ -899,17 +903,20 @@ it.each([
 
     const rejection = expect(runText({ sessionKey: "agent:main:restart" })).rejects.toBe(error);
     await gatewayStarted.promise;
-    await vi.advanceTimersByTimeAsync(18_000);
+    await vi.advanceTimersByTimeAsync(earlier === "unsent" ? 18_000 : 600_000);
     await rejection;
 
-    expect(callGateway).toHaveBeenCalledTimes(earlier === "unsent" ? 5 : 2);
+    const resends = callGateway.mock.calls.slice(1).map(([request]) => request);
+    expect(resends.every((request) => request.requiredCapabilities.length === 1)).toBe(
+      earlier !== "unsent",
+    );
     expect(mockMessages(runtime.error).join("\n").includes("may still be running")).toBe(
       earlier !== "unsent",
     );
   },
 );
 
-it.each([1006, 1012])(
+it.each([1000, 1006, 1012])(
   "waits for the Gateway after close %i and resends only where the reply can be looked up",
   async (code) => {
     vi.useFakeTimers();
@@ -972,6 +979,7 @@ it("stops waiting 10 minutes after a turn was stopped by a restart", async () =>
 
   expect(String(await run)).toContain("The Gateway restarted before this turn finished.");
   expect(gaveUpAt).toBe(600);
+  expect(callGateway.mock.calls.length).toBeGreaterThan(1);
   expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
 });
 
@@ -1081,6 +1089,49 @@ it.each([
     expect(messages.length).toBeLessThanOrEqual(limit / 60 + 3);
   },
 );
+
+it("does not call the Gateway again once the wait is over", async () => {
+  vi.useFakeTimers();
+  const startedAt = Date.now();
+  const calledAt: number[] = [];
+  callGateway.mockImplementation(async () => {
+    calledAt.push(Date.now() - startedAt);
+    throw Object.assign(createGatewayNormalCloseError(), {
+      code: calledAt.length === 1 ? 1012 : undefined,
+      requestDispatched: calledAt.length === 1,
+    });
+  });
+
+  const rejection = expect(
+    runText({ sessionKey: "agent:main:restart", timeout: "3" }),
+  ).rejects.toThrow();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await rejection;
+
+  expect(calledAt).toEqual([0, 1_000]);
+  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+});
+
+it("says the turn may still run when interrupted before the Gateway named the chat", async () => {
+  vi.useFakeTimers();
+  const signals = captureAgentCliSignals();
+  callGateway.mockImplementation(async (request) => {
+    if (request.signal?.aborted) {
+      throw Object.assign(new Error("gateway request aborted for agent"), { name: "AbortError" });
+    }
+    throw Object.assign(createGatewayNormalCloseError(), { code: 1012, requestDispatched: true });
+  });
+
+  const startedAt = Date.now();
+  const run = runText({ sessionId: "deferred-session" });
+  await vi.waitFor(() => expect(mockMessages(runtime.error).join("\n")).toContain("waiting up to"));
+  signals.emit("SIGINT");
+  await run;
+
+  expect(Date.now() - startedAt).toBeLessThan(1_000);
+  expect(mockMessages(runtime.error).join("\n")).toContain("may still be running");
+  expect(runtime.exit).toHaveBeenCalledWith(130);
+});
 
 it("aborts while waiting for a transient gateway retry", async () => {
   vi.useFakeTimers();

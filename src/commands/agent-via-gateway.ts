@@ -564,10 +564,18 @@ async function agentViaGatewayCommand(
     const abortSessionKeyForRun = runContext.accepted?.sessionKey ?? abortSessionKey;
     const abortAgentId = runContext.accepted?.agentId;
     const abortSignal = signalBridge.getReceivedSignal();
+    if (!abortSessionKeyForRun) {
+      if (shouldLogFailure) {
+        runtime.error?.(
+          `Interrupted by ${abortSignal}; the Gateway has not confirmed run ${abortRunId}, so it may still be running.`,
+        );
+      }
+      return false;
+    }
     for (const [attempt, retryDelayMs] of [...GATEWAY_ABORT_RETRY_DELAYS_MS, 0].entries()) {
       const isFinalAttempt = attempt === GATEWAY_ABORT_RETRY_DELAYS_MS.length;
       const logFailure = shouldLogFailure && isFinalAttempt;
-      if (abortSignal && abortRunId && abortSessionKeyForRun) {
+      if (abortSignal && abortRunId) {
         try {
           const abortResponse = await request(
             "chat.abort",
@@ -781,6 +789,17 @@ async function agentViaGatewayCommand(
   return response;
 }
 
+function reportUncertainTurn(runtime: RuntimeEnv, err: unknown) {
+  const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
+  const failureHint = timedOut ? "timed out" : "connection closed";
+  const acceptedRun = readCliGatewayRunFailure(err);
+  const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
+  runtime.error?.(
+    `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
+      "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.",
+  );
+}
+
 async function agentViaGatewayCommandWithTransientRetries(
   opts: AgentDispatchOpts,
   runtime: RuntimeEnv,
@@ -798,7 +817,8 @@ async function agentViaGatewayCommandWithTransientRetries(
       const dispatched = isGatewayTransportError(err) && err.requestDispatched === true;
       const restarted = err instanceof GatewayTurnRestartedError;
       runContext.requestSent ||= Boolean(runContext.accepted) || dispatched || restarted;
-      const connectionLost = isGatewayRpcUnavailableError(err);
+      const connectionLost =
+        isGatewayRpcUnavailableError(err) || isTransientGatewayAgentConnectClose(err);
       if (
         (dispatched && connectionLost && isGatewayTransportError(err) && err.code) ||
         (restarted && (err.turnWasRunning || !runContext.resendUntil))
@@ -836,14 +856,7 @@ async function agentViaGatewayCommandWithTransientRetries(
             (runContext.requestSent || !unavailable)) ||
           (runContext.requestSent && err instanceof GatewayFeatureUnsupportedError)
         ) {
-          const timedOut = isGatewayTransportError(err) && err.kind === "timeout";
-          const failureHint = timedOut ? "timed out" : "connection closed";
-          const acceptedRun = readCliGatewayRunFailure(err);
-          const acceptedNote = acceptedRun ? ` (accepted run ${acceptedRun.runId})` : "";
-          runtime.error?.(
-            `Gateway agent call ${failureHint}; the Gateway may still be running this turn${acceptedNote}. ` +
-              "Check `openclaw gateway status` and the session transcript before retrying or rerunning with --local, so the turn does not execute twice.",
-          );
+          reportUncertainTurn(runtime, err);
         }
         throw err;
       }
@@ -862,6 +875,14 @@ async function agentViaGatewayCommandWithTransientRetries(
           throw cause;
         }
       });
+      if (
+        runContext.resendUntil &&
+        Date.now() >= runContext.resendUntil &&
+        !signalBridge.signal.aborted
+      ) {
+        reportUncertainTurn(runtime, err);
+        throw err;
+      }
     }
   }
 }
