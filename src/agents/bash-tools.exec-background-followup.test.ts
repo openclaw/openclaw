@@ -109,6 +109,7 @@ import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
 import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
+import { FailoverError } from "./failover-error.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -2038,6 +2039,22 @@ test.for([
   },
 );
 
+test("a result whose turn failed for good says how to go on", async ({ signal }) => {
+  const wait = await startYieldedWait("failed-for-good", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    throw new FailoverError("no credits left", { reason: "billing", status: 402 });
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith(
+    "Couldn’t answer with this result. Send a message to try again.",
+  );
+  expect(model).toHaveBeenCalledOnce();
+});
+
 test("a failure the chat app showed once does not stop the next tries", async ({ signal }) => {
   const wait = await startYieldedWait("shown-failure", ["only"], signal);
   let tries = 0;
@@ -2276,6 +2293,7 @@ test("a yielded wait in an archived chat ends its card with the finished command
   await wait.exit("only");
   await wait.settled();
   await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.draft.fail).toHaveBeenCalledWith("Couldn’t answer with this result.");
   expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
   expect(model).not.toHaveBeenCalled();
 });
