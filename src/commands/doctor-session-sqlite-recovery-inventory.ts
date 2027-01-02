@@ -147,6 +147,15 @@ export function collectRecoveryInventory(params: {
     }
   }
   const references = new Map<string, RecoveryArtifactReference[]>();
+  const warningsByTarget = new Map<SessionSqliteMigrationTargetManifest, boolean>();
+  const hasOnlyWarnings = (target: SessionSqliteMigrationTargetManifest) => {
+    let result = warningsByTarget.get(target);
+    if (result === undefined) {
+      result = target.issues.every(isSessionSqliteMigrationWarning);
+      warningsByTarget.set(target, result);
+    }
+    return result;
+  };
   let manifestPaths: string[] = [];
   const artifacts: RecoveryCleanupArtifact[] = [];
   const missingOriginals = new Set<string>();
@@ -213,7 +222,7 @@ export function collectRecoveryInventory(params: {
           manifest.completedAt &&
           Date.parse(manifest.startedAt) <= Date.parse(manifest.completedAt) &&
           target.validationBeforeArchive === "passed" &&
-          target.issues.every(isSessionSqliteMigrationWarning) &&
+          hasOnlyWarnings(target) &&
           target.completedMoves.length > 0 &&
           target.completedMoves.every(isIntactFullOriginal)
         ) {
@@ -361,7 +370,7 @@ export function collectRecoveryInventory(params: {
         ({ run, target }) =>
           (!runOutcome &&
             (!run.manifest.completedAt || target.validationBeforeArchive !== "passed")) ||
-          target.issues.some((issue) => !isSessionSqliteMigrationWarning(issue)),
+          !hasOnlyWarnings(target),
       )
     ) {
       classify("protected", "incomplete-recovery-operation");
