@@ -197,7 +197,6 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
-  const revision = await readRevision?.();
   const scope = {
     agentId: params.sessionAgentId,
     sessionId: params.sessionId,
@@ -207,6 +206,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
   };
   const provider = normalizeProviderId(params.provider ?? "");
   const checkLocalTail = provider && provider !== "claude-cli" && provider !== "anthropic";
+  const tailRevision = checkLocalTail ? await readRevision?.() : undefined;
   if (checkLocalTail) {
     const tail = await readIncrementalChatHistoryTail({
       entry: params.entry,
@@ -235,6 +235,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     retire(identity);
     return undefined;
   }
+  const revision = tailRevision ?? (await readRevision?.());
   const revisionKey = (value: CliHistoryRevision) =>
     JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const indexKey = (value: CliHistoryRevision | undefined) =>
@@ -248,18 +249,20 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
       key = indexKey(local);
     }
   };
-  const buildKey = revision?.database
-    ? JSON.stringify([identity, source[1], params.entry?.sessionStartedAt])
-    : undefined;
-  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
-  for (let pending = findPending(); pending; pending = findPending()) {
-    await pending;
-    await captureLocalRevision();
-  }
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
     cached = undefined;
+  }
+  const buildKey = revision?.database
+    ? JSON.stringify([identity, source[1], params.entry?.sessionStartedAt])
+    : undefined;
+  const findPending = () => (buildKey ? pendingBuilds.get(buildKey) : undefined);
+  for (let pending = findPending(); !cached && pending; pending = findPending()) {
+    await pending;
+    await captureLocalRevision();
+    const built = indexes.get(identity);
+    cached = built?.database === revision?.database && built?.key === key ? built : undefined;
   }
   const assertCurrent = async () => {
     if (!revision || !readRevision) {
@@ -267,7 +270,7 @@ async function prepareReader(params: ChatHistoryPageParams, readers: Readers) {
     }
     const current = await readRevision();
     if (current.database !== revision.database || current.generation !== generation) {
-      if (revision?.database) {
+      if (cached?.database && indexes.get(identity) === cached) {
         retire(identity);
       }
       throw new SessionTranscriptProjectionUnavailableError(params.sessionId!, "window-changed");
