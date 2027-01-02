@@ -235,6 +235,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.AGENT_SESSION_ID_CREATE,
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
+        GATEWAY_SERVER_CAPS.CHAT_HISTORY_KNOWN_MESSAGES,
         ...(device?.id &&
         recoveryScope &&
         context.configSnapshot.gateway?.uploads?.enabled !== false

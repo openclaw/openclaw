@@ -180,6 +180,7 @@ class ConnectionManagerTest {
         "question-form-message",
         "session-event-field-refs",
         "personal-session-pins",
+        "chat-history-known-messages",
       ),
       options.caps,
     )
@@ -201,6 +202,7 @@ class ConnectionManagerTest {
         "question-form-message",
         "session-event-field-refs",
         "personal-session-pins",
+        "chat-history-known-messages",
       ),
       options.caps,
     )

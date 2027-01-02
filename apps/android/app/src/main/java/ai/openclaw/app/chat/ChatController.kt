@@ -45,6 +45,7 @@ import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
 import ai.openclaw.app.takeUtf16Safe
 import android.util.Log
+import androidx.core.util.lruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +82,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import java.util.Base64
@@ -90,6 +92,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 // Bounds one-shot search list fetches like the primary session list.
 internal const val SESSION_LIST_FETCH_LIMIT = 200
@@ -106,6 +109,7 @@ private const val CHAT_HISTORY_DEFAULT_ENTRIES = 200
 private const val MESSAGE_SEARCH_LIMIT = 25
 private const val CHAT_HISTORY_MAX_ENTRIES = 1000
 private const val CHAT_INPUT_RECEIPT_MAX_RUN_IDS = 50
+internal const val CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY = "chat-history-known-messages"
 private const val CHAT_INPUT_RUN_ID_MAX_CHARS = 256
 private const val MAX_VISIBLE_SIDE_ANSWERS = 32
 private const val SESSION_SCOPED_CHAT_METADATA_CAPABILITY = "session-scoped-chat-metadata"
@@ -1038,6 +1042,7 @@ class ChatController internal constructor(
 
   private var historyHello: GatewayHelloSummary? = null
   private var historyWindow: HistoryWindow? = null
+  private val receivedPages = lruCache<List<Any?>, _>(8, create = { AtomicReference(Pair(JsonArray(emptyList()), JsonArray(emptyList()))) })
   private val historyPagingMutable = MutableStateFlow(ChatHistoryPaging())
   internal val historyPaging: StateFlow<ChatHistoryPaging> = historyPagingMutable.asStateFlow()
 
@@ -1509,6 +1514,7 @@ class ChatController internal constructor(
     clearStores: suspend (String) -> Unit,
   ) {
     val gateway = gatewayId.trim().takeIf { it.isNotEmpty() } ?: return
+    receivedPages.evictAll()
     synchronized(gatewayScopeApplyLock) {
       lastSelectedChatSessionByOwner.keys.removeAll { it.gatewayStableId == gateway }
       if (selectedManualTitle?.owner?.gatewayStableId == gateway) selectedManualTitle = null
@@ -3948,7 +3954,7 @@ class ChatController internal constructor(
                   enqueue()
                 }
               }
-            val page = parseHistory(response, owner.sessionKey, window.history.messages, directional = true)
+            val page = parseHistory(parsePage(response), owner.sessionKey, window.history.messages, directional = true)
             if (page.sessionId != window.history.sessionId) throw InvalidHistoryCursor()
             val nextCursor = if (part == ChatHistoryPart.Newer) page.newerCursor else page.olderCursor
             if (nextCursor != null && nextCursor in seen) error("History returned a repeated page boundary. Refresh chat to retry.")
@@ -4561,9 +4567,7 @@ class ChatController internal constructor(
     val owner = pendingRunProjectionsByRunId[runId]?.owner ?: return null
     return runCatchingCancellable {
       val historyJson =
-        requestInputHistory(sessionRequestParams(owner.sessionKey, owner.agentId), setOf(runId)) { params ->
-          requestGatewayBound(owner.gatewayStableId, "chat.history", params)
-        }
+        requestInputHistory(owner.gatewayStableId, sessionRequestParams(owner.sessionKey, owner.agentId), setOf(runId))
       parseHistory(historyJson, sessionKey = owner.sessionKey, previousMessages = emptyList())
     }.getOrNull()
   }
@@ -5635,7 +5639,7 @@ class ChatController internal constructor(
                         unresolvedRepliesByRunId.keys + runIdsOwnedAtRequest
                     }
                   val historyJson =
-                    requestInputHistory(historyParams, inputRunIds) { params ->
+                    requestInputHistory(requestCacheScope?.gatewayId, historyParams, inputRunIds) { params ->
                       val read: suspend () -> String = { requestGatewayBound(requestCacheScope?.gatewayId, "chat.history", params) }
                       val readAsOwner: suspend () -> String = {
                         val lease = captureRequestLease(requestCacheScope) ?: throw GatewayRequestNotEnqueued("not connected")
@@ -6534,7 +6538,7 @@ class ChatController internal constructor(
       }
     val history = requestGatewayForGateway(checkNotNull(owner.gatewayStableId), "chat.history", params.toString())
     if (owner != currentChatComposerRoutingOwner()) throw CancellationException()
-    return parseHistory(history, sessionKey, previousMessages = emptyList())
+    return parseHistory(parsePage(history), sessionKey, previousMessages = emptyList())
   }
 
   /** Stops only this child. The row changes when the Gateway confirms it. */
@@ -7024,11 +7028,13 @@ class ChatController internal constructor(
     val runId = acknowledgedRunIdByRowId[id] ?: id
     val history =
       runCatchingCancellable {
-        val response =
-          requestInputHistory(sessionRequestParams(target.sessionKey, target.ownerAgentId), setOf(runId)) { params ->
-            requestGatewayBound(outboxScope.gatewayId, "chat.history", params)
-          }
-        parseHistory(response, sessionKey = target.sessionKey, previousMessages = emptyList())
+        val history =
+          requestInputHistory(
+            outboxScope.gatewayId,
+            sessionRequestParams(target.sessionKey, target.ownerAgentId),
+            setOf(runId),
+          )
+        parseHistory(history, sessionKey = target.sessionKey, previousMessages = emptyList())
       }.getOrNull() ?: return ChatDeliveryCheck.Unavailable
     val inConversation = history.persistedOutboxAttempts(listOf(row)).isNotEmpty() || runId in history.consumedInputEntries
     val heldByGateway = runId in history.pendingInputIds || history.inFlightRun?.runId == runId
@@ -7317,9 +7323,10 @@ class ChatController internal constructor(
           } else {
             val historyJson =
               requestInputHistory(
+                flushScope.gatewayId,
                 sessionRequestParams(sessionKey, branchScope.ownerAgentId),
                 receiptInputRunIds(branchScope, scopedRows),
-              ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
+              )
             val history = parseHistory(historyJson, sessionKey = sessionKey, previousMessages = emptyList())
             sessionId = history.sessionId
             if (mutationReconciliationState == null) {
@@ -7396,9 +7403,10 @@ class ChatController internal constructor(
           if (previousState.switchPendingSinceMs != null) continue
           val historyJson =
             requestInputHistory(
+              flushScope.gatewayId,
               sessionRequestParams(branchScope.sessionKey, branchScope.ownerAgentId),
               receiptInputRunIds(branchScope, rows),
-            ) { params -> requestGatewayBound(flushScope.gatewayId, "chat.history", params) }
+            )
           val history = parseHistory(historyJson, sessionKey = branchScope.sessionKey, previousMessages = emptyList())
           // Record continuity before retiring the only send that can prove an empty root's
           // first append. Otherwise the next refresh can park its queued successors.
@@ -9871,6 +9879,36 @@ class ChatController internal constructor(
     }
 
   private suspend fun requestInputHistory(
+    gatewayId: String?,
+    params: JsonObject,
+    inputRunIds: Set<String>,
+    request: suspend (String) -> String = { requestGatewayBound(gatewayId, "chat.history", it) },
+  ): JsonObject {
+    val latest = "cursor" !in params && "messageId" !in params
+    if (!latest || gatewayAdvertisesCapability(CHAT_HISTORY_KNOWN_MESSAGES_CAPABILITY) != true) {
+      return parsePage(requestWithReceipts(params, inputRunIds, request))
+    }
+    val slot = receivedPages[params.receivedPageKey(gatewayId)]
+    val (known, held) = slot.get()
+    val knownState = JsonObject(mapOf("messages" to known))
+    val page = parsePage(requestWithReceipts(JsonObject(params + ("knownState" to knownState)), inputRunIds, request))
+    val checkValues = page["stateRevision"].asObjectOrNull()?.get("messages").asArrayOrNull() ?: return page
+    val rows = page["messages"].asArrayOrNull() ?: return page
+    val messages =
+      rows.map { row ->
+        if (row !is JsonPrimitive) return@map row
+        held.getOrNull(row.intOrNull ?: -1) ?: run {
+          slot.set(Pair(JsonArray(emptyList()), JsonArray(emptyList())))
+          return parsePage(requestWithReceipts(params, inputRunIds, request))
+        }
+      }
+    slot.set(Pair(checkValues, JsonArray(messages)))
+    return JsonObject(page + ("messages" to JsonArray(messages)))
+  }
+
+  private fun JsonObject.receivedPageKey(gatewayId: String?) = listOf(gatewayId, this["sessionKey"], this["agentId"])
+
+  private suspend fun requestWithReceipts(
     params: JsonObject,
     inputRunIds: Set<String>,
     request: suspend (String) -> String,
@@ -9891,16 +9929,15 @@ class ChatController internal constructor(
     }
   }
 
+  private fun parsePage(historyJson: String): JsonObject = runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull() ?: throw InvalidHistoryCursor()
+
   private fun parseHistory(
-    historyJson: String,
+    root: JsonObject,
     sessionKey: String,
     previousMessages: List<ChatMessage>,
     previousHistory: ChatHistory? = null,
     directional: Boolean = false,
   ): ChatHistory {
-    val root =
-      runCatching { json.parseToJsonElement(historyJson).asObjectOrNull() }.getOrNull()
-        ?: throw InvalidHistoryCursor()
     val kind = root["kind"].asJsonStringOrNull()
     if (root["windowReset"] == JsonPrimitive(true)) throw InvalidHistoryCursor()
     if (kind == "reset") throw InvalidHistoryCursor(deltaReset = true)
@@ -10744,6 +10781,7 @@ class ChatController internal constructor(
     ownerAgentId: String,
     cacheScope: ChatCacheScope?,
   ) {
+    receivedPages.remove(sessionRequestParams(sessionKey, ownerAgentId).receivedPageKey(cacheScope?.gatewayId))
     synchronized(gatewayScopeApplyLock) {
       val owner = ChatAgentSessionSelectionOwner(cacheScope?.gatewayId, ownerAgentId)
       if (lastSelectedChatSessionByOwner[owner]?.key == sessionKey) lastSelectedChatSessionByOwner.remove(owner)

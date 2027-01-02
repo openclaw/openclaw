@@ -315,7 +315,11 @@ export async function handleChatHistoryRequest({
         cursor === undefined &&
         !offset &&
         !messageId &&
-        !("deltaCursor" in projected)
+        (!("deltaCursor" in projected) ||
+          hasGatewayClientCap(
+            client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.CHAT_HISTORY_KNOWN_MESSAGES,
+          ))
           ? referenceKnownHistoryRows(projected.messages, knownState.messages)
           : undefined;
       const stateRevision = {
