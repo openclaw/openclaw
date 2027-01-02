@@ -5,6 +5,8 @@ import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
 import type { OpenClawConfig } from "../../../config/config.js";
 import { replaceTranscriptEvents } from "../../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
+import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db-lifecycle.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
 import {
@@ -112,9 +114,35 @@ describe("session-memory hook", () => {
     { tools: { allow: ["write"] }, saved: true },
     { tools: { allow: ["group:memory"], deny: ["group:fs"] }, saved: true },
     { tools: { profile: "minimal", alsoAllow: ["memory_get"] }, saved: true },
-  ] satisfies Array<{ tools: NonNullable<OpenClawConfig["tools"]>; saved: boolean }>)(
+    { tools: { deny: ["group:fs", "group:runtime"] }, memoryTools: [], saved: false },
+    {
+      tools: { allow: ["test_memory_remember"] },
+      memoryTools: ["test_memory_remember"],
+      saved: true,
+    },
+  ] satisfies Array<{
+    tools: NonNullable<OpenClawConfig["tools"]>;
+    memoryTools?: string[];
+    saved: boolean;
+  }>)(
     "applies persistence policy $tools (saved: $saved) to manual and automatic resets",
-    async ({ tools, saved }) => {
+    async (testCase) => {
+      const { tools, saved } = testCase;
+      const names = ("memoryTools" in testCase ? testCase.memoryTools : undefined) ?? [
+        "memory_search",
+        "memory_get",
+      ];
+      const registry = createEmptyPluginRegistry();
+      if (names.length > 0) {
+        registry.memoryCapabilities.push({ pluginId: "test-memory", capability: {} });
+        registry.tools.push({
+          pluginId: "test-memory",
+          names,
+          factory: () => [],
+          source: "test-memory",
+          optional: false,
+        });
+      }
       for (const boundary of [
         { type: "command", action: "new" },
         { type: "command", action: "reset" },
@@ -137,8 +165,10 @@ describe("session-memory hook", () => {
           },
           reason: "idle",
         });
-        await handler(event);
-        await flushSessionMemoryWritesForTest();
+        await withPluginRuntimeRegistryScope(registry, async () => {
+          await handler(event);
+          await flushSessionMemoryWritesForTest();
+        });
         if (saved) {
           const files = await fs.readdir(path.join(workspaceDir, "memory"));
           expect(files).toHaveLength(1);

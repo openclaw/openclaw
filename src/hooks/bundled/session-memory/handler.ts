@@ -18,7 +18,6 @@ import { prepareConversationCapabilityProfile } from "../../../agents/conversati
 import { projectConversationToolNames } from "../../../agents/conversation-tool-policy-pipeline.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
-import { expandToolGroups } from "../../../agents/tool-policy.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
@@ -361,13 +360,7 @@ const saveSessionToMemory: HookHandler = async (event) => {
       modelProvider: sessionEntry?.modelProvider,
       modelId: sessionEntry?.model,
     }),
-    toolNames: [
-      "write",
-      "edit",
-      "apply_patch",
-      ...expandToolGroups(["group:memory"]),
-      ...memoryTools,
-    ],
+    toolNames: ["write", "edit", "apply_patch", ...memoryTools],
     toolMeta: ({ name }) =>
       memory && memoryTools.includes(name) ? { pluginId: memory.pluginId } : undefined,
     warn: () => {},
