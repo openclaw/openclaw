@@ -399,6 +399,51 @@ it("resolves an indexed stale selection after an imported reset", () =>
     ).toEqual([["kept", "selected"]]);
   }));
 
+it.each(["missing", "later", "unindexed"] as const)(
+  "rejects a kept selection with an invalid append parent before the first reset (%s)",
+  (mode) =>
+    withSessionState(`rewrite-kept-${mode}`, async ({ scope }) => {
+      await replaceTranscriptEvents(scope, [
+        { type: "session", id: scope.sessionId, version: 3 },
+        messageEvent("old", null, makeUserMessage("old", 1)),
+        messageEvent("current", "old", makeUserMessage("current", 2)),
+        {
+          type: "leaf",
+          id: "kept",
+          parentId: "current",
+          targetId: "old",
+          appendParentId: mode === "later" ? "later" : "missing",
+        },
+        messageEvent("later", "current", makeUserMessage("later", 3)),
+      ]);
+      const database = openOpenClawAgentDatabase({ agentId: scope.agentId, path: scope.storePath });
+      if (mode === "unindexed") {
+        const changed = executeSqliteQuerySync(
+          database.db,
+          getSessionKysely(database.db)
+            .deleteFrom("transcript_event_identities")
+            .where("session_id", "=", scope.sessionId)
+            .where("event_id", "=", "kept")
+            .returning("seq"),
+        );
+        expect(changed.rows).toEqual([{ seq: 3 }]);
+      }
+      const { version } = readSessionTranscriptMaintenance(database, scope, {
+        operation: "version",
+      });
+      assert(version);
+      expect(() =>
+        readSessionTranscriptMaintenance(database, scope, {
+          operation: "rewrite",
+          entryId: "current",
+          version,
+          retainedIds: ["current", "later"],
+          firstKeptIds: ["kept"],
+        }),
+      ).toThrow("Invalid transcript retention selection");
+    }),
+);
+
 it.each(["stale", "after-reset", "prior-control", "invalid prior selection"] as const)(
   "resolves a %s selection after a reset when reading a kept range",
   (selection) =>

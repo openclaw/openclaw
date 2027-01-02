@@ -619,18 +619,18 @@ export function createKeptControlReader(
     }
     const prior = navigation.where("ti.seq", "<", leaf.seq);
     const reset = read(prior.where("ti.event_type", "=", "reset").orderBy("ti.seq", "desc"));
-    if (!reset) {
-      return control.leafId;
-    }
     const readSelfSelectionId = (row: typeof reset | undefined) => {
       const entry = row && parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
       return entry && entry.leafId === entry.id ? entry.id : undefined;
     };
     const needsReplay = () => {
-      const controls = prior.where("ti.event_type", "=", "leaf").orderBy("ti.seq", "desc");
+      const controls = navigation
+        .where("ti.seq", reset ? "<" : "<=", leaf.seq)
+        .where("ti.event_type", "=", "leaf")
+        .orderBy("ti.seq", "desc");
       const firstUse = new Map<string, number>();
       for (const row of iterateSqliteQuerySync(database.db, controls.select("ti.seq"))) {
-        if (row.seq >= reset.seq) {
+        if (reset && row.seq >= reset.seq) {
           return true;
         }
         const entry = parseSessionTranscriptTreeEntry(JSON.parse(row.event_json));
@@ -655,6 +655,9 @@ export function createKeptControlReader(
       }
       return firstUse.size !== 0;
     };
+    if (!reset) {
+      return needsReplay() ? fromNavigation(id, leaf.seq) : control.leafId;
+    }
     if (control.appendParentId === control.leafId && readSelfSelectionId(reset) && !needsReplay()) {
       const target =
         control.leafId === null ? undefined : read(prior.where("ti.event_id", "=", control.leafId));
