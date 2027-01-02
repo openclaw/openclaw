@@ -32,7 +32,11 @@ export type StorageWait = {
 export async function saveWhenStorageAllows<T>(
   save: () => Promise<T>,
   signal: AbortSignal | undefined,
-  options: { mayHaveSaved?: (error: unknown) => boolean; onWait?: (error: unknown) => void } = {},
+  options: {
+    mayHaveSaved?: (error: unknown) => boolean;
+    onWait?: (error: unknown) => void;
+    tryOnceMoreOnAbort?: boolean;
+  } = {},
 ): Promise<T> {
   for (let delay = FIRST_RETRY_MS; ; delay = Math.min(delay * 2, LONGEST_RETRY_MS)) {
     try {
@@ -49,6 +53,9 @@ export async function saveWhenStorageAllows<T>(
       options.onWait?.(error);
       await sleep(delay, undefined, { signal }).catch(() => {});
       if (signal.aborted) {
+        if (options.tryOnceMoreOnAbort) {
+          return await save();
+        }
         throw error;
       }
     }
@@ -76,5 +83,6 @@ export function acceptLaterSave(error: unknown, signal: AbortSignal): Promise<vo
   acceptedKeys.add(later.key);
   return saveWhenStorageAllows(later.save, signal, {
     mayHaveSaved: hasSqliteWorkerOutcomeUnknown,
+    tryOnceMoreOnAbort: true,
   }).finally(() => acceptedKeys.delete(later.key));
 }
