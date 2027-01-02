@@ -313,6 +313,7 @@ export function createDesktopPanel(
     notify();
     let refreshed = false;
     let requestedSource: string | undefined;
+    let notice: string | undefined;
     if (host.suppliedEnvironments !== null) {
       environments = [...host.suppliedEnvironments];
       loading = false;
@@ -336,6 +337,7 @@ export function createDesktopPanel(
       const inventory = await inventoryRequest.result;
       if (inventory && inventoryRequest.isCurrent()) {
         requestedSource = inventory.selectedSource;
+        notice = inventory.notice;
         hostSetup.set(usesAutomaticSource() ? (inventory.hostSetup ?? null) : null);
         const listed = inventory.environments;
         environments = listed;
@@ -373,7 +375,7 @@ export function createDesktopPanel(
           host.documentControl && !sandboxDesktopSource(requestedSource),
         );
       } else if (host.requestedSource !== null || host.sessionKey !== null) {
-        noticeText = hostSetup.view() ? null : t("desktop.sourceUnavailable");
+        noticeText = notice ?? (hostSetup.view() ? null : t("desktop.sourceUnavailable"));
         notify();
       }
     }
@@ -408,6 +410,11 @@ export function createDesktopPanel(
       return;
     }
     void connectEnvironment(environmentId, false);
+  }
+
+  function takeControl(): void {
+    lifecycle.surface()?.closest<HTMLElement>(".desktop-content")?.focus({ preventScroll: true });
+    void connectEnvironment(currentId, true);
   }
 
   function reconnect(): void {
@@ -539,6 +546,10 @@ export function createDesktopPanel(
             handoff.markConnected();
             phase = "connected";
             notify();
+            const focused = target.ownerDocument.activeElement;
+            if (pending.observed.control && focused === target.closest(".desktop-content")) {
+              desktopTransport.desktopCanvas(target)?.focus({ preventScroll: true });
+            }
           }
         },
         onDisconnect: (detail) => {
@@ -726,8 +737,9 @@ export function createDesktopPanel(
             notify();
             handoff.setSizingMode(mode);
           },
-          onControlToggle: () => void connectEnvironment(currentId, !controlling),
-          onTakeControl: () => void connectEnvironment(currentId, true),
+          onControlToggle: () =>
+            controlling ? void connectEnvironment(currentId, false) : takeControl(),
+          onTakeControl: takeControl,
           onLaunch: (app) => controls.launcher.launch(app),
           onClose: closePanel,
           onDocumentClose: () => host.onDocumentClose?.(),

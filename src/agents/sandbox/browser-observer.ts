@@ -21,10 +21,15 @@ import type { SandboxConfig } from "./types.js";
 
 export class SandboxBrowserLookupError extends Error {
   readonly offersBrowser: boolean;
+  readonly checkFailed: boolean;
 
-  constructor(message: string, options?: ErrorOptions & { offersBrowser?: boolean }) {
+  constructor(
+    message: string,
+    options?: ErrorOptions & { offersBrowser?: boolean; checkFailed?: boolean },
+  ) {
     super(message, options);
     this.offersBrowser = options?.offersBrowser ?? true;
+    this.checkFailed = options?.checkFailed ?? false;
   }
 }
 
@@ -211,7 +216,7 @@ export async function readSandboxBrowserObserverTarget(params: {
     throw new SandboxBrowserLookupError(
       describeDockerFailure(causes) ??
         "The Gateway could not check the sandbox browser. The cause is in the Gateway log, after `sandbox browser lookup failed`. Correct it, then reopen Desktop.",
-      { cause: error, offersBrowser },
+      { cause: error, offersBrowser, checkFailed: true },
     );
   }
 }

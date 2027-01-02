@@ -50,7 +50,11 @@ type DesktopStartup = {
 };
 
 type SessionStatus = {
-  sandboxBrowser?: { sessionId: string; environment: EnvironmentSummary };
+  sandboxBrowser?: {
+    sessionId: string;
+    environment: EnvironmentSummary;
+    unavailableReason?: string;
+  };
 } & (
   | { attachment: null }
   | { attachment: { sessionId: string }; closed: boolean; environment: EnvironmentSummary }
@@ -142,7 +146,7 @@ export class DesktopSessionOwner {
         if (resolution) {
           void resolution
             .read()
-            .then(({ target: source, findOtherSource }) => {
+            .then(({ target: source, findOtherSource, notice }) => {
               const target = source && typeof source === "object" ? source.id : source;
               const current = this.currentTarget();
               if (
@@ -151,7 +155,7 @@ export class DesktopSessionOwner {
                 (target === null || target !== current) &&
                 !(target === "gateway" && current && sandboxDesktopSource(current))
               ) {
-                this.onTargetChange(findOtherSource ? undefined : target);
+                this.onTargetChange(findOtherSource || notice ? undefined : target);
               }
             })
             .catch((error: unknown) => {
@@ -409,13 +413,13 @@ export class DesktopSessionOwner {
         if (latest.attachment !== null && latest.attachment.sessionId !== selected.sessionId) {
           return { target: null };
         }
-        return {
-          target:
-            attachedEnvironment(latest) ??
-            sandboxEnvironment(latest, selected.sessionId) ??
-            primary ??
-            "gateway",
-        };
+        const lateAttached = attachedEnvironment(latest);
+        if (lateAttached) {
+          return { target: lateAttached };
+        }
+        const sandbox = sandboxEnvironment(latest, selected.sessionId);
+        const notice = sandbox && latest.sandboxBrowser?.unavailableReason;
+        return { target: (notice ? undefined : sandbox) ?? primary ?? "gateway", notice };
       },
       isCurrent,
     };

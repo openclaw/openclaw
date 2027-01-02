@@ -313,6 +313,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               resolveSandboxDesktopTarget,
               sandboxDesktopEnvironment,
             } = await import("../desktop/sandbox-source.js");
+            let unavailableReason: string | undefined;
             const offered = await resolveSandboxDesktopTarget({
               getConfig: context.getRuntimeConfig,
               ...caller.identity,
@@ -326,6 +327,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
                   if (error.cause) {
                     warnSandboxBrowserLookupFailed(context, error);
                   }
+                  unavailableReason = error.checkFailed ? error.message : undefined;
                   return error.offersBrowser;
                 }
                 throw error;
@@ -335,6 +337,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
               sandboxBrowser = {
                 sessionId: caller.identity.sessionId,
                 environment: sandboxDesktopEnvironment(caller.identity),
+                ...(unavailableReason ? { unavailableReason } : {}),
               };
             }
           } catch (error) {

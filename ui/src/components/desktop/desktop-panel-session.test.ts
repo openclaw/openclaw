@@ -119,12 +119,16 @@ describe("session desktop connection", () => {
         status: "available",
         desktop: true,
       } satisfies EnvironmentSummary;
+      const takeover = createDeferred<void>();
       const request = requests({
         "environments.session.status": () => ({
           attachment: null,
           sandboxBrowser: { sessionId: "sandbox-session", environment },
         }),
-        "desktop.observe": (params) => ({ ...observation, control: params?.control === true }),
+        "desktop.observe": (params) =>
+          params?.control
+            ? takeover.promise.then(() => ({ ...observation, control: true }))
+            : observation,
       });
       const onFocusTargetChange = vi.fn();
       const { panel, connect } = await mount(request, {
@@ -157,7 +161,17 @@ describe("session desktop connection", () => {
         source: environment.id,
         control: false,
       });
+      expect(document.activeElement).toBe(panel.querySelector(".desktop-content"));
+      const canvas = document.createElement("canvas");
+      canvas.tabIndex = -1;
+      connect.mockImplementationOnce(async (options) => {
+        options.target.append(canvas);
+        options.onConnect?.();
+        return createConnectionHandle();
+      });
+      takeover.resolve();
       await waitForSolid(() => expect(connect).toHaveBeenCalledTimes(2));
+      await waitForSolid(() => expect(document.activeElement).toBe(canvas));
       connect.mock.lastCall![0].onDisconnect?.({ code: 1006, reason: "", clean: false });
       const reconnect = () =>
         [...panel.querySelectorAll("button")].find(
@@ -256,6 +270,41 @@ describe("session desktop connection", () => {
       });
     },
   );
+
+  it("shows Host Desktop setup with the Docker reason when the sandbox lookup fails", async () => {
+    const sessionKey = "agent:main:preview";
+    const host = { id: "gateway", type: "local", status: "available" };
+    const request = requests({
+      "environments.session.status": (params) => ({
+        attachment: null,
+        ...(params?.includeSandboxBrowser
+          ? {
+              sandboxBrowser: {
+                sessionId: "current-session",
+                environment: {
+                  id: `sandbox:${sessionKey}`,
+                  type: "local",
+                  status: "available",
+                  desktop: true,
+                },
+                unavailableReason: "Docker is not running",
+              },
+            }
+          : {}),
+      }),
+      "environments.status": () => host,
+      "environments.list": () => ({
+        environments: [{ ...host, desktopSetup: { state: "ready" } }],
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      requestedSource: { sessionKey, sessionId: "current-session" },
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain("Docker is not running"));
+    expect(panel.textContent).toContain("Enable desktop access in OpenClaw");
+    expect(rpcCalls(request, "desktop.observe")).toHaveLength(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
 
   it("opens Host Desktop first and offers the running sandbox browser", async () => {
     const sessionKey = "agent:main:preview";

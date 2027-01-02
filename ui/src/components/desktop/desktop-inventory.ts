@@ -27,6 +27,7 @@ export function sandboxDesktopSource(
 export type DesktopTargetResolution = {
   target: EnvironmentSummary | string | null | undefined;
   findOtherSource?: () => Promise<EnvironmentSummary | undefined>;
+  notice?: string;
 };
 
 export async function requestDesktopEnvironments(
@@ -84,10 +85,11 @@ export async function loadDesktopEnvironments(
       pendingSource?: string;
       hostSetup?: EnvironmentSummary;
       findOtherSource?: DesktopTargetResolution["findOtherSource"];
+      notice?: string;
     }
   | undefined
 > {
-  const { target: source, findOtherSource } = await options.resolution;
+  const { target: source, findOtherSource, notice } = await options.resolution;
   if (!options.isCurrent()) {
     return undefined;
   }
@@ -150,6 +152,7 @@ export async function loadDesktopEnvironments(
     environments: environments.filter((environment) => environment.desktop === true),
     ...(hostSetup ? { hostSetup } : {}),
     ...(findOtherSource ? { findOtherSource } : {}),
+    ...(notice ? { notice } : {}),
   };
 }
 

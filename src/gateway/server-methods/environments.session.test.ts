@@ -384,7 +384,10 @@ it("discovers and observes an existing sandbox browser through the session opera
       ["example daemon failure", "The cause is in the Gateway log"],
     ] as const) {
       dockerFailure = failure;
-      await expectOffered();
+      expect(await status()).toMatchObject([
+        true,
+        { sandboxBrowser: { unavailableReason: expect.stringContaining(reason) } },
+      ]);
       expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
       await expectObserveRefused(reason);
       expect(context.logGateway.warn).toHaveBeenLastCalledWith(expect.stringContaining(failure));
