@@ -579,8 +579,8 @@ describe("visitor access admitted caller", () => {
           expect(listing).not.toContain(expired.email);
           const freshEmail = "fresh-visitor@example.test";
           const { text: guidance } = await invoke("visitor_invite", { email: freshEmail }, true);
-          expect(guidance).toContain("an explicit modelPolicy");
-          expect(guidance).toContain("modelPolicy: {}");
+          expect(guidance).toContain("Set modelPolicy explicitly");
+          expect(guidance).toContain("Use {} for the source agent's primary and fallback models");
           expect(guidance).toContain("configure exclusions before enabling guest access");
           expect(await grants.lookup(freshEmail)).toBeUndefined();
           expect(await grants.lookup(retainedGuest.email)).toEqual(qualifiedGuest);
