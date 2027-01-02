@@ -1,22 +1,47 @@
-import { copyDiagnosticTraceOrigin, isLocalDiagnosticSpan } from "./diagnostic-trace-origin.js";
+import { copyDiagnosticTraceOrigin } from "./diagnostic-trace-origin.js";
+import type { DiagnosticTraceContext } from "./diagnostic-trace-types.js";
 
 const immutableSnapshots = new WeakSet<object>();
+const publicTraceFields = [
+  "traceId",
+  "spanId",
+  "parentSpanId",
+  "traceFlags",
+  "parentKind",
+  "httpRequest",
+] as const satisfies readonly (keyof DiagnosticTraceContext)[];
+
+function listenerTrace(trace: object) {
+  const fields: Record<string, unknown> = {};
+  for (const key of publicTraceFields) {
+    const field = Object.getOwnPropertyDescriptor(trace, key);
+    if (field && "value" in field) {
+      fields[key] = field.value;
+    }
+  }
+  return fields;
+}
 
 export function cloneDiagnosticValueForListener<T extends object>(value: T, owned = false): T {
   if (immutableSnapshots.has(value)) {
     return value;
   }
+  const trace = "trace" in value ? value.trace : undefined;
+  const hasTrace = typeof trace === "object" && trace !== null;
   if (
     owned &&
-    !("trace" in value && isLocalDiagnosticSpan(value.trace)) &&
+    (!hasTrace || immutableSnapshots.has(trace)) &&
     Object.getOwnPropertySymbols(value).length === 0 &&
     Object.values(value).every((nested) => isImmutableDiagnosticValue(nested))
   ) {
     immutableSnapshots.add(value);
     return Object.freeze(value);
   }
-  const snapshot = structuredClone(value);
-  copyDiagnosticTraceOrigin(value, snapshot);
+  const snapshot = structuredClone(hasTrace ? { ...value, trace: listenerTrace(trace) } : value);
+  if ("trace" in snapshot && typeof snapshot.trace === "object" && snapshot.trace !== null) {
+    copyDiagnosticTraceOrigin(value, snapshot);
+    freezeOwnedDiagnosticSnapshot(snapshot.trace);
+  }
   return freezeOwnedDiagnosticSnapshot(snapshot);
 }
 

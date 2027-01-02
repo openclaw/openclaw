@@ -29,6 +29,7 @@ import {
   emitTrustedDiagnosticEventWithPrivateData,
   freezeDiagnosticTraceContext,
   getActiveDiagnosticTraceContext as getExportedTrace,
+  onDiagnosticEvent,
   onInternalDiagnosticEvent,
   parseDiagnosticTraceparent,
   waitForDiagnosticEventsDrained,
@@ -1335,6 +1336,55 @@ test("keeps the exported turn after eviction without accepting changed copies", 
     expect(child.parentSpanContext).toBeUndefined();
     expect(child.attributes["openclaw.parent_missing"]).toBe(true);
   }
+});
+
+test("drops the private parent of a frozen explicit-ID trace delivered to an SDK listener", async () => {
+  await startOtelService({ traces: true });
+  const parent = createDiagnosticTraceContext();
+  emit({ type: "message.dispatch.started", channel: "webchat", source: "web", trace: parent });
+  emit({ type: "message.processed", channel: "webchat", trace: parent, ...completed });
+  const exported = sdk.exporter.getFinishedSpans()[0]!.spanContext();
+  const original = freezeDiagnosticTraceContext(
+    createChildDiagnosticTraceContext(parent, { spanId: SPAN_ID }),
+  );
+  let received: typeof parent | undefined;
+  const stop = onDiagnosticEvent((event) => {
+    if (event.type === "message.received") {
+      received = event.trace;
+    }
+  });
+  emitDiagnosticEvent({ type: "message.received", source: "web", trace: original });
+  stop();
+  expect(received).toMatchObject({
+    traceId: parent.traceId,
+    spanId: SPAN_ID,
+    parentSpanId: parent.spanId,
+    traceFlags: "01",
+  });
+  expect.soft(received).not.toBe(original);
+  for (let i = 0; i < MAX_RETAINED_TRUSTED_SPAN_CONTEXTS; i++) {
+    emit({
+      type: "message.processed",
+      channel: "web",
+      trace: createDiagnosticTraceContext(),
+      ...completed,
+    });
+  }
+  await waitForDiagnosticEventsDrained();
+  for (const scope of [original, received]) {
+    emit({ type: "model.usage", usage: { input: 1 }, trace: scope });
+  }
+  await waitForDiagnosticEventsDrained();
+  const usage = sdk.exporter
+    .getFinishedSpans()
+    .filter((span) => span.name === "openclaw.model.usage");
+  expect(usage).toHaveLength(2);
+  expect(usage[0]?.parentSpanContext).toMatchObject({
+    traceId: exported.traceId,
+    spanId: exported.spanId,
+  });
+  expect.soft(usage[1]?.parentSpanContext).toBeUndefined();
+  expect(usage[1]?.attributes["openclaw.parent_missing"]).toBe(true);
 });
 
 test("does not use public, malformed or unresolved local IDs as remote parents", async () => {
