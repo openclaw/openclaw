@@ -479,17 +479,7 @@ impl CommandRuntime {
                 return closed.map_err(Into::into);
             }
         };
-        let Evaluation {
-            result,
-            mut tracking,
-        } = evaluation;
-        let completion = session.complete_invocation(&invocation, result).await;
-        if completion.is_ok() {
-            if let Some(tracking) = tracking.as_mut() {
-                tracking.disarm();
-            }
-        }
-        drop(tracking);
+        let completion = evaluation.deliver(session, &invocation).await;
         drop(permit);
         completion.map_err(Into::into)
     }
@@ -611,19 +601,10 @@ impl CommandRuntime {
     ) {
         let runtime = self.clone();
         let task_session = session.clone();
-        let cancellation = CancellationToken::new();
-        let duplex = self
-            .inner
-            .handlers
-            .get(&invocation.command)
-            .is_some_and(|handler| handler.duplex);
-        let tracking = active.track(&invocation.id, &invocation.node_id, &cancellation, duplex);
+        let tracking = self.track_invocation(&invocation, active);
         tasks.spawn(async move {
-            let Evaluation {
-                result,
-                mut tracking,
-            } = match tracking {
-                Some(tracking) => {
+            let evaluation = match tracking {
+                Some((cancellation, tracking)) => {
                     runtime
                         .evaluate_tracked(
                             invocation.clone(),
@@ -633,18 +614,9 @@ impl CommandRuntime {
                         )
                         .await
                 }
-                None => Evaluation::untracked(failure(
-                    "DUPLICATE_INVOCATION",
-                    "invocation id is already executing",
-                )),
+                None => Evaluation::duplicate(),
             };
-            let completion = task_session.complete_invocation(&invocation, result).await;
-            if completion.is_ok() {
-                if let Some(tracking) = tracking.as_mut() {
-                    tracking.disarm();
-                }
-            }
-            drop(tracking);
+            let completion = evaluation.deliver(&task_session, &invocation).await;
             (completion, permit)
         });
     }
@@ -668,25 +640,29 @@ impl CommandRuntime {
         result
     }
 
-    async fn evaluate_with_scope(
+    fn track_invocation(
         &self,
-        invocation: NodeInvocation,
-        active: ActiveInvocations,
-        session: Option<NodeSession>,
-    ) -> Evaluation {
+        invocation: &NodeInvocation,
+        active: &ActiveInvocations,
+    ) -> Option<(CancellationToken, ActiveInvocation)> {
         let cancellation = CancellationToken::new();
         let duplex = self
             .inner
             .handlers
             .get(&invocation.command)
             .is_some_and(|handler| handler.duplex);
-        let Some(tracking) =
-            active.track(&invocation.id, &invocation.node_id, &cancellation, duplex)
-        else {
-            return Evaluation::untracked(failure(
-                "DUPLICATE_INVOCATION",
-                "invocation id is already executing",
-            ));
+        let tracking = active.track(&invocation.id, &invocation.node_id, &cancellation, duplex)?;
+        Some((cancellation, tracking))
+    }
+
+    async fn evaluate_with_scope(
+        &self,
+        invocation: NodeInvocation,
+        active: ActiveInvocations,
+        session: Option<NodeSession>,
+    ) -> Evaluation {
+        let Some((cancellation, tracking)) = self.track_invocation(&invocation, &active) else {
+            return Evaluation::duplicate();
         };
         self.evaluate_tracked(invocation, cancellation, tracking, session)
             .await
@@ -1143,9 +1119,9 @@ struct Evaluation {
 }
 
 impl Evaluation {
-    fn untracked(result: InvocationResult) -> Self {
+    fn duplicate() -> Self {
         Self {
-            result,
+            result: failure("DUPLICATE_INVOCATION", "invocation id is already executing"),
             tracking: None,
         }
     }
@@ -1155,6 +1131,18 @@ impl Evaluation {
             result,
             tracking: Some(tracking),
         }
+    }
+
+    async fn deliver(
+        self,
+        session: &NodeSession,
+        invocation: &NodeInvocation,
+    ) -> Result<(), ClientError> {
+        session.complete_invocation(invocation, self.result).await?;
+        if let Some(mut tracking) = self.tracking {
+            tracking.disarm();
+        }
+        Ok(())
     }
 }
 
