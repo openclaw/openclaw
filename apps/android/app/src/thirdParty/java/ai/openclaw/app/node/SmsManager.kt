@@ -115,8 +115,8 @@ class SmsManager(
 
       val obj = parseJsonParamsObject(params) ?: return ParseResult.Error(error = "INVALID_REQUEST: expected JSON object")
 
-      val to = (obj["to"] as? JsonPrimitive)?.content?.trim().orEmpty()
-      val message = (obj["message"] as? JsonPrimitive)?.content.orEmpty()
+      val to = parseJsonString(obj, "to")?.trim().orEmpty()
+      val message = parseJsonString(obj, "message").orEmpty()
 
       if (to.isEmpty()) {
         return ParseResult.Error(
