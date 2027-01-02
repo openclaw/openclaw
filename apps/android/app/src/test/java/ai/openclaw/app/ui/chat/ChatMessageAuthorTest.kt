@@ -50,6 +50,8 @@ class ChatMessageAuthorTest {
     assertEquals(ChatMessageOrigin(sessionKey = "agent:main:cover", agentId = "main"), unlabeled)
     val scheduled = origin("""{"openclawAutomation":{"kind":"cron","jobId":"weekly","runId":"run"}}""")
     assertEquals(ChatMessageOrigin(automation = true, jobId = "weekly"), scheduled)
+    val trigger = "agent:main:cron:weekly:trigger"
+    assertEquals(ChatMessageOrigin(sessionKey = trigger, agentId = "main", jobId = "weekly"), origin("""{"senderSession":{"sessionKey":"$trigger"}}"""))
     val history =
       listOf(message("ask", "user"), forwarded("first", "agent:main:a"), forwarded("second", "agent:main:a"), forwarded("namesake", "agent:main:b")) +
         listOf("run-1", "run-2").map { message(it, "assistant").copy(origin = scheduled) }
