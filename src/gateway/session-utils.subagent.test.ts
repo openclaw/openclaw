@@ -417,6 +417,23 @@ describe("session list subagent metadata", () => {
     });
   });
 
+  test.each([
+    ["Gateway stopped", "interrupted"],
+    ["Model unavailable", "failed"],
+  ])("lists a helper that ended with %j as %s", async (error, status) => {
+    const now = Date.now();
+    const childSessionKey = "agent:main:subagent:shutdown";
+    await registerRun("run-shutdown", childSessionKey, now - 5_000, now - 4_000, {
+      endedAt: now - 1_000,
+      endedReason: "subagent-error",
+      outcome: { status: "error", error },
+    });
+    const { sessions } = await listSubagentSessions({
+      [childSessionKey]: childEntry("sess-shutdown", now),
+    });
+    expect(sessions).toMatchObject([{ key: childSessionKey, status }]);
+  });
+
   test("keeps follow-up status and timing instead of the failed spawn run", async () => {
     const now = Date.now();
     const childSessionKey = "agent:main:subagent:follow-up";

@@ -35,7 +35,10 @@ import {
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
-import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
+import {
+  subagentCompletionStatus,
+  subagentWorkerOutcomeStatus,
+} from "../registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
@@ -532,7 +535,7 @@ async function runSubagentAnnounceFlowBound(
           subagentCompletions: [
             subagentCompletionForOutcome(
               { runId: params.childRunId, sessionKey: params.childSessionKey, label: params.label },
-              workerStatus,
+              subagentCompletionStatus(params.endedReason, outcome),
             ),
           ].filter((completion) => completion !== undefined),
           requesterSessionOrigin: targetRequesterOrigin,
